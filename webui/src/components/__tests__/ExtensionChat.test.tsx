@@ -1262,6 +1262,18 @@ describe('first use', () => {
     expect(portPosted.filter((m) => m.type === 'SEND_AND_STEP')).toHaveLength(1);
   });
 
+  it('lets a question go out on the new server after one was still waiting on the old', async () => {
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    // Sent, but the old server has not accepted it yet (no STARTED).
+    await send('first');
+    onSettings({ serverUrl: { oldValue: 'http://one:5700', newValue: 'http://other:5700' } });
+    await act(async () => jest.advanceTimersByTimeAsync(200));
+    await screen.findByText('● Connected');
+    await send('second');
+    expect(portPosted.filter((m) => m.type === 'SEND_AND_STEP')).toHaveLength(2);
+  });
+
   it('does not offer Run or Skip on a turn left on an unreachable server', async () => {
     render(<ExtensionChat />);
     await screen.findByText('● Connected');

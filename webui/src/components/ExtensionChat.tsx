@@ -834,6 +834,9 @@ export default function ExtensionChat() {
         return;
       }
       dropStream();
+      // A send still waiting for the old server was dropped with its port: nothing
+      // is left to release the flag that closes Send.
+      pendingRef.current = false;
       dispatch({ type: 'RESET_CONVERSATION', convId });
     } catch (e) {
       if (stale()) return;
