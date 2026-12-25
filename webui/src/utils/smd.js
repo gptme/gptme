@@ -353,13 +353,26 @@ function underscore_literal(token) {
 
 /** @param {number} token The opener of a token that is plain text until it closes, or ''. */
 function opening_literal(token) {
-  return token === LINK ? '[' : token === IMAGE ? '![' : underscore_literal(token);
+  switch (token) {
+    case LINK:
+      return '[';
+    case IMAGE:
+      return '![';
+    case ITALIC_AST:
+      return '*';
+    case STRONG_AST:
+      return '**';
+    case STRIKE:
+      return '~~';
+    default:
+      return underscore_literal(token);
+  }
 }
 
 /**
  * End tokens until the parser has the given length. Only block boundaries and
- * the end of input come through here (closers call end_token), so underscore
- * emphasis ended this way was never closed and goes back to literal text.
+ * the end of input come through here (closers call end_token), so emphasis
+ * ended this way was never closed and goes back to literal text.
  * @param   {Parser} p
  * @param   {number} len
  * @returns {void  } */
@@ -1188,8 +1201,10 @@ export function parser_write(p, chunk) {
           continue;
         }
         break;
+      /* Nothing draws equations, so their delimiters stay in the text. */
       case EQUATION_BLOCK:
         if ('\\]' === pending_with_char || '$$' === pending_with_char) {
+          p.text += pending_with_char;
           add_text(p);
           end_token(p);
           consume(p, char);
@@ -1198,6 +1213,7 @@ export function parser_write(p, chunk) {
         break;
       case EQUATION_INLINE:
         if ('\\)' === pending_with_char || '$' === p.pending[0]) {
+          p.text += '$' === p.pending[0] ? '$' : pending_with_char;
           add_text(p);
           end_token(p);
 
@@ -1421,11 +1437,13 @@ export function parser_write(p, chunk) {
           if (pending_with_char === '\\[\n') {
             add_text(p);
             add_token(p, EQUATION_BLOCK);
+            p.text = '\\[';
             p.pending = char;
             continue;
           } else if (pending_with_char === '\\( ' || pending_with_char.startsWith('\\(')) {
             add_text(p);
             add_token(p, EQUATION_INLINE);
+            p.text = '\\(';
             p.pending = char;
             continue;
           } else {
@@ -1451,9 +1469,11 @@ export function parser_write(p, chunk) {
         continue;
       /* Newline */
       case '\n':
-        if (p.token === EQUATION_BLOCK || p.token === EQUATION_INLINE) break;
+        if (p.token === EQUATION_BLOCK) break;
 
         add_text(p);
+        // An unclosed `$HOME` must not take the lines after it along.
+        if (p.token === EQUATION_INLINE) end_token(p);
         p.token = LINE_BREAK;
         p.blockquote_idx = 0;
         p.pending = char;
@@ -1508,6 +1528,9 @@ export function parser_write(p, chunk) {
             continue;
           }
         }
+
+        // `17*23` is a multiplication.
+        if ('*' === p.pending && /^\d$/.test(before_pending) && /^\d$/.test(char)) break;
 
         if (p.pending.length === 1) {
           /* **Strong**
@@ -1586,6 +1609,7 @@ export function parser_write(p, chunk) {
 					*/
             add_text(p);
             add_token(p, EQUATION_BLOCK);
+            p.text = '$$';
             p.pending = '';
             continue;
           } else if (delimiters.includes(char) || /^\d$/.test(char)) {
@@ -1599,6 +1623,7 @@ export function parser_write(p, chunk) {
 					*/
             add_text(p);
             add_token(p, EQUATION_INLINE);
+            p.text = '$';
             p.pending = char;
             continue;
           }
@@ -1954,45 +1979,4 @@ export function default_add_text(data, text) {
 /** @type {Default_Renderer_Set_Attr} */
 export function default_set_attr(data, type, value) {
   data.nodes[data.index].setAttribute(attr_to_html_attr(type), value);
-}
-
-/**
- * @typedef {undefined} Logger_Renderer_Data
- *
- * @typedef {Renderer          <Logger_Renderer_Data>} Logger_Renderer
- * @typedef {Renderer_Add_Token<Logger_Renderer_Data>} Logger_Renderer_Add_Token
- * @typedef {Renderer_End_Token<Logger_Renderer_Data>} Logger_Renderer_End_Token
- * @typedef {Renderer_Add_Text <Logger_Renderer_Data>} Logger_Renderer_Add_Text
- * @typedef {Renderer_Set_Attr <Logger_Renderer_Data>} Logger_Renderer_Set_Attr
- */
-
-/** @returns {Logger_Renderer} */
-export function logger_renderer() {
-  return {
-    data: undefined,
-    add_token: logger_add_token,
-    end_token: logger_end_token,
-    add_text: logger_add_text,
-    set_attr: logger_set_attr,
-  };
-}
-
-/** @type {Logger_Renderer_Add_Token} */
-export function logger_add_token(data, type) {
-  console.log('add_token:', token_to_string(type));
-}
-
-/** @type {Logger_Renderer_End_Token} */
-export function logger_end_token(data) {
-  console.log('end_token');
-}
-
-/** @type {Logger_Renderer_Add_Text} */
-export function logger_add_text(data, text) {
-  console.log('add_text: "%s"', text);
-}
-
-/** @type {Logger_Renderer_Set_Attr} */
-export function logger_set_attr(data, type, value) {
-  console.log('set_attr: %s="%s"', attr_to_html_attr(type), value);
 }

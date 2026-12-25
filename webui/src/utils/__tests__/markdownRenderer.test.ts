@@ -743,3 +743,43 @@ describe('brackets that are not links', () => {
     expect(div.textContent).toBe('see docs now');
   });
 });
+
+describe('characters that are not markdown stay in the text', () => {
+  for (const streaming of [false, true]) {
+    const how = streaming ? 'streaming' : 'in one write';
+
+    it.each([
+      'what is 17*23? and echo $(date) costs $5',
+      'one is $5, two are $10',
+      'export PATH=$HOME/bin:$PATH',
+      '$HOME and nothing else',
+      'the area is $a*b$ and **not** $$c$$',
+      'the area is \\(a*b\\) here',
+      '2*3*4 is 24',
+      'ls *.py and more',
+      'a **b that never ends',
+      'about ~~5 that never ends',
+    ])(`shows %j as typed (${how})`, (markdown) => {
+      const div = parse(markdown, streaming);
+      expect(div.textContent).toBe(markdown.replace('**not**', 'not'));
+    });
+
+    it(`an unclosed delimiter ends with its paragraph (${how})`, () => {
+      const div = parse('rm *.log and $HOME\n\nthen **bold** and *italic*', streaming);
+      expect([...div.querySelectorAll('p')].map((p) => p.textContent)).toEqual([
+        'rm *.log and $HOME',
+        'then bold and italic',
+      ]);
+      expect(div.querySelector('strong')).toHaveTextContent('bold');
+      expect(div.querySelectorAll('em')).toHaveLength(1);
+    });
+
+    it(`still renders closed emphasis (${how})`, () => {
+      const div = parse('***both*** **b *i* b** ~~gone~~ *2 x 3*', streaming);
+      expect(div.textContent).toBe('both b i b gone 2 x 3');
+      expect(div.querySelectorAll('strong')).toHaveLength(2);
+      expect(div.querySelectorAll('em')).toHaveLength(3);
+      expect(div.querySelector('s')).toHaveTextContent('gone');
+    });
+  }
+});
