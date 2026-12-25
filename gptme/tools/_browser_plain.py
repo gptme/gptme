@@ -43,27 +43,33 @@ _TEXT_TYPES = {
 }
 
 
-def _is_local_network(url: str) -> bool:
-    """Whether the URL's host is, or resolves to, an address that isn't public."""
+def _addresses_are_public(url: str) -> list[bool]:
+    """For each address of the URL's host, whether it is a public one."""
     host = urlparse(url).hostname or ""
     try:
         infos = socket.getaddrinfo(host, None)
     except (OSError, UnicodeError):
-        return False  # the request will fail on its own
-    return any(not ipaddress.ip_address(info[4][0]).is_global for info in infos)
+        return []  # the request will fail on its own
+    return [ipaddress.ip_address(info[4][0]).is_global for info in infos]
 
 
 def refuse_redirect_into_local_network(start_url: str, next_url: str) -> None:
     """Keep a public page from sending the reader into the local network.
 
     Asking for a local address directly stays possible: people read their own
-    servers. It is the redirect from outside that nobody asked for.
+    servers. It is the redirect from outside that nobody asked for. A host with
+    both a public and a local address counts as outside at the start and as
+    local as a target.
     """
-    if _is_local_network(next_url) and not _is_local_network(start_url):
-        raise ValueError(
-            f"{start_url} redirects to {next_url}, an address inside the local "
-            "network. Not followed. Read that address directly if it is meant."
-        )
+    if all(_addresses_are_public(next_url)):
+        return
+    start = _addresses_are_public(start_url)
+    if start and not any(start):
+        return  # began inside, so it may stay inside
+    raise ValueError(
+        f"{start_url} redirects to {next_url}, an address inside the local "
+        "network. Not followed. Read that address directly if it is meant."
+    )
 
 
 def _is_text(content_type: str) -> bool:
