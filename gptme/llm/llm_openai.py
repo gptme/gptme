@@ -3605,13 +3605,11 @@ def _get_openai_compatible_models(
                     f"Skipping unreadable {provider_name} model {model!r}: {e}"
                 )
                 entry_error = e
-        if entry_error and not models:
-            raise entry_error
         if entry_error:
             skipped = len(raw_models) - len(models)
             logger.warning(
-                f"Skipped {skipped} unreadable {provider_name} model(s); "
-                f"the rest are listed. Last error: {entry_error}"
+                f"Skipped {skipped} unreadable {provider_name} model(s), "
+                f"{len(models)} listed. Last error: {entry_error}"
             )
         return models
     except requests.RequestException as e:
@@ -3659,9 +3657,9 @@ def _openai_compatible_model_to_modelmeta(
         model=model_id,
         context=context,
         max_output=max_output,
-        supports_streaming=model_data.get("supports_streaming", True),
+        supports_streaming=model_data.get("supports_streaming") is not False,
         supports_vision=supports_vision,
-        supports_reasoning=model_data.get("supports_reasoning", False),
+        supports_reasoning=bool(model_data.get("supports_reasoning")),
         supports_mid_system=infer_supports_mid_system(model_id),
         price_input=0,  # pricing unknown for dynamically discovered models
         price_output=0,

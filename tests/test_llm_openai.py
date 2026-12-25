@@ -5936,6 +5936,7 @@ def test_openai_compatible_unreadable_entry_does_not_hide_the_others(bad, caplog
         ),
         ({"id": "m", "architecture": {"modality": None}}, False),
         ({"id": None, "name": "m"}, False),
+        ({"id": "m", "supports_streaming": None, "supports_reasoning": None}, False),
     ],
 )
 def test_openai_compatible_null_field_reads_as_absent(entry, vision):
@@ -5944,6 +5945,21 @@ def test_openai_compatible_null_field_reads_as_absent(entry, vision):
     model = _openai_compatible_model_to_modelmeta(entry, "myserver")
     assert model.model == "m"
     assert model.supports_vision is vision
+    assert model.supports_streaming is True
+    assert model.supports_reasoning is False
+
+
+def test_openai_compatible_all_unreadable_warns_for_local_server(caplog):
+    from gptme.llm.llm_openai import _get_openai_compatible_models
+
+    resp = MagicMock()
+    resp.json.return_value = {"data": ["not-a-model"]}
+    with (
+        patch("gptme.llm.llm_openai.requests.get", return_value=resp),
+        caplog.at_level("WARNING", logger="gptme.llm.llm_openai"),
+    ):
+        assert _get_openai_compatible_models(None, "local", "http://x/v1") == []
+    assert "Skipped 1 unreadable local model(s), 0 listed" in caplog.text
 
 
 # Gemini's OpenAI-compatible endpoint attaches an opaque thought signature to
