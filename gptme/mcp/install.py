@@ -291,7 +291,9 @@ def _write_text(path: Path, text: str, original: str) -> None:
             # refuse metadata we cannot retain on other platforms. New configs
             # still use the private writer's 0600 creation policy.
             try:
-                write_text_preserving_original(path, text, newline="")
+                write_text_preserving_original(
+                    path, text, newline="", keep_history=False
+                )
             except OSError as e:
                 if e.errno not in _NO_REPLACE_ERRNOS:
                     raise

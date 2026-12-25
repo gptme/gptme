@@ -218,7 +218,46 @@ def cmd_undo(ctx: CommandContext) -> None:
     # silently reads a different count than the user wrote.
     arg = ctx.args[0] if ctx.args else ""
     n = int(arg) if arg.isascii() and arg.isdecimal() else 1
+    from ..util import file_history
+
+    messages = ctx.manager.log.messages
+    turns = file_history.turns_of_tail(messages, n)
     ctx.manager.undo(n)
+    for turn in turns:
+        for command_line in file_history.commands_in_turn(messages, turn):
+            print(
+                f"Not taken back, this command may have changed files: {command_line}"
+            )
+        _offer_take_back(ctx.manager.logdir, turn)
+
+
+def _offer_take_back(logdir: Path, turn: str) -> None:
+    """Name the files a turn changed and, with somebody at the keyboard, offer them back."""
+    from ..util import file_history
+    from ..util.prompt import prompt_alert
+
+    found = file_history.changes(logdir, turn)
+    if found is None:
+        return
+    print(f"That turn changed {len(found.paths)} file(s):")
+    for path in found.changed + found.created:
+        mark = " (changed since)" if path in found.changed_since else ""
+        verb = "created" if path in found.created else "changed"
+        print(f"  {verb} {path}{mark}")
+    for path in found.not_kept:
+        print(f"  changed {path} (too large, its earlier version was not kept)")
+    if not sys.stdin.isatty():
+        print("Files were not taken back: run /undo in a terminal to take them back.")
+        return
+    if prompt_alert("Take the files back too? [y/N]") not in ("y", "yes"):
+        return
+    done = file_history.take_back(logdir, turn)
+    print(f"Took back {len(done.changed) + len(done.created)} file(s).")
+    if done.changed_since:
+        names = ", ".join(str(p) for p in done.changed_since)
+        if prompt_alert(f"Changed since: {names}. Overwrite? [y/N]") in ("y", "yes"):
+            file_history.take_back(logdir, turn, force=True)
+            print(f"Took back {len(done.changed_since)} more.")
 
 
 @command("clear", aliases=["cls"])

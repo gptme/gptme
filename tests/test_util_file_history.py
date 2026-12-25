@@ -1,0 +1,165 @@
+"""Keeping and taking back what gptme's own file tools changed in a turn."""
+
+import os
+import time
+
+import pytest
+
+from gptme.logmanager import LogManager, _current_log_var
+from gptme.message import Message
+from gptme.util import file_history
+from gptme.util.file_write import write_text_preserving_original
+
+
+@pytest.fixture
+def manager(tmp_path):
+    token = _current_log_var.set(None)
+    m = LogManager([Message("user", "first")], logdir=tmp_path / "log")
+    yield m
+    _current_log_var.reset(token)
+
+
+def write(path, text):
+    write_text_preserving_original(path, text, newline="\n")
+
+
+def test_keeps_the_version_from_before_the_turn(manager, tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_text("before\n")
+    write(f, "one\n")
+    write(f, "two\n")  # a second write in the same turn keeps nothing new
+    new = tmp_path / "new.txt"
+    write(new, "created\n")
+
+    turn = file_history.turn_id(manager)
+    assert turn is not None
+    found = file_history.changes(manager.logdir, turn)
+    assert found is not None
+    assert found.changed == [f.resolve()]
+    assert found.created == [new.resolve()]
+
+    done = file_history.take_back(manager.logdir, turn)
+    assert f.read_text() == "before\n"
+    assert not new.exists()
+    assert done.changed == [f.resolve()] and done.created == [new.resolve()]
+    # Taken back once: nothing left to offer.
+    assert file_history.changes(manager.logdir, turn) is None
+
+
+def test_each_turn_is_kept_separately(manager, tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_text("v0\n")
+    write(f, "v1\n")
+    first = file_history.turn_id(manager)
+    time.sleep(0.001)
+    manager.append(Message("user", "second"))
+    write(f, "v2\n")
+    second = file_history.turn_id(manager)
+    assert first != second
+
+    file_history.take_back(manager.logdir, second)
+    assert f.read_text() == "v1\n"
+
+
+def test_a_file_changed_since_is_not_overwritten_without_force(manager, tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_text("before\n")
+    write(f, "gptme\n")
+    f.write_text("mine\n")
+    turn = file_history.turn_id(manager)
+
+    found = file_history.changes(manager.logdir, turn)
+    assert found is not None and found.changed_since == [f.resolve()]
+    done = file_history.take_back(manager.logdir, turn)
+    assert done.changed_since == [f.resolve()]
+    assert f.read_text() == "mine\n"
+
+    file_history.take_back(manager.logdir, turn, force=True)
+    assert f.read_text() == "before\n"
+
+
+def test_taking_back_can_be_taken_back(manager, tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_text("before\n")
+    write(f, "after\n")
+    turn = file_history.turn_id(manager)
+    file_history.take_back(manager.logdir, turn)
+    (back,) = [
+        p.name
+        for p in (manager.logdir / file_history.HISTORY_DIR).iterdir()
+        if "-back-" in p.name
+    ]
+    file_history.take_back(manager.logdir, back)
+    assert f.read_text() == "after\n"
+
+
+def test_append_is_kept(manager, tmp_path, monkeypatch):
+    from gptme.tools.save import execute_append_impl
+
+    f = tmp_path / "a.txt"
+    f.write_text("line\n")
+    monkeypatch.chdir(tmp_path)
+    list(execute_append_impl("more\n", f))
+    file_history.take_back(manager.logdir, file_history.turn_id(manager))
+    assert f.read_text() == "line\n"
+
+
+def test_nothing_is_kept_outside_a_conversation(tmp_path):
+    token = _current_log_var.set(None)
+    try:
+        f = tmp_path / "a.txt"
+        write(f, "x\n")
+        assert f.read_text() == "x\n"
+        assert not any(tmp_path.rglob(file_history.HISTORY_DIR))
+    finally:
+        _current_log_var.reset(token)
+
+
+def test_large_files_are_named_but_not_kept(manager, tmp_path, monkeypatch):
+    monkeypatch.setattr(file_history, "MAX_FILE_BYTES", 4)
+    f = tmp_path / "big.txt"
+    f.write_text("0123456789\n")
+    write(f, "small\n")
+    turn = file_history.turn_id(manager)
+    found = file_history.changes(manager.logdir, turn)
+    assert found is not None and found.not_kept == [f.resolve()]
+    file_history.take_back(manager.logdir, turn)
+    assert f.read_text() == "small\n"
+
+
+def test_prune_drops_old_turns_but_keeps_the_newest(tmp_path):
+    history = tmp_path / file_history.HISTORY_DIR
+    for name in ("20260101T000000000000", "20260102T000000000000"):
+        (history / name).mkdir(parents=True)
+        (history / name / "manifest.json").write_text("{}")
+    old = time.time() - file_history.MAX_AGE_SECONDS - 10
+    os.utime(history / "20260101T000000000000", (old, old))
+    file_history.prune(history)
+    assert sorted(p.name for p in history.iterdir()) == ["20260102T000000000000"]
+
+
+def test_undo_names_the_files_without_a_terminal(manager, tmp_path, capsys):
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
+
+    f = tmp_path / "a.txt"
+    f.write_text("before\n")
+    write(f, "after\n")
+    manager.append(Message("assistant", "Done."))
+    cmd_undo(CommandContext(args=[], full_args="", manager=manager))
+    out = capsys.readouterr().out
+    assert str(f.resolve()) in out
+    assert "not taken back" in out
+    assert f.read_text() == "after\n"
+
+
+def test_undo_names_commands_that_may_have_changed_files(manager, capsys):
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
+
+    manager.append(Message("assistant", "```shell\nsed -i s/a/b/ notes.txt\n```"))
+    manager.append(Message("assistant", "```shell\nls\n```"))
+    cmd_undo(CommandContext(args=["2"], full_args="2", manager=manager))
+    out = capsys.readouterr().out
+    assert "sed -i s/a/b/ notes.txt" in out
+    assert out.count("may have changed files") == 1

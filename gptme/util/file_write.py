@@ -102,7 +102,20 @@ def _rewrite_in_place(path: Path, info: os.stat_result, data: bytes) -> None:
                 raise
 
 
-def write_text_preserving_original(path: Path, content: str, *, newline: str) -> None:
+def write_text_preserving_original(
+    path: Path, content: str, *, newline: str, keep_history: bool = True
+) -> None:
+    """Keep the earlier version for this turn (see `file_history`), then write."""
+    from . import file_history
+
+    if keep_history:
+        file_history.before_write(path)
+    _write_text_preserving_original(path, content, newline=newline)
+    if keep_history:
+        file_history.after_write(path)
+
+
+def _write_text_preserving_original(path: Path, content: str, *, newline: str) -> None:
     """Stage UTF-8 text beside its resolved destination, then replace on success.
 
     Symlinks retain their target semantics. Hard-linked destinations are refused:

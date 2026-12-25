@@ -1,0 +1,261 @@
+"""Keep what gptme's own file tools replace, once per turn, so a turn can be taken back.
+
+A turn is what one user message starts, up to the next one. Before the first
+write of a turn to a path, the file's earlier bytes are kept in
+``<logdir>/file-history/<turn>/``, with a ``manifest.json`` that records whether
+the file existed and its hash after gptme's last write. Taking a turn back
+restores those bytes, or removes a file the turn created, but never overwrites a
+file somebody changed since without being told to (``force``).
+
+Only gptme's own file tools are covered. Shell commands are not: callers name
+them instead of pretending they were taken back.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import shutil
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ..logmanager import LogManager
+
+logger = logging.getLogger(__name__)
+
+HISTORY_DIR = "file-history"
+MAX_FILE_BYTES = 20 * 1024 * 1024
+MAX_CONVERSATION_BYTES = 200 * 1024 * 1024
+MAX_AGE_SECONDS = 14 * 24 * 3600
+
+
+def _hash(path: Path) -> str | None:
+    try:
+        digest = hashlib.sha256()
+        with path.open("rb") as f:
+            while chunk := f.read(1 << 20):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except FileNotFoundError:
+        return None
+
+
+def turn_id(manager: LogManager) -> str | None:
+    """Id of the turn the newest user message started; None if there is none."""
+    from .content import is_message_command
+
+    for msg in reversed(manager.log.messages):
+        if msg.role == "user" and not is_message_command(msg.content):
+            return msg.timestamp.strftime("%Y%m%dT%H%M%S%f")
+    return None
+
+
+def turns_of_tail(messages, n: int) -> list[str]:
+    """Turns the last ``n`` messages belong to, newest first."""
+    from .content import is_message_command
+
+    turns: list[str] = []
+    current = None
+    for i, m in enumerate(messages):
+        if m.role == "user" and not is_message_command(m.content):
+            current = m.timestamp.strftime("%Y%m%dT%H%M%S%f")
+        if i >= len(messages) - n and current and current not in turns:
+            turns.append(current)
+    return turns[::-1]
+
+
+def commands_in_turn(messages, turn: str) -> list[str]:
+    """Commands run in ``turn`` that may have changed files gptme can't take back."""
+    from ..hooks.auto_snapshots import is_mutating_shell_payload
+    from ..tools.base import ToolUse
+    from .content import is_message_command
+
+    found: list[str] = []
+    current = None
+    for m in messages:
+        if m.role == "user" and not is_message_command(m.content):
+            current = m.timestamp.strftime("%Y%m%dT%H%M%S%f")
+        elif m.role == "assistant" and current == turn:
+            found.extend(
+                ((use.content or "").strip().splitlines() or [""])[0][:80]
+                for use in ToolUse.iter_from_content(m.content)
+                if use.tool == "ipython"
+                or (
+                    use.tool in ("shell", "tmux")
+                    and is_mutating_shell_payload(use.content)
+                )
+            )
+    return found
+
+
+def _manifest_path(turn_dir: Path) -> Path:
+    return turn_dir / "manifest.json"
+
+
+def _load(turn_dir: Path) -> dict:
+    try:
+        return json.loads(_manifest_path(turn_dir).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"files": {}}
+
+
+def _save(turn_dir: Path, manifest: dict) -> None:
+    from .file_write import write_private_text
+
+    write_private_text(_manifest_path(turn_dir), json.dumps(manifest, indent=1))
+
+
+def _current_turn_dir() -> Path | None:
+    from ..logmanager import LogManager
+
+    manager = LogManager.get_current_log()
+    if manager is None or manager.logdir is None:
+        return None
+    turn = turn_id(manager)
+    if turn is None:
+        return None
+    return Path(manager.logdir) / HISTORY_DIR / turn
+
+
+def before_write(path: Path) -> None:
+    """Keep ``path``'s bytes before this turn's first write to it. Never raises."""
+    try:
+        turn_dir = _current_turn_dir()
+        if turn_dir is None:
+            return
+        path = path.resolve()
+        key = str(path)
+        new_turn = not turn_dir.exists()
+        turn_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        manifest = _load(turn_dir)
+        if key in manifest["files"]:
+            return
+        entry: dict = {"existed": path.exists(), "kept": True}
+        if entry["existed"]:
+            size = path.stat().st_size
+            entry["size"] = size
+            if size > MAX_FILE_BYTES:
+                entry["kept"] = False
+            else:
+                blob = hashlib.sha256(key.encode()).hexdigest()[:24]
+                shutil.copyfile(path, turn_dir / blob)
+                entry["blob"] = blob
+        manifest["files"][key] = entry
+        _save(turn_dir, manifest)
+        if new_turn:
+            prune(turn_dir.parent)
+    except Exception as exc:  # keeping history must never stop a write
+        logger.warning(f"Could not keep the earlier version of {path}: {exc}")
+
+
+def after_write(path: Path) -> None:
+    """Record the hash gptme left ``path`` with, to notice later changes."""
+    try:
+        turn_dir = _current_turn_dir()
+        if turn_dir is None or not turn_dir.exists():
+            return
+        manifest = _load(turn_dir)
+        entry = manifest["files"].get(str(path.resolve()))
+        if entry is None:
+            return
+        entry["after"] = _hash(path)
+        _save(turn_dir, manifest)
+    except Exception as exc:
+        logger.warning(f"Could not record the change to {path}: {exc}")
+
+
+def prune(history: Path, now: float | None = None) -> None:
+    """Drop turns older than 14 days, then the oldest until under 200 MB."""
+    now = time.time() if now is None else now
+    turns = sorted(p for p in history.iterdir() if p.is_dir())
+    sizes = {}
+    for turn in turns:
+        if now - turn.stat().st_mtime > MAX_AGE_SECONDS:
+            shutil.rmtree(turn, ignore_errors=True)
+            continue
+        sizes[turn] = sum(f.stat().st_size for f in turn.iterdir())
+    total = sum(sizes.values())
+    for turn in sizes:  # oldest first; the newest turn always stays
+        if total <= MAX_CONVERSATION_BYTES or turn == turns[-1]:
+            break
+        shutil.rmtree(turn, ignore_errors=True)
+        total -= sizes[turn]
+
+
+@dataclass
+class TurnChanges:
+    turn: str
+    changed: list[Path] = field(default_factory=list)
+    created: list[Path] = field(default_factory=list)
+    not_kept: list[Path] = field(default_factory=list)
+    # Changed by somebody else since gptme's last write in this turn.
+    changed_since: list[Path] = field(default_factory=list)
+
+    @property
+    def paths(self) -> list[Path]:
+        return self.changed + self.created + self.not_kept
+
+
+def changes(logdir: Path, turn: str) -> TurnChanges | None:
+    """What gptme's file tools changed in ``turn``; None if it changed nothing."""
+    turn_dir = Path(logdir) / HISTORY_DIR / turn
+    if not turn_dir.exists():
+        return None
+    result = TurnChanges(turn)
+    for key, entry in _load(turn_dir)["files"].items():
+        path = Path(key)
+        if entry.get("taken_back"):
+            continue
+        if not entry["kept"]:
+            result.not_kept.append(path)
+            continue
+        (result.changed if entry["existed"] else result.created).append(path)
+        if "after" in entry and _hash(path) != entry["after"]:
+            result.changed_since.append(path)
+    return result if result.paths else None
+
+
+def take_back(logdir: Path, turn: str, force: bool = False) -> TurnChanges:
+    """Restore what ``turn`` changed. Returns what was taken back.
+
+    Files changed since by somebody else are skipped unless ``force``; their
+    paths are in ``changed_since`` of the result. What the take-back replaces
+    is kept in a turn of its own (``<turn>-back``), so it can be taken back too.
+    """
+    turn_dir = Path(logdir) / HISTORY_DIR / turn
+    manifest = _load(turn_dir)
+    back_dir = turn_dir.with_name(f"{turn}-back-{time.time_ns()}")
+    back_dir.mkdir(parents=True, mode=0o700)
+    back: dict = {"files": {}}
+    done = TurnChanges(turn)
+    for key, entry in manifest["files"].items():
+        path = Path(key)
+        if entry.get("taken_back"):
+            continue
+        if not entry["kept"]:
+            done.not_kept.append(path)
+            continue
+        current = _hash(path)
+        if not force and "after" in entry and current != entry["after"]:
+            done.changed_since.append(path)
+            continue
+        undo: dict = {"existed": current is not None, "kept": True}
+        if current is not None:
+            undo["blob"] = hashlib.sha256(key.encode()).hexdigest()[:24]
+            shutil.copyfile(path, back_dir / undo["blob"])
+        if entry["existed"]:
+            shutil.copyfile(turn_dir / entry["blob"], path)
+            done.changed.append(path)
+        else:
+            path.unlink(missing_ok=True)
+            done.created.append(path)
+        undo["after"] = _hash(path)
+        back["files"][key] = undo
+        entry["taken_back"] = back_dir.name
+    _save(back_dir, back)
+    _save(turn_dir, manifest)
+    return done
