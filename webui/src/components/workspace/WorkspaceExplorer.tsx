@@ -243,13 +243,14 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
         </button>
       </div>
 
-      <div className="flex items-center justify-between border-b p-4">
+      {/* A long path scrolls in its own line; it must not push the buttons out of the panel. */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b p-2">
         <PathSegments
           path={currentPath}
           workspaceRoot={activeRoot === 'workspace' ? workspaceRoot : 'attachments'}
           onNavigate={handleDirectoryClick}
         />
-        <div className="flex items-center space-x-2">
+        <div className="flex min-w-0 items-center space-x-2">
           <Button
             variant="ghost"
             size="icon"
