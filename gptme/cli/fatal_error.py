@@ -49,20 +49,17 @@ def _missing_model_hint(e: BaseException) -> str | None:
     from ..llm.models import RECOMMENDED_MODELS, get_default_model
 
     model = get_default_model()
+    if model is None or getattr(e, "status_code", None) != 404:
+        return None
+    # The provider gets the name without a pinned host (``model@host``).
+    name = model.model.split("@", 1)[0]
     # A 404 that doesn't name the model is about something else, like the URL.
-    if (
-        model is None
-        or getattr(e, "status_code", None) != 404
-        or model.model not in str(e)
-    ):
+    if name not in str(e):
         return None
 
-    hint = (
-        f"{model.provider} may have retired {model.model}, "
-        "or your account can't use it."
-    )
+    hint = f"{model.provider} may have retired {name}, or your account can't use it."
     recommended = RECOMMENDED_MODELS.get(model.provider)
-    if recommended and recommended != model.model:
+    if recommended and recommended != name:
         hint += f" Try: gptme -m {model.provider}/{recommended}"
     else:
         hint += " Choose another one with: gptme -m <provider>/<model>"

@@ -1245,6 +1245,16 @@ def test_retired_model_says_what_to_do(saved_model: Path) -> None:
     assert str(saved_model) not in hint
 
 
+def test_retired_model_with_a_pinned_host(saved_model: Path) -> None:
+    from gptme.cli.fatal_error import _missing_model_hint
+    from gptme.llm.models import set_default_model
+
+    set_default_model("openrouter/z-ai/glm-5@z-ai")
+    hint = _missing_model_hint(_NotFound("No endpoints found for z-ai/glm-5."))
+    assert hint
+    assert "retired z-ai/glm-5," in hint
+
+
 def test_other_errors_get_no_model_hint(saved_model: Path) -> None:
     from gptme.cli.fatal_error import _missing_model_hint
 
