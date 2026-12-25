@@ -392,8 +392,10 @@ jobs:
           dist/gptme-server*
         retention-days: 7
 
+    # macOS binaries are published by release-macos-server once signed and
+    # notarized; this leg's binary carries only the linker's ad-hoc signature.
     - name: Upload to GitHub release
-      if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+      if: (startsWith(github.ref, 'refs/tags/v') || inputs.tag != '') && runner.os != 'macOS'
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
@@ -416,12 +418,129 @@ jobs:
         done
         gh release upload "$TAG" "dist/${ASSET_BASE}"* --clobber
 
+  # The standalone macOS server on gptme.org/downloads must be signed with the
+  # Developer ID and notarized, or a browser-downloaded (quarantined) copy is
+  # refused by Gatekeeper (gptme/gptme#7213). The signing secrets live in the
+  # tauri-autoupdater-signing environment, which only master and v* refs may
+  # use, so this runs as its own release-only job. Signing mirrors the desktop
+  # sidecar step in tauri.yml (same binary, identity and entitlements). Without
+  # the secrets the job fails and uploads nothing, so the page leaves the macOS
+  # server link out instead of offering an ad-hoc signed binary.
+  release-macos-server:
+    name: Sign, notarize and upload macOS gptme-server
+    needs: [build-pyinstaller]
+    if: >-
+      !cancelled() &&
+      (startsWith(github.ref, 'refs/tags/v') || inputs.tag != '')
+    runs-on: macos-latest
+    timeout-minutes: 30
+    environment: tauri-autoupdater-signing
+    permissions:
+      contents: write
+    env:
+      HAS_APPLE_SIGNING: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.KEYCHAIN_PASSWORD != '' && secrets.APPLE_ID != '' && secrets.APPLE_ID_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
+    steps:
+    - name: Require Apple signing secrets
+      if: env.HAS_APPLE_SIGNING != 'true'
+      run: |
+        echo "::error::Apple signing secrets are missing; not publishing an unsigned macOS gptme-server"
+        exit 1
+
+    - uses: actions/checkout@v7
+      with:
+        ref: ${{ inputs.tag || github.ref }}
+
+    - name: Download macOS executable
+      uses: actions/download-artifact@v8
+      with:
+        name: gptme-server-macos-latest
+        path: dist
+
+    - name: Import Apple Developer certificate
+      env:
+        APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+        APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+      run: |
+        echo "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+        security create-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+        security default-keychain -s build.keychain
+        security unlock-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+        security set-keychain-settings -t 3600 -u build.keychain
+        security import "$RUNNER_TEMP/certificate.p12" -k build.keychain -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+        rm -f "$RUNNER_TEMP/certificate.p12"
+        security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" build.keychain
+        IDENTITY=$(security find-identity -v -p codesigning build.keychain | head -n 1 | awk -F'"' '{print $2}')
+        if [ -z "$IDENTITY" ]; then
+          echo "::error::No code-signing identity found in the imported certificate"
+          exit 1
+        fi
+        echo "APPLE_SIGNING_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+
+    - name: Codesign executable
+      run: |
+        # Artifacts do not keep the executable bit.
+        chmod +x dist/gptme-server
+        # Hardened runtime and a secure timestamp are required for notarization;
+        # PyInstaller binaries need the JIT/unsigned-memory entitlements.
+        codesign --force --options runtime --timestamp \
+          --entitlements tauri/entitlements.plist \
+          --sign "$APPLE_SIGNING_IDENTITY" \
+          dist/gptme-server
+        codesign --verify --strict --verbose=2 dist/gptme-server
+        codesign -dvv dist/gptme-server 2>&1 | tee "$RUNNER_TEMP/codesign.txt"
+        grep -q '^Authority=Developer ID Application' "$RUNNER_TEMP/codesign.txt" || {
+          echo "::error::dist/gptme-server is not signed with a Developer ID Application certificate"
+          exit 1
+        }
+
+    # The hardened runtime can refuse what the ad-hoc build allowed (library
+    # validation of the extracted modules), so run the signed binary again.
+    - name: Test signed executable
+      run: |
+        ./dist/gptme-server --help
+        python3 scripts/smoke_frozen_server.py dist/gptme-server
+
+    - name: Notarize executable
+      env:
+        APPLE_ID: ${{ secrets.APPLE_ID }}
+        APPLE_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
+        APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      run: |
+        # notarytool takes a zip; a bare Mach-O cannot have a ticket stapled,
+        # so Gatekeeper looks the notarization up online on first launch.
+        ditto -c -k --keepParent dist/gptme-server "$RUNNER_TEMP/gptme-server.zip"
+        xcrun notarytool submit "$RUNNER_TEMP/gptme-server.zip" \
+          --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" \
+          --wait --timeout 20m --output-format json | tee "$RUNNER_TEMP/notary.json"
+        STATUS=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("status", ""))' "$RUNNER_TEMP/notary.json")
+        if [ "$STATUS" != "Accepted" ]; then
+          SUBMISSION=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("id", ""))' "$RUNNER_TEMP/notary.json")
+          if [ -n "$SUBMISSION" ]; then
+            xcrun notarytool log "$SUBMISSION" \
+              --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" || true
+          fi
+          echo "::error::Notarization status: ${STATUS:-unknown}"
+          exit 1
+        fi
+
+    - name: Upload to GitHub release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ inputs.tag || github.ref_name }}
+      run: |
+        VERSION="${TAG#v}"
+        OS_SUFFIX=$(echo "${{ runner.os }}-${{ runner.arch }}" | tr '[:upper:]' '[:lower:]')
+        ASSET="dist/gptme-server-bin-${VERSION}-${OS_SUFFIX}.tar.gz"
+        tar -C dist -czf "$ASSET" gptme-server
+        gh release upload "$TAG" "$ASSET" --clobber
+
   # gptme.org/downloads/ is prerendered with the releases known at docs build
   # time; rebuild it once this release's server binaries are uploaded. Same
   # job as refresh-downloads in tauri.yml (see there).
   refresh-downloads:
     name: Refresh downloads snapshot
-    needs: [build-pyinstaller]
+    needs: [build-pyinstaller, release-macos-server]
     if: >-
       !cancelled() &&
       (startsWith(github.ref, 'refs/tags/v') || inputs.tag != '')
