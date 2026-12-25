@@ -24,6 +24,12 @@ def write(path, text):
     write_text_preserving_original(path, text, newline="\n")
 
 
+def current_turn(manager) -> str:
+    turn = file_history.turn_id(manager)
+    assert turn is not None
+    return turn
+
+
 def test_keeps_the_version_from_before_the_turn(manager, tmp_path):
     f = tmp_path / "a.txt"
     f.write_text("before\n")
@@ -32,8 +38,7 @@ def test_keeps_the_version_from_before_the_turn(manager, tmp_path):
     new = tmp_path / "new.txt"
     write(new, "created\n")
 
-    turn = file_history.turn_id(manager)
-    assert turn is not None
+    turn = current_turn(manager)
     found = file_history.changes(manager.logdir, turn)
     assert found is not None
     assert found.changed == [f.resolve()]
@@ -51,11 +56,11 @@ def test_each_turn_is_kept_separately(manager, tmp_path):
     f = tmp_path / "a.txt"
     f.write_text("v0\n")
     write(f, "v1\n")
-    first = file_history.turn_id(manager)
+    first = current_turn(manager)
     time.sleep(0.001)
     manager.append(Message("user", "second"))
     write(f, "v2\n")
-    second = file_history.turn_id(manager)
+    second = current_turn(manager)
     assert first != second
 
     file_history.take_back(manager.logdir, second)
@@ -67,7 +72,7 @@ def test_a_file_changed_since_is_not_overwritten_without_force(manager, tmp_path
     f.write_text("before\n")
     write(f, "gptme\n")
     f.write_text("mine\n")
-    turn = file_history.turn_id(manager)
+    turn = current_turn(manager)
 
     found = file_history.changes(manager.logdir, turn)
     assert found is not None and found.changed_since == [f.resolve()]
@@ -83,7 +88,7 @@ def test_taking_back_can_be_taken_back(manager, tmp_path):
     f = tmp_path / "a.txt"
     f.write_text("before\n")
     write(f, "after\n")
-    turn = file_history.turn_id(manager)
+    turn = current_turn(manager)
     file_history.take_back(manager.logdir, turn)
     (back,) = [
         p.name
@@ -101,7 +106,7 @@ def test_append_is_kept(manager, tmp_path, monkeypatch):
     f.write_text("line\n")
     monkeypatch.chdir(tmp_path)
     list(execute_append_impl("more\n", f))
-    file_history.take_back(manager.logdir, file_history.turn_id(manager))
+    file_history.take_back(manager.logdir, current_turn(manager))
     assert f.read_text() == "line\n"
 
 
@@ -121,7 +126,7 @@ def test_large_files_are_named_but_not_kept(manager, tmp_path, monkeypatch):
     f = tmp_path / "big.txt"
     f.write_text("0123456789\n")
     write(f, "small\n")
-    turn = file_history.turn_id(manager)
+    turn = current_turn(manager)
     found = file_history.changes(manager.logdir, turn)
     assert found is not None and found.not_kept == [f.resolve()]
     file_history.take_back(manager.logdir, turn)
@@ -153,7 +158,8 @@ def test_undo_names_the_files_without_a_terminal(
     cmd_undo(CommandContext(args=["2"], full_args="2", manager=manager))
     out = capsys.readouterr().out
     assert str(f.resolve()) in out
-    assert "not taken back" in out
+    assert "were not taken back" in out
+    assert "run /undo" not in out  # the turn is gone, a second /undo can't reach it
     assert f.read_text() == "after\n"
 
 
@@ -178,9 +184,12 @@ def test_undo_of_part_of_a_turn_leaves_its_files(
 
     monkeypatch.setattr("sys.stdin.isatty", lambda: True)
     asked: list[str] = []
-    monkeypatch.setattr(
-        "gptme.util.prompt.prompt_alert", lambda q: asked.append(q) or "y"
-    )
+
+    def answer(question):
+        asked.append(question)
+        return "y"
+
+    monkeypatch.setattr("gptme.util.prompt.prompt_alert", answer)
     f = tmp_path / "a.txt"
     f.write_text("before\n")
     manager.append(Message("assistant", "saving"))
@@ -203,7 +212,7 @@ def test_a_failed_write_leaves_no_record(manager, tmp_path, monkeypatch):
     f.write_text("before\n")
     with pytest.raises(ValueError, match="refused"):
         write(f, "after\n")
-    turn = file_history.turn_id(manager)
+    turn = current_turn(manager)
     assert turn is not None
     assert file_history.changes(manager.logdir, turn) is None
 
@@ -227,7 +236,7 @@ def test_take_back_restores_the_exact_bytes(manager, tmp_path):
     original = "Grüße\r\nzweite\r\n".encode("latin-1")
     f.write_bytes(original)
     write(f, "replaced\n")
-    file_history.take_back(manager.logdir, file_history.turn_id(manager))
+    file_history.take_back(manager.logdir, current_turn(manager))
     assert f.read_bytes() == original
 
 
@@ -236,7 +245,7 @@ def test_a_file_that_cannot_be_written_back_is_reported(manager, tmp_path):
     f.write_text("before\n")
     write(f, "after\n")
     os.link(f, tmp_path / "alias.txt")  # hard links are refused on Linux
-    done = file_history.take_back(manager.logdir, file_history.turn_id(manager))
+    done = file_history.take_back(manager.logdir, current_turn(manager))
     if os.name == "posix" and sys.platform != "darwin":
         assert done.failed == [f.resolve()]
         assert f.read_text() == "after\n"
@@ -260,7 +269,7 @@ def test_the_turn_survives_a_restart(manager, tmp_path):
     manager.write()
     reloaded = LogManager.load(manager.logdir, lock=False)
     turn = file_history.turn_id(reloaded)
-    assert turn == file_history.turn_id(manager)
+    assert turn == current_turn(manager)
     assert file_history.changes(reloaded.logdir, turn) is not None
 
 
@@ -271,6 +280,76 @@ def test_a_link_stays_a_link(manager, tmp_path):
     link = tmp_path / "link.txt"
     link.symlink_to(target)
     write(link, "after\n")
-    file_history.take_back(manager.logdir, file_history.turn_id(manager))
+    file_history.take_back(manager.logdir, current_turn(manager))
     assert link.is_symlink()
     assert target.read_text() == "before\n"
+
+
+def test_a_native_tool_call_names_its_command(manager):
+    from gptme.tools.base import get_tool_format, set_tool_format
+
+    before = get_tool_format()
+    set_tool_format("tool")
+    try:
+        manager.append(
+            Message("assistant", '@shell(c1): {"command": "sed -i s/a/b/ notes.txt"}')
+        )
+        manager.append(Message("assistant", '@ipython(c2): {"code": "open(1)"}'))
+        turn = current_turn(manager)
+        assert file_history.commands_in_turn(manager.log.messages, turn) == [
+            "sed -i s/a/b/ notes.txt",
+            "open(1)",
+        ]
+    finally:
+        set_tool_format(before)
+
+
+def test_a_write_after_taking_back_is_kept_again(manager, tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_text("before\n")
+    write(f, "one\n")
+    turn = current_turn(manager)
+    file_history.take_back(manager.logdir, turn)
+    write(f, "two\n")  # the same turn goes on
+
+    found = file_history.changes(manager.logdir, turn)
+    assert found is not None and found.changed == [f.resolve()]
+    file_history.take_back(manager.logdir, turn)
+    assert f.read_text() == "before\n"
+
+
+def test_one_unreadable_file_loses_no_records(manager, tmp_path):
+    first, second, third = (tmp_path / n for n in ("a.txt", "b.txt", "c.txt"))
+    for f in (first, second, third):
+        f.write_text("before\n")
+        write(f, "after\n")
+    second.unlink()
+    second.mkdir()  # reading it now fails
+    turn = current_turn(manager)
+
+    done = file_history.take_back(manager.logdir, turn)
+    assert done.failed == [second.resolve()]
+    assert done.changed == [first.resolve(), third.resolve()]
+    history = manager.logdir / file_history.HISTORY_DIR
+    back = next(p.name for p in history.iterdir() if "-back-" in p.name)
+    assert file_history.take_back(manager.logdir, back).changed == done.changed
+    assert first.read_text() == "after\n"
+
+
+def test_the_size_limit_holds_within_a_turn(manager, tmp_path, monkeypatch):
+    monkeypatch.setattr(file_history, "MAX_CONVERSATION_BYTES", 3000)
+    old, big = tmp_path / "old.txt", tmp_path / "big.txt"
+    small = tmp_path / "small.txt"
+    old.write_text("o" * 2000)
+    write(old, "x")
+    first = current_turn(manager)
+    time.sleep(0.001)
+    manager.append(Message("user", "second"))
+    small.write_text("s")
+    big.write_text("b" * 2000)
+    write(small, "x")
+    write(big, "x")  # the second file of the turn goes over the limit
+
+    history = manager.logdir / file_history.HISTORY_DIR
+    assert [p.name for p in history.iterdir()] == [current_turn(manager)]
+    assert first != current_turn(manager)

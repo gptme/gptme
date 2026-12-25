@@ -254,7 +254,7 @@ def _offer_take_back(logdir: Path, turn: str) -> None:
     for path in found.not_kept:
         print(f"  changed {path} (too large, its earlier version was not kept)")
     if not sys.stdin.isatty():
-        print("Files were not taken back: run /undo in a terminal to take them back.")
+        print("Files were not taken back, because there is no terminal to ask in.")
         return
     if prompt_alert("Take the files back too? [y/N]") not in ("y", "yes"):
         return
@@ -265,8 +265,10 @@ def _offer_take_back(logdir: Path, turn: str) -> None:
     if done.changed_since:
         names = ", ".join(str(p) for p in done.changed_since)
         if prompt_alert(f"Changed since: {names}. Overwrite? [y/N]") in ("y", "yes"):
-            file_history.take_back(logdir, turn, force=True)
-            print(f"Took back {len(done.changed_since)} more.")
+            forced = file_history.take_back(logdir, turn, force=True)
+            print(f"Took back {len(forced.changed) + len(forced.created)} more.")
+            for path in forced.failed:
+                print(f"  could not write back {path}; it was left as it is")
 
 
 @command("clear", aliases=["cls"])

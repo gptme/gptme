@@ -89,15 +89,14 @@ def commands_in_turn(messages, turn: str) -> list[str]:
         if m.role == "user" and not is_message_command(m.content):
             current = m.timestamp.strftime("%Y%m%dT%H%M%S%f")
         elif m.role == "assistant" and current == turn:
-            found.extend(
-                ((use.content or "").strip().splitlines() or [""])[0][:80]
-                for use in ToolUse.iter_from_content(m.content)
-                if use.tool == "ipython"
-                or (
-                    use.tool in ("shell", "tmux")
-                    and is_mutating_shell_payload(use.content)
-                )
-            )
+            for use in ToolUse.iter_from_content(m.content):
+                if use.tool not in ("shell", "tmux", "ipython"):
+                    continue
+                # Native tool calls carry their input in kwargs, not content.
+                arg = "code" if use.tool == "ipython" else "command"
+                text = use.content or str((use.kwargs or {}).get(arg, ""))
+                if use.tool == "ipython" or is_mutating_shell_payload(text):
+                    found.append((text.strip().splitlines() or [""])[0][:80])
     return found
 
 
@@ -138,10 +137,9 @@ def before_write(path: Path) -> None:
             return
         path = path.resolve()
         key = str(path)
-        new_turn = not turn_dir.exists()
         turn_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         manifest = _load(turn_dir)
-        if key in manifest["files"]:
+        if key in manifest["files"] and not manifest["files"][key].get("taken_back"):
             return
         entry: dict = {"existed": path.exists(), "kept": True}
         if entry["existed"]:
@@ -155,8 +153,7 @@ def before_write(path: Path) -> None:
                 entry["blob"] = blob
         manifest["files"][key] = entry
         _save(turn_dir, manifest)
-        if new_turn:
-            prune(turn_dir.parent)
+        prune(turn_dir.parent, keep=(turn_dir,))
     except Exception as exc:  # keeping history must never stop a write
         logger.warning(f"Could not keep the earlier version of {path}: {exc}")
 
@@ -195,8 +192,11 @@ def after_write(path: Path) -> None:
         logger.warning(f"Could not record the change to {path}: {exc}")
 
 
-def prune(history: Path, now: float | None = None) -> None:
-    """Drop turns older than 14 days, then the oldest until under 200 MB."""
+def prune(history: Path, now: float | None = None, keep: tuple[Path, ...] = ()) -> None:
+    """Drop turns older than 14 days, then the oldest until under 200 MB.
+
+    The newest turn and those in ``keep`` are not dropped for their size.
+    """
     now = time.time() if now is None else now
     turns = sorted(p for p in history.iterdir() if p.is_dir())
     sizes = {}
@@ -207,8 +207,10 @@ def prune(history: Path, now: float | None = None) -> None:
         sizes[turn] = sum(f.stat().st_size for f in turn.iterdir())
     total = sum(sizes.values())
     for turn in sizes:  # oldest first; the newest turn always stays
-        if total <= MAX_CONVERSATION_BYTES or turn == turns[-1]:
+        if total <= MAX_CONVERSATION_BYTES:
             break
+        if turn == turns[-1] or turn in keep:
+            continue
         shutil.rmtree(turn, ignore_errors=True)
         total -= sizes[turn]
 
@@ -243,7 +245,11 @@ def changes(logdir: Path, turn: str) -> TurnChanges | None:
             result.not_kept.append(path)
             continue
         (result.changed if entry["existed"] else result.created).append(path)
-        if _hash(path) != entry.get("after"):
+        try:
+            same = _hash(path) == entry.get("after")
+        except OSError:
+            same = False
+        if not same:
             result.changed_since.append(path)
     return result if result.paths else None
 
@@ -270,29 +276,31 @@ def take_back(logdir: Path, turn: str, force: bool = False) -> TurnChanges:
         if not entry["kept"]:
             done.not_kept.append(path)
             continue
-        current = _hash(path)
-        if not force and current != entry.get("after"):
-            done.changed_since.append(path)
-            continue
-        undo: dict = {"existed": current is not None, "kept": True}
-        if current is not None:
-            undo["blob"] = hashlib.sha256(key.encode()).hexdigest()[:24]
-            shutil.copyfile(path, back_dir / undo["blob"])
-        if entry["existed"]:
-            data = (turn_dir / entry["blob"]).read_bytes()
-            try:
-                write_bytes_preserving_original(path, data)
-            except (OSError, ValueError) as exc:
-                logger.warning(f"Could not take back {path}: {exc}")
-                done.failed.append(path)
+        try:
+            current = _hash(path)
+            if not force and current != entry.get("after"):
+                done.changed_since.append(path)
                 continue
-            done.changed.append(path)
-        else:
-            path.unlink(missing_ok=True)
-            done.created.append(path)
-        undo["after"] = _hash(path)
+            undo: dict = {"existed": current is not None, "kept": True}
+            if current is not None:
+                undo["blob"] = hashlib.sha256(key.encode()).hexdigest()[:24]
+                shutil.copyfile(path, back_dir / undo["blob"])
+            if entry["existed"]:
+                data = (turn_dir / entry["blob"]).read_bytes()
+                write_bytes_preserving_original(path, data)
+            else:
+                path.unlink(missing_ok=True)
+            undo["after"] = _hash(path)
+        except (OSError, ValueError) as exc:
+            logger.warning(f"Could not take back {path}: {exc}")
+            done.failed.append(path)
+            continue
+        (done.changed if entry["existed"] else done.created).append(path)
         back["files"][key] = undo
         entry["taken_back"] = back_dir.name
+        # Saved per file: stopping halfway must not lose what was replaced.
+        _save(back_dir, back)
+        _save(turn_dir, manifest)
     _save(back_dir, back)
-    _save(turn_dir, manifest)
+    prune(turn_dir.parent, keep=(turn_dir, back_dir))
     return done
