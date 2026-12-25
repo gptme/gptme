@@ -724,14 +724,15 @@ class MemoryStore:
                     f"{path} changed since it was read, nothing deleted; try again"
                 )
             others = [e for e in entries if e.path != path]
-            same_name_remains = any(e.name == entry.name for e in others)
-            if not same_name_remains:
-                replaced = [e.name for e in others if e.superseded_by == entry.name]
-                if replaced:
-                    raise ValueError(
-                        f"{entry.name!r} replaced {', '.join(map(repr, replaced))}; "
-                        "delete the replaced memory first"
-                    )
+            twins = [e for e in others if e.name == entry.name]
+            same_name_remains = bool(twins)
+            replaced = [e.name for e in others if e.superseded_by == entry.name]
+            # A file of the same name takes over only if it lists what this one replaced.
+            if replaced and not any(set(replaced) <= set(e.supersedes) for e in twins):
+                raise ValueError(
+                    f"{entry.name!r} replaced {', '.join(map(repr, replaced))}; "
+                    "delete the replaced memory first"
+                )
             replacements: list[tuple[Path, str]] = []
             if not same_name_remains:
                 for i, other in enumerate(others):

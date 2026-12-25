@@ -286,6 +286,24 @@ def test_delete_unlinked_duplicate_allowed_when_namesake_replaced_other(roots):
     assert store.audit() == []
 
 
+def test_delete_replacement_refused_when_only_an_unlinked_namesake_would_remain(roots):
+    root = roots[0]
+    store = MemoryStore([MemoryRoot("explicit", root)])
+    store.save("old", "old note")
+    store.save("newer", "new note")
+    store.supersede("old", "newer")
+    twin = root / "twin.md"
+    twin.write_text(
+        "---\nname: newer\ndescription: unrelated\ntype: project\n---\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="replaced 'old'"):
+        store.delete(store.find_exact(str(root / "newer.md")))
+
+    assert (root / "newer.md").exists()
+
+
 def test_delete_matches_nfd_equivalent_unicode_name(roots):
     root = roots[0]
     store = MemoryStore([MemoryRoot("explicit", root)])
