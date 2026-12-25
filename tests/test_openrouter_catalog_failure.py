@@ -87,6 +87,13 @@ def test_repeated_failure_keeps_its_http_status(network) -> None:
         {"id": "a/bad", "pricing": {"prompt": None}},
         {"id": "a/bad", "pricing": {"prompt": "free"}},
         {"id": "a/bad", "architecture": None},
+        # json.loads turns 1e999 into inf, and int(inf) raises OverflowError.
+        {
+            "id": "a/bad",
+            "pricing": {"overrides": [{"min_prompt_tokens": float("inf")}]},
+        },
+        # An integer literal too large for float() raises OverflowError too.
+        {"id": "a/bad", "pricing": {"prompt": 10**400}},
         None,
     ],
 )

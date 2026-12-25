@@ -3535,7 +3535,13 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
         for model in raw_models:
             try:
                 models.append(openrouter_model_to_modelmeta(model, proxied=proxied))
-            except (AttributeError, KeyError, TypeError, ValueError) as e:
+            except (
+                AttributeError,
+                KeyError,
+                TypeError,
+                ValueError,
+                OverflowError,
+            ) as e:
                 # One entry we cannot read must not hide all the other models.
                 logger.debug(f"Skipping unreadable {provider} model {model!r}: {e}")
                 entry_error = e
