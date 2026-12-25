@@ -363,10 +363,13 @@ class TestRegister:
 )
 def test_options_are_parsed_by_the_provider_in_use(default, expected):
     """Not by a fixed Anthropic model, for which there may be no key."""
+    from gptme.config import Config, UserConfig
     from gptme.hooks.form_autodetect import _parse_options_with_llm
     from gptme.llm.models import get_model
 
     with (
+        # The developer's own config may name a summary model.
+        patch("gptme.config.get_config", return_value=Config(user=UserConfig())),
         patch(
             "gptme.llm.models.resolution.get_default_model",
             return_value=get_model(default),
