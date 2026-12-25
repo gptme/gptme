@@ -310,7 +310,12 @@ _HEDGE = re.compile(
     re.IGNORECASE,
 )
 # Common words that only do so close to the claim: "to check that the tests pass".
-_NEAR_HEDGE = re.compile(r"\b(?:no|to|so|before|after|when|can)\b", re.IGNORECASE)
+# So does an instruction, "check that the tests pass", but not "I confirm that they do".
+_NEAR_HEDGE = re.compile(
+    r"\b(?:no|to|so|before|after|when|can)\b"
+    r"|(?<!\bI )(?<!\bwe )\b(?:check|verify|confirm|see)\b",
+    re.IGNORECASE,
+)
 # "3 of 5 tests passed" and "4 tests pass, one fails" report the failure themselves.
 _PARTIAL_BEFORE = re.compile(r"(?<!\ball )\bof (?:the )?(?:\d+ )?$", re.IGNORECASE)
 _REST_FAILS = re.compile(

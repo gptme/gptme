@@ -5,7 +5,7 @@ from typing import Any, cast
 import pytest
 
 from gptme.message import Message, MessageMetadata
-from gptme.tools import init_tools
+from gptme.tools import get_tools, init_tools, set_tools
 from gptme.tools.base import get_tool_format, set_tool_format
 from gptme.util.unrun_results import (
     REMOVED_MARKER,
@@ -20,11 +20,12 @@ RESULT = "Ran command: `python test_a.py`\n\n```stdout\nOK\n```"
 
 @pytest.fixture(autouse=True)
 def _tools():
-    before = get_tool_format()
+    before, tools = get_tool_format(), get_tools()
     init_tools(allowlist=["shell", "save", "complete"])
     set_tool_format("markdown")
     yield
     set_tool_format(before)
+    set_tools(tools)
 
 
 @pytest.mark.parametrize(
@@ -229,6 +230,8 @@ def test_unbacked_test_claim_is_corrected(history):
         "After the fix, all tests pass.",
         "When I ran it again, all tests passed.",
         "The parser can now read empty files and all tests pass.",
+        "I confirm that all tests pass.",
+        "I checked that all tests pass.",
     ],
 )
 def test_common_words_far_from_a_claim_do_not_hide_it(reply):
@@ -267,6 +270,8 @@ def test_common_words_far_from_a_claim_do_not_hide_it(reply):
         ("No tests passed.", []),
         ("Once that is in, and the cache is cleared, check all tests pass.", []),
         ("Run `pytest` to check that the tests pass.", []),
+        ("Before calling this done, check that all tests pass.", []),
+        ("Next, run `pytest` and verify all tests pass.", []),
         ("3 of 5 tests passed; 2 still fail.", [ran("pytest", "2 failed", code=1)]),
         ("4 tests pass, but one fails.", [ran("pytest", "1 failed", code=1)]),
         ("All tests pass.", [ran("find t -name 'test_*.py' -exec pytest {} +", "ok")]),
