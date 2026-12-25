@@ -14,7 +14,7 @@ import pytest
 import tomlkit
 
 from gptme.config import ChatConfig, MCPConfig
-from gptme.llm.models import ModelMeta, get_default_model
+from gptme.llm.models import RECOMMENDED_MODELS, ModelMeta, get_default_model
 from gptme.llm.validate import ApiKeyValidationStatus
 from gptme.prompts import get_prompt
 from gptme.tools import get_toolchain
@@ -668,6 +668,111 @@ def stub_key_validation(
         "gptme.server.api_v2.validate_api_key_status",
         lambda api_key, provider, timeout=10: (validation_status, message),
     )
+    # A saved key also sets up the running server; don't keep a client with a fake key.
+    monkeypatch.setattr("gptme.llm.init_llm", lambda provider: None)
+    monkeypatch.setattr("gptme.server.api_v2.rebuild_client", lambda provider: None)
+
+
+@pytest.mark.parametrize(
+    ("sent", "expected"),
+    [
+        ({"model": "openai/gpt-5.6-terra"}, "openai/gpt-5.6-terra"),
+        ({}, "openai/" + RECOMMENDED_MODELS["openai"]),
+    ],
+)
+def test_v2_user_api_key_gives_a_keyless_server_its_provider(
+    tmp_path, monkeypatch, sent, expected
+):
+    """A server started without any key works after one is saved, without a restart."""
+    import gptme.config.user as user_mod
+    from gptme.llm.models.resolution import _default_model_var
+    from gptme.server.app import create_app
+    from gptme.server.session_models import SessionManager
+
+    monkeypatch.setattr(user_mod, "config_path", str(tmp_path / "config.toml"))
+    monkeypatch.setattr("gptme.config.core.reload_config", lambda: None)
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+    monkeypatch.setenv("MODEL", "")
+    monkeypatch.setenv("GPTME_DISABLE_AUTH", "true")
+    stub_key_validation(monkeypatch)
+    before = SessionManager._server_default_model_full
+    token = _default_model_var.set(None)
+    try:
+        client = create_app().test_client()
+        assert client.get("/api/v2").get_json()["provider_configured"] is False
+
+        response = client.post(
+            "/api/v2/user/api-key",
+            json={"provider": "openai", "api_key": "sk-test", **sent},
+        )
+        assert response.get_json()["restart_required"] is False
+
+        # Later requests arrive in a context of their own.
+        _default_model_var.set(None)
+        assert client.get("/api/v2").get_json()["provider_configured"] is True
+        assert client.application.config["SERVER_DEFAULT_MODEL"].full == expected
+    finally:
+        _default_model_var.reset(token)
+        SessionManager.set_server_default_model(before)
+
+
+@pytest.mark.parametrize("provider", ["deepseek", "anthropic"])
+def test_v2_user_api_key_replaces_the_key_in_use(
+    client: FlaskClient, tmp_path, monkeypatch, provider
+):
+    """Swapping a key must reach a client that was already built with the old one."""
+    import gptme.config.user as user_mod
+    from gptme.llm import llm_anthropic, llm_openai
+
+    monkeypatch.setattr(user_mod, "config_path", str(tmp_path / "config.toml"))
+    monkeypatch.setattr("gptme.config.core.reload_config", lambda: None)
+    monkeypatch.setenv(f"{provider.upper()}_API_KEY", "")
+    monkeypatch.setenv("LLM_PROXY_URL", "")
+    monkeypatch.setenv("LLM_PROXY_API_KEY", "")
+    monkeypatch.setattr(llm_openai, "clients", dict(llm_openai.clients))
+    monkeypatch.setattr(llm_anthropic, "_anthropic", None)
+    monkeypatch.setattr(llm_anthropic, "_is_proxy", False)
+
+    for key in ("sk-first", "sk-second"):
+        response = client.post(
+            "/api/v2/user/api-key",
+            json={"provider": provider, "api_key": key, "skip_validation": True},
+        )
+        assert response.get_json()["restart_required"] is False
+        used = (
+            llm_anthropic.get_client()
+            if provider == "anthropic"
+            else llm_openai.get_client(provider)
+        )
+        assert used is not None
+        assert used.api_key == key
+
+
+def test_v2_user_api_key_says_when_a_restart_is_needed(
+    client: FlaskClient, tmp_path, monkeypatch
+):
+    import gptme.config.user as user_mod
+
+    monkeypatch.setattr(user_mod, "config_path", str(tmp_path / "config.toml"))
+    monkeypatch.setattr("gptme.config.core.reload_config", lambda: None)
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+    monkeypatch.setenv("MODEL", "")
+    stub_key_validation(monkeypatch)
+
+    def fail(provider):
+        raise RuntimeError("no client")
+
+    monkeypatch.setattr("gptme.llm.init_llm", fail)
+    response = client.post(
+        "/api/v2/user/api-key",
+        json={
+            "provider": "openai",
+            "api_key": "sk-test",
+            "model": "openai/gpt-5.6-terra",
+        },
+    )
+    assert response.status_code == 200
+    assert response.get_json()["restart_required"] is True
 
 
 def test_v2_user_api_key_persists_env_entry(client: FlaskClient, tmp_path, monkeypatch):

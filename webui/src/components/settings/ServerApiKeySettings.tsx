@@ -4,6 +4,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useApi } from '@/contexts/ApiContext';
 import { useModels } from '@/hooks/useModels';
+import { bumpProviderStatusVersion } from '@/stores/setupWizard';
 import { useUserSettings, type UserSettingsProviderSource } from '@/hooks/useUserSettings';
 import {
   API_KEY_PROVIDER_METADATA,
@@ -102,6 +103,8 @@ export function ServerApiKeySettings() {
       const result = data as SaveApiKeyResponse | null;
       setApiKey('');
       refetchSettings();
+      // The start page and the model picker ask the server again.
+      bumpProviderStatusVersion();
       toast.success(
         result?.restart_required === false
           ? 'API key saved.'

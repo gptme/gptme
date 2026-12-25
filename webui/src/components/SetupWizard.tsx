@@ -195,6 +195,9 @@ export function SetupWizard() {
   const isRemoteOnlyTauri = isTauri && managesLocalServer === false;
   const isDeterminingTauriMode = isTauri && isLoadingTauriStatus;
   const canManageApiKeyInApp = isTauri && managesLocalServer === true;
+  const isLocalServer = isLocalApiBaseUrl(connectionConfig.baseUrl);
+  // The server applies a saved key without a restart, so a browser can offer the form too.
+  const canEnterApiKey = canManageApiKeyInApp || isLocalServer;
   const [remoteBaseUrl, setRemoteBaseUrl] = useState(
     connectionConfig.baseUrl === 'http://127.0.0.1:5700' ? '' : connectionConfig.baseUrl
   );
@@ -299,14 +302,14 @@ export function SetupWizard() {
   );
 
   useEffect(() => {
-    if (step !== 'provider' || !canManageApiKeyInApp) {
+    if (step !== 'provider' || !canEnterApiKey) {
       return;
     }
     void fetchAvailableModels();
-  }, [canManageApiKeyInApp, fetchAvailableModels, step]);
+  }, [canEnterApiKey, fetchAvailableModels, step]);
 
   useEffect(() => {
-    if (step !== 'provider' || !canManageApiKeyInApp) {
+    if (step !== 'provider' || !canEnterApiKey) {
       return;
     }
     if (providerModels.length === 0) {
@@ -318,7 +321,7 @@ export function SetupWizard() {
     setApiKeyModel((current) =>
       providerModels.some((model) => model.id === current) ? current : preferredModel.id
     );
-  }, [canManageApiKeyInApp, providerModels, recommendedModels, step]);
+  }, [canEnterApiKey, providerModels, recommendedModels, step]);
 
   // Fetch /api/v2, check provider_configured, then advance to 'provider' or 'complete'.
   const checkProviderAndAdvance = useCallback(
@@ -588,8 +591,8 @@ export function SetupWizard() {
     }
   };
 
-  // Save the user's API key through the server surface, then use the Tauri
-  // shell only for the desktop-specific restart of the managed sidecar.
+  // Save the user's API key through the server surface. The desktop app then
+  // restarts its managed sidecar; any other server applies the key by itself.
   const handleSaveApiKey = async () => {
     const trimmed = apiKey.trim();
     if (!trimmed) {
@@ -612,6 +615,16 @@ export function SetupWizard() {
         // The save succeeds, so we proceed to the completion step — surface the
         // unverified-key notice as a toast so it is not hidden by that transition.
         toast.warning(warning);
+      }
+      if (!canManageApiKeyInApp) {
+        setApiKey('');
+        if (await checkProviderConfigured()) {
+          completeSetup();
+          setStep('complete');
+        } else {
+          setApiKeyError('The key is saved. Restart gptme-server to start using it.');
+        }
+        return;
       }
       try {
         await invokeTauri('stop_server');
@@ -767,8 +780,6 @@ export function SetupWizard() {
 
   // OAuth opens a browser on the server host, so this UI is only safe when the
   // API is loopback — not a remote URL that happens to contain "localhost".
-  const isLocalServer = isLocalApiBaseUrl(connectionConfig.baseUrl);
-
   const handleCloudLogin = async () => {
     // Open the cloud auth URL — the deep-link flow (gptme://) or URL fragment
     // will handle the callback and connect automatically.
@@ -1234,10 +1245,12 @@ export function SetupWizard() {
               </div>
               <div className="rounded-lg border bg-muted/40 p-4 text-sm">
                 <p className="font-medium">Bring your own API key</p>
-                {canManageApiKeyInApp ? (
+                {canEnterApiKey ? (
                   <div className="mt-3 flex flex-col gap-3">
                     <p className="text-muted-foreground">
-                      Paste an API key and we&apos;ll save it and restart the server.
+                      {canManageApiKeyInApp
+                        ? "Paste an API key and we'll save it and restart the server."
+                        : 'Paste an API key. It is saved in the config of your gptme server.'}
                     </p>
                     <div className="flex flex-col gap-2">
                       <Label htmlFor="setup-api-key-provider">Provider</Label>
@@ -1277,7 +1290,7 @@ export function SetupWizard() {
                         )}
                       </select>
                       <p className="text-xs text-muted-foreground">
-                        Pick the model gptme should use after restart.
+                        The model gptme uses for new chats.
                       </p>
                       {modelsError && (
                         <p className="text-xs text-destructive">
@@ -1320,7 +1333,11 @@ export function SetupWizard() {
                       onClick={() => void handleSaveApiKey()}
                       disabled={apiKeySaving || apiKey.trim().length === 0}
                     >
-                      {apiKeySaving ? 'Saving…' : 'Save and restart server'}
+                      {apiKeySaving
+                        ? 'Saving…'
+                        : canManageApiKeyInApp
+                          ? 'Save and restart server'
+                          : 'Save API key'}
                     </Button>
                   </div>
                 ) : (
@@ -1361,10 +1378,10 @@ export function SetupWizard() {
                 .{' '}
                 {canManageApiKeyInApp
                   ? 'Saving a key restarts the server automatically.'
-                  : 'Then restart the server and check again.'}
+                  : !canEnterApiKey && 'Then restart the server and check again.'}
               </p>
             </div>
-            {(canManageApiKeyInApp || isLocalServer) && (
+            {canEnterApiKey && (
               <div className="rounded-lg border bg-muted/40 p-4 text-sm">
                 <p className="font-medium">Use a subscription</p>
                 <p className="mt-1 text-muted-foreground">

@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ServerApiKeySettings } from '../ServerApiKeySettings';
+import { setupWizard$ } from '@/stores/setupWizard';
 
 const mockSuccess = jest.fn();
 const mockError = jest.fn();
@@ -124,6 +125,7 @@ describe('ServerApiKeySettings', () => {
       }),
     });
 
+    const statusVersion = setupWizard$.providerStatusVersion.get();
     render(<ServerApiKeySettings />);
 
     fireEvent.change(screen.getByLabelText(/api key/i), {
@@ -148,6 +150,8 @@ describe('ServerApiKeySettings', () => {
 
     expect(mockSuccess).toHaveBeenCalledWith('API key saved. Restart the server to apply it.');
     expect(mockRefetch).toHaveBeenCalled();
+    // Lets the start page drop "Provider setup required".
+    expect(setupWizard$.providerStatusVersion.get()).toBe(statusVersion + 1);
   });
 
   it('shows configured provider source details', () => {

@@ -241,6 +241,21 @@ def init_llm(provider: Provider):
         logger.debug(f"Provider {provider} already initialized or unknown")
 
 
+def rebuild_client(provider: Provider) -> None:
+    """Build the client of a provider with an API key anew, after its key changed.
+
+    ``init_llm`` keeps an existing client, and with it the old key.
+    """
+    if provider == "anthropic":
+        from .llm_anthropic import init as init_anthropic
+
+        init_anthropic(get_config())
+    else:
+        from .llm_openai import init as init_openai
+
+        init_openai(provider, get_config())
+
+
 def _get_agent_name(config: Config) -> str | None:
     agent_config = config.chat and config.chat.agent_config
     return agent_config.name if agent_config and agent_config.name else None

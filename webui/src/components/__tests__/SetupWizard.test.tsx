@@ -1227,7 +1227,8 @@ describe('SetupWizard', () => {
     expect(
       screen.queryByRole('heading', { name: /configure a provider/i })
     ).not.toBeInTheDocument();
-    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const statusChecks = mockFetch.mock.calls.filter(([url]) => String(url).endsWith('/api/v2'));
+    expect(statusChecks).toHaveLength(1);
   });
 
   it('supports cloud setup on remote-only tauri builds', async () => {
@@ -1662,6 +1663,45 @@ describe('SetupWizard', () => {
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: /you're all set/i })).toBeInTheDocument();
     });
+  });
+
+  it.each([
+    { name: 'finishes when the server uses the key at once', applied: true },
+    { name: 'asks for a restart when an older server does not', applied: false },
+  ])('saves an API key from the browser and $name', async ({ applied }) => {
+    let saved = false;
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url.endsWith('/api/v2/user/api-key')) saved = true;
+      return {
+        ok: true,
+        status: 200,
+        json: async () =>
+          url.endsWith('/api/v2/models')
+            ? { models: [], recommended: [] }
+            : { status: 'ok', provider_configured: saved && applied },
+      };
+    });
+    isConnected$.set(true);
+    setupWizard$.step.set('provider');
+    setupWizard$.open.set(true);
+    render(
+      <SettingsProvider>
+        <SetupWizard />
+      </SettingsProvider>
+    );
+
+    fireEvent.change(await screen.findByLabelText(/api key/i), {
+      target: { value: 'sk-ant-test-key' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^save api key$/i }));
+
+    if (applied) {
+      expect(await screen.findByRole('heading', { name: /you're all set/i })).toBeInTheDocument();
+    } else {
+      expect(await screen.findByText(/restart gptme-server/i)).toBeInTheDocument();
+    }
+    expect(saved).toBe(true);
+    expect(mockInvokeTauri).not.toHaveBeenCalled();
   });
 
   it('saves an API key when pressing Enter in the API key field', async () => {
