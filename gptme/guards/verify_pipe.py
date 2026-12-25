@@ -1,0 +1,325 @@
+"""Rule denying pipelines that mask a failure before publishing or claiming.
+
+Ported from gptme-contrib's ``verify-pipe-before-commit-guard.py``. A shell
+pipeline exits with the status of its last stage, and shells run without
+``pipefail`` by default. In ``pytest -q | tail -1 && git commit -m x`` the
+``&&`` sees ``tail``'s exit 0, so the commit lands even when pytest is red.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import TYPE_CHECKING, Literal
+
+from .shell import Pipeline, Word, split_pipelines
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+RULE = "verify-pipe"
+
+Stage = tuple[Word, ...]
+SetEffect = Literal["on", "off"] | None
+
+# Non-final stages whose failure does not need to gate a later publication.
+_BENIGN_PRODUCERS = frozenset(
+    {
+        "echo", "printf", "cat", "head", "tail", "wc", "sort", "uniq", "cut",
+        "tr", "grep", "egrep", "fgrep", "rg", "ls", "column", "nl", "tee",
+        "true", "yes",
+    },
+)  # fmt: skip
+_GIT_READ_ONLY = frozenset(
+    {
+        "status", "diff", "log", "show", "rev-parse", "branch", "ls-files",
+        "describe", "shortlog", "blame",
+    },
+)  # fmt: skip
+
+_GATED_SCRIPTS = frozenset({"git-safe-commit", "git-safe-push-master"})
+_GIT_GATED = frozenset({"commit", "push"})
+_GH_PR_GATED = frozenset({"create", "merge"})
+_CLAIM_SCRIPTS = frozenset({"claim-cascade-task.py", "claim-github-issue.py"})
+
+_KEYWORDS = frozenset(
+    {
+        "if", "then", "elif", "else", "fi", "while", "until", "do", "done",
+        "for", "case", "esac", "select", "function", "coproc", "{", "}", "!", "time",
+        "[[", "]]",
+    },
+)  # fmt: skip
+_NESTED_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "eval"})
+# These can invoke a builtin in the parent shell. Do not retain a proof across
+# indirection, even when the wrapped command looks harmless.
+_OPTION_STATE_COMMANDS = frozenset(
+    {"shopt", "source", ".", "command", "builtin", "eval"}
+)
+_ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+
+# Conservative text screen for commands that could publish or claim. Quote and
+# escape characters are removed so fragmented spellings (g"it" pu''sh) match.
+_RELEVANT_RE = re.compile(
+    r"(?<![\w.\-])(?:commit|push|work-claim|git-safe-commit|git-safe-push-master"
+    r"|claim-cascade-task\.py|claim-github-issue\.py|seed-idea-backlog\.py)(?![\w\-])"
+    r"|(?<![\w.\-])gh(?![\w.\-]).*(?<![\w.\-])pr(?![\w.\-])"
+    r"|(?<![\w.\-])git(?![\w.\-]).*\$",
+    re.DOTALL,
+)
+
+MASKED_REASON = (
+    "Blocked: a pipeline can hide a failed verification or work claim before a "
+    "later commit, push or pr create/merge in this command (a pipeline exits "
+    "with its last stage's status). Run the check in its own Bash call and read "
+    "the result, redirect it to a file instead of piping it, or start the "
+    "command with `set -o pipefail;` AND connect the check to every later "
+    "publication or action with only `&&` (not `;`, newline or `||`)."
+)
+UNSUPPORTED_REASON = (
+    "Blocked: this command combines a pipe with a commit, push, pr create/merge "
+    "or work claim using shell syntax the guard cannot verify (background &, "
+    "grouping, subshells, substitutions, heredocs, keywords such as if/for, or "
+    "a nested shell). Split it into separate Bash calls."
+)
+
+
+def _could_be_relevant(command: str) -> bool:
+    normalized = command.replace("\\\n", "").translate(str.maketrans("", "", "'\"\\"))
+    return _RELEVANT_RE.search(normalized) is not None
+
+
+def _has_pipe(command: str) -> bool:
+    return re.search(r"(?<!\|)\|(?!\|)", command) is not None
+
+
+def _basename(word: Word) -> str:
+    return word.value.rsplit("/", 1)[-1]
+
+
+def _is_assignment(word: Word) -> bool:
+    first = word.fragments[0] if word.fragments else None
+    return (
+        first is not None
+        and first.kind == "unquoted"
+        and bool(_ASSIGNMENT_RE.match(first.text))
+    )
+
+
+def _head_index(stage: Stage) -> int:
+    lead = 0
+    while lead < len(stage) and _is_assignment(stage[lead]):
+        lead += 1
+    return lead
+
+
+def _is_benign(stage: Stage) -> bool:
+    """True only for a bare allowlisted producer with no wrapper or assignment."""
+    head = stage[0]
+    if head.dynamic or "/" in head.value or _is_assignment(head):
+        return False
+    # Quiet/search and ordering-check modes use exit status as their output.
+    if head.value in {"grep", "egrep", "fgrep", "rg", "sort"}:
+        short = "cC" if head.value == "sort" else "q"
+        long = ("--check",) if head.value == "sort" else ("--quiet", "--silent")
+        if any(
+            word.dynamic
+            or (
+                word.value.startswith("--")
+                and word.value != "--"
+                and any(flag.startswith(word.value.split("=", 1)[0]) for flag in long)
+            )
+            or (
+                word.value.startswith("-")
+                and not word.value.startswith("--")
+                and any(flag in word.value[1:] for flag in short)
+            )
+            for word in stage[1:]
+        ):
+            return False
+    if head.value in _BENIGN_PRODUCERS:
+        return True
+    # Diff can be a verification rather than just an output producer.
+    if head.value == "git" and any(
+        word.dynamic
+        or (
+            word.value.startswith("--")
+            and word.value != "--"
+            and any(
+                flag.startswith(word.value.split("=", 1)[0])
+                for flag in (
+                    "--check",
+                    "--exit-code",
+                    "--quiet",
+                    "--no-index",
+                    "--verify",
+                    "--error-unmatch",
+                )
+            )
+        )
+        for word in stage[2:]
+    ):
+        return False
+    # ``git <read-only subcommand>`` with no global options before it.
+    return (
+        head.value == "git"
+        and len(stage) > 1
+        and not stage[1].dynamic
+        and stage[1].value in _GIT_READ_ONLY
+    )
+
+
+def _is_gated(stage: Stage) -> bool:
+    values = {word.value for word in stage}
+    bases = {_basename(word) for word in stage}
+    if bases & _GATED_SCRIPTS:
+        return True
+    gitlike = "git" in bases or any(word.dynamic for word in stage)
+    if gitlike and (
+        values & _GIT_GATED or ("git" in bases and any(word.dynamic for word in stage))
+    ):
+        return True
+    return "gh" in bases and "pr" in values and bool(values & _GH_PR_GATED)
+
+
+def _is_claim(stage: Stage) -> bool:
+    for i, word in enumerate(stage):
+        base = _basename(word)
+        if word.value == "work-claim" or base in _CLAIM_SCRIPTS:
+            return True
+        if base == "seed-idea-backlog.py" and any(
+            w.value == "--claim" for w in stage[i + 1 :]
+        ):
+            return True
+    return False
+
+
+def _outside_grammar(stage: Stage) -> bool:
+    """Refuse keywords and possible shell/trap invocations, including data words."""
+    lead = _head_index(stage)
+    if lead < len(stage) and stage[lead].value in _KEYWORDS:
+        return True
+    # Nested publication text and persistent traps are not modelled.
+    return any(_basename(word) in _NESTED_SHELLS | {"trap"} for word in stage)
+
+
+def _set_effect(pipeline: Pipeline) -> SetEffect | Literal["unknown"]:
+    """How a pipeline changes the parent shell's ``pipefail`` option."""
+    if len(pipeline.stages) != 1:
+        # lastpipe can run the final stage in the parent. Never grant a proof
+        # from a pipeline, and invalidate it if that stage could change options.
+        last = Pipeline((pipeline.stages[-1],), "", pipeline.has_redirections)
+        return "unknown" if _set_effect(last) is not None else None
+    stage = pipeline.stages[0]
+    lead = _head_index(stage)
+    if lead == len(stage):
+        return None
+    head = stage[lead]
+    if head.dynamic or _basename(head) in _OPTION_STATE_COMMANDS:
+        return "unknown"
+    if head.value != "set":
+        return None
+    # Opening/duplicating a redirection can fail before the builtin runs.
+    if pipeline.has_redirections or lead or any(word.dynamic for word in stage):
+        return "unknown"
+    effect: SetEffect = None
+    args = [word.value for word in stage[1:]]
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in ("--", "-"):
+            break
+        if len(arg) > 1 and arg[0] in "-+" and arg[1:].isalpha():
+            # Bash rejects an unknown flag before processing later options.
+            if not set(arg[1:]) <= set("abefhkmnoptuvxBCEHPT"):
+                return "unknown"
+            if "o" in arg[1:]:
+                if not arg.endswith("o") or i + 1 >= len(args):
+                    return "unknown"
+                i += 1
+                if args[i] != "pipefail":
+                    return "unknown"  # do not guess whether another option is valid
+                effect = "on" if arg[0] == "-" else "off"
+        else:
+            if arg.startswith(("-", "+")):
+                return "unknown"  # invalid option, not a positional parameter
+            break  # the first non-option word starts the positional parameters
+        i += 1
+    return effect
+
+
+def _pipefail_before(pipelines: Sequence[Pipeline]) -> list[bool]:
+    """Whether ``pipefail`` is proven on when each pipeline runs."""
+    proven_after_list = False  # state carried across ``;``/newline boundaries
+    result: list[bool] = []
+    i = 0
+    while i < len(pipelines):
+        # One and-or list: pipelines joined by && / ||.
+        j = i
+        while pipelines[j].separator in ("&&", "||") and j + 1 < len(pipelines):
+            j += 1
+        base = proven_after_list  # set before this list, or by its first member
+        conditional = False  # a later set reached only through &&
+        pure_and = True  # every operator before the current member is &&
+        cleared = False  # pipefail may have been turned off in this list
+        for k in range(i, j + 1):
+            result.append((not cleared and base) or (conditional and pure_and))
+            effect = _set_effect(pipelines[k])
+            if effect in ("off", "unknown"):
+                conditional = False
+                cleared = True
+                proven_after_list = False
+            elif effect == "on":
+                if k == i:
+                    base = proven_after_list = True
+                elif pure_and:
+                    conditional = True
+            if pipelines[k].separator != "&&":
+                pure_and = False
+        i = j + 1
+    return result
+
+
+def evaluate(command: str) -> str | None:
+    """Return a generic deny reason for *command*, or None to allow it."""
+    if not _could_be_relevant(command):
+        return None
+    try:
+        pipelines = split_pipelines(command, redirects=True)
+    except Exception:
+        # Unsupported syntax or a tokenizer fault: without a pipe nothing can be
+        # masked; with one, refuse rather than recover order from flat text.
+        return UNSUPPORTED_REASON if _has_pipe(command) else None
+
+    stages = [stage for pipeline in pipelines for stage in pipeline.stages]
+    if _has_pipe(command) and any(_outside_grammar(stage) for stage in stages):
+        return UNSUPPORTED_REASON
+
+    pipefail = _pipefail_before(pipelines)
+    for idx, pipeline in enumerate(pipelines):
+        if len(pipeline.stages) < 2:
+            continue
+        gated = [_is_gated(stage) for stage in pipeline.stages]
+        if sum(gated) > 1 or (
+            any(gated)
+            and any(
+                not g and not _is_benign(stage)
+                for g, stage in zip(gated, pipeline.stages, strict=True)
+            )
+        ):
+            return MASKED_REASON
+        producers = pipeline.stages[:-1]
+        # Pipefail propagates failure, but only a pure && path makes the later
+        # action depend on that status. Once a list boundary/|| is crossed,
+        # conservatively treat all later stages as independent of this check.
+        success_chain = pipefail[idx]
+        later: list[Stage] = []
+        for following in range(idx + 1, len(pipelines)):
+            success_chain = success_chain and pipelines[following - 1].separator == "&&"
+            if not success_chain:
+                later.extend(pipelines[following].stages)
+        if later and any(_is_claim(stage) for stage in producers):
+            return MASKED_REASON
+        if any(not _is_benign(stage) for stage in producers) and any(
+            _is_gated(stage) for stage in later
+        ):
+            return MASKED_REASON
+    return None

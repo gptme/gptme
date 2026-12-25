@@ -24,7 +24,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from . import _credential_output, denylist, gh, secret_path, tmux
+from . import (
+    _credential_output,
+    credential_read,
+    denylist,
+    gh,
+    secret_path,
+    tmux,
+    verify_pipe,
+)
 
 __all__ = ["ALLOW", "Decision", "Rule", "check", "register_rule"]
 
@@ -99,9 +107,25 @@ def _gh_rule(command: str, cwd: Path, env: Mapping[str, str]) -> Decision | None
     return Decision("deny", reason, "gh-body-quoting") if reason else None
 
 
+def _credential_read_rule(
+    command: str, cwd: Path, env: Mapping[str, str]
+) -> Decision | None:
+    reason = credential_read.evaluate(command, str(cwd), env)
+    return Decision("deny", reason, credential_read.RULE) if reason else None
+
+
+def _verify_pipe_rule(
+    command: str, cwd: Path, env: Mapping[str, str]
+) -> Decision | None:
+    reason = verify_pipe.evaluate(command)
+    return Decision("deny", reason, verify_pipe.RULE) if reason else None
+
+
 register_rule("shell-denylist", _denylist_rule)
 register_rule("credential-output", _credential_output_rule)
 register_rule("secret-path", _secret_path_rule)
+register_rule("credential-read", _credential_read_rule)
+register_rule("verify-pipe", _verify_pipe_rule)
 register_rule("tmux-server", _tmux_rule)
 register_rule("gh-quoting", _gh_rule)
 
