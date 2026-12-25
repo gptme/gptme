@@ -174,6 +174,20 @@ def test_ended_session_does_not_resolve_to_a_longer_name(
     assert "gptme_20" not in tmux.get_sessions()
 
 
+def test_inspect_pane_shorthand_stays_in_the_gptme_namespace(
+    panes: dict[str, str],
+) -> None:
+    """``inspect-pane 2`` means gptme_2, not a session whose name starts with 2."""
+    tmux.subprocess.run(
+        ["tmux", "new-session", "-d", "-s", "20", "echo FOREIGN_PANE; cat"],
+        check=True,
+    )
+    wait_for("20:", "FOREIGN_PANE")
+
+    assert "FOREIGN_PANE" not in tmux.inspect_pane("2").content
+    assert tmux.inspect_pane("1").content == tmux.inspect_pane("gptme_1").content
+
+
 @pytest.mark.parametrize("target", ["1", "gptme_1", "gptme_1:0", "gptme_1:0.0"])
 def test_session_window_and_pane_targets_still_resolve(
     panes: dict[str, str], target: str

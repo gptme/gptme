@@ -509,6 +509,10 @@ def inspect_pane(pane_id: str, logdir: Path | None = None) -> Message:
     Returns:
         Message with pane content (truncated if too long)
     """
+    if not (
+        pane_id.startswith("%") and pane_id[1:].isdigit()
+    ) and not pane_id.startswith("gptme_"):
+        pane_id = f"gptme_{pane_id}"
     content = _capture_pane(pane_id)
 
     # Truncate if content is too long to prevent context overflow
