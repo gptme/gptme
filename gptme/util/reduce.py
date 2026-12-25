@@ -12,6 +12,7 @@ from typing import Literal
 from ..codeblock import Codeblock
 from ..message import Message, len_tokens
 from . import console
+from .tokens import tokenizer_loaded
 
 logger = logging.getLogger(__name__)
 
@@ -445,36 +446,44 @@ def limit_log(log: list[Message]) -> list[Message]:
     # critical path of the first request. The byte bound (see _utf8_bound) is
     # used only to *prove* that a candidate fits; when it cannot, we count
     # exactly against the exact budget, so the selection is identical to
-    # counting every time.
+    # counting every time. The count is a running sum: recounting the whole
+    # tail for each message is quadratic in long conversations.
     always_msgs = initial_system_msgs + extra_pinned
     # Lower bound on the tail budget: real always-tokens <= always-bytes.
     tail_budget_lb = _tail_budget(_utf8_bound(always_msgs))
     tail_budget: int | None = None
 
-    def _exceeds_tail_budget(candidate: list[Message], candidate_bytes: int) -> bool:
-        nonlocal tail_budget
-        if candidate_bytes <= tail_budget_lb:
-            return False  # tokens <= bytes <= lower bound of the budget
-        if tail_budget is None:
-            always_tokens = len_tokens(always_msgs, model.model)
-            tail_budget = _tail_budget(always_tokens)
-        return len_tokens(candidate, model.model) > tail_budget
-
     # Pick the non-pinned messages in latest-first order within the remaining budget.
     msgs: list[Message] = []
     msgs_bytes = 0
+    msgs_tokens = 0  # kept once msgs_bytes no longer proves a fit
+    exact = False  # whether msgs_tokens is free of estimates
     for msg in reversed(log_tail):
         if id(msg) in extra_pinned_ids:
             continue  # already included
         msgs.append(msg)
         msgs_bytes += _utf8_bound([msg])
-        if _exceeds_tail_budget(msgs, msgs_bytes):
+        if msgs_bytes <= tail_budget_lb:
+            continue  # tokens <= bytes <= lower bound of the budget
+        if tail_budget is None:
+            exact = tokenizer_loaded(model.model)
+            tail_budget = _tail_budget(len_tokens(always_msgs, model.model))
+            msgs_tokens = len_tokens(msgs, model.model)
+        else:
+            msgs_tokens += len_tokens(msg, model.model)
+        if not exact and tokenizer_loaded(model.model):
+            # The tokenizer arrived after counting began, maybe loaded by another
+            # thread, so earlier counts may be estimates. Those can be far too
+            # low; count again.
+            exact = True
+            tail_budget = _tail_budget(len_tokens(always_msgs, model.model))
+            msgs_tokens = len_tokens(msgs, model.model)
+        if msgs_tokens > tail_budget:
+            # Remove the message that put us over the limit. It is only ever
+            # more than one after such a recount.
+            while msgs and msgs_tokens > tail_budget:
+                msgs_tokens -= len_tokens(msgs.pop(), model.model)
             break
-
-    # Remove the message that put us over the limit
-    if _exceeds_tail_budget(msgs, msgs_bytes):
-        # skip the last message
-        msgs.pop()
 
     # Reconstruct in original log order, preserving initial + pinned + tail selection.
     kept_ids = (

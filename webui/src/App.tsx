@@ -10,15 +10,20 @@ import { EmbeddedContextProvider } from './contexts/EmbeddedContext';
 import { SettingsProvider } from './contexts/SettingsContext';
 import { lazy, Suspense, type FC } from 'react';
 import { CommandPalette } from './components/CommandPalette';
-import { ErrorBoundary } from './components/ErrorBoundary';
+import { ErrorBoundary, LazyPane } from './components/ErrorBoundary';
 import { ShortcutsDialog } from './components/ShortcutsDialog';
-import { SetupWizard } from './components/SetupWizard';
 import { ActiveVoiceCallBar } from './components/ActiveVoiceCallBar';
 import { appRoutes } from './appRoutes';
 import { ChatNavigationProvider } from './contexts/ChatNavigationContext';
+import Index from './pages/Index';
+
+// Most visits never show the wizard. The other overlays stay in the entry bundle:
+// they own keyboard shortcuts, and lazy-loading them saves only a few kB.
+const SetupWizard = lazy(() =>
+  import('./components/SetupWizard').then((m) => ({ default: m.SetupWizard }))
+);
 
 // Lazy-loaded route pages — code-split at route boundaries for smaller initial bundle
-const Index = lazy(() => import('./pages/Index'));
 const Tasks = lazy(() => import('./pages/Tasks'));
 const Skills = lazy(() => import('./pages/Skills'));
 const Workspace = lazy(() => import('./pages/Workspace'));
@@ -103,7 +108,10 @@ const App: FC = () => {
                           </Routes>
                         </Suspense>
                       </ErrorBoundary>
-                      <SetupWizard />
+                      {/* The fragment is deliberate: a `null` fallback is ignored. */}
+                      <LazyPane fallback={<></>}>
+                        <SetupWizard />
+                      </LazyPane>
                       <ActiveVoiceCallBar />
                       <CommandPalette />
                       <ShortcutsDialog />

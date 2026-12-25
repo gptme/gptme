@@ -311,3 +311,33 @@ def test_step_accepts_a_saved_relative_selection(
     else:
         assert response.status_code == 200, response.get_json()
     assert ChatConfig.from_logdir(get_logs_dir() / conv_id).tools == chat_config.tools
+
+
+def test_slash_command_sees_only_its_own_tools_on_a_reused_thread(monkeypatch):
+    # gptme/gptme#7239: init_tools only appends, so a request thread that served
+    # conversation A kept A's tools loaded for B's slash command.
+    from gptme.message import Message  # fmt: skip
+    from gptme.server import api_v2  # fmt: skip
+    from gptme.tools import clear_tools, get_tools  # fmt: skip
+
+    seen: list[list[str]] = []
+
+    def fake_handle_cmd(cmd, log, from_user=False):
+        seen.append(sorted(t.name for t in get_tools()))
+        yield Message("system", "ok")
+
+    monkeypatch.setattr(api_v2, "handle_cmd", fake_handle_cmd)
+
+    client = _client(None)
+    clear_tools()
+    for tools in (["shell"], ["read"]):
+        conv_id, resp = _put(client, {"config": {"chat": {"tools": tools}}})
+        assert resp.status_code == 200
+        resp = client.post(
+            f"/api/v2/conversations/{conv_id}",
+            json={"role": "user", "content": "/tools", "tools": tools},
+        )
+        assert resp.status_code == 200
+
+    # PUT may load tools on this thread too, so look only at the commands.
+    assert seen == [["shell"], ["read"]]

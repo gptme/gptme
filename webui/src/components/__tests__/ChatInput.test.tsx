@@ -22,6 +22,7 @@ type MockChatConfig = { chat: { model?: string; reasoning_effort?: string } } | 
 const mockConversation$ = observable<{
   isGenerating: boolean;
   executingTool: { toolId: string; tooluse: { tool: string } } | null;
+  toolTurnOpen?: boolean;
   chatConfig: MockChatConfig;
   pendingModel?: string;
   pendingElicitation?: PendingElicitation | null;
@@ -119,8 +120,13 @@ jest.mock('@/hooks/useModels', () => ({
   }),
 }));
 
-jest.mock('@/hooks/useWorkspaces', () => ({
-  useWorkspaces: () => ({ workspaces: [], addCustomWorkspace: jest.fn() }),
+const mockProject = { path: '/home/me/proj', name: 'proj', conversationCount: 0, lastUsed: '' };
+jest.mock('@/hooks/useNewChatWorkspaces', () => ({
+  useNewChatWorkspaces: () => ({
+    workspaces: [mockProject],
+    serverDirectory: mockProject,
+    addCustomWorkspace: jest.fn(),
+  }),
 }));
 
 jest.mock('@/hooks/useFileAutocomplete', () => ({
@@ -407,6 +413,23 @@ describe('ChatInput', () => {
       await waitFor(() => expect(screen.getByText('Queued: after you finish')).toBeInTheDocument());
       expect(onSteer).not.toHaveBeenCalled();
       expect(onSend).not.toHaveBeenCalled();
+    });
+
+    it('holds the queue between the steps of a turn, and steers there', async () => {
+      const onSteer = jest.fn().mockResolvedValue(true);
+      const onSend = renderBusy(onSteer);
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'after you finish' } });
+      fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter', altKey: true });
+      // The server refuses a send here, although nothing is generating.
+      act(() => mockConversation$.assign({ isGenerating: false, toolTurnOpen: true }));
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'use tabs' } });
+      fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+      await waitFor(() => expect(onSteer).toHaveBeenCalledTimes(1));
+      expect(onSend).not.toHaveBeenCalled();
+
+      act(() => mockConversation$.toolTurnOpen.set(false));
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+      expect(onSend.mock.calls[0][0]).toBe('after you finish');
     });
 
     it('queues the message when the server cannot steer it', async () => {
@@ -945,6 +968,31 @@ describe('ChatInput', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Return to composer' }));
     expect(screen.getByText('draft.txt')).toBeInTheDocument();
     expect(screen.getByText('Queued: needs reattach')).toBeInTheDocument();
+  });
+
+  it('sends a new chat to the project chosen under the message box', async () => {
+    const onSend = jest.fn();
+    render(<ChatInput onSend={onSend} autoFocus$={observable(false)} />);
+
+    fireEvent.keyDown(screen.getByRole('button', { name: /^Folder for this chat/ }), {
+      key: 'Enter',
+    });
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^proj/ }));
+    const badge = await screen.findByRole('button', { name: 'Remove workspace proj' });
+
+    const input = screen.getByRole('textbox', { name: 'Chat message' });
+    fireEvent.change(input, { target: { value: 'Explore my project' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() =>
+      expect(onSend).toHaveBeenCalledWith(
+        'Explore my project',
+        expect.objectContaining({ workspace: '/home/me/proj' })
+      )
+    );
+
+    // The choice is shared between composers; leave none behind.
+    fireEvent.click(badge);
+    expect(screen.getByRole('button', { name: /^Folder for this chat/ })).toBeInTheDocument();
   });
 
   it('labels the composer and disables empty sends', async () => {

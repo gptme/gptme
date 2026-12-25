@@ -1,5 +1,5 @@
 import { describe, it, expect } from '@jest/globals';
-import { DEFAULT_SERVER_CONFIG, type ServerRegistry } from '@/types/servers';
+import { DEFAULT_SERVER_CONFIG, serverIdForUrl, type ServerRegistry } from '@/types/servers';
 import {
   deriveServerName,
   probeSameOriginServer,
@@ -718,5 +718,76 @@ describe('implicit Local preset', () => {
   it('stays a duplicate outside embedded mode', () => {
     expect(getConnectedServers()).toHaveLength(1);
     expect(() => addServer(explicit)).toThrow('already exists');
+  });
+});
+
+describe('server ids', () => {
+  const instance = {
+    name: 'Cloud',
+    baseUrl: 'https://fleet.example.com/api/v1/instances/abc',
+    authToken: 'token',
+    useAuthToken: true,
+  };
+
+  beforeEach(() => {
+    serverRegistry$.set({
+      servers: [{ ...DEFAULT_SERVER_CONFIG, id: 'preset', createdAt: 0, lastUsedAt: 0 }],
+      activeServerId: 'preset',
+      connectedServerIds: ['preset'],
+    });
+  });
+
+  it('gives a re-added URL its old id, so conversation links keep working', () => {
+    const first = findOrCreateServerByUrl(instance.baseUrl, instance);
+    removeServer(first.id);
+    const again = findOrCreateServerByUrl(`${instance.baseUrl}/`, instance);
+    expect(again.id).toBe(first.id);
+    expect(addServer({ ...instance, baseUrl: `${instance.baseUrl}d` }).id).not.toBe(first.id);
+  });
+
+  it('gives the page its own server the same id in every new browser', () => {
+    const freshPresetId = () => {
+      localStorage.clear();
+      let id = '';
+      jest.isolateModules(() => {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        id = require('../servers').serverRegistry$.get().activeServerId;
+      });
+      return id;
+    };
+    expect(freshPresetId()).toBe(freshPresetId());
+  });
+
+  it('gives two deployments on one origin the same ids whichever is visited first', () => {
+    const root = 'https://host.example';
+    const chat = 'https://host.example/chat';
+    const idsAfterVisiting = (...urls: string[]) => {
+      const id = serverIdForUrl(DEFAULT_SERVER_CONFIG.baseUrl);
+      const registry: ServerRegistry = {
+        servers: [{ ...DEFAULT_SERVER_CONFIG, id, createdAt: 0, lastUsedAt: 0 }],
+        activeServerId: id,
+        connectedServerIds: [id],
+      };
+      for (const url of urls) {
+        adoptSameOriginServer(registry, url, '');
+        const active = registry.servers.find((s) => s.id === registry.activeServerId);
+        expect(active?.baseUrl).toBe(url);
+        const ids = registry.servers.map((s) => s.id);
+        expect(ids).toEqual(expect.arrayContaining(registry.connectedServerIds));
+      }
+      return Object.fromEntries(registry.servers.map((s) => [s.baseUrl, s.id]));
+    };
+    const ids = idsAfterVisiting(root, chat);
+    expect(Object.keys(ids)).toEqual([root, chat]);
+    expect(ids[root]).not.toBe(ids[chat]);
+    expect(idsAfterVisiting(chat, root)).toEqual(ids);
+  });
+
+  it('does not reuse the id of an entry whose URL was edited', () => {
+    const first = addServer(instance);
+    updateServer(first.id, { baseUrl: 'https://moved.example.com' });
+    const second = addServer(instance);
+    expect(second.id).not.toBe(first.id);
+    expect(serverRegistry$.get().servers.map((s) => s.id)).toEqual(['preset', first.id, second.id]);
   });
 });

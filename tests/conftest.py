@@ -18,6 +18,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+import kill_guard
 import pytest
 import requests
 import slow_budget
@@ -52,6 +53,9 @@ from gptme.tools.subagent import (
 from gptme.tools.subagent.concurrency import _reset_slot_sem
 
 logger = logging.getLogger(__name__)
+
+# From here on no test can signal a process that this test run didn't start.
+kill_guard.install()
 
 # Set at session start if Anthropic API quota is exhausted or API key is invalid
 _anthropic_quota_exhausted = False
@@ -337,6 +341,19 @@ def manual_approval(monkeypatch: pytest.MonkeyPatch) -> None:
 def auth_headers():
     """Provide authentication headers for HTTP requests to test server."""
     return {"Authorization": "Bearer test-token-for-server-thread"}
+
+
+@pytest.fixture(scope="session", autouse=True)
+def isolated_ipython_dir(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Give IPython shells a per-worker profile dir instead of ``~/.ipython``.
+
+    Otherwise every xdist worker (and the developer's own IPython) shares one
+    ``history.sqlite``; a busy machine then sees it locked and a test fails
+    while IPython cleans up.
+    """
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("IPYTHONDIR", str(tmp_path_factory.mktemp("ipython")))
+        yield
 
 
 @pytest.fixture(autouse=True)

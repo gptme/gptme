@@ -960,7 +960,8 @@ class GptmeAgent:
                 # no explanation. The error is surfaced in prompt() instead.
                 self._init_error = (
                     f"gptme initialization failed: {e}. "
-                    "Ensure API keys are set in environment or config.toml."
+                    "Ensure API keys are set in environment or config.toml, "
+                    "then restart the agent."
                 )
                 logger.error(self._init_error)
                 return _check_acp_import(InitializeResponse, "InitializeResponse")(
@@ -1275,6 +1276,9 @@ class GptmeAgent:
         # and updated with no await in between, so deferred tasks see each other.
         if resumed and self._last_chunk_role.get(session_id) == "assistant":
             info_text = f"\n\n{info_text}"
+        # The next agent chunk (first answer, or the error below) is glued on by
+        # clients: without a paragraph break it reads "Using workspace: /path391".
+        info_text += "\n\n"
         self._last_chunk_role[session_id] = "assistant"
         info_chunk = update_agent_message(text_block(info_text))
         try:
@@ -1290,8 +1294,9 @@ class GptmeAgent:
         # Surface initialization errors immediately so the user sees them
         # without having to send a prompt.
         if self._init_error:
-            # Clients concatenate it onto the banner chunk sent just before.
-            error_chunk = update_agent_message(text_block(f"\n\n⚠️ {self._init_error}"))
+            # Ends in a paragraph break like the banner: the error of a later
+            # prompt() is the next chunk, and clients may concatenate them.
+            error_chunk = update_agent_message(text_block(f"⚠️ {self._init_error}\n\n"))
             try:
                 await self._conn.session_update(
                     session_id=session_id,
@@ -1464,15 +1469,15 @@ class GptmeAgent:
 
         # Surface initialization errors as visible agent messages
         if self._init_error:
-            error_chunk = update_agent_message(text_block(f"⚠️ {self._init_error}"))
+            # Kept, not cleared: initialization is not retried, so a later prompt
+            # would run with no model and fail with a traceback instead of this.
+            error_chunk = update_agent_message(text_block(f"⚠️ {self._init_error}\n\n"))
             if self._conn:
                 await self._conn.session_update(
                     session_id=session_id,
                     update=error_chunk,
                     source="gptme",
                 )
-            # Clear the error so the user can retry after fixing their config
-            self._init_error = None
             _PromptResponse = _check_acp_import(PromptResponse, "PromptResponse")
             return _PromptResponse(stop_reason="cancelled")
 
@@ -2014,7 +2019,7 @@ class GptmeAgent:
                 ),
             )
             # Send error message
-            error_chunk = update_agent_message(text_block(f"Error: {e}"))
+            error_chunk = update_agent_message(text_block(f"\n\nError: {e}\n\n"))
             if self._conn:
                 await self._send_until_cancelled(
                     active_turn,

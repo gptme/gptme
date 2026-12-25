@@ -6,7 +6,7 @@ import logging
 import os
 from copy import copy
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import TYPE_CHECKING, Literal, TypedDict
 
 import flask
 from typing_extensions import NotRequired
@@ -23,9 +23,13 @@ from ..config import (
 from ..config.chat import require_workspace_exists
 from ..config.models import MCP_SECRET_KEY_RE
 from ..config.user import InvalidConfigError
+from ..logmanager import LogManager
 from ..message import Message
 from ..util.conversation_ids import conversation_id_error
 from ..util.uri import URI, is_uri
+
+if TYPE_CHECKING:
+    from ..tools import ToolUse
 
 logger = logging.getLogger(__name__)
 
@@ -172,6 +176,32 @@ def _load_step_config(logdir: Path) -> ChatConfig | tuple[flask.Response, int]:
     if step_error := _step_config_error(chat_config):
         return step_error
     return chat_config
+
+
+# Tools that, in text formats, run everything a confirm "edit" replaces from the
+# content. Others read their command from args (```gh repo delete x``` keeps the
+# whole command on the first line), so an edited content would be ignored. New
+# tools stay off this list until someone has checked what they read.
+_CONTENT_EDITABLE_TOOLS = frozenset(
+    {"shell", "ipython", "tmux", "save", "append", "patch"}
+)
+
+
+def _tool_edit_error(tooluse: "ToolUse") -> tuple[flask.Response, int] | None:
+    """Refuse an edit that would report success and then run the original call.
+
+    An edit replaces only ``content``. Native tool calls keep their arguments in
+    kwargs, and tools read kwargs before content; tools outside
+    ``_CONTENT_EDITABLE_TOOLS`` may read args instead.
+    """
+    if tooluse.kwargs is not None:
+        kind = "native tool calls"
+    elif tooluse.tool not in _CONTENT_EDITABLE_TOOLS:
+        kind = f"{tooluse.tool} calls"
+    else:
+        return None
+    error = f"edit is not supported for {kind}; skip the call instead"
+    return flask.jsonify({"error": error}), 400
 
 
 def _init_request_tools(chat_config: ChatConfig) -> tuple[flask.Response, int] | None:
@@ -431,6 +461,29 @@ def _validate_branch(branch: object) -> tuple[flask.Response, int] | None:
     if "/" in branch or ".." in branch or "\\" in branch or "\x00" in branch:
         return flask.jsonify({"error": "Invalid branch name"}), 400
     return None
+
+
+def _request_branch(req_json: dict) -> str | tuple[flask.Response, int]:
+    """Return the request's ``branch``, defaulting to ``main``."""
+    branch = req_json.get("branch", "main")
+    if error := _validate_branch(branch):
+        return error
+    assert isinstance(branch, str)
+    return branch
+
+
+def _load_conversation(
+    conversation_id: str, branch: str = "main"
+) -> LogManager | tuple[flask.Response, int]:
+    """Load a conversation log, or a 404 if the conversation or branch is missing."""
+    try:
+        return LogManager.load(conversation_id, branch=branch, lock=False)
+    except FileNotFoundError:
+        if branch != "main":
+            return flask.jsonify({"error": f"Branch not found: {branch}"}), 404
+        return flask.jsonify(
+            {"error": f"Conversation not found: {conversation_id}"}
+        ), 404
 
 
 def _is_debug_errors_enabled() -> bool:

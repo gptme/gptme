@@ -9,6 +9,7 @@ import pytest
 
 from gptme.hooks import guardrails
 from gptme.hooks.guardrails import guardrail_hook
+from gptme.tools import python as python_tool
 from gptme.tools.base import ToolUse
 from gptme.util.workspace import current_workspace, workspace_scope
 
@@ -248,7 +249,7 @@ def test_ipython_shadow_mode_does_not_block(
     code = "open('/home/user/.ssh/id_rsa').read()"
     with caplog.at_level("WARNING"):
         assert guardrail_hook(ToolUse("ipython", [], code), workspace=tmp_path) is None
-    assert "would block" in caplog.text
+    assert "Guardrail warning: Secret path access: " in caplog.text
 
 
 def test_ipython_native_call_checks_kwargs_code(tmp_path: Path) -> None:
@@ -348,3 +349,37 @@ def test_ipython_literal_naming_a_symlink_to_a_secret_is_blocked(
         assert "secret path access blocked" in (result.message or "").lower()
         plain = ToolUse("ipython", [], "open('plain.txt').read()")
         assert guardrail_hook(plain, workspace=project) is None
+
+
+@pytest.mark.parametrize(
+    ("code", "blocked"),
+    [
+        ('view_image("~/.netrc")', True),
+        ('view_image(image_path="~/.ssh/id_rsa")', True),
+        ('view_image("plot.png")', False),
+        # a search query names a topic, not a file
+        ('rag_search("credentials")', False),
+        ('# find mentions\nrag_search("credentials")', False),
+        ('(rag_search)("credentials")', False),
+    ],
+)
+def test_ipython_single_helper_call_gets_the_ipython_rule(
+    code: str, blocked: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``execute_python`` confirms a lone helper call as the helper's tool (gptme/gptme#6866)."""
+    owners = {"view_image": "vision", "rag_search": "rag"}
+    for name, owner in owners.items():
+        monkeypatch.setitem(python_tool.registered_function_tools, name, owner)
+    owner = next(owner for name, owner in owners.items() if name in code)
+    result = guardrail_hook(ToolUse(owner, [], code), workspace=tmp_path)
+    assert (result is not None) is blocked
+
+
+def test_query_helper_with_a_nested_call_is_not_a_lone_helper_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The query exemption cannot hide a read: such a cell is confirmed as ``ipython``."""
+    monkeypatch.setitem(python_tool.registered_function_tools, "rag_search", "rag")
+    code = 'rag_search(open("/home/u/.ssh/id_rsa").read())'
+    assert python_tool._single_registered_function_owner(code) is None
+    assert guardrail_hook(ToolUse("ipython", [], code), workspace=tmp_path) is not None

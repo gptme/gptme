@@ -252,3 +252,18 @@ class TestFlushStdin:
     def test_flush_stdin_no_exception(self):
         """flush_stdin completes without exception."""
         flush_stdin()  # Should not raise
+
+
+@pytest.mark.parametrize(
+    ("os_name", "expected"),
+    [
+        ("posix", "export OPENAI_API_KEY='sk-...'"),
+        # Windows terminals open PowerShell, which has no `export`.
+        ("nt", "$env:OPENAI_API_KEY = 'sk-...'"),
+    ],
+)
+def test_set_env_hint_matches_the_shell(monkeypatch, os_name, expected):
+    from gptme.util import terminal
+
+    monkeypatch.setattr(terminal.os, "name", os_name)
+    assert terminal.set_env_hint("OPENAI_API_KEY", "sk-...") == expected
