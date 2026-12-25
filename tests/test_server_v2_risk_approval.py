@@ -511,7 +511,11 @@ def test_rerun_checks_the_requested_branch_up_front(client, branch):
 
     error = (response.get_json() or {}).get("error", "")
     assert "Conversation not found" not in error
-    if branch == "missing":
+    if branch == "feature":
+        # Past the early check, the empty branch has nothing to rerun.
+        assert response.status_code == 400
+        assert error == "No assistant message found"
+    else:
         assert response.status_code == 404
         assert error == "Branch not found: missing"
 
