@@ -26,6 +26,7 @@ from ..message import (
 from ..telemetry import trace_function
 from ..tools import ToolSpec, ToolUse, get_tool_format
 from ..util import console
+from ..util.terminal import strip_escape_sequences
 from ..util.tool_display import ToolCallDisplay, ToolCodeDisplay
 from .models import (
     MODELS,
@@ -1206,7 +1207,7 @@ def _reply_stream(
                         # printing causes terminal-wrap issues for long lines
                         # (print_clear only erases the current row, leaving
                         # already-wrapped rows visible when think-sig is detected).
-                        think_display_buffer.append(char)
+                        think_display_buffer.append(strip_escape_sequences(char))
                     else:
                         # Accumulate in normal_display_buffer; flushed at chunk
                         # boundaries and before each newline.  This reduces
