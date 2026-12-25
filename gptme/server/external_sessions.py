@@ -3,18 +3,23 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import logging
 import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Generic, TypeVar
+from typing import TYPE_CHECKING, Generic, TypeVar
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 logger = logging.getLogger(__name__)
 
@@ -175,6 +180,10 @@ class ExternalSessionProvider:
     adapter ``discover(start, end)``) so a harness is added in one place.
     """
 
+    # Missing in an older gptme-sessions; set in __init__ when available.
+    _cc_takes_newest: bool = False
+    _list_cc_transcripts: Callable[[date], list[Path]] | None = None
+
     def __init__(self) -> None:
         from gptme_sessions.discovery import (  # type: ignore[import-not-found]
             discover_cc_sessions,
@@ -194,6 +203,10 @@ class ExternalSessionProvider:
         # Newer harnesses: optional so an older gptme-sessions still works.
         from gptme_sessions import discovery  # type: ignore[import-not-found]
 
+        self._cc_takes_newest = (
+            "newest" in inspect.signature(discover_cc_sessions).parameters
+        )
+        self._list_cc_transcripts = getattr(discovery, "list_cc_transcripts", None)
         self._optional_discoverers = [
             fn
             for fn in (
@@ -213,7 +226,26 @@ class ExternalSessionProvider:
             caps["external_session_steer"] = True
         return caps
 
-    def _discover_paths(self, days: int) -> list[Path]:
+    def _discover_cc(
+        self, start: date, end: date, cc_newest: int | None, cc_undated: bool
+    ) -> list[Path]:
+        if cc_undated and self._list_cc_transcripts is not None:
+            return self._list_cc_transcripts(start)
+        if cc_newest is not None and self._cc_takes_newest:
+            return self._discover_cc_sessions(start, end, newest=cc_newest)
+        return self._discover_cc_sessions(start, end)
+
+    def _discover_paths(
+        self, days: int, cc_newest: int | None = None, cc_undated: bool = False
+    ) -> list[Path]:
+        """Find session transcripts of the last *days* days.
+
+        Discovery opens every Claude Code transcript in the window to read its
+        start date. *cc_newest* stops after that many of the most recently
+        written ones. *cc_undated* opens none, so sessions that started before
+        the window but were written in it are included. An older gptme-sessions
+        without these options returns the full list.
+        """
         end = datetime.now(timezone.utc).date()
         start = end - timedelta(days=max(days - 1, 0))
 
@@ -235,7 +267,9 @@ class ExternalSessionProvider:
             if own_logs_dir and resolved.is_relative_to(own_logs_dir):
                 continue
             paths.append(resolved)
-        paths.extend(p.resolve() for p in self._discover_cc_sessions(start, end))
+        paths.extend(
+            p.resolve() for p in self._discover_cc(start, end, cc_newest, cc_undated)
+        )
         paths.extend(p.resolve() for p in self._discover_codex_sessions(start, end))
         paths.extend(p.resolve() for p in self._discover_copilot_sessions(start, end))
         for discover in self._optional_discoverers:
@@ -254,17 +288,15 @@ class ExternalSessionProvider:
         self, limit: int = 100, days: int = 30
     ) -> SessionScan[ExternalSessionCatalogItem]:
         items: SessionScan[ExternalSessionCatalogItem] = SessionScan()
-        # Cap discovery to avoid scanning thousands of sessions when we only
-        # need `limit` results. Sort recently-active paths first so the most
-        # relevant sessions appear even under the cap.
-        paths = self._discover_paths(days)
-        items.errors = list(getattr(paths, "errors", []))
-        paths.sort(key=self._mtime, reverse=True)
-
         # Process at most limit * 3 paths to allow for unreadable/failed
         # transcripts while still hitting the target count. This prevents
         # the endpoint from hanging when there are 30k+ sessions on disk.
         max_paths = max(limit * 3, 500)
+        # Sort recently-active paths first so the most relevant sessions appear
+        # even under the cap. One path more than the cap shows truncation.
+        paths = self._discover_paths(days, cc_newest=max_paths + 1)
+        items.errors = list(getattr(paths, "errors", []))
+        paths.sort(key=self._mtime, reverse=True)
         items.truncated = len(paths) > max_paths
         candidates = paths[:max_paths]
         for path in candidates:
@@ -300,17 +332,8 @@ class ExternalSessionProvider:
             return 0
 
     def get_session(self, external_id: str, days: int = 30) -> dict | None:
-        paths = self._discover_paths(days)
-        # Sort paths by mtime (most recent first) before capping, so that
-        # sessions found by list_sessions() (which also sorts by mtime) are
-        # reachable by ID lookup. Without this sort, a recently-active session
-        # that lives deep in unsorted path order would 404 from get_session()
-        # while appearing in list_sessions() results.
-        paths.sort(key=self._mtime, reverse=True)
-        # Cap the scan to avoid 30k+ transcript reads for a single ID
-        # lookup when the session doesn't exist. Cover the catalog's 3000-path cap.
-        max_scan = 3000
-        for path in paths[:max_scan]:
+        # The ID is a hash of the path, so only the matching transcript is read.
+        for path in self._discover_paths(days, cc_undated=True):
             path_str = str(path)
             if _make_external_session_id(path_str) != external_id:
                 continue
@@ -344,6 +367,28 @@ class ExternalSessionProvider:
 _CLI_DISCOVER_TIMEOUT_SECONDS = 600
 
 
+# Runs a command that the kernel ends when the server dies, even by SIGKILL: a
+# scan of a long history otherwise keeps reading the disk for nobody. Set in the
+# child after exec, because preexec_fn can deadlock in a threaded server.
+# argv: server PID, command...
+_RUN_TIED_TO_PARENT = """
+import ctypes, os, signal, sys
+ctypes.CDLL(None).prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
+if os.getppid() == int(sys.argv[1]):  # else the server died before prctl
+    os.execvp(sys.argv[2], sys.argv[2:])
+"""
+
+
+def _tied_to_server(cmd: list[str]) -> list[str]:
+    """Wrap *cmd* so that it does not outlive this process (Linux only)."""
+    if sys.platform != "linux" or getattr(sys, "frozen", False):
+        return cmd  # no prctl, or sys.executable is gptme itself
+    if shutil.which(cmd[0]) is None:
+        return cmd  # let the caller see FileNotFoundError
+    wrapper = [sys.executable, "-I", "-S", "-c", _RUN_TIED_TO_PARENT]
+    return [*wrapper, str(os.getpid()), *cmd]
+
+
 class CLIExternalSessionProvider:
     """Fallback provider that shells out to the ``gptme-sessions`` CLI.
 
@@ -353,6 +398,9 @@ class CLIExternalSessionProvider:
 
     Requires ``gptme-sessions`` >= 0.1.0 with the ``transcript`` subcommand.
     """
+
+    def __init__(self) -> None:
+        self._discover_help: str | None = None
 
     @property
     def capabilities(self) -> dict[str, bool]:
@@ -368,7 +416,7 @@ class CLIExternalSessionProvider:
         """Run a gptme-sessions CLI command and return stdout, or None on failure."""
         try:
             result = subprocess.run(
-                ["gptme-sessions", *args],
+                _tied_to_server(["gptme-sessions", *args]),
                 capture_output=True,
                 text=True,
                 timeout=timeout,
@@ -392,12 +440,25 @@ class CLIExternalSessionProvider:
             logger.warning("gptme-sessions not found in PATH")
             return None
 
-    def _discover_paths(self, days: int) -> list[dict]:
-        """Discover sessions via CLI, returning raw session dicts with path+harness."""
-        output = self._run_cli(
-            ["discover", "--since", f"{days}d", "--json"],
-            timeout=_CLI_DISCOVER_TIMEOUT_SECONDS,
-        )
+    def _discover_supports(self, option: str) -> bool:
+        """Whether the installed CLI's ``discover`` has *option*."""
+        if self._discover_help is None:
+            self._discover_help = self._run_cli(["discover", "--help"], timeout=10)
+        return option in (self._discover_help or "")
+
+    def _discover_paths(
+        self, days: int, cc_newest: int | None = None, cc_undated: bool = False
+    ) -> list[dict]:
+        """Discover sessions via CLI, returning raw session dicts with path+harness.
+
+        See :meth:`ExternalSessionProvider._discover_paths` for the options.
+        """
+        args = ["discover", "--since", f"{days}d", "--json"]
+        if cc_undated and self._discover_supports("--cc-undated"):
+            args.append("--cc-undated")
+        elif cc_newest is not None and self._discover_supports("--cc-newest"):
+            args += ["--cc-newest", str(cc_newest)]
+        output = self._run_cli(args, timeout=_CLI_DISCOVER_TIMEOUT_SECONDS)
         if not output:
             raise ExternalSessionScanError(
                 "gptme-sessions discovery failed or returned no output"
@@ -466,17 +527,17 @@ class CLIExternalSessionProvider:
         self, limit: int = 100, days: int = 30
     ) -> SessionScan[ExternalSessionCatalogItem]:
         items: SessionScan[ExternalSessionCatalogItem] = SessionScan()
-        sessions = self._discover_paths(days)
+        # Cap the number of sessions we process to avoid hanging on 30k+ sessions.
+        # Process at most limit * 3 paths to allow for unreadable transcripts
+        # while still hitting the target count.
+        max_paths = max(limit * 3, 500)
+        # One path more than the cap shows truncation.
+        sessions = self._discover_paths(days, cc_newest=max_paths + 1)
 
         # Sort by mtime descending (most recent first) so the most relevant
         # sessions are processed early under the cap. _cli_mtime handles
         # missing files internally so the sort always completes.
         sessions.sort(key=self._cli_mtime, reverse=True)
-
-        # Cap the number of sessions we process to avoid hanging on 30k+ sessions.
-        # Process at most limit * 3 paths to allow for unreadable transcripts
-        # while still hitting the target count.
-        max_paths = max(limit * 3, 500)
         items.truncated = len(sessions) > max_paths
         candidates = sessions[:max_paths]
         attempted_paths = 0
@@ -515,18 +576,8 @@ class CLIExternalSessionProvider:
         return items
 
     def get_session(self, external_id: str, days: int = 30) -> dict | None:
-        sessions = self._discover_paths(days)
-
-        # Sort by mtime descending (same as list_sessions()) so that sessions
-        # visible in catalog results are also reachable by ID lookup. Without
-        # this sort, a recently-active session at deep path order would appear
-        # in list_sessions() results but 404 from get_session().
-        sessions.sort(key=self._cli_mtime, reverse=True)
-
-        # Cap the scan to avoid 30k+ subprocess calls for a single ID
-        # lookup when the session doesn't exist. Cover the catalog's 3000-path cap.
-        max_scan = 3000
-        for session in sessions[:max_scan]:
+        # The ID is a hash of the path, so only the matching transcript is read.
+        for session in self._discover_paths(days, cc_undated=True):
             path = session.get("path")
             if not path:
                 continue

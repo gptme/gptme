@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -157,6 +158,37 @@ def test_heavy_build_jobs_skip_draft_pull_requests() -> None:
         expr = _job_if(text, job_id)
         assert expr, f"{job_id} has no job-level if:"
         _assert_leading_draft_guard(expr, job_id)
+
+
+@pytest.mark.parametrize("name", ["webui.yml", "tauri.yml"])
+def test_webui_and_tauri_retrigger_when_draft_is_marked_ready(name: str) -> None:
+    text = (ROOT / ".github/workflows" / name).read_text()
+    assert "types: [opened, synchronize, reopened, ready_for_review]" in text
+
+
+def test_tauri_heavy_jobs_skip_draft_pull_requests() -> None:
+    text = (ROOT / ".github/workflows/tauri.yml").read_text()
+    # e2e tolerates a skipped `test` job, so it needs the guard itself.
+    for job_id in ("test", "e2e", "build"):
+        _assert_leading_draft_guard(_job_if(text, job_id), job_id)
+
+
+def test_webui_drafts_run_only_the_lint_steps() -> None:
+    workflow = yaml.safe_load((ROOT / ".github/workflows/webui.yml").read_text())
+    guard = DRAFT_GUARD[1:-1]
+    steps = workflow["jobs"]["build"]["steps"]
+    on_drafts = [s.get("name", s.get("uses")) for s in steps if s.get("if") != guard]
+    assert on_drafts == [
+        "actions/checkout@v7",
+        "Use Node.js ${{ matrix.node-version }}",
+        "Install dependencies",
+        "Type check",
+        "Lint",
+        "Unused files and dependencies",
+        "Upload dist artifact",  # master only
+    ]
+    assert workflow["jobs"]["e2e"]["if"] == DRAFT_GUARD
+    assert "draft == false" in workflow["jobs"]["screenshots"]["if"]
 
 
 def test_draft_guard_check_rejects_inverted_logic() -> None:

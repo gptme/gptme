@@ -30,7 +30,19 @@ def test_gate_skips_ordinary_lines_and_keeps_fence_and_blank_lines():
     assert not _may_complete_tooluse(F + "shell\necho hi\n", "\n")
     assert _may_complete_tooluse(F + "shell\necho hi\n" + F + "\n", "\n")
     assert _may_complete_tooluse(F + "shell\necho hi\n" + F + "\n\n", "\n")
-    assert _may_complete_tooluse("~~~\n", "\n")
+    assert not _may_complete_tooluse("~~~\n", "\n")  # not a fence to the parser
+    # A blank line only matters right after a fence line (past other blanks).
+    assert not _may_complete_tooluse(F + "shell\necho hi\n\n", "\n")
+    assert not _may_complete_tooluse("hello\n \n\n", "\n")
+    assert not _may_complete_tooluse("\n", "\n")
+    assert _may_complete_tooluse(F + "save a\nx\n" + F + "\n \n", "\n")
+    assert _may_complete_tooluse(F + "save a\nx\n" + F + "\n\n\n", "\n")
+    # The parser reads a lone "\r" as a line end.
+    assert _may_complete_tooluse(F + "save a\nx\r" + F + "\n", "\n")
+    assert _may_complete_tooluse(F + "save a\nx\r" + F + "\n\n", "\n")
+    assert _may_complete_tooluse(F + "save a\nx\n" + F + "\rhello\n", "\n")
+    assert _may_complete_tooluse(F + "save a\nx\n" + F + "\n\rhello\n", "\n")
+    assert not _may_complete_tooluse(F + "save a\r\nx\r\n", "\n")
     assert _may_complete_tooluse("x", "x")  # non-newline chars are never gated here
 
 
@@ -38,9 +50,22 @@ def test_gate_never_changes_the_break_position():
     init_tools(None)
     rng = random.Random(7)
     langs = ["shell", "python", "save", "append", "patch", "text", "json", "tmux", ""]
-    lines = ["echo hi", "x = 1", "", "hello", "<<EOF", "EOF", "$(date)", "'q", "  ind"]
+    lines = [
+        "echo hi",
+        "x = 1",
+        "",
+        "",
+        " ",
+        "hello",
+        "<<EOF",
+        "EOF",
+        "$(date)",
+        "'q",
+        "  ind",
+    ]
+    newlines = ["\n"] * 8 + ["\r\n", "\r"]
     ran = 0
-    for _ in range(600):
+    for _ in range(1500):
         parts = []
         for _ in range(rng.randint(1, 14)):
             r = rng.random()
@@ -52,8 +77,12 @@ def test_gate_never_changes_the_break_position():
                 parts.append(rng.choice(["~~~", chr(96) * 4, F + F]))
             else:
                 parts.append(rng.choice(lines))
-        text = "\n".join(parts) + rng.choice(["", "\n"])
+        text = parts[0]
+        for part in parts[1:]:
+            text += rng.choice(newlines) + part
+        text += rng.choice(["", "\n"])
         base = _first_break(text, gated=False)
-        assert base == _first_break(text, gated=True), repr(text)
+        gated = _first_break(text, gated=True)
+        assert base == gated, repr(text)
         ran += base is not None
     assert ran > 10  # the corpus does contain runnable calls

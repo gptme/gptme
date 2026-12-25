@@ -33,6 +33,8 @@ from .message import is_output_json
 from .tools import ToolFormat, init_tools, set_tool_format
 from .util import console
 from .util.env_file import load_user_dotenv
+from .util.stdio import allow_unencodable_stdout
+from .util.terminal import set_env_hint
 
 logger = logging.getLogger(__name__)
 _init_done = False
@@ -175,6 +177,10 @@ def _init_plugins():
         )
 
 
+class NoProviderError(ValueError):
+    """No model was requested and no provider is set up to pick one from."""
+
+
 def init_model(
     model: str | None = None,
     interactive: bool = False,
@@ -199,7 +205,8 @@ def init_model(
     if not model:  # pragma: no cover
         # auto-detect depending on if OPENAI_API_KEY or ANTHROPIC_API_KEY is set
         model = guess_provider_from_config()
-        if not model and not is_output_json():
+        # Non-interactive runs raise NoProviderError below, which says more.
+        if not model and interactive and not is_output_json():
             console.print(
                 "[yellow]No provider configured, no provider available.[/yellow]"
             )
@@ -210,15 +217,15 @@ def init_model(
 
     # fail with actionable guidance
     if not model:
-        raise ValueError(
+        raise NoProviderError(
             "No provider configured, couldn't auto-detect model.\n\n"
             "Sign in with a subscription you already pay for:\n"
             "  gptme-auth openai-subscription    # ChatGPT Plus/Pro\n"
             "  gptme-auth grok-subscription      # SuperGrok (reuses grok CLI login)\n\n"
             "Or set an API key:\n"
-            "  export ANTHROPIC_API_KEY='sk-ant-...'\n"
-            "  export OPENAI_API_KEY='sk-...'\n"
-            "  export OPENROUTER_API_KEY='sk-or-...'\n\n"
+            f"  {set_env_hint('ANTHROPIC_API_KEY', 'sk-ant-...')}\n"
+            f"  {set_env_hint('OPENAI_API_KEY', 'sk-...')}\n"
+            f"  {set_env_hint('OPENROUTER_API_KEY', 'sk-or-...')}\n\n"
             "Or run interactively: gptme\n"
             "Or run the setup wizard: gptme-onboard\n\n"
             "Full guide: https://gptme.org/docs/getting-started.html"
@@ -560,6 +567,7 @@ def init_logging(verbose, *, stderr: bool = True, compact: bool = True):
     conversation output (verbose mode disables it to keep full detail).
     The server passes compact=False to keep conventional log output.
     """
+    allow_unencodable_stdout()
     compact = compact and not verbose
     handler_cls = CompactRichHandler if compact else RichHandler
     if not stderr:

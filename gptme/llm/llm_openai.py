@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import importlib
 import json
 import logging
@@ -61,6 +62,7 @@ from .openai_responses import (
     _keep_calls_outside_fences,
     _messages_dicts_to_responses_input,
     _obj_get,
+    _ResponseFunctionCall,
     _stream_responses_events,
     _tool_spec_to_responses_tool,
     served_model_from,
@@ -1593,10 +1595,15 @@ def chat(
                         (f"<think>\n{reasoning_text}\n</think>", False)
                     )
             elif item_type == "function_call":
-                name = canonical_tool_name(_obj_get(item, "name", "").strip())
-                call_id = _obj_get(item, "call_id", "").strip()
-                arguments = _obj_get(item, "arguments", "")
-                output_chunks.append((f"@{name}({call_id}): {arguments}", True))
+                call = _ResponseFunctionCall(
+                    item_id=(_obj_get(item, "id") or "").strip()
+                )
+                call.snapshot(item)
+                call.name = call.name.strip()
+                call.call_id = call.call_id.strip()
+                if chunk := call.chunk():
+                    # Non-streaming output joins all chunks with a newline below.
+                    output_chunks.append((chunk.removeprefix("\n"), True))
             elif item_type == "message":
                 parts: list[str] = []
                 for part in _obj_get(item, "content", []) or []:
@@ -3440,6 +3447,18 @@ def _spec2tool(spec: ToolSpec, model: ModelMeta) -> ChatCompletionToolParam:
     raise ValueError("Provider doesn't support tools API")
 
 
+# ``lru_cache`` does not remember exceptions, and one run looks up model metadata
+# about a dozen times. Without this, each lookup waits for the same failure again.
+_CATALOG_RETRY_SECONDS = 60.0
+# Holds the last failure only: (url, api_key) -> (retry after, error).
+_catalog_failure: dict[tuple[str, str], tuple[float, Exception]] = {}
+
+
+def forget_catalog_failure() -> None:
+    """Let the next OpenRouter model listing try the network again."""
+    _catalog_failure.clear()
+
+
 @lru_cache(maxsize=1)
 def get_available_models(provider: Provider) -> list[ModelMeta]:
     """Get available models from a provider."""
@@ -3491,8 +3510,16 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
         url = "https://openrouter.ai/api/v1/models"
         headers = {"Authorization": f"Bearer {api_key}"}
 
+    retry_after, failure = _catalog_failure.get((url, api_key), (0.0, None))
+    if failure and time.monotonic() < retry_after:
+        # The same error, so callers can still tell a 401 from a timeout. A copy,
+        # because raising writes to the exception and callers run in threads.
+        raise copy.copy(failure) from None
+    forget_catalog_failure()
+
     try:
-        response = requests.get(url, headers=headers, timeout=30)
+        # Short connect timeout: an unreachable host should not stall listing.
+        response = requests.get(url, headers=headers, timeout=(3, 30))
         response.raise_for_status()
         data = response.json()
 
@@ -3502,11 +3529,14 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
             openrouter_model_to_modelmeta(model, proxied=proxied)
             for model in raw_models
         ]
-    except requests.RequestException as e:
-        logger.error(f"Failed to retrieve models from {provider}: {e}")
-        raise
     except Exception as e:
-        logger.error(f"Unexpected error retrieving models from {provider}: {e}")
+        # Also a catalog entry we cannot read: fetching it again will not help.
+        logger.error(f"Failed to retrieve models from {provider}: {e}")
+        forget_catalog_failure()
+        _catalog_failure[url, api_key] = (
+            time.monotonic() + _CATALOG_RETRY_SECONDS,
+            copy.copy(e),  # without the traceback, which would keep frames alive
+        )
         raise
 
 
