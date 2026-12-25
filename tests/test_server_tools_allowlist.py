@@ -263,3 +263,51 @@ def test_relative_selection_cannot_exceed_the_server_allowlist():
         )
         assert response.status_code == 403
         assert _conversation_tools(client, conv_id) == ["read"]
+
+
+@pytest.mark.parametrize(
+    ("tools", "error"),
+    [
+        (["+read"], None),
+        (["-watch"], None),
+        (["+{tool_file}"], None),
+        (["+read", "-shell"], "Cannot mix"),
+        (["+no-such-tool"], "no-such-tool"),
+        (["+/no/such/tool.py"], "/no/such/tool.py"),
+    ],
+)
+def test_step_accepts_a_saved_relative_selection(
+    tools: list[str], error: str | None, tmp_path, monkeypatch
+):
+    """The checks before a step must read ``+x``/``-x`` like the step itself does."""
+    from gptme.config import ChatConfig  # fmt: skip
+    from gptme.dirs import get_logs_dir  # fmt: skip
+
+    tool_file = tmp_path / "greet.py"
+    tool_file.write_text(
+        "from gptme.tools.base import ToolSpec\n"
+        "tool = ToolSpec(name='greet', desc='Greet')\n"
+    )
+    monkeypatch.setattr(
+        "gptme.server.api_v2_sessions._start_step_thread", lambda **kwargs: None
+    )
+    client = _client(None)
+    conv_id, response = _put(
+        client, {"messages": [{"role": "user", "content": "hello"}]}
+    )
+    session_id = response.get_json()["session_id"]
+    chat_config = ChatConfig.from_logdir(get_logs_dir() / conv_id)
+    chat_config.tools = [tool.format(tool_file=tool_file) for tool in tools]
+    chat_config.save()
+
+    response = client.post(
+        f"/api/v2/conversations/{conv_id}/step",
+        json={"session_id": session_id, "model": "openai/gpt-5"},
+    )
+
+    if error:
+        assert response.status_code == 400
+        assert error in response.get_json()["error"]
+    else:
+        assert response.status_code == 200, response.get_json()
+    assert ChatConfig.from_logdir(get_logs_dir() / conv_id).tools == chat_config.tools
