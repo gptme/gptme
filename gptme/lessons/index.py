@@ -355,7 +355,11 @@ class LessonIndex:
         # === User-level lessons directories ===
 
         # gptme native config (use get_config_dir to honour XDG_CONFIG_HOME)
-        from ..dirs import get_config_dir
+        from ..dirs import (
+            _claude_config_dir,
+            claude_config_dir_rejected,
+            get_config_dir,
+        )
 
         config_dir = get_config_dir() / "lessons"
         if config_dir.exists():
@@ -385,10 +389,11 @@ class LessonIndex:
         if legacy_skills_dir.exists() and legacy_skills_dir != gptme_skills_dir:
             dirs.append(legacy_skills_dir)
 
-        # Claude CLI compatibility (~/.claude/skills)
-        claude_skills_dir = Path.home() / ".claude" / "skills"
-        if claude_skills_dir.exists():
-            dirs.append(claude_skills_dir)
+        # Claude CLI compatibility ($CLAUDE_CONFIG_DIR/skills or ~/.claude/skills)
+        if not claude_config_dir_rejected(os.environ.get("CLAUDE_CONFIG_DIR")):
+            claude_skills_dir = _claude_config_dir() / "skills"
+            if claude_skills_dir.exists():
+                dirs.append(claude_skills_dir)
 
         # Cross-platform standard (~/.agents/skills)
         agents_skills_dir = Path.home() / ".agents" / "skills"
@@ -437,7 +442,7 @@ class LessonIndex:
         # during eval runs, or shared lesson libraries across projects)
         extra_dirs_env = os.environ.get("GPTME_LESSONS_EXTRA_DIRS", "")
         if extra_dirs_env:
-            for dir_str in extra_dirs_env.split(":"):
+            for dir_str in extra_dirs_env.split(os.pathsep):
                 dir_str = dir_str.strip()
                 if dir_str:
                     extra_dir = _try_resolve_dir(dir_str, "GPTME_LESSONS_EXTRA_DIRS")

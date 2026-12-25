@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from ..logmanager import LogManager
     from ..message import Message
 
@@ -50,6 +52,11 @@ _command_completers: dict[str, CommandCompleter] = {}
 # session-local loaded-tool set so a disable in this session cannot run the
 # command here without yanking it from every other session.
 _command_owners: dict[str, str] = {}
+
+# Plugin (name, folder path) that registered a command. Plugin commands are
+# registered once per process, so dispatch re-checks that the session's own
+# config still enables that plugin (workspace switch, trust revocation).
+_command_plugin_owners: "dict[str, tuple[str, Path | None]]" = {}
 
 
 def command(
@@ -133,6 +140,11 @@ def register_command(
             for alias in aliases:
                 _command_completers[alias] = completer
 
+    # A new registration replaces any plugin attribution; init_commands()
+    # records the plugin again after its register_commands() returns.
+    for cmd_name in names:
+        _command_plugin_owners.pop(cmd_name, None)
+
     if owner_tool is not None:
         for cmd_name in names:
             _command_owners[cmd_name] = owner_tool
@@ -159,6 +171,7 @@ def unregister_command(name: str) -> None:
     if name in _command_completers:
         del _command_completers[name]
     _command_owners.pop(name, None)
+    _command_plugin_owners.pop(name, None)
 
 
 def _command_enabled_in_session(name: str) -> bool:
@@ -167,6 +180,14 @@ def _command_enabled_in_session(name: str) -> bool:
     Unowned commands (built-ins, plugins) are always enabled. Tool-owned
     commands require their owner to be in the session-local loaded set.
     """
+    plugin_owner = _command_plugin_owners.get(name)
+    if plugin_owner is not None:
+        from ..plugins.registry import get_active_plugins
+
+        if not any(
+            (p.name, p._folder_path) == plugin_owner for p in get_active_plugins()
+        ):
+            return False
     owner = _command_owners.get(name)
     if owner is None:
         return True
@@ -297,12 +318,17 @@ def handle_cmd(
     # Check if command is registered
     if name in _command_registry:
         if not _command_enabled_in_session(name):
-            owner = _command_owners[name]
             manager.undo(1, quiet=True)
-            msg = (
-                f"Command /{name} is unavailable because tool '{owner}' "
-                "is not enabled in this session."
-            )
+            if name in _command_owners:
+                msg = (
+                    f"Command /{name} is unavailable because tool "
+                    f"'{_command_owners[name]}' is not enabled in this session."
+                )
+            else:
+                msg = (
+                    f"Command /{name} is unavailable because its plugin "
+                    "is not enabled in this session."
+                )
             if is_output_json():
                 _emit_json_command_output(msg)
             else:

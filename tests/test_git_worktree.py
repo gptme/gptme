@@ -403,3 +403,61 @@ def test_two_worktrees_are_isolated(git_repo: Path, tmp_path: Path):
     finally:
         cleanup_worktree(wt_a, git_repo)
         cleanup_worktree(wt_b, git_repo)
+
+
+def test_cleanup_worktree_without_repo_path(git_repo: Path, tmp_path: Path):
+    """cleanup_worktree(wt) with default repo_path=None deletes the worktree and branch cleanly."""
+    branch = "cleanup-default-repo"
+    wt = create_worktree(
+        git_repo,
+        branch_name=branch,
+        worktree_base=tmp_path / "worktrees",
+    )
+
+    cleanup_worktree(wt)
+
+    assert not wt.exists(), "Worktree directory should be removed"
+    result = subprocess.run(
+        ["git", "branch", "--list", branch],
+        cwd=git_repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert branch not in result.stdout, (
+        "Worktree branch should be deleted when repo_path is omitted"
+    )
+
+
+def test_cleanup_worktree_without_repo_path_non_git_dir(tmp_path: Path):
+    """cleanup_worktree(path) falls back cleanly when path is not a git worktree."""
+    plain_dir = tmp_path / "not-a-git-repo"
+    plain_dir.mkdir()
+    (plain_dir / "file.txt").write_text("hello")
+
+    cleanup_worktree(plain_dir)
+
+    assert not plain_dir.exists()
+
+
+def test_cleanup_worktree_ignores_prune_oserror(
+    git_repo: Path, tmp_path: Path, monkeypatch
+):
+    """cleanup_worktree ignores OSError during final worktree prune."""
+    wt = create_worktree(
+        git_repo,
+        branch_name="cleanup-prune-oserror",
+        worktree_base=tmp_path / "worktrees",
+    )
+    real_run = subprocess.run
+
+    def flaky_prune(cmd, *args, **kwargs):
+        if isinstance(cmd, list) and "prune" in cmd:
+            raise OSError("simulated prune failure")
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", flaky_prune)
+
+    cleanup_worktree(wt)
+
+    assert not wt.exists()

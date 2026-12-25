@@ -7947,6 +7947,8 @@ def test_v2_create_conversation_honors_tool_format_env(
     assert response.get_json()["chat"].get("tool_format") == expected
 
 
+# With auto-approval `echo hi` runs in a thread and may leave pending_tools first.
+@pytest.mark.usefixtures("manual_approval")
 @pytest.mark.parametrize(
     ("model", "model_default", "env_format", "request_format", "expected"),
     [
