@@ -216,3 +216,82 @@ def test_delete_prints_no_terminal_controls_from_a_file_name(roots):
 
     assert hostile.exists()
     assert "\x1b" not in result.output
+
+
+def test_save_updates_legacy_ascii_slug_by_source_name(roots):
+    root = roots[0]
+    root.mkdir(parents=True, exist_ok=True)
+    legacy = root / "kaffe-p-morgonen.md"
+    legacy.write_text(
+        "---\n"
+        "name: kaffe-p-morgonen\n"
+        "description: Old coffee note\n"
+        "type: user\n"
+        "keywords:\n"
+        "- kaffe\n"
+        "metadata:\n"
+        "  source_name: Kaffe på morgonen\n"
+        "---\n"
+        "Original body\n",
+        encoding="utf-8",
+    )
+    store = MemoryStore([MemoryRoot("explicit", root)])
+    updated = store.save("Kaffe på morgonen", "Updated coffee note")
+
+    assert updated == legacy
+    assert not (root / "kaffe-på-morgonen.md").exists()
+    entry = store.get("Kaffe på morgonen")
+    assert entry is not None
+    assert entry.description == "Updated coffee note"
+    assert entry.keywords == ["kaffe"]
+
+
+def test_delete_unlinked_duplicate_keeps_surviving_supersession_links(roots):
+    root = roots[0]
+    store = MemoryStore([MemoryRoot("explicit", root)])
+    store.save("note", "old note")
+    store.save("replacement", "new note")
+    store.supersede("note", "replacement")
+    # A second file in the same root sharing name: note, with no links
+    twin = root / "twin.md"
+    twin.write_text(
+        "---\nname: note\ndescription: duplicate\ntype: project\n---\n",
+        encoding="utf-8",
+    )
+
+    store.delete(store.find_exact(str(twin)))
+
+    assert not twin.exists()
+    replacement = store.get("replacement")
+    assert replacement is not None
+    assert "note" in replacement.supersedes
+    assert store.audit() == []
+
+
+def test_delete_unlinked_duplicate_allowed_when_namesake_replaced_other(roots):
+    root = roots[0]
+    store = MemoryStore([MemoryRoot("explicit", root)])
+    store.save("old", "old note")
+    store.save("newer", "new note")
+    store.supersede("old", "newer")
+    twin = root / "twin.md"
+    twin.write_text(
+        "---\nname: newer\ndescription: duplicate\ntype: project\n---\n",
+        encoding="utf-8",
+    )
+
+    store.delete(store.find_exact(str(twin)))
+
+    assert not twin.exists()
+    assert store.audit() == []
+
+
+def test_delete_matches_nfd_equivalent_unicode_name(roots):
+    root = roots[0]
+    store = MemoryStore([MemoryRoot("explicit", root)])
+    saved = store.save("Kaffe på morgonen", "Coffee note")
+
+    result = run("delete", "Kaffe pa\u030a morgonen", "--yes")
+
+    assert result.exit_code == 0, result.output
+    assert not saved.exists()

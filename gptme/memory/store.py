@@ -505,6 +505,16 @@ class MemoryStore:
         path = root.path / f"{slug}.md"
         with _locked_root(root.path):
             policy = IndexPolicy.read(root.path)
+            if not path.exists():
+                folded = _fold(requested_name)
+                matches = [
+                    e
+                    for e in self._entries_from_roots([root], deduplicate=False)
+                    if e.path is not None
+                    and _fold(str(e.metadata.get("source_name") or "")) == folded
+                ]
+                if len(matches) == 1 and matches[0].path is not None:
+                    path = matches[0].path
             if path.exists():
                 previous = parse_entry(path, scope=root.scope, strict=True)
                 existing_source = previous.metadata.get("source_name")
@@ -651,6 +661,7 @@ class MemoryStore:
         if scope is not None:
             self.root(scope)  # an unknown scope is an error, not "not found"
         wanted = name.strip()
+        wanted_folded = _fold(wanted)
         # A typed path may be relative or start with "~"; entry paths are absolute.
         as_path = None
         if os.sep in wanted or wanted.startswith("~"):
@@ -660,7 +671,7 @@ class MemoryStore:
         for e in self._entries_from_roots(roots, deduplicate=False):
             source = str(e.metadata.get("source_name") or "")
             if (
-                wanted == e.name
+                wanted_folded == _fold(e.name)
                 or (
                     e.path is not None
                     and (
@@ -668,7 +679,7 @@ class MemoryStore:
                         or (as_path is not None and os.path.realpath(e.path) == as_path)
                     )
                 )
-                or (wanted and wanted.casefold() == source.casefold())
+                or (wanted_folded and wanted_folded == _fold(source))
             ):
                 found.append(e)
         if len(found) > 1:
@@ -702,20 +713,23 @@ class MemoryStore:
                     f"{path} changed since it was read, nothing deleted; try again"
                 )
             others = [e for e in entries if e.path != path]
-            replaced = [e.name for e in others if e.superseded_by == entry.name]
-            if replaced:
-                raise ValueError(
-                    f"{entry.name!r} replaced {', '.join(map(repr, replaced))}; "
-                    "delete the replaced memory first"
-                )
+            same_name_remains = any(e.name == entry.name for e in others)
+            if not same_name_remains:
+                replaced = [e.name for e in others if e.superseded_by == entry.name]
+                if replaced:
+                    raise ValueError(
+                        f"{entry.name!r} replaced {', '.join(map(repr, replaced))}; "
+                        "delete the replaced memory first"
+                    )
             replacements: list[tuple[Path, str]] = []
-            for i, other in enumerate(others):
-                if entry.name in other.supersedes and other.path is not None:
-                    other = parse_entry(other.path, scope=root.scope, strict=True)
-                    kept = [n for n in other.supersedes if n != entry.name]
-                    others[i] = other = replace(other, supersedes=kept)
-                    assert other.path is not None
-                    replacements.append((other.path, other.to_markdown()))
+            if not same_name_remains:
+                for i, other in enumerate(others):
+                    if entry.name in other.supersedes and other.path is not None:
+                        other = parse_entry(other.path, scope=root.scope, strict=True)
+                        kept = [n for n in other.supersedes if n != entry.name]
+                        others[i] = other = replace(other, supersedes=kept)
+                        assert other.path is not None
+                        replacements.append((other.path, other.to_markdown()))
             policy = IndexPolicy.read(root.path)
             if policy is None:
                 with _locked_legacy_index(root.path / INDEX_FILENAME) as index_path:
