@@ -151,8 +151,8 @@ class TestIsSecretPath:
         assert _find_secret_path_in_cmd("grep -R token ~/.config/gptme/memory")
         (config / "memory" / "c").unlink()
         (config / "memory" / "h").symlink_to(fake_home)
-        (fake_home / ".pgpass").write_text("x")
-        assert _find_secret_path_in_cmd("grep -R x ~/.config/gptme/memory")
+        (fake_home / ".pgpass").write_text("pgpass-marker")
+        assert _find_secret_path_in_cmd("grep -R pgpass-marker ~/.config/gptme/memory")
 
     def test_dotdot_into_secret_dir(self, fake_home):
         assert _is_secret_path("~/work/../.ssh/config")
