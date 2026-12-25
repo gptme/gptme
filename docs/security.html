@@ -802,9 +802,11 @@ your model provider, and tools like the shell and browser can send it anywhere e
 <li><p>Keep production credentials out of reach of unattended sessions. Prefer scoped,
 fine-grained tokens and a dedicated account for agent work.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">GPTME_GUARDRAILS=enforce</span></code> blocks reads of common secret paths such as
-<code class="docutils literal notranslate"><span class="pre">~/.ssh</span></code> and <code class="docutils literal notranslate"><span class="pre">.env</span></code>, and commands that print credentials (<code class="docutils literal notranslate"><span class="pre">env</span></code>,
-<code class="docutils literal notranslate"><span class="pre">set</span> <span class="pre">-x</span></code>). By default gptme only warns about them. The shell tool refuses
-clearly destructive commands (<code class="docutils literal notranslate"><span class="pre">rm</span> <span class="pre">-rf</span> <span class="pre">/</span></code>, <code class="docutils literal notranslate"><span class="pre">curl</span> <span class="pre">…</span> <span class="pre">|</span> <span class="pre">bash</span></code>) in every mode.</p></li>
+<code class="docutils literal notranslate"><span class="pre">~/.ssh</span></code> and <code class="docutils literal notranslate"><span class="pre">.env</span></code>, commands that print credentials (<code class="docutils literal notranslate"><span class="pre">env</span></code>,
+<code class="docutils literal notranslate"><span class="pre">set</span> <span class="pre">-x</span></code>), and clearly destructive commands (<code class="docutils literal notranslate"><span class="pre">rm</span> <span class="pre">-rf</span> <span class="pre">/</span></code>,
+<code class="docutils literal notranslate"><span class="pre">curl</span> <span class="pre">…</span> <span class="pre">|</span> <span class="pre">bash</span></code>) sent through other tools than the shell tool: tmux, watch
+and ipython. By default gptme only warns about them. The shell tool itself
+refuses such destructive commands in every mode.</p></li>
 <li><p>With a router such as OpenRouter, “your model provider” can be any of several
 third-party hosts, with different data policies, jurisdictions, and
 trustworthiness. Pin hosts you trust for sensitive work; see

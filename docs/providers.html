@@ -667,8 +667,8 @@ gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </s
 gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>anthropic<span class="w">  </span><span class="c1"># will use provider default</span>
 gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>openrouter/x-ai/grok-4
 gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>openrouter/deepseek/deepseek-v4-flash@together<span class="w">  </span><span class="c1"># pin to Together subprovider</span>
-gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>deepseek/deepseek-v4-flash
-gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>xai/grok-4
+gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>deepseek/deepseek-flash
+gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>xai/grok-4.6
 gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>grok-subscription/grok-4.6<span class="w">  </span><span class="c1"># uses your SuperGrok subscription</span>
 gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>gemini<span class="w">  </span><span class="c1"># uses the current recommended Gemini model</span>
 gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>groq/openai/gpt-oss-120b
@@ -792,11 +792,13 @@ model is the cheaper model used for conversation titles and summaries.</p>
 +---------------------+----------------------------------------------+-----------------------------------------+
 | groq                | groq/openai/gpt-oss-120b                     |                                         |
 +---------------------+----------------------------------------------+-----------------------------------------+
-| xai                 | xai/grok-4.6                                 | xai/grok-4-1-fast                       |
+| xai                 | xai/grok-4.6                                 | xai/grok-4.3                            |
 +---------------------+----------------------------------------------+-----------------------------------------+
 | grok-subscription   | grok-subscription/grok-4.6                   |                                         |
 +---------------------+----------------------------------------------+-----------------------------------------+
-| deepseek            | deepseek/deepseek-v4-flash                   | deepseek/deepseek-v4-flash              |
+| deepseek            | deepseek/deepseek-flash                      | deepseek/deepseek-flash                 |
++---------------------+----------------------------------------------+-----------------------------------------+
+| moonshot            | moonshot/kimi-k3.1-pro                       |                                         |
 +---------------------+----------------------------------------------+-----------------------------------------+
 </pre></div>
 </div>
@@ -863,9 +865,9 @@ to each provider’s parameter:</p>
 <td><p><code class="docutils literal notranslate"><span class="pre">reasoning.effort</span></code> (replaces the default <code class="docutils literal notranslate"><span class="pre">reasoning.max_tokens</span></code> budget)</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">none</span></code>, <code class="docutils literal notranslate"><span class="pre">minimal</span></code>, <code class="docutils literal notranslate"><span class="pre">low</span></code>, <code class="docutils literal notranslate"><span class="pre">medium</span></code>, <code class="docutils literal notranslate"><span class="pre">high</span></code>, <code class="docutils literal notranslate"><span class="pre">xhigh</span></code>, <code class="docutils literal notranslate"><span class="pre">max</span></code></p></td>
 </tr>
-<tr class="row-even"><td><p>Moonshot Kimi K3</p></td>
+<tr class="row-even"><td><p>Moonshot Kimi K3 models</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">reasoning_effort</span></code></p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">low</span></code>, <code class="docutils literal notranslate"><span class="pre">high</span></code>, <code class="docutils literal notranslate"><span class="pre">max</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">low</span></code>, <code class="docutils literal notranslate"><span class="pre">high</span></code>, <code class="docutils literal notranslate"><span class="pre">max</span></code> (K3.2 Flash also <code class="docutils literal notranslate"><span class="pre">medium</span></code>, <code class="docutils literal notranslate"><span class="pre">xhigh</span></code>)</p></td>
 </tr>
 <tr class="row-odd"><td><p>OpenAI Subscription (Codex)</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">reasoning.effort</span></code> from the model <code class="docutils literal notranslate"><span class="pre">:level</span></code> suffix (default <code class="docutils literal notranslate"><span class="pre">medium</span></code>)</p></td>

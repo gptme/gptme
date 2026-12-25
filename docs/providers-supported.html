@@ -784,7 +784,7 @@ gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </s
 <span id="id6"></span><h3>DeepSeek<a class="headerlink" href="#deepseek" title="Link to this heading">#</a></h3>
 <p>Use DeepSeek’s official API with <code class="docutils literal notranslate"><span class="pre">deepseek/&lt;model&gt;</span></code>:</p>
 <div class="highlight-sh notranslate"><div class="highlight"><pre><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">DEEPSEEK_API_KEY</span><span class="o">=</span><span class="s2">"your-api-key"</span><span class="w">   </span><span class="c1"># or: gptme '/account setup deepseek'</span>
-gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>deepseek/deepseek-v4-flash
+gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>deepseek/deepseek-flash
 </pre></div>
 </div>
 <p>DeepSeek models are also available through <a class="reference internal" href="#openrouter"><span class="std std-ref">OpenRouter</span></a>, where hosts differ
@@ -792,13 +792,13 @@ in reliability and data policy; see <a class="reference internal" href="#openrou
 </section>
 <section id="moonshot">
 <span id="id7"></span><h3>Moonshot<a class="headerlink" href="#moonshot" title="Link to this heading">#</a></h3>
-<p>Use Moonshot’s Kimi models with <code class="docutils literal notranslate"><span class="pre">moonshot/&lt;model&gt;</span></code>, such as <code class="docutils literal notranslate"><span class="pre">kimi-k3</span></code>,
-<code class="docutils literal notranslate"><span class="pre">kimi-k2.6</span></code>, or <code class="docutils literal notranslate"><span class="pre">kimi-k2</span></code>:</p>
+<p>Use Moonshot’s Kimi models with <code class="docutils literal notranslate"><span class="pre">moonshot/&lt;model&gt;</span></code>, such as
+<code class="docutils literal notranslate"><span class="pre">kimi-k3.1-pro</span></code> (the default) or <code class="docutils literal notranslate"><span class="pre">kimi-k3</span></code>:</p>
 <div class="highlight-sh notranslate"><div class="highlight"><pre><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">MOONSHOT_API_KEY</span><span class="o">=</span><span class="s2">"your-api-key"</span>
-gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>moonshot/kimi-k3
+gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>moonshot/kimi-k3.1-pro
 </pre></div>
 </div>
-<p>Kimi K3 accepts the <code class="docutils literal notranslate"><span class="pre">low</span></code>, <code class="docutils literal notranslate"><span class="pre">high</span></code>, and <code class="docutils literal notranslate"><span class="pre">max</span></code> levels of
+<p>Kimi K3 and K3.1 Pro accept the <code class="docutils literal notranslate"><span class="pre">low</span></code>, <code class="docutils literal notranslate"><span class="pre">high</span></code>, and <code class="docutils literal notranslate"><span class="pre">max</span></code> levels of
 <code class="docutils literal notranslate"><span class="pre">GPTME_THINKING_EFFORT</span></code>; see <a class="reference internal" href="providers.html#reasoning-effort"><span class="std std-ref">Reasoning effort</span></a>.</p>
 </section>
 <section id="nvidia">

@@ -61,7 +61,7 @@ Decent alternatives include:
 - Gemini 4 Neon (``gemini/gemini-4-neon``, ``openrouter/google/gemini-4-neon``) for harder work ($3/$15 per 1M tokens), and Gemini 4 Hydrogen (``gemini/gemini-4-hydrogen``, ``openrouter/google/gemini-4-hydrogen``), the cheaper everyday model ($1.50/$7.50)
 - Grok 4.6 via the API (``xai/grok-4.6``, ``openrouter/x-ai/grok-4.6``)
 - DeepSeek V4 Pro (``openrouter/deepseek/deepseek-v4-pro-0813``; DeepSeek's own API now serves ``deepseek-v4-pro`` requests with V4.1 Flash)
-- Kimi K3 / K2.6 (``moonshot/kimi-k3``, ``openrouter/moonshotai/kimi-k2.6``)
+- Kimi K3.1 Pro (``moonshot/kimi-k3.1-pro``)
 
 - MiniMax M2 (``openrouter/minimax/minimax-m2``)
 

@@ -834,7 +834,7 @@ helping the assistant understand context across conversation boundaries.</p>
 </dd>
 </dl>
 <p>Example output (interactive=True, model=’claude-sonnet-5-5’):</p>
-<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.40.1+091f69c47, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
+<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.40.1+cec1a9a5f, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
 You are designed to help users with programming tasks, such as writing code, debugging, and learning new concepts.
 You can run code, execute terminal commands, and access the filesystem on the local machine.
 You will help the user with writing code, either from scratch or in existing projects.
@@ -843,15 +843,12 @@ Break down complex tasks into smaller, manageable steps.
 
 You have the ability to self-correct.
 
-You should learn about the context needed to provide the best help,
-such as exploring the current working directory and reading the code using terminal tools.
+When working in an existing project, read the relevant files before making changes.
 
 When asked to change code, show the changes clearly in your response. Preserve comments, unless they are no longer relevant.
 When the output of a command is of interest, end the code block and message, so that it can be executed before continuing.
 
-Always use absolute paths when referring to files, as relative paths can become invalid when the working directory changes.
-You can use <span class="sb">`pwd`</span> to get the current working directory when constructing absolute paths.
-<span class="sb">`~`</span> for the home directory is fine, also in file paths given to tools (e.g. <span class="sb">`~/project/file.py`</span>).
+Prefer absolute paths (or <span class="sb">`~`</span> for the home directory, e.g. <span class="sb">`~/project/file.py`</span>) when referring to files, as relative paths can break if the working directory changes.
 
 Do not use placeholders like <span class="sb">`$REPO`</span> unless they have been set.
 Do not suggest opening a browser or editor, instead do it using available tools.
@@ -881,7 +878,7 @@ If you could only check helper functions, simulate state by hand, or skip a step
 When a code block contains other fenced code blocks (Markdown with code examples, or a file you save or write that has them), fence the outer block with more backticks than any fence inside it: ````markdown around content with ``` blocks, and ````` around content with ```` blocks.
 </pre></div>
 </div>
-<p>Tokens: 859</p>
+<p>Tokens: 817</p>
 </dd></dl>
 
 <dl class="py function">
@@ -944,13 +941,13 @@ against the process cwd.</p>
 <span class="sig-prename descclassname"><span class="pre">gptme.prompts.</span></span><span class="sig-name descname"><span class="pre">prompt_tools</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">tools</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><span class="pre">list</span></a><span class="p"><span class="pre">[</span></span><a class="reference internal" href="tools.html#gptme.tools.ToolSpec" title="gptme.tools.base.ToolSpec"><span class="pre">ToolSpec</span></a><span class="p"><span class="pre">]</span></span></span></em>, <em class="sig-param"><span class="n"><span class="pre">tool_format</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Literal" title="(in Python v3.15)"><span class="pre">Literal</span></a><span class="p"><span class="pre">[</span></span><span class="s"><span class="pre">'markdown'</span></span><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="s"><span class="pre">'xml'</span></span><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="s"><span class="pre">'tool'</span></span><span class="p"><span class="pre">]</span></span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">'markdown'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">examples</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><span class="pre">bool</span></a></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">model</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Generator" title="(in Python v3.15)"><span class="pre">Generator</span></a><span class="p"><span class="pre">[</span></span><a class="reference internal" href="core.html#gptme.message.Message" title="gptme.message.Message"><span class="pre">Message</span></a><span class="p"><span class="pre">,</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a><span class="p"><span class="pre">,</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a><span class="p"><span class="pre">]</span></span></span></span><a class="headerlink" href="#gptme.prompts.prompt_tools" title="Link to this definition">#</a></dt>
 <dd><p>Generate the tools overview prompt.</p>
 <blockquote>
-<div><p>For reasoning models using native tool-calling (tool_format=”tool”), examples are skipped
-per OpenAI best practices for function calling:
-<a class="reference external" href="https://platform.openai.com/docs/guides/function-calling#best-practices-for-defining-functions">https://platform.openai.com/docs/guides/function-calling#best-practices-for-defining-functions</a></p>
-<p>For text-based formats (markdown/xml), examples are kept even for reasoning models,
-since they serve as documentation in the system prompt rather than few-shot examples.</p>
+<div><p>For native tool-calling (tool_format=”tool”), examples are skipped because
+providers receive structured JSON tool schemas and text-format examples
+(e.g. <cite>&#64;shell: {}</cite>) are redundant and bloat every step’s input prefix.</p>
+<p>For text-based formats (markdown/xml), examples are kept because they serve
+as syntax documentation in the system prompt.</p>
 </div></blockquote>
-<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x7fc44e2e3240&gt;, tool_format=’markdown’):</p>
+<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x7f28462c87c0&gt;, tool_format=’markdown’):</p>
 <div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span><span class="gh"># Tools Overview</span>
 
 <span class="gu">## append</span>
@@ -1912,27 +1909,9 @@ The following Python functions are available:
 
 <span class="gs">**Description:**</span> Lesson system for structured guidance
 
-<span class="gs">**Instructions:**</span> ### When to use the lessons tool
-
-Lessons are auto-injected on keyword and tool matches. Use <span class="sb">`/lesson`</span> only to
-search for missing guidance (<span class="sb">`/lesson search &lt;topic&gt;`</span>), browse patterns
-(<span class="sb">`/lesson list`</span>), or refresh after lesson files change (<span class="sb">`/lesson refresh`</span>).
-
-Do not re-read or "apply" lessons explicitly; follow the ones already in
-context.
-
-Use lessons to remember useful patterns and avoid known failure modes.
-
-How lessons help:
-<span class="k">-</span><span class="w"> </span>Auto-included when relevant keywords or tools match
-<span class="k">-</span><span class="w"> </span>Extracted from user and assistant messages
-<span class="k">-</span><span class="w"> </span>Session limit (default 20) prevents context bloat
-
-For self-improvement:
-<span class="k">-</span><span class="w"> </span>Pay attention to included lessons
-<span class="k">-</span><span class="w"> </span>Apply patterns and avoid anti-patterns
-<span class="k">-</span><span class="w"> </span>Reference lessons in decisions
-<span class="k">-</span><span class="w"> </span>Learn from past failures documented in lessons
+<span class="gs">**Instructions:**</span> Lessons are auto-injected when keywords or tools match; follow the ones already
+in context without re-reading them. Use <span class="sb">`/lesson search &lt;topic&gt;`</span>, <span class="sb">`/lesson list`</span>,
+or <span class="sb">`/lesson refresh`</span> only when needed.
 
 <span class="gu">## mcp</span>
 
@@ -3196,7 +3175,7 @@ state or Python libraries.
 <span class="ge">*End of Tools List.*</span>
 </pre></div>
 </div>
-<p>Tokens: 22071</p>
+<p>Tokens: 21939</p>
 </dd></dl>
 
 <dl class="py function">

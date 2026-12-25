@@ -160,7 +160,7 @@ Use DeepSeek's official API with ``deepseek/<model>``:
 .. code-block:: sh
 
     export DEEPSEEK_API_KEY="your-api-key"   # or: gptme '/account setup deepseek'
-    gptme "hello" -m deepseek/deepseek-v4-flash
+    gptme "hello" -m deepseek/deepseek-flash
 
 DeepSeek models are also available through :ref:`openrouter`, where hosts differ
 in reliability and data policy; see :ref:`openrouter-hosts`.
@@ -170,15 +170,15 @@ in reliability and data policy; see :ref:`openrouter-hosts`.
 Moonshot
 ~~~~~~~~
 
-Use Moonshot's Kimi models with ``moonshot/<model>``, such as ``kimi-k3``,
-``kimi-k2.6``, or ``kimi-k2``:
+Use Moonshot's Kimi models with ``moonshot/<model>``, such as
+``kimi-k3.1-pro`` (the default) or ``kimi-k3``:
 
 .. code-block:: sh
 
     export MOONSHOT_API_KEY="your-api-key"
-    gptme "hello" -m moonshot/kimi-k3
+    gptme "hello" -m moonshot/kimi-k3.1-pro
 
-Kimi K3 accepts the ``low``, ``high``, and ``max`` levels of
+Kimi K3 and K3.1 Pro accept the ``low``, ``high``, and ``max`` levels of
 ``GPTME_THINKING_EFFORT``; see :ref:`reasoning-effort`.
 
 .. _nvidia:

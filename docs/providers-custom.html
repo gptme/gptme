@@ -769,6 +769,11 @@ Studio ignores the model name in requests (and echoes it back in responses).</p>
 <dt>Connection refused :1234</dt><dd><p><strong>Cause:</strong> Server not started
 <strong>Fix:</strong> Open LM Studio → Local Server → Start</p>
 </dd>
+<dt>“This is too long for the model”, already at the first message</dt><dd><p><strong>Cause:</strong> The model’s context window is smaller than gptme’s instructions, about
+11,000 tokens
+<strong>Fix:</strong> Give it 32768 or more: <strong>My Models</strong> → gear icon next to the model, or
+<code class="docutils literal notranslate"><span class="pre">lms</span> <span class="pre">load</span> <span class="pre">&lt;model&gt;</span> <span class="pre">--context-length</span> <span class="pre">32768</span></code></p>
+</dd>
 <dt>Empty or broken responses</dt><dd><p><strong>Cause:</strong> No model loaded in server tab
 <strong>Fix:</strong> Load a model before starting the server</p>
 </dd>
@@ -832,6 +837,13 @@ named <code class="docutils literal notranslate"><span class="pre">[[providers]]
 
 <span class="nv">OPENAI_BASE_URL</span><span class="o">=</span><span class="s2">"http://localhost:8000/v1"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>gptme<span class="w"> </span><span class="s1">'hello'</span><span class="w"> </span>-m<span class="w"> </span>local/meta-llama/Llama-3.1-8B-Instruct
+</pre></div>
+</div>
+<p><strong>Example (llama.cpp):</strong></p>
+<div class="highlight-sh notranslate"><div class="highlight"><pre><span></span><span class="c1"># -c is the context window: gptme's instructions alone take about 11,000 tokens</span>
+llama-server<span class="w"> </span>-m<span class="w"> </span>model.gguf<span class="w"> </span>-c<span class="w"> </span><span class="m">32768</span><span class="w"> </span>--port<span class="w"> </span><span class="m">8080</span>
+
+<span class="nv">OPENAI_BASE_URL</span><span class="o">=</span><span class="s2">"http://localhost:8080/v1"</span><span class="w"> </span>gptme<span class="w"> </span><span class="s1">'hello'</span><span class="w"> </span>-m<span class="w"> </span>local/model
 </pre></div>
 </div>
 <p><strong>Or as a named provider entry:</strong></p>
