@@ -978,10 +978,15 @@ class TestToolUseFormatting:
     def test_native_call_missing_required_argument_is_not_run(self, monkeypatch):
         # The model sent save's arguments to shell; that used to answer "No output".
         ran = []
+
+        def execute(code, args, kwargs) -> Message:
+            ran.append(kwargs)
+            return Message("system", "ran")
+
         spec = ToolSpec(
             name="test_tool",
             desc="test",
-            execute=lambda code, args, kwargs: ran.append(kwargs),
+            execute=execute,
             parameters=[Parameter(name="command", type="string", required=True)],
         )
         monkeypatch.setattr("gptme.tools.get_tool", lambda name: spec)
