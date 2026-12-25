@@ -21,6 +21,7 @@ from flask import request
 
 from ..config import ChatConfig, Config
 from ..dirs import get_logs_dir
+from ..hooks.guardrails import guardrail_warning
 from ..hooks.server_elicit import cancel_pending as cancel_pending_elicitations
 from ..hooks.server_elicit import list_pending_events as list_pending_elicitations
 from ..llm.models import get_default_model, get_model
@@ -1510,6 +1511,10 @@ def api_conversation_rerun(conversation_id: str):
                     tooluse=tooluse,
                     workspace=chat_config.workspace,
                     **approval_fields(turn_auto, policy_auto, risk),
+                    # For a tmux call the check asks tmux: only after the locks, below.
+                    guardrail_warning=None
+                    if tooluse.tool == "tmux"
+                    else guardrail_warning(tooluse),
                     branch=branch,
                     assistant_msg_timestamp=last_assistant.timestamp,
                     step_seq=session.step_seq,

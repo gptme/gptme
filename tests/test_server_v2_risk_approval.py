@@ -389,6 +389,7 @@ def test_waiting_call_gets_its_warning_after_a_cd(
     from gptme.server.session_models import SessionManager
 
     monkeypatch.delenv("GPTME_GUARDRAILS", raising=False)
+    monkeypatch.setenv("GPTME_TOOL_AUTO_APPROVE", "off")
     monkeypatch.setenv("HOME", str(tmp_path))
     (tmp_path / ".ssh").mkdir()
     port, conversation_id, session_id = setup_conversation
@@ -536,17 +537,26 @@ def test_rerun_sends_the_guardrail_warning_for_its_directory(
         url, json={"role": "assistant", "content": "```shell\ncat ./my-key\n```"}
     )
 
-    response = client.post(f"{url}/rerun", json={"session_id": session_id})
-    assert response.status_code == 200, response.get_json()
-
-    # What a client gets when it reconnects, not only the live event.
     from gptme.server.session_models import SessionManager
 
+    with unittest.mock.patch.object(
+        SessionManager, "add_event", wraps=SessionManager.add_event
+    ) as add_event:
+        response = client.post(f"{url}/rerun", json={"session_id": session_id})
+    assert response.status_code == 200, response.get_json()
+
+    # The live event, which rings, and what a client gets when it reconnects.
+    (event,) = [
+        call.args[1]
+        for call in add_event.call_args_list
+        if call.args[1]["type"] == "tool_pending"
+    ]
     session = SessionManager.get_session(session_id)
     assert session is not None
     (tool,) = session.pending_tools.values()
     warning = tool.to_pending_dict()["tooluse"]["guardrail_warning"]
     assert warning.startswith("Secret path access: shell command references")
+    assert event["tooluse"]["guardrail_warning"] == warning
 
 
 @pytest.mark.timeout(30)

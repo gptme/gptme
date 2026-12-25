@@ -350,3 +350,15 @@ def test_guardrail_warning_says_when_the_check_failed(
     monkeypatch.setattr("gptme.hooks.guardrails._tool_block_reason", fail)
     call = ToolUse(tool="shell", args=[], content="true")
     assert guardrail_warning(call) == "guardrail check failed internally."
+
+
+@pytest.mark.parametrize(
+    ("allowlist", "warns"), [("cwd_changed", False), ("cwd_changed,guardrails", True)]
+)
+def test_guardrail_warning_follows_the_hook_allowlist(
+    monkeypatch: pytest.MonkeyPatch, allowlist: str, warns: bool
+) -> None:
+    monkeypatch.delenv("GPTME_GUARDRAILS", raising=False)
+    monkeypatch.setenv("HOOK_ALLOWLIST", allowlist)
+    call = ToolUse(tool="shell", args=[], content="cat ~/.ssh/id_rsa")
+    assert (guardrail_warning(call) is not None) is warns

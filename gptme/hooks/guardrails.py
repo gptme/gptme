@@ -1349,8 +1349,15 @@ def guardrail_warning(tool_use: "ToolUse") -> str | None:
     Paths resolve against the current workspace.
 
     Only for shadow mode: ``enforce`` refuses the call itself, ``off`` says nothing.
+    Nor does a ``HOOK_ALLOWLIST`` without the guardrail. It is read here because hooks
+    are registered per context, and a server request thread has none to look at.
     """
+    from ..config import get_config
+
     if _get_mode() != "shadow":
+        return None
+    allowlist = get_config().get_env("HOOK_ALLOWLIST")
+    if allowlist and "guardrails" not in allowlist.split(","):
         return None
     try:
         block_reason = _tool_block_reason(tool_use, None, None)
