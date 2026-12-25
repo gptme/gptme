@@ -33,6 +33,7 @@ from gptme.tools.shell_background import (
     list_background_jobs,
     reset_background_jobs,
 )
+from gptme.tools.shell_process import _descendant_pids
 
 
 @pytest.fixture(autouse=True)
@@ -371,22 +372,28 @@ def test_interrupt_spares_a_job_from_an_earlier_call(
     )
     pid = int((tmp_path / "pid").read_text())
 
+    done = threading.Event()
+
     def interrupt_once_started() -> None:
         sleeping = f"sleep\0{command.rsplit(maxsplit=1)[-1]}\0".encode()
-        while True:
-            for cmdline in Path("/proc").glob("[0-9]*/cmdline"):
+        while not done.wait(0.05):
+            for child in _descendant_pids(shell.process.pid):
                 with contextlib.suppress(OSError):
-                    if cmdline.read_bytes() == sleeping:
+                    if Path(f"/proc/{child}/cmdline").read_bytes() == sleeping:
                         _thread.interrupt_main()
                         return
-            time.sleep(0.05)
 
-    threading.Thread(target=interrupt_once_started, daemon=True).start()
+    watcher = threading.Thread(target=interrupt_once_started, daemon=True)
+    watcher.start()
     started = time.monotonic()
     messages = []
-    with pytest.raises(KeyboardInterrupt):
-        for message in execute_shell_impl(command, logdir=None, timeout=60):
-            messages.append(message)  # noqa: PERF402
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            for message in execute_shell_impl(command, logdir=None, timeout=60):
+                messages.append(message)  # noqa: PERF402
+    finally:
+        done.set()
+        watcher.join()
     assert time.monotonic() - started < 10
 
     try:
