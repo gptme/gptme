@@ -51,38 +51,34 @@ def is_tool_file_path(value: str) -> bool:
 def relative_tool_selector(tools: list[str] | None) -> str | None:
     """Return the relative ``+x``/``-x`` spec if ``tools`` stores one.
 
-    Canonical persist form is a single-element list like ``["+read"]`` or
-    ``["-watch"]``, matching how presets are stored. A list with ``+`` entries
-    (other names join them) or of only ``-`` entries is also accepted. Concrete
-    names, presets, ``none`` (empty list), and lists mixing signs are not
-    relative selectors — never infer intent from a frozen name list.
+    The stored form is a single-element list like ``["+read"]`` or
+    ``["-shell,watch"]``, matching how presets are stored. A list with one entry
+    per tool is accepted too. ``None`` means the list has no signs: concrete
+    names, presets or ``none`` (empty list), which are never relative.
+
+    Raises:
+        ValueError: when the signs contradict each other. Such a list is neither
+            relative nor a list of names, so it must not pass for either.
     """
-    if not tools:
+    signs = {item[0] for item in tools or [] if item.startswith(("+", "-"))}
+    if not tools or not signs:
         return None
-    if len(tools) == 1:
-        item = tools[0]
-        if item.startswith(("+", "-")):
-            prefix = item[0]
-            parts = [part.strip() for part in item[1:].split(",")]
-            opposite = "-" if prefix == "+" else "+"
-            if any(part.startswith(opposite) for part in parts):
-                raise ValueError(
-                    "Cannot mix '+tool' (additive) and '-tool' (exclusion) syntax "
-                    f"in tool selection {item!r}"
-                )
-            return prefix + ",".join(part.removeprefix(prefix) for part in parts)
-        return None
-    # Bare names join an additive list, as in ``--tools +read,subagent``: the web
-    # UI appends the tool a user adds to the saved ``["+read"]``.
-    if any(item.startswith("+") for item in tools) and not any(
-        item.startswith("-") for item in tools
-    ):
-        return relative_tool_selector(
-            ["+" + ",".join(item.removeprefix("+") for item in tools)]
+    prefix = "+" if "+" in signs else "-"
+    parts = [part.strip() for item in tools for part in item.split(",")]
+    if any(part.startswith("-" if prefix == "+" else "+") for part in parts):
+        raise ValueError(
+            "Cannot mix '+tool' (additive) and '-tool' (exclusion) syntax "
+            f"in tool selection {tools!r}"
         )
-    if all(item.startswith("-") for item in tools):
-        return relative_tool_selector(["-" + ",".join(item[1:] for item in tools)])
-    return None
+    # A bare entry joins an additive list, as in ``--tools +read,subagent``: the
+    # web UI appends the tool a user adds to the saved ``["+read"]``. Next to an
+    # exclusion it could mean either, so it is refused, as in ``--tools``.
+    if prefix == "-" and not all(item.startswith("-") for item in tools):
+        raise ValueError(
+            "Cannot mix bare tool names with '-tool' exclusion syntax "
+            f"in tool selection {tools!r}"
+        )
+    return prefix + ",".join(part.removeprefix(prefix) for part in parts)
 
 
 def canonicalize_relative_spec(spec: str) -> str:

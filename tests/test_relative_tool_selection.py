@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -93,8 +94,6 @@ def test_relative_selector_shape():
     assert relative_tool_selector([]) is None
     assert relative_tool_selector(None) is None
     assert relative_tool_selector(["+read", "subagent"]) == "+read,subagent"
-    assert relative_tool_selector(["+read", "-shell"]) is None
-    assert relative_tool_selector(["-watch", "shell"]) is None
 
 
 def test_canonicalize_relative_spec_paths(tmp_path, monkeypatch):
@@ -357,10 +356,17 @@ def test_init_tools_relative_keeps_complete_when_autonomous(
     assert "complete" not in [t.name for t in init_tools(interactive=True)]
 
 
-def test_mixed_saved_selection_is_refused_by_name():
+@pytest.mark.parametrize(
+    "saved",
+    [["+read,-shell"], ["+read", "-shell"], ["-shell", "+read"], ["-watch", "browser"]],
+)
+def test_mixed_saved_selection_is_refused_by_name(tmp_path, saved):
     """Refused, not dropped: falling back to defaults would re-enable ``shell``."""
-    with pytest.raises(ValueError, match=r"\+read,-shell"):
-        relative_tool_selector(["+read,-shell"])
+    logdir = tmp_path / "logs"
+    logdir.mkdir()
+    ChatConfig(_logdir=logdir, tools=saved).save()
+    with pytest.raises(ValueError, match="Cannot mix .*" + re.escape(repr(saved))):
+        _setup(tmp_path, None, True)
 
 
 def test_cmd_tools_load_replaces_relative_selector(tmp_path):
