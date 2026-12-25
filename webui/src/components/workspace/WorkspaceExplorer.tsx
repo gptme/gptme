@@ -308,7 +308,7 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
           {selectedFile ? (
             <FilePreview
               // A new preview when gptme writes the open file again.
-              key={`${selectedFile.path}:${selectedFile.modified}`}
+              key={`${serverId}:${conversationId}:${activeRoot}:${selectedFile.path}:${selectedFile.modified}`}
               file={selectedFile}
               conversationId={conversationId}
               root={activeRoot}
