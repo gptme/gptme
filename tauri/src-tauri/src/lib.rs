@@ -324,9 +324,7 @@ fn stop_server(state: tauri::State<'_, ServerProcess>) -> Result<(), String> {
         .map_err(|e| format!("Lock error: {}", e))?;
     if let Some(child) = guard.take() {
         log::info!("Stopping gptme-server via IPC command");
-        // Kill uvicorn workers before the parent; mirrors cleanup_server_process.
-        kill_subprocesses(child.pid());
-        child.kill().map_err(|e| format!("Kill error: {}", e))?;
+        stop_sidecar(child, SIDECAR_STOP_GRACE)?;
         // Synchronously clear owns_port so cleanup_server_process doesn't
         // call kill_server_on_port(5700) after a user-initiated stop, which
         // could kill an unrelated process that bound to the port afterward.
@@ -1080,12 +1078,7 @@ fn cleanup_server_process(app: &tauri::AppHandle) {
     if let Some(child) = guard.take() {
         let pid = child.pid();
         log::info!("Terminating gptme-server process (PID {})...", pid);
-        // Kill child processes first (e.g. uvicorn workers spawned by gptme-server,
-        // or the Python child of a PyInstaller onefile launcher).  child.kill()
-        // only sends SIGKILL to the direct child; without this step, subprocesses
-        // become orphans that keep port 5700 occupied (#2260).
-        kill_subprocesses(pid);
-        match child.kill() {
+        match stop_sidecar(child, SIDECAR_STOP_GRACE) {
             Ok(_) => log::info!("gptme-server process (PID {}) terminated", pid),
             Err(e) => log::error!("Failed to terminate gptme-server (PID {}): {}", pid, e),
         }
@@ -1110,6 +1103,83 @@ fn cleanup_server_process(app: &tauri::AppHandle) {
         kill_server_on_port(server_port(), Some(&state.token));
         state.owns_port.store(false, Ordering::Relaxed);
     }
+}
+
+/// How long a stopped sidecar gets to exit after SIGTERM before it is killed.
+/// The server normally exits well within this; the wait only runs out for a
+/// server that hangs on shutdown.
+#[cfg(desktop)]
+const SIDECAR_STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Stop the gptme-server sidecar: ask it to exit, and kill it if it has not
+/// exited within `grace`.
+///
+/// The sidecar is a PyInstaller onefile binary: a bootloader that unpacks the
+/// bundle into a `/tmp/_MEI*` folder (~87 MB) and runs Python as its child.
+/// The bootloader removes that folder only when it exits normally. On SIGTERM
+/// it forwards the signal to the Python child, waits for it, cleans up and
+/// exits; SIGKILL leaves the folder behind on every quit (gptme/gptme#7196).
+#[cfg(desktop)]
+pub(crate) fn stop_sidecar(child: CommandChild, grace: std::time::Duration) -> Result<(), String> {
+    let pid = child.pid();
+    if terminate_gracefully(pid, grace) {
+        log::info!("gptme-server (PID {}) exited after SIGTERM", pid);
+        return Ok(());
+    }
+    // Kill child processes first (e.g. the Python child of the PyInstaller
+    // onefile launcher). child.kill() only sends SIGKILL to the direct child;
+    // without this step, subprocesses become orphans that keep port 5700
+    // occupied (#2260).
+    kill_subprocesses(pid);
+    child.kill().map_err(|e| format!("Kill error: {}", e))
+}
+
+/// Send SIGTERM to `pid` and wait up to `grace` for it to exit. Returns true
+/// once the process is gone, false if it could not be signalled or is still
+/// running when the time is up.
+///
+/// "Gone" relies on the process being reaped: the shell plugin waits on every
+/// child it spawned, so `kill -0` fails as soon as the sidecar has exited.
+#[cfg(unix)]
+fn terminate_gracefully(pid: u32, grace: std::time::Duration) -> bool {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let pid = pid.to_string();
+    let signal = |sig: &str| {
+        Command::new("kill")
+            .args([sig, &pid])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+    };
+    if !signal("-TERM").unwrap_or(false) {
+        return false;
+    }
+    let deadline = Instant::now() + grace;
+    loop {
+        // If `kill` itself cannot run, treat the process as alive so the
+        // caller falls back to SIGKILL rather than assuming it exited.
+        if !signal("-0").unwrap_or(true) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            log::warn!(
+                "gptme-server (PID {}) still running {:?} after SIGTERM; killing it",
+                pid,
+                grace
+            );
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Windows has no SIGTERM to forward; keep the existing forced stop there.
+#[cfg(not(unix))]
+fn terminate_gracefully(_pid: u32, _grace: std::time::Duration) -> bool {
+    false
 }
 
 // Kill all direct children of `pid` (e.g. uvicorn workers).  The parent is
@@ -1653,6 +1723,109 @@ mod tests {
         let state = app.state::<ServerProcess>();
         assert!(state.child.lock().unwrap().is_none());
         assert!(!state.owns_port.load(Ordering::Relaxed));
+    }
+
+    /// Spawn `sh -c script` with `$1` set to a fresh path prefix in the temp
+    /// dir, and wait until the script has created `$1.ready`.
+    #[cfg(all(desktop, unix))]
+    fn spawn_shell_child(
+        app: &tauri::App<MockRuntime>,
+        script: &str,
+    ) -> (
+        TestCommandReceiver,
+        tauri_plugin_shell::process::CommandChild,
+        std::path::PathBuf,
+    ) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base =
+            std::env::temp_dir().join(format!("gptme-tauri-stop-{}-{}", std::process::id(), nanos));
+        let (events, child) = app
+            .shell()
+            .command("sh")
+            .args(["-c", script, "sh", base.to_str().unwrap()])
+            .spawn()
+            .unwrap();
+        let ready = base.with_extension("ready");
+        assert!(
+            wait_until(std::time::Duration::from_secs(5), || ready.exists()),
+            "child script never became ready"
+        );
+        (events, child, base)
+    }
+
+    #[cfg(all(desktop, unix))]
+    fn wait_until(timeout: std::time::Duration, mut done: impl FnMut() -> bool) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        while std::time::Instant::now() < deadline {
+            if done() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        done()
+    }
+
+    #[cfg(all(desktop, unix))]
+    fn pid_exists(pid: u32) -> bool {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap()
+    }
+
+    #[test]
+    #[cfg(all(desktop, unix))]
+    fn test_stop_sidecar_lets_the_server_clean_up_on_sigterm() {
+        // Stands in for the PyInstaller bootloader, which removes its
+        // /tmp/_MEI* folder only when it gets to exit normally (#7196).
+        let app = build_test_app();
+        let (_events, child, base) = spawn_shell_child(
+            &app,
+            r#"trap 'touch "$1.cleaned"; exit 0' TERM; touch "$1.ready"; while :; do sleep 0.05; done"#,
+        );
+        let pid = child.pid();
+        let started = std::time::Instant::now();
+
+        assert_eq!(
+            stop_sidecar(child, std::time::Duration::from_secs(5)),
+            Ok(())
+        );
+
+        assert!(
+            base.with_extension("cleaned").exists(),
+            "server was not given the chance to clean up"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert!(!pid_exists(pid));
+        let _ = std::fs::remove_file(base.with_extension("ready"));
+        let _ = std::fs::remove_file(base.with_extension("cleaned"));
+    }
+
+    #[test]
+    #[cfg(all(desktop, unix))]
+    fn test_stop_sidecar_kills_a_server_that_ignores_sigterm() {
+        let app = build_test_app();
+        let (_events, child, base) = spawn_shell_child(
+            &app,
+            r#"trap '' TERM; touch "$1.ready"; while :; do sleep 0.05; done"#,
+        );
+        let pid = child.pid();
+
+        assert_eq!(
+            stop_sidecar(child, std::time::Duration::from_millis(300)),
+            Ok(())
+        );
+
+        assert!(
+            wait_until(std::time::Duration::from_secs(5), || !pid_exists(pid)),
+            "server that ignores SIGTERM was not killed"
+        );
+        let _ = std::fs::remove_file(base.with_extension("ready"));
     }
 
     #[test]
