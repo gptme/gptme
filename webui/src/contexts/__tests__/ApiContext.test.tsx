@@ -824,6 +824,41 @@ describe('ApiProvider mobile auto-connect', () => {
     });
   });
 
+  it('reports a duplicate remote URL instead of switching and dropping the new token', async () => {
+    setActiveServerBaseUrl('http://127.0.0.1:5700');
+    const { serverRegistry$ } = jest.requireMock('@/stores/servers') as {
+      serverRegistry$: { get: () => { servers: Record<string, unknown>[] } };
+    };
+    serverRegistry$.get().servers.push({
+      id: 'server-2',
+      name: 'Remote',
+      baseUrl: 'https://remote.example.com',
+      authToken: 'stale-token',
+      useAuthToken: true,
+      createdAt: 0,
+      lastUsedAt: 0,
+    });
+    mockUpdateServer.mockImplementation(() => {
+      throw new Error('A server with URL "https://remote.example.com" already exists');
+    });
+
+    let connect!: ReturnType<typeof useApi>['connect'];
+    function ConnectProbe() {
+      connect = useApi().connect;
+      return null;
+    }
+    render(
+      <ApiProvider queryClient={new QueryClient()}>
+        <ConnectProbe />
+      </ApiProvider>
+    );
+
+    await expect(
+      connect({ baseUrl: 'https://remote.example.com', authToken: 'new-token' })
+    ).rejects.toThrow(/already exists/);
+    expect(mockSetActiveServer).not.toHaveBeenCalledWith('server-2');
+  });
+
   it('does not inject sidecar token when connecting to a remote server from a sidecar-port base', async () => {
     // Active server is on the sidecar port; user calls connect({ baseUrl: remote })
     // The sidecar token must NOT leak into the remote connection.

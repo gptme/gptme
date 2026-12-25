@@ -368,12 +368,13 @@ export function ApiProvider({
           try {
             updateServer(activeServer.id, updates);
           } catch (error) {
-            // Another entry may already hold this URL (the sidecar entry this
+            // Another entry may already hold the sidecar's URL (the one this
             // launch synced, for instance). `updateServer` rejects the duplicate
             // and switchServer would restore the old selection, so select that
-            // entry: it is the server the user asked to switch to.
+            // entry: it is the server the user asked to switch to. Any other
+            // duplicate URL stays an error, or a token just typed would be dropped.
             const duplicate =
-              updates.baseUrl !== undefined
+              managesLocalServer && updates.baseUrl?.replace(/\/+$/, '') === sidecarUrl
                 ? serverRegistry$
                     .get()
                     .servers.find(
