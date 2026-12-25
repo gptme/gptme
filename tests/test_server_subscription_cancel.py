@@ -199,18 +199,35 @@ def test_too_late_to_cancel_while_storing(client, monkeypatch):  # noqa: F811
     task_id = client.post(
         URL, json={"provider": "openai-subscription"}, headers=auth_headers()
     ).get_json()["task_id"]
-    try:
-        assert storing.wait(5)
-        resp = client.delete(f"{URL}/{task_id}", headers=auth_headers())
-        assert resp.status_code == 409
-    finally:
-        release.set()
-    _wait_until(
-        lambda: (
-            client.get(f"{URL}/{task_id}", headers=auth_headers()).get_json()["status"]
-            == "connected"
-        )
-    )
+    assert storing.wait(5)
+    threading.Timer(0.3, release.set).start()
+    # The cancel waits for the storing to end, then reports the outcome.
+    resp = client.delete(f"{URL}/{task_id}", headers=auth_headers())
+    assert resp.status_code == 409
+    status = client.get(f"{URL}/{task_id}", headers=auth_headers()).get_json()
+    assert status["status"] == "connected"
+
+
+def test_a_cancel_during_a_failing_save_gets_the_error_not_409(client, monkeypatch):  # noqa: F811
+    storing, release = threading.Event(), threading.Event()
+
+    def oauth(*, defer_save, **kwargs):
+        def save():
+            storing.set()
+            assert release.wait(5)
+            raise OSError("read-only")
+
+        defer_save(save)
+
+    monkeypatch.setattr(llm_openai_subscription, "oauth_authenticate", oauth)
+    task_id = client.post(
+        URL, json={"provider": "openai-subscription"}, headers=auth_headers()
+    ).get_json()["task_id"]
+    assert storing.wait(5)
+    threading.Timer(0.3, release.set).start()
+    resp = client.delete(f"{URL}/{task_id}", headers=auth_headers())
+    assert resp.status_code == 200
+    assert resp.get_json()["status"] == "error"
 
 
 def test_a_failed_save_is_not_reported_as_gone_through(client, monkeypatch):  # noqa: F811

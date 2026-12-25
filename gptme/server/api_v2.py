@@ -5514,6 +5514,10 @@ def _pending_subscription_task(provider: str) -> dict | None:
     return None
 
 
+# How long a cancel waits for credentials that are being stored.
+_SUBSCRIPTION_COMMIT_WAIT_S = 10.0
+
+
 def _new_subscription_task(task_id: str, provider: str) -> dict:
     return {
         "task_id": task_id,
@@ -5703,14 +5707,17 @@ def _run_subscription_oauth(task_id: str, provider: str, app: flask.Flask) -> No
             logger.warning("Subscription OAuth failed for %s: %s", provider, exc)
         # Storing may be what failed, so this is no longer a sign-in going through.
         result = {"status": "error", "error": str(exc), "committing": False}
-    finally:
-        finished.set()
 
-    with _subscription_tasks_lock:
-        if not cancel.is_set():
-            # Fresh TTL so the client can retrieve the result after a long wait.
-            task.update(result, created_at=time.monotonic())
-            _subscription_tasks[task_id] = task
+    try:
+        with _subscription_tasks_lock:
+            if not cancel.is_set():
+                # Fresh TTL so the client can retrieve the result after a long wait.
+                task.update(result, created_at=time.monotonic())
+                _subscription_tasks[task_id] = task
+    finally:
+        # After the result is stored: a cancel that waited for the storing to end
+        # must find the outcome, not a task that is still ``committing``.
+        finished.set()
 
 
 @v2_api.route("/api/v2/user/subscription-connect", methods=["POST"])
@@ -5810,6 +5817,16 @@ def api_subscription_connect_status(task_id: str):
 )
 def api_subscription_connect_cancel(task_id: str):
     """Cancel a pending subscription OAuth task."""
+    with _subscription_tasks_lock:
+        _prune_subscription_tasks()
+        task = _subscription_tasks.get(task_id)
+        if task is None:
+            return flask.jsonify({"error": "Unknown task ID"}), 404
+        storing = task["status"] == "pending" and task.get("committing")
+        finished = task.get("finished")
+    if storing and finished is not None:
+        # Storing can still fail: answer once it is known whether it went through.
+        finished.wait(_SUBSCRIPTION_COMMIT_WAIT_S)
     with _subscription_tasks_lock:
         _prune_subscription_tasks()
         task = _subscription_tasks.get(task_id)
