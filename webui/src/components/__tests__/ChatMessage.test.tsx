@@ -165,7 +165,7 @@ describe('ChatMessage', () => {
     );
     act(() => message$.content.set(''));
     expect(screen.getByText('Thinking...')).toBeVisible();
-    expect(screen.getByText(/An earlier/)).not.toBeVisible();
+    expect(view.container).not.toHaveTextContent('An earlier');
     act(() => message$.content.set('Another reply'));
     expect(screen.getByText(/Another/)).toBeVisible();
     expect(view.container).not.toHaveTextContent('Thinking...');
