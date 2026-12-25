@@ -75,6 +75,7 @@ from .util.reduce import ContextLimitError
 from .util.sound import print_bell
 from .util.terminal import flush_stdin, set_current_conv_name, terminal_state_title
 from .util.turn_state import has_pending_tooluse as _has_pending_tooluse
+from .util.turn_state import mid_turn_hook_msg
 from .util.unrun_results import correction_after_step
 
 logger = logging.getLogger(__name__)
@@ -1136,7 +1137,7 @@ def _process_message_conversation(
         # The reply and all tool results are now visible to step observers.
         try:
             for post_msg in trigger_hook(HookType.STEP_POST, manager=manager):
-                manager.append(post_msg)
+                manager.append(mid_turn_hook_msg(post_msg))
         except SessionCompleteException as exc:
             _finish_stopped_turn(manager, exc)
             raise

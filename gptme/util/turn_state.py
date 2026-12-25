@@ -25,3 +25,15 @@ def has_pending_tooluse(log: Log) -> bool:
     return last is not None and any(
         tooluse.is_runnable or tooluse.call_id for tooluse in tool_uses(last)
     )
+
+
+def mid_turn_hook_msg(msg: Message) -> Message:
+    """Mark a prompt that a hook wrote while the turn is still running.
+
+    Nobody typed it, so it doesn't end the turn: the reply before it can still
+    be corrected (``correction_after_step``). A checkpoint request has its own mark.
+    """
+    metadata = msg.metadata or {}
+    if msg.role != "user" or "compaction_checkpoint_view" in metadata:
+        return msg
+    return msg.replace(metadata={**metadata, "harness_nudge": True})

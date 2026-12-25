@@ -49,7 +49,7 @@ from ..tools.base import toolcall_re, unanswered_call_ids
 from ..util.context_measurement import anchor_context_usage, input_log_digest
 from ..util.cost_tracker import CostTracker, session_id_for_logdir
 from ..util.reduce import ContextLimitError
-from ..util.turn_state import has_pending_tooluse
+from ..util.turn_state import has_pending_tooluse, mid_turn_hook_msg
 from ..util.unrun_results import (
     correction_after_step,
     cut_invented_result,
@@ -507,18 +507,6 @@ def _append_and_notify(manager: LogManager, session: ConversationSession, msg: M
     )
 
 
-def _mid_turn_hook_msg(msg: Message) -> Message:
-    """Mark a prompt that a hook wrote while the turn is still running.
-
-    Nobody typed it, so it doesn't end the turn: the reply before it can still
-    be corrected (``correction_after_step``). A checkpoint request has its own mark.
-    """
-    metadata = msg.metadata or {}
-    if msg.role != "user" or "compaction_checkpoint_view" in metadata:
-        return msg
-    return msg.replace(metadata={**metadata, "harness_nudge": True})
-
-
 def _fire_post_hook(
     kind: HookType,
     conversation_id: str,
@@ -558,7 +546,7 @@ def _fire_post_hook(
                 conversation_id, branch=branch, lock=False
             ).log
             if kind == HookType.STEP_POST:
-                msg = _mid_turn_hook_msg(msg)
+                msg = mid_turn_hook_msg(msg)
             _append_and_notify(manager, session, msg)
             manager.write()
 
@@ -2676,7 +2664,7 @@ def step(
                     return
                 # Its tools have yet to run, so a reply with calls is not the last.
                 if tooluses:
-                    hook_msg = _mid_turn_hook_msg(hook_msg)
+                    hook_msg = mid_turn_hook_msg(hook_msg)
                 _append_and_notify(manager, session, hook_msg)
                 if hook_msg.role == "user" and "compaction_checkpoint_view" in (
                     hook_msg.metadata or {}

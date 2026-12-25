@@ -4,6 +4,7 @@ from typing import Any, cast
 
 import pytest
 
+from gptme.hooks import HookType, trigger_hook
 from gptme.message import Message, MessageMetadata
 from gptme.tools import get_tools, init_tools, set_tools
 from gptme.tools.base import get_tool_format, set_tool_format
@@ -91,6 +92,14 @@ def test_a_faithful_copy_of_a_result_stays():
     copy = "Ran command: `cat a`\n\n```stdout\nClay\nGlass -> {}\n```\n\nDone."
     assert cut_invented_result(copy.format("West"), real) is None
     assert cut_invented_result(copy.format("Staff help"), real) == REMOVED_MARKER
+
+
+def test_a_prompt_after_the_result_does_not_make_its_copy_invented():
+    # A steering prompt joins between the tool result and the next reply.
+    log = [Message("system", RESULT), Message("user", "Be brief.")]
+    assert cut_invented_result(f"{RESULT}\n\nDone.", log) is None
+    log.insert(1, Message("assistant", "I changed the file."))
+    assert cut_invented_result(f"{RESULT}\n\nDone.", log) == REMOVED_MARKER
 
 
 def test_a_copy_of_the_second_of_merged_results_stays():
@@ -232,6 +241,8 @@ def test_unbacked_test_claim_is_corrected(history):
         "The parser can now read empty files and all tests pass.",
         "I confirm that all tests pass.",
         "I checked that all tests pass.",
+        "The results confirm all tests pass.",
+        "I ran it twice and confirm that the unit tests pass.",
     ],
 )
 def test_common_words_far_from_a_claim_do_not_hide_it(reply):
@@ -272,6 +283,7 @@ def test_common_words_far_from_a_claim_do_not_hide_it(reply):
         ("Run `pytest` to check that the tests pass.", []),
         ("Before calling this done, check that all tests pass.", []),
         ("Next, run `pytest` and verify all tests pass.", []),
+        ("- **Verify** that the unit tests pass.", []),
         ("3 of 5 tests passed; 2 still fail.", [ran("pytest", "2 failed", code=1)]),
         ("4 tests pass, but one fails.", [ran("pytest", "1 failed", code=1)]),
         ("All tests pass.", [ran("find t -name 'test_*.py' -exec pytest {} +", "ok")]),
@@ -397,8 +409,11 @@ def test_stream_stops_at_an_invented_result(monkeypatch, capsys, chunk_size):
     assert "```stdout" not in printed
 
 
+@pytest.mark.parametrize("hook_prompt", [False, True])
 @pytest.mark.parametrize("finish", ["", "\n\n```complete\n```"])
-def test_chat_loop_takes_one_correction_step(monkeypatch, tmp_path, finish):
+def test_chat_loop_takes_one_correction_step(
+    monkeypatch, tmp_path, finish, hook_prompt
+):
     from gptme.chat import _process_message_conversation
     from gptme.logmanager import LogManager
     from gptme.logmanager.manager import _current_log_var
@@ -412,6 +427,16 @@ def test_chat_loop_takes_one_correction_step(monkeypatch, tmp_path, finish):
         seen.append(msgs)
         return Message("assistant", next(replies))
 
+    # A STEP_POST hook may write a prompt; it is not the user moving on.
+    prompts = iter([Message("user", "Mind the budget.")] if hook_prompt else [])
+
+    def trigger(kind, *args, **kwargs):
+        if kind == HookType.STEP_POST:
+            yield from prompts
+        else:
+            yield from trigger_hook(kind, *args, **kwargs)
+
+    monkeypatch.setattr("gptme.chat.trigger_hook", trigger)
     monkeypatch.setattr("gptme.chat.reply", reply)
     manager = LogManager(logdir=tmp_path / "log", lock=False)
     manager.append(Message("user", "Run the tests.", quiet=True))

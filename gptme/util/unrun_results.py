@@ -163,13 +163,17 @@ def _is_copy(result: str, messages: Sequence[Message]) -> bool:
     if not squeezed:
         return False
     header = _squeeze(lines[0])
-    # Only a tool result from the immediately preceding turn can be echoed as a copy;
-    # re-pasting a stale result from an earlier turn (e.g. before an edit) is not.
+    # Only a result since the previous reply can be echoed as a copy; re-pasting a
+    # stale one (e.g. from before an edit) is not. A steering prompt may follow it.
     recent: list[Message] = []
     for m in reversed(messages):
-        if m.role != "system":
+        if m.role == "assistant":
             break
-        if not m.pinned and _TOOL_OUTPUT.match(m.content.lstrip()):
+        if (
+            m.role == "system"
+            and not m.pinned
+            and _TOOL_OUTPUT.match(m.content.lstrip())
+        ):
             recent.append(m)
     for m in recent:
         rows = [
@@ -310,10 +314,11 @@ _HEDGE = re.compile(
     re.IGNORECASE,
 )
 # Common words that only do so close to the claim: "to check that the tests pass".
-# So does an instruction, "check that the tests pass", but not "I confirm that they do".
-_NEAR_HEDGE = re.compile(
-    r"\b(?:no|to|so|before|after|when|can)\b"
-    r"|(?<!\bI )(?<!\bwe )\b(?:check|verify|confirm|see)\b",
+_NEAR_HEDGE = re.compile(r"\b(?:no|to|so|before|after|when|can)\b", re.IGNORECASE)
+# "Check that the tests pass" asks for it; "the results confirm that they do" claims it.
+_INSTRUCTION = re.compile(
+    r"(?:^\W*|^(?!(?:I|we)\b).*\b(?:and|then|please|also)\s+)"
+    r"(?:check|verify|confirm|see)\b[*_]*(?:\s+\S+){0,4}\s*$",
     re.IGNORECASE,
 )
 # "3 of 5 tests passed" and "4 tests pass, one fails" report the failure themselves.
@@ -372,8 +377,13 @@ def _claims(pattern: re.Pattern[str], text: str) -> list[re.Match[str]]:
     found = []
     for match in pattern.finditer(text):
         sentence = re.split(r"[.!?:;\n]", text[: match.start()])[-1]
-        near = " ".join(sentence.split(",")[-1].split()[-4:])
-        hedged = _HEDGE.search(sentence) or _NEAR_HEDGE.search(near)
+        clause = sentence.split(",")[-1].strip()
+        near = " ".join(clause.split()[-4:])
+        hedged = (
+            _HEDGE.search(sentence)
+            or _NEAR_HEDGE.search(near)
+            or _INSTRUCTION.match(clause)
+        )
         if not hedged and not text[match.end() :].startswith("?"):
             found.append(match)
     return found
