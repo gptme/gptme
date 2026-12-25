@@ -274,6 +274,8 @@ def test_pipefail_requires_success_chain_to_later_action(
         "sort --check=quiet CODEOWNERS",
         "git rev-parse --verify HEAD",
         "git rev-parse --ver HEAD",
+        "find tests -name 'test_*.py' -exec pytest {} +",
+        "find tests -execdir pytest {} +",
     ],
 )
 def test_explicit_check_modes_are_not_benign(producer: str) -> None:
@@ -307,6 +309,7 @@ def test_explicit_check_modes_are_not_benign(producer: str) -> None:
         'pytest | tail; git -C "$WT" status',
         "cat >> notes.md <<'EOF'\n(then commit | push)\nEOF\nls | head",
         "sed -n 1,9p f | head; git commit -m x",
+        "find . -name '*.py' | head && git push",
     ],
 )
 def test_allows(command: str) -> None:

@@ -234,6 +234,11 @@ def _is_benign(stage: Stage) -> bool:
             for word in stage[1:]
         ):
             return False
+    # `find -exec CMD {} +` exits non-zero when CMD fails.
+    if head.value == "find" and any(
+        word.dynamic or word.value.startswith(("-exec", "-ok")) for word in stage[1:]
+    ):
+        return False
     if head.value in _BENIGN_PRODUCERS:
         return True
     # Diff can be a verification rather than just an output producer.
