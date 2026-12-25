@@ -545,15 +545,15 @@ def _segment_reaches(name: str, args: list[Word], cwd: str | None) -> tuple[bool
     # diff --from-file=PATH). Preserve quoting when checking that suffix.
     operands = [w for w in args if not w.value.startswith("-")]
     operands.extend(_after_equals(w) for w in args if "=" in w.value)
-    search = None
+    walk: _Search | None = None
     if name == "diff" and any(_is_recursive_diff_flag(w.value) for w in args):
         operands = _diff_operands(args)
         # `diff -r` opens every file under both trees and prints differing
         # lines (and whole one-sided files with -N). Walk it like `grep -r`,
         # ignoring -x/--exclude so an exclusion can never hide a credential.
-        search = _Search("grep", [], cwd)
-        search.recursive = search.follow_links = True
-    return any(_operand_reaches(w, cwd, search) for w in operands), False
+        walk = _Search("grep", [], cwd)
+        walk.recursive = walk.follow_links = True
+    return any(_operand_reaches(w, cwd, walk) for w in operands), False
 
 
 _DIFF_VALUE_SHORT = set("xXIUCFLWDS")
