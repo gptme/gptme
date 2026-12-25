@@ -102,6 +102,10 @@ def test_zip_of_a_folder(client, workspace, tmp_path):
     assert "workspace.zip" in disposition
     assert "site/index.html" in files
 
+    disposition, files = _zip(client, "?root=attachments")
+    assert "attachments.zip" in disposition
+    assert files == {}
+
 
 def test_zip_refuses_too_much_in_words(client, workspace, monkeypatch):
     monkeypatch.setattr("gptme.server.workspace_api.MAX_ZIP_FILES", 1)

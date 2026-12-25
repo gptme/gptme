@@ -118,6 +118,7 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
         }
         const data = await listWorkspace(conversationId, currentPath, showHidden, activeRoot);
         if (isCurrent()) {
+          setError(null);
           setFiles(data);
           // A file gptme wrote again: the preview reads it again (keyed on `modified`).
           setSelectedFile((selected) => {

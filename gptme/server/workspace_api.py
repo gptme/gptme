@@ -520,7 +520,10 @@ def download_zip(conversation_id: str):
                 if not show_hidden and name.startswith("."):
                     continue
                 fp = Path(dirpath) / name
-                st = fp.lstat()
+                try:
+                    st = fp.lstat()
+                except OSError:  # removed since the walk listed it
+                    continue
                 if not S_ISREG(st.st_mode):
                     continue
                 files.append(fp)
@@ -552,7 +555,7 @@ def download_zip(conversation_id: str):
                 with fobj, zf.open(info, "w", force_zip64=True) as out:
                     shutil.copyfileobj(fobj, out)
         buf.seek(0)
-        name = folder.name if folder != workspace.resolve() else "workspace"
+        name = folder.name if folder != workspace.resolve() else root_param
         response = flask.send_file(
             buf,
             mimetype="application/zip",

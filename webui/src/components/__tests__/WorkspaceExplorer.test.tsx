@@ -385,6 +385,20 @@ describe('WorkspaceExplorer follows the folder', () => {
     expect(screen.queryByText('offline')).not.toBeInTheDocument();
   });
 
+  it('drops a listing error once a re-read succeeds', async () => {
+    jest.useFakeTimers();
+    mockListWorkspace.mockRejectedValueOnce(new Error('offline'));
+    render(<WorkspaceExplorer conversationId="conv-1" />);
+    expect(await screen.findByText('offline')).toBeInTheDocument();
+
+    mockListWorkspace.mockResolvedValue([file('a.txt')]);
+    await act(async () => {
+      jest.advanceTimersByTime(5000);
+    });
+    expect(screen.getByText('a.txt')).toBeInTheDocument();
+    expect(screen.queryByText('offline')).not.toBeInTheDocument();
+  });
+
   it('downloads the open folder as a ZIP and says why it could not', async () => {
     mockListWorkspace.mockResolvedValue([file('a.txt')]);
     mockDownloadFolderZip.mockRejectedValue(new Error('This folder has more than 5000 files'));
