@@ -238,7 +238,7 @@ in your config to change the permanent default:
 .. code-block:: bash
 
     # Use Groq for a specific session, regardless of default
-    gptme "explain this" -m groq/llama-3.3-70b-versatile
+    gptme "explain this" -m groq/openai/gpt-oss-120b
 
     # Use OpenRouter's model picker syntax
     gptme "hello" -m openrouter  # resolves the current provider recommendation

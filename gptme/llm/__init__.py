@@ -122,7 +122,7 @@ PROVIDER_DEFAULT_MODELS: dict[str, str] = {
     "requesty": "requesty/openai/gpt-4o-mini",
     "opencode-go": "opencode-go/deepseek-v4.1-flash",
     "gemini": "gemini/gemini-4-hydrogen",
-    "groq": "groq/llama-3.3-70b-versatile",
+    "groq": "groq/openai/gpt-oss-120b",
     "xai": "xai/grok-3-mini",
     "grok-subscription": "grok-subscription/grok-4.6",
     "deepseek": "deepseek/deepseek-v4-flash",
@@ -1554,6 +1554,8 @@ def get_model_from_api_key(api_key: str) -> tuple[str, Provider, str] | None:
         return api_key, "openai", "OPENAI_API_KEY"
     if api_key.startswith(("AIza", "AQ.")):
         return api_key, "gemini", "GEMINI_API_KEY"
+    if api_key.startswith("gsk_"):
+        return api_key, "groq", "GROQ_API_KEY"
 
     return None
 

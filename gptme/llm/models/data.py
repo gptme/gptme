@@ -593,6 +593,39 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
     # openai/gpt-oss-* No). Stamp per-model, not via PARALLEL_TOOL_PROVIDERS.
     # https://console.groq.com/docs/tool-use/overview#supported-models
     "groq": {
+        # https://console.groq.com/docs/model/openai/gpt-oss-120b
+        "openai/gpt-oss-120b": {
+            "context": 131_072,
+            "max_output": 65_536,
+            "price_input": 0.33,
+            "price_output": 0.71,
+            "supports_reasoning": True,
+        },
+        "openai/gpt-oss-20b": {
+            "context": 131_072,
+            "max_output": 65_536,
+            "price_input": 0.17,
+            "price_output": 0.36,
+            "supports_reasoning": True,
+        },
+        "qwen/qwen3.8-27b": {
+            "context": 131_072,
+            "max_output": 16_384,
+            "price_input": 0.80,
+            "price_output": 4.00,
+            "supports_reasoning": True,
+            "supports_parallel_tool_calls": True,
+        },
+        # The Llama models were shut down on 2026-08-16 except for enterprise
+        # contracts: https://console.groq.com/docs/deprecations
+        # Prices are the last public ones; Groq now quotes them on request.
+        "llama-3.1-8b-instant": {
+            "context": 131_072,
+            "max_output": 131_072,
+            "price_input": 0.05,
+            "price_output": 0.08,
+            "deprecated": True,
+        },
         "llama-3.3-70b-versatile": {
             "context": 128_000,
             "max_output": 32_768,
@@ -600,6 +633,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "price_output": 0.79,
             "preferred_edit_format": "diff",
             "supports_parallel_tool_calls": True,
+            "deprecated": True,
         },
     },
     # https://docs.x.ai/docs/models
