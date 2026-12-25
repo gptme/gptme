@@ -491,8 +491,7 @@ def init_auth(host: str = "127.0.0.1", display: bool = True) -> str | None:
         logger.info("gptme-server Authentication")
         logger.info("=" * 60)
         if env_token:
-            logger.info(f"Token: {token}")
-            logger.info("")
+            # Never log it: whoever set it has it, and logs get shared.
             logger.info("Authentication is ENABLED (token from environment)")
             logger.info("Change token with: GPTME_SERVER_TOKEN=xxx gptme-server serve")
         else:
