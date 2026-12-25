@@ -369,6 +369,65 @@ describe('ApiProvider mobile auto-connect', () => {
       });
     });
 
+    describe('an unmarked token on 5700 while the sidecar is elsewhere', () => {
+      const unmarkedLocal = () =>
+        withServers([
+          {
+            id: 'server-1',
+            name: 'Local',
+            baseUrl: 'http://127.0.0.1:5700',
+            authToken: 'ab'.repeat(32),
+          },
+        ]);
+      const answerWith = (status: number) => {
+        const fetchMock = jest.fn().mockResolvedValue({ status });
+        (globalThis as unknown as { fetch: unknown }).fetch = fetchMock;
+        return fetchMock;
+      };
+
+      it('marks it when what holds 5700 refuses the token (an earlier build’s app token)', async () => {
+        // The first launch after upgrading, straight into a port conflict.
+        const fetchMock = answerWith(401);
+        unmarkedLocal();
+        sidecarOn(5712);
+
+        renderProvider();
+
+        await waitFor(() => {
+          expect(mockUpdateServer).toHaveBeenCalledWith('server-1', { sidecarManaged: true });
+        });
+        expect(fetchMock).toHaveBeenCalledWith(
+          'http://127.0.0.1:5700/api/v2/conversations?limit=1',
+          expect.objectContaining({ headers: { Authorization: `Bearer ${'ab'.repeat(32)}` } })
+        );
+      });
+
+      it('leaves it alone when what holds 5700 accepts the token (the user’s own server)', async () => {
+        const fetchMock = answerWith(200);
+        unmarkedLocal();
+        sidecarOn(5712);
+
+        renderProvider();
+
+        await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(mockUpdateServer).not.toHaveBeenCalled();
+      });
+
+      it('leaves it alone when nothing answers on 5700', async () => {
+        const fetchMock = jest.fn().mockRejectedValue(new TypeError('fetch failed'));
+        (globalThis as unknown as { fetch: unknown }).fetch = fetchMock;
+        unmarkedLocal();
+        sidecarOn(5712);
+
+        renderProvider();
+
+        await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(mockUpdateServer).not.toHaveBeenCalled();
+      });
+    });
+
     it('leaves a 5700 entry with a 64-hex token of the user’s own alone', async () => {
       // `openssl rand -hex 32` makes the same shape as the app's own token.
       withServers([

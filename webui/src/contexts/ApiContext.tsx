@@ -810,6 +810,44 @@ export function ApiProvider({
     tauriServerStatus?.existing_server_detected,
   ]);
 
+  // An entry on 5700 with a token and no mark is either the user's own server or
+  // the app's token from a build that did not mark it, and the two look alike.
+  // The app's token rotates every launch, so what holds 5700 now refuses it; the
+  // user's own token is accepted by their server. Ask it once, and mark the
+  // entry only when the token is refused, so the app's server is followed.
+  const probedUnmarkedRef = useRef(new Set<string>());
+  useEffect(() => {
+    if (!tauriServerStatus || tauriServerStatus.existing_server_detected) return;
+    if (!tauriServerStatus.auth_token || tauriServerStatus.port === 5700) return;
+    for (const server of registry.servers) {
+      if (!server.authToken || server.sidecarManaged || !isDefaultLoopbackTarget(server.baseUrl)) {
+        continue;
+      }
+      const key = `${server.id}:${server.authToken}:${tauriServerStatus.port}`;
+      if (probedUnmarkedRef.current.has(key)) continue;
+      probedUnmarkedRef.current.add(key);
+      const { id, authToken } = server;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3000);
+      void fetch(`${DEFAULT_LOCAL_SERVER_URL}/api/v2/conversations?limit=1`, {
+        headers: { Authorization: `Bearer ${authToken}` },
+        signal: controller.signal,
+      })
+        .finally(() => clearTimeout(timer))
+        .then((response) => {
+          if (response.status !== 401 && response.status !== 403) return;
+          // Re-read: the entry may have been edited while the request was out.
+          const current = serverRegistry$.get().servers.find((s) => s.id === id);
+          if (current?.authToken === authToken && !current.sidecarManaged) {
+            updateServer(id, { sidecarManaged: true });
+          }
+        })
+        .catch(() => {
+          // Nothing answered (or too slowly): leave the entry as the user's own.
+        });
+    }
+  }, [registry.servers, tauriServerStatus]);
+
   const shouldSkipInitialMobileAutoConnect =
     isTauri && managesLocalServer === false && isDefaultLoopbackTarget(connectionConfig.baseUrl);
   const shouldSkipHostedLoopbackAutoConnectOnFirstLoad = shouldSkipHostedLoopbackAutoConnect(
