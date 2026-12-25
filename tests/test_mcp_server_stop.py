@@ -74,6 +74,45 @@ def test_cancelled_call_stops_before_the_next_starts() -> None:
     assert elapsed < 3
 
 
+def test_tool_that_does_not_stop_is_not_started_again(monkeypatch) -> None:
+    """A call blocked outside Python can't be interrupted: don't overlap it."""
+    monkeypatch.setattr("gptme.mcp.server._STOP_TIMEOUT_S", 0.2)
+    events: list[str] = []
+    started = threading.Event()
+    release = threading.Event()
+
+    def execute(code, args, kwargs):
+        name = kwargs["command"]
+        events.append(f"{name} starts")
+        if name == "stuck":
+            started.set()
+            release.wait(10)
+        yield Message("system", f"{name} result")
+
+    _, call = _server(execute)
+
+    async def scenario():
+        task = asyncio.create_task(call("stuck"))
+        await asyncio.to_thread(started.wait, 5)
+        task.cancel()
+        refused = await call("too-early")
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        release.set()
+        for _ in range(100):
+            result = await call("later")
+            if not result.root.isError:
+                break
+            await asyncio.sleep(0.02)
+        return refused, result
+
+    refused, result = asyncio.run(scenario())
+    assert refused.root.isError
+    assert "still running" in refused.root.content[0].text
+    assert "too-early starts" not in events
+    assert result.root.content[0].text == "later result"
+
+
 def test_call_cancelled_while_it_starts_leaves_no_tracker(monkeypatch) -> None:
     from gptme.mcp import server
     from gptme.util import interrupt

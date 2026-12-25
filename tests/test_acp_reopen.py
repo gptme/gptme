@@ -166,6 +166,35 @@ def test_waits_for_the_stopped_command(agent, chat, tmp_path, monkeypatch):
     assert chat.seen[-1] == ["slow", "next"]
 
 
+@pytest.mark.parametrize("fails", [True, False], ids=["raises", "hangs"])
+def test_notice_that_cannot_be_sent(agent, chat, tmp_path, monkeypatch, fails):
+    monkeypatch.setattr("gptme.acp.reopen._TELL_AFTER_S", 0.1)
+    monkeypatch.setattr("gptme.acp.reopen._TELL_TIMEOUT_S", 0.1)
+    tried = []
+
+    async def send(**kwargs):
+        text = getattr(getattr(kwargs["update"], "content", None), "text", "")
+        if "Waiting for the stopped" not in (text or ""):
+            return
+        tried.append(text)
+        if fails:
+            raise ConnectionError("client gone")
+        await asyncio.sleep(30)
+
+    agent._conn.session_update = AsyncMock(side_effect=send)
+
+    async def scenario():
+        sid = (await agent.new_session(cwd=str(tmp_path), mcp_servers=[])).session_id
+        await _stop_while_slow(agent, chat, sid)
+        waiting = asyncio.create_task(_prompt(agent, sid, "next"))
+        await asyncio.sleep(0.4)
+        chat.release.set()
+        return await asyncio.wait_for(waiting, 5)
+
+    assert asyncio.run(scenario()).stop_reason == "end_turn"
+    assert len(tried) == 1
+
+
 def test_stop_also_ends_the_wait(agent, chat, tmp_path):
     async def scenario():
         sid = (await agent.new_session(cwd=str(tmp_path), mcp_servers=[])).session_id

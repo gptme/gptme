@@ -205,6 +205,8 @@ class GptmeMCPServer:
         # Serialize tool calls to prevent concurrent access to stateful tools
         # (shell subprocess, IPython REPL) from racing on shared session state.
         self._tool_call_lock = asyncio.Lock()
+        # Cancelled calls that did not stop in time, by tool name.
+        self._unstopped: dict[str, asyncio.Future[str]] = {}
         self._setup_handlers()
 
     def _get_or_create_shell_session(self) -> ShellSession:
@@ -322,6 +324,13 @@ class GptmeMCPServer:
             # Serialize tool calls to prevent concurrent access to stateful tools
             # (shell subprocess, IPython REPL) which share session state.
             async with self._tool_call_lock:
+                # A second call would share the first one's state (the Python
+                # tool has one interpreter).
+                if (old := self._unstopped.get(name)) and not old.done():
+                    raise RuntimeError(
+                        f"The cancelled {name} call is still running. "
+                        "Try again when it has ended."
+                    )
                 # Run in a thread executor to avoid blocking the event loop during
                 # long-running operations (bash commands, Python REPL, etc.)
                 loop = asyncio.get_event_loop()
@@ -335,6 +344,8 @@ class GptmeMCPServer:
                     with anyio.CancelScope(shield=True):
                         await asyncio.to_thread(call.interrupt)
                         await asyncio.wait([future], timeout=_STOP_TIMEOUT_S)
+                    if not future.done():
+                        self._unstopped[name] = future
                     raise
 
             return [types.TextContent(type="text", text=output or "(no output)")]

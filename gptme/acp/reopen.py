@@ -22,6 +22,8 @@ logger = logging.getLogger(__name__)
 
 # A stopped command can take a while to end. Say so after this long.
 _TELL_AFTER_S = 2.0
+# A client that stopped reading must not hold the prompt.
+_TELL_TIMEOUT_S = 5.0
 # Most stopped sessions are never continued. Keep this many, newest first.
 _MAX_STOPPED = 50
 
@@ -116,9 +118,14 @@ async def reopen(agent: GptmeAgent, session_id: str) -> bool:
 async def _tell(agent: GptmeAgent, session_id: str, text: str) -> None:
     from .agent import text_block, update_agent_message
 
-    if agent._conn:
-        await agent._conn.session_update(
-            session_id=session_id,
-            update=update_agent_message(text_block(text)),
-            source="gptme",
-        )
+    if not agent._conn:
+        return
+    send = agent._conn.session_update(
+        session_id=session_id,
+        update=update_agent_message(text_block(text)),
+        source="gptme",
+    )
+    try:
+        await asyncio.wait_for(send, _TELL_TIMEOUT_S)
+    except Exception:
+        logger.warning("Could not send a notice to the client", exc_info=True)
