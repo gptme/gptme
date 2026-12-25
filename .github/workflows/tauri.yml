@@ -712,6 +712,13 @@ jobs:
           releaseId: ${{ steps.release.outputs.id }}
           args: ${{ matrix.args }} ${{ steps.updater.outputs.extra }}
 
+      # Tauri signs the bundled server again, so test the copy users get.
+      - name: Smoke-test the server in the signed app (macOS)
+        if: matrix.platform == 'macos-latest' && env.HAS_APPLE_SIGNING == 'true'
+        run: >-
+          python3 scripts/smoke_frozen_server.py
+          tauri/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/gptme.app/Contents/MacOS/gptme-server
+
       - name: Write Windows signing --config override
         id: winsign
         if: runner.os == 'Windows' && env.HAS_WINDOWS_SIGNING == 'true'
