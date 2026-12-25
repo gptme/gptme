@@ -476,6 +476,25 @@ class TestDefaultWorkspaceOnlyAdvertisedToAuthenticatedCallers:
         assert resp.get_json()["default_workspace"] is None
         assert [r.getMessage() for r in caplog.records] == []
 
+    @pytest.mark.parametrize("headers", [{}, {"Authorization": "Basic dXNlcjpwYXNz"}])
+    def test_stale_cookie_probe_is_quiet_but_protected_route_warns(
+        self, client, caplog, headers
+    ):
+        """Browsers retain cookies across a restart that rotates the server token."""
+        from gptme.server.auth import AUTH_COOKIE_NAME  # fmt: skip
+
+        client.set_cookie(AUTH_COOKIE_NAME, "previous-server-token", path="/api/")
+        with caplog.at_level("WARNING", logger="gptme.server.auth"):
+            resp = client.get("/api/v2", headers=headers)
+        assert resp.status_code == 200
+        assert resp.get_json()["default_workspace"] is None
+        assert [r.getMessage() for r in caplog.records] == []
+
+        with caplog.at_level("WARNING", logger="gptme.server.auth"):
+            resp = client.get("/api/v2/conversations", headers=headers)
+        assert resp.status_code == 401
+        assert "Invalid or expired token" in caplog.text
+
     def test_wrong_token_on_a_probe_still_logs_a_failure(self, client, caplog):
         """Token guessing against /api/v2 must stay visible to log monitoring."""
         with caplog.at_level("WARNING", logger="gptme.server.auth"):

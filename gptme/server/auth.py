@@ -358,7 +358,8 @@ def set_server_token(token: str) -> None:
 
 # Set while is_authenticated() probes a request that stays reachable without a
 # token. Credentials that are absent or not ours are an expected anonymous call
-# there; a presented-but-wrong token still logs as a failure.
+# there; stale browser cookies are expected too after token rotation. Explicit
+# bearer/query tokens that are wrong still log as failures.
 _probing: ContextVar[bool] = ContextVar("gptme_auth_probing", default=False)
 
 
@@ -399,6 +400,7 @@ def require_auth(f):
         # 1. Check Authorization header (preferred method)
         auth_header = request.headers.get("Authorization")
         token = None
+        token_from_cookie = False
         foreign_scheme: str | None = None
 
         if auth_header:
@@ -420,6 +422,7 @@ def require_auth(f):
         if not token:
             token = request.cookies.get(AUTH_COOKIE_NAME)
             if token:
+                token_from_cookie = True
                 logger.debug("Using cookie authentication")
 
         # 3. Query parameter fallback (deprecated, kept for backward compat)
@@ -454,7 +457,9 @@ def require_auth(f):
 
         # compare_digest only accepts ASCII when comparing strings.
         if not any(secrets.compare_digest(token_bytes, value) for value in expected):
-            logger.warning("Invalid or expired token")
+            (_log_denied if token_from_cookie else logger.warning)(
+                "Invalid or expired token"
+            )
             return jsonify({"error": "Invalid or expired token"}), 401
 
         return f(*args, **kwargs)
