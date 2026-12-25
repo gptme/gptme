@@ -69,5 +69,21 @@ export default tseslint.config(
       //  }
       //]
     },
+  },
+  {
+    // A second React renderer in the page, for text that can be had without it.
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: ['**/__tests__/**', '**/*.test.{ts,tsx}'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: ['react-dom/server', 'react-dom/server.browser'].map((name) => ({
+            name,
+            message: 'It adds 200 kB to the page. For an icon as HTML, use iconHtml.',
+          })),
+        },
+      ],
+    },
   }
 );
