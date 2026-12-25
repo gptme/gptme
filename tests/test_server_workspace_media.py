@@ -73,7 +73,9 @@ def _zip(client, query=""):
     if response.status_code != 200:
         return response.status_code, response.get_json()
     assert response.mimetype == "application/zip"
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
     with zipfile.ZipFile(io.BytesIO(response.data)) as zf:
+        assert all(i.date_time[0] > 1980 for i in zf.infolist())  # the files' dates
         return response.headers["Content-Disposition"], {
             n: zf.read(n) for n in zf.namelist()
         }

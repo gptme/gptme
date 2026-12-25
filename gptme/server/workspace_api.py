@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -543,17 +544,24 @@ def download_zip(conversation_id: str):
                     fobj = _open_preview(workspace, fp)
                 except FileNotFoundError:
                     continue
-                arcname = fp.relative_to(folder).as_posix()
-                with fobj, zf.open(arcname, "w", force_zip64=True) as out:
+                st = os.fstat(fobj.fileno())
+                # The file's own date (ZIP cannot hold one before 1980).
+                stamp = max(time.localtime(st.st_mtime)[:6], (1980, 1, 1, 0, 0, 0))
+                info = zipfile.ZipInfo(fp.relative_to(folder).as_posix(), stamp)
+                info.compress_type = zipfile.ZIP_DEFLATED
+                with fobj, zf.open(info, "w", force_zip64=True) as out:
                     shutil.copyfileobj(fobj, out)
         buf.seek(0)
         name = folder.name if folder != workspace.resolve() else "workspace"
-        return flask.send_file(
+        response = flask.send_file(
             buf,
             mimetype="application/zip",
             as_attachment=True,
             download_name=f"{name}.zip",
         )
+        response.headers["Content-Security-Policy"] = "sandbox"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
 
     except ValueError as e:
         return flask.jsonify({"error": str(e)}), 400
