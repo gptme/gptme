@@ -1,16 +1,18 @@
 """The standalone macOS gptme-server is published only once signed and notarized.
 
-The PyInstaller build carries only the linker's ad-hoc signature, so a copy
-downloaded in a browser is refused by Gatekeeper (gptme/gptme#7213). The build
-leg must not publish it; release-macos-server signs it with the Developer ID,
-runs it again, notarizes it and only then uploads it.
+An ad-hoc signed binary downloaded in a browser is refused by Gatekeeper
+(gptme/gptme#7213). On releases, build-pyinstaller builds no macOS binary and
+publishes none; release-macos-server builds it with PyInstaller signing every
+bundled library with the Developer ID, runs it, notarizes it and only then
+uploads it.
 """
 
 from pathlib import Path
 
 import yaml
 
-WORKFLOWS = Path(__file__).resolve().parents[1] / ".github/workflows"
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOWS = ROOT / ".github/workflows"
 TAG_CONDITION = "(startsWith(github.ref, 'refs/tags/v') || inputs.tag != '')"
 
 
@@ -19,48 +21,84 @@ def _jobs() -> dict:
 
 
 def _step_index(steps: list[dict], needle: str) -> int:
-    (index,) = [i for i, s in enumerate(steps) if needle in s.get("run", "")]
+    (index,) = [
+        i
+        for i, s in enumerate(steps)
+        if needle in s.get("run", "") or needle == s.get("name")
+    ]
     return index
 
 
-def test_build_leg_does_not_publish_macos_binary() -> None:
-    steps = _jobs()["build-pyinstaller"]["steps"]
-    (upload,) = [s for s in steps if "gh release upload" in s.get("run", "")]
+def test_build_leg_does_not_build_or_publish_macos_on_releases() -> None:
+    job = _jobs()["build-pyinstaller"]
+    matrix = job["strategy"]["matrix"]["os"]
+    # Releases (a tag input or a tag ref) take the Ubuntu-only branch.
+    assert "inputs.tag != ''" in matrix
+    assert "startsWith(github.ref, 'refs/tags/v')" in matrix
+    assert "&& '[\"ubuntu-latest\"]' ||" in matrix
+
+    (upload,) = [s for s in job["steps"] if "gh release upload" in s.get("run", "")]
     condition = " ".join(upload["if"].split())
     assert TAG_CONDITION in condition
     assert "runner.os != 'macOS'" in condition
 
 
+def test_spec_takes_signing_identity_from_environment() -> None:
+    spec = (ROOT / "scripts/pyinstaller/gptme-server.spec").read_text()
+    assert "codesign_identity=os.environ.get('GPTME_CODESIGN_IDENTITY') or None" in spec
+    assert (
+        "entitlements_file=os.environ.get('GPTME_CODESIGN_ENTITLEMENTS') or None"
+        in spec
+    )
+
+
 def test_macos_server_is_signed_and_notarized_before_upload() -> None:
     job = _jobs()["release-macos-server"]
-    assert job["needs"] == ["build-pyinstaller"]
     assert job["runs-on"].startswith("macos")
-    assert TAG_CONDITION in " ".join(job["if"].split())
+    assert job["if"] == TAG_CONDITION.strip("()")
     # The only environment whose secrets hold the Developer ID certificate.
     assert job["environment"] == "tauri-autoupdater-signing"
     assert "APPLE_CERTIFICATE" in job["env"]["HAS_APPLE_SIGNING"]
 
     steps = job["steps"]
-    # Missing secrets stop the job before anything can be uploaded.
+    # Missing secrets stop the job before anything is built or uploaded.
     gate = steps[0]
     assert gate["if"] == "env.HAS_APPLE_SIGNING != 'true'"
     assert "exit 1" in gate["run"]
 
-    sign = _step_index(steps, "codesign --force")
-    sign_run = steps[sign]["run"]
-    for flag in (
-        "--options runtime",
-        "--timestamp",
-        "--entitlements tauri/entitlements.plist",
-        '--sign "$APPLE_SIGNING_IDENTITY"',
-    ):
-        assert flag in sign_run
-    assert "Authority=Developer ID Application" in sign_run
+    # Only a published release's tag is built and signed, never a ref named
+    # in a dispatch input.
+    tag = _step_index(steps, "Resolve release tag")
+    assert "^v[0-9]" in steps[tag]["run"]
+    assert 'gh release view "$TAG"' in steps[tag]["run"]
+    checkout = next(
+        i
+        for i, s in enumerate(steps)
+        if s.get("uses", "").startswith("actions/checkout")
+    )
+    assert steps[checkout]["with"]["ref"] == "refs/tags/${{ steps.tag.outputs.tag }}"
+    assert tag < checkout
 
-    retest = _step_index(steps, "smoke_frozen_server.py")
-    notarize = _step_index(steps, "notarytool submit")
+    keychain = _step_index(steps, "Import Apple Developer certificate")
+    build = _step_index(steps, "make build-server-exe")
+    assert steps[build]["env"]["GPTME_CODESIGN_IDENTITY"] == (
+        "${{ env.APPLE_SIGNING_IDENTITY }}"
+    )
+    assert steps[build]["env"]["GPTME_CODESIGN_ENTITLEMENTS"] == (
+        "tauri/entitlements.plist"
+    )
+    lock = _step_index(steps, "security lock-keychain build.keychain || true")
+    assert steps[lock]["if"] == "always()"
+
+    verify = _step_index(steps, "Verify signature")
+    assert "Authority=Developer ID Application" in steps[verify]["run"]
+    assert "(runtime)" in steps[verify]["run"]
+    retest = _step_index(
+        steps, "python3 scripts/smoke_frozen_server.py dist/gptme-server"
+    )
+    notarize = _step_index(steps, "Notarize executable")
     assert '"Accepted"' in steps[notarize]["run"]
-    upload = _step_index(steps, "gh release upload")
-    assert sign < retest < notarize < upload
+    upload = _step_index(steps, "Upload to GitHub release")
+    assert keychain < build < lock < verify < retest < notarize < upload
     # Same asset name the build leg used to publish and the downloads page lists.
     assert "gptme-server-bin-${VERSION}-${OS_SUFFIX}.tar.gz" in steps[upload]["run"]
