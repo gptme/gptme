@@ -168,6 +168,7 @@ Use gptme as a pre-commit hook to catch issues before they land:
        echo "gptme could not review this commit, continuing without it"
        exit 0
    fi
+   [ -n "$issues" ] || { echo "gptme gave no answer, continuing without it"; exit 0; }
 
    # Compare only the letters, so that "OK." and "**OK**" pass too
    if ! echo "$issues" | tr -cd '[:alpha:]' | grep -qix "ok"; then

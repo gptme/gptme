@@ -413,6 +413,7 @@ def determine_action_type(command: str, model: str) -> str:
             model,
             "--tools",
             "none",
+            "--stop-on-answer",
             "--output-format",
             "json",
             f"Determine if this command requires changes to be made or just a response. Respond with ONLY 'make_changes' or 'respond'. Command: {command}",
