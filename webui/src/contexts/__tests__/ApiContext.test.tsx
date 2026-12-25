@@ -389,9 +389,9 @@ describe('ApiProvider mobile auto-connect', () => {
       expect(mockUpdateServer).not.toHaveBeenCalled();
     });
 
-    it('switching back to the marked entry connects to this launch’s sidecar', async () => {
-      // A remote server is active, so nothing synced Local this launch, and
-      // `switchServer` passes its stored URL and token of an earlier launch back in.
+    it('moves a marked entry that is not the selected one, so clicking Local can reconnect', async () => {
+      // A remote server is selected; Local keeps last launch's port and token, and
+      // the selector probes those saved values before `switchServer` runs.
       withServers(
         [
           {
@@ -406,6 +406,38 @@ describe('ApiProvider mobile auto-connect', () => {
         'server-2'
       );
       sidecarOn(5712);
+
+      renderProvider();
+
+      await waitFor(() => {
+        expect(mockUpdateServer).toHaveBeenCalledWith('server-1', {
+          baseUrl: 'http://127.0.0.1:5712',
+          authToken: 'sidecar-token',
+          useAuthToken: true,
+          sidecarManaged: true,
+        });
+      });
+      expect(mockUpdateServer).not.toHaveBeenCalledWith('server-2', expect.anything());
+    });
+
+    it('switching back to the marked entry connects to this launch’s sidecar', async () => {
+      // The registry sync has not landed yet (updates are dropped here), so
+      // `switchServer` passes Local's stored URL and token of an earlier launch back in.
+      withServers(
+        [
+          {
+            id: 'server-1',
+            name: 'Local',
+            baseUrl: 'http://127.0.0.1:5703',
+            authToken: 'previous-launch-token',
+            sidecarManaged: true,
+          },
+          { id: 'server-2', name: 'Remote', baseUrl: 'https://gptme.example', authToken: 'r' },
+        ],
+        'server-2'
+      );
+      sidecarOn(5712);
+      mockUpdateServer.mockImplementation(() => undefined);
       let connectFromProbe!: ReturnType<typeof useApi>['connect'];
       function ConnectProbe() {
         connectFromProbe = useApi().connect;

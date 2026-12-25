@@ -819,6 +819,33 @@ describe('the desktop app’s own server (sidecarManaged)', () => {
     serverRegistry$.set({ servers, activeServerId: servers[0].id, connectedServerIds: [] });
   const get = (id: string) => serverRegistry$.peek().servers.find((s) => s.id === id)!;
 
+  it('stops following the app’s server once a token is pasted in by hand', () => {
+    // Local was marked on 5700; the user then runs their own token-gated server
+    // there and pastes its token into Local. The URL does not change.
+    setServers([
+      entry('local', 'http://127.0.0.1:5700', {
+        sidecarManaged: true,
+        authToken: 'sidecar-token',
+        useAuthToken: true,
+      }),
+    ]);
+    updateServer('local', { authToken: 'users-own_token', useAuthToken: true });
+    expect(get('local').sidecarManaged).toBe(false);
+    expect(get('local').authToken).toBe('users-own_token');
+  });
+
+  it('keeps following the app’s server when the app rotates its own token', () => {
+    setServers([
+      entry('local', 'http://127.0.0.1:5703', {
+        sidecarManaged: true,
+        authToken: 'previous-launch-token',
+        useAuthToken: true,
+      }),
+    ]);
+    updateServer('local', { authToken: 'sidecar-token', useAuthToken: true, sidecarManaged: true });
+    expect(get('local').sidecarManaged).toBe(true);
+  });
+
   it('moves onto a port the user saved a server on, and both stay editable', () => {
     setServers([
       entry('local', 'http://127.0.0.1:5703', { sidecarManaged: true }),

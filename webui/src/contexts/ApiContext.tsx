@@ -750,8 +750,13 @@ export function ApiProvider({
         updates.useAuthToken = true;
       }
       // The entry holds the app's token now: without the mark, a later launch
-      // that finds the port taken would leave it behind on the old port.
-      if (!activeServer.sidecarManaged && !tauriServerStatus.existing_server_detected) {
+      // that finds the port taken would leave it behind on the old port. Always
+      // sent with the token, because `updateServer` drops the mark when the
+      // token changes without it (a token pasted in by hand).
+      if (
+        (!activeServer.sidecarManaged || updates.authToken !== undefined) &&
+        !tauriServerStatus.existing_server_detected
+      ) {
         updates.sidecarManaged = true;
       }
     }
@@ -762,6 +767,38 @@ export function ApiProvider({
     activeServer,
     connectionConfig.baseUrl,
     needsTauriServerUrlSync,
+    tauriServerBaseUrl,
+    tauriServerStatus,
+    tauriServerStatus?.auth_token,
+    tauriServerStatus?.existing_server_detected,
+  ]);
+
+  // The entries the app points at its own server follow it even while another
+  // server is selected. Otherwise Local keeps last launch's port and token, the
+  // selector's probe of them fails, and the click never reaches `switchServer`.
+  useEffect(() => {
+    if (!tauriServerStatus || !tauriServerBaseUrl || !tauriServerStatus.auth_token) return;
+    if (tauriServerStatus.existing_server_detected) return;
+    for (const server of registry.servers) {
+      if (!server.sidecarManaged || server.id === registry.activeServerId) continue;
+      if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(server.baseUrl.replace(/\/+$/, ''))) continue;
+      if (
+        server.baseUrl.replace(/\/+$/, '') === tauriServerBaseUrl &&
+        server.authToken === tauriServerStatus.auth_token &&
+        server.useAuthToken
+      ) {
+        continue;
+      }
+      updateServer(server.id, {
+        baseUrl: tauriServerBaseUrl,
+        authToken: tauriServerStatus.auth_token,
+        useAuthToken: true,
+        sidecarManaged: true,
+      });
+    }
+  }, [
+    registry.servers,
+    registry.activeServerId,
     tauriServerBaseUrl,
     tauriServerStatus,
     tauriServerStatus?.auth_token,

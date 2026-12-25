@@ -572,8 +572,10 @@ export function updateServer(
   }
 
   const next = { ...current, ...updates };
-  // A URL set by hand is no longer the app's own server.
-  if (next.sidecarManaged && updates.sidecarManaged === undefined && urlChanged) {
+  // A URL or token set by hand is no longer the app's own server. The app marks
+  // its own writes (`sidecarManaged: true`), so a rotated sidecar token keeps the mark.
+  const tokenChanged = updates.authToken !== undefined && updates.authToken !== current.authToken;
+  if (next.sidecarManaged && updates.sidecarManaged === undefined && (urlChanged || tokenChanged)) {
     next.sidecarManaged = false;
   }
   // A listed Local that an edit would turn implicit (e.g. clearing its token) was
