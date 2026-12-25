@@ -25,6 +25,8 @@ from ._browser_markdown import convert
 
 MAX_BYTES = 5 * 1024 * 1024
 MAX_SECONDS = 30
+# How long one read may stay silent. It can come on top of MAX_SECONDS.
+READ_TIMEOUT = 10
 
 HEADERS = {
     "User-Agent": f"gptme/{__version__} (+https://gptme.org)",
@@ -119,6 +121,12 @@ def _decode(body: bytes, header: str, is_html: bool) -> str:
     return text.lstrip("\ufeff")
 
 
+# A fenced block as a whole, or a run of blank lines.
+_CODE_OR_BLANKS = re.compile(
+    r"^[ \t>]*(`{3,})[^`\n]*\n.*?^[ \t>]*\1[ \t]*$|\n(?:[ \t]*\n){2,}",
+    re.DOTALL | re.MULTILINE,
+)
+
 # What a page states about itself and often doesn't show without JavaScript.
 _FACTS = ("softwareVersion", "datePublished", "dateModified")
 
@@ -156,9 +164,7 @@ def _html_to_text(html: str, url: str) -> str:
     # The converter repeats <title>, and layout markup leaves runs of blank lines.
     if title and text.startswith(title):
         text = text[len(title) :].lstrip()
-    parts = re.split(r"(```.*?```)", text, flags=re.DOTALL)
-    parts[::2] = [re.sub(r"\n(?:[ \t]*\n){2,}", "\n\n", part) for part in parts[::2]]
-    text = "".join(parts)
+    text = _CODE_OR_BLANKS.sub(lambda m: m[0] if m[1] else "\n\n", text)
     if loads_scripts and len(text) < 100:
         text += (
             "\n\n(This page shows little text without JavaScript. Reading it needs "

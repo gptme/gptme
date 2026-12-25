@@ -181,7 +181,7 @@ def _request_allowlisted(
             if browser is None:
                 from ._browser_plain import refuse_redirect_into_local_network
 
-                refuse_redirect_into_local_network(url, next_url)
+                refuse_redirect_into_local_network(response.url, next_url)
             response.close()
             response = session.request(
                 method, next_url, timeout=timeout, allow_redirects=False, **kwargs
@@ -1069,11 +1069,14 @@ def _read_url_plain(url: str, max_pages: int | None = None) -> str:
 
     from . import _browser_plain
 
+    # The caller's URL may have been rewritten (GitHub blob to raw) since it was
+    # checked, and the request below checks only where redirects lead.
+    _validate_url_scheme(url)
     try:
         with _request_allowlisted(
             "GET",
             url,
-            timeout=_browser_plain.MAX_SECONDS,
+            timeout=_browser_plain.READ_TIMEOUT,
             headers=_browser_plain.HEADERS,
             stream=True,
         ) as response:
