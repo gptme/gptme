@@ -1,0 +1,71 @@
+"""Fall back to certifi's CA bundle when a frozen build finds no system trust store.
+
+The OpenAI and Anthropic SDKs use ``httpx2``, which on Linux trusts only
+``SSL_CERT_FILE``/``SSL_CERT_DIR`` or the system store, never certifi. The
+standalone ``gptme-server`` binary is meant for machines without Python, and a
+slim container often has no ``ca-certificates`` either, so every provider call
+failed with ``CERTIFICATE_VERIFY_FAILED`` (gptme/gptme#7198).
+"""
+
+import logging
+import os
+import platform
+import re
+import ssl
+import sys
+
+logger = logging.getLogger(__name__)
+
+# Where Linux distributions keep their CA bundle; the same list httpx2 and
+# truststore fall back to when OpenSSL's compiled-in paths are unusable.
+_CA_FILE_CANDIDATES = (
+    "/etc/ssl/cert.pem",
+    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+    "/etc/pki/tls/cert.pem",
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/ssl/ca-bundle.pem",
+)
+_HASHED_CERT = re.compile(r"[0-9a-fA-F]{8}\.\d")
+
+
+def _has_system_ca_store() -> bool:
+    paths = ssl.get_default_verify_paths()
+    if paths.openssl_cafile and os.path.isfile(paths.openssl_cafile):
+        return True
+    capath = paths.openssl_capath
+    if capath and os.path.isdir(capath):
+        try:
+            if any(_HASHED_CERT.fullmatch(name) for name in os.listdir(capath)):
+                return True
+        except OSError:
+            pass
+    return any(os.path.isfile(path) for path in _CA_FILE_CANDIDATES)
+
+
+def use_certifi_without_system_store() -> str | None:
+    """Point ``SSL_CERT_FILE`` at certifi's bundle if a frozen Linux build has no CA store.
+
+    Returns the bundle path when the fallback was applied, else ``None``. Does
+    nothing when the user set ``SSL_CERT_FILE``/``SSL_CERT_DIR``, when a system
+    store exists, outside a frozen build, or on Windows/macOS, where httpx2 uses
+    the OS trust store.
+    """
+    if not getattr(sys, "frozen", False):
+        return None
+    if platform.system() in ("Windows", "Darwin"):
+        return None
+    if os.environ.get("SSL_CERT_FILE") or os.environ.get("SSL_CERT_DIR"):
+        return None
+    if _has_system_ca_store():
+        return None
+    try:
+        import certifi
+
+        bundle = certifi.where()
+    except Exception:
+        return None
+    if not os.path.isfile(bundle):
+        return None
+    os.environ["SSL_CERT_FILE"] = bundle
+    logger.info("No system CA certificates found; using the bundled %s", bundle)
+    return bundle
