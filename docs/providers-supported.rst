@@ -383,7 +383,7 @@ Popular Groq models:
 
 - ``groq/openai/gpt-oss-120b`` — the default for ``-m groq``
 - ``groq/openai/gpt-oss-20b`` — faster and cheaper
-- ``groq/qwen/qwen3.8-27b`` — can call several tools at once
+- ``groq/qwen/qwen3.8-27b`` — can call several tools at once; Groq offers it as a preview, for evaluation only
 
 Groq shut down ``llama-3.3-70b-versatile`` and ``llama-3.1-8b-instant`` on 16 August 2026,
 except for enterprise contracts. If your config still names one of them, replace it with a
