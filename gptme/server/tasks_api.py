@@ -403,6 +403,12 @@ def is_status_progression(current: TaskStatus, new: TaskStatus) -> bool:
     return new in progressions.get(current, [])
 
 
+def _parse_utc(timestamp: str) -> datetime:
+    """Parse an ISO timestamp; older tasks stored one without a timezone, which was UTC."""
+    parsed = datetime.fromisoformat(timestamp)
+    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
+
+
 def _pr_closed_before_task(task: Task, git_info: dict[str, Any]) -> bool:
     """Whether the branch's PR was over before the task began.
 
@@ -412,7 +418,7 @@ def _pr_closed_before_task(task: Task, git_info: dict[str, Any]) -> bool:
     closed_at = git_info.get("pr_closed_at")
     if not closed_at:
         return False
-    return datetime.fromisoformat(closed_at) < datetime.fromisoformat(task.created_at)
+    return _parse_utc(closed_at) < _parse_utc(task.created_at)
 
 
 def determine_task_status(

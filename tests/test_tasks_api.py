@@ -175,6 +175,19 @@ class TestDetermineTaskStatus:
         assert determine_task_status(task, before) == "pending"
         assert determine_task_status(task, after) != "pending"
 
+    @pytest.mark.parametrize("pr_status", ["MERGED", "CLOSED"])
+    def test_task_stored_without_a_timezone(self, pr_status):
+        """Tasks made before created_at carried a timezone still get their PR result."""
+        task = self._make_task()
+        task.created_at = "2026-01-01T00:00:00.123456"
+        git_info = {"pr_status": pr_status, "pr_merged": pr_status == "MERGED"}
+        before = {**git_info, "pr_closed_at": "2020-01-01T00:00:00Z"}
+        after = {**git_info, "pr_closed_at": "2099-01-01T00:00:00Z"}
+        assert determine_task_status(task, before) == "pending"
+        assert determine_task_status(task, after) == (
+            "completed" if pr_status == "MERGED" else "failed"
+        )
+
     def test_has_commits_no_pr(self):
         task = self._make_task()
         git_info = {"recent_commits": ["abc123 fix: something"]}
