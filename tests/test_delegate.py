@@ -11,6 +11,7 @@ from gptme.cli.delegate_option import delegate_option
 from gptme.util import delegate as d
 
 GIB = 1024**3
+REAL_AVAILABLE_MEMORY = d.available_memory
 
 _ENV_KEYS = (d.DELEGATE_ENV, d.MAX_CONCURRENT_ENV, "GPTME_SUBAGENT_AGENT_ID")
 
@@ -28,6 +29,7 @@ def _clean_env(monkeypatch):
     # Keep the developer's own `[subagent] max_concurrent` out of every test.
     monkeypatch.setattr(d, "_project_max_concurrent", lambda: None)
     monkeypatch.setattr(d, "_cli_cap", None)
+    monkeypatch.setattr(d, "available_memory", lambda: 64 * GIB)
     for k in _ENV_KEYS:
         monkeypatch.setenv(k, "")
         monkeypatch.delenv(k)
@@ -51,8 +53,8 @@ def test_clamp_to_memory():
 def test_available_memory(tmp_path: Path):
     meminfo = tmp_path / "meminfo"
     meminfo.write_text("MemTotal: 100 kB\nMemAvailable:    2048 kB\n")
-    assert d.available_memory(meminfo) == 2048 * 1024
-    assert d.available_memory(tmp_path / "missing") is None
+    assert REAL_AVAILABLE_MEMORY(meminfo) == 2048 * 1024
+    assert REAL_AVAILABLE_MEMORY(tmp_path / "missing") is None
 
 
 def test_apply_leaves_the_environment_alone(monkeypatch):
@@ -91,6 +93,13 @@ def test_prompt_does_not_recurse_into_subagents(monkeypatch):
     monkeypatch.setenv(d.DELEGATE_ENV, "3")
     monkeypatch.setenv("GPTME_SUBAGENT_AGENT_ID", "worker-1")
     assert d.delegation_prompt({"subagent"}) is None
+
+
+def test_env_value_is_clamped_to_memory(monkeypatch):
+    """Outside the CLI (library, server) the env value gets the same scale guard."""
+    monkeypatch.setenv(d.DELEGATE_ENV, "16")
+    monkeypatch.setattr(d, "available_memory", lambda: 4 * GIB)
+    assert d.configured_delegate() == 2
 
 
 def test_invalid_env_is_ignored(monkeypatch):

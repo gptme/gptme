@@ -85,6 +85,13 @@ class TestMaxConcurrent:
             "config max_concurrent=-1 must not raise into background threads"
         )
 
+    @pytest.fixture(autouse=True)
+    def _plenty_of_memory(self, monkeypatch):
+        """The delegate cap is clamped to host memory; keep CI's size out of it."""
+        from gptme.util import delegate
+
+        monkeypatch.setattr(delegate, "available_memory", lambda: 64 * 1024**3)
+
     def test_project_cap_bounds_delegate(self, monkeypatch):
         """A pinned project cap is a ceiling on ``--delegate``, never raised by it."""
         monkeypatch.delenv("GPTME_SUBAGENT_MAX_CONCURRENT", raising=False)

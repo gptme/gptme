@@ -1,6 +1,6 @@
 """Delegation mode: a harness policy that pushes the model to use subagents.
 
-``--delegate [N]`` (or ``GPTME_DELEGATE=N``) adds a system-prompt section that
+``--delegate N`` (or ``GPTME_DELEGATE=N``) adds a system-prompt section that
 steers the model to fan independent workstreams out to subagents, at most
 ``N`` at a time, and to have a fresh-context reviewer subagent inspect the
 artifacts before calling ``complete``. It also caps subagent concurrency at
@@ -75,14 +75,14 @@ def clamp_to_memory(n: int, available: int | None) -> int:
 
 
 def configured_delegate() -> int | None:
-    """The cap from the CLI, else ``GPTME_DELEGATE``; None when unset/invalid."""
+    """The cap from the CLI, else ``GPTME_DELEGATE`` (memory-clamped); None when unset/invalid."""
     if _cli_cap is not None:
         return _cli_cap
     raw = os.environ.get(DELEGATE_ENV)
     if not raw or not raw.strip():
         return None
     try:
-        return parse_delegate(raw)
+        return clamp_to_memory(parse_delegate(raw), available_memory())
     except ValueError:
         logger.warning(f"Ignoring invalid {DELEGATE_ENV}={raw!r}")
         return None
