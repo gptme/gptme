@@ -76,7 +76,7 @@ def _agent_credential_files() -> list[str]:
         directory = os.path.expanduser(raw)
         if var == "CODEX_HOME" and not os.path.isabs(directory):
             try:
-                directory = os.path.abspath(directory)
+                directory = os.path.join(os.getcwd(), directory)
             except OSError:
                 continue  # no relative home can be resolved from a deleted cwd
         if os.path.isabs(directory):
@@ -187,9 +187,11 @@ def _is_secret_path(
     expanded = _normalize_path_token(path)
     root = exempt if exempt is not None else workspace
     exempt_under = str(root) if root is not None else None
+    # A quoted shell operand may name a literal '$' rather than an expansion.
     return any(
         _is_secret_spelling(s, exempt_under)
-        for s in _path_spellings(expanded, workspace)
+        for token in {expanded, path.strip().strip("'\"")}
+        for s in _path_spellings(token, workspace)
     )
 
 
@@ -198,7 +200,7 @@ def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
         if _path_has_prefix(expanded, _normalize_path_token(secret_dir)):
             return True
     for secret_file in _agent_credential_files():
-        if _path_has_prefix(expanded, _normalize_path_token(secret_file)):
+        if _path_has_prefix(expanded, secret_file):
             return True
 
     for prefix in _SECRET_ABS_PREFIXES:

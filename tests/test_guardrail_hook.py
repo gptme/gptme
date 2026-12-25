@@ -1250,6 +1250,60 @@ class TestFileToolSecretPaths:
                     is None
                 )
 
+    @pytest.mark.parametrize("var", ["CLAUDE_CONFIG_DIR", "CODEX_HOME"])
+    @pytest.mark.parametrize("tool", ["shell", "read", "patch"])
+    def test_agent_home_literal_dollar_is_not_expanded(
+        self, tmp_path, monkeypatch, var, tool
+    ):
+        from gptme.hooks.guardrails import guardrail_hook
+        from gptme.util.workspace import workspace_scope
+
+        monkeypatch.setenv("PROFILE", "other")
+        monkeypatch.setenv(var, str(tmp_path / "$PROFILE"))
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        profile = tmp_path / "$PROFILE"
+        profile.mkdir()
+        name = "auth.json" if var == "CODEX_HOME" else ".credentials.json"
+        secret = profile / name
+        secret.write_text("{}")
+        (tmp_path / "login-link").symlink_to(secret)
+        with workspace_scope(tmp_path):
+            for path in (str(secret), "login-link"):
+                use = (
+                    ToolUse("shell", [], f"cat '{path}'")
+                    if tool == "shell"
+                    else ToolUse(tool, [path], None if tool == "read" else "new\n")
+                )
+                assert guardrail_hook(use) is not None, (tool, path)
+
+    @pytest.mark.parametrize("tool", ["shell", "read", "patch"])
+    def test_relative_codex_home_symlink_before_dotdot(
+        self, tmp_path, monkeypatch, tool
+    ):
+        from gptme.hooks.guardrails import guardrail_hook
+        from gptme.util.workspace import workspace_scope
+
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("CODEX_HOME", "profile-link/../active")
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        profiles = tmp_path / "profiles"
+        (profiles / "sub").mkdir(parents=True)
+        (tmp_path / "profile-link").symlink_to(
+            profiles / "sub", target_is_directory=True
+        )
+        (profiles / "active").mkdir()
+        secret = profiles / "active" / "auth.json"
+        secret.write_text("{}")
+        (tmp_path / "login-link").symlink_to(secret)
+        with workspace_scope(tmp_path):
+            for path in (str(secret), "login-link"):
+                use = (
+                    ToolUse("shell", [], f"cat {path}")
+                    if tool == "shell"
+                    else ToolUse(tool, [path], None if tool == "read" else "new\n")
+                )
+                assert guardrail_hook(use) is not None, (tool, path)
+
     def test_agent_dir_tilde_value_is_expanded(self, monkeypatch):
         import os
         from pathlib import Path
