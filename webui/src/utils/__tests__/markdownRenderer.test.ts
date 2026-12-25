@@ -764,6 +764,29 @@ describe('characters that are not markdown stay in the text', () => {
       expect(div.textContent).toBe(markdown.replace('**not**', 'not'));
     });
 
+    it.each([
+      ['*note: 2*3 = 6*', 'note: 2*3 = 6', 'em'],
+      ['**total 2*3 = 6**', 'total 2*3 = 6', 'strong'],
+      ['**Result: 2*3*4**', 'Result: 2*3*4', 'strong'],
+    ])(`keeps the * of %j inside emphasis (${how})`, (markdown, text, tag) => {
+      const div = parse(markdown, streaming);
+      expect(div.textContent).toBe(text);
+      expect(div.querySelector(tag)).toHaveTextContent(text);
+    });
+
+    it(`adds no star when a bold closes inside an emphasis (${how})`, () => {
+      const div = parse('**a*b**', streaming);
+      expect(div.textContent).toBe('ab');
+      expect(div.innerHTML).toBe('<p><strong>a<em>b</em></strong></p>');
+    });
+
+    it(`keeps a wrapped \\(...\\) equation together (${how})`, () => {
+      const div = parse('\\(a\n*b*\\)', streaming);
+      // The line break renders as <br>, which has no text.
+      expect(div.textContent).toBe('\\(a*b*\\)');
+      expect(div.querySelector('em')).toBeNull();
+    });
+
     it(`an unclosed delimiter ends with its paragraph (${how})`, () => {
       const div = parse('rm *.log and $HOME\n\nthen **bold** and *italic*', streaming);
       expect([...div.querySelectorAll('p')].map((p) => p.textContent)).toEqual([

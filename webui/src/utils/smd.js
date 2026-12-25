@@ -207,6 +207,8 @@ export function attr_to_html_attr(type) {
  *                                            copy it each time, so long URLs became quadratic.
  * @property {Uint32Array } tokens          - Current token and it's parents (a slice of a tree)
  * @property {number      } len             - Number of tokens in types without root
+ * @property {number      } reopened_len    - Depth of an emphasis reopened with no content yet, or 0
+ * @property {number      } dollar_len      - Depth of the open `$` equation (ends with its line), or 0
  * @property {number      } token           - Last token in the tree
  * @property {Uint8Array  } spaces
  * @property {string      } indent
@@ -246,6 +248,8 @@ export function parser(renderer) {
     url: '',
     tokens: tokens,
     len: 0,
+    reopened_len: 0,
+    dollar_len: 0,
     token: DOCUMENT,
     code_fence_body: 0,
     blockquote_idx: 0,
@@ -286,6 +290,7 @@ export function parser_end(p) {
  * @returns {void  } */
 function add_text(p) {
   if (p.text.length === 0) return;
+  p.reopened_len = 0;
   console.assert(p.len > 0, 'Never adding text to root');
   p.renderer.add_text(p.renderer.data, p.text);
   p.text = '';
@@ -322,6 +327,8 @@ function add_token(p, token) {
     end_token(p);
   }
 
+  p.reopened_len = 0;
+  p.dollar_len = 0;
   p.len += 1;
   p.tokens[p.len] = token;
   p.token = token;
@@ -349,6 +356,11 @@ function idx_of_token(p, token, start_idx) {
  * @returns {string} */
 function underscore_literal(token) {
   return token === ITALIC_UND ? '_' : token === STRONG_UND ? '__' : '';
+}
+
+/** `17*23` is a multiplication, whether or not emphasis is open around it. */
+function is_multiplication(pending, before, char) {
+  return '*' === pending && /^\d$/.test(before) && /^\d$/.test(char);
 }
 
 /** @param {number} token The opener of a token that is plain text until it closes, or ''. */
@@ -380,9 +392,11 @@ function end_tokens_to_len(p, len) {
   while (p.len > len) {
     const literal = opening_literal(p.tokens[p.len]);
     if (literal && p.renderer.unwrap_token) {
+      // Reopened by `**a*b**` and never filled: its `*` closed the bold.
+      const spent = p.reopened_len === p.len;
       p.len -= 1;
       p.token = /** @type {Token} */ (p.tokens[p.len]);
-      p.renderer.unwrap_token(p.renderer.data, literal);
+      p.renderer.unwrap_token(p.renderer.data, spent ? '' : literal);
     } else {
       end_token(p);
     }
@@ -1040,6 +1054,7 @@ export function parser_write(p, chunk) {
           italic = ITALIC_UND;
         }
 
+        if (is_multiplication(p.pending, before_pending, char)) break;
         if (
           symbol === '_' &&
           /^_+$/.test(p.pending) &&
@@ -1097,6 +1112,7 @@ export function parser_write(p, chunk) {
           strong = STRONG_UND;
         }
 
+        if (is_multiplication(p.pending, before_pending, char)) break;
         if (symbol === '_' && /^_+$/.test(p.pending)) {
           if (char === '_' && p.pending.length < 3) {
             p.pending = pending_with_char;
@@ -1185,6 +1201,7 @@ export function parser_write(p, chunk) {
 				*/
             if (symbol !== char) {
               add_token(p, italic);
+              p.reopened_len = p.len;
               p.pending = char;
             } else {
               consume(p, char);
@@ -1473,7 +1490,7 @@ export function parser_write(p, chunk) {
 
         add_text(p);
         // An unclosed `$HOME` must not take the lines after it along.
-        if (p.token === EQUATION_INLINE) end_token(p);
+        if (p.token === EQUATION_INLINE && p.dollar_len === p.len) end_token(p);
         p.token = LINE_BREAK;
         p.blockquote_idx = 0;
         p.pending = char;
@@ -1529,9 +1546,7 @@ export function parser_write(p, chunk) {
           }
         }
 
-        // `17*23` is a multiplication.
-        if ('*' === p.pending && /^\d$/.test(before_pending) && /^\d$/.test(char)) break;
-
+        if (is_multiplication(p.pending, before_pending, char)) break;
         if (p.pending.length === 1) {
           /* **Strong**
 				    ^
@@ -1623,6 +1638,7 @@ export function parser_write(p, chunk) {
 					*/
             add_text(p);
             add_token(p, EQUATION_INLINE);
+            p.dollar_len = p.len;
             p.text = '$';
             p.pending = char;
             continue;
