@@ -145,4 +145,29 @@ def test_workflow_rewrites_after_every_release_leg() -> None:
     assert SCRIPT.exists()
     # Verify before publishing, then confirm the public copy is the new one.
     assert run_script.index("curl -fsSIL") < run_script.index("gh release upload")
-    assert 'gh release upload "$TAG" "$dir/latest.json" --clobber' in run_script
+    assert 'gh release upload "$TAG" "$1" --clobber' in run_script
+
+
+def test_workflow_serializes_runs_that_publish_to_one_tag() -> None:
+    workflow = yaml.safe_load(WORKFLOW.read_text())
+    group = workflow["concurrency"]["group"]
+    # A recovery dispatch for a tag must queue behind the run publishing it,
+    # not overlap and overwrite its latest.json with a stale copy.
+    assert "format('release-{0}', inputs.tag)" in group
+    assert group.index("inputs.tag") < group.index("github.run_id")
+    assert workflow["concurrency"]["cancel-in-progress"] == (
+        "${{ github.event_name == 'pull_request' }}"
+    )
+
+
+def test_failed_upload_restores_the_original_manifest() -> None:
+    job = yaml.safe_load(WORKFLOW.read_text())["jobs"]["updater-urls"]
+    run_script = job["steps"][1]["run"]
+    # --clobber deletes before it uploads; the original must be kept and put back.
+    assert run_script.index(
+        'cp "$dir/latest.json" "$dir/orig/latest.json"'
+    ) < run_script.index("rewrite-updater-urls.py")
+    assert run_script.index('upload "$dir/latest.json"') < run_script.index(
+        'upload "$dir/orig/latest.json"'
+    )
+    assert "for attempt in 1 2 3" in run_script

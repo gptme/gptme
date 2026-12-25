@@ -29,10 +29,13 @@ on:
 # Master pushes share one group without cancel-in-progress: a running master
 # run finishes, but a queued one is replaced by the newer push, so a burst of
 # merges runs once on the latest commit instead of once per commit. Test keeps
-# one group per master commit (its slow suite attributes regressions); every
-# other run (release, dispatch, schedule) gets its own group.
+# one group per master commit (its slow suite attributes regressions). Runs that
+# publish to a release tag share one group per tag and never cancel each other:
+# two overlapping runs would each rewrite latest.json from their own copy, and
+# the later upload would drop what the other run had just merged in. Every
+# other run (dispatch without a tag, schedule) gets its own group.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref || inputs.tag != '' && format('release-{0}', inputs.tag) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -789,6 +792,8 @@ jobs:
             exit 0
           fi
           gh release download "$TAG" --pattern latest.json --dir "$dir"
+          mkdir "$dir/orig"
+          cp "$dir/latest.json" "$dir/orig/latest.json"
           changed=$(python3 tauri/scripts/rewrite-updater-urls.py \
             "$GH_REPO" "$dir/latest.json" "$dir/assets.jsonl")
           if [ "$changed" = "changed=false" ]; then
@@ -800,7 +805,22 @@ jobs:
             curl -fsSIL --retry 3 -o /dev/null "$url"
             echo "OK $url"
           done
-          gh release upload "$TAG" "$dir/latest.json" --clobber
+          # --clobber deletes the old asset before it uploads the new one, so a
+          # failed upload would leave the release with no latest.json at all.
+          # Retry, and if the new manifest still will not go up, put the
+          # original back so installed clients keep getting an answer.
+          upload() {
+            for attempt in 1 2 3; do
+              gh release upload "$TAG" "$1" --clobber && return 0
+              echo "upload of $1 failed (attempt $attempt)" >&2
+              sleep $((attempt * 5))
+            done
+            return 1
+          }
+          if ! upload "$dir/latest.json"; then
+            upload "$dir/orig/latest.json" || echo "::error::could not restore the original latest.json on $TAG"
+            exit 1
+          fi
           public="https://github.com/$GH_REPO/releases/download/$TAG/latest.json"
           curl -fsSL --retry 3 "$public" | cmp - "$dir/latest.json"
           echo "Published $public"
