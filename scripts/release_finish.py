@@ -357,6 +357,17 @@ def finish(
             lead="could not be checked",
         )
         return 1
+    except Exception as exc:  # last resort: a crash must leave a trace
+        print(f"::error::{tag}: the release job crashed: {type(exc).__name__}: {exc}")
+        open_issue(
+            tag,
+            {},
+            f"and the release job crashed ({type(exc).__name__}: {exc})",
+            gh,
+            title_tail="is not latest: the release job crashed",
+            lead="could not be checked",
+        )
+        return 1
 
 
 def _first_snapshot(
@@ -390,9 +401,25 @@ def _finish(
         return 0
     print(f"{tag}: missing after {snap.age:.1f} h: {format_missing(snap.miss)}")
     if not checks_passed:
-        # Lint or test failed, so the installers were never going to come.
+        # Lint or test failed, so the installers were never going to come. A
+        # stable release was created "not latest", so it stays that way until
+        # a person acts: say so (a prerelease is never latest, nothing to say).
         print("lint or test failed: the release stays as it is, not latest")
-        return 0
+        if snap.rel["isPrerelease"] or snap.rel["isDraft"]:
+            return 0
+        print(
+            f"::error::{tag} lacks {format_missing(snap.miss)} and lint or test failed"
+        )
+        open_issue(
+            tag,
+            snap.miss,
+            "and lint or test failed, so the job did not wait for them: "
+            "it stays not latest and the previous release stays latest",
+            gh,
+            title_tail="is not latest: lint or test failed",
+            lead="is incomplete",
+        )
+        return 1
 
     # A late Mac is repaired by a run of its own; this job keeps waiting for it.
     if "macOS" in snap.miss and attempt < max_attempts and snap.age < max_wait_hours:

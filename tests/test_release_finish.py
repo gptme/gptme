@@ -192,7 +192,7 @@ def test_the_retry_stops_after_five_attempts() -> None:
 
 def test_no_retry_when_the_checks_failed() -> None:
     gh = FakeGh(without("aarch64"))
-    assert rf.finish(TAG, gh=gh, checks_passed=False, wait=False) == 0
+    assert rf.finish(TAG, gh=gh, checks_passed=False, wait=False) == 1
     assert not gh.ran("workflow", "run")
 
 
@@ -234,12 +234,33 @@ def test_after_three_hours_the_release_is_latest_without_the_mac_and_a_person_he
     assert TAG in gh.issues[0]
 
 
-def test_red_lint_or_test_leaves_the_release_alone() -> None:
-    """No installers will come, so the job neither waits nor promotes."""
+def test_red_lint_or_test_leaves_the_release_alone_and_says_so() -> None:
+    """No installers will come: the job neither waits nor promotes, but the
+    release was created not-latest, so a person must hear it stays that way."""
     gh = FakeGh([], age_hours=0.1, manifest={})
-    assert rf.finish(TAG, gh=gh, checks_passed=False) == 0
+    assert rf.finish(TAG, gh=gh, checks_passed=False) == 1
     assert gh.latest == "v0.40.1"
-    assert not gh.ran("workflow", "run") and not gh.issues
+    assert not gh.ran("workflow", "run")
+    assert gh.issues == [f"Release {TAG} is not latest: lint or test failed"]
+    assert "lint or test failed" in gh.bodies[0]
+
+
+def test_red_lint_or_test_on_a_prerelease_opens_no_issue() -> None:
+    gh = FakeGh([], age_hours=0.1, manifest={}, prerelease=True)
+    assert rf.finish(TAG, gh=gh, checks_passed=False) == 0
+    assert not gh.issues
+
+
+def test_a_crash_in_the_job_opens_an_issue_instead_of_a_bare_traceback() -> None:
+    gh = FakeGh(FULL)
+
+    def boom(*args: str, check: bool = True) -> str:
+        if args[:2] == ("release", "download"):
+            raise TypeError("manifest is not a mapping")
+        return gh(*args, check=check)
+
+    assert rf.finish(TAG, gh=boom, checks_passed=True) == 1
+    assert gh.issues == [f"Release {TAG} is not latest: the release job crashed"]
 
 
 def test_a_release_with_no_installers_is_not_made_latest_after_three_hours() -> None:
