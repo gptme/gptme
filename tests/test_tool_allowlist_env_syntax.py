@@ -82,7 +82,7 @@ def test_empty_tool_allowlist_does_not_enable_defaults(
     assert ChatConfig.from_logdir(logdir).tools == []
 
 
-INVALID = ["-shell,save", "+form,-shell", "none,shell"]
+INVALID = ["-shell,save", "+form,-shell", "none,shell", "-read-only"]
 
 
 @pytest.mark.parametrize("value", INVALID)

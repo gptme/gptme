@@ -145,7 +145,7 @@ def parse_tool_specs(specs: Iterable[str]) -> str | None:
 
     Raises:
         ValueError: on ``none`` combined with other tools, mixed ``+``/``-``
-            syntax, or bare names mixed with ``-`` exclusions.
+            syntax, bare names mixed with ``-`` exclusions, or an excluded preset.
     """
     tools_list = [t.strip() for spec in specs for t in spec.split(",") if t.strip()]
 
@@ -184,9 +184,20 @@ def parse_tool_specs(specs: Iterable[str]) -> str | None:
                 "Prefix all tools with '-' to exclude them."
             )
         excluded_tools = [t for t in (t.removeprefix("-") for t in tools_list) if t]
+        _reject_excluded_presets(excluded_tools)
         return "-" + ",".join(excluded_tools) if excluded_tools else None
 
     return ",".join(tools_list) if tools_list else None
+
+
+def _reject_excluded_presets(excluded: list[str]) -> None:
+    """Refuse ``-read-only``: a preset is no default tool, so it would remove nothing."""
+    if presets := [t for t in excluded if t in TOOL_PRESETS]:
+        raise ValueError(
+            f"Cannot exclude preset name '{presets[0]}' with '-' syntax. "
+            f"Presets select an exclusive tool boundary — use "
+            f"'{presets[0]}' without the '-' to select one."
+        )
 
 
 def _parse_tool_setting(value: str) -> str | None:
@@ -362,15 +373,7 @@ def setup_config_from_cli(
             excluded_tools = [
                 tool.strip() for tool in tool_list_str.split(",") if tool.strip()
             ]
-            # Detect attempts to exclude preset names (they're not tools in the
-            # default set; '-read-only' selects nothing and is almost certainly wrong).
-            preset_exclusions = [t for t in excluded_tools if t in TOOL_PRESETS]
-            if preset_exclusions:
-                raise ValueError(
-                    f"Cannot exclude preset name '{preset_exclusions[0]}' with '-' syntax. "
-                    f"Presets select an exclusive tool boundary — use "
-                    f"'--tools {preset_exclusions[0]}' to select one."
-                )
+            _reject_excluded_presets(excluded_tools)
             default_tools = [tool.name for tool in get_toolchain(None)]
             interactive_tools = (
                 interactive_default_tools(default_tools) if interactive else []

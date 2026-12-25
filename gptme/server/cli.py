@@ -385,23 +385,28 @@ def serve(
     if resolution is not None:
         configured_model = resolution[0]
 
-    # Try to initialize with provided/configured model
-    # If init fails due to missing model/API keys, use fallback
-    try:
-        init(
-            model,
-            interactive=False,
-            tool_allowlist=_parse_tools_allowlist(tools),
-            tool_format="markdown",
-            server=True,
-        )
-    except (ValueError, KeyError) as e:
+    def init_server(model: str | None, require_llm: bool = True) -> None:
         from ..tools import UnknownToolError  # fmt: skip
 
-        if isinstance(e, UnknownToolError):
+        try:
+            init(
+                model,
+                interactive=False,
+                tool_allowlist=_parse_tools_allowlist(tools),
+                tool_format="markdown",
+                server=True,
+                require_llm=require_llm,
+            )
+        except UnknownToolError as e:
             # --tools or TOOL_ALLOWLIST names a tool that isn't there, or the
             # setting cannot be parsed.
             raise click.ClickException(str(e)) from e
+
+    # Try to initialize with provided/configured model
+    # If init fails due to missing model/API keys, use fallback
+    try:
+        init_server(model)
+    except (ValueError, KeyError) as e:
         error_msg = str(e)
         is_config_error = (
             "No API key found" in error_msg
@@ -427,14 +432,7 @@ def serve(
                 configured_model,
                 error_msg.split("\n", 1)[0],
             )
-            init(
-                configured_model,
-                interactive=False,
-                tool_allowlist=_parse_tools_allowlist(tools),
-                tool_format="markdown",
-                server=True,
-                require_llm=False,
-            )
+            init_server(configured_model, require_llm=False)
         else:
             # No model configured (first-run desktop/Tauri): pick a fallback
             # that matches an available provider so we don't try (and fail) to
@@ -447,14 +445,7 @@ def serve(
             # require_llm=False: if the fallback provider also has no API key
             # (e.g. first-run Tauri with no keys configured), start the server
             # in degraded mode so the user can configure a provider via the UI.
-            init(
-                fallback_model,
-                interactive=False,
-                tool_allowlist=_parse_tools_allowlist(tools),
-                tool_format="markdown",
-                server=True,
-                require_llm=False,
-            )
+            init_server(fallback_model, require_llm=False)
 
     # Initialize telemetry (server is API/WebUI driven, not CLI interactive)
     init_telemetry(
