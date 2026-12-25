@@ -34,11 +34,23 @@ def restore_user_env(env: MutableMapping[str, str]) -> None:
         if name == "APPDIR" or appdir not in value:
             continue
         parts = value.split(os.pathsep)
-        kept = [p for p in parts if p != appdir and not p.startswith(appdir + "/")]
+        kept = []
+        after_removed = False
+        for p in parts:
+            if p == appdir or p.startswith(appdir + "/"):
+                after_removed = True
+                continue
+            # AppRun's lists end in ":" and may leave one behind an entry of
+            # its own. An empty entry elsewhere is the user's (the current
+            # directory), so it stays.
+            if not p and after_removed:
+                continue
+            after_removed = False
+            kept.append(p)
         if len(kept) == len(parts):
             continue
-        # AppRun's lists end in ":". An empty entry means the current directory.
-        kept = [p for p in kept if p]
+        if kept and not kept[-1] and value.endswith(os.pathsep):
+            kept.pop()
         if kept:
             env[name] = os.pathsep.join(kept)
         else:

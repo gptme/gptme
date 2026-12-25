@@ -68,6 +68,13 @@ def test_unfrozen_environment_gets_no_reset_marker():
     assert "PYINSTALLER_RESET_ENVIRONMENT" not in env
 
 
+def test_users_own_empty_entry_stays():
+    # AppRun prepends "$APPDIR/usr/bin/:"; the user's "::" is the current directory.
+    env = {"APPDIR": APPDIR, "PATH": f"{APPDIR}/usr/bin/::/home/ann/bin::/usr/bin"}
+    restore_user_env(env)
+    assert env["PATH"] == "/home/ann/bin::/usr/bin"
+
+
 def test_similar_directory_and_other_values_stay():
     env = {
         "APPDIR": APPDIR,
