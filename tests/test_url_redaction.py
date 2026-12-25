@@ -5,8 +5,10 @@ import threading
 import time
 import urllib.request
 
-import flask
 import pytest
+
+flask = pytest.importorskip("flask", reason="install server extras (-E server)")
+
 from werkzeug.serving import make_server
 
 from gptme.util.url_redaction import (
