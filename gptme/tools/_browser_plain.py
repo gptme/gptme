@@ -175,9 +175,8 @@ def _html_to_text(html: str, url: str) -> str:
     return f"# {title}\n\n{text}" if title else text
 
 
-def fetch(response: requests.Response, url: str) -> str:
+def fetch(response: requests.Response, url: str, deadline: float) -> str:
     """Turn a streamed response for ``url`` into the text the assistant reads."""
-    deadline = time.monotonic() + MAX_SECONDS
     header = response.headers.get("Content-Type", "")
     content_type = header.split(";")[0].strip().lower()
     if content_type and not _is_text(content_type):
