@@ -59,6 +59,7 @@ from ..util.interrupt import (
     start_tracking,
     stop_tracking,
 )
+from ..util.output_scope import OutputScope, output_scope
 from ..util.terminal import strip_terminal_controls
 from ..util.workspace import current_workspace
 from . import get_tools
@@ -765,60 +766,7 @@ def _open_spill_file(label: str) -> "PrivateOutputFile | None":
     return open_private_output_file(manager.logdir, "python", f"{stamp}-{label}.txt")
 
 
-_SCOPE_ATTR = "_gptme_output_scope"  # on a Thread: the capture it belongs to
 _capture_lock = threading.Lock()  # guards installing and removing captures
-_thread_start_hooked = False
-
-
-class _OutputScope:
-    """Which threads' output belongs to one capture.
-
-    ``sys.stdout`` is shared by the whole process, and gptme-server runs many
-    conversations in it. A capture takes the output of the thread that opened it
-    and of the threads started from there, but not another conversation's.
-    """
-
-    def __init__(self) -> None:
-        self.owner = threading.get_ident()
-        self.conversation = current_conversation_id.get()
-        self.ended = False
-
-    def in_other_conversation(self) -> bool:
-        """Whether this thread works for another conversation, e.g. a subagent's."""
-        conversation = current_conversation_id.get()
-        return conversation is not None and conversation != self.conversation
-
-    def includes_current_thread(self) -> bool:
-        if self.ended or self.in_other_conversation():
-            return False
-        if threading.get_ident() == self.owner:
-            return True
-        scope = getattr(threading.current_thread(), _SCOPE_ATTR, None)
-        if scope is None:
-            return False
-        # A thread left running by an earlier cell prints into the current one.
-        return scope is self or (
-            scope.ended and scope.conversation == self.conversation
-        )
-
-
-def _hook_thread_start() -> None:
-    """Let threads inherit the output scope of the thread that starts them."""
-    global _thread_start_hooked
-    with _capture_lock:
-        if _thread_start_hooked:
-            return
-        _thread_start_hooked = True
-        original = threading.Thread.start
-
-        @functools.wraps(original)
-        def start(self: threading.Thread) -> None:
-            scope = getattr(threading.current_thread(), _SCOPE_ATTR, None)
-            if scope is not None and not scope.in_other_conversation():
-                setattr(self, _SCOPE_ATTR, scope)
-            original(self)
-
-        threading.Thread.start = start  # type: ignore[method-assign]
 
 
 class TeeIO(io.StringIO):
@@ -826,7 +774,7 @@ class TeeIO(io.StringIO):
         self,
         original_stream,
         label: str = "output",
-        scope: _OutputScope | None = None,
+        scope: OutputScope | None = None,
     ):
         super().__init__()
         self.original_stream = original_stream
@@ -1041,42 +989,46 @@ class TeeIO(io.StringIO):
             head = _decode_slice(head[:-excess]).encode("utf-8", errors="surrogatepass")
 
 
-def _uninstalled(current: Any, capture: TeeIO) -> Any:
-    """The stream to install once ``capture`` has ended.
-
-    Captures of two threads may overlap and end in any order: one still running
-    on top stays, and ended ones below are skipped.
-    """
-    if isinstance(current, TeeIO) and not current.ended:
-        return current
-    stream = capture.original_stream
+def _running(stream: Any) -> Any:
+    """The first stream from ``stream`` downwards that is not an ended capture."""
     while isinstance(stream, TeeIO) and stream.ended:
         stream = stream.original_stream
     return stream
 
 
+def _uninstalled(current: Any, capture: TeeIO) -> Any:
+    """The stream to install once ``capture`` has ended.
+
+    Captures of two threads may overlap and end in any order: one still running
+    on top stays, and ended ones are taken out from below it.
+    """
+    if not isinstance(current, TeeIO) or current.ended:
+        current = capture  # also drops a stream the cell installed itself
+    top = stream = _running(current)
+    while isinstance(stream, TeeIO):
+        below = _running(stream.original_stream)
+        stream.original_stream = below
+        stream = below
+    return top
+
+
 @contextmanager
 def capture_and_display():
     """Capture what this thread, and the threads it starts, print meanwhile."""
-    _hook_thread_start()
-    scope = _OutputScope()
-    thread = threading.current_thread()
-    outer_scope = getattr(thread, _SCOPE_ATTR, None)
-    with _capture_lock:
-        stdout_capture = TeeIO(sys.stdout, "stdout", scope)
-        stderr_capture = TeeIO(sys.stderr, "stderr", scope)
-        sys.stdout, sys.stderr = stdout_capture, stderr_capture
-    setattr(thread, _SCOPE_ATTR, scope)
-    try:
-        yield stdout_capture, stderr_capture
-    finally:
-        setattr(thread, _SCOPE_ATTR, outer_scope)
+    with output_scope() as scope:
         with _capture_lock:
-            scope.ended = True
-            sys.stdout = _uninstalled(sys.stdout, stdout_capture)
-            sys.stderr = _uninstalled(sys.stderr, stderr_capture)
-        stdout_capture.finish()
-        stderr_capture.finish()
+            stdout_capture = TeeIO(sys.stdout, "stdout", scope)
+            stderr_capture = TeeIO(sys.stderr, "stderr", scope)
+            sys.stdout, sys.stderr = stdout_capture, stderr_capture
+        try:
+            yield stdout_capture, stderr_capture
+        finally:
+            with _capture_lock:
+                scope.ended = True
+                sys.stdout = _uninstalled(sys.stdout, stdout_capture)
+                sys.stderr = _uninstalled(sys.stderr, stderr_capture)
+            stdout_capture.finish()
+            stderr_capture.finish()
 
 
 def _kernel_image_attachments(

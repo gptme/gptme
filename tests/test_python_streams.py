@@ -4,7 +4,9 @@ import io
 import sys
 import threading
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
+from queue import Queue
 from types import SimpleNamespace
 
 import pytest
@@ -12,6 +14,7 @@ import pytest
 from gptme.hooks import ConfirmAction, current_conversation_id
 from gptme.message import Message
 from gptme.tools import python as python_tool
+from gptme.util.output_scope import detach_output
 
 
 @pytest.fixture(autouse=True)
@@ -313,3 +316,64 @@ def test_overlapping_captures_keep_apart_and_restore_the_stream() -> None:
         thread.join()
     assert captured == {"first": "FIRST\n", "second": "SECOND\n"}
     assert (sys.stdout, sys.stderr) == original
+
+
+def test_shared_pool_and_helper_threads_work_for_whoever_uses_them() -> None:
+    """A thread first used by one chat's cell may later work for another chat."""
+    pool = ThreadPoolExecutor(1)
+    jobs: Queue[str | None] = Queue()
+
+    def serve() -> None:
+        while (text := jobs.get()) is not None:
+            print(text)
+            jobs.task_done()
+
+    helper = threading.Thread(target=serve, daemon=True)
+
+    def start_both() -> None:
+        pool.submit(print, "POOL-FOR-A").result()
+        detach_output(helper)
+        helper.start()
+
+    def work_for_other_chat() -> None:
+        def run() -> None:
+            current_conversation_id.set("chat-b")
+            pool.submit(print, "POOL-FOR-B").result()
+            jobs.put("HELPER-FOR-B")
+            jobs.join()
+
+        # Another chat's step doesn't come from this cell.
+        thread = threading.Thread(target=run)
+        detach_output(thread)
+        thread.start()
+        thread.join()
+
+    python_tool.registered_functions["start_both"] = start_both
+    python_tool.registered_functions["work_for_other_chat"] = work_for_other_chat
+    try:
+        first, _, _ = execute("start_both()")
+        second, out, _ = execute("print('mine')\nwork_for_other_chat()")
+    finally:
+        pool.shutdown()
+        jobs.put(None)
+        helper.join(10)
+    assert "POOL-FOR-A" in first[0].content
+    assert "mine" in second[0].content
+    assert "FOR-B" not in second[0].content
+    assert "POOL-FOR-B\nHELPER-FOR-B\n" in out
+
+
+def test_ended_captures_do_not_pile_up_below_a_running_one() -> None:
+    """Calls that overlap without a pause must not grow the chain of streams."""
+    original = sys.stdout
+    running = python_tool.capture_and_display()
+    running.__enter__()
+    for _ in range(20):
+        following = python_tool.capture_and_display()
+        following.__enter__()
+        running.__exit__(None, None, None)
+        running = following
+        assert isinstance(sys.stdout, python_tool.TeeIO)
+        assert sys.stdout.original_stream is original
+    running.__exit__(None, None, None)
+    assert sys.stdout is original
