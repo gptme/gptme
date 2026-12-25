@@ -1022,7 +1022,8 @@ describe('first use', () => {
     expect(await ask('explain')).toBe(
       '[Page context]\nSelected text:\n> line one\n> \n> line two\n\nexplain'
     );
-    expect(sent).toContainEqual({ type: 'SELECTION', selection: '' });
+    // The worker clears its own copy when the server has the question.
+    expect(sent).not.toContainEqual({ type: 'SELECTION', selection: '' });
     expect(await ask('and now?')).toBe('and now?');
 
     const update = (chrome.runtime.onMessage.addListener as jest.Mock).mock.calls[0][0];
@@ -1372,4 +1373,18 @@ describe('Markdown', () => {
     expect(screen.getByRole('button', { name: /remote image from evil/ })).toBeInTheDocument();
     expect(screen.getByText('go')).not.toHaveAttribute('href');
   });
+});
+
+it('does not send on the Enter that accepts an IME candidate', async () => {
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  const input = screen.getByRole('textbox');
+  fireEvent.change(input, { target: { value: 'こんにちは' } });
+
+  fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+  fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 }); // WebKit
+  expect(input).toHaveValue('こんにちは');
+
+  await act(async () => void fireEvent.keyDown(input, { key: 'Enter', keyCode: 13 }));
+  expect(input).toHaveValue('');
 });

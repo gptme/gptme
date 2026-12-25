@@ -14,6 +14,7 @@ import { Plus, RefreshCw, Settings, X } from 'lucide-react';
 import ExtensionMarkdown from '@/components/ExtensionMarkdown';
 import { displayNameFromId } from '@/utils/conversationId';
 import type { PendingToolCall } from '@/utils/extensionStreamEvents';
+import { isImeKey } from '@/utils/ime';
 
 /** Bounded re-attaches after a drop while the server still reports a running tool. */
 const MAX_RUNNING_TOOL_RECOVERIES = 3;
@@ -1074,6 +1075,7 @@ export default function ExtensionChat() {
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
+      if (isImeKey(e)) return;
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         void send();
