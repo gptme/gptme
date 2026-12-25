@@ -467,15 +467,7 @@ def get_rag_context(
         rag_config.post_process and rag_config.post_process_model is not None
     )
 
-    cmd = [
-        "gptme-rag",
-        "search",
-        query,
-    ]
-    if workspace and rag_config.workspace_only:
-        cmd.append(workspace.as_posix())
-    elif rag_config.paths:
-        cmd.extend(rag_config.paths)
+    cmd = ["gptme-rag", "search"]
     if not should_post_process:
         cmd.append("--score")
     cmd.extend(["--format", "full"])
@@ -484,6 +476,13 @@ def get_rag_context(
         cmd.extend(["--max-tokens", str(rag_config.max_tokens)])
     if rag_config.min_relevance:
         cmd.extend(["--min-relevance", str(rag_config.min_relevance)])
+
+    # Positionals go last, after the option terminator
+    cmd.extend(["--", query])
+    if workspace and rag_config.workspace_only:
+        cmd.append(workspace.as_posix())
+    elif rag_config.paths:
+        cmd.extend(rag_config.paths)
     rag_result = _run_rag_cmd(cmd).stdout
 
     # Post-process the context with an LLM (if enabled)
