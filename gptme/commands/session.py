@@ -313,6 +313,8 @@ def _offer_take_back(logdir: Path, turn: str, keep: tuple[str, ...] = ()) -> Non
         print(f"  {verb} {shown(path)}{mark}")
     for path in found.not_kept:
         print(f"  changed {shown(path)} (too large, its earlier version was not kept)")
+    if not found.changed and not found.created:
+        return  # nothing to offer: no earlier version was kept
     # A server started from a terminal has a tty too, but nobody in the web UI
     # can answer there, and the command would hang.
     if not can_prompt():

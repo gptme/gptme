@@ -61,7 +61,7 @@ remove it from that backup.
 
 Remove the last message(s) from the conversation, then wait for your next message.
 Your messages, the assistant's and tool results each count as one. Files changed by
-tools stay changed.
+tools stay changed unless you take them back when asked.
 
 .. code-block:: text
 

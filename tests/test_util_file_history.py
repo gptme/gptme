@@ -897,3 +897,26 @@ def test_taking_back_a_turn_keeps_the_partly_undone_one(
     assert "/undo 1 takes it back" in capsys.readouterr().out
     cmd_undo(CommandContext(args=["1"], full_args="1", manager=manager))
     assert a.read_text() == "a0\n"
+
+
+def test_the_line_that_may_write_is_named(manager):
+    manager.append(Message("assistant", "```shell\ncd src\nls\nrm a.txt\n```"))
+    found = file_history.commands_in_turn(manager.log.messages, current_turn(manager))
+    assert found == ["rm a.txt"]
+
+
+def test_a_turn_with_only_too_large_files_offers_nothing(
+    manager, tmp_path, monkeypatch, capsys
+):
+    from gptme.commands import session
+
+    f = tmp_path / "big.txt"
+    f.write_text("before")
+    monkeypatch.setattr(file_history, "MAX_FILE_BYTES", 1)
+    file_history.before_write(f)
+    f.write_text("after")
+    file_history.after_write(f)
+    monkeypatch.setattr("gptme.config.trust.can_prompt", lambda: True)
+    monkeypatch.setattr(session, "_agrees", lambda q: pytest.fail("asked"))
+    session._offer_take_back(manager.logdir, current_turn(manager))
+    assert "too large" in capsys.readouterr().out

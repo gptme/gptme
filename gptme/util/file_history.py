@@ -170,7 +170,12 @@ def commands_in_turn(messages, turn: str, *, from_index: int = 0) -> list[str]:
             # Everything but commands known to only read: a missed one would
             # look as if /undo had taken it back.
             if use.tool != "shell" or not _only_reads(text):
-                found.append((text.strip().splitlines() or [""])[0][:80])
+                lines = text.strip().splitlines() or [""]
+                # Name the line that may write, not a harmless one before it.
+                line = lines[0]
+                if use.tool == "shell":
+                    line = next((ln for ln in lines if not _only_reads(ln)), line)
+                found.append(line.strip()[:80])
         elif use.tool == "convert":
             kwargs = use.kwargs or {}
             if str(kwargs.get("dry_run", "")).lower() != "true":
