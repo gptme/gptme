@@ -190,7 +190,7 @@ jest.mock('lucide-react', () => ({
 }));
 
 jest.mock('sonner', () => ({
-  toast: { success: jest.fn(), error: jest.fn(), warning: jest.fn() },
+  toast: { success: jest.fn(), error: jest.fn(), info: jest.fn(), warning: jest.fn() },
 }));
 
 describe('SetupWizard', () => {
@@ -2462,6 +2462,101 @@ describe('SetupWizard', () => {
         body: JSON.stringify({ model: 'openai-subscription/gpt-5.2' }),
       })
     );
+  });
+
+  // Every sign-in stays pending; `start` and `cancel` answer POST and DELETE.
+  function mockPendingSignIn(
+    cancel: () => Promise<unknown> = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ status: 'cancelled' }),
+    }),
+    start: (n: number) => Promise<void> = async () => {}
+  ) {
+    let started = 0;
+    mockFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      const href = String(url);
+      const method = init?.method ?? 'GET';
+      if (href.includes('/api/v2/user/subscription-connect')) {
+        if (method === 'DELETE') return cancel();
+        if (method === 'POST') {
+          started += 1;
+          const n = started;
+          await start(n);
+          return { ok: true, status: 202, json: async () => ({ task_id: `task-${n}` }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ status: 'pending' }) };
+      }
+      if (href.endsWith('/api/v2/models')) {
+        return { ok: true, status: 200, json: async () => ({ models: [], recommended: [] }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ provider_configured: false }) };
+    });
+  }
+  const signInCalls = (method: string) =>
+    mockFetch.mock.calls
+      .filter(
+        ([url, init]) =>
+          String(url).includes('/subscription-connect') && (init?.method ?? 'GET') === method
+      )
+      .map(([url]) => String(url).split('/subscription-connect')[1]);
+  const connectButton = () => screen.getByTestId('setup-wizard-subscription-connect');
+
+  it('cancels the sign-in on the server and lets the user start another', async () => {
+    mockPendingSignIn();
+    await reachProviderStep();
+    fireEvent.click(connectButton());
+    await screen.findByText(/sign in with your browser/i);
+
+    fireEvent.click(screen.getByTestId('setup-wizard-subscription-cancel'));
+    await waitFor(() => expect(connectButton()).not.toBeDisabled());
+    expect(signInCalls('DELETE')).toEqual(['/task-1']);
+    expect(screen.queryByText(/sign in with your browser/i)).not.toBeInTheDocument();
+
+    fireEvent.click(connectButton());
+    await screen.findByText(/sign in with your browser/i);
+    expect(signInCalls('POST')).toHaveLength(2);
+    expect(signInCalls('DELETE')).toEqual(['/task-1']);
+  });
+
+  it.each([/skip for now/i, /use gptme\.ai instead/i])(
+    'cancels the sign-in when the user leaves with %s',
+    async (name) => {
+      mockPendingSignIn();
+      await reachProviderStep();
+      fireEvent.click(connectButton());
+      await screen.findByText(/sign in with your browser/i);
+      fireEvent.click(screen.getByRole('button', { name }));
+      await waitFor(() => expect(signInCalls('DELETE')).toEqual(['/task-1']));
+    }
+  );
+
+  it('cancels a sign-in that was still starting, before another may start', async () => {
+    let answer = () => {};
+    mockPendingSignIn(undefined, () => new Promise<void>((resolve) => (answer = resolve)));
+    await reachProviderStep();
+    fireEvent.click(connectButton());
+    fireEvent.click(screen.getByTestId('setup-wizard-subscription-cancel'));
+    expect(connectButton()).toBeDisabled();
+    expect(signInCalls('DELETE')).toEqual([]);
+
+    answer();
+    await waitFor(() => expect(connectButton()).not.toBeDisabled());
+    expect(signInCalls('DELETE')).toEqual(['/task-1']);
+    expect(signInCalls('GET')).toEqual([]);
+  });
+
+  it.each([
+    ['info', /already gone through/i, async () => ({ ok: false, status: 409 })],
+    ['warning', /could not cancel/i, () => Promise.reject(new TypeError('Failed to fetch'))],
+  ] as const)('says so when a cancel did not happen (%s)', async (kind, text, cancel) => {
+    mockPendingSignIn(cancel);
+    await reachProviderStep();
+    fireEvent.click(connectButton());
+    await screen.findByText(/sign in with your browser/i);
+    fireEvent.click(screen.getByTestId('setup-wizard-subscription-cancel'));
+    await waitFor(() => expect(toast[kind]).toHaveBeenCalledWith(expect.stringMatching(text)));
+    expect(connectButton()).not.toBeDisabled();
   });
 
   it('renders a clickable OAuth URL while subscription sign-in is pending', async () => {

@@ -55,6 +55,12 @@ from ..credentials import get_credentials_dir
 from ..message import Message, MessageMetadata
 from ..telemetry import record_llm_request
 from ..util.file_write import write_private_text
+from .oauth_signin import (
+    CANCEL_POLL_S,
+    CANCEL_READ_TIMEOUT_S,
+    DeferSave,
+    raise_if_cancelled,
+)
 from .openai_responses import (
     _extract_usage_token_counts,
     _messages_to_responses_input,
@@ -357,6 +363,8 @@ def oauth_authenticate(
     timeout: float = 300.0,
     on_url_ready: Callable[[str], object] | None = None,
     read_callback_url: Callable[[], str] | None = None,
+    cancel: threading.Event | None = None,
+    defer_save: DeferSave | None = None,
 ) -> SubscriptionAuth:
     """Perform OAuth authentication flow.
 
@@ -375,6 +383,9 @@ def oauth_authenticate(
             user can paste the redirected
             ``http://localhost:1455/auth/callback?...`` URL into the terminal
             if their browser cannot reach this host's callback server.
+        cancel: Optional event that ends the flow with ``SignInCancelled``.
+        defer_save: Optional callback that receives the function storing the
+            tokens, instead of the tokens being stored here.
     """
     if not _is_port_available(OAUTH_CALLBACK_PORT):
         raise ValueError(
@@ -419,6 +430,8 @@ def oauth_authenticate(
 
         def open_browser() -> None:
             time.sleep(0.5)
+            if cancel is not None and cancel.is_set():
+                return
             if not webbrowser.open(auth_url):
                 logger.warning(
                     "webbrowser.open() returned False for OpenAI OAuth; URL: %s",
@@ -464,10 +477,17 @@ def oauth_authenticate(
                 raise TimeoutError(
                     f"OpenAI authentication timed out after {timeout:.0f} seconds."
                 )
+            raise_if_cancelled(cancel)
             poll = max(0.05, min(30.0, remaining))
-            # Wake up often enough to notice a pasted callback URL.
-            server.timeout = min(poll, 0.5) if read_callback_url else poll
-            _OAuthCallbackHandler.timeout = poll
+            # Wake up often enough to notice a pasted callback URL or a cancel.
+            server.timeout = poll
+            if read_callback_url:
+                server.timeout = min(server.timeout, 0.5)
+            if cancel is not None:
+                server.timeout = min(server.timeout, CANCEL_POLL_S)
+            _OAuthCallbackHandler.timeout = (
+                poll if cancel is None else min(poll, CANCEL_READ_TIMEOUT_S)
+            )
             server.handle_request()
     finally:
         paste_stop.set()
@@ -483,11 +503,13 @@ def oauth_authenticate(
     if not _OAuthCallbackHandler.authorization_code:
         raise ValueError("No authorization code received")
 
+    raise_if_cancelled(cancel)
     print("   Exchanging authorization code for tokens...", flush=True)
     auth = _exchange_code_for_tokens(
         _OAuthCallbackHandler.authorization_code,
         redirect_uri=OAUTH_REDIRECT_URI,
         code_verifier=code_verifier,
+        defer_save=defer_save,
     )
 
     print("✅ Authentication successful!", flush=True)
@@ -495,9 +517,17 @@ def oauth_authenticate(
 
 
 def _exchange_code_for_tokens(
-    code: str, *, redirect_uri: str, code_verifier: str
+    code: str,
+    *,
+    redirect_uri: str,
+    code_verifier: str,
+    defer_save: DeferSave | None = None,
 ) -> SubscriptionAuth:
-    """Exchange an authorization code for tokens and persist them."""
+    """Exchange an authorization code for tokens and persist them.
+
+    With ``defer_save`` the tokens are handed to it as a function to call
+    instead of being stored here.
+    """
     token_response = requests.post(
         OAUTH_TOKEN_URL,
         data={
@@ -529,7 +559,10 @@ def _exchange_code_for_tokens(
         account_id=_extract_account_id(access_token),
         expires_at=_get_token_expiry(access_token),
     )
-    _save_tokens(auth)
+    if defer_save is None:
+        _save_tokens(auth)
+    else:
+        defer_save(lambda: _save_tokens(auth))
     return auth
 
 

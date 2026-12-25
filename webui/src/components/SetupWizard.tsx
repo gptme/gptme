@@ -52,6 +52,12 @@ type SetupModelInfo = {
   provider: string;
   model: string;
 };
+type SubscriptionAttempt = {
+  controller: AbortController;
+  baseUrl: string;
+  authHeader: string | null;
+  taskId?: string;
+};
 type SetupModelsResponse = {
   models: SetupModelInfo[];
   recommended: string[];
@@ -219,7 +225,10 @@ export function SetupWizard() {
   const [subscriptionError, setSubscriptionError] = useState<string | null>(null);
   const [subscriptionOauthUrl, setSubscriptionOauthUrl] = useState<string | null>(null);
   const subscriptionPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const subscriptionAbortRef = useRef<AbortController | null>(null);
+  const [subscriptionCancelling, setSubscriptionCancelling] = useState(false);
+  // The sign-in this wizard is waiting for. It keeps its own server address,
+  // so a cancel reaches the server that runs it. No taskId: still starting.
+  const subscriptionAttemptRef = useRef<SubscriptionAttempt | null>(null);
 
   const completeSetup = useCallback(() => {
     updateSettings({ hasCompletedSetup: true });
@@ -675,12 +684,49 @@ export function SetupWizard() {
       clearInterval(subscriptionPollRef.current);
       subscriptionPollRef.current = null;
     }
-    subscriptionAbortRef.current?.abort();
-    subscriptionAbortRef.current = null;
+    subscriptionAttemptRef.current?.controller.abort();
+    subscriptionAttemptRef.current = null;
   };
 
-  const finishSubscriptionConnect = async (model?: string) => {
+  // Ends the sign-in on the server, so that finishing it in the browser later
+  // doesn't store an account the user decided against.
+  const cancelSubscriptionTask = async ({ baseUrl, authHeader, taskId }: SubscriptionAttempt) => {
+    try {
+      const resp = await fetch(`${baseUrl}/api/v2/user/subscription-connect/${taskId}`, {
+        method: 'DELETE',
+        headers: withAuthHeaders(authHeader),
+      });
+      if (resp.status === 409) {
+        toast.info('The sign-in had already gone through, so the subscription is connected.');
+        return;
+      }
+      // 404: the server no longer knows the sign-in, so there is none to cancel.
+      if (resp.ok || resp.status === 404) return;
+    } catch {
+      // Reported below.
+    }
+    toast.warning(
+      'Could not cancel the sign-in on the server. Do not finish it in your browser if you no longer want it.'
+    );
+  };
+
+  const cancelSubscriptionConnect = async () => {
+    const attempt = subscriptionAttemptRef.current;
+    if (!attempt) return;
     stopSubscriptionPoll();
+    setSubscriptionTaskId(null);
+    setSubscriptionOauthUrl(null);
+    setSubscriptionCancelling(true);
+    // Still starting: handleSubscriptionConnect cancels once it knows the task.
+    // Until then no new sign-in may start, because the server would hand out
+    // the same task again and the late cancel would end the new attempt.
+    if (!attempt.taskId) return;
+    await cancelSubscriptionTask(attempt);
+    setSubscriptionCancelling(false);
+    setSubscriptionConnecting(false);
+  };
+
+  const finishSubscriptionConnect = async (attempt: SubscriptionAttempt, model?: string) => {
     if (model) {
       try {
         await fetch(`${connectionConfig.baseUrl}/api/v2/user/default-model`, {
@@ -692,6 +738,8 @@ export function SetupWizard() {
         // Backend already persisted models.default; in-process apply is best-effort.
       }
     }
+    if (attempt.controller.signal.aborted) return;
+    stopSubscriptionPoll();
     setSubscriptionConnecting(false);
     setSubscriptionTaskId(null);
     completeSetup();
@@ -710,6 +758,14 @@ export function SetupWizard() {
     setSubscriptionError(null);
     setSubscriptionTaskId(null);
     setSubscriptionOauthUrl(null);
+    stopSubscriptionPoll();
+    const controller = new AbortController();
+    const attempt: SubscriptionAttempt = {
+      controller,
+      baseUrl: connectionConfig.baseUrl,
+      authHeader: api.authHeader,
+    };
+    subscriptionAttemptRef.current = attempt;
     try {
       const resp = await fetch(`${connectionConfig.baseUrl}/api/v2/user/subscription-connect`, {
         method: 'POST',
@@ -721,21 +777,23 @@ export function SetupWizard() {
         throw new Error(messageFromApiErrorBody(data, `Failed to start OAuth (${resp.status})`));
       }
       const data = (await resp.json()) as { task_id: string; status: string };
+      attempt.taskId = data.task_id;
+      if (controller.signal.aborted) {
+        await cancelSubscriptionTask(attempt);
+        setSubscriptionCancelling(false);
+        setSubscriptionConnecting(false);
+        return;
+      }
       setSubscriptionTaskId(data.task_id);
 
       let stopped = false;
       const startedAt = Date.now();
-      // Stop any previous flow before installing this controller. Assigning
-      // first would make stopSubscriptionPoll() abort the new signal, so every
-      // status fetch would reject immediately.
-      stopSubscriptionPoll();
-      const controller = new AbortController();
-      subscriptionAbortRef.current = controller;
       const pollOnce = async () => {
         if (stopped || controller.signal.aborted) return;
         if (Date.now() - startedAt > SUBSCRIPTION_POLL_TIMEOUT_MS) {
           stopped = true;
           failSubscriptionConnect('Sign-in timed out. Please try again.');
+          void cancelSubscriptionTask(attempt);
           return;
         }
         try {
@@ -756,16 +814,20 @@ export function SetupWizard() {
             model?: string;
             oauth_url?: string | null;
           };
+          if (stopped || controller.signal.aborted) return;
           const oauthUrl = safeHttpUrl(statusData.oauth_url);
           if (oauthUrl) {
             setSubscriptionOauthUrl(oauthUrl);
           }
           if (statusData.status === 'connected') {
             stopped = true;
-            await finishSubscriptionConnect(statusData.model);
+            await finishSubscriptionConnect(attempt, statusData.model);
           } else if (statusData.status === 'error') {
             stopped = true;
             failSubscriptionConnect(statusData.error ?? 'OAuth flow failed. Please try again.');
+          } else if (statusData.status === 'cancelled') {
+            stopped = true;
+            failSubscriptionConnect('Sign-in was cancelled.');
           }
         } catch {
           // Ignore abort and transient network errors; the next interval retry
@@ -780,10 +842,21 @@ export function SetupWizard() {
         }, SUBSCRIPTION_POLL_INTERVAL_MS);
       }
     } catch (err) {
+      const cancelled = controller.signal.aborted;
+      if (!cancelled) stopSubscriptionPoll();
+      setSubscriptionCancelling(false);
       setSubscriptionConnecting(false);
+      if (cancelled) return;
       setSubscriptionError(formatUnknownError(err, 'Failed to start subscription sign-in.'));
     }
   };
+
+  // Leaving the provider step in any way (close, skip, gptme.ai, a saved key)
+  // gives up the sign-in. A finished one has cleared the attempt by then.
+  useEffect(() => {
+    if (!isOpen || step !== 'provider') void cancelSubscriptionConnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, step]);
 
   // Clean up subscription poll and any in-flight request on unmount
   useEffect(() => {
@@ -1463,7 +1536,7 @@ export function SetupWizard() {
                     {subscriptionConnecting ? (
                       <>
                         <Loader2 className="h-4 w-4 animate-spin" />
-                        Waiting for sign-in…
+                        {subscriptionCancelling ? 'Cancelling…' : 'Waiting for sign-in…'}
                       </>
                     ) : (
                       <>
@@ -1472,6 +1545,15 @@ export function SetupWizard() {
                       </>
                     )}
                   </Button>
+                  {subscriptionConnecting && !subscriptionCancelling && (
+                    <Button
+                      variant="outline"
+                      onClick={() => void cancelSubscriptionConnect()}
+                      data-testid="setup-wizard-subscription-cancel"
+                    >
+                      Cancel sign-in
+                    </Button>
+                  )}
                 </div>
               </div>
             )}

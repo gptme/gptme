@@ -418,7 +418,7 @@ class SubscriptionConnectStatusResponse(BaseModel):
     task_id: str = Field(..., description="Opaque task ID")
     status: str = Field(
         ...,
-        description="One of: pending, connected, error",
+        description="One of: pending, connected, error, cancelled",
     )
     provider: str = Field(..., description="Subscription provider slug")
     model: str | None = Field(
