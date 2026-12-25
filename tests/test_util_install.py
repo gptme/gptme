@@ -3,7 +3,6 @@
 import subprocess
 import sys
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
@@ -12,98 +11,49 @@ from gptme.util.install import (
     get_browser_install_command,
     get_browser_setup_commands,
     get_extras_install_command,
+    get_plugin_install_command,
     get_upgrade_command,
 )
 
 
-class TestDetectInstallEnvironment:
-    """Tests for detect_install_environment()."""
+@pytest.mark.parametrize(
+    ("marker", "environment"),
+    [("pipx_metadata.json", "pipx"), ("uv-receipt.toml", "uvx"), (None, "venv")],
+)
+def test_environment_is_told_by_what_the_installer_left(
+    monkeypatch, tmp_path, marker, environment
+):
+    """Wherever the tools keep their environments, and whatever is exported."""
+    monkeypatch.setenv("PIPX_HOME", "/home/me/pipx")
+    monkeypatch.setenv("UV_HOME", "/home/me/uv")
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    monkeypatch.setattr(sys, "base_prefix", "/usr")
+    if marker:
+        (tmp_path / marker).touch()
+    assert detect_install_environment() == environment
 
-    def test_pipx_via_env_var(self, monkeypatch):
-        """PIPX_HOME env var indicates pipx installation."""
-        monkeypatch.setenv("PIPX_HOME", "/home/user/.local/pipx")
-        monkeypatch.delenv("UV_HOME", raising=False)
-        assert detect_install_environment() == "pipx"
 
-    def test_pipx_via_prefix(self, monkeypatch):
-        """sys.prefix containing 'pipx/venvs' indicates pipx installation."""
-        monkeypatch.delenv("PIPX_HOME", raising=False)
-        monkeypatch.delenv("UV_HOME", raising=False)
-        with (
-            patch.object(sys, "prefix", "/home/user/.local/pipx/venvs/gptme"),
-            patch.object(sys, "base_prefix", "/usr"),
-        ):
-            assert detect_install_environment() == "pipx"
+def test_a_python_from_uv_is_not_an_installed_tool(monkeypatch, tmp_path):
+    """`uv python install` keeps Pythons under .../uv/python; gptme can be in one."""
+    prefix = str(tmp_path / "uv" / "python" / "cpython-3.12")
+    monkeypatch.setattr(sys, "prefix", prefix)
+    monkeypatch.setattr(sys, "base_prefix", prefix)
+    assert detect_install_environment() == "system"
 
-    def test_uvx_via_env_var(self, monkeypatch):
-        """UV_HOME env var indicates uvx installation."""
-        monkeypatch.delenv("PIPX_HOME", raising=False)
-        monkeypatch.setenv("UV_HOME", "/home/user/.uv")
-        with (
-            patch.object(sys, "prefix", "/home/user/other"),
-            patch.object(sys, "base_prefix", "/usr"),
-        ):
-            assert detect_install_environment() == "uvx"
 
-    def test_uvx_via_prefix_dotslash(self, monkeypatch):
-        """sys.prefix containing '/.uv/' indicates uvx installation."""
-        monkeypatch.delenv("PIPX_HOME", raising=False)
-        monkeypatch.delenv("UV_HOME", raising=False)
-        with (
-            patch.object(sys, "prefix", "/home/user/.uv/python/cpython-3.12/lib"),
-            patch.object(sys, "base_prefix", "/usr"),
-        ):
-            assert detect_install_environment() == "uvx"
+@pytest.mark.parametrize("folder", ["archive-viewer/.venv", "archive-v2/.venv"])
+def test_a_project_named_like_uvs_cache_is_not_uvx(monkeypatch, tmp_path, folder):
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / folder))
+    monkeypatch.setattr(sys, "base_prefix", "/usr")
+    assert detect_install_environment() == "venv"
 
-    def test_uvx_via_prefix_slash_uv(self, monkeypatch):
-        """sys.prefix containing '/uv/' indicates uvx installation."""
-        monkeypatch.delenv("PIPX_HOME", raising=False)
-        monkeypatch.delenv("UV_HOME", raising=False)
-        with (
-            patch.object(sys, "prefix", "/home/user/.local/uv/envs/gptme"),
-            patch.object(sys, "base_prefix", "/usr"),
-        ):
-            assert detect_install_environment() == "uvx"
 
-    def test_venv_via_prefix(self, monkeypatch):
-        """Different sys.prefix vs base_prefix indicates venv installation."""
-        monkeypatch.delenv("PIPX_HOME", raising=False)
-        monkeypatch.delenv("UV_HOME", raising=False)
-        with (
-            patch.object(sys, "prefix", "/home/user/myproject/.venv"),
-            patch.object(sys, "base_prefix", "/usr"),
-        ):
-            assert detect_install_environment() == "venv"
-
-    def test_system_when_prefix_equals_base_prefix(self, monkeypatch):
-        """Same sys.prefix and base_prefix indicates system installation."""
-        monkeypatch.delenv("PIPX_HOME", raising=False)
-        monkeypatch.delenv("UV_HOME", raising=False)
-        with (
-            patch.object(sys, "prefix", "/usr"),
-            patch.object(sys, "base_prefix", "/usr"),
-        ):
-            assert detect_install_environment() == "system"
-
-    def test_pipx_takes_precedence_over_uv(self, monkeypatch):
-        """PIPX_HOME takes precedence when both are set."""
-        monkeypatch.setenv("PIPX_HOME", "/home/user/.local/pipx")
-        monkeypatch.setenv("UV_HOME", "/home/user/.uv")
-        assert detect_install_environment() == "pipx"
-
-    def test_return_type_is_string(self, monkeypatch):
-        """Return value is always a string."""
-        monkeypatch.delenv("PIPX_HOME", raising=False)
-        monkeypatch.delenv("UV_HOME", raising=False)
-        result = detect_install_environment()
-        assert isinstance(result, str)
-
-    def test_return_value_in_valid_set(self, monkeypatch):
-        """Return value is always one of the known environment types."""
-        monkeypatch.delenv("PIPX_HOME", raising=False)
-        monkeypatch.delenv("UV_HOME", raising=False)
-        result = detect_install_environment()
-        assert result in {"pipx", "uvx", "venv", "system"}
+@pytest.fixture
+def run_with_uvx(monkeypatch, tmp_path):
+    """Pretend that gptme was started with uvx, from uv's cache."""
+    (tmp_path / "CACHEDIR.TAG").touch()
+    prefix = tmp_path / "archive-v0" / "t1SHSaYywpxfisTy"
+    monkeypatch.setattr(sys, "prefix", str(prefix))
 
 
 @pytest.fixture
@@ -111,12 +61,12 @@ def installed_with(monkeypatch, tmp_path):
     """Pretend that gptme was installed with pipx, uv, pip in a venv, or pip."""
 
     def _installed_with(method: str, extras: str = "") -> None:
-        monkeypatch.delenv("PIPX_HOME", raising=False)
-        monkeypatch.delenv("UV_HOME", raising=False)
         prefix = tmp_path / {"pipx": "pipx/venvs/gptme", "uv": "uv/tools/gptme"}.get(
             method, "somewhere"
         )
         prefix.mkdir(parents=True)
+        if method == "pipx":
+            (prefix / "pipx_metadata.json").touch()
         if method == "uv":
             requirement = f'{{ name = "gptme", extras = [{extras}] }}'
             (prefix / "uv-receipt.toml").write_text(
@@ -222,11 +172,10 @@ def test_uv_hint_survives_the_shell(installed_with):
     ]
 
 
-@pytest.mark.parametrize("receipt", [None, "not toml", "[tool]\n", "tool = 1\n"])
+@pytest.mark.parametrize("receipt", ["not toml", "[tool]\n", "tool = 1\n"])
 def test_unreadable_uv_receipt_is_no_obstacle(installed_with, receipt):
     installed_with("uv")
-    path = Path(sys.prefix) / "uv-receipt.toml"
-    path.unlink() if receipt is None else path.write_text(receipt)
+    (Path(sys.prefix) / "uv-receipt.toml").write_text(receipt)
     assert get_extras_install_command("server") == 'uv tool install "gptme[server]"'
 
 
@@ -274,25 +223,23 @@ def test_upgrade_with_uv_gets_past_a_pinned_version(installed_with, specifier, c
     assert get_upgrade_command() == command
 
 
-def test_commands_when_run_with_uvx(monkeypatch):
+def test_commands_when_run_with_uvx(run_with_uvx, monkeypatch):
     """uvx runs from uv's cache: there is no installed tool to upgrade or add to."""
-    monkeypatch.delenv("PIPX_HOME", raising=False)
-    monkeypatch.setattr(sys, "prefix", "/home/me/.cache/uv/archive-v0/t1SHSaYywpxfisTy")
     monkeypatch.setattr("gptme.info.get_complete_extras", list)
     assert get_upgrade_command() == "uvx gptme@latest"
     assert get_extras_install_command("server") == 'uvx --from "gptme[server]" gptme'
     # The download must not go through this Python: it never gets Playwright.
-    download, start = get_browser_setup_commands().split("\n")
+    download, note, start = get_browser_setup_commands().split("\n")
     assert download == (
         'uvx --from "gptme[browser]" python -m playwright install chromium-headless-shell'
     )
-    assert start.startswith('uvx --from "gptme[browser]" gptme  #')
+    # zsh would hand a comment after the command to gptme, as a message.
+    assert note.startswith("#")
+    assert start == 'uvx --from "gptme[browser]" gptme'
 
 
-def test_uvx_commands_keep_the_extras_in_use(monkeypatch):
+def test_uvx_commands_keep_the_extras_in_use(run_with_uvx, monkeypatch):
     """`uvx --from` starts from nothing: an extra that isn't named is gone."""
-    monkeypatch.delenv("PIPX_HOME", raising=False)
-    monkeypatch.setattr(sys, "prefix", "/home/me/.cache/uv/archive-v0/t1SHSaYywpxfisTy")
     monkeypatch.setattr("gptme.info.get_complete_extras", lambda: ["server", "tui"])
     assert (
         get_extras_install_command("browser")
@@ -319,3 +266,77 @@ def test_unexpected_types_in_the_uv_receipt(installed_with, wrong):
     )
     assert get_extras_install_command("server") == 'uv tool install "gptme[server]"'
     assert get_upgrade_command() == "uv tool upgrade gptme"
+
+
+@pytest.mark.parametrize(
+    ("method", "command"),
+    [
+        ("pipx", 'pipx inject --force --editable gptme "{plugin}"'),
+        ("uv", 'uv tool install --with-editable "{plugin}" "gptme[browser]"'),
+        ("venv", '/its/python -m pip install -e "{plugin}"'),
+        ("pip --user", '/its/python -m pip install --user -e "{plugin}"'),
+    ],
+)
+def test_a_plugin_goes_next_to_gptme(installed_with, monkeypatch, method, command):
+    installed_with(method, extras='"browser"')
+    monkeypatch.setattr(sys, "executable", "/its/python")
+    monkeypatch.setattr("importlib.util.find_spec", lambda _: object())
+    plugin = Path("/my plugins/plug")
+    assert get_plugin_install_command(plugin) == command.format(plugin=plugin)
+
+
+@pytest.mark.parametrize(
+    ("receipt", "extras"),
+    [
+        ('editable = "/src/plug"', ""),
+        ('directory = "/src/plug"', ""),
+        ('editable = "/src/other/../plug"', ""),
+        # uv replaces everything, so an extra that isn't named is gone.
+        ('extras = ["b", "a"], editable = "/src/plug"', "[a,b]"),
+    ],
+)
+def test_a_plugin_that_is_there_is_named_once(monkeypatch, tmp_path, receipt, extras):
+    (tmp_path / "uv-receipt.toml").write_text(
+        '[tool]\nrequirements = [{ name = "gptme" }, { name = "tomli" },'
+        f' {{ name = "plug", {receipt} }}]\n'
+    )
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    plugin = Path("/src/plug")
+    assert get_plugin_install_command(plugin) == (
+        f'uv tool install --with "tomli" --with-editable "{plugin}{extras}" "gptme"'
+    )
+
+
+def test_a_plugin_with_uvx_comes_with_the_start_command(run_with_uvx, monkeypatch):
+    monkeypatch.setattr("gptme.info.get_complete_extras", lambda: ["browser"])
+    plugin = Path("/src/plug")
+    command = f'uvx --with-editable "{plugin}" --from "gptme[browser]" gptme'
+    note, start = get_plugin_install_command(plugin).split("\n")
+    assert note.startswith("#")
+    assert start == command
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="links need extra rights there")
+def test_a_loop_of_links_in_the_receipt_is_no_obstacle(monkeypatch, tmp_path):
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    (tmp_path / "uv-receipt.toml").write_text(
+        '[tool]\nrequirements = [{ name = "gptme" },'
+        f' {{ name = "other", editable = "{loop}" }}]\n'
+    )
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    plugin = Path("/src/plug")
+    assert get_plugin_install_command(plugin) == (
+        f'uv tool install --with-editable "{loop}" --with-editable "{plugin}" "gptme"'
+    )
+
+
+def test_the_old_names_still_work_for_plugins(installed_with):
+    from gptme import plugins
+
+    installed_with("pipx")
+    plugin = Path("/src/plug")
+    command = get_plugin_install_command(plugin)
+    assert plugins.detect_install_environment() == "pipx"
+    assert plugins.get_install_instructions(plugin) == command
+    assert plugins.get_install_instructions(plugin, "venv") == command
