@@ -95,6 +95,7 @@ def test_symlink_escape_attachment_file_is_not_copied(tmp_path: Path) -> None:
     # No dangling reference to the skipped file, not even with a snapshot.
     assert copied[0].files == []
     assert copied[0].file_hashes == {}
+    assert not (dst / "files").exists()
 
 
 @_POSIX_ONLY

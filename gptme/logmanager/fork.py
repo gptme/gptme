@@ -133,6 +133,10 @@ def copy_messages_for_fork(
         }
         dead_refs: set[str] = set()
         for path, digest in msg.file_hashes.items():
+            if path_map.get(path) in unsafe_refs:
+                # The reference is dropped below, so nothing needs its snapshot.
+                new_file_hashes.pop(path_map[path], None)
+                continue
             source_snapshot = get_stored_path(source_logdir, digest, Path(path).suffix)
             if source_snapshot is not None and not _is_unsafe_source(
                 source_snapshot, source_logdir / "files"
@@ -159,8 +163,6 @@ def copy_messages_for_fork(
                     dead_refs.add(new_path)
         # A skipped file is missing in the fork, and image readers open it directly.
         dead_refs |= unsafe_refs
-        for ref in unsafe_refs:
-            new_file_hashes.pop(ref, None)
         filtered_files = [f for f in new_files if str(f) not in dead_refs]
         copied_messages.append(
             replace(msg, files=filtered_files, file_hashes=new_file_hashes)
