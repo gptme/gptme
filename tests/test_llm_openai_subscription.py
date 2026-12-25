@@ -4,6 +4,7 @@ import socket
 import threading
 import time
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, call, patch
 from uuid import UUID
@@ -1759,12 +1760,26 @@ def test_port_check_does_not_set_reuseaddr_on_windows(monkeypatch):
         def bind(self, addr):
             pass
 
+    # Namespaces on the module, so only _is_port_available sees the fakes (the
+    # real socket and sys modules are shared with every thread in the process).
     monkeypatch.setattr(
-        llm_openai_subscription.socket, "socket", lambda *a: FakeSocket()
+        llm_openai_subscription,
+        "socket",
+        SimpleNamespace(
+            socket=lambda *a: FakeSocket(),
+            AF_INET=socket.AF_INET,
+            SOCK_STREAM=socket.SOCK_STREAM,
+            SOL_SOCKET=socket.SOL_SOCKET,
+            SO_REUSEADDR=socket.SO_REUSEADDR,
+        ),
     )
-    monkeypatch.setattr(llm_openai_subscription.sys, "platform", "win32")
+    monkeypatch.setattr(
+        llm_openai_subscription, "sys", SimpleNamespace(platform="win32")
+    )
     assert llm_openai_subscription._is_port_available(1455)
     assert options == []
-    monkeypatch.setattr(llm_openai_subscription.sys, "platform", "linux")
+    monkeypatch.setattr(
+        llm_openai_subscription, "sys", SimpleNamespace(platform="linux")
+    )
     assert llm_openai_subscription._is_port_available(1455)
     assert [o[1] for o in options] == [socket.SO_REUSEADDR]
