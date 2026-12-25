@@ -138,7 +138,8 @@ export function TurnFileChangesRow({
         {skipped && (
           <div className="mt-1 flex flex-wrap items-center gap-2 text-xs" role="alert">
             <span className="break-all">
-              Left alone because it was changed again since: {skipped.paths.join(', ')}
+              Left alone because it was changed again since: {skipped.paths.join(', ')}. Overwriting
+              loses those later changes, also the ones from later answers.
             </span>
             <Button
               variant="destructive"

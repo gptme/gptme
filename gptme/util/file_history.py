@@ -329,6 +329,11 @@ def take_back(logdir: Path, turn: str, force: bool = False) -> TurnChanges:
         except (OSError, ValueError) as exc:
             logger.warning(f"Could not take back {path}: {exc}")
             done.failed.append(path)
+            if back_dir.exists():  # drop the copy that nothing will refer to
+                blob = hashlib.sha256(key.encode()).hexdigest()[:24]
+                (back_dir / blob).unlink(missing_ok=True)
+                if not any(back_dir.iterdir()):
+                    back_dir.rmdir()
             continue
         (done.changed if entry["existed"] else done.created).append(path)
         back["files"][key] = undo

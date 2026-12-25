@@ -290,6 +290,8 @@ def test_a_file_that_cannot_be_written_back_is_reported(manager, tmp_path):
     if os.name == "posix" and sys.platform != "darwin":
         assert done.failed == [f.resolve()]
         assert f.read_text() == "after\n"
+        history = manager.logdir / file_history.HISTORY_DIR
+        assert [p.name for p in history.iterdir()] == [current_turn(manager)]
 
 
 def test_a_fork_copies_no_file_history(manager, tmp_path, monkeypatch):
