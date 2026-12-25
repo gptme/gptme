@@ -23,9 +23,9 @@ describe('WorkspaceSelector default workspace label', () => {
     expect(screen.getByRole('combobox')).toHaveTextContent('Bob (/srv/agents/bob)');
   });
 
-  it('keeps the current-directory label without a server default', () => {
+  it('keeps the new-folder label without a server default', () => {
     renderSelector('.');
-    expect(screen.getByRole('combobox')).toHaveTextContent('Current directory (.)');
+    expect(screen.getByRole('combobox')).toHaveTextContent('New folder for this chat');
   });
 });
 

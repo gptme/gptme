@@ -90,8 +90,8 @@ jest.mock('@/stores/servers', () => {
 jest.mock('@/hooks/useModels', () => ({
   useModels: () => ({ models: [], defaultModel: '', isLoading: false }),
 }));
-jest.mock('@/hooks/useWorkspaces', () => ({
-  useWorkspaces: () => ({ workspaces: [], addCustomWorkspace: jest.fn() }),
+jest.mock('@/hooks/useNewChatWorkspaces', () => ({
+  useNewChatWorkspaces: () => ({ workspaces: [], addCustomWorkspace: jest.fn() }),
 }));
 jest.mock('@/hooks/useAgents', () => ({
   useAgents: () => ({ agents: [], isLoading: false }),

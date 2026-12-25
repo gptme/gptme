@@ -393,7 +393,7 @@ The same hooks also run the :doc:`command guards <guards>` (tmux server, gh quot
 The built-in ``guardrails`` hooks (priority 200) also recognize obvious
 credential-output shell commands. Like its existing destructive-command and
 shell secret-path rules, it follows ``GPTME_GUARDRAILS``: ``shadow`` (default)
-logs and allows, ``enforce`` skips execution, and ``off`` disables the hook.
+warns and allows, ``enforce`` skips execution, and ``off`` disables the hook.
 Merely installing this detector does **not** enable enforcement. The hook must also
 be registered and allowed by the runtime's hook configuration.
 
@@ -406,7 +406,7 @@ PASSWD or CREDENTIAL(S) underscore-delimited component. Simple ``env``,
 ``command``, ``exec`` and option-free ``sudo`` wrappers, shell ``-c`` strings,
 command substitutions and shell-fed heredocs are inspected. Shell options
 are inspected only before the script/command argument, not script arguments.
-Refusal reasons and shadow logs contain a fixed description, never matched
+Refusal reasons and shadow-mode warnings contain a fixed description, never matched
 source text or variable values.
 
 GNU Parallel invocations require an explicit ``--plain`` option, for example
@@ -492,7 +492,7 @@ symlinks during recursive discovery, track shell ``cd`` commands, execute script
 or resolve innocuously named symlinks to their targets. Exhausted budgets and
 unreadable files can leave misses. The existing literal-path rule is unchanged,
 including its conservative treatment of explicitly named protected paths.
-Refusals and shadow logs report paths only, never candidate file contents.
+Refusals and shadow-mode warnings report paths only, never candidate file contents.
 
 This is a bounded accidental-disclosure policy, **not a shell sandbox**.
 It does not resolve dynamic command names, arbitrary interpreters, sourced
@@ -502,7 +502,7 @@ Pipelines following a dump are still blocked, even with an anchored non-secret
 name filter: a multiline value from another variable can contain a continuation
 line matching that filter. A downstream filter also does not prevent tracing or
 intermediate output from exposing a credential.
-Do not infer new-pattern false-positive rates from older shadow logs; evaluate
+Do not infer new-pattern false-positive rates from older shadow-mode logs; evaluate
 fresh exposure before enabling the entire hook in unattended sessions.
 
 Managing Hooks

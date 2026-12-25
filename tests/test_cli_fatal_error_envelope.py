@@ -1200,3 +1200,93 @@ def test_lock_refusal_with_live_holder_leaves_conversation_log_untouched(
         assert log_file.read_text() == original_content
     finally:
         _stop_child(holder)
+
+
+class _NotFound(Exception):
+    status_code = 404
+
+
+@pytest.fixture
+def saved_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A config.toml whose saved default model is the one in use."""
+    import gptme.config as config_mod
+    import gptme.config.user as user_mod
+    from gptme.llm.models import _default_model_var, get_model
+
+    config_file = tmp_path / "config.toml"
+    config_file.write_text('[env]\nMODEL = "openai/gpt-4o-mini"\n')
+    monkeypatch.delenv("MODEL", raising=False)
+    monkeypatch.delenv("GPTME_MODEL", raising=False)
+    monkeypatch.setattr(user_mod, "config_path", str(config_file))
+    monkeypatch.setattr(config_mod, "config_path", str(config_file))
+    config = config_mod.Config(user=config_mod.load_user_config(str(config_file)))
+    monkeypatch.setattr(config_mod, "get_config", lambda: config)
+    token = _default_model_var.set(get_model("openai/gpt-4o-mini"))
+    yield config_file
+    _default_model_var.reset(token)
+
+
+def test_retired_model_says_what_to_do(saved_model: Path) -> None:
+    from gptme.cli.fatal_error import _missing_model_hint
+    from gptme.llm.models import get_recommended_model, set_default_model
+
+    gone = _NotFound("The model `gpt-4o-mini` does not exist")
+    hint = _missing_model_hint(gone)
+    assert hint
+    assert f"gptme -m openai/{get_recommended_model('openai')}" in hint
+    assert str(saved_model) in hint
+
+    # Not the saved model, so the config file is not where to change it.
+    set_default_model("openai/gpt-4o")
+    hint = _missing_model_hint(_NotFound("The model `gpt-4o` does not exist"))
+    assert hint
+    assert str(saved_model) not in hint
+
+
+def test_retired_model_with_a_pinned_host(saved_model: Path) -> None:
+    from gptme.cli.fatal_error import _missing_model_hint
+    from gptme.llm.models import ModelMeta, set_default_model
+
+    # Built here: looking the name up could ask OpenRouter.
+    set_default_model(ModelMeta("openrouter", "z-ai/glm-5@z-ai", context=128_000))
+    hint = _missing_model_hint(_NotFound("No endpoints found for z-ai/glm-5."))
+    assert hint
+    assert "retired z-ai/glm-5," in hint
+
+
+def test_retired_model_without_a_status_on_the_error(saved_model: Path) -> None:
+    """The ChatGPT subscription raises a ValueError with the status in its text."""
+    from gptme.cli.fatal_error import _missing_model_hint
+
+    error = ValueError("Codex API error 404: model `gpt-4o-mini` not found")
+    hint = _missing_model_hint(error)
+    assert hint
+    assert "retired gpt-4o-mini," in hint
+
+
+@pytest.mark.parametrize(
+    ("default", "missing"),
+    [
+        ("gpt-4o", "gpt-4o-mini"),
+        ("gpt-5", "gpt-5.6-sol"),
+        ("glm-5", "glm-5:free"),
+        ("4o-mini", "gpt-4o-mini"),
+    ],
+)
+def test_missing_model_with_a_longer_name(
+    saved_model: Path, default: str, missing: str
+) -> None:
+    """A 404 for a sibling, such as the summary model, is not about the default."""
+    from gptme.cli.fatal_error import _missing_model_hint
+    from gptme.llm.models import ModelMeta, set_default_model
+
+    set_default_model(ModelMeta("openai", default, context=128_000))
+    error = _NotFound(f"The model `{missing}` does not exist")
+    assert _missing_model_hint(error) is None
+
+
+def test_other_errors_get_no_model_hint(saved_model: Path) -> None:
+    from gptme.cli.fatal_error import _missing_model_hint
+
+    assert _missing_model_hint(_NotFound("404 page not found")) is None
+    assert _missing_model_hint(ValueError("gpt-4o-mini is confusing")) is None

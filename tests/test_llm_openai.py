@@ -2357,7 +2357,11 @@ class TestOpenAIRetryLogic:
         assert return_value == {"metadata": "value"}
 
 
-def test_prepare_kimi_k3_preserves_reasoning_across_turns():
+@pytest.mark.parametrize(
+    "model",
+    ["moonshot/kimi-k3", "moonshot/kimi-k3.1-pro", "moonshot/kimi-k3.2-flash"],
+)
+def test_prepare_kimi_k3_preserves_reasoning_across_turns(model):
     """K3 requires historical reasoning content even without a tool call."""
     messages = [
         Message(role="user", content="Solve this."),
@@ -2368,13 +2372,17 @@ def test_prepare_kimi_k3_preserves_reasoning_across_turns():
         Message(role="user", content="Check that answer."),
     ]
 
-    result, _ = _prepare_messages_for_api(messages, "moonshot/kimi-k3", None)
+    result, _ = _prepare_messages_for_api(messages, model, None)
 
     assert result[1]["reasoning_content"] == "Work through it."
     assert result[1]["content"] == "The answer is 42."
 
 
-def test_prepare_kimi_k3_preserves_reasoning_for_tool_calls():
+@pytest.mark.parametrize(
+    "model",
+    ["moonshot/kimi-k3", "moonshot/kimi-k3.1-pro", "moonshot/kimi-k3.2-flash"],
+)
+def test_prepare_kimi_k3_preserves_reasoning_for_tool_calls(model):
     """K3 requires complete historical assistant messages on tool turns."""
     init_tools(allowlist=["shell"])
     shell = get_tool("shell")
@@ -2391,7 +2399,7 @@ def test_prepare_kimi_k3_preserves_reasoning_for_tool_calls():
         Message(role="system", content="README.md", call_id="call_123"),
     ]
 
-    result, _ = _prepare_messages_for_api(messages, "moonshot/kimi-k3", [shell])
+    result, _ = _prepare_messages_for_api(messages, model, [shell])
 
     assert result[1]["reasoning_content"] == "Inspect the directory first."
     assert result[1].get("content") is None

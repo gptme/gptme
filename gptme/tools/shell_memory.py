@@ -29,6 +29,8 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from ..util.output_scope import detach_output
+
 logger = logging.getLogger(__name__)
 
 # Memory is low when less than this share of RAM is available.
@@ -150,6 +152,7 @@ class MemoryGuard:
                 self._thread = threading.Thread(
                     target=self._run, name="gptme-memory-guard", daemon=True
                 )
+                detach_output(self._thread)  # one guard for all conversations
                 self._thread.start()
 
     def _run(self) -> None:
