@@ -33,6 +33,7 @@ import { type FC, memo } from 'react';
 import { Computed, use$ } from '@legendapp/state/react';
 import { type Observable } from '@legendapp/state';
 import { conversations$ } from '@/stores/conversations';
+import { isImeKey } from '@/utils/ime';
 
 /** strip leading YYYY-MM-DD from name if present */
 export function stripDate(name: string): string {
@@ -183,6 +184,7 @@ const ConversationItemInner: FC<ConversationItemProps> = ({
                   value={renameValue}
                   onChange={(e) => setRenameValue(e.target.value)}
                   onKeyDown={(e) => {
+                    if (isImeKey(e)) return;
                     if (e.key === 'Enter') {
                       e.preventDefault();
                       onRenameSubmit(conv.id, conv.serverId, e.currentTarget.value);
