@@ -606,7 +606,12 @@ def _complete_hook(
             after_reply = itertools.takewhile(
                 lambda m: m.role != "assistant", reversed(history)
             )
-            if any(CORRECTION_PREFIX in m.content for m in after_reply):
+            # At the start of a paragraph: a tool may print the same words.
+            if any(
+                part.startswith(CORRECTION_PREFIX)
+                for m in after_reply
+                for part in m.content.split("\n\n")
+            ):
                 return
             episode = current_episode(history)
             from ..util.persist import (
