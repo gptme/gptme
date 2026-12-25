@@ -48,8 +48,8 @@ export function underscore_flanking(left, right) {
  * @param   {string} line Text after the newline, as far as it is known
  * @returns {1 | 0 | -1} 1 a block marker, 0 could still become one, -1 not one */
 export function block_marker_state(line) {
-  if (/^ {0,3}(?:[-*+] |> |#{1,6} |\d{1,9}[.)] )/.test(line)) return 1;
-  return /^ {0,3}(?:[-*+>]|#{1,6}|\d{1,9}[.)]?)?$/.test(line) ? 0 : -1;
+  if (/^ {0,3}(?:[-*+] |> |#{1,6} |\d{1,9}\. )/.test(line)) return 1;
+  return /^ {0,3}(?:[-*+>]|#{1,6}|\d{1,9}\.?)?$/.test(line) ? 0 : -1;
 }
 
 /**
@@ -73,7 +73,7 @@ export function equation_line_start(p, char, write) {
     // Not a marker: the held characters are equation text. Only the first
     // line after the opener can end it, so a later `+ b` line of a closed
     // equation stays math. A blank line says nothing and keeps the check.
-    if (held[1] !== '\n') p.eq_literal = '';
+    if (held.slice(1).trim()) p.eq_literal = '';
     p.text += p.pending;
     p.pending = char;
     return true;

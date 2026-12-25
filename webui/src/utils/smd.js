@@ -1405,7 +1405,7 @@ export function parser_write(p, chunk) {
         } else {
           if (pending_with_char === '\\[\n') {
             add_text(p);
-            add_token(p, EQUATION_BLOCK, '\\[\n');
+            add_token(p, EQUATION_BLOCK, '\\[');
             p.pending = char;
             continue;
           } else if (pending_with_char === '\\( ' || pending_with_char.startsWith('\\(')) {

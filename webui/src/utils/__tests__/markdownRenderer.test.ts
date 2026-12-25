@@ -763,6 +763,17 @@ describe('an unclosed equation before a block marker', () => {
       expect(div.querySelector('equation-block')).toBeNull();
     });
 
+    it(`ends a display equation opened with a bracket at the next list item (${how})`, () => {
+      const div = parse('- a \\[\n- b', streaming);
+      expect(items(div)).toEqual(['a \\[', 'b']);
+      expect(div.querySelector('equation-block')).toBeNull();
+    });
+
+    it(`keeps an equation line that starts with a number and a parenthesis (${how})`, () => {
+      const div = parse('so $$\n1) x + y\n$$\n\nnext', streaming);
+      expect(div.querySelector('equation-block')?.textContent).toBe('\n1) x + y\n');
+    });
+
     it(`ends at the next quote line (${how})`, () => {
       const div = parse('> echo $$\n> more', streaming);
       expect(div.querySelectorAll('blockquote')).toHaveLength(1);
