@@ -199,3 +199,31 @@ os.write(1, b"host\\n")
     )
     assert result.stdout == "host\n"
     assert (tmp_path / "out.log").read_text() == "event\n"
+
+
+def test_embedder_restores_stdout_when_stderr_pipe_breaks(tmp_path: Path):
+    """A broken stderr pipe during flush must not leave fd 1 redirected."""
+    result = run_code(
+        """
+import os, sys
+from gptme.util.stdio import json_stdout, reserve_json_stdout
+
+r, w = os.pipe()
+os.dup2(w, 2)
+os.close(w)
+os.close(r)
+
+raised = False
+try:
+    with reserve_json_stdout(until_exit=False):
+        sys.stdout.write("buffered tool output")
+except BrokenPipeError:
+    raised = True
+
+assert raised
+assert json_stdout() is sys.stdout
+print("host", flush=True)
+""",
+        tmp_path,
+    )
+    assert result.stdout.endswith("host\n")

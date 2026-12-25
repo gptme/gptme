@@ -447,23 +447,32 @@ def setup_config_from_cli(
 
     # Create or load chat config with CLI overrides
     create_logs_dir(logdir)
-    config.chat = ChatConfig.load_or_create(
-        logdir=logdir,
-        cli_config=ChatConfig(
-            model=resolved_model,
-            tool_format=resolved_tool_format,
-            # Dataclass default: load_or_create then leaves a saved stream alone.
-            stream=ChatConfig().stream,
-            interactive=interactive,
-            no_confirm=resolved_no_confirm,
-            workspace=workspace,
-            agent=resolved_agent_path,
-            allow_hosts=allow_hosts,
-            context_budget=context_budget,
-            agent_profile=agent_profile,
-        ),
-        workspace_explicit=workspace_explicit,
-    )
+    try:
+        config.chat = ChatConfig.load_or_create(
+            logdir=logdir,
+            cli_config=ChatConfig(
+                model=resolved_model,
+                tool_format=resolved_tool_format,
+                # Dataclass default: load_or_create then leaves a saved stream alone.
+                stream=ChatConfig().stream,
+                interactive=interactive,
+                no_confirm=resolved_no_confirm,
+                workspace=workspace,
+                agent=resolved_agent_path,
+                allow_hosts=allow_hosts,
+                context_budget=context_budget,
+                agent_profile=agent_profile,
+            ),
+            workspace_explicit=workspace_explicit,
+        )
+    except OSError as e:
+        if e.errno != errno.ENOSPC:
+            raise
+        target = e.filename or (logdir / "workspace")
+        raise click.ClickException(
+            f"No space left on device: can't create {target}. "
+            "Free some disk space and try again."
+        ) from e
     # stream/interactive/no_confirm describe this run, not the conversation.
     # load_or_create only applies CLI values that differ from the dataclass
     # defaults, so a plain interactive resume of a conversation started with

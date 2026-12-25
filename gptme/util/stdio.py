@@ -114,13 +114,17 @@ def reserve_json_stdout(until_exit: bool = True) -> Iterator[None]:
         try:
             yield
         finally:
-            stdout.flush()  # still to stderr
-            _json_stdout.close()  # flushes, but leaves the fd open
-            os.dup2(_real_stdout_fd, 1)
-            os.close(_real_stdout_fd)
-            _json_stdout = _real_stdout_fd = None
-            if isinstance(stdout, io.TextIOWrapper):
-                stdout.reconfigure(line_buffering=line_buffering)
+            try:
+                stdout.flush()  # still to stderr
+            finally:
+                try:
+                    _json_stdout.close()  # flushes, but leaves the fd open
+                finally:
+                    os.dup2(_real_stdout_fd, 1)
+                    os.close(_real_stdout_fd)
+                    _json_stdout = _real_stdout_fd = None
+                    if isinstance(stdout, io.TextIOWrapper):
+                        stdout.reconfigure(line_buffering=line_buffering)
         return
 
     _json_stdout, sys.stdout = stdout, sys.stderr

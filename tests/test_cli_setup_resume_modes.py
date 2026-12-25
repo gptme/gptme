@@ -363,3 +363,24 @@ def test_full_disk_creating_the_conversation_is_one_line(tmp_path, monkeypatch):
         setup_config_from_cli(workspace=ws, logdir=logdir)
 
     assert f"{logdir}: No space left on device" in str(error.value)
+
+
+def test_full_disk_creating_workspace_is_one_line(tmp_path, monkeypatch):
+    """A full disk while creating logdir/workspace must also be one clean line."""
+    logdir = tmp_path / "logs" / "conv"
+    workspace_dir = logdir / "workspace"
+    real_mkdir = Path.mkdir
+
+    def mkdir(self, *args, **kwargs):
+        if self == workspace_dir:
+            raise OSError(errno.ENOSPC, "No space left on device", str(self))
+        return real_mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+
+    with pytest.raises(click.ClickException) as error:
+        setup_config_from_cli(workspace=None, logdir=logdir)
+
+    assert f"No space left on device: can't create {workspace_dir}" in (
+        error.value.message
+    )
