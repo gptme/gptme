@@ -215,15 +215,15 @@ You can ask the assistant to create new files or modify existing ones:
 Making Changes
 ^^^^^^^^^^^^^^
 
-You can start chats and request changes directly from the command line. The contents of any mentioned text files will be included as context, and the assistant will generate patches to apply the requested changes:
+You can start chats and request changes directly from the command line. Attach the file with ``@`` to include its contents as context, and the assistant will generate patches to apply the requested changes:
 
 .. code-block:: bash
 
-   gptme 'make improvements to life.py so dead cells fade out over time'
+   gptme 'make improvements to @life.py so dead cells fade out over time'
 
 .. chat::
 
-   User: make improvements to life.py so dead cells fade out over time
+   User: make improvements to @life.py so dead cells fade out over time
    ```life.py
    ...
    ```

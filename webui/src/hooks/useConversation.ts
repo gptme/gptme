@@ -1314,12 +1314,25 @@ export function useConversation(conversationId: string, serverId?: string) {
         log[index]._retry.set({ ...log[index]._retry.get(), persistence, options: retryOptions });
       }
     };
+    const takeStep = () =>
+      stepForPrompt(
+        userMessage.timestamp,
+        options?.model,
+        options?.stream,
+        'main',
+        options?.maxTokens,
+        options?.temperature,
+        options?.topP,
+        options?.reasoningEffort
+      );
+    let awaitingReply = true;
     try {
       checkRetryTurn();
       if (!messageSent) {
         // A missing response does not prove rejection: the server may have saved it.
         setRetryState('unknown');
-        await api.sendMessage(conversationId, userMessage);
+        const saved = await api.sendMessage(conversationId, userMessage);
+        awaitingReply = saved?.awaiting_reply !== false;
         messageSent = true;
         hostAnalytics.emitUserMessageSent({
           conversationId,
@@ -1362,6 +1375,8 @@ export function useConversation(conversationId: string, serverId?: string) {
       setTopP(conversationId, options?.topP);
 
       if (generationIsStale(epoch)) return;
+      // e.g. /skills list: the command already answered the user.
+      if (!awaitingReply) return;
 
       // Start generation. The message is already persisted, so a 409 here
       // (server still finalizing a previous step) must retry step() only —
@@ -1369,16 +1384,7 @@ export function useConversation(conversationId: string, serverId?: string) {
       for (let attempt = 0; ; attempt++) {
         try {
           checkRetryTurn();
-          await stepForPrompt(
-            userMessage.timestamp,
-            options?.model,
-            options?.stream,
-            'main',
-            options?.maxTokens,
-            options?.temperature,
-            options?.topP,
-            options?.reasoningEffort
-          );
+          await takeStep();
           break;
         } catch (stepError) {
           const busy = ApiClientError.isApiError(stepError) && stepError.status === 409;
@@ -1399,16 +1405,7 @@ export function useConversation(conversationId: string, serverId?: string) {
                 toast({ variant: 'destructive', title: 'Retry withheld', description });
                 return Promise.resolve();
               }
-              return stepForPrompt(
-                userMessage.timestamp,
-                options?.model,
-                options?.stream,
-                'main',
-                options?.maxTokens,
-                options?.temperature,
-                options?.topP,
-                options?.reasoningEffort
-              );
+              return takeStep();
             };
             return;
           }

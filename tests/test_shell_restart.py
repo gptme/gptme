@@ -780,6 +780,7 @@ def test_shell_run_shares_prior_job_snapshot_across_lines(
 ) -> None:
     shell = ShellSession.__new__(ShellSession)
     shell.process = Mock(pid=100)
+    shell._echo_muted = False
     snapshot = Mock(return_value={200: None})
 
     def run_segment(*args: object, **kwargs: object) -> tuple[int, str, str]:

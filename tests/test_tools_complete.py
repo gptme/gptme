@@ -1959,6 +1959,49 @@ class TestClassifyStuckReason:
         cls, evidence = _classify_stuck_reason(msgs)
         assert cls == "tool-error"
 
+    def test_quoted_exception_names_in_a_successful_result_are_not_errors(self):
+        """A file or page that mentions an exception is not a failed tool call."""
+        for output in (
+            "def check(name):\n    if not name:\n        raise ValueError('empty')",
+            "src/a.py:3:    except KeyError:\nsrc/b.py:9:    except (TypeError, ValueError):",
+            'def f(x):\n    """Check.\n\n    Raises:\n        ValueError: If x is empty.\n    """',
+        ):
+            msgs = [_assistant("```shell\ncat src/a.py\n```"), _system(output)]
+            cls, _ = _classify_stuck_reason(msgs)
+            assert cls != "tool-error", output
+
+    def test_tool_error_bare_exception_line(self):
+        """An exception line without a traceback header is still an error."""
+        msgs = [_assistant("```ipython\nf()\n```"), _system("KeyError: 'missing'")]
+        cls, _ = _classify_stuck_reason(msgs)
+        assert cls == "tool-error"
+
+    @pytest.mark.parametrize(
+        "output",
+        [
+            "E       AssertionError: assert 1 == 2",
+            "FAILED tests/test_x.py::test_a - assert 1 == 2\n1 failed in 0.10s",
+            'Exception in thread "main" java.lang.IllegalStateException: boom',
+            "Caused by: java.io.IOException: disk full",
+        ],
+    )
+    def test_tool_error_with_a_prefix(self, output):
+        """pytest and Java put text before the exception name."""
+        msgs = [_assistant("```shell\nrun\n```"), _system(output)]
+        cls, _ = _classify_stuck_reason(msgs)
+        assert cls == "tool-error"
+
+    def test_tool_error_one_line_shell_stderr(self):
+        """The shell tool wraps one-line stderr in backticks."""
+        from gptme.tools.shell import _format_shell_output
+
+        output = _format_shell_output("x", "", "Error: bad input", 1, False, False)
+        assert "`Error: bad input`" in output
+        msgs = [_assistant("```shell\nx\n```"), _system(output)]
+        cls, evidence = _classify_stuck_reason(msgs)
+        assert cls == "tool-error"
+        assert "bad input" in evidence
+
     def test_tool_error_command_not_found(self):
         """Classifies 'command not found' as tool-error."""
         msgs = [

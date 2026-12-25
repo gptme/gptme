@@ -2608,7 +2608,11 @@ export class ApiClient {
         replaceMessageByTimestamp(conversationId, message.timestamp!, attachedMessage);
         let saved = false;
         try {
-          await this.sendMessage(conversationId, attachedMessage);
+          const sent = await this.sendMessage(conversationId, attachedMessage);
+          // A command that left nothing to answer must not be stepped.
+          if (sent?.awaiting_reply === false) {
+            stopPlaceholderGeneration(conversationId, message.timestamp!);
+          }
           attachedMessage._status = 'sent';
           attachedMessage._retry = {
             persistence: 'saved',
@@ -2752,13 +2756,21 @@ export class ApiClient {
     return conversationId;
   }
 
-  async sendMessage(logfile: string, message: Message, branch: string = 'main'): Promise<void> {
+  /**
+   * Save a user message or run a slash command. `awaiting_reply` is false when a
+   * command left nothing for the model to answer; older servers omit it.
+   */
+  async sendMessage(
+    logfile: string,
+    message: Message,
+    branch: string = 'main'
+  ): Promise<{ awaiting_reply?: boolean } | undefined> {
     if (!this.isConnected) {
       throw new ApiClientError('Not connected to API');
     }
     try {
       const request: SendMessageRequest = { ...message, branch };
-      await this.fetchJson<{ status: string }>(
+      return await this.fetchJson<{ status: string; awaiting_reply?: boolean }>(
         `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}`,
         {
           method: 'POST',

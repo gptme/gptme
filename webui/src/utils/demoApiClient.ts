@@ -495,6 +495,7 @@ export function createDemoApiClient(baseUrl: string = DEMO_BASE_URL): IApiClient
     // Chat replay paths — enough for the core static demo flow.
     sendMessage: async (logfile, message) => {
       appendLocalMessage(logfile, message);
+      return undefined;
     },
     // No remote log: sendMessage already appends locally, so retry order is
     // already the demo history.

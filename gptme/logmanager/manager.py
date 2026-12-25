@@ -1550,6 +1550,10 @@ def _has_unclaimed_attachment(
     )
 
 
+class ConversationLockedError(RuntimeError):
+    """Another process holds the conversation's writer lock."""
+
+
 class LogManager:
     """Manages a conversation log.
 
@@ -1794,7 +1798,7 @@ class LogManager:
                     return
                 self._lock_fd.close()
                 self._lock_fd = None
-                raise RuntimeError(
+                raise ConversationLockedError(
                     f"Another gptme instance is using {self.logdir}"
                 ) from None
 
@@ -1805,7 +1809,7 @@ class LogManager:
                     # Process is alive - can't acquire lock
                     self._lock_fd.close()
                     self._lock_fd = None
-                    raise RuntimeError(
+                    raise ConversationLockedError(
                         f"Another gptme instance (PID {lock_pid}) is using "
                         f"{self.logdir}"
                     )
@@ -1827,7 +1831,7 @@ class LogManager:
             # Could not read PID - fail with generic message
             self._lock_fd.close()
             self._lock_fd = None
-            raise RuntimeError(
+            raise ConversationLockedError(
                 f"Another gptme instance is using {self.logdir}"
             ) from None
 

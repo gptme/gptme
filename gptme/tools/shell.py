@@ -97,7 +97,7 @@ from ..util.context import md_codeblock
 from ..util.context_savings import record_context_savings
 from ..util.output_storage import save_large_output
 from ..util.redact import redact_secret_values_from_output
-from ..util.terminal import strip_csi_sequences
+from ..util.terminal import collapse_progress, strip_csi_sequences
 from ..util.tokens import get_tokenizer, len_tokens
 from ..util.workspace import (
     _promoted_next_cwd as _promoted_next_cwd,
@@ -151,6 +151,7 @@ from .shell_background import (
 from .shell_background import (
     start_background_job as start_background_job,
 )
+from .shell_echo import TerminalEcho
 from .shell_memory import Target as MemoryTarget
 from .shell_memory import kill_group
 from .shell_memory import watch as watch_memory
@@ -651,6 +652,8 @@ class ShellSession:
         self._lifecycle_lock = threading.RLock()
         self._active_output = None
         self._capture_segments = None
+        self._terminal_echo = TerminalEcho()
+        self._echo_muted = False
         self._foreground_capture: BackgroundJob | None = None
         self._capture_chars = 0
         self._output_lock = threading.Lock()
@@ -848,7 +851,12 @@ class ShellSession:
                 ):
                     self._foreground_capture = None  # do not retry every chunk
         if output:
-            print(text, end="", file=stream)
+            self._terminal_echo.write(text, stream)
+
+    def mute_terminal_echo(self) -> None:
+        """Stop echoing to the terminal; the output is still captured."""
+        self._echo_muted = True
+        self._terminal_echo.muted = True
 
     def consume_restart_notice(self) -> str | None:
         """Return (and clear) the pending note about a shell restart, if any."""
@@ -907,6 +915,8 @@ class ShellSession:
         self._capture_segments = []
         self._foreground_capture = capture
         self._capture_chars = 0
+        self._terminal_echo = TerminalEcho()
+        self._terminal_echo.muted = self._echo_muted
         result: tuple[int | None, str, str] | None = None
         error_text: str | None = None
         try:
@@ -942,6 +952,7 @@ class ShellSession:
                             notify=False,
                         )
             self._capture_segments = None
+            self._terminal_echo.finish()
 
     def _command_parent_pid(self) -> int:
         """Pid of the Bash that parents commands; differs from Popen under a sandbox."""
@@ -1148,11 +1159,11 @@ class ShellSession:
                 if tag == "out":
                     stdout_chunks.append(text)
                     if output:
-                        print(text, end="", file=sys.stdout)
+                        self._terminal_echo.write(text, sys.stdout)
                 else:
                     stderr_chunks.append(text)
                     if output:
-                        print(text, end="", file=sys.stderr)
+                        self._terminal_echo.write(text, sys.stderr)
 
             def consume(item: tuple[str, bytes] | None) -> None:
                 nonlocal sentinels
@@ -2418,11 +2429,22 @@ class ShellSession:
         )
         if captured_bytes > max_output_bytes:
             return self._kill_for_byte_cap(stdout, stderr, output, max_output_bytes)
+        # A signal came from somewhere else (memory guard, `kill`), so don't
+        # blame what the command itself can do. A sandbox wrapper reports it as
+        # 128 + the signal number.
+        signalled = rc is not None and (
+            rc < 0 or (getattr(self, "_shell_wrapped", False) and rc > 128)
+        )
         self._restart_after_death(rc, "during this command")
+        hint = (
+            ""
+            if signalled
+            else " `exit`, `exec` and a failure under `set -e` or `set -u` end "
+            "the tool shell: run those in a subshell, `( ... )`."
+        )
         stderr.append(
             f"\n[gptme] The shell exited ({_describe_exit_status(rc)}), so a "
-            "fresh shell was started (see note below). Don't run `exit` in the "
-            "tool shell — it never needs to be exited.\n"
+            f"fresh shell was started (see note below).{hint}\n"
         )
         return (
             rc if rc is not None else -1,
@@ -3300,6 +3322,7 @@ def _format_shell_output(
         stdout, n_out = redact_secret_values_from_output(stdout)
         stderr, n_err = redact_secret_values_from_output(stderr)
         redacted_lines = n_out + n_err
+    stdout, stderr = collapse_progress(stdout), collapse_progress(stderr)
 
     # Keep configured foreground previews, naming the one sanitized capture
     # instead of writing a second post-hoc representation.
@@ -3526,9 +3549,9 @@ def execute_shell_impl(
 
         def run_foreground() -> None:
             try:
+                # Echoes while it runs; muted if the command is promoted.
                 result["value"] = shell.run(
                     cmd,
-                    output=False,
                     timeout=timeout,
                     capture=capture,
                     _commands=commands,
@@ -3580,6 +3603,7 @@ def execute_shell_impl(
             promoted = False
         else:
             if worker.is_alive():
+                shell.mute_terminal_echo()
                 # The command is already executing in ``shell``. Register that
                 # shell as the job and let the existing worker publish its
                 # eventual result.
@@ -3658,10 +3682,6 @@ def execute_shell_impl(
             if error:
                 raise error[0]
             returncode, stdout, stderr = result["value"]
-            if stdout:
-                print(stdout, file=sys.stdout)
-            if stderr:
-                print(stderr, file=sys.stderr)
     else:
         try:
             returncode, stdout, stderr = shell.run(
@@ -3780,6 +3800,14 @@ def execute_shell_impl(
         ]
         if compact_detail_lines:
             terminal_parts.extend(compact_detail_lines)
+        # Only long output is saved, and the terminal may have shown just part of it.
+        if capture is not None and capture._spool_from_reader:
+            whole = capture._capture_finished.is_set() and not capture._capture_partial
+            label = "Full output" if whole else "Partial output"
+            if stdout and capture.log_path:
+                terminal_parts.append(f"{label}: `{capture.log_path}`")
+            if stderr and capture.stderr_log_path:
+                terminal_parts.append(f"{label} (stderr): `{capture.stderr_log_path}`")
     if workspace_hint_content:
         terminal_parts.append(workspace_hint_content.strip())
 

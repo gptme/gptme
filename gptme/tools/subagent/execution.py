@@ -70,6 +70,7 @@ from .types import (
     ReturnType,
     _subagents,
     _subagents_lock,
+    ended_now,
     preserved_notice,
     set_subagent_result_if_absent,
     update_subagent_result_with_branch,
@@ -2265,10 +2266,11 @@ def _run_planner(
                             exc_info=True,
                         )
                         from .hooks import notify_completion
-                        from .types import ReturnType, set_subagent_result_if_absent
 
                         if set_subagent_result_if_absent(
-                            _sa.agent_id, ReturnType("failure", str(e)), attempt=_sa
+                            _sa.agent_id,
+                            ended_now("failure", str(e), _sa.started_at),
+                            attempt=_sa,
                         ):
                             notify_completion(
                                 _sa.agent_id,
@@ -2316,6 +2318,9 @@ def _run_planner(
                 parent_logdir=parent_logdir,
                 parent_branch=parent_branch,
             )
+            # The registered run, filled in before the thread starts: a failure
+            # must be saved on this run, not on another one holding the same ID.
+            own_run: list[Subagent] = []
 
             def run_executor(
                 executor_agent_id=executor_id,
@@ -2325,6 +2330,7 @@ def _run_planner(
                 subtask_profile=resolved_profile,
                 cleanup_subagent=cleanup_sa,
                 subtask_context_window=executor_context_window,
+                own_run=own_run,
             ):
                 # Bind retry generation at thread birth so test-teardown
                 # interrupts abort backoffs even post-teardown (see retry_abort).
@@ -2358,6 +2364,25 @@ def _run_planner(
                         )
                     except RequestAborted:
                         return
+                except Exception as e:
+                    # Without a saved result a restarted parent shows the time
+                    # since the start as the run's duration, still growing.
+                    logger.error(
+                        f"Executor {executor_agent_id} thread failed: {e}",
+                        exc_info=True,
+                    )
+                    if set_subagent_result_if_absent(
+                        executor_agent_id,
+                        ended_now("failure", str(e), cleanup_subagent.started_at),
+                        attempt=own_run[0],
+                    ):
+                        notify_completion(
+                            executor_agent_id,
+                            "failure",
+                            f"Executor thread failed: {e}",
+                            parent_logdir=cleanup_subagent.parent_logdir,
+                            parent_branch=cleanup_subagent.parent_branch,
+                        )
                 finally:
                     release_thread_request_cancel()
                     release_thread()
@@ -2393,6 +2418,7 @@ def _run_planner(
             )
             # Register subagent BEFORE starting thread to avoid race condition
             # (matches pattern in api.py — thread closure may look up _subagents)
+            own_run.append(sa)
             register_thread_request_cancel(t)
             with _subagents_lock:
                 _subagents.append(sa)

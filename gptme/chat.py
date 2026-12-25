@@ -586,8 +586,9 @@ def _run_chat_loop_inner(
                 msg = include_paths(msg, manager.workspace)
                 manager.append(msg)
 
-                # Handle user commands
-                if msg.role == "user" and execute_cmd(msg, manager):
+                if msg.role == "user" and execute_cmd(
+                    msg, manager, report_errors=interactive
+                ):
                     if parked_waiting:
                         hold_queued_prompts = True
                     continue
@@ -718,9 +719,8 @@ def _run_chat_loop_inner(
                         msg = user_input
                         manager.append(msg)
 
-                        # Handle user commands
                         if msg.role == "user" and execute_cmd(
-                            msg, manager, from_user=True
+                            msg, manager, from_user=True, report_errors=True
                         ):
                             if parked_waiting:
                                 hold_queued_prompts = True
@@ -1405,7 +1405,7 @@ def _should_prompt_for_input(log: Log, manager: LogManager | None = None) -> boo
 
     # Ask for input when:
     # - No messages at all
-    # - Last non-reminder message was from assistant
+    # - Last non-reminder message was from assistant, or command output for the user
     # - There was an interrupt, decline, or provider error after the last assistant
     # - Last message was pinned (except resume-only prompts like a re-applied
     #   agent profile: those are appended after saved turns, so treating them
@@ -1429,6 +1429,7 @@ def _should_prompt_for_input(log: Log, manager: LogManager | None = None) -> boo
     return (
         not effective_last
         or effective_last.role == "assistant"
+        or (effective_last.metadata or {}).get("command_output") is True
         or has_recent_return_to_prompt
         or (
             effective_last is not None

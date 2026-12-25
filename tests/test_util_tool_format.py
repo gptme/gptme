@@ -295,6 +295,14 @@ class TestFormatToolInfo:
         assert "Execute shell commands" in result
         assert "✓ available" in result
 
+    def test_tool_conditionals_are_resolved(self):
+        tool = _tool(
+            instructions="a\n{% if tools: nope %}\nyes\n{% else %}\nno\n{% endif %}\nb"
+        )
+        result = format_tool_info(tool)
+        assert "{%" not in result
+        assert "\nno\n" in result and "yes" not in result
+
     def test_unavailable_status(self):
         result = format_tool_info(_tool(available=False), include_tokens=False)
         assert "✗ not available" in result

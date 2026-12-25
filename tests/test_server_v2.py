@@ -4453,6 +4453,22 @@ def test_v2_conversation_post_rejected_during_generation(client: FlaskClient):
     assert all(msg["content"] != "This should wait" for msg in conversation["log"])
 
 
+@pytest.mark.parametrize(
+    ("command", "awaiting_reply"),
+    [("/skills list", False), ("/shell echo marker", True)],
+)
+def test_v2_command_says_whether_a_reply_is_awaited(
+    v2_conv, client: FlaskClient, command: str, awaiting_reply: bool
+):
+    """Clients skip /step when a command left nothing for the model to answer."""
+    response = client.post(
+        f"/api/v2/conversations/{v2_conv['conversation_id']}",
+        json={"role": "user", "content": command},
+    )
+    assert response.status_code == 200, response.get_json()
+    assert response.get_json()["awaiting_reply"] is awaiting_reply
+
+
 def test_v2_conversation_command_releases_lock_while_reserved(client: FlaskClient):
     """Slow commands reserve the conversation without retaining its lock."""
     from gptme.server.session_models import SessionManager
@@ -9509,3 +9525,20 @@ def test_v2_create_conversation_does_not_share_loaded_agent_files_set(
         assert leftover == {"/conversation-a/AGENTS.md"}
     finally:
         _loaded_agent_files_var.reset(token)
+
+
+def test_v2_command_work_is_awaited_without_an_earlier_user_message(
+    v2_conv, client: FlaskClient
+):
+    """/pre-commit removes its own line, which may be the only user message."""
+    with unittest.mock.patch(
+        "gptme.tools.precommit.run_precommit_checks",
+        return_value=(False, "ruff failed"),
+    ):
+        response = client.post(
+            f"/api/v2/conversations/{v2_conv['conversation_id']}",
+            json={"role": "user", "content": "/pre-commit"},
+        )
+    assert response.status_code == 200, response.get_json()
+    assert response.get_json()["responses"] == 1
+    assert response.get_json()["awaiting_reply"] is True
