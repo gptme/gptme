@@ -9253,9 +9253,7 @@ def test_auto_name_config_changed_event_redacts_mcp_secrets(
         ),
         unittest.mock.patch.object(session_step.SessionManager, "add_event") as add,
     ):
-        session_step._try_auto_name_and_notify(
-            config, [], "openai/gpt-4o", conversation_id
-        )
+        session_step._auto_name_and_notify(config, [], "openai/gpt-4o", conversation_id)
     [(_, event), _kwargs] = add.call_args
     assert event["type"] == "config_changed"
     _assert_conv_mcp_redacted(event["config"])

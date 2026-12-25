@@ -1050,13 +1050,13 @@ def _persist_generation_error(
     manager.write()
 
 
-def _try_auto_name_and_notify(
+def _auto_name_and_notify(
     config: ChatConfig,
     messages: list[Message],
     model: str,
     conversation_id: str,
 ) -> None:
-    """Try auto-naming and notify SSE clients on success."""
+    """Name the conversation and notify SSE clients on success. Makes an LLM call."""
     from ..util.auto_naming import try_auto_name
 
     name = try_auto_name(config, messages, model)
@@ -1071,6 +1071,50 @@ def _try_auto_name_and_notify(
             "changed_fields": ["name"],
         }
         SessionManager.add_event(conversation_id, config_event)
+
+
+_naming_conversations: set[str] = set()
+_naming_lock = threading.Lock()
+
+
+def _try_auto_name_and_notify(
+    config: ChatConfig,
+    messages: list[Message],
+    model: str,
+    conversation_id: str,
+) -> None:
+    """Name the conversation in the background, at most one attempt at a time.
+
+    The name takes an LLM call. The step must not wait for it: the user would
+    see tools ask for approval, or run, only once the title is there.
+    """
+    with _naming_lock:
+        if conversation_id in _naming_conversations:
+            return
+        _naming_conversations.add(conversation_id)
+
+    def _run() -> None:
+        try:
+            _auto_name_and_notify(config, messages, model, conversation_id)
+        except Exception:
+            logger.warning("Auto-naming failed", exc_info=True)
+        finally:
+            with _naming_lock:
+                _naming_conversations.discard(conversation_id)
+
+    # Request-scoped config and model live in ContextVars.
+    thread = threading.Thread(
+        target=contextvars.copy_context().run,
+        args=(_run,),
+        daemon=True,
+        name="auto-naming",
+    )
+    try:
+        thread.start()
+    except Exception:
+        with _naming_lock:
+            _naming_conversations.discard(conversation_id)
+        logger.warning("Could not start auto-naming", exc_info=True)
 
 
 def close_acp_runtime_bg(acp_runtime: "AcpSessionRuntime") -> None:
@@ -1888,8 +1932,6 @@ async def _acp_step(
                 if stopped:
                     session.checkpoint_needs_continuation = False
 
-            # Auto-generate display name AFTER signaling generation_complete,
-            # so the event isn't blocked by a potentially slow LLM call.
             _try_auto_name_and_notify(
                 chat_config,
                 manager.log.messages,
@@ -2580,7 +2622,7 @@ def step(
             if session.step_seq != my_step_seq or session.interrupted:
                 raise InterruptedError("Epoch replaced before reply commit")
             # Interrupt must find saved calls even before post-generation hooks
-            # and auto-naming finish and pending_tools is populated below.
+            # finish and pending_tools is populated below.
             if tooluses:
                 session._unregistered_tool_branch = branch
             if any(tool.call_id for tool in tooluses):
@@ -2652,9 +2694,6 @@ def step(
                 session.checkpoint_needs_continuation = False
                 skill_outcome = "completed"
 
-        # Auto-generate display name AFTER signaling generation_complete,
-        # so the event isn't blocked by a potentially slow LLM call.
-        # The CLI already runs this in a background thread (chat.py).
         _try_auto_name_and_notify(
             chat_config, manager.log.messages, model, conversation_id
         )
@@ -2671,12 +2710,12 @@ def step(
         first_auto_id: str | None = None
         # Before the locks: the check for a tmux call asks tmux for the pane's directory.
         warnings = [guardrail_warning(tooluse) for tooluse in tooluses]
-        # An interrupt can land after the reply commits (auto-naming above makes
-        # an LLM call). It revokes this epoch and clears pending_tools, so check
-        # and register under one lock hold: approvals registered afterwards would
-        # block every later /step and rerun. The approval-policy endpoint writes
-        # under conversation_lock, so reading the policy and registering under it
-        # means a revocation either precedes this read or sees these tools.
+        # An interrupt can land after the reply commits. It revokes this epoch
+        # and clears pending_tools, so check and register under one lock hold:
+        # approvals registered afterwards would block every later /step and
+        # rerun. The approval-policy endpoint writes under conversation_lock, so
+        # reading the policy and registering under it means a revocation either
+        # precedes this read or sees these tools.
         with SessionManager.conversation_lock(conversation_id), session.step_lock:
             if session.step_seq != my_step_seq or session.interrupted:
                 return

@@ -304,8 +304,8 @@ def try_auto_name(
     Checks conditions (assistant message count, no existing name) before
     calling the LLM. Returns the generated name or None.
 
-    Used by both CLI (chat.py, in background thread) and server
-    (api_v2_sessions.py, synchronously) to avoid duplicating naming logic.
+    Used by both CLI (chat.py) and server (session_step.py), each in a
+    background thread, to avoid duplicating naming logic.
     """
     if config.name:
         return None
@@ -322,6 +322,9 @@ def try_auto_name(
                 from ..config import ChatConfig as _ChatConfig
                 from ..config.chat import chat_config_lock
 
+                if not Path(logdir).exists():
+                    logger.debug("Conversation was deleted while being named")
+                    return None
                 with chat_config_lock(Path(logdir)):
                     current = _ChatConfig.from_logdir(Path(logdir))
                     if current.name:
