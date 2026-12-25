@@ -1031,6 +1031,12 @@ class TestToolUseFormatting:
         call = ToolUse("test_tool", None, None, kwargs={"command": None}, call_id="d")  # type: ignore[arg-type]
         list(call.execute())
         assert ran == [{"command": None}]
+        # So does an omitted type (anyOf schemas), which Parameter keeps as None.
+        spec.parameters[0] = Parameter(name="command", type=None, required=True)
+        ran.clear()
+        call = ToolUse("test_tool", None, None, kwargs={"command": None}, call_id="f")  # type: ignore[arg-type]
+        list(call.execute())
+        assert ran == [{"command": None}]
         # An absent key is still missing.
         ran.clear()
         [absent] = ToolUse("test_tool", None, None, kwargs={}, call_id="e").execute()

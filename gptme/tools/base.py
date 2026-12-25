@@ -240,10 +240,15 @@ class Parameter:
 def _accepts_null(param: Parameter) -> bool:
     """Whether the parameter's JSON Schema type allows an explicit null.
 
-    MCP schemas can say ``"type": ["string", "null"]``; for those a null is a value.
+    MCP schemas can say ``"type": ["string", "null"]`` or omit ``type`` (anyOf);
+    for those a null is a value.
     """
     ptype: Any = param.type
-    return ptype == "null" or (isinstance(ptype, list | tuple) and "null" in ptype)
+    return (
+        ptype is None
+        or ptype == "null"
+        or (isinstance(ptype, list | tuple) and "null" in ptype)
+    )
 
 
 @dataclass(frozen=True)
