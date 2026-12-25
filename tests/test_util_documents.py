@@ -220,3 +220,42 @@ def test_attached_document_is_embedded(tmp_path):
     assert "2026-09-30" in msg.content
     assert "Text extracted from costs.xlsx (2 sheets)" in msg.content
     assert msg.files == []
+
+
+def _one_sheet(path: Path, sheet: str, styles: str | None = None) -> Path:
+    parts = {
+        "xl/workbook.xml": f'<workbook {S} {R}><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>',
+        "xl/_rels/workbook.xml.rels": '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+        "xl/worksheets/sheet1.xml": f"<worksheet {S}><sheetData>{sheet}</sheetData></worksheet>",
+    }
+    if styles:
+        parts["xl/styles.xml"] = styles
+    return _zip(path, parts)
+
+
+def test_forged_column_reference_is_not_padded(tmp_path):
+    path = _one_sheet(
+        tmp_path / "f.xlsx", '<row r="1"><c r="ZZZZZZZZZZ1"><v>7</v></c></row>'
+    )
+    doc = document_to_text(path)
+    assert "| 7 |" in doc.text
+    assert len(doc.text) < 100
+
+
+def test_malformed_style_id_is_one_sentence(tmp_path):
+    styles = f'<styleSheet {S}><cellXfs><xf numFmtId="abc"/></cellXfs></styleSheet>'
+    path = _one_sheet(tmp_path / "m.xlsx", "", styles)
+    with pytest.raises(DocumentError, match="damaged"):
+        document_to_text(path)
+
+
+def test_read_tool_large_document_asks_for_a_range(tmp_path, monkeypatch):
+    from gptme.tools import read
+
+    monkeypatch.setattr(read, "_MAX_READ_BYTES", 10)
+    path = _docx(tmp_path / "letter.docx")
+    (msg,) = list(read._read_one(path, 1, None))
+    assert "too large to read whole" in msg.content
+    (msg,) = list(read._read_one(path, 1, 2))
+    assert "Invoice 42" in msg.content

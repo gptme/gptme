@@ -268,6 +268,11 @@ def _read_stored_content_capped(
     stored_path = get_stored_path(logdir, file_hash, suffix)
     if stored_path is None:
         return None
+    from .documents import DOCUMENT_SUFFIXES  # fmt: skip
+
+    if suffix.lower() in DOCUMENT_SUFFIXES:
+        # The snapshot taken when the message was written, not the live file.
+        return _document_text(stored_path, stored_path.name)
     try:
         return _read_text_capped(stored_path)
     except (UnicodeDecodeError, OSError):
@@ -360,18 +365,20 @@ def document_as_codeblock(path: Path, display_path: Path | str | None = None) ->
 
     The first line says what was extracted ("3 pages"), or why nothing could be.
     """
+    label = display_path if display_path is not None else path
+    return md_codeblock(label, _document_text(path, path.name))
+
+
+def _document_text(path: Path, name: str) -> str:
     from .documents import DocumentError, document_to_text  # fmt: skip
 
-    label = display_path if display_path is not None else path
     try:
         doc = document_to_text(path)
     except DocumentError as e:
-        return md_codeblock(label, f"Cannot read {path.name}: {e}")
-    header = f"Text extracted from {path.name} ({doc.summary}"
+        return f"Cannot read {name}: {e}"
+    header = f"Text extracted from {name} ({doc.summary}"
     header += ", truncated)" if doc.truncated else ")"
-    return md_codeblock(
-        label, header + "\n\n" + _check_content_size(doc.text, str(path))
-    )
+    return header + "\n\n" + _check_content_size(doc.text, str(path))
 
 
 def textfile_as_codeblock(
@@ -846,8 +853,13 @@ def _include_paths(
                                 total_content_size += content_size
                                 append_msg += "\n\n" + stripped
                     continue
+                from .documents import is_document  # fmt: skip
+
+                # A document is counted by its extracted text below, not by its
+                # file size: a large PDF can hold little text and vice versa.
                 over_budget = (
                     f.is_file()
+                    and not is_document(f)
                     and min(f.stat().st_size, CONTENT_SIZE_WARN_THRESHOLD)
                     + total_content_size
                     > INCLUDE_PATHS_MAX_CONTENT

@@ -362,6 +362,18 @@ def _read_one(
             yield Message("system", f"Cannot read {path}: {e}")
             return
         document_text = doc.text
+        if (
+            start_line == 1
+            and end_line is None
+            and len(document_text.encode()) > _MAX_READ_BYTES
+        ):
+            yield Message(
+                "system",
+                f"The text of {path} is too large to read whole "
+                f"({len(document_text.splitlines())} lines, {doc.summary}). "
+                f"Pass start_line/end_line to read a range.",
+            )
+            return
         document_note = (
             f"Text extracted from {path.name} ({doc.summary}"
             + (", truncated" if doc.truncated else "")

@@ -70,6 +70,8 @@ def document_to_text(path: Path, *, formulas: bool = False) -> DocumentText:
                 return _pptx(reader)
             if suffix in (".odt", ".ods", ".odp"):
                 return _odf(reader)
+    except DocumentError:
+        raise
     except zipfile.BadZipFile:
         raise DocumentError(
             f"{path.name} is not a valid {suffix[1:].upper()} file (it may be "
@@ -77,6 +79,12 @@ def document_to_text(path: Path, *, formulas: bool = False) -> DocumentText:
         ) from None
     except KeyError as e:
         raise DocumentError(f"{path.name} is missing a required part: {e}") from None
+    except Exception as e:
+        # Malformed input can fail anywhere (a non-numeric style id, a corrupt
+        # deflate stream); the caller needs one sentence, not a traceback.
+        raise DocumentError(
+            f"{path.name} is damaged and could not be read ({type(e).__name__})."
+        ) from None
     raise DocumentError(f"Unsupported document type: {suffix}")
 
 
@@ -205,8 +213,12 @@ def _pdf(path: Path) -> DocumentText:
                 break
     except DocumentError:
         raise
-    except (PdfReadError, ValueError, KeyError, TypeError, OSError) as e:
+    except (PdfReadError, OSError) as e:
         raise DocumentError(f"{path.name} is not a readable PDF ({e}).") from None
+    except Exception as e:
+        raise DocumentError(
+            f"{path.name} is damaged and could not be read ({type(e).__name__})."
+        ) from None
     summary = _n(n, "page")
     if n and not with_text and not out.truncated:
         # A scan: say so, instead of an empty answer the model fills in itself.
@@ -363,6 +375,9 @@ def _xlsx(r: _ZipReader, *, formulas: bool) -> DocumentText:
     return DocumentText(out.text(), summary, out.truncated)
 
 
+_MAX_COLUMNS = 16384  # Excel's last column, XFD
+
+
 def _column_index(ref: str) -> int | None:
     m = re.match(r"([A-Z]+)", ref)
     if not m:
@@ -370,6 +385,8 @@ def _column_index(ref: str) -> int | None:
     n = 0
     for ch in m.group(1):
         n = n * 26 + ord(ch) - 64
+        if n > _MAX_COLUMNS:  # past XFD: a forged reference, not a real column
+            return None
     return n - 1
 
 
