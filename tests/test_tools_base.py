@@ -1011,6 +1011,14 @@ class TestToolUseFormatting:
         assert [(r["tool"], r["success"], r["error_type"]) for r in recorded] == [
             ("test_tool", False, "MissingArgument")
         ]
+        # A required argument sent as JSON null is missing too (it would reach the
+        # tool as None and crash there).
+        call = ToolUse(
+            "test_tool", None, None, kwargs={"command": None, "x": "y"}, call_id="n"
+        )
+        [null_result] = call.execute()
+        assert ran == []
+        assert "missing required argument(s) command (it got x)" in null_result.content
         call = ToolUse("test_tool", None, None, kwargs={"command": "ls"}, call_id="c")
         list(call.execute())
         assert ran == [{"command": "ls"}]

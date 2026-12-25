@@ -1166,13 +1166,22 @@ class ToolUse:
                         [
                             p.name
                             for p in tool.parameters
-                            if p.required and p.name not in self.kwargs
+                            if p.required and self.kwargs.get(p.name) is None
                         ]
                         if self.kwargs is not None and self.content is None
                         else []
                     )
                     if missing:
-                        got = ", ".join(sorted(self.kwargs or {})) or "nothing"
+                        got = (
+                            ", ".join(
+                                sorted(
+                                    k
+                                    for k, v in (self.kwargs or {}).items()
+                                    if v is not None
+                                )
+                            )
+                            or "nothing"
+                        )
                         error = own(
                             Message(
                                 "system",
