@@ -64,7 +64,9 @@ The executable is self-contained and can be distributed to systems without Pytho
 machine with none (no ``ca-certificates`` package, as in slim containers) it
 falls back to the certifi bundle it ships. To trust a private CA, point
 ``SSL_CERT_FILE`` (or ``SSL_CERT_DIR``) at it, in the environment or in
-``~/.env``; that also turns the fallback off.
+``~/.env``; that also turns the fallback off, so the file must hold the
+private CA together with the public roots (for example appended to certifi's
+bundle), and ``SSL_CERT_DIR`` needs a ``c_rehash``-style directory.
 
 Cleaning Build Artifacts
 ------------------------

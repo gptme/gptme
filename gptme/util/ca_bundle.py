@@ -54,14 +54,19 @@ def use_certifi_without_system_store() -> str | None:
         return None
     if platform.system() in ("Windows", "Darwin"):
         return None
-    # A variable naming a path that is gone does not count as the user's choice:
-    # in onefile mode our own fallback points into a temp dir that dies with the
-    # server, and shell children (e.g. a long-lived tmux) keep the stale value.
+    # A variable naming a path that is gone is not the user's choice: in onefile
+    # mode our own fallback points into a temp dir that dies with the server, and
+    # shell children (e.g. a long-lived tmux) keep the stale value. Drop it, since
+    # httpx2 would fail on it even where a system store exists.
     cert_file = os.environ.get("SSL_CERT_FILE")
+    if cert_file and not os.path.isfile(cert_file):
+        del os.environ["SSL_CERT_FILE"]
+        cert_file = None
     cert_dir = os.environ.get("SSL_CERT_DIR")
-    if (cert_file and os.path.isfile(cert_file)) or (
-        cert_dir and os.path.isdir(cert_dir)
-    ):
+    if cert_dir and not os.path.isdir(cert_dir):
+        del os.environ["SSL_CERT_DIR"]
+        cert_dir = None
+    if cert_file or cert_dir:
         return None
     if _has_system_ca_store():
         return None

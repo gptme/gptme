@@ -139,3 +139,14 @@ def test_os_trust_store_platforms_untouched(
 ):
     monkeypatch.setattr(ca_bundle.platform, "system", lambda: system)
     assert ca_bundle.use_certifi_without_system_store() is None
+
+
+def test_drops_stale_cert_file_even_with_a_system_store(
+    no_system_store, monkeypatch: pytest.MonkeyPatch
+):
+    bundle = no_system_store / "ca-certificates.crt"
+    bundle.write_text("")
+    monkeypatch.setattr(ca_bundle, "_CA_FILE_CANDIDATES", (str(bundle),))
+    monkeypatch.setenv("SSL_CERT_FILE", str(no_system_store / "_MEI123" / "cert.pem"))
+    assert ca_bundle.use_certifi_without_system_store() is None
+    assert "SSL_CERT_FILE" not in os.environ
