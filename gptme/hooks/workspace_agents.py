@@ -62,7 +62,7 @@ AGENT_BINARIES: dict[str, str] = {
 }
 
 # Fallback patterns for interpreter-wrapped invocations (e.g. ``python3 /path/to/gptme``).
-# Matched against the first 3 cmdline args only to avoid false positives.
+# Matched against the program and the interpreter's script only (``_program_args``).
 AGENT_CMDLINE_PATTERNS: list[tuple[str, str]] = [
     # Only the entry points that run an agent. ``gptme\b`` would also match every
     # ``gptme-*`` helper, e.g. the gptme-codegraph-mcp server gptme itself starts.
@@ -819,6 +819,46 @@ def cwd_in_workspace(cwd: str, workspace: str) -> bool:
     return cwd_norm.startswith(ws_norm) or cwd_norm.rstrip("/") == ws_norm.rstrip("/")
 
 
+# Programs whose first argument is the script they run. Case-insensitive because
+# macOS runs framework builds as ``.../MacOS/Python``.
+_INTERPRETER_RE = re.compile(
+    r"((python|pypy)[\d.]*w?|node|nodejs|bun|deno|go|bash|dash|sh|zsh)(\.exe)?",
+    re.IGNORECASE,
+)
+# Interpreter flags that take the next argument as their value.
+_INTERPRETER_VALUE_FLAGS = {"-X", "-W", "-r", "--require", "--import", "--loader"}
+
+
+def _program_args(cmdline: list[str]) -> list[str]:
+    """The arguments that say which program runs: argv[0], and an interpreter's script.
+
+    Every other argument is data. ``tail -f ~/gptme`` or an editor opened on a
+    checkout named ``gptme`` is not an agent.
+    """
+    # Not always argv[0]: ``env python3 script``, or on macOS a path with a space,
+    # which ``ps`` output splits in two.
+    interpreter = next(
+        (
+            i
+            for i, arg in enumerate(cmdline[:3])
+            if _INTERPRETER_RE.fullmatch(os.path.basename(arg))
+        ),
+        None,
+    )
+    if interpreter is None:
+        return cmdline[:1]
+
+    rest = iter(cmdline[interpreter + 1 :])
+    for arg in rest:
+        if re.fullmatch(r"-\w*[cem]|--eval", arg):
+            break  # inline code or a module, no script
+        if arg in _INTERPRETER_VALUE_FLAGS:
+            next(rest, None)
+        elif not arg.startswith("-"):
+            return [cmdline[0], arg]
+    return cmdline[:1]
+
+
 def detect_runtime(cmdline: list[str]) -> str | None:
     """Identify which agent runtime a cmdline belongs to."""
     full = " ".join(cmdline)
@@ -833,19 +873,16 @@ def detect_runtime(cmdline: list[str]) -> str | None:
         if cmdline[1] == "-c":
             return None
 
-    # Check binary basenames — first arg or path-like args
-    for i, arg in enumerate(cmdline):
-        if i > 0 and "/" not in arg:
-            continue
+    program_args = _program_args(cmdline)
+    for arg in program_args:
         basename = re.sub(r"\.exe$", "", os.path.basename(arg))
         if basename in AGENT_BINARIES:
             return AGENT_BINARIES[basename]
 
-    # Fallback: pattern match on first 3 args
-    prefix = " ".join(cmdline[:3])
-    for pattern, runtime in AGENT_CMDLINE_PATTERNS:
-        if re.search(pattern, prefix):
-            return runtime
+    for arg in program_args:
+        for pattern, runtime in AGENT_CMDLINE_PATTERNS:
+            if re.search(pattern, arg):
+                return runtime
 
     return None
 

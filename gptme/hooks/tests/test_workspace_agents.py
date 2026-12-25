@@ -62,6 +62,37 @@ class TestDetectRuntime:
         cmd = ["/x/venv/bin/python", f"/home/bob/.local/bin/gptme-{name}"]
         assert detect_runtime(cmd) is None
 
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            ["tail", "-f", "/home/bob/gptme"],
+            ["/usr/bin/vim", "/home/bob/src/claude"],
+            ["less", "/home/bob/.local/bin/claude"],
+            ["python3", "-I", "walk.py", "/home/bob/.local/bin/gptme"],
+            ["python3", "-c", "run('/home/bob/.local/bin/claude')"],
+            ["bash", "-lc", "/home/bob/.local/bin/claude -p hi"],
+        ],
+    )
+    def test_path_argument_is_not_an_agent(self, cmd: list[str]) -> None:
+        """Only the program that runs counts, not a file or folder it was given."""
+        assert detect_runtime(cmd) is None
+
+    @pytest.mark.parametrize(
+        ("cmd", "runtime"),
+        [
+            (["node", "--no-warnings", "/usr/bin/claude", "-p", "x"], "claude-code"),
+            (["node", "-r", "/x/hook.js", "/x/codex/bin/codex.js"], "codex"),
+            (["python3", "-X", "utf8", "/home/bob/.local/bin/gptme"], "gptme"),
+            (["/usr/bin/env", "python3", "/home/bob/.local/bin/gptme"], "gptme"),
+            (["bash", "/home/bob/.local/bin/claude"], "claude-code"),
+            (["/F/Python.app/Contents/MacOS/Python", "/x/bin/gptme"], "gptme"),
+            # macOS: `ps` output split at the space in "Application Support"
+            (["/U/x/Library/Application", "Support/v/bin/python", "/x/gptme"], "gptme"),
+        ],
+    )
+    def test_interpreter_script_is_an_agent(self, cmd: list[str], runtime: str) -> None:
+        assert detect_runtime(cmd) == runtime
+
     def test_claude_code(self) -> None:
         assert detect_runtime(["claude", "-p", "do stuff"]) == "claude-code"
 
