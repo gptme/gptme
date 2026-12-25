@@ -3634,7 +3634,10 @@ def _openai_compatible_model_to_modelmeta(
 
     model_id = model_data.get("id", model_data.get("name", "unknown"))
 
-    context = model_data.get("context_length", 128_000)
+    # Listings are untrusted: accept only a positive int (bool is an int subclass).
+    context = model_data.get("context_length")
+    if isinstance(context, bool) or not isinstance(context, int) or context <= 0:
+        context = 128_000
 
     # Use CustomProvider for non-builtin providers, "local" for local provider
     provider: Provider

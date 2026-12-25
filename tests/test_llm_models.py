@@ -1047,6 +1047,30 @@ def test_openai_compatible_constructor_stamps_default_tool_format():
     assert meta.default_tool_format == "tool"
 
 
+@pytest.mark.parametrize(
+    "bad_context",
+    ["32768", 32768.0, 1e5, -1, -8192, 0, None, True, False, [], {}],
+)
+def test_openai_compatible_constructor_rejects_invalid_context_length(bad_context):
+    """A non-int or non-positive context_length falls back to the 128k default."""
+    from gptme.llm.llm_openai import _openai_compatible_model_to_modelmeta
+
+    meta = _openai_compatible_model_to_modelmeta(
+        {"id": "some-model", "context_length": bad_context}, provider_name="custom"
+    )
+    assert meta.context == 128_000
+    assert type(meta.context) is int
+
+
+def test_openai_compatible_constructor_keeps_valid_context_length():
+    from gptme.llm.llm_openai import _openai_compatible_model_to_modelmeta
+
+    meta = _openai_compatible_model_to_modelmeta(
+        {"id": "some-model", "context_length": 32768}, provider_name="custom"
+    )
+    assert meta.context == 32768
+
+
 def test_model_to_dict_serializes_default_tool_format():
     """A stamped model serializes default_tool_format; unstamped omits it."""
     from gptme.llm.models.listing import model_to_dict
