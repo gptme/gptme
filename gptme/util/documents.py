@@ -14,6 +14,7 @@ the model can repeat to the user.
 from __future__ import annotations
 
 import re
+import time
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -32,6 +33,7 @@ MAX_TOTAL_BYTES = 200 * 1024 * 1024  # unpacked size of all parts read
 MAX_PAGES = 500
 MAX_CELLS = 200_000
 MAX_CHARS = 2_000_000
+MAX_PDF_SECONDS = 30.0  # checked between pages; one hostile page can still take longer
 
 
 class DocumentError(Exception):
@@ -189,9 +191,11 @@ def _pdf(path: Path) -> DocumentText:
         n = len(pages)
         out = _Out()
         with_text = 0
+        deadline = time.monotonic() + MAX_PDF_SECONDS
         for i, page in enumerate(pages):
-            if i >= MAX_PAGES:
-                out.add(f"[... {n - MAX_PAGES} more pages not read]")
+            if i >= MAX_PAGES or time.monotonic() > deadline:
+                reason = "the page limit" if i >= MAX_PAGES else "the time limit"
+                out.add(f"[... pages {i + 1}-{n} not read: {reason} was reached]")
                 out.truncated = True
                 break
             text = (page.extract_text() or "").strip()
@@ -204,7 +208,7 @@ def _pdf(path: Path) -> DocumentText:
     except (PdfReadError, ValueError, KeyError, TypeError, OSError) as e:
         raise DocumentError(f"{path.name} is not a readable PDF ({e}).") from None
     summary = _n(n, "page")
-    if n and not with_text:
+    if n and not with_text and not out.truncated:
         # A scan: say so, instead of an empty answer the model fills in itself.
         return DocumentText(
             text=(

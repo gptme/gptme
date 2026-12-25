@@ -133,6 +133,22 @@ def test_pdf_text_by_page(tmp_path):
     assert doc.summary == "1 page"
 
 
+def test_pdf_time_limit_stops_between_pages(tmp_path, monkeypatch):
+    from pypdf import PdfReader, PdfWriter
+
+    src = _minimal_pdf(tmp_path / "one.pdf", "Hello")
+    w = PdfWriter()
+    for _ in range(3):
+        w.add_page(PdfReader(src).pages[0])
+    path = tmp_path / "three.pdf"
+    with path.open("wb") as f:
+        w.write(f)
+    monkeypatch.setattr(documents, "MAX_PDF_SECONDS", -1.0)
+    doc = document_to_text(path)
+    assert doc.truncated
+    assert "pages 1-3 not read: the time limit was reached" in doc.text
+
+
 def test_pdf_scan_says_there_is_no_text(tmp_path):
     doc = document_to_text(_minimal_pdf(tmp_path / "scan.pdf", None))
     assert "no text layer" in doc.text
