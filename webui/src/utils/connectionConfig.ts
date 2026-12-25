@@ -9,7 +9,7 @@ import {
   serverRegistry$,
   getBundledServerUrl,
 } from '@/stores/servers';
-import { takeCloudSignInStarted } from '@/utils/cloudSignIn';
+import { clearCloudSignInStarted, takeCloudSignInStarted } from '@/utils/cloudSignIn';
 import { isViteDev } from '@/utils/viteEnv';
 import { isTauriEnvironment } from '@/utils/tauri';
 
@@ -470,6 +470,8 @@ export async function processConnectionFromHash(hash?: string): Promise<Connecti
         sseToken: result.sseToken ?? null,
       };
     } catch (error) {
+      // A code that failed counts as used, or the next one would not be asked about.
+      clearCloudSignInStarted();
       console.error(`[ConnectionConfig] Auth code exchange failed: ${describeError(error)}`, error);
       throw error;
     }

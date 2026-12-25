@@ -184,6 +184,25 @@ def test_streamed_answer_has_no_controls(split, capsys, monkeypatch):
     assert CONTROLS in message.content
 
 
+def test_streamed_thinking_has_no_leftovers_of_a_sequence(capsys, monkeypatch):
+    """The text arrives by character, a sequence is removed as a whole."""
+
+    def provider():
+        yield from ("<think>\n", "a \x1b[", "31mred\x1b[0m", " b\n", "</think>\nok")
+        return {"model": "echo/echo"}
+
+    monkeypatch.setattr(
+        llm,
+        "_stream",
+        lambda *args, **kwargs: llm._StreamWithMetadata(provider(), "echo/echo"),
+    )
+    llm._reply_stream([Message("user", "hi")], "echo/echo", None)
+
+    out = capsys.readouterr().out
+    assert "a red b" in strip_ansi_codes(out)
+    assert "31m" not in strip_ansi_codes(out)
+
+
 def test_searched_and_read_conversations_have_no_controls(capsys):
     shown = _format_message_with_context(f"x\nneedle {CONTROLS}\ny", "needle")
     assert "needle" in shown

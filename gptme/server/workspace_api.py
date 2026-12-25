@@ -845,17 +845,17 @@ def serve_conversation_file(conversation_id: str, filepath: str):
         # The logdir also holds config.toml (per-conversation MCP secrets that
         # the config API masks), the conversation log and lock files. Only the
         # attachment and snapshot subtrees are meant to be served from it.
-        internal = _is_internal_logdir_file(path, logdir)
-
-        if internal or not path.exists():
+        if _is_internal_logdir_file(path, logdir) or not path.exists():
             # Fallback: try workspace-relative (for backwards compat)
             try:
                 path = safe_workspace_path(workspace, filepath)
             except ValueError:
                 # filepath is valid within logdir but escapes workspace
                 # (unusual config); fall through to 404
-                if internal:
-                    return flask.jsonify({"error": "File not found"}), 404
+                pass
+            # The logdir can be the workspace (no `workspace` link in it).
+            if _is_internal_logdir_file(path, logdir):
+                return flask.jsonify({"error": "File not found"}), 404
 
         # An attachment snapshot is stored under its attach-time suffix, which
         # for a symlinked file differs from the suffix of the path clients see.

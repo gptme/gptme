@@ -672,6 +672,16 @@ class TestServeConversationFileLogdirScope:
                 assert resp.status_code == 404
                 assert b"sk-real-secret" not in resp.data
 
+    def test_logdir_config_toml_is_not_served_when_the_logdir_is_the_workspace(
+        self, app, mock_logmanager, mock_auth
+    ) -> None:
+        manager, logdir = mock_logmanager
+        manager.workspace = logdir
+        (logdir / "config.toml").write_text("SEARCH_API_KEY = 'sk-real-secret'\n")
+        with app.test_client() as client:
+            resp = client.get(self.URL + "config.toml")
+        assert resp.status_code == 404
+
     def test_workspace_file_with_the_same_name_is_still_served(
         self, app, mock_logmanager, mock_auth, tmp_path
     ) -> None:

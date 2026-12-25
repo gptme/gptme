@@ -33,6 +33,10 @@ MUTATING = [
     "api user --jq env",
     "pr list --json number -q $ENV",
     "api user -iq [env]",
+    "api user -qenv",
+    "api user -iqenv",
+    "api user -q=env",
+    "api user -q$ENV",
     # So can auth status, in a form that the redaction does not know.
     "auth status --show-token --json hosts --jq .hosts[][].token|@base64",
     "auth status -at",

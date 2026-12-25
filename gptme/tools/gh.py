@@ -969,7 +969,8 @@ _API_READ_VALUE_FLAGS = frozenset(
 
 # gh's built-in jq can print the environment, API keys included: `--jq env`.
 _JQ_FLAG = re.compile(r"--jq\b|-\w*q")
-_JQ_ENV = re.compile(r"(?<![\w.$])(?:env|\$ENV)\b")
+# The filter may be attached to the flag: `-qenv`, `-iqenv`.
+_JQ_ENV = re.compile(r"(?:(?<![\w.$])|^-\w*?q)(?:env|\$ENV)\b")
 
 # `auth status` can print the token, and `--jq '... | @base64'` hides it from
 # the redaction of the output.

@@ -115,6 +115,20 @@ describe('processConnectionFromHash #code= confirmation', () => {
     expect(confirm).toHaveBeenCalledTimes(1);
   });
 
+  it('asks about the next code after one that failed', async () => {
+    addCurrent();
+    markCloudSignInStarted();
+    const exchange = global.fetch;
+    global.fetch = jest.fn(async () => {
+      throw new Error('offline');
+    }) as unknown as typeof fetch;
+    await expect(processConnectionFromHash('code=abc')).rejects.toThrow();
+
+    global.fetch = exchange;
+    await processConnectionFromHash('code=def');
+    expect(confirm).toHaveBeenCalledTimes(1);
+  });
+
   it('asks when the sign-in was started too long ago', async () => {
     addCurrent();
     const now = Date.now();
