@@ -33,7 +33,11 @@ type ToolSnapshot = Pick<
  * follows a reply or a tool: an open turn holds back every queued message.
  */
 const TURN_SILENCE_MS = 5000;
-export const trackToolTurn = (api: Pick<ApiClient, 'subscribeToEvents' | 'refreshEventState'>) => ({
+export const trackToolTurn = (
+  api: Pick<ApiClient, 'subscribeToEvents' | 'refreshEventState'>,
+  // True from a local Stop until the server settles it: older snapshots don't count.
+  stopUnsettled: { readonly current: boolean }
+) => ({
   subscribeToEvents: (id: string, callbacks: StreamCallbacks) => {
     let silence: ReturnType<typeof setTimeout> | undefined;
     const setOpen = (toolTurnOpen: boolean) => {
@@ -87,7 +91,7 @@ export const trackToolTurn = (api: Pick<ApiClient, 'subscribeToEvents' | 'refres
       },
       onToolState: (state) => {
         callbacks.onToolState?.(state);
-        fromSnapshot(state);
+        if (!stopUnsettled.current) fromSnapshot(state);
       },
       onReconnectState: (state) => {
         callbacks.onReconnectState?.(state);
