@@ -29,7 +29,10 @@ def _jsonl(*messages: tuple[str, str]) -> str:
         ("respond", "respond"),
         ("make_changes", "make_changes"),
         ("<thinking>make_changes or respond?</thinking>\nrespond", "respond"),
+        ("<think>\nnot respond\n</think>\n\nmake_changes", "make_changes"),
         ("make_changes (update the corresponding tests)", "make_changes"),
+        ("respond\n\nA question, no make_changes needed.", "respond"),
+        ("make_changes, not just respond", "make_changes"),
         ("I am not sure", "respond"),
     ],
 )

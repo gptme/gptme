@@ -420,11 +420,16 @@ def determine_action_type(command: str, model: str) -> str:
         capture=True,
     )
 
-    answer = first_assistant_message(result.stdout).lower()
-    # A reasoning model may name both before it answers, so the last one counts.
-    # Whole words only: a reason after the answer may say "corresponding".
-    named = re.findall(r"\b(?:make_changes|respond)\b", answer)
-    return named[-1] if named else "respond"
+    # Thinking may name both, and so may a reason after the answer. The answer is
+    # the first one outside the thinking, as a whole word ("corresponding").
+    answer = re.sub(
+        r"<think[^>]*>.*?</think[^>]*>",
+        "",
+        first_assistant_message(result.stdout).lower(),
+        flags=re.DOTALL,
+    )
+    named = re.search(r"\b(?:make_changes|respond)\b", answer)
+    return named[0] if named else "respond"
 
 
 def first_assistant_message(output: str) -> str:
