@@ -456,7 +456,8 @@ def run_gptme(
     """Run gptme with the given command and context."""
     # Build the context file list
     context_files = list(Path(context_dir).glob("gh-*.md"))
-    context_args = [str(f) for f in context_files]
+    # `@` attaches a file. gptme ignores it inside tags such as <system>...</system>.
+    context_args = [f"@{f}" for f in context_files]
 
     cmd = [
         "gptme",
@@ -464,11 +465,9 @@ def run_gptme(
         "--model",
         model,
         command,
-        "<system>",
         "The project has been cloned to the current directory.",
         "Here is the context:",
         *context_args,
-        "</system>",
     ]
     if write_response:
         # outside the workspace, so it is never committed and never stale
