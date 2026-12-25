@@ -20,6 +20,7 @@ const mockGetPrimaryClient = jest.fn();
 const mockGetActiveServer = jest.fn();
 const mockUpdateServer = jest.fn();
 const mockSetActiveServer = jest.fn();
+const mockAddServer = jest.fn();
 const mockConnectServer = jest.fn();
 const mockUseTauriServerStatus = jest.fn();
 const mockIsTauriEnvironment = jest.fn();
@@ -60,6 +61,7 @@ jest.mock('@/stores/servers', () => ({
   }),
   getActiveServer: () => mockGetActiveServer(),
   updateServer: (...args: unknown[]) => mockUpdateServer(...args),
+  addServer: (...args: unknown[]) => mockAddServer(...args),
   setActiveServer: (...args: unknown[]) => mockSetActiveServer(...args),
   connectServer: (...args: unknown[]) => mockConnectServer(...args),
 }));
@@ -752,6 +754,74 @@ describe('ApiProvider mobile auto-connect', () => {
       'server-1',
       expect.objectContaining({ authToken: 'sidecar-token' })
     );
+  });
+
+  describe('a 5700 entry with a token when the sidecar runs on another port', () => {
+    function saveTokenOn5700(authToken: string) {
+      const { serverRegistry$ } = jest.requireMock('@/stores/servers') as {
+        serverRegistry$: { get: () => { servers: Record<string, unknown>[] } };
+      };
+      serverRegistry$.get().servers[0].authToken = authToken;
+      serverRegistry$.get().servers[0].useAuthToken = true;
+      mockUseTauriServerStatus.mockReturnValue({
+        isLoading: false,
+        managesLocalServer: true,
+        serverStatus: {
+          running: true,
+          port: 5712,
+          port_available: false,
+          manages_local_server: true,
+          existing_server_detected: false,
+          auth_token: 'sidecar-token',
+        },
+      });
+    }
+
+    async function connectWith(config?: { baseUrl: string; authToken: string }) {
+      let connect!: ReturnType<typeof useApi>['connect'];
+      function ConnectProbe() {
+        connect = useApi().connect;
+        return null;
+      }
+      render(
+        <ApiProvider queryClient={new QueryClient()}>
+          <ConnectProbe />
+        </ApiProvider>
+      );
+      await act(async () => {
+        await connect(config);
+      });
+    }
+
+    it('keeps the user token and URL when connect() is called without a config', async () => {
+      saveTokenOn5700('user-token');
+      await connectWith();
+      expect(mockUpdateServer).not.toHaveBeenCalled();
+    });
+
+    it('still follows the sidecar with a token an earlier build of the app saved', async () => {
+      saveTokenOn5700('0f'.repeat(32));
+      await connectWith();
+      expect(mockUpdateServer).toHaveBeenCalledWith(
+        'server-1',
+        expect.objectContaining({ baseUrl: 'http://127.0.0.1:5712', sidecarManaged: true })
+      );
+    });
+
+    it('gives the sidecar its own entry instead of writing over the user server', async () => {
+      saveTokenOn5700('user-token');
+      mockAddServer.mockReturnValue({ id: 'server-app' });
+      await connectWith({ baseUrl: 'http://127.0.0.1:5712', authToken: 'sidecar-token' });
+      expect(mockAddServer).toHaveBeenCalledWith(
+        expect.objectContaining({
+          baseUrl: 'http://127.0.0.1:5712',
+          authToken: 'sidecar-token',
+          sidecarManaged: true,
+        })
+      );
+      expect(mockSetActiveServer).toHaveBeenCalledWith('server-app');
+      expect(mockUpdateServer).not.toHaveBeenCalledWith('server-1', expect.anything());
+    });
   });
 
   it('does not inject sidecar token when connecting to a remote server from a sidecar-port base', async () => {

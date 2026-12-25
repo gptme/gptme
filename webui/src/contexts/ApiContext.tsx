@@ -10,6 +10,7 @@ import {
   serverRegistry$,
   setActiveServer,
   connectServer,
+  addServer,
 } from '@/stores/servers';
 import {
   getClientForServer,
@@ -147,6 +148,15 @@ function isTauriSidecarTarget(
   );
 }
 
+// A token on an entry the app does not manage means the user configured that
+// server themselves. The app's own tokens are 32 random bytes in hex
+// (`generate_server_token`) and earlier builds saved them without the marker;
+// gptme-server's are URL-safe base64.
+function hasOwnCredential(server: ServerConfig | undefined): boolean {
+  const token = server?.authToken;
+  return Boolean(token) && !server?.sidecarManaged && !/^[0-9a-f]{64}$/.test(token ?? '');
+}
+
 export function shouldSkipHostedLoopbackAutoConnect(
   baseUrl: string,
   pageOrigin: string,
@@ -268,6 +278,37 @@ export function ApiProvider({
           ...(config?.sseToken !== undefined && { sseToken: config.sseToken }),
         };
 
+        // Connecting to the app's own server must not write it over a server the
+        // user saved with its own token: the app's server gets its own entry.
+        const sidecarUrl = `http://127.0.0.1:${tauriServerStatus?.port}`;
+        const activeUrl = activeServer.baseUrl.replace(/\/+$/, '');
+        if (
+          managesLocalServer &&
+          tauriServerStatus?.auth_token &&
+          !tauriServerStatus.existing_server_detected &&
+          hasOwnCredential(activeServer) &&
+          activeUrl !== sidecarUrl &&
+          callerBaseUrl?.replace(/\/+$/, '') === sidecarUrl &&
+          callerAuthToken === tauriServerStatus.auth_token
+        ) {
+          const own =
+            serverRegistry$
+              .get()
+              .servers.find(
+                (s) => s.baseUrl.replace(/\/+$/, '') === sidecarUrl && !hasOwnCredential(s)
+              ) ??
+            addServer({
+              name: 'Local (this app)',
+              baseUrl: sidecarUrl,
+              authToken: callerAuthToken,
+              useAuthToken: true,
+              sidecarManaged: true,
+            });
+          connectServer(own.id);
+          setActiveServer(own.id);
+          return connect(undefined, own.id, options);
+        }
+
         // A manual click can race the effect that copies the Tauri-managed
         // sidecar's dynamic URL and token into the registry. Fold those values
         // into this atomic update so the fresh client below never probes the
@@ -279,7 +320,8 @@ export function ApiProvider({
           isTauriSidecarTarget(
             activeServer.baseUrl,
             tauriServerStatus.port,
-            activeServer.sidecarManaged
+            activeServer.sidecarManaged,
+            hasOwnCredential(activeServer)
           ) &&
           (callerBaseUrl === undefined ||
             isTauriSidecarTarget(callerBaseUrl, tauriServerStatus.port))
@@ -723,10 +765,7 @@ export function ApiProvider({
   const tauriServerBaseUrl = tauriServerStatus
     ? `http://127.0.0.1:${tauriServerStatus.port}`
     : null;
-  // A token on a non-sidecar entry means the user configured that server
-  // themselves, so the app must not rewrite it to follow its own sidecar.
-  const activeEntryHasOwnCredential =
-    Boolean(activeServer?.authToken) && !activeServer?.sidecarManaged;
+  const activeEntryHasOwnCredential = hasOwnCredential(activeServer);
   const needsTauriServerUrlSync = Boolean(
     isTauri &&
     tauriServerBaseUrl &&

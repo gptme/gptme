@@ -1924,7 +1924,7 @@ describe('SetupWizard', () => {
     fireEvent.click(screen.getByRole('button', { name: /i configured a provider/i }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent(/restarted the server/i);
-    expect(screen.queryByText(/quit gptme, start it again/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/restart it and try again/i)).not.toBeInTheDocument();
   });
 
   it('does not claim a restart when start_server reused a running server', async () => {
