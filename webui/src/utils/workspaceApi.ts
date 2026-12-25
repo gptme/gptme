@@ -61,6 +61,17 @@ export function useWorkspaceApi(serverId?: string) {
           content: URL.createObjectURL(await response.blob()),
         };
       }
+      const media = contentType.startsWith('audio/')
+        ? 'audio'
+        : contentType.startsWith('video/')
+          ? 'video'
+          : contentType.startsWith('application/pdf')
+            ? 'pdf'
+            : null;
+      if (media) {
+        // The blob keeps the server's type, so it is never sniffed as a page.
+        return { type: media, content: URL.createObjectURL(await response.blob()) };
+      }
       if (contentType.startsWith('model/')) {
         // GLB and USDZ are self-contained binary formats — no external relative
         // references. Fetch via the authenticated client and return a blob URL,

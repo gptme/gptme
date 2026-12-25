@@ -7,6 +7,7 @@ import type { WorkspaceRoot } from '@/stores/workspaceExplorer';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { Button } from '@/components/ui/button';
 import { PreviewTabs } from '@/components/PreviewTabs';
+import { CsvTable } from './CsvTable';
 
 // Loaded on demand: @google/model-viewer pulls in three.js, which would
 // otherwise ship in every chat bundle for a preview few users ever open.
@@ -21,6 +22,16 @@ function createModelViewer() {
   );
 }
 let ModelViewer = createModelViewer();
+
+const OFFICE_KINDS: Record<string, string> = {
+  doc: 'a Word document',
+  docx: 'a Word document',
+  xls: 'an Excel workbook',
+  xlsx: 'an Excel workbook',
+  ppt: 'a PowerPoint presentation',
+  pptx: 'a PowerPoint presentation',
+  zip: 'a ZIP archive',
+};
 
 // Files that get the rendered Preview tab, by extension or MIME type.
 function previewLanguageFor(file: FileType): 'markdown' | 'html' | null {
@@ -177,6 +188,18 @@ export function FilePreview({
 
   switch (preview.type) {
     case 'text':
+      if (/\.(csv|tsv)$/i.test(file.name)) {
+        return (
+          <div className="flex h-full flex-col">
+            <FileHeader file={file} onDownload={handleDownload} downloadError={downloadError} />
+            <CsvTable
+              content={preview.content}
+              separator={/\.tsv$/i.test(file.name) ? '\t' : undefined}
+              truncated={preview.truncated}
+            />
+          </div>
+        );
+      }
       return (
         <div className="flex h-full flex-col">
           <FileHeader file={file} onDownload={handleDownload} downloadError={downloadError} />
@@ -201,6 +224,43 @@ export function FilePreview({
               alt={file.name}
               className="max-h-full max-w-full object-contain"
             />
+          </div>
+        </div>
+      );
+    case 'audio':
+    case 'video':
+    case 'pdf':
+      return (
+        <div className="flex h-full flex-col">
+          <FileHeader file={file} onDownload={handleDownload} downloadError={downloadError} />
+          <div className="flex min-h-0 flex-1 items-center justify-center p-2">
+            {preview.type === 'audio' && (
+              <audio controls src={preview.content} aria-label={file.name} className="w-full" />
+            )}
+            {preview.type === 'video' && (
+              <video
+                controls
+                src={preview.content}
+                aria-label={file.name}
+                className="max-h-full max-w-full"
+              />
+            )}
+            {preview.type === 'pdf' && (
+              // <object> shows its children where the browser has no PDF view (phones).
+              <object
+                data={preview.content}
+                type="application/pdf"
+                aria-label={file.name}
+                className="h-full w-full"
+              >
+                <div className="flex flex-col items-center gap-2 p-4 text-center">
+                  <p>This browser can't show a PDF here.</p>
+                  <Button variant="outline" onClick={handleDownload}>
+                    Download
+                  </Button>
+                </div>
+              </object>
+            )}
           </div>
         </div>
       );
@@ -250,8 +310,13 @@ export function FilePreview({
       return (
         <div className="flex h-full flex-col">
           <FileHeader file={file} onDownload={handleDownload} downloadError={downloadError} />
-          <div className="flex flex-1 items-center justify-center">
-            <p className="text-muted-foreground">Binary file — use the download button above</p>
+          <div className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center">
+            <p className="text-muted-foreground">
+              {`This is ${OFFICE_KINDS[file.name.split('.').pop()?.toLowerCase() ?? ''] ?? 'a file'} that can't be shown here.`}
+            </p>
+            <Button variant="outline" onClick={handleDownload}>
+              Download
+            </Button>
           </div>
         </div>
       );

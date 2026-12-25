@@ -36,6 +36,24 @@ logger = logging.getLogger(__name__)
 
 # Maximum bytes returned for text-file preview to avoid OOM on huge files.
 MAX_PREVIEW_BYTES = 10 * 1024 * 1024  # 10 MB
+MAX_MEDIA_PREVIEW_BYTES = 50 * 1024 * 1024  # the browser holds all of it in memory
+
+# Files the web UI plays or pages through. By extension, not mimetypes: that
+# calls a TypeScript file (.ts) video, and differs between platforms.
+_MEDIA_MIME = {
+    ".pdf": "application/pdf",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".m4a": "audio/mp4",
+    ".flac": "audio/flac",
+    ".aac": "audio/aac",
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
+}
 
 # MIME types for 3D model extensions — Python's mimetypes doesn't know these.
 _MODEL3D_MIME: dict[str, str] = {
@@ -862,7 +880,7 @@ def preview_file(conversation_id: str, filepath: str):
 
     Currently supports:
     - Text files: returned as JSON with content
-    - Images: returned as binary data with appropriate MIME type
+    - Images, PDF, sound and film: returned as bytes with their MIME type
     - Binary files: returns metadata only
     """
     if error := _validate_conversation_id(conversation_id):
@@ -904,6 +922,15 @@ def preview_file(conversation_id: str, filepath: str):
                 fobj=_open_preview(workspace, path),
                 mimetype=_MODEL3D_MIME[ext],
             )
+
+        # Before text sniffing: a small uncompressed PDF looks like text.
+        if ext in _MEDIA_MIME:
+            fobj = _open_preview(workspace, path)
+            st = os.fstat(fobj.fileno())
+            if st.st_size <= MAX_MEDIA_PREVIEW_BYTES:
+                return _send_raw(path, workspace, fobj=fobj, mimetype=_MEDIA_MIME[ext])
+            fobj.close()
+            return flask.jsonify({"type": "binary", "metadata": wfile.to_dict(st)})
 
         # Open once, without following symlinks: the text/binary decision and
         # the bytes returned then come from the file that passed containment.

@@ -221,10 +221,20 @@ describe('FilePreview', () => {
     render(<FilePreview file={binaryFile} conversationId={conversationId} />);
 
     await waitFor(() => {
-      expect(screen.getByText(/Binary file/)).toBeInTheDocument();
+      expect(screen.getByText(/can't be shown here/)).toBeInTheDocument();
     });
 
-    expect(screen.getByText(/download button/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Download' })).toBeInTheDocument();
+  });
+
+  it('plays a sound file', async () => {
+    mockPreviewFile.mockResolvedValue({ type: 'audio', content: 'blob:http://localhost/sound' });
+
+    render(<FilePreview file={binaryFile} conversationId={conversationId} />);
+
+    const player = await screen.findByLabelText(binaryFile.name);
+    expect(player.tagName).toBe('AUDIO');
+    expect(player).toHaveAttribute('src', 'blob:http://localhost/sound');
   });
 
   it('shows error message on preview failure', async () => {
