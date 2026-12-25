@@ -31,7 +31,6 @@ from typing import TYPE_CHECKING
 
 from ..dirs import get_logs_dir, get_state_dir
 from ..logmanager import LogManager
-from ..logmanager.locking import opened_by_another_process
 from ..tools import ToolUse
 from .session_models import ConversationSession, SessionManager, ToolExecution
 
@@ -252,8 +251,6 @@ def drop_approvals_answered_elsewhere(conversation_id: str) -> None:
     second time. Open windows get the terminal's messages and lose the card; a
     late click gets the "already handled" receipt.
     """
-    if not opened_by_another_process(get_logs_dir() / conversation_id):
-        return
     logs: dict[str, LogManager] = {}
     dropped: set[str] = set()
     for owner in SessionManager.get_sessions_for_conversation(conversation_id):

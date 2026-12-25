@@ -121,14 +121,6 @@ def held_by_another_process(logdir: Path) -> bool:
     return True
 
 
-def opened_by_another_process(logdir: Path) -> bool:
-    """Whether another process owned the conversation after this one last did."""
-    try:
-        return int((logdir / ".lock").read_text()) != os.getpid()
-    except (OSError, ValueError):
-        return False
-
-
 @contextmanager
 def hold_conversation(logdir: Path) -> Iterator[None]:
     """Own the conversation without loading its log.

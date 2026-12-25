@@ -374,6 +374,23 @@ def test_approval_the_terminal_dealt_with_does_not_run(client, action, restarted
         _restart(conversation_id)
 
 
+def test_a_request_after_the_terminal_does_not_hide_its_answer(client, monkeypatch):
+    """A command takes the log lock, which then names this process again."""
+    conversation_id = _waiting(client)
+    connected = _connect(client, conversation_id)
+    first = connected["pending_tools"][0]["tool_id"]
+    _terminal(conversation_id, Message("system", "interrupted", call_id="call_a"))
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")  # it turns the log lock off
+    response = client.post(
+        f"/api/v2/conversations/{conversation_id}",
+        json={"role": "user", "content": "/tokens"},
+    )
+    assert response.status_code == 200, response.json
+    response, ran = _run(client, conversation_id, connected, first)
+    assert "already handled" in response.json["message"]
+    assert ran == []
+
+
 def test_every_window_follows_a_terminal_that_went_on(client):
     conversation_id = _waiting(client)
     _terminal(conversation_id)  # only looked at it
