@@ -1062,12 +1062,16 @@ see <a class="reference internal" href="#pinning-and-updating-servers">Pinning a
 <span class="n">enabled</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
 <span class="n">command</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"uvx"</span>
 <span class="n">args</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span>
+<span class="w">    </span><span class="s2">"--with"</span><span class="p">,</span><span class="w"> </span><span class="s2">"mcp&lt;2"</span><span class="p">,</span>
 <span class="w">    </span><span class="s2">"mcp-server-sqlite==&lt;version&gt;"</span><span class="p">,</span>
 <span class="w">    </span><span class="s2">"--db-path"</span><span class="p">,</span>
 <span class="w">    </span><span class="s2">"/path/to/sqlitemcp-store.sqlite"</span>
 <span class="p">]</span>
 </pre></div>
 </div>
+<p><code class="docutils literal notranslate"><span class="pre">--with</span> <span class="pre">&quot;mcp&lt;2&quot;</span></code> is needed because the last release of this server
+(2025.4.25) does not start with version 2 of the MCP library, which <code class="docutils literal notranslate"><span class="pre">uvx</span></code> would
+otherwise install.</p>
 <p>The server provides these core tools:</p>
 <p>Query Tools:</p>
 <ul class="simple">
@@ -1176,7 +1180,7 @@ examples below are placeholders, not recommendations: replace <code class="docut
 <div class="highlight-toml notranslate"><div class="highlight"><pre><span></span><span class="k">[[mcp.servers]]</span>
 <span class="n">name</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"sqlite"</span>
 <span class="n">command</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"uvx"</span>
-<span class="n">args</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"mcp-server-sqlite==&lt;version&gt;"</span><span class="p">,</span><span class="w"> </span><span class="s2">"--db-path"</span><span class="p">,</span><span class="w"> </span><span class="s2">"/path/to/store.sqlite"</span><span class="p">]</span>
+<span class="n">args</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"--with"</span><span class="p">,</span><span class="w"> </span><span class="s2">"mcp&lt;2"</span><span class="p">,</span><span class="w"> </span><span class="s2">"mcp-server-sqlite==&lt;version&gt;"</span><span class="p">,</span><span class="w"> </span><span class="s2">"--db-path"</span><span class="p">,</span><span class="w"> </span><span class="s2">"/path/to/store.sqlite"</span><span class="p">]</span>
 
 <span class="k">[[mcp.servers]]</span>
 <span class="n">name</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"chrome-devtools"</span>
