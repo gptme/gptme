@@ -630,6 +630,8 @@ class ShellSession:
     _closed: bool
     _list_interrupted: bool = False  # killed by interrupt_list, not replaced yet
     _interrupted_process: subprocess.Popen | None = None  # what it killed
+    # The shell of the current call, and the `&` jobs it already had before it.
+    _jobs_before: tuple[subprocess.Popen, dict[int, int | None]] | None = None
     # Whether the current or last statement of this run() went to the persistent
     # Bash; False while it runs on the TTY path's own ``bash -c``.
     _statement_in_shell: bool = False
@@ -880,7 +882,16 @@ class ShellSession:
             when,
         )
         restored = self._has_state_snapshot()
-        self.restart()
+        # After a stop, earlier jobs live on and may still write to the old pipes.
+        self.restart(preserve_jobs=self._list_interrupted)
+        jobs = (
+            "Earlier background jobs are still running, but the new shell cannot "
+            "list or wait for them. Shell functions, aliases and unexported "
+            "variables of the old shell are gone."
+            if self._list_interrupted and self._live_prior_jobs()
+            else "Shell functions, aliases, "
+            "unexported variables and background jobs of the old shell are gone."
+        )
         cwd = str(getattr(self, "_cwd", None) or os.getcwd())
         if restored:
             state = (
@@ -895,8 +906,7 @@ class ShellSession:
             )
         self._queue_restart_notice(
             f"Note: the shell exited ({_describe_exit_status(status)}) {when}, "
-            f"so gptme started a fresh shell. {state} Shell functions, aliases, "
-            "unexported variables and background jobs of the old shell are gone."
+            f"so gptme started a fresh shell. {state} {jobs}"
         )
         # Cleared only once the note is queued: a second Ctrl+C inside
         # restart() leaves it set, so the next call's restart_after_interrupt
@@ -975,10 +985,9 @@ class ShellSession:
         # script splits into commands. Windows does not use this recovery path.
         process = self.process
         protected_pids = (
-            _snapshot_descendants(self._command_parent_pid())
-            if timeout and not _is_windows
-            else None
+            None if _is_windows else _snapshot_descendants(self._command_parent_pid())
         )
+        self._jobs_before = (process, protected_pids or {})
         res_code: int | None = None
         res_stdout, res_stderr = "", ""
         for cmd in commands:
@@ -1981,8 +1990,17 @@ class ShellSession:
             trim_blank_lines("".join(stderr)),
         )
 
+    def earlier_jobs(self) -> dict[int, int | None]:
+        """Background jobs from earlier calls, which stopping this one must spare."""
+        # A replacement shell cannot have any of the original jobs.
+        if self._jobs_before is None or self._jobs_before[0] is not self.process:
+            return {}
+        return self._jobs_before[1]
+
     def interrupt_list(self) -> None:
         """Kill a running command list without letting Bash reach its next statement.
+
+        Background jobs started by earlier calls keep running.
 
         A run() still in progress on another thread starts none of its remaining
         commands. Call ``restart_after_interrupt`` once it has returned.
@@ -1993,10 +2011,15 @@ class ShellSession:
             self._list_interrupted = True
             self._interrupted_process = self.process
             root = self._command_parent_pid()
+            keep = self.earlier_jobs()
+            # Before the kill: a reader that sees Bash gone replaces it at once.
+            for pid, ticks in keep.items():
+                if ticks is not None:
+                    self._prior_jobs[pid] = ticks
             try:
                 os.kill(root, signal.SIGSTOP)
                 try:
-                    _kill_descendants(root)
+                    _kill_descendants(root, keep=keep)
                 finally:
                     os.kill(root, signal.SIGKILL)
             except ProcessLookupError:
@@ -2089,8 +2112,13 @@ class ShellSession:
         grace_deadline = 0.0
         try:
             while True:
+                if self._list_interrupted and not getattr(self, "_restarting", False):
+                    # No EOF may come: an earlier job can hold the pipes open.
+                    return self._handle_shell_exit(
+                        stdout, stderr, output, max_output_bytes, captured_bytes
+                    )
                 # Calculate remaining timeout
-                select_timeout = None
+                select_timeout = 0.5  # Look for an interrupt this often
                 if timeout and start_time:
                     elapsed = time.time() - start_time
                     if elapsed >= timeout and not timed_out:
@@ -2149,9 +2177,7 @@ class ShellSession:
                             partial_stderr,
                         )  # Use timeout exit code (124)
 
-                    select_timeout = (
-                        0.1 if timed_out else min(1.0, timeout - elapsed)
-                    )  # Check at least every second
+                    select_timeout = 0.1 if timed_out else min(0.5, timeout - elapsed)
 
                 rlist = _wait_readable([self.stdout_fd, self.stderr_fd], select_timeout)
 
@@ -3648,7 +3674,9 @@ def execute_shell_impl(
                 shell.interrupt_list()
                 worker.join(5.0)  # includes starting the replacement shell
             else:
-                _kill_descendants(shell._command_parent_pid())
+                _kill_descendants(
+                    shell._command_parent_pid(), keep=shell.earlier_jobs()
+                )
                 worker.join(1.0)
             if worker.is_alive():
                 _terminate_interrupted_shell(shell)

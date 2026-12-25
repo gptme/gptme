@@ -3125,7 +3125,7 @@ def test_windows_reader_restarts_after_shell_eof(monkeypatch):
     assert rc == 3
     assert stdout == ""
     assert "shell exited" in stderr
-    restart.assert_called_once_with()
+    restart.assert_called_once_with(preserve_jobs=False)
 
 
 def test_windows_reader_does_not_replace_unreaped_shell(monkeypatch):

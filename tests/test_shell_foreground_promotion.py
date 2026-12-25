@@ -1,6 +1,7 @@
 """Foreground shell commands promote to conversation-owned jobs at a soft timeout."""
 
 import _thread
+import contextlib
 import os
 import shlex
 import threading
@@ -345,6 +346,62 @@ def test_interrupt_without_promotion_ends_list_and_replaces_shell(
     assert get_shell().run("printf ok", output=False)[:2] == (0, "ok")
     assert shell.consume_restart_notice() is None
     assert not (tmp_path / "finished").exists()
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="needs procfs")
+@pytest.mark.parametrize("command", ["touch started; sleep 30", "sleep 30.5"])
+@pytest.mark.parametrize("foreground_timeout", ["0", "30"])
+def test_interrupt_spares_a_job_from_an_earlier_call(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    command: str,
+    foreground_timeout: str,
+) -> None:
+    """Ctrl+C on ``cd web && npm test`` must not kill the dev server before it."""
+    if foreground_timeout == "0" and ";" not in command:
+        pytest.skip("a single command without promotion interrupts the whole group")
+    monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", foreground_timeout)
+    shell = ShellSession(cwd=str(tmp_path))
+    set_shell(shell)
+    ticks = tmp_path / "ticks"
+    # Writes to the shell's own pipe as well: closing that would end the job.
+    shell.run(
+        "(while :; do echo tick; echo x >> ticks; sleep 0.05; done) & echo $! > pid",
+        output=False,
+    )
+    pid = int((tmp_path / "pid").read_text())
+
+    def interrupt_once_started() -> None:
+        sleeping = f"sleep\0{command.rsplit(maxsplit=1)[-1]}\0".encode()
+        while True:
+            for cmdline in Path("/proc").glob("[0-9]*/cmdline"):
+                with contextlib.suppress(OSError):
+                    if cmdline.read_bytes() == sleeping:
+                        _thread.interrupt_main()
+                        return
+            time.sleep(0.05)
+
+    threading.Thread(target=interrupt_once_started, daemon=True).start()
+    started = time.monotonic()
+    messages = []
+    with pytest.raises(KeyboardInterrupt):
+        for message in execute_shell_impl(command, logdir=None, timeout=60):
+            messages.append(message)  # noqa: PERF402
+    assert time.monotonic() - started < 10
+
+    try:
+        assert get_shell() is shell
+        assert shell.run("printf ok", output=False)[0] == 0
+        if ";" in command:
+            assert "jobs are still running" in messages[-1].content
+        before = ticks.stat().st_size
+        time.sleep(0.5)
+        assert ticks.stat().st_size > before
+    finally:
+        shell.close()
+    time.sleep(0.2)
+    with pytest.raises(ProcessLookupError):  # and it ends with the session
+        os.kill(pid, 0)
 
 
 def test_interrupt_waits_for_the_worker_that_replaces_the_shell(
