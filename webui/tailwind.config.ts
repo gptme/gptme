@@ -79,7 +79,8 @@ export default {
   plugins: [
     tailwindcssAnimate,
     // `coarse:` applies where the main pointer is a finger, to give controls a
-    // thumb-sized target without changing the mouse layout.
-    plugin(({ addVariant }) => addVariant('coarse', '@media (pointer: coarse)')),
+    // thumb-sized target without changing the mouse layout. Android calls a
+    // touchscreen that also takes a pen `fine`, but such a pointer cannot hover.
+    plugin(({ addVariant }) => addVariant('coarse', '@media (pointer: coarse), (hover: none)')),
   ],
 } satisfies Config;

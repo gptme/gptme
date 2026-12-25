@@ -680,13 +680,18 @@ test.describe('on a phone', () => {
     const execute = page.getByRole('button', { name: 'Execute' });
     await expect(execute).toBeInViewport({ ratio: 1, timeout: TOOL_CONFIRM_TIMEOUT });
     // Nor behind the composer, which floats over the end of the chat.
-    await expect
-      .poll(async () => {
-        const card = (await execute.boundingBox())!;
-        const composer = (await page.getByTestId('floating-composer').boundingBox())!;
-        return card.y + card.height - composer.y;
-      })
-      .toBeLessThanOrEqual(0);
+    const behindComposer = async () => {
+      const card = (await execute.boundingBox())!;
+      const composer = (await page.getByTestId('floating-composer').boundingBox())!;
+      return card.y + card.height - composer.y;
+    };
+    await expect.poll(behindComposer).toBeLessThanOrEqual(0);
+
+    // The same once the keyboard takes part of the screen.
+    const { width, height } = page.viewportSize()!;
+    await page.setViewportSize({ width, height: height - 200 });
+    await expect.poll(behindComposer).toBeLessThanOrEqual(0);
+    await page.setViewportSize({ width, height });
 
     // 44px is the common minimum for a touch target; the icon buttons are 40px wide.
     for (const [name, minWidth] of [

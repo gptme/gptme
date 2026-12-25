@@ -859,6 +859,21 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // update was followed, and nothing else would bring its buttons into view.
   useObserveEffect(conversation$?.pendingTool, () => followToolCard());
 
+  // A phone's keyboard takes half the height and leaves scrollTop alone, which would
+  // put the newest message or the approval card behind the composer.
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    let height = el.clientHeight;
+    const observer = new ResizeObserver(() => {
+      if (el.clientHeight === height) return;
+      height = el.clientHeight;
+      if (!autoScrollAborted$.peek()) el.scrollTop = el.scrollHeight - height;
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [autoScrollAborted$, scrollContainerRef]);
+
   // Scroll to bottom when switching conversations so the latest response is visible
   useEffect(() => {
     requestAnimationFrame(scrollToBottom);
@@ -1730,7 +1745,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       <div
         ref={composerRef}
         data-testid="floating-composer"
-        className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-background via-background/80 to-transparent"
+        className="absolute bottom-0 left-0 right-0 z-10 bg-gradient-to-t from-background via-background/80 to-transparent"
       >
         <div className="mx-auto max-w-2xl p-4">
           {/* In flow, not absolute: an overlay covered the queued-message badge and

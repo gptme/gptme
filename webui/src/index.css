@@ -398,7 +398,7 @@ details > details {
 
 /* iOS Safari zooms the page when a focused field's text is under 16px, and does
    not zoom back out. `:root` outranks the text-sm/text-xs utilities. */
-@media (pointer: coarse) {
+@media (pointer: coarse), (hover: none) {
   :root :is(input, textarea, select) {
     font-size: 16px;
   }
