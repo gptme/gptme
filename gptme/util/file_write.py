@@ -108,11 +108,15 @@ def write_text_preserving_original(
     """Keep the earlier version for this turn (see `file_history`), then write."""
     from . import file_history
 
-    if keep_history:
-        file_history.before_write(path)
-    _write_text_preserving_original(path, content, newline=newline)
-    if keep_history:
-        file_history.after_write(path)
+    if not keep_history:
+        return _write_text_preserving_original(path, content, newline=newline)
+    file_history.before_write(path)
+    try:
+        _write_text_preserving_original(path, content, newline=newline)
+    except BaseException:
+        file_history.forget(path)
+        raise
+    file_history.after_write(path)
 
 
 def _write_text_preserving_original(path: Path, content: str, *, newline: str) -> None:

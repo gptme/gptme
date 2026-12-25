@@ -221,7 +221,7 @@ def cmd_undo(ctx: CommandContext) -> None:
     from ..util import file_history
 
     messages = ctx.manager.log.messages
-    turns = file_history.turns_of_tail(messages, n)
+    turns, partial = file_history.turns_of_tail(messages, n)
     ctx.manager.undo(n)
     for turn in turns:
         for command_line in file_history.commands_in_turn(messages, turn):
@@ -229,6 +229,13 @@ def cmd_undo(ctx: CommandContext) -> None:
                 f"Not taken back, this command may have changed files: {command_line}"
             )
         _offer_take_back(ctx.manager.logdir, turn)
+    # Files go back only with the whole turn; a part would leave the
+    # conversation saying a file was written that no longer is.
+    if partial and (found := file_history.changes(ctx.manager.logdir, partial[0])):
+        print(
+            f"The rest of that turn changed {len(found.paths)} file(s); "
+            f"/undo {partial[1] - n} takes it back with its files."
+        )
 
 
 def _offer_take_back(logdir: Path, turn: str) -> None:

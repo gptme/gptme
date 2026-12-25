@@ -54,18 +54,27 @@ def turn_id(manager: LogManager) -> str | None:
     return None
 
 
-def turns_of_tail(messages, n: int) -> list[str]:
-    """Turns the last ``n`` messages belong to, newest first."""
+def turns_of_tail(messages, n: int) -> tuple[list[str], tuple[str, int] | None]:
+    """Turns wholly inside the last ``n`` messages, newest first, and the partly undone one.
+
+    The second value is ``(turn, k)`` for a turn whose start stays, where
+    ``/undo k`` would undo all of it; None if no turn is cut in two.
+    """
     from .content import is_message_command
 
-    turns: list[str] = []
-    current = None
-    for i, m in enumerate(messages):
-        if m.role == "user" and not is_message_command(m.content):
-            current = m.timestamp.strftime("%Y%m%dT%H%M%S%f")
-        if i >= len(messages) - n and current and current not in turns:
-            turns.append(current)
-    return turns[::-1]
+    cut = len(messages) - n
+    starts = [
+        (i, m.timestamp.strftime("%Y%m%dT%H%M%S%f"))
+        for i, m in enumerate(messages)
+        if m.role == "user" and not is_message_command(m.content)
+    ]
+    whole = [turn for i, turn in starts if i >= cut][::-1]
+    before = [(i, turn) for i, turn in starts if i < cut]
+    partial = None
+    if before and 0 <= cut < len(messages) and all(i != cut for i, _ in starts):
+        i, turn = before[-1]
+        partial = (turn, len(messages) - i)
+    return whole, partial
 
 
 def commands_in_turn(messages, turn: str) -> list[str]:
@@ -152,6 +161,24 @@ def before_write(path: Path) -> None:
         logger.warning(f"Could not keep the earlier version of {path}: {exc}")
 
 
+def forget(path: Path) -> None:
+    """Drop the entry ``before_write`` made if the write it guarded failed."""
+    try:
+        turn_dir = _current_turn_dir()
+        if turn_dir is None or not turn_dir.exists():
+            return
+        manifest = _load(turn_dir)
+        entry = manifest["files"].get(str(path.resolve()))
+        if entry is None or "after" in entry:
+            return  # an earlier write of this turn succeeded: keep its entry
+        del manifest["files"][str(path.resolve())]
+        if "blob" in entry:
+            (turn_dir / entry["blob"]).unlink(missing_ok=True)
+        _save(turn_dir, manifest)
+    except Exception as exc:
+        logger.warning(f"Could not drop the record for {path}: {exc}")
+
+
 def after_write(path: Path) -> None:
     """Record the hash gptme left ``path`` with, to notice later changes."""
     try:
@@ -214,7 +241,7 @@ def changes(logdir: Path, turn: str) -> TurnChanges | None:
             result.not_kept.append(path)
             continue
         (result.changed if entry["existed"] else result.created).append(path)
-        if "after" in entry and _hash(path) != entry["after"]:
+        if _hash(path) != entry.get("after"):
             result.changed_since.append(path)
     return result if result.paths else None
 
@@ -240,7 +267,7 @@ def take_back(logdir: Path, turn: str, force: bool = False) -> TurnChanges:
             done.not_kept.append(path)
             continue
         current = _hash(path)
-        if not force and "after" in entry and current != entry["after"]:
+        if not force and current != entry.get("after"):
             done.changed_since.append(path)
             continue
         undo: dict = {"existed": current is not None, "kept": True}

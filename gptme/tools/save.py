@@ -412,8 +412,12 @@ def execute_append_impl(
         return
 
     file_history.before_write(path)
-    with open(path, "a", encoding="utf-8", newline=newline) as f:
-        f.write(content)
+    try:
+        with open(path, "a", encoding="utf-8", newline=newline) as f:
+            f.write(content)
+    except BaseException:
+        file_history.forget(path)
+        raise
     file_history.after_write(path)
 
     # POST receives only the appended chunk, including any inserted separator,

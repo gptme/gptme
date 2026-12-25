@@ -138,28 +138,84 @@ def test_prune_drops_old_turns_but_keeps_the_newest(tmp_path):
     assert sorted(p.name for p in history.iterdir()) == ["20260102T000000000000"]
 
 
-def test_undo_names_the_files_without_a_terminal(manager, tmp_path, capsys):
+def test_undo_names_the_files_without_a_terminal(
+    manager, tmp_path, capsys, monkeypatch
+):
     from gptme.commands.base import CommandContext
     from gptme.commands.session import cmd_undo
 
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
     f = tmp_path / "a.txt"
     f.write_text("before\n")
     write(f, "after\n")
     manager.append(Message("assistant", "Done."))
-    cmd_undo(CommandContext(args=[], full_args="", manager=manager))
+    cmd_undo(CommandContext(args=["2"], full_args="2", manager=manager))
     out = capsys.readouterr().out
     assert str(f.resolve()) in out
     assert "not taken back" in out
     assert f.read_text() == "after\n"
 
 
-def test_undo_names_commands_that_may_have_changed_files(manager, capsys):
+def test_undo_names_commands_that_may_have_changed_files(manager, capsys, monkeypatch):
     from gptme.commands.base import CommandContext
     from gptme.commands.session import cmd_undo
 
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
     manager.append(Message("assistant", "```shell\nsed -i s/a/b/ notes.txt\n```"))
     manager.append(Message("assistant", "```shell\nls\n```"))
-    cmd_undo(CommandContext(args=["2"], full_args="2", manager=manager))
+    cmd_undo(CommandContext(args=["3"], full_args="3", manager=manager))
     out = capsys.readouterr().out
     assert "sed -i s/a/b/ notes.txt" in out
     assert out.count("may have changed files") == 1
+
+
+def test_undo_of_part_of_a_turn_leaves_its_files(
+    manager, tmp_path, capsys, monkeypatch
+):
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    asked: list[str] = []
+    monkeypatch.setattr(
+        "gptme.util.prompt.prompt_alert", lambda q: asked.append(q) or "y"
+    )
+    f = tmp_path / "a.txt"
+    f.write_text("before\n")
+    manager.append(Message("assistant", "saving"))
+    write(f, "after\n")
+    manager.append(Message("system", "Saved"))
+    cmd_undo(CommandContext(args=[], full_args="", manager=manager))
+    assert f.read_text() == "after\n"
+    assert not asked
+    assert "/undo 2 takes it back" in capsys.readouterr().out
+
+
+def test_a_failed_write_leaves_no_record(manager, tmp_path, monkeypatch):
+    import gptme.util.file_write as fw
+
+    def fail(*args, **kwargs):
+        raise ValueError("refused")
+
+    monkeypatch.setattr(fw, "_write_text_preserving_original", fail)
+    f = tmp_path / "a.txt"
+    f.write_text("before\n")
+    with pytest.raises(ValueError, match="refused"):
+        write(f, "after\n")
+    turn = file_history.turn_id(manager)
+    assert turn is not None
+    assert file_history.changes(manager.logdir, turn) is None
+
+
+def test_turns_of_tail_cuts_only_the_turn_it_enters():
+    u1, a1, u2, a2 = (
+        Message("user", "one"),
+        Message("assistant", "a"),
+        Message("user", "two"),
+        Message("assistant", "b"),
+    )
+    t1, t2 = (m.timestamp.strftime("%Y%m%dT%H%M%S%f") for m in (u1, u2))
+    msgs = [u1, a1, u2, a2]
+    assert file_history.turns_of_tail(msgs, 2) == ([t2], None)
+    assert file_history.turns_of_tail(msgs, 1) == ([], (t2, 2))
+    assert file_history.turns_of_tail(msgs, 3) == ([t2], (t1, 4))
