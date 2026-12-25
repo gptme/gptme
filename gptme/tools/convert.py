@@ -918,7 +918,6 @@ class DocumentToTextConverter(Converter):
     """Word, Excel, PowerPoint and OpenDocument → text; DOC via LibreOffice."""
 
     name = "document-to-text"
-    requires = "the `python-docx` Python package or LibreOffice"
     supported = [
         ("application/vnd.openxmlformats-officedocument.wordprocessingml", "txt"),
         ("application/vnd.openxmlformats-officedocument.wordprocessingml", "md"),
@@ -1177,10 +1176,6 @@ def _no_converter_error(src: Path, src_mime: str, dest_ext: str) -> str:
     ext = dest_ext.lower()
     prefix = f"No converter found for {src_mime} → {dest_ext}."
     needed = [conv.requires for conv in _CONVERTERS if conv.can_handle(src_mime, ext)]
-    if DocumentToTextConverter.requires in needed and not (
-        "wordprocessingml" in src_mime and src.suffix.lower() == ".docx"
-    ):
-        needed = ["LibreOffice"]  # python-docx is used for .docx files only
     if needed:
         return f"{prefix} Install {' or '.join(needed)}."
     text_exts = ("txt", "text", "md", "csv", "tsv", "json", "html", "docx", "xlsx")

@@ -25,7 +25,6 @@ def _bare_system(monkeypatch: pytest.MonkeyPatch) -> None:
         libreoffice=False,
         tesseract=False,
         python_magic=False,
-        python_docx=False,
         pypdf=False,
     )
     monkeypatch.setattr(convert, "_tool_avail", avail)
@@ -37,7 +36,6 @@ def _bare_system(monkeypatch: pytest.MonkeyPatch) -> None:
         ("in.pdf", "out.txt", ["pypdf", "pdftotext"]),
         ("in.pdf", "out.png", ["pdftoppm", "ImageMagick"]),
         ("in.png", "out.jpg", ["FFmpeg", "ImageMagick"]),
-        ("in.docx", "out.md", ["python-docx", "LibreOffice"]),
         ("in.mp4", "out.jpg", ["FFmpeg"]),
     ],
 )
@@ -98,12 +96,11 @@ DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.docu
     ("src_name", "mime"),
     [
         ("old.doc", "application/msword"),
-        ("notes.odt", "application/vnd.oasis.opendocument.text"),
-        # python-magic recognizes a .docx without its suffix; python-docx is not used.
+        # python-magic recognizes a .docx without its suffix; the built-in reader does not.
         ("upload", DOCX_MIME),
     ],
 )
-def test_documents_python_docx_cannot_read_need_libreoffice(
+def test_documents_we_cannot_read_need_libreoffice(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, src_name: str, mime: str
 ) -> None:
     _bare_system(monkeypatch)
@@ -114,7 +111,7 @@ def test_documents_python_docx_cannot_read_need_libreoffice(
     result = convert.convert_file(src, tmp_path / "out.txt")
 
     assert result.error is not None
-    assert "Install LibreOffice" in result.error
+    assert "requires LibreOffice (not installed)" in result.error
     assert "python-docx" not in result.error
 
 
