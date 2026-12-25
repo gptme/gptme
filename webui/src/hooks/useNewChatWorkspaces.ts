@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { use$ } from '@legendapp/state/react';
 import { useQuery } from '@tanstack/react-query';
 import { useApi } from '@/contexts/ApiContext';
-import { useServerDefaultWorkspaceLabel } from '@/hooks/useServerDefaultWorkspace';
+import { useServerDefaultWorkspace } from '@/hooks/useServerDefaultWorkspace';
 import { conversationsCredentialsScope } from '@/hooks/useConversationsInfiniteQuery';
 import { useWorkspaces } from '@/hooks/useWorkspaces';
 import type { WorkspaceProject } from '@/utils/workspaceUtils';
@@ -25,8 +25,8 @@ export function withServerDirectory(
 
 /**
  * Workspaces a new chat can start in. `serverDirectory` is the folder
- * gptme-server was started in; undefined while unknown, on older servers, and
- * when the server has a --default-workspace, so an unset choice is not a new folder.
+ * gptme-server was started in; undefined while unknown and on older servers.
+ * `serverDefault` is its --default-workspace: where a chat without a choice runs.
  */
 export function useNewChatWorkspaces(isNewChat: boolean) {
   const { workspaces, addCustomWorkspace } = useWorkspaces(false);
@@ -43,11 +43,12 @@ export function useNewChatWorkspaces(isNewChat: boolean) {
     staleTime: 60 * 1000,
     retry: false, // older servers answer 404
   });
-  const hasServerDefault = !!useServerDefaultWorkspaceLabel();
+  const serverDefault = useServerDefaultWorkspace();
   const offered = useMemo(() => withServerDirectory(workspaces, path), [workspaces, path]);
   return {
     workspaces: offered,
-    serverDirectory: path && !hasServerDefault ? offered[0] : undefined,
+    serverDirectory: path ? offered[0] : undefined,
+    serverDefault,
     addCustomWorkspace,
   };
 }

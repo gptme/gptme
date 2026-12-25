@@ -1939,6 +1939,7 @@ export const ChatInput: FC<Props> = ({
                           workspace={selectedWorkspace}
                           isExplicit={workspaceExplicitlySelected}
                           serverDirectory={newChatWorkspaces.serverDirectory}
+                          serverDefault={newChatWorkspaces.serverDefault}
                           isDisabled={isDisabled}
                           onChange={handleWorkspaceChange}
                         />

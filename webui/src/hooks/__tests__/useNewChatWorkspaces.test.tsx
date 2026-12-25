@@ -79,12 +79,14 @@ describe('useNewChatWorkspaces', () => {
     expect(result.current.workspaces).toHaveLength(1);
   });
 
-  it('offers no new-folder choice when the server has a default workspace', async () => {
+  it('names the default workspace of the server beside its start folder', async () => {
     mockGetServerDirectory.mockResolvedValue('/home/me/proj');
     mockGetServerInfo.mockResolvedValue({ default_workspace: { path: '/home/me/bob' } });
     const { result } = setup(true);
-    await waitFor(() => expect(result.current.workspaces).toHaveLength(1));
-    await waitFor(() => expect(result.current.serverDirectory).toBeUndefined());
+    await waitFor(() =>
+      expect(result.current.serverDefault).toEqual({ name: 'bob', path: '/home/me/bob' })
+    );
+    await waitFor(() => expect(result.current.serverDirectory?.path).toBe('/home/me/proj'));
   });
 
   it('offers nothing, and asks once, on an older server', async () => {
