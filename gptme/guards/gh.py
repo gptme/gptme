@@ -15,7 +15,7 @@ from .shell import (
     WRAPPERS,
     Word,
     simple_commands,
-    split_commands,
+    split_pipelines,
     strip_wrappers,
     tokenize,
 )
@@ -101,6 +101,22 @@ _TEXT_SHORT = frozenset({"-b", "-t", "-n"})
 _API_FIELD_LONG = frozenset({"--field", "--raw-field"})
 _API_FIELD_SHORT = frozenset({"-f", "-F"})
 _API_TEXT_KEYS = frozenset({"body", "title", "message"})
+# Values of these long options are data, not another option to interpret.
+_VALUE_LONG = frozenset(
+    {
+        "--template", "--json", "--jq", "--repo", "--body-file", "--description",
+        "--label", "--add-label", "--remove-label", "--assignee", "--add-assignee",
+        "--remove-assignee", "--reviewer", "--add-reviewer", "--remove-reviewer",
+        "--milestone", "--project", "--add-project", "--remove-project", "--base",
+        "--head", "--state", "--search", "--limit", "--author", "--app",
+        "--mention", "--target", "--homepage", "--add-topic", "--remove-topic",
+        "--visibility", "--default-branch", "--notes-file", "--notes-start-tag",
+        "--discussion-category", "--reason", "--duplicate-of", "--subject",
+        "--match-head-commit", "--author-email", "--branch", "--commit",
+        "--workflow", "--event", "--status", "--user", "--hostname", "--method",
+        "--header", "--input", "--preview", "--cache",
+    }
+)  # fmt: skip
 
 # Programs and shell keywords that run their arguments as a command: every
 # wrapper the tokenizer can see through, plus shells and shell keywords.
@@ -188,10 +204,7 @@ def _gh_reason(words: tuple[Word, ...]) -> str | None:
         # These options consume data, which must not be reinterpreted as a
         # text flag (for example --template '--body'). Active expansion has
         # already been rejected across every word above.
-        if arg in {
-            "--template", "--json", "--jq", "-q", "--repo", "-R", "--body-file",
-            "--description",
-        }:  # fmt: skip
+        if arg in _VALUE_LONG or arg in {"-q", "-R"}:
             i += 2
             continue
         # Short flags and --comment have subcommand-specific meanings.
@@ -301,16 +314,52 @@ def _segment_reason(words: tuple[Word, ...]) -> str | None:
     return None
 
 
+def _only_data_sinks(stages: tuple[tuple[Word, ...], ...]) -> bool:
+    """Quoted stdin is data only for known consumers, never arbitrary gh commands."""
+    for words in stages:
+        if any(word.dynamic for word in words):
+            return False
+        first = _basename(words[0])
+        if first in {"cat", "tee"}:
+            continue
+        if first == "gh":
+            args = [word.value for word in words[1:]]
+            while args:
+                if args[0] in ("-R", "--repo"):
+                    args = args[2:]
+                elif args[0].startswith("--repo=") or args[0].startswith("-R"):
+                    args = args[1:]
+                else:
+                    break
+            if args and (
+                args[0] == "api"
+                or (
+                    len(args) >= 2
+                    and args[0] in {"pr", "issue", "release"}
+                    and args[1] in {"create", "edit", "comment", "review"}
+                )
+            ):
+                continue
+        return False
+    return True
+
+
 def evaluate(command: str) -> str | None:
     """Return a generic deny reason for *command*, or None to allow it."""
     try:
-        commands = split_commands(command)
+        pipelines = split_pipelines(command, redirects=True, heredocs=True)
     except Exception:
         # Unsupported syntax, or a tokenizer fault. Fail closed only where a gh
         # executable could be involved; other commands are out of scope.
         return UNSUPPORTED_REASON if _could_mention_gh(command) else None
-    for words in commands:
-        reason = _segment_reason(words)
-        if reason is not None:
-            return reason
+    for pipeline in pipelines:
+        for words in pipeline.stages:
+            reason = _segment_reason(words)
+            if reason is not None:
+                return reason
+        bodies = [body for stage in pipeline.heredoc_bodies for body in stage]
+        if any(_could_mention_gh(body) for body in bodies) and not _only_data_sinks(
+            pipeline.stages
+        ):
+            return WRAPPER_REASON
     return None

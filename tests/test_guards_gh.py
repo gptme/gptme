@@ -87,8 +87,6 @@ DENIED_UNSUPPORTED = [
     "gh pr comment 1 --body x &",
     "gh pr comment 1 --body-file - <<EOF\nx\nEOF",
     "gh pr comment 1 --body-file - <<< x",
-    "gh pr comment 1 --body x > /tmp/out",
-    "gh pr comment 1 --body x 2>&1",
     "if true; then gh pr comment 1 --body x; fi",
     "gh pr comment 1 --body x && echo $(date)",
     'echo ok; gh pr comment 1 --body x && gh pr comment 2 --body "$(x)"',
@@ -383,3 +381,64 @@ def test_comment_quotes_do_not_hide_dollar_quote_head(command: str) -> None:
 
 def test_comment_hash_inside_word_is_not_a_comment() -> None:
     assert shell_tokens.tokenize("echo a#b $'x'") is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh pr comment 1 --body 'literal text' 2>&1",
+        "gh pr view 1 > /tmp/gh-notes",
+        "gh pr comment 1 --body x > /tmp/out",
+        "gh pr comment 1 --body x 2>&1",
+        "gh pr comment 1 --body-file - <<'EOF'\nliteral $HOME and `text`\nEOF",
+        "cat <<'EOF' | gh pr comment 1 --body-file -\nliteral text\nEOF",
+    ],
+)
+def test_contrib_supported_redirects_and_heredocs(command: str) -> None:
+    """The shared rule must retain the local hook's normal posting workflow."""
+    assert gh.evaluate(command) is None
+
+
+@pytest.mark.parametrize(
+    "invocation",
+    ["bash", "sh", "ssh host", "gh cs ssh", "cat | sh"],
+)
+def test_quoted_heredoc_is_not_assumed_to_be_data(invocation: str) -> None:
+    assert gh.evaluate(f"{invocation} <<'EOF'\ngh pr view 1\nEOF") is not None
+
+
+def test_quoted_heredoc_bodies_keep_pipeline_stage_order() -> None:
+    (pipeline,) = shell_tokens.split_pipelines(
+        "cat <<'A' | tee <<-'B'\nfirst\nA\n\tsecond\n\tB\n",
+        redirects=True,
+        heredocs=True,
+    )
+    assert pipeline.heredoc_bodies == (("first",), ("second",))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh pr edit 1 --add-label '--body'",
+        "gh issue edit 1 --remove-label '--title'",
+        "gh pr create --title 'T' --body 'B' --base '--body'",
+        "gh issue list --search '--body'",
+        "gh -R owner/repo pr comment 1 --body-file - <<'EOF'\nsee gh docs\nEOF",
+        "cat <<'EOF'\ngh pr comment 1 --body \"$(literal)\"\nEOF",
+    ],
+)
+def test_contrib_literal_option_values_and_data_sinks(command: str) -> None:
+    assert gh.evaluate(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh pr comment 1 --body x <<EOF\n$(text)\nEOF",
+        "gh pr comment 1 --body x <<'EOF'\nunterminated",
+        "cat <<'EOF'\ndata\nEOF\ngh pr comment 1 --body \"$(text)\"",
+        "gh -R owner/repo cs ssh <<'EOF'\ngh pr view 1\nEOF",
+    ],
+)
+def test_redirect_support_does_not_skip_unverifiable_commands(command: str) -> None:
+    assert gh.evaluate(command) is not None
