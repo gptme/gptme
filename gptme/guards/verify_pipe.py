@@ -59,12 +59,18 @@ _ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 # Quote and escape characters are removed so fragmented spellings (g"it" pu''sh)
 # match. `git -C "$DIR" status` is not one: only the subcommand counts.
 _GIT_VALUE_OPTIONS = ("-C", "-c", "--git-dir", "--work-tree", "--namespace")
-_RELEVANT_RE = re.compile(
-    r"(?<![\w.\-])(?:git(?![\w.\-])|\$)[^\n;|&]*?(?<![\w.\-])(?:commit|push)(?![\w\-])"
-    r"|(?<![\w.\-])gh(?![\w.\-])[^\n;|&]*?(?<![\w.\-])pr\s[^\n;|&]*?"
-    r"(?<![\w.\-])(?:create|merge)(?![\w\-])"
-    r"|(?<![\w.\-])git(?:\s+(?:(?:-[Cc]|--git-dir|--work-tree|--namespace)\s+\S+"
-    r"|(?!-[Cc]\s)-[^\s;|&]+))*\s+[$`]"
+# Each pattern is searched once per command segment, from where the previous one
+# matched, so the screen stays linear in the length of the command.
+_SEGMENT_RE = re.compile(r"[\n;|&]+")
+_GIT_OR_VARIABLE_RE = re.compile(r"(?<![\w.\-])(?:git(?![\w.\-])|\$)")
+_GIT_PUBLISH_RE = re.compile(r"(?<![\w.\-])(?:commit|push)(?![\w\-])")
+_GH_RE = re.compile(r"(?<![\w.\-])gh(?![\w.\-])")
+_PR_RE = re.compile(r"(?<![\w.\-])pr\s")
+_PR_PUBLISH_RE = re.compile(r"(?<![\w.\-])(?:create|merge)(?![\w\-])")
+_GIT_VARIABLE_SUBCOMMAND_RE = re.compile(
+    r"(?<![\w.\-])git"
+    r"(?:\s+(?:(?:-[Cc]|--git-dir|--work-tree|--namespace)\s+\S+"
+    r"|(?!(?:-[Cc]|--git-dir|--work-tree|--namespace)\s)-\S*))*\s+[$`]"
 )
 
 MASKED_REASON = (
@@ -85,7 +91,21 @@ UNSUPPORTED_REASON = (
 
 def _could_be_relevant(command: str) -> bool:
     normalized = command.replace("\\\n", "").translate(str.maketrans("", "", "'\"\\"))
-    return _RELEVANT_RE.search(normalized) is not None
+    return any(_may_publish(segment) for segment in _SEGMENT_RE.split(normalized))
+
+
+def _may_publish(segment: str) -> bool:
+    if (git := _GIT_OR_VARIABLE_RE.search(segment)) and _GIT_PUBLISH_RE.search(
+        segment, git.end()
+    ):
+        return True
+    if (
+        (gh := _GH_RE.search(segment))
+        and (pr := _PR_RE.search(segment, gh.end()))
+        and _PR_PUBLISH_RE.search(segment, pr.end())
+    ):
+        return True
+    return _GIT_VARIABLE_SUBCOMMAND_RE.search(segment) is not None
 
 
 # The rest of the header line after `<<'EOF'` is live shell code and is kept;

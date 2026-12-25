@@ -5,6 +5,8 @@ Ported from gptme-contrib test_verify_pipe_before_commit_guard_hook.py.
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from gptme.guards import shell as shell_tokens
@@ -433,3 +435,15 @@ def test_masked_pipeline_in_a_heredoc_fed_to_a_shell_is_refused(command: str) ->
 )
 def test_heredoc_fed_to_any_other_consumer_is_not_message_text(command: str) -> None:
     assert guard.evaluate(command) == guard.UNSUPPORTED_REASON
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["gh pr ", "git ", "$a ", "git -C a ", "--git-dir ", "-C ", "-x "],
+)
+def test_screen_is_linear_in_the_command_length(unit: str) -> None:
+    # 200 kB finishes in milliseconds; a backtracking pattern would take minutes.
+    command = "git " + unit * (200_000 // len(unit)) + "| cat"
+    start = time.perf_counter()
+    guard._could_be_relevant(command)
+    assert time.perf_counter() - start < 2
