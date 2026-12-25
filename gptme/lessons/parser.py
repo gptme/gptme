@@ -160,8 +160,8 @@ def _glob_to_keywords(glob_pattern: str) -> list[str]:
         keywords.extend(ext_map.get(ext, [ext_match.group(1)]))
 
     # Extract directory names for context
-    # e.g., 'src/api/**/*.js' -> add 'api'
-    parts = glob_pattern.split("/")
+    # e.g., 'src/api/**/*.js' or '{src,api}/**' -> add 'src', 'api'
+    parts = re.split(r"[/{},]", glob_pattern)
     for part in parts:
         if part and part not in ("*", "**", ".", ".."):
             # Common directory names that indicate context
@@ -287,12 +287,13 @@ def _fix_unquoted_globs(frontmatter_str: str) -> str:
 
     for line in lines:
         # Match lines like "globs: *,**/*" or "globs: **/*.py"
-        # where the value starts with * or { but isn't already quoted
-        match = re.match(r"^(\s*globs:\s*)([*{][^\"']+)$", line)
+        # where the value starts with * or { but isn't already quoted.
+        # A trailing YAML comment stays outside the quotes.
+        match = re.match(r"^(\s*globs:\s*)([*{][^\"']+?)(\s+#.*|\s*)$", line)
         if match:
-            prefix, value = match.groups()
+            prefix, value, rest = match.groups()
             # Quote the value
-            line = f'{prefix}"{value}"'
+            line = f'{prefix}"{value}"{rest}'
         fixed_lines.append(line)
 
     return "\n".join(fixed_lines)

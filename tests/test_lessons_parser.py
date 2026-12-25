@@ -635,6 +635,10 @@ class TestGlobToKeywords:
         # Should still extract directory context
         assert "src" in keywords or keywords == []
 
+    def test_brace_directories_glob(self):
+        """Every directory in a brace list gives a keyword."""
+        assert _glob_to_keywords("{src,tests}/**") == ["src", "tests"]
+
 
 class TestTranslateCursorMetadata:
     """Tests for _translate_cursor_metadata function."""
@@ -1110,6 +1114,9 @@ def test_indented_unquoted_glob_after_blank_comment_keeps_metadata(tmp_path: Pat
     [
         ("{*.py,*.sql}", ["{*.py,*.sql}"]),
         ("{src,tests}/**/*.py", ["{src,tests}/**/*.py"]),
+        ("{*.py,*.sql} # python, don't skip sql", ["{*.py,*.sql}"]),
+        ("**/*.py  # python", ["**/*.py"]),
+        ("**/#*.py", ["**/#*.py"]),
         ("'{*.py,*.sql}'", ["{*.py,*.sql}"]),
         ('"{*.py,*.sql}"', ["{*.py,*.sql}"]),
         ('["{*.py,*.sql}"]', ["{*.py,*.sql}"]),
