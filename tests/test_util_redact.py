@@ -426,7 +426,11 @@ def test_output_line_shortcut_matches_full_scan(monkeypatch):
     ]
     # Every vendor literal and URL password on a line of its own: these need no
     # keyword, only the prefix itself.
-    lines += [f"{prefix}{literal}\n" for literal in VENDOR_LITERALS_ALONE for prefix in ("", "[debug] ")]
+    lines += [
+        f"{prefix}{literal}\n"
+        for literal in VENDOR_LITERALS_ALONE
+        for prefix in ("", "[debug] ")
+    ]
     rng = random.Random(20261224)
     for _ in range(4000):
         parts = rng.choices(fragments, k=rng.randint(1, 6))
@@ -441,9 +445,7 @@ def test_output_line_shortcut_matches_full_scan(monkeypatch):
 
     shortcut = redact_secret_values_from_output(corpus, live_literals=[])
     taken = sum(
-        not redact_module._output_line_may_change(
-            line.splitlines()[0] if line else ""
-        )
+        not redact_module._output_line_may_change(line.splitlines()[0] if line else "")
         for line in corpus.splitlines(keepends=True)
     )
     monkeypatch.setattr(redact_module, "_output_line_may_change", lambda _body: True)
