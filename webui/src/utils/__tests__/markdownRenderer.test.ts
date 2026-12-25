@@ -811,6 +811,22 @@ describe('characters that are not markdown stay in the text', () => {
       ]);
     });
 
+    it(`an unclosed $ stays in its table cell (${how})`, () => {
+      const div = parse('| a | b |\n|---|---|\n| $HOME | x |\n', streaming);
+      expect(div.querySelectorAll('table')).toHaveLength(1);
+      expect([...div.querySelectorAll('td')].map((c) => c.textContent?.trim())).toEqual([
+        '$HOME',
+        'x',
+      ]);
+    });
+
+    it(`a * after a space cannot close an emphasis (${how})`, () => {
+      expect(parse('match *.py and *.js files', streaming).textContent).toBe(
+        'match *.py and *.js files'
+      );
+      expect(parse('*a *b* c', streaming).innerHTML).toBe('<p>*a <em>b</em> c</p>');
+    });
+
     it(`an unclosed delimiter ends with its paragraph (${how})`, () => {
       const div = parse('rm *.log and $HOME\n\nthen **bold** and *italic*', streaming);
       expect([...div.querySelectorAll('p')].map((p) => p.textContent)).toEqual([

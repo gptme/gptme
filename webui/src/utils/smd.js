@@ -546,6 +546,7 @@ export function parser_write(p, chunk) {
     if (
       ((p.pending === '|' || p.pending === ']') &&
         (underscore_literal(p.token) || ast_or_strike(p.token))) ||
+      (p.pending === '|' && p.token === EQUATION_INLINE) ||
       (p.pending === '|' && (p.token === LINK || p.token === IMAGE))
     ) {
       const container = idx_of_token(p, p.pending === '|' ? TABLE_CELL : LINK, 1);
@@ -1109,6 +1110,8 @@ export function parser_write(p, chunk) {
         }
 
         if (is_multiplication(p.pending, before_pending, char)) break;
+        // `match *.py and *.js`: a `*` after whitespace opens, it cannot close.
+        if (symbol === '*' && p.pending === '*' && char !== '*' && /\s/.test(before_pending)) break;
         if (symbol === '_' && /^_+$/.test(p.pending)) {
           if (char === '_' && p.pending.length < 3) {
             p.pending = pending_with_char;
