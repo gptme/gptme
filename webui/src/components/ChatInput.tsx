@@ -58,6 +58,7 @@ import {
   setTemperature as setTemperatureStore,
   setTopP as setTopPStore,
 } from '@/stores/conversations';
+import { isTurnRunning } from '@/utils/turnState';
 import { selectedAgent$, rightSidebarVisible$, rightSidebarActiveTab$ } from '@/stores/sidebar';
 import { useWorkspaces } from '@/hooks/useWorkspaces';
 import { useWorkspaceSelection } from '@/hooks/useWorkspaceSelection';
@@ -1030,7 +1031,7 @@ export const ChatInput: FC<Props> = ({
 
   const autoFocus = use$(autoFocus$);
   const conversation = conversationId ? use$(conversations$.get(conversationId)) : undefined;
-  const isGenerating = conversation?.isGenerating || !!conversation?.executingTool;
+  const isGenerating = !!conversation && isTurnRunning(conversation);
   // "Busy" also covers a pending tool confirmation or elicitation: generation
   // is paused waiting for the user, but the step isn't done. Queueing/flushing
   // must treat this as busy, otherwise a queued message flushes mid-step and the

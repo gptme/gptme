@@ -1088,15 +1088,22 @@ const ChatMessageComponent: FC<Props> = ({
 
                                 const isEmptyAssistantMessage = role === 'assistant' && !content;
 
+                                // The parser writes and clears the content div, so React
+                                // must not own a child in it: removing one the parser had
+                                // cleared crashed the chat (gptme/gptme#5743).
                                 return (
-                                  <div
-                                    ref={contentCallbackRef}
-                                    className="chat-message prose prose-sm dark:prose-invert prose-pre:overflow-x-auto prose-pre:max-w-[calc(100vw-16rem)]"
-                                  >
+                                  <>
                                     {isEmptyAssistantMessage && (
-                                      <span className="text-muted-foreground">Thinking...</span>
+                                      <div className="prose prose-sm dark:prose-invert py-1.5 text-muted-foreground">
+                                        Thinking...
+                                      </div>
                                     )}
-                                  </div>
+                                    <div
+                                      ref={contentCallbackRef}
+                                      hidden={isEmptyAssistantMessage}
+                                      className="chat-message prose prose-sm dark:prose-invert prose-pre:overflow-x-auto prose-pre:max-w-[calc(100vw-16rem)]"
+                                    />
+                                  </>
                                 );
                               }}
                             </Memo>
