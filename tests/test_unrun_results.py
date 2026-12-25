@@ -91,6 +91,41 @@ def test_a_faithful_copy_of_a_result_stays():
     assert cut_invented_result(copy.format("Staff help"), real) == REMOVED_MARKER
 
 
+def test_stale_reordered_or_blank_copy_is_still_cut():
+    # Stale pytest output from an earlier turn (before an edit) is not a copy.
+    stale_history = [
+        ran("pytest", "3 passed"),
+        Message("assistant", "Editing file."),
+        Message("system", "Saved to a.py"),
+    ]
+    repasted = "Ran command: `pytest`\n\n```stdout\n3 passed\n```\n\nAll tests pass."
+    assert cut_invented_result(repasted, stale_history) == REMOVED_MARKER
+
+    # Blank-only body is never a faithful copy.
+    blank = "Ran command: `pytest`\n\n```stdout\n   \n```\n"
+    assert cut_invented_result(blank, [ran("pytest", "3 passed")]) == REMOVED_MARKER
+
+    # Out-of-order lines or wrong command header are not a faithful copy.
+    real = [ran("cat a", "Clay\nGlass -> West")]
+    reordered = "Ran command: `cat a`\n\n```stdout\nGlass -> West\nClay\n```\n"
+    assert cut_invented_result(reordered, real) == REMOVED_MARKER
+    wrong_cmd = "Ran command: `cat b`\n\n```stdout\nClay\n```\n"
+    assert cut_invented_result(wrong_cmd, real) == REMOVED_MARKER
+
+
+def test_glued_result_inside_outer_quote_fence_stays():
+    quoted = (
+        "Earlier log:\n\n"
+        "````text\n"
+        "```shell\n"
+        "ls\n"
+        "```Ran command: `ls`\n"
+        "````\n\n"
+        "That was the bug."
+    )
+    assert cut_invented_result(quoted) is None
+
+
 @pytest.mark.parametrize(
     ("shown", "corrected"),
     [

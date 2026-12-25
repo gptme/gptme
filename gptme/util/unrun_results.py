@@ -113,8 +113,14 @@ def _result_after_call(text: str, tool_format: str | None = None) -> int | None:
 
     if "```" not in text or (tool_format or get_tool_format()) != "markdown":
         return None
-    if (glued := _GLUED.search(text)) and not _in_unparsed_block(text, glued.start()):
-        return glued.end()
+    states = _line_fence_states(text)
+    for glued in _GLUED.finditer(text):
+        if _in_unparsed_block(text, glued.start()):
+            continue
+        row = text.count("\n", 0, glued.start())
+        depth, is_delimiter, _ = states[row]
+        if is_delimiter and depth == 1:
+            return glued.end()
     # A fence glued to the text before it still opens a call. The length stays the same.
     text = re.sub(r"[^\s`](?=```[a-z]+\n)", "\n", text)
     lines = text.split("\n")
@@ -153,13 +159,26 @@ def _is_copy(result: str, messages: Sequence[Message]) -> bool:
         body = lines[first + 1 : last]
     else:
         body = [line for line in lines[1:] if line.startswith("`")][:1]
-    real = {
-        _squeeze(line)
-        for m in messages
-        if m.role == "system" and not m.pinned
-        for line in m.content.split("\n")
-    }
-    return bool(body) and all(_squeeze(line) in real for line in body if line.strip())
+    squeezed = [_squeeze(line) for line in body if line.strip()]
+    if not squeezed:
+        return False
+    header = _squeeze(lines[0])
+    # Only a tool result from the immediately preceding turn can be echoed as a copy;
+    # re-pasting a stale result from an earlier turn (e.g. before an edit) is not.
+    recent: list[Message] = []
+    for m in reversed(messages):
+        if m.role != "system":
+            break
+        if not m.pinned and _TOOL_OUTPUT.match(m.content.lstrip()):
+            recent.append(m)
+    for m in recent:
+        m_lines = [_squeeze(line) for line in m.content.split("\n") if line.strip()]
+        if not m_lines or (header and m_lines[0] != header):
+            continue
+        it = iter(m_lines[1:])
+        if all(line in it for line in squeezed):
+            return True
+    return False
 
 
 def invented_result_start(
@@ -184,7 +203,7 @@ def invented_result_start(
         if _in_unparsed_block(text, start):
             continue
         depth, is_delimiter, _ = states[row]
-        glued = is_delimiter and re.fullmatch(r"`{3,}", prefix)
+        glued = is_delimiter and depth == 1 and re.fullmatch(r"`{3,}", prefix)
         # `Ran command: …` in inline code, a quote or a list is a mention.
         mention = prefix and (prefix[-1] in " \t`\"'([*_-" or prefix.startswith(">"))
         if (
