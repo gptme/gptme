@@ -46,15 +46,22 @@ def use_certifi_without_system_store() -> str | None:
     """Point ``SSL_CERT_FILE`` at certifi's bundle if a frozen Linux build has no CA store.
 
     Returns the bundle path when the fallback was applied, else ``None``. Does
-    nothing when the user set ``SSL_CERT_FILE``/``SSL_CERT_DIR``, when a system
-    store exists, outside a frozen build, or on Windows/macOS, where httpx2 uses
-    the OS trust store.
+    nothing when the user set ``SSL_CERT_FILE``/``SSL_CERT_DIR`` to an existing
+    path, when a system store exists, outside a frozen build, or on
+    Windows/macOS, where httpx2 uses the OS trust store.
     """
     if not getattr(sys, "frozen", False):
         return None
     if platform.system() in ("Windows", "Darwin"):
         return None
-    if os.environ.get("SSL_CERT_FILE") or os.environ.get("SSL_CERT_DIR"):
+    # A variable naming a path that is gone does not count as the user's choice:
+    # in onefile mode our own fallback points into a temp dir that dies with the
+    # server, and shell children (e.g. a long-lived tmux) keep the stale value.
+    cert_file = os.environ.get("SSL_CERT_FILE")
+    cert_dir = os.environ.get("SSL_CERT_DIR")
+    if (cert_file and os.path.isfile(cert_file)) or (
+        cert_dir and os.path.isdir(cert_dir)
+    ):
         return None
     if _has_system_ca_store():
         return None
