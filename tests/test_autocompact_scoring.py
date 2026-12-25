@@ -928,3 +928,20 @@ class TestPhase0ReviewFollowups:
         log = [assistant, res1, res2]
         assert _is_tool_output(res1, _previous_visible_message(log, 1)) is True
         assert _is_tool_output(res2, _previous_visible_message(log, 2)) is True
+
+    def test_system_message_past_last_multi_tool_result_is_barrier(self):
+        from gptme.tools.autocompact.engine import (
+            _is_tool_output,
+            _previous_visible_message,
+        )
+
+        assistant = _msg(
+            "assistant",
+            "```shell\necho one\n```\n\n```shell\necho two\n```",
+        )
+        res1 = _msg("system", "Ran command: `echo one`\n```stdout\none\n```")
+        res2 = _msg("system", "Ran command: `echo two`\n```stdout\ntwo\n```")
+        notice = _msg("system", "Follow these additional instructions.")
+        knowledge = _msg("system", "knowledge file\n" * 50)
+        log = [assistant, res1, res2, notice, knowledge]
+        assert _is_tool_output(knowledge, _previous_visible_message(log, 4)) is False

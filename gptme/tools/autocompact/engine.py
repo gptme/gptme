@@ -94,23 +94,45 @@ def _is_tool_output(msg: Message, prev: Message | None) -> bool:
     return message_contains_tool_use(prev)
 
 
+def _count_tool_uses(msg: Message) -> int:
+    """Number of runnable markdown/XML tool calls in an assistant message."""
+    if msg.role != "assistant":
+        return 0
+    from ..base import ToolUse
+
+    return max(
+        len(list(ToolUse.iter_from_content(msg.content, tool_format_override=fmt)))
+        for fmt in ("tool", "xml")
+    )
+
+
 def _previous_visible_message(log: list[Message], idx: int) -> Message | None:
     """Find the preceding turn message for tool-output attribution.
 
     UI-only notices do not interrupt a tool-call/result pair. For ``system``
     messages (including 2nd+ results of a multi-tool markdown/XML turn), walk
     past earlier ``system`` results in the same run to reach the originating
-    ``assistant`` message (or ``user``/``None`` if none).
+    ``assistant`` message, but only while the run is no longer than that
+    message's tool calls. A provider-visible system message beyond those
+    results (injected instructions, knowledge) stays a barrier, so the nearest
+    visible message is returned instead.
     """
-    skip_system = log[idx].role == "system"
-    return next(
-        (
-            log[i]
-            for i in range(idx - 1, -1, -1)
-            if not log[i].ui_only and not (skip_system and log[i].role == "system")
-        ),
-        None,
-    )
+    visible = (i for i in range(idx - 1, -1, -1) if not log[i].ui_only)
+    nearest = next(visible, None)
+    if nearest is None:
+        return None
+    if log[idx].role != "system":
+        return log[nearest]
+    skipped = 0
+    i: int | None = nearest
+    while i is not None and log[i].role == "system":
+        skipped += 1
+        i = next(visible, None)
+    if i is None:
+        return None
+    if skipped == 0 or skipped < _count_tool_uses(log[i]):
+        return log[i]
+    return log[nearest]
 
 
 def _format_stale_output_stub(msg_tokens: int, saved_path: str) -> str:
