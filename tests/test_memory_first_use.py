@@ -111,6 +111,18 @@ def test_description_repeated_only_past_the_cutoff_is_still_shown(store):
     assert "late: Stage paths. (" in text
 
 
+def test_match_shows_a_rule_repeated_only_past_the_cutoff(store):
+    store.save(
+        "late",
+        "Stage paths.",
+        "Intro words. " * 20 + "Stage paths.",
+        keywords=["git add"],
+    )
+    text = run("match", "git add .", "--body-chars", "80").output
+    assert "Stage paths." in text
+    assert len(text.split("### late")[1].split("\n\n")[2]) <= 80
+
+
 def test_combining_marks_stay_inside_the_word(store):
     store.save("हिन्दी", "हिन्दी भाषा", "Hindi note.")
     assert "हिन्दी" in run("recall", "हिन्दी").output

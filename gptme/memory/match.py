@@ -354,6 +354,17 @@ def _save_seen(path: Path, seen: set[str]) -> None:
             pass
 
 
+def _cut(text: str, limit: int) -> str:
+    """Trim to ``limit`` characters, ending in ``...``.
+
+    Python 3 str is indexed by Unicode code point, so this cannot split a UTF-8
+    sequence. json.dumps of the result stays valid.
+    """
+    if len(text) <= limit:
+        return text
+    return text[: limit - 3].rstrip() + "..." if limit > 3 else text[:limit]
+
+
 def render_matches(matches: list[MemoryMatch], *, body_chars: int = 1200) -> str:
     """Render bounded memory bodies with source paths for harness injection."""
     if body_chars <= 0:
@@ -367,14 +378,11 @@ def render_matches(matches: list[MemoryMatch], *, body_chars: int = 1200) -> str
         lines.append(f"Source: {entry.path} (scope: {entry.scope})")
         # A lesson's description says when it applies; its body is the rule.
         is_lesson = entry.scope == LESSON_SCOPE and entry.body.strip()
-        body = entry.body.strip() if is_lesson else entry.text
-        if len(body) > body_chars:
-            # Python 3 str is indexed by Unicode code point, so this cannot
-            # split a UTF-8 sequence. json.dumps of the result stays valid.
-            body = (
-                body[: body_chars - 3].rstrip() + "..."
-                if body_chars > 3
-                else body[:body_chars]
+        body = _cut(entry.body.strip() if is_lesson else entry.text, body_chars)
+        if not is_lesson and not entry.description_in(body):
+            # The description was only repeated past the cutoff: lead with it.
+            body = _cut(
+                f"{entry.description.strip()}\n\n{entry.body.strip()}", body_chars
             )
         lines.append(body)
     lines.append("</memory_triggered_entries>")
