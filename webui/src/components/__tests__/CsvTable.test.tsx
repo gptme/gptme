@@ -22,6 +22,13 @@ test('says when rows are left out', () => {
   expect(screen.getByText(/Only the first 300 rows/)).toBeInTheDocument();
 });
 
+test('leaves out the last row of a cut text, which may hold half a number', () => {
+  render(<CsvTable content={'Item,Cost\nRent,900\nCar,12'} truncated />);
+  expect(screen.getByRole('cell', { name: '900' })).toBeInTheDocument();
+  expect(screen.queryByRole('cell', { name: '12' })).not.toBeInTheDocument();
+  expect(screen.getByText(/Only the first 1 rows/)).toBeInTheDocument();
+});
+
 test('reads Mac line endings and ignores separators inside quoted headers', () => {
   expect(parseCsv('a,b\r1,2\r', ',')).toEqual([
     ['a', 'b'],

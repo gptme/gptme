@@ -106,6 +106,8 @@ export function FilePreview({
   const [viewerAttempt, setViewerAttempt] = useState(0);
   // How much of a long text file to load (the panel mounts a new preview per file).
   const [textBytes, setTextBytes] = useState(FIRST_TEXT_BYTES);
+  // Which file is on screen, and how much of it was asked for.
+  const [shown, setShown] = useState<{ path: string; bytes: number } | null>(null);
   const activeControllerRef = useRef<AbortController | null>(null);
 
   const { previewFile, downloadFile } = useWorkspaceApi(serverId);
@@ -134,6 +136,7 @@ export function FilePreview({
         return;
       }
       setPreview(data);
+      setShown({ path: file.path, bytes: textBytes });
     } catch (err) {
       if (controller.signal.aborted) return;
       setError(err instanceof Error ? err.message : 'Failed to load preview');
@@ -155,7 +158,8 @@ export function FilePreview({
 
   useEffect(() => {
     loadPreview();
-  }, [loadPreview]);
+    // Read it again when gptme writes the open file.
+  }, [loadPreview, file.modified, file.size]);
 
   // Abort any in-flight preview fetch on unmount.
   useEffect(() => {
@@ -178,10 +182,11 @@ export function FilePreview({
     };
   }, [preview]);
 
-  // "Show more" keeps the text on screen, with its view and scroll position.
-  const loadingMore = loading && preview?.type === 'text' && textBytes > FIRST_TEXT_BYTES;
+  // "Show more" and a rewritten file keep the preview on screen, with its view and
+  // scroll position.
+  const refreshing = loading && preview !== null && shown?.path === file.path;
 
-  if (loading && !loadingMore) {
+  if (loading && !refreshing) {
     return (
       <div className="flex h-full items-center justify-center">
         <Loader2 className="h-6 w-6 animate-spin" />
@@ -193,14 +198,14 @@ export function FilePreview({
     return <div className="flex h-full items-center justify-center text-destructive">{error}</div>;
   }
 
-  if (!preview) {
+  if (!preview || !shown) {
     return null;
   }
 
   const previewLanguage = previewLanguageFor(file);
   const showMore =
-    textBytes < MAX_TEXT_BYTES || loadingMore
-      ? () => !loadingMore && setTextBytes(Math.min(textBytes * 4, MAX_TEXT_BYTES))
+    shown.bytes < MAX_TEXT_BYTES
+      ? () => setTextBytes(Math.min(shown.bytes * 4, MAX_TEXT_BYTES))
       : undefined;
 
   switch (preview.type) {
@@ -212,7 +217,7 @@ export function FilePreview({
               file={file}
               onDownload={handleDownload}
               downloadError={downloadError}
-              busy={loadingMore}
+              busy={refreshing}
             />
             <CsvTable
               content={preview.content}
@@ -229,7 +234,7 @@ export function FilePreview({
             file={file}
             onDownload={handleDownload}
             downloadError={downloadError}
-            busy={loadingMore}
+            busy={refreshing}
           />
           <div className="flex min-h-0 flex-1 flex-col overflow-auto">
             <PreviewTabs

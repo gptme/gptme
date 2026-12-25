@@ -58,6 +58,8 @@ export function CsvTable({
   const text = content.replace(/^\uFEFF/, '');
   // One row past the limit tells whether something is left out.
   const rows = parseCsv(text, separator ?? detectSeparator(text), MAX_ROWS + 2);
+  // The text was cut anywhere, so its last row may hold half a number.
+  if (truncated && rows.length > 1 && rows.length < MAX_ROWS + 2) rows.pop();
   const [header = [], ...body] = rows;
   const columnsLeftOut = rows.some((row) => row.length > MAX_COLUMNS);
   const toggle = (

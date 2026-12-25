@@ -218,6 +218,27 @@ describe('FilePreview', () => {
     expect(screen.queryByTestId('loader')).not.toBeInTheDocument();
   });
 
+  it('keeps the view and the loaded length when gptme writes the open file again', async () => {
+    const csv = { ...textFile, name: 'log.csv', path: 'log.csv', mime_type: 'text/csv' };
+    mockPreviewFile.mockResolvedValue({ type: 'text', content: 'a,b\n1,2\n', truncated: true });
+    const { rerender } = render(<FilePreview file={csv} conversationId={conversationId} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Show as text' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
+    await waitFor(() => expect(screen.queryByTestId('loader')).not.toBeInTheDocument());
+
+    mockPreviewFile.mockResolvedValue({ type: 'text', content: 'a,b\n1,2\n3,4\n' });
+    // A coarse clock can leave `modified` as it was.
+    rerender(<FilePreview file={{ ...csv, size: csv.size + 4 }} conversationId={conversationId} />);
+    expect(screen.getByRole('button', { name: 'Show as table' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('code-display')).toHaveTextContent('3,4'));
+    expect(screen.getByRole('button', { name: 'Show as table' })).toBeInTheDocument();
+    expect(mockPreviewFile.mock.calls.map((call) => call[4])).toEqual([
+      256 * 1024,
+      1024 * 1024,
+      1024 * 1024,
+    ]);
+  });
+
   it('offers "Show more" under a table cut short by the first part', async () => {
     mockPreviewFile.mockResolvedValue({
       type: 'text',

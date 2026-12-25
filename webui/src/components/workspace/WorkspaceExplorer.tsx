@@ -120,7 +120,7 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
         if (isCurrent()) {
           setError(null);
           setFiles(data);
-          // A file gptme wrote again: the preview reads it again (keyed on `modified`).
+          // A file gptme wrote again: the preview reads it again.
           setSelectedFile((selected) => {
             const now = selected && data.find((f) => f.path === selected.path);
             return now && (now.modified !== selected.modified || now.size !== selected.size)
@@ -308,8 +308,7 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
         <div className="min-h-0 w-full flex-1 overflow-hidden">
           {selectedFile ? (
             <FilePreview
-              // A new preview when gptme writes the open file again.
-              key={`${serverId}:${conversationId}:${activeRoot}:${selectedFile.path}:${selectedFile.modified}`}
+              key={`${serverId}:${conversationId}:${activeRoot}:${selectedFile.path}`}
               file={selectedFile}
               conversationId={conversationId}
               root={activeRoot}
