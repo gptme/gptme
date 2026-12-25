@@ -122,6 +122,8 @@ from .api_v2_common import (
     _abs_to_rel_workspace,
     _conversation_config_response,
     _default_conversation_tools,
+    _init_request_tools,
+    _load_execution_config,
     _redact_mcp_secret_values,
     _resolve_requested_tools,
     _tools_unset,
@@ -3287,18 +3289,14 @@ def api_conversation_post(conversation_id: str):
             # replace it, so refuse and leave it untouched.
             return flask.jsonify({"error": str(exc)}), 409
 
-        try:
-            if tool_allowlist is not None:
+        if tool_allowlist is not None:
+            try:
                 # A list sent with the request is never a saved one.
                 init_tools(tool_allowlist, saved_tools=())
-            else:
-                # This thread's config can still be another conversation's.
-                own = ChatConfig.from_logdir(logdir)
-                init_tools(own.tools, saved_tools=own._saved_tools)
-        except ValueError as exc:
-            return flask.jsonify({"error": str(exc)}), 400
-        except Exception as exc:
-            return flask.jsonify({"error": f"Failed to load tool: {exc}"}), 400
+            except ValueError as exc:
+                return flask.jsonify({"error": str(exc)}), 400
+            except Exception as exc:
+                return flask.jsonify({"error": f"Failed to load tool: {exc}"}), 400
 
         # Validate and convert file paths from JSON strings to Path objects
         file_paths: list[FilePath] = []
@@ -3368,6 +3366,14 @@ def api_conversation_post(conversation_id: str):
 
     responses: list[Message] = []
     try:
+        if tool_allowlist is None:
+            # A plain message needs no tools, a command its conversation's own, as
+            # a step does: this thread can still have those of another conversation.
+            chat_config = _load_execution_config(logdir)
+            if isinstance(chat_config, tuple):
+                return chat_config
+            if error := _init_request_tools(chat_config):
+                return error
         msg = log.append(msg)
         _len_after_cmd_append = len(log.log.messages)
 

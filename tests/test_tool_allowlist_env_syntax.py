@@ -63,12 +63,13 @@ def test_tool_allowlist_env_supports_cli_syntax(tmp_path, monkeypatch, value, ch
     assert check(config.chat.tools or []), config.chat.tools
 
 
-@pytest.mark.parametrize("value", [" ", ",", " , , "])
+@pytest.mark.parametrize("value", [" ", ",", " , , ", "\t", " ,\n"])
 @pytest.mark.parametrize("interactive", [True, False])
 def test_empty_tool_allowlist_does_not_enable_defaults(
     tmp_path, monkeypatch, value, interactive
 ):
     from gptme.config import ChatConfig
+    from gptme.config.cli_setup import tools_from_setting
 
     monkeypatch.setenv("TOOL_ALLOWLIST", value)
     workspace = tmp_path / "workspace"
@@ -80,6 +81,8 @@ def test_empty_tool_allowlist_does_not_enable_defaults(
     assert config.chat is not None
     assert config.chat.tools == ([] if interactive else ["complete"])
     assert ChatConfig.from_logdir(logdir).tools == []
+    # The server and gptme-util read the same setting through this function.
+    assert tools_from_setting(value, list) == []
 
 
 INVALID = ["-shell,save", "+form,-shell", "none,shell", "-read-only"]

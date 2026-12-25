@@ -222,7 +222,7 @@ def tools_from_setting(
     For callers outside :func:`setup_config_from_cli`, which resolves the value
     itself. Raises :class:`ToolSettingError` for an invalid value.
     """
-    if not value.strip(", "):
+    if not any(name.strip() for name in value.split(",")):
         return []  # only separators: selects nothing
     spec = _parse_tool_setting(value)
     if spec is None:

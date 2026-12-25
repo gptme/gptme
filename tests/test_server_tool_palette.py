@@ -382,22 +382,44 @@ def test_invalid_tool_allowlist_setting_creates_nothing(client, monkeypatch, set
     assert client.put(url, json={"messages": []}).status_code == 200
 
 
-def test_a_broken_tool_allowlist_setting_does_not_stop_a_running_conversation(
-    client, monkeypatch
-):
-    """Its tools are saved with it; the setting is only a default for new ones."""
-    from gptme.tools import get_tools
-
+def test_a_broken_tool_allowlist_setting_stops_no_message(client, monkeypatch):
+    """The setting is only a default for new conversations. This one has its tools."""
     client.application.config["SERVER_TOOL_ALLOWLIST"] = None
     url = f"/api/v2/conversations/own-tools-{uuid.uuid4().hex[:10]}"
     config = {"chat": {"tools": ["read"]}}
     assert client.put(url, json={"messages": [], "config": config}).status_code == 200
 
     monkeypatch.setenv("TOOL_ALLOWLIST", "-shell,save")
-    response = client.post(url, json={"role": "user", "content": "hi"})
+    for content in ("hi", "/tools"):
+        response = client.post(url, json={"role": "user", "content": content})
+        assert response.status_code == 200, response.get_json()
+
+
+@pytest.mark.parametrize("saved", [None, ["read"]])
+def test_a_command_uses_the_tools_of_its_own_conversation(client, tmp_path, saved):
+    """The thread that serves it can still have the config and the tools of the
+    conversation it served last. One from the terminal often has no saved list."""
+    from gptme.config import ChatConfig, Config, set_config
+    from gptme.config.models import ProjectConfig
+    from gptme.logmanager import LogManager
+    from gptme.tools import get_tools, init_tools
+
+    client.application.config["SERVER_TOOL_ALLOWLIST"] = None
+    name = f"from-the-terminal-{uuid.uuid4().hex[:10]}"
+    logdir = LogManager.load(name, create=True).logdir
+    ChatConfig(_logdir=logdir, workspace=tmp_path, tools=saved).save()
+
+    other = Config(project=ProjectConfig(env={"TOOL_ALLOWLIST": "save"}))
+    other.chat = ChatConfig(tools=["save"])
+    set_config(other)
+    init_tools(["save"])
+    response = client.post(
+        f"/api/v2/conversations/{name}", json={"role": "user", "content": "/tools"}
+    )
 
     assert response.status_code == 200, response.get_json()
-    assert "read" in [tool.name for tool in get_tools()]
+    names = [tool.name for tool in get_tools()]
+    assert names == saved if saved else "shell" in names
 
 
 def test_tool_allowlist_setting_and_mcp_tools(client, monkeypatch):
