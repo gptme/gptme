@@ -298,20 +298,12 @@ def suspend_inprocess_session_cwd() -> Generator[None, None, None]:
                 host_cwd,
                 e,
             )
-    # Drop this cell's TeeIO so a nested conversation's capture does not wrap
-    # it and leak that conversation's output into this cell's result.
-    saved_stdout, saved_stderr = sys.stdout, sys.stderr
-    if isinstance(sys.stdout, TeeIO):
-        sys.stdout = sys.stdout.original_stream
-    if isinstance(sys.stderr, TeeIO):
-        sys.stderr = sys.stderr.original_stream
     _inprocess_cwd_tls.pin = None
     _inprocess_cwd_lock.release()
     try:
         yield
     finally:
         _inprocess_cwd_lock.acquire()
-        sys.stdout, sys.stderr = saved_stdout, saved_stderr
         resume_host: Path | None
         try:
             resume_host = Path.cwd()
@@ -773,10 +765,72 @@ def _open_spill_file(label: str) -> "PrivateOutputFile | None":
     return open_private_output_file(manager.logdir, "python", f"{stamp}-{label}.txt")
 
 
+_SCOPE_ATTR = "_gptme_output_scope"  # on a Thread: the capture it belongs to
+_capture_lock = threading.Lock()  # guards installing and removing captures
+_thread_start_hooked = False
+
+
+class _OutputScope:
+    """Which threads' output belongs to one capture.
+
+    ``sys.stdout`` is shared by the whole process, and gptme-server runs many
+    conversations in it. A capture takes the output of the thread that opened it
+    and of the threads started from there, but not another conversation's.
+    """
+
+    def __init__(self) -> None:
+        self.owner = threading.get_ident()
+        self.conversation = current_conversation_id.get()
+        self.ended = False
+
+    def in_other_conversation(self) -> bool:
+        """Whether this thread works for another conversation, e.g. a subagent's."""
+        conversation = current_conversation_id.get()
+        return conversation is not None and conversation != self.conversation
+
+    def includes_current_thread(self) -> bool:
+        if self.ended or self.in_other_conversation():
+            return False
+        if threading.get_ident() == self.owner:
+            return True
+        scope = getattr(threading.current_thread(), _SCOPE_ATTR, None)
+        if scope is None:
+            return False
+        # A thread left running by an earlier cell prints into the current one.
+        return scope is self or (
+            scope.ended and scope.conversation == self.conversation
+        )
+
+
+def _hook_thread_start() -> None:
+    """Let threads inherit the output scope of the thread that starts them."""
+    global _thread_start_hooked
+    with _capture_lock:
+        if _thread_start_hooked:
+            return
+        _thread_start_hooked = True
+        original = threading.Thread.start
+
+        @functools.wraps(original)
+        def start(self: threading.Thread) -> None:
+            scope = getattr(threading.current_thread(), _SCOPE_ATTR, None)
+            if scope is not None and not scope.in_other_conversation():
+                setattr(self, _SCOPE_ATTR, scope)
+            original(self)
+
+        threading.Thread.start = start  # type: ignore[method-assign]
+
+
 class TeeIO(io.StringIO):
-    def __init__(self, original_stream, label: str = "output"):
+    def __init__(
+        self,
+        original_stream,
+        label: str = "output",
+        scope: _OutputScope | None = None,
+    ):
         super().__init__()
         self.original_stream = original_stream
+        self._scope = scope  # None captures every thread
         self._label = label
         self._byte_count = 0
         self._buffered_bytes = 0
@@ -921,10 +975,16 @@ class TeeIO(io.StringIO):
             except OSError as e:
                 logger.warning("Could not close python spill file: %s", e)
 
+    @property
+    def ended(self) -> bool:
+        return self._scope is not None and self._scope.ended
+
     def write(self, s):
 
         self.original_stream.write(s)
         self.original_stream.flush()  # Ensure immediate display
+        if self._scope is not None and not self._scope.includes_current_thread():
+            return len(s)
         # Stop buffering once the cap is reached to avoid unbounded memory growth,
         # but keep the part of a crossing write that still fits.
         n_chars = len(s)
@@ -981,16 +1041,40 @@ class TeeIO(io.StringIO):
             head = _decode_slice(head[:-excess]).encode("utf-8", errors="surrogatepass")
 
 
+def _uninstalled(current: Any, capture: TeeIO) -> Any:
+    """The stream to install once ``capture`` has ended.
+
+    Captures of two threads may overlap and end in any order: one still running
+    on top stays, and ended ones below are skipped.
+    """
+    if isinstance(current, TeeIO) and not current.ended:
+        return current
+    stream = capture.original_stream
+    while isinstance(stream, TeeIO) and stream.ended:
+        stream = stream.original_stream
+    return stream
+
+
 @contextmanager
 def capture_and_display():
-    stdout_capture = TeeIO(sys.stdout, "stdout")
-    stderr_capture = TeeIO(sys.stderr, "stderr")
-    old_stdout, old_stderr = sys.stdout, sys.stderr
-    sys.stdout, sys.stderr = stdout_capture, stderr_capture
+    """Capture what this thread, and the threads it starts, print meanwhile."""
+    _hook_thread_start()
+    scope = _OutputScope()
+    thread = threading.current_thread()
+    outer_scope = getattr(thread, _SCOPE_ATTR, None)
+    with _capture_lock:
+        stdout_capture = TeeIO(sys.stdout, "stdout", scope)
+        stderr_capture = TeeIO(sys.stderr, "stderr", scope)
+        sys.stdout, sys.stderr = stdout_capture, stderr_capture
+    setattr(thread, _SCOPE_ATTR, scope)
     try:
         yield stdout_capture, stderr_capture
     finally:
-        sys.stdout, sys.stderr = old_stdout, old_stderr
+        setattr(thread, _SCOPE_ATTR, outer_scope)
+        with _capture_lock:
+            scope.ended = True
+            sys.stdout = _uninstalled(sys.stdout, stdout_capture)
+            sys.stderr = _uninstalled(sys.stderr, stderr_capture)
         stdout_capture.finish()
         stderr_capture.finish()
 
