@@ -1,5 +1,6 @@
 """The model must not report a result it did not get."""
 
+import importlib
 from typing import Any, cast
 
 import pytest
@@ -436,8 +437,10 @@ def test_chat_loop_takes_one_correction_step(
         else:
             yield from trigger_hook(kind, *args, **kwargs)
 
-    monkeypatch.setattr("gptme.chat.trigger_hook", trigger)
-    monkeypatch.setattr("gptme.chat.reply", reply)
+    # "gptme.chat" is also the name of a function, if another test imported that first.
+    chat_module = importlib.import_module("gptme.chat")
+    monkeypatch.setattr(chat_module, "trigger_hook", trigger)
+    monkeypatch.setattr(chat_module, "reply", reply)
     manager = LogManager(logdir=tmp_path / "log", lock=False)
     manager.append(Message("user", "Run the tests.", quiet=True))
     token = _current_log_var.set(manager)
