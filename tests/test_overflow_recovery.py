@@ -840,6 +840,36 @@ def test_window_smaller_than_the_instructions_says_what_helps(
     assert len(hints) == told
 
 
+@pytest.mark.parametrize(
+    ("base_url", "own"),
+    [
+        ("http://localhost:8080/v1", True),
+        ("http://127.0.0.1:8080/v1", True),
+        ("http://[::1]:8080/v1", True),
+        ("http://192.168.1.20:8080/v1", True),
+        ("http://gpu-box:8080/v1", True),
+        ("http://gpu-box.local:8080/v1", True),
+        ("https://llm.example.com/v1", False),
+        ("https://8.8.8.8/v1", False),
+        ("not a url", False),
+    ],
+)
+def test_window_hint_only_for_custom_providers_on_the_own_network(
+    monkeypatch, caplog, base_url, own
+):
+    """Whoever uses a hosted gateway can't change its context window."""
+    from gptme.config import get_config
+    from gptme.config.models import ProviderConfig
+    from gptme.tools.autocompact.recovery import _still_too_long
+
+    provider = ProviderConfig(name="mygateway", base_url=base_url)
+    monkeypatch.setattr(get_config().user, "providers", [provider])
+    error = overflow()
+    with caplog.at_level("WARNING", logger="gptme.tools.autocompact.recovery"):
+        assert _still_too_long(error, "mygateway/my-model") is error
+    assert ("context window of 32768" in caplog.text) == own
+
+
 def test_many_context_rejections_are_bounded_to_eight_retries(
     tmp_path, monkeypatch, caplog
 ):
@@ -866,7 +896,10 @@ def test_many_context_rejections_are_bounded_to_eight_retries(
         "gptme.tools.autocompact.recovery.compact_for_overflow",
         lambda active: active.log.messages,
     )
-    with pytest.raises(httpx.HTTPStatusError):
+    with (
+        caplog.at_level("WARNING", logger="gptme.tools.autocompact.recovery"),
+        pytest.raises(httpx.HTTPStatusError),
+    ):
         recover_reply(manager, messages, "local/llama3.1:8b", generate, lambda m: m)
     assert len(calls) == 9
     # Older messages remain at the retry limit, so no window advice.

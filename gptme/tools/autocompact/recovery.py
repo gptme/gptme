@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 from ...message import len_tokens
 from .config import _get_keep_head
@@ -138,6 +140,29 @@ def _drop_to_retry_target(messages: list[Message], model: str) -> list[Message]:
     return messages
 
 
+def _is_own_server(provider: str) -> bool:
+    """Whether the user probably runs this model server, going by its address.
+
+    A custom provider can also be a hosted gateway, whose window they can't change.
+    """
+    from ...llm.models.resolution import _get_custom_provider_config
+
+    if provider == "local":
+        return True
+    config = _get_custom_provider_config(provider)
+    if config is None:
+        return False
+    try:
+        host = urlsplit(config.base_url).hostname or ""
+    except ValueError:
+        return False
+    try:
+        return ipaddress.ip_address(host).is_private
+    except ValueError:
+        # Names from the local network: "localhost", "gpu-box", "gpu-box.local"
+        return bool(host) and ("." not in host or host.endswith(".local"))
+
+
 def _still_too_long(error: Exception, model: str) -> Exception:
     """Say what helps when nothing is left to leave out; returns the error to raise.
 
@@ -145,10 +170,8 @@ def _still_too_long(error: Exception, model: str) -> Exception:
     gptme's first message can exceed a small one all by itself.
     """
     from ...llm import get_provider_from_model
-    from ...llm.models import is_custom_provider
 
-    provider = get_provider_from_model(model)
-    if provider == "local" or is_custom_provider(provider):
+    if _is_own_server(get_provider_from_model(model)):
         logger.warning(
             "This is too long for the model, even without the older messages. "
             "gptme's own instructions take about 11000 tokens with the usual tools, so "
