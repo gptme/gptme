@@ -149,14 +149,12 @@ export function shouldSkipHostedLoopbackAutoConnect(
   }
 }
 
-/** The server answered (or the browser refused), so the same probe fails again. */
+/**
+ * The server answered (or the browser refused), so the same probe fails again.
+ * Not a reply that isn't from gptme: a Wi-Fi sign-in page or a proxy goes away.
+ */
 const isPermanentFailure = (probe: ConnectionProbeResult | null): boolean =>
-  !!probe &&
-  !probe.ok &&
-  (probe.reason === 'cors' ||
-    probe.reason === 'parse_error' ||
-    probe.status === 401 ||
-    probe.status === 403);
+  !!probe && !probe.ok && (probe.reason === 'cors' || probe.status === 401 || probe.status === 403);
 
 const probeFailureMessage = (probe: ConnectionProbeResult | null): string => {
   const message = 'Could not connect to gptme instance.';
@@ -539,7 +537,7 @@ export function ApiProvider({
       }
       // A 401 means the server is up and asking for a token. Retrying the same
       // unauthenticated probe will never recover; the user has to paste it. A 403
-      // or a reply that isn't from gptme won't recover by itself either.
+      // won't recover by itself either.
       if (lastResult && !lastResult.ok && isPermanentFailure(lastResult)) {
         console.log('[ApiContext] Permanent failure — stopping auto-connect:', lastResult.message);
         stopAutoConnect();

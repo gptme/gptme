@@ -661,7 +661,6 @@ describe('ApiProvider mobile auto-connect', () => {
 
   it.each([
     ['a 403', { reason: 'http_error', status: 403, message: 'HTTP 403' }, 1],
-    ['a non-gptme reply', { reason: 'parse_error', message: 'Not JSON' }, 1],
     ['a 401', { reason: 'http_error', status: 401, message: 'HTTP 401' }, 0], // token prompt
   ] as const)('on page load %s stops the retries', async (_, failure, toasts) => {
     setActiveServerBaseUrl('https://bob.example.com');
@@ -700,7 +699,10 @@ describe('ApiProvider mobile auto-connect', () => {
     expect(toastText).toContain(window.location.origin);
   });
 
-  it('keeps retrying on transient network failures', async () => {
+  it.each([
+    ['network failures', { reason: 'network', message: 'Could not reach server' }],
+    ["a page that isn't from gptme", { reason: 'parse_error', message: 'Not JSON' }], // Wi-Fi sign-in
+  ] as const)('keeps retrying on %s', async (_, failure) => {
     setActiveServerBaseUrl('https://bob.example.com');
 
     // Generic network failure (server starting up, transient connectivity)
@@ -709,8 +711,7 @@ describe('ApiProvider mobile auto-connect', () => {
       lastConnectionResult$.set({
         ok: false,
         url: 'https://bob.example.com',
-        reason: 'network',
-        message: 'Could not reach server',
+        ...failure,
       });
       return false;
     });
@@ -728,6 +729,7 @@ describe('ApiProvider mobile auto-connect', () => {
       },
       { timeout: 2000 }
     );
+    expect(mockToastError).not.toHaveBeenCalled();
   });
 
   it('manual retry during auto-connect probes now and keeps the remaining retries', async () => {
@@ -1278,7 +1280,6 @@ describe('ApiProvider auth code exchange', () => {
 
   it.each([
     ['403', { reason: 'http_error', status: 403, message: 'HTTP 403' }, '403 Forbidden'],
-    ['a non-gptme server', { reason: 'parse_error', message: 'Not JSON' }, 'really a gptme server'],
   ] as const)(
     'reports %s after the exchange at once, without retrying',
     async (_, failure, text) => {
