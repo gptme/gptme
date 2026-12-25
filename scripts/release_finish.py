@@ -86,9 +86,14 @@ def newer_stable_is_latest(tag: str, latest_tag: str | None) -> bool:
 
 
 def run_gh(*args: str, check: bool = True) -> str:
-    result = subprocess.run(
-        ["gh", *args], capture_output=True, text=True, check=False, timeout=120
-    )
+    try:
+        result = subprocess.run(
+            ["gh", *args], capture_output=True, text=True, check=False, timeout=120
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"gh {' '.join(args)}: timed out after {exc.timeout} s"
+        ) from exc
     if check and result.returncode != 0:
         raise RuntimeError(f"gh {' '.join(args)}: {result.stderr.strip()}")
     return result.stdout
@@ -133,17 +138,56 @@ def format_missing(miss: dict[str, list[str]]) -> str:
     return "; ".join(f"{s}: {', '.join(f)}" for s, f in miss.items())
 
 
-def mark_latest(tag: str, rel: dict, gh: Callable[..., str]) -> str:
+class PromoteFailed(RuntimeError):
+    """gh could not tell what is latest or could not change it, after retries."""
+
+
+# What `gh release view` says when the repository has no latest release at all.
+_NO_LATEST = ("release not found", "no releases found")
+
+
+def latest_tag(gh: Callable[..., str]) -> str | None:
+    """The tag that is latest now; None only when there is genuinely none.
+
+    Any other failure (rate limit, timeout, a body that is not JSON) must not
+    read as "no latest release", or an older release could take latest over a
+    newer one because of a transient error.
+    """
+    try:
+        return json.loads(gh("release", "view", "--json", "tagName")).get("tagName")
+    except RuntimeError as exc:
+        if any(m in str(exc).lower() for m in _NO_LATEST):
+            return None
+        raise
+    except ValueError as exc:
+        raise RuntimeError(f"latest release is not readable: {exc}") from exc
+
+
+def mark_latest(
+    tag: str,
+    rel: dict,
+    gh: Callable[..., str],
+    *,
+    sleep: Callable[[float], None] = time.sleep,
+    tries: int = 3,
+    pause_seconds: float = 30.0,
+) -> str:
     if rel["isPrerelease"] or rel["isDraft"]:
         return "prerelease or draft: never latest"
-    try:
-        current = json.loads(gh("release", "view", "--json", "tagName")).get("tagName")
-    except (RuntimeError, ValueError):
-        current = None  # no latest release yet
-    if newer_stable_is_latest(tag, current):
-        return f"{current} is newer and already latest: left as it is"
-    gh("release", "edit", tag, "--latest")
-    return "marked latest"
+    last: RuntimeError | None = None
+    for i in range(tries):
+        if i:
+            sleep(pause_seconds)
+        try:
+            current = latest_tag(gh)
+            if newer_stable_is_latest(tag, current):
+                return f"{current} is newer and already latest: left as it is"
+            gh("release", "edit", tag, "--latest")
+            return "marked latest"
+        except RuntimeError as exc:
+            print(f"::warning::marking {tag} latest, try {i + 1}/{tries}: {exc}")
+            last = exc
+    raise PromoteFailed(f"{tag} could not be marked latest: {last}")
 
 
 def retry_macos(tag: str, attempt: int, gh: Callable[..., str]) -> bool:
@@ -169,18 +213,21 @@ def retry_macos(tag: str, attempt: int, gh: Callable[..., str]) -> bool:
 
 
 def open_issue(
-    tag: str, miss: dict[str, list[str]], promoted: bool, gh: Callable[..., str]
+    tag: str,
+    miss: dict[str, list[str]],
+    outcome: str,
+    gh: Callable[..., str],
+    *,
+    title_tail: str,
 ) -> None:
-    title = (
-        f"Release {tag} was made latest without all of its files"
-        if promoted
-        else f"Release {tag} is not latest: its files are missing"
-    )
-    outcome = (
-        "so it was made latest with what there is"
-        if promoted
-        else "and latest.json names no desktop system, so it was NOT made latest "
-        "(the previous release stays latest)"
+    """One issue per release: a rerun with a new outcome comments on it."""
+    title = f"Release {tag} {title_tail}"
+    body = (
+        f"{tag} stayed incomplete past the wait limit, {outcome}.\n\n"
+        f"Missing: {format_missing(miss) or 'nothing found (see the run log)'}\n\n"
+        "A missing macOS installer is repaired with `gh workflow run tauri.yml "
+        f"--ref master -f tag={tag} -f macos_only=true`. When everything is "
+        f"there: `gh release edit {tag} --latest`."
     )
     try:
         found = json.loads(
@@ -190,27 +237,50 @@ def open_issue(
                 "--state",
                 "open",
                 "--search",
-                f'"{title}" in:title',
+                f'"Release {tag}" in:title',
                 "--json",
-                "number",
+                "number,title",
             )
         )
-        if found:
-            return
-        gh(
-            "issue",
-            "create",
-            "--title",
-            title,
-            "--body",
-            f"{tag} stayed incomplete past the wait limit, {outcome}.\n\n"
-            f"Missing: {format_missing(miss)}\n\n"
-            "A missing macOS installer is repaired with `gh workflow run tauri.yml "
-            f"--ref master -f tag={tag} -f macos_only=true`. When everything is "
-            f"there: `gh release edit {tag} --latest`.",
-        )
-    except RuntimeError as exc:
+        # Search is fuzzy (v0.40.1 also finds v0.40.10): keep this tag's own.
+        mine = [
+            i for i in found if str(i.get("title", "")).startswith(f"Release {tag} ")
+        ]
+        if not mine:
+            gh("issue", "create", "--title", title, "--body", body)
+        elif all(i["title"] != title for i in mine):
+            # The outcome changed since the issue was opened (e.g. it was not
+            # latest, then a rerun promoted it): say so on the same issue.
+            gh("issue", "comment", str(mine[0]["number"]), "--body", body)
+    except (RuntimeError, ValueError, KeyError) as exc:
         print(f"::warning::could not open the issue: {exc}")
+
+
+LEFT_ALONE = "latest.json names no desktop system, so it was NOT made latest (the previous release stays latest)"
+
+
+def give_up(
+    tag: str,
+    snap: Snapshot,
+    max_wait_hours: float,
+    gh: Callable[..., str],
+    sleep: Callable[[float], None],
+) -> int:
+    lacks = format_missing(snap.miss)
+    if snap.updater_ok:
+        outcome = f"{mark_latest(tag, snap.rel, gh, sleep=sleep)} without them"
+        issue_outcome = "so it was made latest with what there is"
+        title_tail = "was made latest without all of its files"
+    else:
+        outcome = "left as it is: latest.json names no desktop system"
+        issue_outcome = f"and {LEFT_ALONE}"
+        title_tail = "is not latest: its files are missing"
+    print(f"::error::{tag} still lacks {lacks} after {max_wait_hours:g} h; {outcome}")
+    open_issue(tag, snap.miss, issue_outcome, gh, title_tail=title_tail)
+    return 1
+
+
+READ_ERRORS = (RuntimeError, ValueError, KeyError)
 
 
 def finish(
@@ -225,9 +295,67 @@ def finish(
     poll_seconds: float = 300.0,
     sleep: Callable[[float], None] = time.sleep,
 ) -> int:
-    snap = snapshot(tag, gh)
+    snap: Snapshot | None = None
+    try:
+        snap = _first_snapshot(tag, gh, sleep)
+        return _finish(
+            tag, snap, gh, attempt, max_attempts, max_wait_hours, checks_passed,
+            wait, poll_seconds, sleep,
+        )  # fmt: skip
+    except PromoteFailed as exc:
+        # The release is complete (or past its deadline) but gh would not take
+        # the edit: the previous release stays latest, so a person must hear.
+        print(f"::error::{exc}")
+        open_issue(
+            tag,
+            snap.miss if snap else {},
+            f"and gh could not make it latest ({exc})",
+            gh,
+            title_tail="is not latest: the release job could not mark it",
+        )
+        return 1
+    except READ_ERRORS as exc:
+        print(f"::error::{tag}: the release could not be read: {exc}")
+        open_issue(
+            tag,
+            {},
+            f"and the release job could not read it ({exc})",
+            gh,
+            title_tail="is not latest: the release job could not read it",
+        )
+        return 1
+
+
+def _first_snapshot(
+    tag: str, gh: Callable[..., str], sleep: Callable[[float], None]
+) -> Snapshot:
+    for i in range(3):
+        try:
+            return snapshot(tag, gh)
+        except READ_ERRORS as exc:
+            print(f"::warning::reading {tag}, try {i + 1}/3: {exc}")
+            if i == 2:
+                raise
+            sleep(30.0)
+    raise AssertionError("unreachable")
+
+
+def _finish(
+    tag: str,
+    snap: Snapshot,
+    gh: Callable[..., str],
+    attempt: int,
+    max_attempts: int,
+    max_wait_hours: float,
+    checks_passed: bool,
+    wait: bool,
+    poll_seconds: float,
+    sleep: Callable[[float], None],
+) -> int:
     if not snap.miss:
-        print(f"{tag}: every file is there; {mark_latest(tag, snap.rel, gh)}")
+        print(
+            f"{tag}: every file is there; {mark_latest(tag, snap.rel, gh, sleep=sleep)}"
+        )
         return 0
     print(f"{tag}: missing after {snap.age:.1f} h: {format_missing(snap.miss)}")
     if not checks_passed:
@@ -247,19 +375,21 @@ def finish(
 
     while snap.age < max_wait_hours:
         sleep(poll_seconds)
-        snap = snapshot(tag, gh)
+        try:
+            snap = snapshot(tag, gh)
+        except READ_ERRORS as exc:
+            # One API blip must not end a three-hour wait: keep the last
+            # reading, count the time, ask again.
+            print(f"::warning::reading {tag} failed, will ask again: {exc}")
+            snap = snap._replace(age=snap.age + poll_seconds / 3600)
+            continue
         if not snap.miss:
-            print(f"{tag}: every file is there; {mark_latest(tag, snap.rel, gh)}")
+            print(
+                f"{tag}: every file is there; {mark_latest(tag, snap.rel, gh, sleep=sleep)}"
+            )
             return 0
 
-    lacks = format_missing(snap.miss)
-    if snap.updater_ok:
-        outcome = f"{mark_latest(tag, snap.rel, gh)} without them"
-    else:
-        outcome = "left as it is: latest.json names no desktop system"
-    print(f"::error::{tag} still lacks {lacks} after {max_wait_hours:g} h; {outcome}")
-    open_issue(tag, snap.miss, snap.updater_ok, gh)
-    return 1
+    return give_up(tag, snap, max_wait_hours, gh, sleep)
 
 
 def main(argv: list[str] | None = None) -> int:

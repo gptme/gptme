@@ -113,9 +113,17 @@ class FakeGh:
         self.manifest = MANIFEST_ALL if manifest is None else manifest
         self.calls: list[tuple[str, ...]] = []
         self.issues: list[str] = []
+        self.comments: list[str] = []
+        # gh calls that fail this many times before they work: (prefix) -> count
+        self.flaky: dict[tuple[str, ...], int] = {}
+        self.flaky_error = "HTTP 502: Bad Gateway"
 
     def __call__(self, *args: str, check: bool = True) -> str:
         self.calls.append(args)
+        for prefix, left in self.flaky.items():
+            if args[: len(prefix)] == prefix and left:
+                self.flaky[prefix] = left - 1
+                raise RuntimeError(f"gh {' '.join(args)}: {self.flaky_error}")
         if args[:2] == ("release", "view") and len(args) > 3 and args[2] == TAG:
             created = datetime.now(timezone.utc) - timedelta(hours=self.age_hours)
             return json.dumps(
@@ -136,7 +144,12 @@ class FakeGh:
             self.latest = args[2]
             return ""
         if args[:2] == ("issue", "list"):
-            return json.dumps([{"number": 1}] if self.issues else [])
+            return json.dumps(
+                [{"number": i + 1, "title": t} for i, t in enumerate(self.issues)]
+            )
+        if args[:2] == ("issue", "comment"):
+            self.comments.append(args[2])
+            return ""
         if args[:2] == ("issue", "create"):
             self.issues.append(args[args.index("--title") + 1])
             return ""
@@ -234,9 +247,27 @@ def test_a_release_with_no_installers_is_not_made_latest_after_three_hours() -> 
 
 def test_an_open_issue_is_not_opened_twice() -> None:
     gh = FakeGh(without("aarch64"), age_hours=3.5)
-    gh.issues.append("already there")
+    gh.issues.append(f"Release {TAG} was made latest without all of its files")
     assert rf.finish(TAG, gh=gh, checks_passed=True) == 1
-    assert gh.issues == ["already there"]
+    assert len(gh.issues) == 1
+    assert not gh.comments  # same outcome as the open issue: nothing to add
+
+
+def test_a_rerun_with_a_new_outcome_comments_on_the_issue_instead_of_a_second() -> None:
+    """First run: no latest.json, not promoted. Rerun: latest.json there, still no Mac."""
+    gh = FakeGh(without("aarch64"), age_hours=3.5)
+    gh.issues.append(f"Release {TAG} is not latest: its files are missing")
+    assert rf.finish(TAG, gh=gh, checks_passed=True) == 1
+    assert gh.latest == TAG  # this time promoted, so the old title is wrong
+    assert len(gh.issues) == 1
+    assert gh.comments == ["1"]
+
+
+def test_an_issue_of_a_longer_tag_does_not_count_as_this_tags_issue() -> None:
+    gh = FakeGh(without("aarch64"), age_hours=3.5)
+    gh.issues.append("Release v0.40.20 is not latest: its files are missing")
+    assert rf.finish(TAG, gh=gh, checks_passed=True) == 1
+    assert len(gh.issues) == 2 and not gh.comments
 
 
 def test_a_recovery_run_does_not_wait_or_give_up() -> None:
@@ -259,6 +290,80 @@ def test_a_recovery_of_an_old_release_does_not_take_latest_from_a_newer_one() ->
     gh = FakeGh(FULL, latest="v0.41.0")
     assert rf.finish(TAG, gh=gh, wait=False) == 0
     assert gh.latest == "v0.41.0"
+
+
+def test_one_api_error_does_not_end_the_three_hour_wait() -> None:
+    """gh fails once in the middle of the wait; the files then arrive."""
+    gh = FakeGh(without("aarch64"))
+    gh.flaky[("release", "view", TAG)] = 0
+    ticks: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        ticks.append(seconds)
+        if len(ticks) == 1:
+            gh.flaky[("release", "view", TAG)] = 1  # the next poll fails
+        else:
+            gh.names = FULL
+
+    assert rf.finish(TAG, gh=gh, checks_passed=True, sleep=sleep) == 0
+    assert len(ticks) == 2
+    assert gh.latest == TAG
+    assert not gh.issues
+
+
+def test_api_errors_through_the_deadline_still_end_in_a_give_up_and_an_issue() -> None:
+    gh = FakeGh(without("aarch64"), age_hours=2.9)
+    seen = {"n": 0}
+
+    def sleep(seconds: float) -> None:
+        seen["n"] += 1
+        gh.flaky[("release", "view", TAG)] = 99  # every poll fails from here on
+
+    assert rf.finish(TAG, gh=gh, checks_passed=True, sleep=sleep, poll_seconds=900) == 1
+    assert seen["n"] <= 2  # the age advances even when a poll fails
+    assert len(gh.issues) == 1
+
+
+def test_an_unreadable_release_at_the_start_opens_an_issue_and_fails() -> None:
+    gh = FakeGh(FULL)
+    gh.flaky[("release", "view", TAG)] = 99
+    assert rf.finish(TAG, gh=gh, checks_passed=True, sleep=lambda s: None) == 1
+    assert not gh.ran("release", "edit")
+    assert "could not read" in gh.issues[0]
+
+
+def test_a_failed_latest_lookup_does_not_let_an_older_release_take_latest() -> None:
+    """The recovery of v0.40.2 while v0.41.0 is latest, and the lookup keeps failing."""
+    gh = FakeGh(FULL, latest="v0.41.0")
+    gh.flaky[("release", "view", "--json")] = 99
+    assert rf.finish(TAG, gh=gh, wait=False, sleep=lambda s: None) == 1
+    assert not gh.ran("release", "edit")
+    assert gh.latest == "v0.41.0"
+    assert "could not mark it" in gh.issues[0]
+
+
+def test_a_latest_lookup_that_fails_once_is_asked_again() -> None:
+    gh = FakeGh(FULL, latest="v0.41.0")
+    gh.flaky[("release", "view", "--json")] = 1
+    assert rf.finish(TAG, gh=gh, wait=False, sleep=lambda s: None) == 0
+    assert gh.latest == "v0.41.0"  # still the newer one: the retry read it
+
+
+def test_a_repository_without_any_latest_release_takes_this_one() -> None:
+    gh = FakeGh(FULL, latest=None)
+    assert rf.finish(TAG, gh=gh, wait=False) == 0
+    assert gh.latest == TAG
+
+
+def test_a_gh_timeout_is_a_runtime_error_not_a_crash(monkeypatch) -> None:
+    import subprocess
+
+    def boom(*a, **k):
+        raise subprocess.TimeoutExpired(cmd="gh", timeout=120)
+
+    monkeypatch.setattr(rf.subprocess, "run", boom)
+    with pytest.raises(RuntimeError, match="timed out"):
+        rf.run_gh("release", "view")
 
 
 WORKFLOW = yaml.safe_load((ROOT / ".github/workflows/tauri.yml").read_text())
