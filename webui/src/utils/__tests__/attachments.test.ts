@@ -1,5 +1,5 @@
 import { toast } from '@/components/ui/use-toast';
-import { fittingFiles, MAX_ATTACHMENT_BYTES, withoutFolders } from '../attachments';
+import { acceptFiles, droppedFolders, MAX_FILE_BYTES } from '../attachments';
 
 jest.mock('@/components/ui/use-toast', () => ({ toast: jest.fn() }));
 
@@ -12,6 +12,12 @@ function sized(name: string, size: number): File {
   return file;
 }
 
+/**
+ * Names of the files. `toEqual` on the files themselves cannot tell one `File`
+ * from another, so it would pass even if the wrong one was kept.
+ */
+const names = (files: Iterable<File>) => Array.from(files, (file) => file.name);
+
 /** What a drop hands over: `files` and the matching `items`, folders marked. */
 function drop(entries: { file: File; isDirectory?: boolean }[]): DataTransfer {
   return {
@@ -23,62 +29,59 @@ function drop(entries: { file: File; isDirectory?: boolean }[]): DataTransfer {
   } as unknown as DataTransfer;
 }
 
+const notice = () => jest.mocked(toast).mock.calls[0][0].description;
+
 beforeEach(() => jest.mocked(toast).mockClear());
 
-describe('withoutFolders', () => {
-  it('leaves a dropped folder out and says what to do instead', () => {
-    const note = new File(['a'], 'note.txt');
-    const folder = new File([], 'project');
-
-    expect(withoutFolders(drop([{ file: folder, isDirectory: true }, { file: note }]))).toEqual([
-      note,
+describe('droppedFolders', () => {
+  it('picks out the folders among the dropped items', () => {
+    const data = drop([
+      { file: new File([], 'project'), isDirectory: true },
+      { file: new File(['a'], 'note.txt') },
     ]);
-    expect(toast).toHaveBeenCalledWith(
-      expect.objectContaining({ description: expect.stringContaining('"project" as a ZIP') })
-    );
+
+    expect(names(droppedFolders(data))).toEqual(['project']);
   });
 
-  it('keeps plain files without a message', () => {
-    const note = new File(['a'], 'note.txt');
+  it('finds none where the browser has no entry API', () => {
+    const data = { files: [new File(['a'], 'note.txt')] } as unknown as DataTransfer;
 
-    expect(withoutFolders(drop([{ file: note }]))).toEqual([note]);
-    expect(toast).not.toHaveBeenCalled();
-  });
-
-  it('keeps the files where the browser has no entry API', () => {
-    const note = new File(['a'], 'note.txt');
-
-    expect(withoutFolders({ files: [note] } as unknown as DataTransfer)).toEqual([note]);
+    expect(droppedFolders(data).size).toBe(0);
   });
 });
 
-describe('fittingFiles', () => {
+describe('acceptFiles', () => {
   it('keeps files up to the limit without a message', () => {
-    const file = sized('exactly.bin', MAX_ATTACHMENT_BYTES);
+    const file = sized('exactly.bin', MAX_FILE_BYTES);
 
-    expect(fittingFiles([file], [])).toEqual([file]);
+    expect(names(acceptFiles([file], []))).toEqual(['exactly.bin']);
     expect(toast).not.toHaveBeenCalled();
   });
 
   it('names the file and the limit when a file is too large', () => {
-    const small = sized('small.txt', 10);
-    const large = sized('video.mov', 500 * MB);
+    const files = [sized('video.mov', 80 * MB), sized('small.txt', 10)];
 
-    expect(fittingFiles([large, small], [])).toEqual([small]);
-    expect(toast).toHaveBeenCalledWith(
-      expect.objectContaining({
-        description:
-          '"video.mov" (500 MB) was left out: one message carries at most 255 MB of files.',
-      })
-    );
+    expect(names(acceptFiles(files, []))).toEqual(['small.txt']);
+    expect(notice()).toBe('A file can be at most 50 MB ("video.mov").');
   });
 
   it('counts the files already attached, since they travel in the same request', () => {
-    const attached = [{ file: sized('first.zip', 200 * MB) }, {}];
+    const attached = [...Array(5)].map(() => ({ file: sized('part.bin', 50 * MB) }));
 
-    expect(fittingFiles([sized('second.zip', 80 * MB)], attached)).toEqual([]);
-    expect(toast).toHaveBeenCalledWith(
-      expect.objectContaining({ description: expect.stringContaining('"second.zip" (80 MB)') })
+    expect(names(acceptFiles([sized('sixth.bin', 6 * MB)], [...attached, {}]))).toEqual([]);
+    expect(notice()).toBe('One message carries at most 255 MB of files ("sixth.bin").');
+  });
+
+  it('says every reason in one notice, since a second one would replace it', () => {
+    const folder = new File([], 'project');
+    const files = [folder, sized('.env', 1), sized('a.mov', 60 * MB), sized('b.mov', 60 * MB)];
+
+    expect(names(acceptFiles(files, [], new Set([folder])))).toEqual([]);
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(notice()).toBe(
+      'Folders cannot be attached: pack it as a ZIP file instead ("project"). ' +
+        'Hidden files (names starting with a dot) cannot be attached (".env"). ' +
+        'A file can be at most 50 MB ("a.mov" and 1 more).'
     );
   });
 });

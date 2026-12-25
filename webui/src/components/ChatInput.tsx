@@ -65,7 +65,7 @@ import { WorkspaceSelector } from '@/components/WorkspaceSelector';
 import type { WorkspaceProject, Agent } from '@/utils/workspaceUtils';
 import { useModels } from '@/hooks/useModels';
 import { useToast } from '@/components/ui/use-toast';
-import { fittingFiles, withoutFolders } from '@/utils/attachments';
+import { acceptFiles, droppedFolders } from '@/utils/attachments';
 import { useAgents } from '@/hooks/useAgents';
 import { useFileAutocomplete } from '@/hooks/useFileAutocomplete';
 import { FileAutocomplete } from '@/components/FileAutocomplete';
@@ -923,9 +923,9 @@ export const ChatInput: FC<Props> = ({
   }, [editMode, editFileKey, replaceAttachedFiles]);
 
   // Always buffer files locally — upload happens on send, not on attach
-  const attachFiles = useCallback((files: FileList | File[]) => {
+  const attachFiles = useCallback((files: FileList | File[], folders?: Set<File>) => {
     if (uploadInFlight.current) return;
-    const fileArray = fittingFiles(Array.from(files), attachedFilesRef.current);
+    const fileArray = acceptFiles(Array.from(files), attachedFilesRef.current, folders);
     if (fileArray.length === 0) return;
     setAttachedFiles((prev) => [
       ...prev,
@@ -970,7 +970,7 @@ export const ChatInput: FC<Props> = ({
       e.preventDefault();
       e.stopPropagation();
       setIsDragOver(false);
-      attachFiles(withoutFolders(e.dataTransfer));
+      attachFiles(e.dataTransfer.files, droppedFolders(e.dataTransfer));
     },
     [attachFiles]
   );
