@@ -3788,6 +3788,36 @@ class TestPromptToolCallOutcomes:
         statuses = [status for _, status in self._tool_events(agent)]
         assert statuses == ["in_progress", "completed"] * 2
 
+    def test_output_of_a_call_never_reported_still_reaches_the_client(
+        self, monkeypatch
+    ):
+        """No report reached the client, so no update carries the output: it must
+        arrive as chat text instead of being dropped."""
+        agent = self._setup(monkeypatch, ["```okay\nfirst\n```", "All done."])
+        from gptme.message import Message
+        from gptme.tools.base import ToolSpec
+
+        spec = ToolSpec(
+            name="okay",
+            desc="",
+            execute=lambda code, args, kwargs: Message("system", "ran first"),
+            block_types=["okay"],
+        )
+        monkeypatch.setattr("gptme.tools.get_tool", {"okay": spec}.get)
+        monkeypatch.setattr("gptme.tools.get_tool_for_langtag", {"okay": spec}.get)
+
+        async def stalled(session_id, tool_call):
+            raise TimeoutError
+
+        monkeypatch.setattr(agent, "_report_tool_call", stalled)
+        _run(agent.prompt(prompt=[{"type": "text", "text": "go"}], session_id="s1"))
+
+        texts = [
+            getattr(getattr(c.kwargs["update"], "content", None), "text", "") or ""
+            for c in agent._conn.session_update.call_args_list
+        ]
+        assert any("ran first" in text for text in texts)
+
     def test_failed_call_is_settled_once_before_the_next_call_runs(self, monkeypatch):
         """A raising call is failed early; the end-of-step settle must not redo it."""
         agent = self._setup(

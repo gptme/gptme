@@ -246,3 +246,27 @@ def test_refused_tool_is_reported_once(agent, tmp_path, monkeypatch):
     assert (
         str(agent._conn.session_update.call_args_list).count("Permission denied") == 1
     )
+
+
+def test_prompt_while_stop_closes_the_session_waits(agent, chat, tmp_path):
+    """cancel() holds the load lock while it closes MCP servers: a prompt sent
+    meanwhile waits for it instead of answering with an empty `cancelled`."""
+
+    async def scenario():
+        sid = (await agent.new_session(cwd=str(tmp_path), mcp_servers=[])).session_id
+        await _prompt(agent, sid, "first")
+        await agent.cancel(session_id=sid)
+        assert sid in agent._stopped_sessions
+
+        lock = agent._session_load_locks.setdefault(sid, asyncio.Lock())
+        await lock.acquire()
+        agent._closing_sessions.add(sid)
+        task = asyncio.create_task(_prompt(agent, sid, "next"))
+        await asyncio.sleep(0.3)
+        assert not task.done()
+        agent._closing_sessions.discard(sid)
+        lock.release()
+        return await asyncio.wait_for(task, 5)
+
+    assert asyncio.run(scenario()).stop_reason == "end_turn"
+    assert chat.seen[-1] == ["first", "next"]

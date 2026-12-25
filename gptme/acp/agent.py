@@ -1470,7 +1470,13 @@ class GptmeAgent:
             )
 
         load_lock = self._session_load_locks.get(session_id)
-        if load_lock is not None and load_lock.locked():
+        # A stopped session's prompt waits in reopen() for cancel() to finish,
+        # which holds this lock while it closes MCP servers.
+        if (
+            load_lock is not None
+            and load_lock.locked()
+            and session_id not in self._stopped_sessions
+        ):
             _PromptResponse = _check_acp_import(PromptResponse, "PromptResponse")
             return _PromptResponse(stop_reason="cancelled")
 
@@ -1672,8 +1678,11 @@ class GptmeAgent:
                 ) and (now - last_attempt[0]) >= FLUSH_INTERVAL:
                     _flush_batch()
 
-            def _send_from_worker(send: Callable[[], Awaitable[None]]) -> None:
-                """Send an ACP update from the executor thread, bounded so a stalled client cannot hang the turn."""
+            def _send_from_worker(send: Callable[[], Awaitable[None]]) -> bool:
+                """Send an ACP update from the executor thread, bounded so a stalled client cannot hang the turn.
+
+                Returns False when the send failed or timed out.
+                """
                 future = asyncio.run_coroutine_threadsafe(
                     turn.send_unless_cancelled(send), loop
                 )
@@ -1682,10 +1691,14 @@ class GptmeAgent:
                 except Exception:
                     future.cancel()
                     logger.debug("Failed to send tool call update", exc_info=True)
+                    return False
+                return True
 
             # Tool calls of the current step, keyed by their position among the
             # calls of the assistant message (execute_msg's call_index).
             step_tool_calls: dict[int, str] = {}
+            # Calls whose first report reached the client.
+            reported_calls: set[str] = set()
             # Messages yielded so far by the current step.
             step_msgs: list[Message] = []
             turn = _AcpTurn(
@@ -1720,9 +1733,10 @@ class GptmeAgent:
                 )
                 step_tool_calls[index] = tool_call.tool_call_id
                 turn.calls.append((tool_use, tool_call.tool_call_id))
-                _send_from_worker(
+                if _send_from_worker(
                     partial(self._report_tool_call, session_id, tool_call)
-                )
+                ):
+                    reported_calls.add(tool_call.tool_call_id)
                 # The flush and report can each wait seconds on a slow client;
                 # a cancel arriving meanwhile must still keep the tool from
                 # starting (tools without confirmation have no other check).
@@ -1750,7 +1764,12 @@ class GptmeAgent:
                 for index, tool_call_id in step_tool_calls.items():
                     stored = reported.get(tool_call_id)
                     # The call's update carries these: not again as chat text.
-                    delivered_as_content.update(id(m) for m in outputs.get(index, []))
+                    # A call that never reached the client has no update to
+                    # carry them, so its output still goes out as chat text.
+                    if tool_call_id in reported_calls:
+                        delivered_as_content.update(
+                            id(m) for m in outputs.get(index, [])
+                        )
                     # Gone means a terminal update was already delivered; a
                     # stored FAILED awaits the end-of-turn retry. Either way it
                     # was settled already, e.g. by a permission denial.
