@@ -244,3 +244,10 @@ def test_short_prompt_is_billed_at_base_rate(monkeypatch):
         "openrouter", "anthropic/claude-haiku-5.5", 50_000, 1_000
     )
     assert cost == pytest.approx(50_000 * 0.1 / 1e6 + 1_000 * 0.5 / 1e6)
+
+
+@pytest.mark.parametrize("value", ["NaN", "inf", "-inf", "1e999", "1e305"])
+def test_non_finite_price_is_rejected(value: str) -> None:
+    """A price that is not finite must raise instead of becoming inf/nan."""
+    with pytest.raises(ValueError, match="non-finite"):
+        openrouter_model_to_modelmeta({"id": "a/b", "pricing": {"prompt": value}})
