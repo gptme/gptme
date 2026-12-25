@@ -1629,9 +1629,17 @@ export class ApiClient {
       ) {
         // Chrome is not blocking, so either nothing answers or it is CORS.
         if (await isAnswering(url)) {
+          // A no-cors answer is opaque: a proxy's 502 for a stopped server, a
+          // network login page or another program on the port look the same
+          // as gptme-server without --cors-origin, so name them all.
+          const origin = window.location.origin;
           reason = 'cors';
           blocker = 'cross_origin';
-          message = `The server does not allow requests from ${window.location.origin}. Restart it with --cors-origin='${window.location.origin}'.`;
+          message =
+            `Something answers at ${this.baseUrl}, but it does not allow requests from ${origin}. ` +
+            `If that is gptme-server, restart it with --cors-origin='${origin}'. ` +
+            'If it is a proxy, a network login page or another program, check that gptme-server ' +
+            'is running and reachable there.';
         } else {
           reason = 'network';
           message = url.startsWith('https:')
