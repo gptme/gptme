@@ -653,6 +653,7 @@ class ShellSession:
         self._active_output = None
         self._capture_segments = None
         self._terminal_echo = TerminalEcho()
+        self._echo_muted = False
         self._foreground_capture: BackgroundJob | None = None
         self._capture_chars = 0
         self._output_lock = threading.Lock()
@@ -852,6 +853,11 @@ class ShellSession:
         if output:
             self._terminal_echo.write(text, stream)
 
+    def mute_terminal_echo(self) -> None:
+        """Stop echoing to the terminal; the output is still captured."""
+        self._echo_muted = True
+        self._terminal_echo.muted = True
+
     def consume_restart_notice(self) -> str | None:
         """Return (and clear) the pending note about a shell restart, if any."""
         notice, self._restart_notice = getattr(self, "_restart_notice", None), None
@@ -910,6 +916,7 @@ class ShellSession:
         self._foreground_capture = capture
         self._capture_chars = 0
         self._terminal_echo = TerminalEcho()
+        self._terminal_echo.muted = self._echo_muted
         result: tuple[int | None, str, str] | None = None
         error_text: str | None = None
         try:
@@ -3540,9 +3547,9 @@ def execute_shell_impl(
 
         def run_foreground() -> None:
             try:
+                # Echoes while it runs; muted if the command is promoted.
                 result["value"] = shell.run(
                     cmd,
-                    output=False,
                     timeout=timeout,
                     capture=capture,
                     _commands=commands,
@@ -3594,6 +3601,7 @@ def execute_shell_impl(
             promoted = False
         else:
             if worker.is_alive():
+                shell.mute_terminal_echo()
                 # The command is already executing in ``shell``. Register that
                 # shell as the job and let the existing worker publish its
                 # eventual result.
@@ -3672,12 +3680,6 @@ def execute_shell_impl(
             if error:
                 raise error[0]
             returncode, stdout, stderr = result["value"]
-            echo = TerminalEcho()
-            if stdout:
-                echo.write(stdout + "\n", sys.stdout)
-            if stderr:
-                echo.write(stderr + "\n", sys.stderr)
-            echo.finish()
     else:
         try:
             returncode, stdout, stderr = shell.run(

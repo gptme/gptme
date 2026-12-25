@@ -2,6 +2,8 @@
 
 import io
 import re
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -201,3 +203,51 @@ def test_run_returns_everything(monkeypatch: pytest.MonkeyPatch) -> None:
         shell.close()
     assert code == 0
     assert stdout.split() == [str(i) for i in range(1, 200001)]
+
+
+def _run_in_thread(cmd: str, logdir: Path) -> tuple[threading.Thread, list]:
+    messages: list = []
+    thread = threading.Thread(
+        target=lambda: messages.extend(execute_shell_impl(cmd, logdir)), daemon=True
+    )
+    thread.start()
+    return thread, messages
+
+
+def _wait_for(tty: Tty, text: str, thread: threading.Thread, seconds: float) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if text in tty.getvalue():
+            return thread.is_alive()
+        time.sleep(0.05)
+    return False
+
+
+@pytest.mark.parametrize("foreground_timeout", ["0", "60"])
+def test_lines_appear_while_the_command_runs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, foreground_timeout: str
+) -> None:
+    tty = _tty(monkeypatch)
+    monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", foreground_timeout)
+    thread, messages = _run_in_thread("echo first; sleep 4; echo second", tmp_path)
+    try:
+        assert _wait_for(tty, "first\n", thread, 3), tty.getvalue()
+        assert "second" not in tty.getvalue()
+    finally:
+        thread.join(15)
+    assert tty.getvalue().count("first") == 1
+    assert tty.getvalue().count("second") == 1
+    assert "second" in messages[0].content
+
+
+def test_a_promoted_command_stops_writing_into_the_terminal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    tty = _tty(monkeypatch)
+    monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "1")
+    thread, messages = _run_in_thread("echo before; sleep 3; echo after", tmp_path)
+    thread.join(15)
+    assert "Promoted to background" in messages[0].content
+    assert "before" in tty.getvalue()
+    time.sleep(4)
+    assert "after" not in tty.getvalue()

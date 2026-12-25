@@ -38,9 +38,12 @@ class TerminalEcho:
     def __init__(self) -> None:
         self._streams: dict[IO[str], _Stream] = {}
         self._mid_line = False  # whether the last text printed lacks a newline
+        # Set when the command moves to the background: it must stop writing
+        # into the prompt, and its output is reported when it ends.
+        self.muted = False
 
     def write(self, text: str, stream: IO[str]) -> None:
-        if not text:
+        if not text or self.muted:
             return
         if not stream.isatty():
             print(text, end="", file=stream)
@@ -71,6 +74,8 @@ class TerminalEcho:
 
     def finish(self) -> None:
         """Print the end of an output that was cut, and its full size."""
+        if self.muted:
+            return
         for stream, state in self._streams.items():
             if state.tail is not None:
                 self._print(state.tail, stream)
