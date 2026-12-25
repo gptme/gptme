@@ -634,12 +634,13 @@ def _segment_reason(
     mentioned = any(_mentions(w) for w in (*words[:lead], *args))
     if name == "function":
         return UNSUPPORTED_REASON if mentioned else None
-    if head.dynamic and not (
-        # `~/bin/cat`, `$HOME/bin/grep`: the basename still names the program,
-        # so reach analysis must run (`~/bin/cat .e*` reads `.env`).
-        name in _READERS or name in _WRAPPERS or _INTERPRETER_RE.match(name)
-    ):
-        return WRAPPER_REASON if mentioned else None
+    if head.dynamic:
+        if mentioned:
+            return WRAPPER_REASON  # the head may word-split into another command
+        if not (name in _READERS or name in _WRAPPERS or _INTERPRETER_RE.match(name)):
+            return None
+        # `~/bin/cat .e*`, `$HOME/bin/grep -r K .`: the basename names the
+        # program, so glob and walk reach analysis must still run below.
     if name in _READERS:
         if "dotglob" in reader_env and any(w.globs for w in args):
             # Dotfiles are matched by `*` here; glob.glob cannot model that.

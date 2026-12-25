@@ -130,6 +130,14 @@ def test_reader_behind_a_tilde_or_variable_path_gets_reach_analysis(
     assert _denied(command, tree)
 
 
+def test_dynamic_head_that_can_word_split_is_refused_when_a_credential_is_named(
+    tree: Path,
+) -> None:
+    # `X='cat .env '; $X/grep -c K .env` runs `cat .env /grep -c K .env`.
+    assert _denied("$X/grep -c K .env", tree)
+    assert _denied("$X/grep -c K ./.env", tree)
+
+
 def test_dynamic_reader_head_without_reach_is_allowed(tree: Path) -> None:
     assert not _denied("~/bin/cat clean/a.txt", tree)
     assert not _denied("$HOME/bin/grep -rn x clean", tree)
