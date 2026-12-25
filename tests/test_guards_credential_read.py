@@ -1339,3 +1339,37 @@ def test_reach_neutral_options_still_deny_a_reachable_credential(
     (tmp_path / "old" / ".env").write_text("KEY=secret\n", encoding="utf-8")
     (tmp_path / ".env").write_text("KEY=secret\n", encoding="utf-8")
     assert _denied(command, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rg --type py foo src",
+        "rg --max-count 5 foo src",
+        "grep -rn --include '*.py' foo src",
+        "diff -r --exclude '*.pyc' src src",
+    ],
+)
+def test_separate_value_of_a_neutral_option_is_not_a_path(
+    tmp_path: Path, command: str
+) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.py").write_text("x\n", encoding="utf-8")
+    assert not _denied(command, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["diff -r --from-file .env src", "diff -rN --to-file=.env src"],
+)
+def test_recursive_diff_from_to_file_credential_is_denied(
+    tmp_path: Path, command: str
+) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / ".env").write_text("KEY=secret\n", encoding="utf-8")
+    assert _denied(command, tmp_path)
+
+
+def test_no_messages_keeps_a_names_only_search_value_free(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_text("KEY=secret\n", encoding="utf-8")
+    assert not _denied("grep -l --no-messages KEY .env", tmp_path)

@@ -137,7 +137,13 @@ _NEUTRAL_LONG = {
     "context", "before-context", "after-context", "no-line-number", "column",
     "line-buffered", "pretty", "smart-case", "case-sensitive", "word-regexp",
     "line-regexp", "invert-match", "no-ignore-case", "trim", "stats", "json",
-    "max-columns", "no-messages", "initial-tab", "unix-byte-offsets",
+    "max-columns", "initial-tab", "unix-byte-offsets",
+}  # fmt: skip
+# The subset that requires a value (`--type py`); `--color` takes one only as
+# `--color=when`.
+_NEUTRAL_LONG_VALUE = {
+    "include", "max-count", "type", "type-not", "context", "before-context",
+    "after-context", "max-columns", "binary-files",
 }  # fmt: skip
 _NAMES_ONLY = {"l", "c", "q", "files-with-matches", "count", "quiet", "silent"}
 # Value-taking short options; their argument is never a path operand.
@@ -362,6 +368,8 @@ class _Search:
                     i += 0 if eq else 1
                 elif name in _NEUTRAL_LONG:
                     self.clean = False
+                    if not eq and name in _NEUTRAL_LONG_VALUE:
+                        i += 1  # the value is the next argument, not a path
                 elif name not in _NAMES_LONG:
                     # GNU grep accepts long-option abbreviations. Guessing an
                     # unknown option is nonrecursive would silently miss reads.
@@ -566,8 +574,13 @@ def _diff_operands(args: list[Word]) -> list[Word]:
             break
         if arg.startswith("--"):
             name, eq, _ = arg[2:].partition("=")
-            if name in ("from-file", "to-file") and eq:
-                operands.append(_after_equals(args[i]))
+            if name in ("from-file", "to-file"):
+                # `--from-file=.env` or `--from-file .env`: diff opens that path.
+                if eq:
+                    operands.append(_after_equals(args[i]))
+                elif i + 1 < len(args):
+                    i += 1
+                    operands.append(args[i])
             elif name in _DIFF_VALUE_LONG and not eq:
                 i += 1  # the value is the next argument
         elif arg.startswith("-") and len(arg) > 1:
