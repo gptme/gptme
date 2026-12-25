@@ -602,6 +602,65 @@ def test_rerun_does_not_undo_the_warning_after_an_approved_cd(
     assert waiting_warning() == after_worker[0]
 
 
+@pytest.mark.timeout(30)
+def test_revoked_worker_leaves_the_warnings_of_the_new_turn(
+    client, monkeypatch, tmp_path
+):
+    """Its ``cd`` was never published, so the new turn's calls don't run there."""
+    from gptme.server import api_v2_sessions, session_step
+    from gptme.server.session_models import SessionManager
+
+    monkeypatch.delenv("GPTME_GUARDRAILS", raising=False)
+    monkeypatch.setenv("GPTME_TOOL_AUTO_APPROVE", "off")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".ssh").mkdir()
+    conversation_id = f"risk-revoked-{uuid.uuid4().hex}"
+    url = f"/api/v2/conversations/{conversation_id}"
+    created = client.put(url, json={"prompt": "You are a helpful assistant."})
+    session_id = created.get_json()["session_id"]
+    reply = "\n\n".join(
+        shell(c).to_output("markdown") for c in ("cd ~/.ssh", "cat ./my-key")
+    )
+    client.post(url, json={"role": "assistant", "content": reply})
+    session = SessionManager.get_session(session_id)
+    assert session is not None
+    session.auto_confirm_count = 1  # approves the cd, not the cat
+
+    workers = []
+    refreshed = []
+
+    def dispatch(*args, **kwargs):
+        worker = session_step.start_tool_execution(*args, **kwargs)
+        workers.append(worker)
+        return worker
+
+    refresh = session_step.refresh_guardrail_warnings
+
+    def refresh_after_a_new_turn(*args):
+        # The interrupt and the next turn come just before the worker's check.
+        with SessionManager.conversation_lock(conversation_id):
+            session.step_seq += 1
+        refresh(*args)
+        refreshed.append(args)
+
+    monkeypatch.setattr(api_v2_sessions, "start_tool_execution", dispatch)
+    monkeypatch.setattr(
+        api_v2_sessions, "refresh_guardrail_warnings", lambda *args: None
+    )
+    monkeypatch.setattr(
+        session_step, "refresh_guardrail_warnings", refresh_after_a_new_turn
+    )
+
+    response = client.post(f"{url}/rerun", json={"session_id": session_id})
+
+    assert response.status_code == 200, response.get_json()
+    workers[0].join(20)
+    assert not workers[0].is_alive()
+    assert len(refreshed) == 1
+    (waiting,) = session.pending_tools.values()
+    assert waiting.guardrail_warning is None
+
+
 @pytest.mark.parametrize("feature_outside", [False, True])
 def test_rerun_assesses_against_the_requested_branch_directory(
     client, monkeypatch, tmp_path, feature_outside

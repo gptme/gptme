@@ -3120,6 +3120,7 @@ def refresh_guardrail_warnings(
     conversation_id: str,
     session: ConversationSession,
     branch: str,
+    step_seq: int,
     check: int | None = None,
 ) -> None:
     """Work out again what the guardrail warns about for the calls that still wait.
@@ -3128,8 +3129,12 @@ def refresh_guardrail_warnings(
     Takes the conversation lock only to read, write and publish: the check itself
     can ask tmux. So two checks can overlap, and the one with the higher number wins.
     A caller that dispatches a call first takes its number (``check``) before that.
+    A caller whose turn (``step_seq``) is over does nothing: a worker revoked by an
+    interrupt is in a directory where the calls of the new turn will not run.
     """
     with SessionManager.conversation_lock(conversation_id):
+        if session.step_seq != step_seq:
+            return
         if check is None:
             check = session.next_guardrail_check()
         waiting = [
@@ -3815,7 +3820,7 @@ def start_tool_execution(
                 # conversation is now idle, dispatch any sibling branch's queued
                 # follow-up.
                 _drain_pending_tool_continuations(conversation_id)
-                refresh_guardrail_warnings(conversation_id, session, branch)
+                refresh_guardrail_warnings(conversation_id, session, branch, my_seq)
         except Exception as e:
             # An approval reserves dispatch before this worker starts. Startup
             # can fail before pop() claims the tool; then the still-pending call
