@@ -6,6 +6,7 @@ import mimetypes
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -307,6 +308,23 @@ def use_fresh_context() -> bool:
     return False
 
 
+def _relative_in_workspace(f: Path, workspace: Path, cwd: Path) -> Path | None:
+    if workspace not in f.parents or workspace not in (cwd, *cwd.parents):
+        return None
+    # NOTE: walk_up only available in Python 3.12+
+    try:
+        return f.relative_to(cwd)
+    except ValueError:
+        # If relative_to fails, try to find a common parent
+        for parent in cwd.parents:
+            try:
+                if workspace in parent.parents or workspace == parent:
+                    return f.relative_to(parent)
+            except ValueError:
+                continue
+        return f.absolute()
+
+
 def file_to_display_path(f: Path, workspace: Path | None = None) -> Path:
     """
     Determine how to display the path:
@@ -319,20 +337,23 @@ def file_to_display_path(f: Path, workspace: Path | None = None) -> Path:
     except OSError:
         # CWD was deleted mid-session; f.absolute() would need it too, so return as-is
         return f
-    if workspace and workspace in f.parents and workspace in [cwd, *cwd.parents]:
-        # NOTE: walk_up only available in Python 3.12+
-        try:
-            return f.relative_to(cwd)
-        except ValueError:
-            # If relative_to fails, try to find a common parent
-            for parent in cwd.parents:
-                try:
-                    if workspace in parent.parents or workspace == parent:
-                        return f.relative_to(parent)
-                except ValueError:
-                    continue
-            return f.absolute()
-    elif Path.home() in f.parents:
+    if workspace:
+        rel = _relative_in_workspace(f, workspace, cwd)
+        if rel is not None:
+            return rel
+        if f.is_absolute():
+            try:
+                resolved_ws = resolve_path(workspace)
+                resolved_cwd = resolve_path(cwd)
+                resolved_parent = resolve_path(f.parent)
+                f_resolved = resolved_parent / f.name if f.name else resolved_parent
+            except OSError:
+                f_resolved = None
+            if f_resolved is not None:
+                rel = _relative_in_workspace(f_resolved, resolved_ws, resolved_cwd)
+                if rel is not None:
+                    return rel
+    if Path.home() in f.parents:
         return Path("~") / f.relative_to(os.path.expanduser("~"))
     return f
 
@@ -382,7 +403,8 @@ def embed_attached_file_content(
     content. It runs in prepare_messages() before messages reach LLM providers.
     Text files are embedded as codeblocks and removed from msg.files.
     Non-text files (images, binaries) remain in msg.files for provider-specific
-    handling in _process_file().
+    handling in _process_file(). Non-regular files (FIFOs, devices, directories)
+    are replaced by a placeholder codeblock and never stay in msg.files.
 
     If the message has file_hashes, attempts to read from content-addressed
     storage first (preserving the file version at message creation time).
@@ -441,11 +463,19 @@ def embed_attached_file_content(
         else:
             # Fall back to reading from original path
             try:
-                stat = read_path.stat()
+                file_stat = read_path.stat()
             except OSError:  # missing, or a symlink loop
-                stat = None
+                file_stat = None
+            if file_stat is not None and not stat.S_ISREG(file_stat.st_mode):
+                # Non-regular file (FIFO, socket, device, directory): never leave
+                # it in msg.files (a provider reader would block on it), but say
+                # so, so the model knows the attachment was referenced.
+                files_text[orig_f] = md_codeblock(
+                    f, "<not a regular file, contents not read>"
+                )
+                continue
             if not check_modified or (
-                stat and stat.st_mtime <= datetime.timestamp(msg.timestamp)
+                file_stat and file_stat.st_mtime <= datetime.timestamp(msg.timestamp)
             ):
                 content = textfile_as_codeblock(read_path, display_path=f)
                 if not content:
@@ -453,7 +483,7 @@ def embed_attached_file_content(
                     continue
                 files_text[orig_f] = content
             else:
-                if not stat:
+                if not file_stat:
                     files_text[orig_f] = md_codeblock(
                         f, "<file not found, may have been moved>"
                     )
@@ -802,7 +832,7 @@ def _include_paths(
                 # An explicit @ reference with spaces names one resource.
                 # Compatibility-mode implicit commands such as `./main.py --help`
                 # still scan words; quoted URL prose stays on the consent path.
-                if not f.exists():
+                if not _path_exists_or_toolong(f):
                     if (
                         auto_include
                         and word not in explicit_paths
@@ -1247,9 +1277,23 @@ def _human_readable_size(size_bytes: int) -> str:
     return f"{size:.1f} TB"
 
 
+def _path_exists_or_toolong(path: Path) -> bool:
+    """``path.exists()``, except an overlong name counts as missing.
+
+    CPython 3.11-3.13 ``Path.exists`` raises ``OSError(ENAMETOOLONG)``; a phrase
+    containing one overlong word must still reach the per-word scan.
+    """
+    try:
+        return path.exists()
+    except OSError as oserr:
+        if oserr.errno == errno.ENAMETOOLONG:
+            return False
+        raise
+
+
 def _resolved_or_none(path: Path) -> Path | None:
     try:
-        return path.expanduser().resolve()
+        return resolve_path(path.expanduser())
     except OSError:
         return None
 
@@ -1422,6 +1466,14 @@ def _dir_to_listing(
     return md_codeblock(prompt, listing)
 
 
+def _looks_like_url(word: str) -> bool:
+    try:
+        p = urllib.parse.urlparse(word)
+    except ValueError:
+        return False
+    return bool(p.scheme and p.netloc)
+
+
 def _resource_to_codeblock(
     prompt: str, confirmed_urls: list[str] | None = None, *, literal_path: bool = False
 ) -> str | None:
@@ -1456,10 +1508,17 @@ def _resource_to_codeblock(
         if len(prompt.split()) == 1:
             return None
     except OSError as oserr:
-        # some prompts are too long to be a path, so we can't read them
+        # some prompts are too long to be a path, so we can't read them;
+        # for multi-word prose, fall through to scan individual words.
         if oserr.errno == errno.ENAMETOOLONG:
-            return None
-        raise
+            if literal_path:
+                return None
+            # A single overlong token can only be a URL (e.g. a signed link
+            # whose query exceeds NAME_MAX); anything else cannot be a path.
+            if len(prompt.split()) == 1 and not _looks_like_url(prompt):
+                return None
+        else:
+            raise
     except UnicodeDecodeError:
         # Binary file — return metadata instead of contents
         # Skip visual formats (images, PDF) already handled via msg.files
@@ -1488,6 +1547,11 @@ def _resource_to_codeblock(
         except PermissionError:
             logger.warning("Skipping unreadable file: %s", word)
             continue
+        except OSError as oserr:
+            # An overlong token can only fail as a path; it may still be a URL
+            # (e.g. a signed link whose query component exceeds NAME_MAX).
+            if oserr.errno != errno.ENAMETOOLONG:
+                raise
         try:
             p = urllib.parse.urlparse(word)
             if p.scheme and p.netloc:
