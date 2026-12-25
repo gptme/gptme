@@ -34,6 +34,7 @@ from .api_v2_common import (
     _load_execution_config,
     _load_step_config,
     _request_branch,
+    _tool_edit_error,
     _validate_conversation_id,
     msg2dict,
 )
@@ -1114,15 +1115,9 @@ def api_conversation_tool_confirm(conversation_id: str):
         if session is None or tool_exec is None:
             return flask.jsonify({"error": f"Tool not found: {tool_id}"}), 404
 
-    # Native tool calls carry their arguments in kwargs, and tools read kwargs
-    # before content: replacing content would report success and then run the
-    # original, unedited call. Refuse before resolving any hook confirmation.
-    if action == "edit" and tool_exec.tooluse.kwargs is not None:
-        return flask.jsonify(
-            {
-                "error": "edit is not supported for native tool calls; skip the call instead"
-            }
-        ), 400
+    # Refuse an edit the tool would ignore, before resolving any hook confirmation.
+    if action == "edit" and (edit_error := _tool_edit_error(tool_exec.tooluse)):
+        return edit_error
 
     logdir = get_logs_dir() / conversation_id
 
