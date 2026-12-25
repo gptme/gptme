@@ -5,6 +5,7 @@ a bare 401 with a serialized body, which names neither the key nor its source.
 """
 
 import os
+import traceback
 from typing import TYPE_CHECKING
 
 from .recovery import _reason_in_body, describe_connection_failure
@@ -157,7 +158,11 @@ def tag_provider(error: BaseException, model: str) -> None:
     """
     from . import is_provider_error
 
-    if is_provider_error(error):
+    # A key that can't go into a header fails before the SDK can wrap it
+    unsendable = isinstance(error, UnicodeEncodeError) and getattr(
+        error, "_gptme_from_llm_reply", False
+    )
+    if unsendable or is_provider_error(error):
         setattr(error, PROVIDER_ATTR, model.split("/", 1)[0])
 
 
@@ -208,10 +213,52 @@ def describe_rejected_credentials(error: BaseException) -> str | None:
     return f"{text}\n{advice}" if advice else text
 
 
+def _unsendable_request(error: BaseException) -> tuple[str, bool] | None:
+    """Why the settings could not be made into a request, and whether it is the key.
+
+    The SDKs report these as "Connection error." or a codec error. The causes
+    quote the header, key included, so their text is never repeated.
+    """
+    seen: set[int] = set()
+    err: BaseException | None = error
+    while err is not None and id(err) not in seen:
+        seen.add(id(err))
+        name = type(err).__name__
+        if name == "UnsupportedProtocol":
+            return "the server address must start with http:// or https://", False
+        if name == "LocalProtocolError" and "illegal header value" in str(err).lower():
+            return "the API key has a line break or a space at its end", True
+        if isinstance(err, UnicodeEncodeError) and any(
+            frame.name.endswith("normalize_header_value")
+            for frame in traceback.extract_tb(err.__traceback__)
+        ):
+            return (
+                "the API key has a character that can't be sent, "
+                "such as a curly quote pasted from a document"
+            ), True
+        err = err.__cause__ or err.__context__
+    return None
+
+
+def describe_unsendable_request(error: BaseException) -> str | None:
+    """Explain a request that never left, or None for other errors."""
+    if not (found := _unsendable_request(error)):
+        return None
+    reason, is_key = found
+    provider = getattr(error, PROVIDER_ATTR, None)
+    text = f"{provider or 'The request'}: not sent, {reason}."
+    if not is_key:
+        fix = "Fix base_url in your gptme config, or OPENAI_BASE_URL"
+        return f"{text}\n{fix}, and restart gptme."
+    advice = _key_advice(provider, reason, error) if provider else None
+    return f"{text}\n{advice or 'Fix the key where it is set and restart gptme.'}"
+
+
 def describe_provider_failure(error: BaseException) -> str:
     """The text to show a user for a failed LLM request."""
     return (
         describe_connection_failure(error)
+        or describe_unsendable_request(error)
         or describe_rejected_credentials(error)
         or _describe_serialized_body(error)
         or str(error)

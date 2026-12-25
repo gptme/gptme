@@ -1,0 +1,79 @@
+"""A key or address that can't be made into a request is named, never quoted."""
+
+import socket
+
+import openai
+import pytest
+
+from gptme.cli.fatal_error import _log_fatal_error
+from gptme.llm import mark_llm_reply_origin
+from gptme.llm.credential_errors import describe_provider_failure, tag_provider
+
+
+@pytest.fixture
+def server():
+    """A port that accepts connections: headers are only checked once connected."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(8)
+        yield f"127.0.0.1:{sock.getsockname()[1]}/v1"
+
+
+def _failure(api_key: str, base_url: str) -> Exception:
+    client = openai.OpenAI(api_key=api_key, base_url=base_url, max_retries=0)
+    with pytest.raises((openai.APIConnectionError, UnicodeEncodeError)) as exc:
+        client.chat.completions.create(
+            model="m", messages=[{"role": "user", "content": "hi"}]
+        )
+    mark_llm_reply_origin(exc.value)
+    tag_provider(exc.value, "openai/m")
+    return exc.value
+
+
+@pytest.mark.parametrize(
+    ("api_key", "reason"),
+    [
+        ("sk-secret\n", "has a line break or a space at its end"),
+        ("sk-secret ", "has a line break or a space at its end"),
+        ("\u201csk-secret\u201d", "such as a curly quote"),
+    ],
+)
+def test_a_key_that_cannot_be_sent_is_named(
+    monkeypatch: pytest.MonkeyPatch, server: str, api_key: str, reason: str
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", api_key)
+
+    message = describe_provider_failure(_failure(api_key, f"http://{server}"))
+
+    assert message.startswith("openai: not sent, the API key ")
+    assert reason in message
+    assert "The key comes from the OPENAI_API_KEY environment variable." in message
+    assert "sk-secret" not in message
+
+
+def test_an_address_without_a_scheme_is_named(server: str) -> None:
+    message = describe_provider_failure(_failure("sk-x", server))
+
+    assert "the server address must start with http:// or https://" in message
+    assert "base_url" in message
+
+
+def test_an_unrelated_codec_error_is_left_alone() -> None:
+    with pytest.raises(UnicodeEncodeError) as exc:
+        "\u201c".encode("ascii")
+    mark_llm_reply_origin(exc.value)
+
+    assert describe_provider_failure(exc.value) == str(exc.value)
+
+
+def test_the_cli_prints_only_the_reason(
+    caplog: pytest.LogCaptureFixture, server: str
+) -> None:
+    error = _failure("sk-secret\n", f"http://{server}")
+
+    with caplog.at_level("ERROR", logger="gptme.cli.fatal_error"):
+        _log_fatal_error(error, verbose=False)
+
+    messages = [r.getMessage() for r in caplog.records]
+    assert len(messages) == 1
+    assert messages[0].startswith("openai: not sent")
