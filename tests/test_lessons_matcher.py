@@ -727,3 +727,36 @@ def test_skill_name_mentioned_literals_cover_every_form():
                 name.lower().replace("-", ""),
             }
     assert _skill_name_pattern("python-repl").search("python repl")
+
+
+class TestAlwaysApply:
+    """Cursor `alwaysApply: true` rules match whatever the message says."""
+
+    def _rule(self) -> Lesson:
+        return Lesson(
+            title="Reply in Chinese",
+            category="rules",
+            description=None,
+            body="# Reply in Chinese\n\nAlways reply in Simplified Chinese.",
+            metadata=LessonMetadata(
+                keywords=["code", "development", "project"], always_apply=True
+            ),
+            path=Path("/proj/.cursor/rules/index.mdc"),
+        )
+
+    def test_matches_a_message_without_its_keywords(self):
+        results = LessonMatcher().match(
+            [self._rule()],
+            MatchContext(message="Hello. What can you help me with here?"),
+        )
+        assert [r.lesson.title for r in results] == ["Reply in Chinese"]
+        assert results[0].matched_by == ["always_apply"]
+
+    def test_comes_before_higher_scoring_keyword_matches(self, sample_lessons):
+        results = LessonMatcher().match(
+            [*sample_lessons, self._rule()],
+            MatchContext(message="patch the file, edit it"),
+        )
+        assert results[0].lesson.title == "Reply in Chinese"
+        assert results[1].lesson.title == "Patch Lesson"
+        assert results[1].score > results[0].score

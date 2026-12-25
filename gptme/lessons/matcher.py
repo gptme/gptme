@@ -179,6 +179,12 @@ class LessonMatcher:
             score = 0.0
             matched_by = []
 
+            # Cursor `alwaysApply: true` means always in context, whatever the
+            # message says, so the rule is there before the first reply.
+            if lesson.metadata.always_apply:
+                score += 1.0
+                matched_by.append("always_apply")
+
             # Keyword matching (lesson format) - supports wildcards (*)
             for keyword in lesson.metadata.keywords:
                 if keyword_matches(keyword):
@@ -217,8 +223,11 @@ class LessonMatcher:
                     MatchResult(lesson=lesson, score=score, matched_by=matched_by)
                 )
 
-        # Sort by score, descending
-        results.sort(key=lambda r: r.score, reverse=True)
+        # Sort by score, descending; always-apply rules first, so that a
+        # lesson budget never cuts them
+        results.sort(
+            key=lambda r: (r.lesson.metadata.always_apply, r.score), reverse=True
+        )
         return results
 
     def match_keywords(
