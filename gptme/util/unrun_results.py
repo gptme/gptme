@@ -314,6 +314,12 @@ _TEST_COMMAND = re.compile(
     r"|\b(?:cargo|go|deno|dotnet) test\b|\b(?:npm|pnpm|yarn|bun)(?: run)? test"
     r"|\bmake [\w-]*test|\b(?:python3?|node|bash|sh)\s+(?:-\S+\s+)*\S*test\S*\.\w+"
 )
+# Commands that name a test runner or a test file without running it.
+_MENTION = re.compile(
+    r"\s*(?:sudo )?(?:grep|rg|cat|head|tail|less|ls|find|which|man|echo|printf|sed|"
+    r"awk|git|cp|mv|rm|touch|pip3?|python3? -m pip|uv (?:pip|add|sync)|poetry add|"
+    r"conda|apt(?:-get)?|npm (?:i|install))\s"
+)
 _WRAPPER = re.compile(r"\s*(?:cd [^&;\n]*(?:&&|;)\s*)?(?:\./|(?:ba)?sh |make\b|just\b)")
 _TESTS_FAILED = re.compile(
     r"^Return code: [1-9]\d*$|^FAILED\b|^FAIL:|\b[1-9]\d* failed\b|\bRan 0 tests\b"
@@ -370,6 +376,13 @@ def _ran_command(result: str) -> str | None:
     return match.group(1) or match.group(3)
 
 
+def _runs_tests(command: str) -> bool:
+    return any(
+        _TEST_COMMAND.search(part) and not _MENTION.match(part)
+        for part in re.split(r"&&|\|\||[;|\n]", command)
+    )
+
+
 def _called_command(history: Sequence[Message], result: Message) -> str:
     """The code of the calls in the reply that ``result`` answers."""
     from .turn_state import tool_uses
@@ -401,7 +414,7 @@ def _test_claim_problem(history: Sequence[Message]) -> str | None:
             # A long command is shortened in the result: read the call instead.
             if re.search(r"\(\d+ lines?\)$", command):
                 command = _called_command(history, msg) or command
-            if _TEST_COMMAND.search(command):
+            if _runs_tests(command):
                 # A later wrapper script that reported is the newer run.
                 if report is None or not _WRAPPER.match(report[0]):
                     report = (command, msg)

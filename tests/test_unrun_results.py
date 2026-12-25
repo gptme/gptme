@@ -211,6 +211,8 @@ def ran(command, output="", code=0):
         [ran("pytest"), ran("pytest", "2 failed", code=1), ran("ls")],
         [ran("pytest", code=1), ran("git log -1", "all tests passed")],
         [ran("cat CHANGELOG.md", "the old checks passed")],
+        [ran("pytest", "1 failed", code=1), ran("pip install -U pytest", "ok")],
+        [ran("cd w && cat pytest.ini", "[pytest]")],
     ],
 )
 def test_unbacked_test_claim_is_corrected(history):
@@ -234,6 +236,11 @@ def test_unbacked_test_claim_is_corrected(history):
                 ran("cd w && python te... (1 line)"),
             ],
         ),
+        (
+            "All tests pass.",
+            [ran("pytest -q", "3 passed"), ran("grep -rn pytest setup.cfg", code=1)],
+        ),
+        ("All tests pass.", [ran("cat a.py; uv run pytest -q | tail -3", "3 passed")]),
         ("Run it until all tests pass.", []),
         ("I have not run anything, so I can't say the tests pass.", []),
         ("Do all tests pass?", []),
