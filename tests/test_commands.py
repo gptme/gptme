@@ -570,6 +570,21 @@ class TestExecuteCmd:
         assert [m.content for m in manager.log] == ["hello"]
         assert "/testfail failed: (RuntimeError)" in capsys.readouterr().out
 
+    @pytest.mark.parametrize("auto_undo", [True, False])
+    def test_partial_output_of_a_failed_command_is_not_sent_to_the_model(
+        self, clean_registry, tmp_path, auto_undo
+    ):
+        @command("testfail", auto_undo=auto_undo)
+        def cmd_fail(ctx: CommandContext) -> Generator[Message, None, None]:
+            yield Message("system", "half of it")
+            raise RuntimeError("no network")
+
+        msg = Message("user", "/testfail")
+        manager = LogManager([Message("user", "hello")], logdir=tmp_path, lock=False)
+        manager.append(msg)
+        assert execute_cmd(msg, manager, report_errors=True)
+        assert [m.content for m in manager.log] == ["hello"]
+
     def test_rename_keeps_every_word_on_one_line(self, mock_manager):
         with patch("gptme.commands.session._rename") as rename:
             execute_cmd(Message("user", "/rename my long\nday"), mock_manager)

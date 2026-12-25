@@ -241,9 +241,11 @@ def execute_cmd(
     # if message starts with / treat as command
     # absolute paths dont trigger false positives by checking for single /
     if is_message_command(msg.content):
+        responses: list[Message] = []
         try:
             for resp in handle_cmd(msg.content, log, from_user=from_user):
                 log.append(resp)
+                responses.append(resp)
         except Exception as e:
             from ..message import is_output_json  # fmt: skip
             from ..tools.complete import SessionCompleteException  # fmt: skip
@@ -258,11 +260,16 @@ def execute_cmd(
                 _emit_json_command_output(notice)
             else:
                 print(notice)
-            # A command that failed before removing its own line would otherwise
-            # be answered by the model as if it were a prompt.
-            last = log.log[-1] if len(log.log) else None
-            if last and last.role == "user" and last.content == msg.content:
-                log.undo(1, quiet=True)
+            # The model would otherwise answer what a failed command left at the
+            # end of the log: its partial output, and its own line.
+            left = [(m.role, m.content) for m in log.log]
+            n = len(responses)
+            if n and left[-n:] != [(r.role, r.content) for r in responses]:
+                n = 0
+            if left[: len(left) - n][-1:] == [("user", msg.content)]:
+                n += 1
+            if n:
+                log.undo(n, quiet=True)
         return True
     return False
 
