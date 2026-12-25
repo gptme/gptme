@@ -1474,11 +1474,7 @@ class GptmeAgent:
         if self._init_error:
             # Kept, not cleared: initialization is not retried, so a later prompt
             # would run with no model and fail with a traceback instead of this.
-            error_text = f"⚠️ {self._init_error}"
-            if self._last_chunk_role.get(session_id) == "assistant":
-                error_text = f"\n\n{error_text}"
-            self._last_chunk_role[session_id] = "assistant"
-            error_chunk = update_agent_message(text_block(error_text))
+            error_chunk = update_agent_message(text_block(f"⚠️ {self._init_error}"))
             if self._conn:
                 await self._conn.session_update(
                     session_id=session_id,

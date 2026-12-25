@@ -1062,7 +1062,7 @@ class TestFirstRunBannerAndInitError:
             assert response.stop_reason == "cancelled"
         assert agent._init_error is not None
         texts = self._texts(agent)
-        assert texts[-1] == "\n\n⚠️ gptme initialization failed: no provider", texts
+        assert texts[-1] == "⚠️ gptme initialization failed: no provider", texts
         assert texts[-2] == texts[-1], texts
 
 
