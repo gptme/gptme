@@ -1134,6 +1134,44 @@ def test_unquoted_glob_starting_with_brace_loads(
     assert not lesson.malformed_frontmatter
 
 
+@pytest.mark.parametrize("indent", ["", "  "])
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("{*.py,*.sql}", "{*.py,*.sql}"),
+        ("{src,tests}/**/*.py # rule", "{src,tests}/**/*.py"),
+        ("**/*.py # rule", "**/*.py"),
+        (r"{app,pages}/**/\[slug\].tsx", r"{app,pages}/**/\[slug\].tsx"),
+        ("'{*.py,*.sql}'", "{*.py,*.sql}"),
+    ],
+)
+def test_unquoted_block_list_globs_load(
+    tmp_path: Path, indent: str, value: str, expected: str
+):
+    path = tmp_path / "lesson.mdc"
+    path.write_text(
+        f"---\nglobs:\n{indent}- {value}\n\n# another pattern\n"
+        f'{indent}- "**/*.ts"\npriority: high\n---\n# Rules\nBody\n'
+    )
+    lesson = parse_lesson(path)
+    assert lesson.metadata.globs == [expected, "**/*.ts"]
+    assert "typescript" in lesson.metadata.keywords
+    assert lesson.metadata.priority == "high"
+
+
+def test_glob_block_list_quoting_leaves_other_lists_unchanged():
+    from gptme.lessons.parser import _fix_unquoted_globs
+
+    frontmatter = (
+        'pattern: &python "**/*.py"\n'
+        "other:\n  - *python\n  - {key: value}\n"
+        "globs: # patterns\n  - {src,tests}/**\n"
+        "triggers:\n  - *python\n  - {key: value}\n"
+    )
+    fixed = _fix_unquoted_globs(frontmatter)
+    assert fixed == frontmatter.replace("- {src,tests}/**", "- '{src,tests}/**'")
+
+
 @pytest.mark.parametrize("quote", ["'", '"'])
 def test_quoted_prose_after_heading_is_body(tmp_path: Path, quote: str):
     path = tmp_path / "lesson.md"

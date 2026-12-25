@@ -284,12 +284,27 @@ def _fix_unquoted_globs(frontmatter_str: str) -> str:
     """
     lines = frontmatter_str.split("\n")
     fixed_lines = []
+    globs_indent: int | None = None
 
     for line in lines:
+        header = re.match(r"^( *)globs:\s*(?:#.*)?$", line)
+        if header:
+            globs_indent = len(header.group(1))
+        item = re.match(r"^( *)(-\s+)", line) if globs_indent is not None else None
+        if (
+            globs_indent is not None
+            and line.strip()
+            and not line.lstrip().startswith("#")
+            and not header
+        ):
+            if item is None or len(item.group(1)) < globs_indent:
+                globs_indent = None
+                item = None
         # Match lines like "globs: *,**/*" or "globs: **/*.py"
         # where the value starts with * or { but isn't already quoted.
         # A trailing YAML comment stays outside the quotes.
-        match = re.match(r"^(\s*globs:\s*)([*{][^\"']+?)(\s+#.*|\s*)$", line)
+        prefix_pattern = r"\s*-\s*" if item else r"\s*globs:\s*"
+        match = re.match(rf"^({prefix_pattern})([*{{][^\"']+?)(\s+#.*|\s*)$", line)
         if match:
             prefix, value, rest = match.groups()
             # Single quotes: YAML keeps a backslash in them as it is
