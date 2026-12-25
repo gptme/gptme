@@ -2235,8 +2235,10 @@ def step(
     if has_pending_tooluse(manager.log) and (
         correction := correction_after_step(manager.log.messages, workspace)
     ):
-        _append_and_notify(manager, session, correction)
-        manager.write()
+        with SessionManager.conversation_lock(conversation_id), session.step_lock:
+            if session.step_seq == my_step_seq and not session.interrupted:
+                _append_and_notify(manager, session, correction)
+                manager.write()
 
     try:
         if pre_msgs := trigger_hook(

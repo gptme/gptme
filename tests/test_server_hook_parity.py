@@ -584,3 +584,30 @@ def test_a_turn_post_prompt_does_not_hide_the_correction_of_a_tool_reply(
     saved = [m.content for m in LogManager.load(name, lock=False).log.messages]
     assert "Commit your changes." in saved
     assert any(m.startswith("<system>gptme check: ") for m in saved)
+
+
+def test_a_replaced_step_does_not_write_a_correction(conversation, monkeypatch):
+    """Another step may take over while the hooks before the check run."""
+    name, session, manager = conversation
+    manager.append(
+        Message(
+            "assistant",
+            '@complete(call_1): {"result": "All tests pass."}',
+            metadata={"tool_format": "tool"},
+        )
+    )
+    manager.append(Message("user", "Go on.", metadata={"harness_nudge": True}))
+    manager.write()
+
+    def trigger(kind, *args, **kwargs):
+        if kind == HookType.TURN_PRE:
+            session.step_seq += 1
+        return []
+
+    monkeypatch.setattr("gptme.server.session_step.trigger_hook", trigger)
+    monkeypatch.setattr(
+        "gptme.server.session_step._chat_complete", lambda *a, **kw: ("Noted.", None)
+    )
+    run_step(conversation)
+    saved = [m.content for m in LogManager.load(name, lock=False).log.messages]
+    assert not any(m.startswith("<system>gptme check: ") for m in saved)
