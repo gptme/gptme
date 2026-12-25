@@ -1212,8 +1212,43 @@ class TestFileToolSecretPaths:
         from gptme.guards.secret_path import _agent_credential_files
 
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", value)
-        monkeypatch.setenv("CODEX_HOME", value)
+        monkeypatch.setenv("CODEX_HOME", "")
         assert _agent_credential_files() == []
+
+    @pytest.mark.parametrize("value", [".codex", "profile/../.codex", "profile-link"])
+    @pytest.mark.parametrize("tool", ["shell", "read", "patch"])
+    def test_relative_codex_home_login_is_blocked(
+        self, tmp_path, monkeypatch, value, tool
+    ):
+        from gptme.hooks.guardrails import guardrail_hook
+        from gptme.util.workspace import workspace_scope
+
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("CODEX_HOME", value)
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        profile = tmp_path / ".codex"
+        profile.mkdir()
+        (tmp_path / "profile").mkdir()
+        (tmp_path / "profile-link").symlink_to(profile, target_is_directory=True)
+        secret = profile / "auth.json"
+        secret.write_text("{}")
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        (workspace / "login-link").symlink_to(secret)
+        # The tool workspace can differ from the cwd anchoring CODEX_HOME.
+        with workspace_scope(workspace):
+            for path in (str(secret), f"../{value}/auth.json", "login-link"):
+                use = (
+                    ToolUse("shell", [], f"cat {path}")
+                    if tool == "shell"
+                    else ToolUse(tool, [path], None if tool == "read" else "new\n")
+                )
+                assert guardrail_hook(use) is not None, (tool, path)
+            if tool == "shell":
+                assert (
+                    guardrail_hook(ToolUse("shell", [], "cat ../.codex/config.toml"))
+                    is None
+                )
 
     def test_agent_dir_tilde_value_is_expanded(self, monkeypatch):
         import os
@@ -1228,10 +1263,14 @@ class TestFileToolSecretPaths:
         assert files[0] == str(expected)
         assert set(files) <= {str(expected), os.path.realpath(expected)}
 
-    def test_deleted_cwd_does_not_break_the_guard(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("codex_home", ["", "relative/dir"])
+    def test_deleted_cwd_does_not_break_the_guard(
+        self, tmp_path, monkeypatch, codex_home
+    ):
         """A removed process cwd must not raise out of the hook."""
         from gptme.hooks.guardrails import guardrail_hook
 
+        monkeypatch.setenv("CODEX_HOME", codex_home)
         monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
         doomed = tmp_path / "doomed"
         doomed.mkdir()

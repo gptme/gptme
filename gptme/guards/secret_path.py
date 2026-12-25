@@ -63,10 +63,10 @@ def _agent_credential_files() -> list[str]:
     """Login files of agent CLIs, at the directory the environment points them to.
 
     ``CLAUDE_CONFIG_DIR`` and ``CODEX_HOME`` move the file, so the default entries
-    alone leave the login file of a relocated profile readable. A value that is
-    not absolute after ``~`` expansion is ignored, as Claude Code's own resolver
-    does. Each file is listed as spelled, ``..``-collapsed and symlink-resolved,
-    because targets are compared in their resolved form too.
+    alone leave the login file of a relocated profile readable. Claude ignores
+    relative config dirs; Codex resolves them against the process cwd, not the
+    tool workspace. Each file is listed as spelled, ``..``-collapsed and
+    symlink-resolved, because targets are compared in their resolved form too.
     """
     files: list[str] = []
     for var, name in _AGENT_CREDENTIAL_ENV:
@@ -74,6 +74,11 @@ def _agent_credential_files() -> list[str]:
         if not raw:
             continue
         directory = os.path.expanduser(raw)
+        if var == "CODEX_HOME" and not os.path.isabs(directory):
+            try:
+                directory = os.path.abspath(directory)
+            except OSError:
+                continue  # no relative home can be resolved from a deleted cwd
         if os.path.isabs(directory):
             path = os.path.join(directory, name)
             for spelling in (path, os.path.abspath(path), os.path.realpath(path)):
