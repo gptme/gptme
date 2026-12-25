@@ -69,7 +69,7 @@ from gptme.tools import convert as conversion
 signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
 resource.setrlimit(resource.RLIMIT_FSIZE, (128, 128))
 source, destination = map(Path, sys.argv[1:3])
-avail = conversion.ToolAvailability(python_docx=True, python_magic=False, libreoffice=False)
+avail = conversion.ToolAvailability(python_magic=False, libreoffice=False)
 with patch.object(conversion, 'get_availability', return_value=avail):
     call = conversion.convert_file if sys.argv[3] == 'router' else conversion.DocumentToTextConverter().convert
     result = call(source, destination)
@@ -357,7 +357,7 @@ def test_real_docx_success_and_private_mode(tmp_path, extension, existing):
         destination.write_bytes(b"sentinel")
         destination.chmod(0o600)
     with patch.object(
-        conversion, "get_availability", return_value=availability("python_docx")
+        conversion, "get_availability", return_value=availability("pypdf")
     ):
         result = conversion.convert_file(source, destination)
     assert result.success, result.error
@@ -385,7 +385,8 @@ def test_pypdf_partial_write_is_not_published(tmp_path, existing):
     from types import SimpleNamespace
 
     reader = SimpleNamespace(
-        pages=[SimpleNamespace(extract_text=lambda: "complete extracted text")]
+        is_encrypted=False,
+        pages=[SimpleNamespace(extract_text=lambda: "complete extracted text")],
     )
     with (
         patch.object(

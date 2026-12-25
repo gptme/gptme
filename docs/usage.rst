@@ -29,12 +29,20 @@ directories attach a bounded file listing, not every file's contents.
 
     gptme 'review this' @src/main.py @README.md
     gptme 'what do you see?' @image.png
+    gptme 'how much do I pay in total?' @invoice-1.pdf @invoice-2.pdf
     gptme 'summarize this' '@my notes.txt'
 
 On the command line, quote a name with spaces as for any other command, or let
-the shell complete it. Inside a chat, wrap the reference in backticks:
-```@my notes.txt```. Clipboard image paste in the CLI inserts an explicit
-attachment.
+the shell complete it.
+
+PDF, Word, Excel and PowerPoint files (and their OpenDocument twins) are
+attached as their text: a PDF by page, a spreadsheet by sheet with dates shown
+as dates, a presentation by slide. Nothing extra needs installing. A scanned PDF
+has no text layer; gptme says so instead of sending an empty page. The ``read``
+tool reads the same files the same way.
+
+Inside a chat, wrap the reference in backticks: ```@my notes.txt```. Clipboard
+image paste in the CLI inserts an explicit attachment.
 Ordinary pasted text follows the same rules as typed text.
 
 The CLI, TUI, queued prompts, and in-turn steering share this policy.

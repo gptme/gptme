@@ -537,7 +537,8 @@ gptme -n 'summarize the git diff'       # fully non-interactive, for scripts and
 gptme -r                                # resume the most recent conversation
 ```
 
-Use `@path` to attach a local file or directory. Ordinary path mentions stay as
+Use `@path` to attach a local file or directory; PDF, Word, Excel and PowerPoint
+files are attached as their text. Ordinary path mentions stay as
 text; for spaces, enclose the reference in backticks (`` `@my notes.txt` ``).
 Set `GPTME_AUTO_INCLUDE_PATHS=1` to restore legacy implicit path inclusion.
 See the [attachment guide](https://gptme.org/docs/usage.html#prompt-attachments)
