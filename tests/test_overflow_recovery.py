@@ -840,7 +840,9 @@ def test_window_smaller_than_the_instructions_says_what_helps(
     assert len(hints) == told
 
 
-def test_many_context_rejections_are_bounded_to_eight_retries(tmp_path, monkeypatch):
+def test_many_context_rejections_are_bounded_to_eight_retries(
+    tmp_path, monkeypatch, caplog
+):
     from gptme.tools.autocompact.events import read_compaction_events
     from gptme.tools.autocompact.recovery import recover_reply
 
@@ -865,10 +867,10 @@ def test_many_context_rejections_are_bounded_to_eight_retries(tmp_path, monkeypa
         lambda active: active.log.messages,
     )
     with pytest.raises(httpx.HTTPStatusError):
-        recover_reply(
-            manager, messages, "openai/gpt-4", generate, lambda messages: messages
-        )
+        recover_reply(manager, messages, "local/llama3.1:8b", generate, lambda m: m)
     assert len(calls) == 9
+    # Older messages remain at the retry limit, so no window advice.
+    assert "context window of 32768" not in caplog.text
     assert all(len(after) < len(before) for before, after in zip(calls, calls[1:]))
     assert manager.current_view is None
     assert manager.log.messages == messages

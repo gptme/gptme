@@ -265,7 +265,8 @@ def recover_reply(
                     provider_tokens_before=provider_before,
                     provider_tokens_after=provider_after,
                 )
-        raise _still_too_long(error, model)
+        # Retry limit: older messages may remain, so the window hint could mislead.
+        raise error
     finally:
         if not keep_view:
             with guard(restoring=True):
