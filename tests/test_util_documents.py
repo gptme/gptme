@@ -259,3 +259,23 @@ def test_read_tool_large_document_asks_for_a_range(tmp_path, monkeypatch):
     assert "too large to read whole" in msg.content
     (msg,) = list(read._read_one(path, 1, 2))
     assert "Invoice 42" in msg.content
+
+
+def test_docx_merged_cells_keep_columns(tmp_path):
+    """A header spanning two columns and a cell merged downwards keep the grid."""
+    docx = pytest.importorskip("docx")
+    doc = docx.Document()
+    table = doc.add_table(rows=3, cols=3)
+    table.cell(0, 0).merge(table.cell(0, 1)).text = "Name"
+    table.cell(0, 2).text = "SEK"
+    table.cell(1, 0).merge(table.cell(2, 0)).text = "Q3"
+    table.cell(1, 1).text = "rent"
+    table.cell(1, 2).text = "100"
+    table.cell(2, 1).text = "food"
+    table.cell(2, 2).text = "50"
+    path = tmp_path / "merged.docx"
+    doc.save(str(path))
+    text = document_to_text(path).text
+    assert "| Name | Name | SEK |" in text
+    assert "| Q3 | rent | 100 |" in text
+    assert "| Q3 | food | 50 |" in text

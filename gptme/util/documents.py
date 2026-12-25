@@ -252,11 +252,7 @@ def _docx(r: _ZipReader) -> DocumentText:
                     break
         elif tag == "tbl":
             tables += 1
-            rows = [
-                [_texts(tc) for tc in tr if _local(tc.tag) == "tc"]
-                for tr in el
-                if _local(tr.tag) == "tr"
-            ]
+            rows = _docx_table_rows(el)
             for i, row in enumerate(rows):
                 out.add(_md_row(row))
                 if i == 0:
@@ -266,6 +262,64 @@ def _docx(r: _ZipReader) -> DocumentText:
         f", {_n(tables, 'table')}" if tables else ""
     )
     return DocumentText(out.text(), summary, out.truncated)
+
+
+def _docx_prop(el: ET.Element, parent: str, name: str) -> ET.Element | None:
+    """The ``<w:name>`` inside ``el``'s own ``<w:parent>`` (tcPr, trPr), if any."""
+    for child in el:
+        if _local(child.tag) == parent:
+            for prop in child:
+                if _local(prop.tag) == name:
+                    return prop
+    return None
+
+
+def _docx_int(el: ET.Element | None, cap: int = 64) -> int:
+    if el is None:
+        return 0
+    try:
+        return max(0, min(int(_attr(el, "val") or 1), cap))
+    except ValueError:
+        return 1
+
+
+def _docx_table_rows(tbl: ET.Element) -> list[list[str]]:
+    """Table rows on the grid: a merged cell fills every column it spans.
+
+    Markdown has no spans, so a horizontally merged cell (gridSpan) repeats its
+    text, a vertically merged one (vMerge continue) repeats the cell above, and
+    skipped grid columns (gridBefore/gridAfter) are empty. Otherwise a merged
+    header shifts every value after it into the wrong column.
+    """
+    rows: list[list[str]] = []
+    for tr in tbl:
+        if _local(tr.tag) != "tr":
+            continue
+        cells = [""] * _docx_int(_docx_prop(tr, "trPr", "gridBefore"))
+        for tc in tr:
+            if _local(tc.tag) != "tc":
+                continue
+            span = _docx_int(_docx_prop(tc, "tcPr", "gridSpan")) or 1
+            vmerge = _docx_prop(tc, "tcPr", "vMerge")
+            col = len(cells)
+            if (
+                vmerge is not None
+                and _attr(vmerge, "val") in (None, "continue")
+                and rows
+            ):
+                above = rows[-1][col : col + span]
+                cells.extend(above + [""] * (span - len(above)))
+            else:
+                text = " ".join(
+                    t for p in tc if _local(p.tag) == "p" and (t := _texts(p).strip())
+                )
+                cells.extend([text] * span)
+        cells.extend([""] * _docx_int(_docx_prop(tr, "trPr", "gridAfter")))
+        rows.append(cells)
+    width = max(map(len, rows), default=0)
+    for cells in rows:
+        cells.extend([""] * (width - len(cells)))
+    return rows
 
 
 def _docx_paragraph(p: ET.Element) -> str:
