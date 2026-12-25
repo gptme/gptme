@@ -22,6 +22,7 @@ type MockChatConfig = { chat: { model?: string; reasoning_effort?: string } } | 
 const mockConversation$ = observable<{
   isGenerating: boolean;
   executingTool: { toolId: string; tooluse: { tool: string } } | null;
+  toolTurnOpen?: boolean;
   chatConfig: MockChatConfig;
   pendingModel?: string;
   pendingElicitation?: PendingElicitation | null;
@@ -407,6 +408,23 @@ describe('ChatInput', () => {
       await waitFor(() => expect(screen.getByText('Queued: after you finish')).toBeInTheDocument());
       expect(onSteer).not.toHaveBeenCalled();
       expect(onSend).not.toHaveBeenCalled();
+    });
+
+    it('holds the queue between the steps of a turn, and steers there', async () => {
+      const onSteer = jest.fn().mockResolvedValue(true);
+      const onSend = renderBusy(onSteer);
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'after you finish' } });
+      fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter', altKey: true });
+      // The server refuses a send here, although nothing is generating.
+      act(() => mockConversation$.assign({ isGenerating: false, toolTurnOpen: true }));
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'use tabs' } });
+      fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+      await waitFor(() => expect(onSteer).toHaveBeenCalledTimes(1));
+      expect(onSend).not.toHaveBeenCalled();
+
+      act(() => mockConversation$.toolTurnOpen.set(false));
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+      expect(onSend.mock.calls[0][0]).toBe('after you finish');
     });
 
     it('queues the message when the server cannot steer it', async () => {

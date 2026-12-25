@@ -8,6 +8,8 @@ on:
     # earlier commit's failure here would go unseen at a later docs-only HEAD.
   pull_request:
     branches: [ master ]
+    # Drafts skip this workflow; ready_for_review starts it when one is marked ready.
+    types: [opened, synchronize, reopened, ready_for_review]
     # startup/size benchmarks only depend on the Python package and its deps
     paths:
       - 'gptme/**'
@@ -39,13 +41,16 @@ permissions:
 jobs:
   benchmark:
     name: Startup Benchmark
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
     - uses: actions/checkout@v7
 
-    - uses: astral-sh/setup-uv@v7
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
+        version: latest-known
+        prune-cache: true
         python-version: '3.12'
 
     - name: Install dependencies

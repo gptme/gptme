@@ -22,6 +22,7 @@ screenshot_*
 scripts
 !scripts/computer_home
 !scripts/github_bot.py
+!scripts/check_npm_optional_deps.cjs
 .github
 
 # Build/test/coverage/docs/prof directories

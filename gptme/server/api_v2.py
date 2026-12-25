@@ -481,31 +481,42 @@ def _validate_conversation_model(model: str) -> None:
             )
 
 
+def _effective_model(
+    chat_config: ChatConfig, *, fresh_workspace: bool = False
+) -> str | None:
+    """The model that will answer: the conversation's own, the server default, or
+    the workspace's MODEL. A step resolves it in the same order.
+
+    The web UI leaves chat.model out until the user picks one, so code that needs
+    to know the model must not read chat.model alone.
+
+    ``fresh_workspace``: the conversation gets a new, empty workspace, so no
+    project config applies whatever ``chat_config.workspace`` currently points at.
+    """
+    model = chat_config.model
+    if not model:
+        default = get_default_model()
+        model = default.full if default else None
+        if not model:
+            model = (
+                Config(user=load_user_config(), project=None)
+                if fresh_workspace
+                else Config.from_workspace(workspace=chat_config.workspace)
+            ).get_env("MODEL")
+    return model.strip() if isinstance(model, str) else None
+
+
 def _effective_model_for_effort_validation(
     chat_config: ChatConfig, *, fresh_workspace: bool = False
 ) -> str | None:
     """Resolve the model effort validation should use.
 
-    Conversations may omit chat.model and inherit the server default or workspace
-    MODEL. PUT and PATCH must use that same order so an unsupported effort is
+    PUT and PATCH must use the model that will answer, so an unsupported effort is
     rejected before it is saved. An inherited effort needs no capability check.
-
-    ``fresh_workspace``: the conversation gets a new, empty workspace, so no
-    project config applies whatever ``chat_config.workspace`` currently points at.
     """
     if not chat_config.reasoning_effort:
         return None
-    effective_model = chat_config.model
-    if not effective_model:
-        default = get_default_model()
-        effective_model = default.full if default else None
-        if not effective_model:
-            effective_model = (
-                Config(user=load_user_config(), project=None)
-                if fresh_workspace
-                else Config.from_workspace(workspace=chat_config.workspace)
-            ).get_env("MODEL")
-    return effective_model.strip() if isinstance(effective_model, str) else None
+    return _effective_model(chat_config, fresh_workspace=fresh_workspace)
 
 
 def _append_conversation_system_prompt(
@@ -571,12 +582,7 @@ def _resolve_prompt_tool_format(chat_config: ChatConfig) -> ToolFormat:
     if chat_config.tool_format:
         return chat_config.tool_format
 
-    model = chat_config.model
-    if not model:
-        default_model = get_default_model()
-        if default_model:
-            model = default_model.full
-    if model:
+    if model := _effective_model(chat_config):
         try:
             model_default = get_model(model).default_tool_format
             if model_default:
@@ -2007,6 +2013,47 @@ def _get_session_catalog_scan_cache() -> "ExternalScanCache[ExternalSessionInput
         return _session_catalog_scan_cache
 
 
+def _get_cached_conversations_full(
+    *, force_refresh: bool = False
+) -> list[ConversationMeta]:
+    """Return the full non-detail conversation list, using ``_conversations_cache``."""
+    global \
+        _conversations_cache, \
+        _conversations_cache_logs_dir, \
+        _conversations_cache_time, \
+        _conversations_cache_complete
+    logs_dir = conversations_module.get_logs_dir()
+    if not force_refresh:
+        # Snapshot list and flag together: a concurrent capped legacy fill
+        # must never pair its list with an earlier fill's complete flag.
+        with _conversations_cache_lock:
+            _cached = _conversations_cache
+            _cached_complete = _conversations_cache_complete
+            _cached_logs_dir = _conversations_cache_logs_dir
+            _cached_time = _conversations_cache_time
+        if (
+            _cached is not None
+            and _cached_complete
+            and _cached_logs_dir == logs_dir
+            and (time.monotonic() - _cached_time) < _CONVERSATIONS_CACHE_TTL
+        ):
+            record_cache_result(hit=True)
+            return _cached
+    with _conversations_cache_lock:
+        fill_generation = _conversations_cache_generation
+    full_list = list(get_user_conversations(detail=False))
+    with _conversations_cache_lock:
+        if _conversations_cache_generation == fill_generation:
+            _conversations_cache = full_list
+            _conversations_cache_logs_dir = logs_dir
+            _conversations_cache_time = time.monotonic()
+            _conversations_cache_complete = True
+    record_cache_result(hit=False)
+    n_msgs = sum(c.messages for c in full_list)
+    update_conversation_metrics(len(full_list), n_msgs)
+    return full_list
+
+
 @v2_api.route("/api/v2/session-catalog")
 @require_auth
 @api_doc_simple(
@@ -2076,9 +2123,10 @@ def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
     days = min(days, 365)
     cutoff = datetime.now(tz=timezone.utc).timestamp() - days * 86400
 
+    force_refresh = request.args.get("refresh", "").lower() in ("1", "true", "yes")
     native: list[NativeSessionInput] = []
     # Newest first, so stop at the first conversation older than the window.
-    for conv in get_user_conversations(detail=False):
+    for conv in _get_cached_conversations_full(force_refresh=force_refresh):
         if conv.modified < cutoff:
             break
         native.append(
@@ -2109,7 +2157,7 @@ def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
             live_states[native_session.id] = "running"
 
     external: list[ExternalSessionInput] = []
-    if request.args.get("refresh", "").lower() in ("1", "true", "yes"):
+    if force_refresh:
         reset_external_session_provider_cache()
     provider = get_external_session_provider()
     if provider is None:
@@ -2461,34 +2509,7 @@ def api_conversations():
         # Load full list (use cache when possible for the common non-search, non-detail case)
         full_list: list[ConversationMeta]
         if not search and not detail:
-            # Snapshot list and flag together: a concurrent capped legacy fill
-            # must never pair its list with an earlier fill's complete flag.
-            with _conversations_cache_lock:
-                _cached = _conversations_cache
-                _cached_complete = _conversations_cache_complete
-                _cached_logs_dir = _conversations_cache_logs_dir
-                _cached_time = _conversations_cache_time
-            if (
-                _cached is not None
-                and _cached_complete
-                and _cached_logs_dir == logs_dir
-                and (time.monotonic() - _cached_time) < _CONVERSATIONS_CACHE_TTL
-            ):
-                full_list = _cached
-                record_cache_result(hit=True)
-            else:
-                with _conversations_cache_lock:
-                    fill_generation = _conversations_cache_generation
-                full_list = list(get_user_conversations(detail=False))
-                with _conversations_cache_lock:
-                    if _conversations_cache_generation == fill_generation:
-                        _conversations_cache = full_list
-                        _conversations_cache_logs_dir = logs_dir
-                        _conversations_cache_time = time.monotonic()
-                        _conversations_cache_complete = True
-                record_cache_result(hit=False)
-                n_msgs = sum(c.messages for c in full_list)
-                update_conversation_metrics(len(full_list), n_msgs)
+            full_list = _get_cached_conversations_full()
         elif search:
             full_list = [
                 conv
@@ -3115,7 +3136,7 @@ def _create_conversation(
                 tools=list(get_toolchain(chat_config.tools, strict=False)),
                 interactive=chat_config.interactive,
                 tool_format=_prompt_tool_format,
-                model=chat_config.model,
+                model=_effective_model(chat_config),
                 prompt=prompt,
                 workspace=chat_config.workspace,
                 agent_path=chat_config.agent,
@@ -4335,6 +4356,10 @@ def _get_provider_health_response(force: bool) -> dict[str, object]:
             force = False
 
     try:
+        if force:
+            from ..llm.llm_openai import forget_catalog_failure  # fmt: skip
+
+            forget_catalog_failure()  # the user asked to try again now
         available = list_available_providers()
         provider_names = [str(p) for p, _ in available]
         response: dict[str, object] = {
@@ -4855,7 +4880,7 @@ def api_conversation_config_patch(conversation_id: str):
                     tools=tools,
                     tool_format=_resolve_prompt_tool_format(chat_config),
                     interactive=chat_config.interactive,
-                    model=chat_config.model,
+                    model=_effective_model(chat_config),
                     workspace=chat_config.workspace,
                     agent_path=chat_config.agent,
                     previous_messages=manager.log.messages,

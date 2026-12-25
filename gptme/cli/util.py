@@ -297,10 +297,14 @@ def providers_list(discover: bool = True, as_json: bool = False):
         return
 
     if not config.user.providers:
+        from ..config.user import get_user_config_paths  # fmt: skip
+        from ..util import path_with_tilde  # fmt: skip
+
         click.echo("📭 No custom providers configured")
         click.echo()
         click.echo("Run `gptme providers add` to configure one interactively, or")
-        click.echo("add manually to your gptme.toml:")
+        # Not gptme.toml: a project cannot define providers.
+        click.echo(f"add manually to {path_with_tilde(get_user_config_paths()[0])}:")
         click.echo()
         click.echo("[[providers]]")
         click.echo('name = "my-provider"')

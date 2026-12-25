@@ -69,11 +69,45 @@ def test_undo_waits_for_the_user(tmp_path, monkeypatch, typed, asked_with):
     assert asked == asked_with
 
 
-def test_unanswered_message_is_still_answered_on_resume(tmp_path):
-    """Only /undo waits: a session that died before the answer gets it."""
+def test_finished_subagent_does_not_answer_after_undo(tmp_path, monkeypatch):
+    """A child that ends is shown at the prompt, but only wakes the model without /undo."""
+    init_tools(allowlist=["shell"])
     chat = importlib.import_module("gptme.chat")
-    manager = LogManager(TURN[:2], logdir=tmp_path / "log", lock=False)
-    assert not chat._should_prompt_for_input(manager.log, manager)
+    hooks = importlib.import_module("gptme.tools.subagent.hooks")
+    monkeypatch.setattr(
+        hooks,
+        "take_queued_completions",
+        lambda *args, **kwargs: [("child", "success", "found it", None)],
+    )
+    manager = LogManager(list(TURN), logdir=tmp_path / "log", lock=False)
+    token = chat._idle_autowake_blocked.set(False)
+    try:
+        assert chat._deliver_idle_notifications(manager)
+        manager.edit(Log(list(TURN)))
+
+        list(handle_cmd("/undo 3", _with_command(manager, "/undo 3")))
+        assert not chat._deliver_idle_notifications(manager)
+        assert "found it" in manager.log[-1].content
+
+        # the user's next message ends the wait
+        manager.append(Message("user", "go on"))
+        assert chat._deliver_idle_notifications(manager)
+    finally:
+        chat._idle_autowake_blocked.reset(token)
+
+
+def test_undo_does_not_wait_after_resume(tmp_path):
+    """The wait belongs to the session: a resumed one answers an open message."""
+    init_tools(allowlist=["shell"])
+    chat = importlib.import_module("gptme.chat")
+    logdir = tmp_path / "log"
+    manager = LogManager(list(TURN), logdir=logdir, lock=False)
+    list(handle_cmd("/undo 3", _with_command(manager, "/undo 3")))
+    assert chat._should_prompt_for_input(manager.log, manager)
+
+    resumed = LogManager.load(logdir, lock=False)
+    assert [m.content for m in resumed.log] == [m.content for m in TURN[:2]]
+    assert not chat._should_prompt_for_input(resumed.log, resumed)
 
 
 def test_undo_is_over_once_answered(tmp_path, monkeypatch):
