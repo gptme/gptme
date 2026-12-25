@@ -101,6 +101,16 @@ describe('InlineToolConfirmation — Accept All UX (gptme#3440)', () => {
     await waitFor(() => expect(onEdit).toHaveBeenCalledWith('Edited preference'));
   });
 
+  it('shows why the guardrail warns, and nothing when it does not', () => {
+    const warning = "Secret path access: shell command references '~/.ssh/id_rsa'.";
+    const { pendingTool$ } = renderConfirmation({
+      pendingTool: makePendingTool({ guardrail_warning: warning }),
+    });
+    expect(screen.getByText(`Warning: ${warning}`)).toBeVisible();
+    act(() => pendingTool$.set(makePendingTool()));
+    expect(screen.queryByText(/^Warning:/)).not.toBeInTheDocument();
+  });
+
   it('shows the tool name in the header', () => {
     renderConfirmation();
     expect(screen.getByText(/shell/i)).toBeInTheDocument();

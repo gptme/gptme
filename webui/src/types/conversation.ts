@@ -87,6 +87,8 @@ export interface ToolUse {
   kwargs?: Record<string, unknown> | null;
   // Non-editable confirmation metadata, not part of the execution content
   confirmation_header?: string | null;
+  // Why the guardrail warns about this call, in words for the user
+  guardrail_warning?: string | null;
 }
 
 export interface ConversationSummary {

@@ -32,6 +32,7 @@ from ..dirs import get_logs_dir
 from ..executor import prepare_execution_environment
 from ..hooks import HookType, get_hooks, trigger_hook
 from ..hooks.confirm import ConfirmationResult
+from ..hooks.guardrails import guardrail_warning
 from ..llm import EmptyStreamError, _chat_complete, _stream, mark_llm_reply_origin
 from ..logmanager import LogManager, prepare_messages
 from ..message import Message, MessageMetadata
@@ -69,7 +70,7 @@ from .approval_policy import (
     session_policy_allows,
 )
 from .risk_approval import assess_tool_risk
-from .session_cwd import publish_cwd, start_cwd
+from .session_cwd import publish_cwd, published_cwd, start_cwd
 from .session_models import (
     ConversationSession,
     PendingToolContinuation,
@@ -2668,6 +2669,8 @@ def step(
         # With break_on_tooluse=False, a single assistant message may contain
         # multiple tool uses that must execute serially.
         first_auto_id: str | None = None
+        # Before the locks: the check for a tmux call asks tmux for the pane's directory.
+        warnings = [guardrail_warning(tooluse) for tooluse in tooluses]
         # An interrupt can land after the reply commits (auto-naming above makes
         # an LLM call). It revokes this epoch and clears pending_tools, so check
         # and register under one lock hold: approvals registered afterwards would
@@ -2681,7 +2684,7 @@ def step(
             # Risk approval covers only a leading run of the batch: a later safe
             # call must not run ahead of one still waiting for the user.
             batch_auto = True
-            for tooluse in tooluses:
+            for tooluse, warning in zip(tooluses, warnings, strict=True):
                 # Create a tool execution record
                 tool_id = str(uuid.uuid4())
 
@@ -2710,6 +2713,7 @@ def step(
                     ),
                     risk_class=risk.risk_class if risk else None,
                     approval_reason=risk.reason if risk else None,
+                    guardrail_warning=warning,
                     branch=branch,
                     assistant_msg_timestamp=msg.timestamp,
                     max_tokens=max_tokens,
@@ -3110,6 +3114,55 @@ def _dispatch_pending_tool_continuation(conversation_id: str) -> bool | None:
                 selected.session.generating = False
                 selected.session.generating_since = None
     return started
+
+
+def refresh_guardrail_warnings(
+    conversation_id: str, session: ConversationSession, branch: str
+) -> None:
+    """Work out again what the guardrail warns about for the calls that still wait.
+
+    A call before them may have changed the directory their paths resolve against.
+    That is the published directory, where the next call starts, not the one of the
+    caller: a worker's own shell can be behind it (a sibling published a ``cd``
+    meanwhile) or somewhere else (an interrupt revoked the worker).
+
+    Takes the conversation lock only to read, write and publish: the check itself
+    can ask tmux. So two checks can overlap, and the one with the higher number wins.
+    The number is taken together with the directory, so it is never the older one.
+    """
+    with SessionManager.conversation_lock(conversation_id):
+        published = published_cwd(conversation_id, branch)
+        if published is None:
+            return
+        workspace, cwd = published
+        check = session.next_guardrail_check()
+        waiting = [
+            tool
+            for tool_id, tool in session.pending_tools.items()
+            if tool.branch == branch
+            and not tool.auto_confirm
+            and tool_id not in session.handled_tools
+        ]
+
+    def check_waiting() -> list[str | None]:
+        start_workspace_context(workspace, cwd)
+        return [guardrail_warning(tool.tooluse) for tool in waiting]
+
+    # In a copy of the context: the caller keeps its own shell and directory.
+    warnings = contextvars.copy_context().run(check_waiting)
+    with SessionManager.conversation_lock(conversation_id):
+        changed = False
+        for tool, warning in zip(waiting, warnings, strict=True):
+            if check < tool.guardrail_check:
+                continue
+            tool.guardrail_check = check
+            changed = changed or warning != tool.guardrail_warning
+            tool.guardrail_warning = warning
+        if changed:
+            from .api_v2_sessions import _publish_tool_state
+
+            # Not another tool_pending: clients ring and notify for each of those.
+            _publish_tool_state(conversation_id)
 
 
 def start_tool_execution(
@@ -3772,6 +3825,7 @@ def start_tool_execution(
                 # conversation is now idle, dispatch any sibling branch's queued
                 # follow-up.
                 _drain_pending_tool_continuations(conversation_id)
+                refresh_guardrail_warnings(conversation_id, session, branch)
         except Exception as e:
             # An approval reserves dispatch before this worker starts. Startup
             # can fail before pop() claims the tool; then the still-pending call
