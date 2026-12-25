@@ -590,6 +590,25 @@ export function updateServer(
   serverRegistry$.servers[idx].set(next);
 }
 
+/**
+ * Keep a copy of an entry's URL and token as an entry of the user's own, before
+ * the desktop app points the original at its own server. `addServer` would
+ * refuse it: until the original moves, both have the same URL.
+ */
+export function keepServerCopy(id: string): void {
+  const registry = serverRegistry$.get();
+  const server = registry.servers.find((s) => s.id === id);
+  if (!server) return;
+  serverRegistry$.servers.push({
+    ...server,
+    id: newServerId(registry, server.baseUrl),
+    name: `${server.name} (previous)`,
+    isPreset: false,
+    isPageServer: false,
+    sidecarManaged: false,
+  });
+}
+
 export function removeServer(id: string): void {
   const registry = serverRegistry$.get();
   const server = registry.servers.find((s) => s.id === id);

@@ -19,6 +19,7 @@ import {
   getConnectedServers,
   disconnectServer,
   removeServer,
+  keepServerCopy,
   updateServer,
   serverRegistry$,
   sameOriginServer$,
@@ -844,6 +845,39 @@ describe('the desktop app’s own server (sidecarManaged)', () => {
     ]);
     updateServer('local', { authToken: 'sidecar-token', useAuthToken: true, sidecarManaged: true });
     expect(get('local').sidecarManaged).toBe(true);
+  });
+
+  it('keeps the user’s URL and token in a copy when the app takes over the entry', () => {
+    setServers([
+      entry('local', 'http://127.0.0.1:5700', {
+        name: 'Local',
+        isPreset: true,
+        authToken: 'users-own_token',
+        useAuthToken: true,
+      }),
+    ]);
+
+    keepServerCopy('local');
+    updateServer('local', { sidecarManaged: true });
+    updateServer('local', {
+      baseUrl: 'http://127.0.0.1:5712',
+      authToken: 'sidecar-token',
+      sidecarManaged: true,
+    });
+
+    const { servers, activeServerId } = serverRegistry$.peek();
+    expect(servers).toHaveLength(2);
+    expect(activeServerId).toBe('local');
+    expect(get('local').baseUrl).toBe('http://127.0.0.1:5712');
+    expect(servers[1]).toMatchObject({
+      name: 'Local (previous)',
+      baseUrl: 'http://127.0.0.1:5700',
+      authToken: 'users-own_token',
+      useAuthToken: true,
+      isPreset: false,
+      sidecarManaged: false,
+    });
+    expect(servers[1].id).not.toBe('local');
   });
 
   it('moves onto a port the user saved a server on, and both stay editable', () => {
