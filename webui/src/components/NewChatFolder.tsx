@@ -54,19 +54,19 @@ export const NewChatFolder: FC<Props> = ({
           <ChevronDown className="ml-0.5 h-2.5 w-2.5" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start">
+      <DropdownMenuContent align="start" className="max-w-[calc(100vw-1rem)]">
         <DropdownMenuItem onSelect={() => onChange('.')}>
           <div className="flex flex-col">
             <span>{NEW_CHAT_FOLDER_LABEL}</span>
             <span className="text-xs text-muted-foreground">
-              Empty; gptme sees none of your files
+              Starts empty, without your project&apos;s files
             </span>
           </div>
         </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => onChange(serverDirectory.path)}>
           <div className="flex flex-col">
             <span>{serverDirectory.name}</span>
-            <span className="text-xs text-muted-foreground">
+            <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
               {formatPath(serverDirectory.path)}, where gptme-server was started
             </span>
           </div>
