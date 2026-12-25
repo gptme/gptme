@@ -16401,6 +16401,16 @@ Rules
      - ``tmux kill-server`` without ``-L``/``-S`` (or with one that still reaches
        your server), and ``pkill``/``killall`` of tmux. ``TMUX_TMPDIR`` does not
        help, because ``$TMUX`` takes precedence over it.
+   * - ``shell-denylist``, ``credential-output``
+     - Destructive commands, and commands that print tokens or the environment.
+   * - ``secret-path``
+     - Reads of keys, ``.env`` files, ``config.local.toml`` and credential
+       directories, also inside ``bash -c '...'``. A recursive search is denied
+       only if it would print a value from such a file.
+   * - ``verify-pipe``
+     - ``pytest | tail -1 && git commit``: the pipe hides a failed check from the
+       ``git commit``, ``git push`` or ``gh pr create``/``merge`` after it. Run
+       the check on its own, or start with ``set -o pipefail;``.
    * - ``gh-body-quoting``
      - ``gh`` commands whose text the shell would expand, and ``gh`` commands
        using redirections, substitutions or wrappers. Use single quotes or
@@ -16411,9 +16421,7 @@ Inside gptme
 
 These rules are part of the :ref:`guardrail hook <guardrails-hook>`, so
 ``GPTME_GUARDRAILS`` selects ``shadow`` (default, warn only), ``enforce`` or
-``off``. gptme also applies its destructive-command, secret-path and
-credential-output rules. Those are **not yet** part of ``gptme.guards``, so
-other harnesses do not get them.
+``off``.
 
 Other harnesses
 ---------------
@@ -22993,7 +23001,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 372,632 source lines · 568,731 test lines · generated 2026-12-25T19:53:07+00:00
+Profile: **monorepo** · 373,280 source lines · 569,242 test lines · generated 2026-12-25T19:56:26+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23046,7 +23054,7 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 138,889 | 11,724 | 8% | 2026-12-25 |
+| Core | 139,537 | 11,724 | 8% | 2026-12-25 |
 | Tools | 67,291 | 0 | 0% | 2026-12-25 |
 | Web UI | 64,303 | 70,223 | 52% | 2026-12-25 |
 | Eval | 33,467 | 153 | 0% | 2026-12-23 |
@@ -23057,7 +23065,7 @@ Counts exclude prose and configuration files.
 | site | 3,437 | 353 | 9% | 2026-12-22 |
 | docs | 728 | 0 | 0% | 2026-12-25 |
 | .github | 88 | 0 | 0% | 2026-12-25 |
-| Tests | 0 | 486,011 | 100% | 2026-12-25 |
+| Tests | 0 | 486,522 | 100% | 2026-12-25 |
 
 # Trend (weekly git samples)
 
@@ -23070,7 +23078,7 @@ Counts exclude prose and configuration files.
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
-| 2026-W52 | 6406618c38 | 372,632 | 568,731 | `gptme/server/api_v2.py` (6,590) |
+| 2026-W52 | 38ad58db5b | 373,280 | 569,242 | `gptme/server/api_v2.py` (6,590) |
 
 
    :parser: myst_parser.parsers.docutils_
