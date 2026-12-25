@@ -4271,6 +4271,8 @@ def _shorten_stdout(
     will_truncate_by_tokens = False
     tokenizer = None
     tokens: list[int] = []
+    # Model whose tokenizer produced ``tokens`` from ``stdout``, if any.
+    stdout_tokens_model: str | None = None
     # Resolved lazily on first use, reused by tokenizer + savings-recording paths.
     model_name: str | None = None
     if pre_tokens is not None and post_tokens is not None:
@@ -4284,6 +4286,7 @@ def _shorten_stdout(
             # matching len_tokens(); default encode() raises ValueError on them,
             # which would fail the whole tool call.
             tokens = tokenizer.encode(stdout, disallowed_special=[])
+            stdout_tokens_model = model_name
             will_truncate_by_tokens = len(tokens) > pre_tokens + post_tokens
         else:
             # Char-based approximation (~4 chars/token) when tokenizer unavailable
@@ -4379,9 +4382,11 @@ def _shorten_stdout(
             from ..llm.models import get_default_model  # fmt: skip
 
             model = get_default_model()
-            tokenizer = get_tokenizer(model.model if model else "gpt-4")
+            model_name = model.model if model else "gpt-4"
+            tokenizer = get_tokenizer(model_name)
             if tokenizer is not None:
                 tokens = tokenizer.encode(stdout, disallowed_special=[])
+                stdout_tokens_model = model_name
         if tokenizer is not None and len(tokens) > pre_tokens + post_tokens:
             truncation_msg = "... (output truncated"
             if saved_path:
@@ -4413,7 +4418,11 @@ def _shorten_stdout(
         record_context_savings(
             logdir=logdir,
             source="shell",
-            original_tokens=len_tokens(stdout, model_name),
+            # Reuse the encoding made above for the same model and text: a
+            # second pass over a multi-MiB output costs as much as the first.
+            original_tokens=len(tokens)
+            if stdout_tokens_model == model_name
+            else len_tokens(stdout, model_name),
             kept_tokens=len_tokens(result, model_name),
             command_info=cmd,
             saved_path=saved_path,
