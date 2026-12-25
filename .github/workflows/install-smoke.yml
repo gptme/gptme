@@ -39,7 +39,7 @@ jobs:
       # No checkout: the point is the published package, not this tree.
       - name: Set up uv
         if: matrix.method == 'uv'
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       - name: Install (pipx install gptme)
         if: matrix.method == 'pipx'
