@@ -46,10 +46,13 @@ export function CsvTable({
   content,
   separator,
   truncated,
+  onShowMore,
 }: {
   content: string;
   separator?: string;
   truncated?: boolean;
+  /** Loads a longer start of the file. */
+  onShowMore?: () => void;
 }) {
   const [asText, setAsText] = useState(false);
   const text = content.replace(/^\uFEFF/, '');
@@ -66,7 +69,13 @@ export function CsvTable({
     return (
       <div className="flex min-h-0 flex-1 flex-col overflow-auto">
         {toggle}
-        <PreviewTabs variant="panel" content={content} language="plaintext" truncated={truncated} />
+        <PreviewTabs
+          variant="panel"
+          content={content}
+          language="plaintext"
+          truncated={truncated}
+          onShowMore={onShowMore}
+        />
       </div>
     );
   }
@@ -97,8 +106,14 @@ export function CsvTable({
       </table>
       {(body.length > MAX_ROWS || truncated) && (
         <p className="p-2 text-xs text-muted-foreground">
-          Only the first {Math.min(body.length, MAX_ROWS)} rows are shown. Download the file to see
-          all of it.
+          Only the first {Math.min(body.length, MAX_ROWS)} rows are shown.{' '}
+          {truncated && body.length <= MAX_ROWS && onShowMore ? (
+            <button type="button" className="font-medium underline" onClick={onShowMore}>
+              Show more
+            </button>
+          ) : (
+            'Download the file to see all of it.'
+          )}
         </p>
       )}
       {columnsLeftOut && (

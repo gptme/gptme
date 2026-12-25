@@ -200,6 +200,22 @@ describe('FilePreview', () => {
     expect(mockPreviewFile.mock.calls.map((call) => call[4])).toEqual([256 * 1024, 1024 * 1024]);
   });
 
+  it('offers "Show more" under a table cut short by the first part', async () => {
+    mockPreviewFile.mockResolvedValue({
+      type: 'text',
+      content: 'a,b\n1,2\n',
+      truncated: true,
+      total_size: 2 * 1024 * 1024,
+    });
+    const csv = { ...textFile, name: 'budget.csv', path: 'budget.csv', mime_type: 'text/csv' };
+
+    render(<FilePreview file={csv} conversationId={conversationId} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Show more' }));
+    await waitFor(() => expect(mockPreviewFile).toHaveBeenCalledTimes(2));
+    expect(mockPreviewFile.mock.calls[1][4]).toBe(1024 * 1024);
+  });
+
   it('shows no truncation notice for a complete file', async () => {
     mockPreviewFile.mockResolvedValue({ type: 'text', content: 'x = 1' });
 

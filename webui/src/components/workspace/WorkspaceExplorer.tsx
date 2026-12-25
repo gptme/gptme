@@ -173,10 +173,16 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
 
   // Follow what gptme writes: read the folder again every few seconds while the
   // page is visible and nothing else is loading.
+  // One re-read at a time: on a slow server, a newer one would discard each answer.
+  const pollingRef = useRef(false);
   useEffect(() => {
     if (loading) return;
     const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') loadFiles(true);
+      if (pollingRef.current || document.visibilityState !== 'visible') return;
+      pollingRef.current = true;
+      loadFiles(true).finally(() => {
+        pollingRef.current = false;
+      });
     }, LIST_REFRESH_MS);
     return () => window.clearInterval(timer);
   }, [loadFiles, loading]);

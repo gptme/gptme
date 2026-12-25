@@ -192,6 +192,10 @@ export function FilePreview({
   }
 
   const previewLanguage = previewLanguageFor(file);
+  const showMore =
+    textBytes < MAX_TEXT_BYTES
+      ? () => setTextBytes(Math.min(textBytes * 4, MAX_TEXT_BYTES))
+      : undefined;
 
   switch (preview.type) {
     case 'text':
@@ -203,6 +207,7 @@ export function FilePreview({
               content={preview.content}
               separator={/\.tsv$/i.test(file.name) ? '\t' : undefined}
               truncated={preview.truncated}
+              onShowMore={showMore}
             />
           </div>
         );
@@ -217,11 +222,7 @@ export function FilePreview({
               language={previewLanguage ?? (file.mime_type?.split('/')[1] || 'plaintext')}
               truncated={preview.truncated}
               totalSize={preview.total_size}
-              onShowMore={
-                textBytes < MAX_TEXT_BYTES
-                  ? () => setTextBytes(Math.min(textBytes * 4, MAX_TEXT_BYTES))
-                  : undefined
-              }
+              onShowMore={showMore}
             />
           </div>
         </div>

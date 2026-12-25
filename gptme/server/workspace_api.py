@@ -70,6 +70,11 @@ _MODEL3D_MIME: dict[str, str] = {
     ".usdz": "model/vnd.usdz+zip",
 }
 
+
+class _ZipTooLarge(Exception):
+    """The files grew past MAX_ZIP_BYTES while being zipped."""
+
+
 workspace_api = flask.Blueprint("workspace_api", __name__)
 
 
@@ -509,6 +514,17 @@ def download_zip(conversation_id: str):
             return flask.jsonify({"error": "Folder not found"}), 404
         show_hidden = request.args.get("show_hidden", "").lower() == "true"
 
+        def too_much():
+            return flask.jsonify(
+                {
+                    "error": (
+                        f"This folder has more than {MAX_ZIP_FILES} files or "
+                        f"{MAX_ZIP_BYTES // (1024 * 1024)} MB, too much for one "
+                        "ZIP. Open a smaller folder and download that."
+                    )
+                }
+            ), 413
+
         files: list[Path] = []
         total = 0
         # os.walk does not descend into symlinked folders.
@@ -529,31 +545,33 @@ def download_zip(conversation_id: str):
                 files.append(fp)
                 total += st.st_size
                 if len(files) > MAX_ZIP_FILES or total > MAX_ZIP_BYTES:
-                    return flask.jsonify(
-                        {
-                            "error": (
-                                f"This folder has more than {MAX_ZIP_FILES} files or "
-                                f"{MAX_ZIP_BYTES // (1024 * 1024)} MB, too much for one "
-                                "ZIP. Open a smaller folder and download that."
-                            )
-                        }
-                    ), 413
+                    return too_much()
 
         buf = tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024)
-        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-            for fp in files:
-                try:
-                    # Without following symlinks: a file swapped since the walk is skipped.
-                    fobj = _open_preview(workspace, fp)
-                except FileNotFoundError:
-                    continue
-                st = os.fstat(fobj.fileno())
-                # The file's own date (ZIP cannot hold one before 1980).
-                stamp = max(time.localtime(st.st_mtime)[:6], (1980, 1, 1, 0, 0, 0))
-                info = zipfile.ZipInfo(fp.relative_to(folder).as_posix(), stamp)
-                info.compress_type = zipfile.ZIP_DEFLATED
-                with fobj, zf.open(info, "w", force_zip64=True) as out:
-                    shutil.copyfileobj(fobj, out)
+        written = 0
+        try:
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+                for fp in files:
+                    try:
+                        # Without following symlinks: a file swapped since the walk is skipped.
+                        fobj = _open_preview(workspace, fp)
+                    except FileNotFoundError:
+                        continue
+                    st = os.fstat(fobj.fileno())
+                    # The file's own date (ZIP cannot hold one before 1980).
+                    stamp = max(time.localtime(st.st_mtime)[:6], (1980, 1, 1, 0, 0, 0))
+                    info = zipfile.ZipInfo(fp.relative_to(folder).as_posix(), stamp)
+                    info.compress_type = zipfile.ZIP_DEFLATED
+                    with fobj, zf.open(info, "w", force_zip64=True) as out:
+                        # Count again while copying: a file may grow after the walk.
+                        while chunk := fobj.read(1024 * 1024):
+                            written += len(chunk)
+                            if written > MAX_ZIP_BYTES:
+                                raise _ZipTooLarge
+                            out.write(chunk)
+        except _ZipTooLarge:
+            buf.close()
+            return too_much()
         buf.seek(0)
         name = folder.name if folder != workspace.resolve() else root_param
         response = flask.send_file(

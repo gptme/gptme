@@ -385,6 +385,22 @@ describe('WorkspaceExplorer follows the folder', () => {
     expect(screen.queryByText('offline')).not.toBeInTheDocument();
   });
 
+  it('waits for a slow re-read instead of starting another', async () => {
+    jest.useFakeTimers();
+    mockListWorkspace.mockResolvedValueOnce([file('a.txt')]);
+    render(<WorkspaceExplorer conversationId="conv-1" />);
+    await screen.findByText('a.txt');
+
+    const slow = deferred<FileType[]>();
+    mockListWorkspace.mockReturnValue(slow.promise);
+    await act(async () => {
+      jest.advanceTimersByTime(15000);
+    });
+    expect(mockListWorkspace).toHaveBeenCalledTimes(2);
+    await act(async () => slow.resolve([file('a.txt'), file('late.txt')]));
+    expect(screen.getByText('late.txt')).toBeInTheDocument();
+  });
+
   it('drops a listing error once a re-read succeeds', async () => {
     jest.useFakeTimers();
     mockListWorkspace.mockRejectedValueOnce(new Error('offline'));

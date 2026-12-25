@@ -120,3 +120,23 @@ def test_zip_refuses_too_much_in_words(client, workspace, monkeypatch):
 def test_zip_outside_or_missing(client, workspace, query):
     status, _ = _zip(client, query)
     assert status in (400, 404)
+
+
+def test_zip_counts_bytes_again_while_copying(client, workspace, monkeypatch):
+    """A file that grows after the walk still can't pass the limit."""
+    import os
+
+    real_lstat = os.lstat
+    monkeypatch.setattr("gptme.server.workspace_api.MAX_ZIP_BYTES", 5)
+
+    class Small:  # the walk sees 2 bytes, the copy reads 10
+        def __init__(self, st):
+            self.st_mode, self.st_size = st.st_mode, 2
+
+    (workspace / "grows.log").write_text("a" * 10)
+    monkeypatch.setattr(
+        "gptme.server.workspace_api.Path.lstat", lambda self: Small(real_lstat(self))
+    )
+    status, body = _zip(client)
+    assert status == 413
+    assert "too much for one ZIP" in body["error"]
