@@ -115,6 +115,10 @@ class TestDetectRuntime:
             (["node", "-", "/x/bin/claude"], None),
             (["bash", "-s", "/x/bin/claude"], None),
             (["bash", "-es", "--", "/x/bin/claude"], None),
+            # node -p / --print evaluate their argument as code.
+            (["node", "-p", "require('/x/bin/claude')"], None),
+            (["node", "--print", "require('/x/bin/claude')"], None),
+            (["bun", "--print", "require('/x/bin/claude')"], None),
             # For a shell, a lone "-" only ends the options.
             (["bash", "-", "/x/bin/claude"], "claude-code"),
             (["grep", "-r", "node", "/x/claude"], None),

@@ -893,7 +893,9 @@ def _program_args(cmdline: list[str]) -> list[str]:
             return [cmdline[0], module[1]]  # python -mgptme
         if not shell and _ATTACHED_CODE_RE.fullmatch(arg):
             break
-        if re.fullmatch(r"-\w*[cs]\w*" if shell else r"-|-\w*[ce]|--eval", arg):
+        if re.fullmatch(
+            r"-\w*[cs]\w*" if shell else r"-|-\w*[cep]|--eval|--print", arg
+        ):
             break  # inline code or a program on stdin, no script
         if arg in (_SHELL_VALUE_FLAGS if shell else _INTERPRETER_VALUE_FLAGS) or (
             shell and re.fullmatch(r"-\w*[oO]", arg)  # -euo pipefail
