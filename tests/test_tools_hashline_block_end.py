@@ -146,6 +146,8 @@ from gptme.tools.hashline_edit import _resolve_block_end
             "function f() {\n  log('{ start');\n}\n/**\n * doc\n */\nfunction g() {\n}\n",
             3,
         ),
+        # ... or when the header's `}` sits on a body line (`work(); }`).
+        ("void f() {\n  work(); }\n/*\n * doc\n */\nvoid h() {\n}\n", 2),
     ],
 )
 def test_brace_block_survives_miscounted_header(content: str, end: int):

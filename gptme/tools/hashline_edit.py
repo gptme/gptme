@@ -545,6 +545,7 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
             i += 1  # comments may separate continuation clauses
         elif (
             header_opens_brace
+            and not scan_closed_header
             and not code[i - start + 1].strip()
             and not any(
                 c.startswith(header[:header_indent] + "}")
@@ -555,7 +556,8 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
             # header's indent: code commented out there does not end the block.
             # After such a `}` it does, or the indented lines of the next
             # function's doc comment would join this block. Braces are not counted
-            # here: one inside a quoted string can keep the count open.
+            # here: one inside a quoted string can keep the count open. Not once the
+            # bracket scan closed the header on a body line (`work(); }`).
             i += 1
         elif (
             python_compound
