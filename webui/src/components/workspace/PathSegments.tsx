@@ -11,7 +11,7 @@ export function PathSegments({ path, workspaceRoot, onNavigate }: PathSegmentsPr
   const segments = path ? path.split('/') : [];
 
   return (
-    <div className="flex items-center space-x-1 text-sm">
+    <div className="flex min-w-0 max-w-full items-center space-x-1 overflow-x-auto text-sm">
       <Button variant="ghost" size="sm" className="h-6 px-2" onClick={() => onNavigate('')}>
         {workspaceRoot || '/'}
       </Button>

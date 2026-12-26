@@ -15,6 +15,7 @@ import os
 import re
 import stat
 import tokenize
+import warnings
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from pathlib import Path
@@ -292,7 +293,10 @@ def _call_args_reaching(marker: str, depth: int) -> str:
     return rf"{items}(?:{marker}|\({_call_args_reaching(marker, depth - 1)})"
 
 
-_READ_CALL = r"(?:readFileSync|open|read_text)\s*\("
+# Calls that take the path to read as an argument.
+_READ_CALL = (
+    r"(?:readFile(?:Sync)?|createReadStream|openSync|open|read_text|read_bytes)\s*\("
+)
 _READ_CALL_RE = re.compile(_READ_CALL, re.IGNORECASE)
 # Master's nested-call span up to the first credential marker. JS/TS use it as
 # is; Python uses it as the baseline for literals the narrow matcher cannot
@@ -553,6 +557,12 @@ _PATTERNS = (
     ),
 )
 
+# ``pathlib`` methods that read the path they are called on. The path is the
+# receiver, not an argument, so ``_READ_CALL`` cannot see it.
+_RECEIVER_READ_METHODS = frozenset({"open", "read_text", "read_bytes"})
+_RECEIVER_READ_CALL = re.compile(r"\.\s*(?:open|read_text|read_bytes)\s*\(")
+_CREDENTIAL_MARKER_RE = re.compile(_CREDENTIAL_MARKER, re.IGNORECASE)
+
 _SCANNABLE_SUFFIXES = frozenset(
     suffix for pattern in _PATTERNS for suffix in pattern.suffixes
 )
@@ -774,6 +784,48 @@ def _without_python_attributes(content: str) -> str:
     return masked.decode("utf-8")
 
 
+def _credential_receiver_lines(content: str) -> list[int] | None:
+    """Lines where a file-reading method is called on a credential path.
+
+    Covers ``(Path.home() / '.ssh' / 'id_rsa').read_text()`` and other method
+    chains whose receiver holds a credential marker in a string literal. Only
+    literals count, so ``Path(os.environ['X']).open()`` is not a ``.env`` read.
+    Parsing never executes source.
+
+    Returns ``None`` when the source is too deeply nested to analyze: it may
+    still be importable, so the caller must not treat it as clean.
+    """
+    try:
+        with warnings.catch_warnings():
+            # Invalid escapes in plugin source are not the user's concern here.
+            warnings.simplefilter("ignore")
+            tree = ast.parse(content)
+    except (RecursionError, MemoryError):
+        return None
+    except (SyntaxError, ValueError):
+        # Python cannot import this file either.
+        return []
+    lines: list[int] = []
+    # ``ast.walk`` yields parents before children. In reverse, each node's
+    # children are already classified, which keeps long chains linear.
+    marked: set[ast.AST] = set()
+    for node in reversed(list(ast.walk(tree))):
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, str) and _CREDENTIAL_MARKER_RE.search(node.value):
+                marked.add(node)
+            continue
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in _RECEIVER_READ_METHODS
+            and node.func.value in marked
+        ):
+            lines.append(node.lineno)
+        if any(child in marked for child in ast.iter_child_nodes(node)):
+            marked.add(node)
+    return sorted(set(lines))
+
+
 def _python_scan_text(content: str) -> tuple[str, list[int]] | None:
     """Flatten Python continuations without joining distinct statements.
 
@@ -935,6 +987,27 @@ def _scan_source(
                 message=pattern.message,
             )
             for offset in offsets
+        )
+    # Parsing is much slower than the regexes and this runs on every start, so
+    # parse only source that has both a marker and a candidate method call.
+    if (
+        suffix == ".py"
+        and _CREDENTIAL_MARKER_RE.search(haystack)
+        and _RECEIVER_READ_CALL.search(haystack)
+    ):
+        receiver_lines = _credential_receiver_lines(content)
+        if receiver_lines is None:
+            return None
+        reported = {f.line for f in findings if f.category == "credential-harvest"}
+        findings.extend(
+            PluginSecurityFinding(
+                path=display,
+                line=line,
+                category="credential-harvest",
+                message="reads SSH or credential files",
+            )
+            for line in receiver_lines
+            if line not in reported
         )
     return findings
 

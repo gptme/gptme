@@ -60,6 +60,23 @@ class TestIsSecretPath:
         monkeypatch.chdir(home)
         return home
 
+    @pytest.mark.parametrize(
+        ("path", "secret"),
+        [
+            ("~/.pgpass", True),
+            ("~/.my.cnf", True),
+            ("~/.vault-token", True),
+            ("~/.claude/.credentials.json", True),
+            ("~/.codex/auth.json", True),
+            ("~/.grok/auth.json", True),
+            # Only the token files, not the directories they live in
+            ("~/.claude/CLAUDE.md", False),
+            ("~/.codex/config.toml", False),
+        ],
+    )
+    def test_token_files_in_home(self, fake_home, path, secret):
+        assert _is_secret_path(path) is secret
+
     def test_dotdot_into_secret_dir(self, fake_home):
         assert _is_secret_path("~/work/../.ssh/config")
         assert _is_secret_path(f"{fake_home}/work/../.ssh/config")

@@ -66,7 +66,8 @@ def _vision_path_denied(path: Path) -> str | None:
     return (
         f"Image path is outside allowed directories: `{path}` "
         f"(resolves to `{resolved}`). Allowed: workspace, screenshot output "
-        f"({_vision_allowed_roots()[1]}), and temp."
+        f"({_vision_allowed_roots()[1]}), and temp. "
+        f"The user can share it by writing `@{path}` in the prompt."
     )
 
 

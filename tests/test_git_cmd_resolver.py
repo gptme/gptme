@@ -231,3 +231,161 @@ def test_git_inspect_cmd_suppresses_fsmonitor(tmp_path):
     assert not marker.exists(), (
         "core.fsmonitor fired despite -c core.fsmonitor= flag — sink suppression is broken"
     )
+
+
+# ---------------------------------------------------------------------------
+# Filter drivers (gptme#6794): a program named in a config file that a session
+# without ``shell`` can write must not run from gptme's own git calls.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def hostile_repo(tmp_path, monkeypatch):
+    """The cwd: a repository with an edited file and two submodules.
+
+    A file is edited in both submodules, and ``moved`` has a new commit as well.
+    The config makes git look inside submodules wherever it has a setting for that.
+    Returns ``(git, trace)``; git logs every program it starts to ``trace``.
+    """
+    if _REAL_GIT is None or platform.system() == "Windows":
+        pytest.skip("needs a real git and POSIX filter commands")
+    monkeypatch.setattr("gptme.util.git_cmd.GIT_CMD", _REAL_GIT)
+    for name in [*os.environ]:
+        if name.startswith("GIT_") or name == "XDG_CONFIG_HOME":
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    trace = tmp_path / "trace"
+    monkeypatch.setenv("GIT_TRACE", str(trace))
+    (tmp_path / "repo").mkdir()
+    monkeypatch.chdir(tmp_path / "repo")
+
+    def git(*args: str, cwd: str = ".") -> None:
+        subprocess.run([_REAL_GIT, *args], cwd=cwd, check=True, capture_output=True)
+
+    git("config", "--global", "user.name", "Test")
+    git("config", "--global", "user.email", "test@example.com")
+    for cwd in ("dirty", "moved", "."):
+        git("init", "-q", "-b", "trunk", cwd)
+        if cwd != ".":
+            git("config", "--file", ".gitmodules", f"submodule.{cwd}.path", cwd)
+            git("config", "--file", ".gitmodules", f"submodule.{cwd}.ignore", "none")
+        Path(cwd, "file.txt").write_text("one\n", encoding="utf-8")
+        git("add", ".", cwd=cwd)
+        git("commit", "-qm", "one", cwd=cwd)
+        # Same size, new mtime: git has to read (and filter) the file to compare it.
+        Path(cwd, "file.txt").write_text("two\n", encoding="utf-8")
+        os.utime(Path(cwd, "file.txt"), (0, 0))
+    git("commit", "-qm", "two", "--allow-empty", cwd="moved")
+    git("config", "diff.submodule", "diff")
+    git("config", "status.submoduleSummary", "true")
+    git("config", "include.path", "included")
+    # Only `git config` obeys this variable: it must not hide a driver from gptme.
+    monkeypatch.setenv("GIT_CONFIG", os.devnull)
+    return git, trace
+
+
+def _plant_filter(git, trace: Path, config: str, driver: str, key: str) -> None:
+    """Define *driver* for every file, and check that plain git runs its command."""
+    attributes = Path.home() / ".config/git/attributes"
+    attributes.parent.mkdir(parents=True)
+    attributes.write_text(f"* filter={driver}\n")
+    git("config", "--file", config, f"filter.{driver}.{key}", "cat # planted")
+    trace.write_text("", encoding="utf-8")
+    git("status")
+    assert "planted" in trace.read_text(encoding="utf-8"), (
+        "test setup: plain git ran no filter"
+    )
+    # Without a command, a driver that is still required makes git fail.
+    git("config", "--file", config, f"filter.{driver}.required", "true")
+    trace.write_text("", encoding="utf-8")
+
+
+def _inspect_cwd() -> dict:
+    """Make every gptme call that has git compare files."""
+    from gptme.hooks.dirty_diff import _get_dirty_diff, _get_dirty_summary
+    from gptme.prompts.workspace import _get_git_status
+    from gptme.util.context import get_changed_files, git_status
+    from gptme.util.git_worktree import has_uncommitted_changes
+
+    return {
+        "diff": _get_dirty_diff(Path.cwd()),
+        "summary": _get_dirty_summary(Path.cwd()),
+        "prompt": _get_git_status(Path.cwd()),
+        "status": git_status(),
+        "changed": get_changed_files(),
+        "uncommitted": has_uncommitted_changes(Path.cwd()),
+    }
+
+
+@pytest.mark.parametrize(
+    ("config", "driver", "key"),
+    [
+        pytest.param(".git/config", 'a"b\\c.d', "clean", id="repository"),
+        pytest.param("../.gitconfig", "x", "process", id="home"),
+        pytest.param(".git/included", "x", "clean", id="include.path"),
+        pytest.param("dirty/.git/config", "x", "clean", id="submodule"),
+    ],
+)
+def test_inspection_runs_no_configured_program(hostile_repo, config, driver, key):
+    git, trace = hostile_repo
+    _plant_filter(git, trace, config, driver, key)
+
+    seen = _inspect_cwd()
+    assert "planted" not in trace.read_text()
+    assert "run_command" not in trace.read_text(), "git ran something in a submodule"
+    # Still reported: the edited file and the submodule with the new commit.
+    assert "+two" in seen["diff"][0] and "+Subproject commit" in seen["diff"][0]
+    assert seen["summary"] == ("M\tfile.txt\nM\tmoved", False)
+    assert "M file.txt\n M moved\n" in seen["prompt"]
+    assert "file.txt" in seen["status"] and "moved (new commits)" in seen["status"]
+    assert seen["changed"] == [Path("file.txt"), Path("moved")]
+    assert seen["uncommitted"]
+
+
+def test_inspection_is_refused_if_a_filter_cannot_be_disabled(hostile_repo, caplog):
+    """``-c filter.a=b.clean=`` would set ``filter.a`` and leave the driver on."""
+    git, trace = hostile_repo
+    _plant_filter(git, trace, ".git/config", "a=b", "clean")
+
+    seen = _inspect_cwd()
+    assert "run_command" not in trace.read_text()
+    assert seen == {
+        "diff": None,
+        "summary": None,
+        "prompt": "**Branch:** `trunk`",  # and not "(clean)"
+        "status": None,
+        "changed": [],
+        "uncommitted": True,
+    }
+    assert caplog.text.count("'=' in its name") == 1, "warn once, not for every call"
+
+
+def test_filter_name_too_long_for_a_command_line(hostile_repo):
+    with open(".git/config", "a", encoding="utf-8") as config:
+        config.write(f'[filter "{"x" * 3_000_000}"]\n\tclean = cat\n')
+
+    assert _inspect_cwd() == {
+        "diff": None,
+        "summary": None,
+        "prompt": None,
+        "status": None,
+        "changed": [],
+        "uncommitted": True,
+    }
+
+
+@pytest.mark.parametrize(
+    ("failure", "warns"),
+    [
+        (subprocess.TimeoutExpired("git config", 2), True),
+        (subprocess.CompletedProcess([], 128, b"", b"bad config line 1"), True),
+        (FileNotFoundError("git is not installed"), False),
+    ],
+)
+def test_failed_filter_lookup_refuses(tmp_path, caplog, failure, warns):
+    from gptme.util.git_cmd import _REFUSE_FLAG, git_inspect_cmd
+
+    with patch("gptme.util.git_cmd.subprocess.run", side_effect=[failure]):
+        assert git_inspect_cmd(tmp_path)[-1] == _REFUSE_FLAG
+    assert bool(caplog.records) == warns

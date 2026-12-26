@@ -243,6 +243,9 @@ def init_hooks(
         "anomaly_watchdog": lambda: __import__(
             "gptme.hooks.anomaly_watchdog", fromlist=["register"]
         ).register(),
+        "unseen_overwrite": lambda: __import__(
+            "gptme.hooks.unseen_overwrite", fromlist=["register"]
+        ).register(),
         # Tool confirmation hooks (mode-specific, not registered by default)
         "cli_confirm": lambda: __import__(
             "gptme.hooks.cli_confirm", fromlist=["register"]

@@ -300,8 +300,8 @@ def _create_task_conversation(task_id: str, user_text: str) -> ConversationSessi
     )
     msgs.append(Message("user", user_text))
 
-    manager = LogManager.load(logdir=logdir, initial_msgs=msgs, create=True)
-    manager.write()
+    with LogManager.load(logdir=logdir, initial_msgs=msgs, create=True) as manager:
+        manager.write()
 
     # Omit chat.mcp unless the request set it; do not copy global MCP secrets
     # into the per-task config.toml (#5467).
@@ -433,7 +433,8 @@ def _write_origin_marker(task_id: str) -> None:
                     "peer_grant_id": _request_peer(),
                     "ts": datetime.now(tz=timezone.utc).isoformat(),
                 }
-            )
+            ),
+            encoding="utf-8",
         )
     except OSError:
         logger.exception("Failed to write A2A origin marker for %s", task_id)
@@ -484,7 +485,8 @@ def _write_failure_sentinel(task_id: str, error: BaseException) -> None:
                     "error": str(error),
                     "ts": datetime.now(tz=timezone.utc).isoformat(),
                 }
-            )
+            ),
+            encoding="utf-8",
         )
     except OSError:
         logger.exception("Failed to write A2A failure sentinel for %s", task_id)
@@ -493,7 +495,7 @@ def _write_failure_sentinel(task_id: str, error: BaseException) -> None:
 def _read_failure_sentinel(task_id: str) -> dict[str, Any] | None:
     path = _failure_sentinel_path(task_id)
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
     except (OSError, json.JSONDecodeError):

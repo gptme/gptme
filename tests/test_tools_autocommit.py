@@ -27,6 +27,14 @@ from gptme.tools.autocommit import (
 class TestAutocommit:
     """Tests for the autocommit() function — git integration and message generation."""
 
+    @pytest.fixture(autouse=True)
+    def _inspect_prefix(self):
+        """Keep the filter lookup out of the mocked subprocess calls."""
+        with patch(
+            "gptme.tools.autocommit.git_inspect_cmd", return_value=["inspect"]
+        ) as inspect:
+            yield inspect
+
     @patch("gptme.tools.autocommit.subprocess.run")
     def test_returns_commit_prompt_when_changes_exist(self, mock_run: MagicMock):
         """When git status shows changes, returns a message with status + diff."""
@@ -177,8 +185,6 @@ class TestAutocommit:
     @patch("gptme.tools.autocommit.subprocess.run")
     def test_three_git_commands_called(self, mock_run: MagicMock):
         """When changes exist, exactly 3 git commands are run: porcelain, status, diff."""
-        from gptme.util.git_cmd import GIT_CMD
-
         mock_run.side_effect = [
             MagicMock(stdout=" M a.py\n", returncode=0),
             MagicMock(stdout="status output", returncode=0),
@@ -189,10 +195,17 @@ class TestAutocommit:
 
         assert mock_run.call_count == 3
         cmds = [call[0][0] for call in mock_run.call_args_list]
-        assert cmds[0][0] == GIT_CMD
+        assert cmds[0][0] == "inspect"
         assert "--porcelain" in cmds[0]
-        assert cmds[1] == [GIT_CMD, "status"]
-        assert cmds[2] == [GIT_CMD, "diff", "HEAD"]
+        assert cmds[1] == ["inspect", "status", "--ignore-submodules=dirty"]
+        assert cmds[2] == [
+            "inspect",
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--ignore-submodules=dirty",
+            "HEAD",
+        ]
 
 
 # ── handle_commit_command() ──────────────────────────────────────────────

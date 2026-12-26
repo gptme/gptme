@@ -54,6 +54,19 @@ die()  { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
 has() { command -v "$1" >/dev/null 2>&1; }
 
+# The file behind a path, symlinks followed. Not `readlink -f`: macOS before 12.3 lacks it.
+resolve() (
+  file=$1
+  while [ -L "$file" ]; do
+    link=$(readlink "$file")
+    case "$link" in
+      /*) file=$link ;;
+      *)  file=$(dirname "$file")/$link ;;
+    esac
+  done
+  printf '%s/%s\n' "$(cd -P "$(dirname "$file")" && pwd)" "${file##*/}"
+)
+
 confirm() {
   [ "$YES" -eq 1 ] && return 0
   # When piped from curl, stdin is the script — read from the terminal directly.
@@ -185,7 +198,10 @@ VERSION=$("$BIN_DIR/gptme" --version 2>/dev/null | head -1)
 [ -n "$VERSION" ] || die "gptme was installed to $BIN_DIR but does not start. Run $BIN_DIR/gptme to see why."
 ok "gptme installed: $VERSION"
 
-if ! (PATH="$USER_PATH"; has gptme); then
+# The gptme the user's shell runs. It can be an older copy from somewhere else
+# (conda, Homebrew, pip) that comes before $BIN_DIR on PATH.
+USER_GPTME=$(PATH="$USER_PATH"; command -v gptme 2>/dev/null || true)
+if [ -z "$USER_GPTME" ]; then
   warn "$BIN_DIR is not on your PATH yet. For this terminal, run:"
   warn "  export PATH=\"$BIN_DIR:\$PATH\""
   if [ "$INSTALLER" = "uv" ]; then
@@ -193,12 +209,23 @@ if ! (PATH="$USER_PATH"; has gptme); then
   else
     warn "For new terminals, run: pipx ensurepath"
   fi
+# Compare resolved files: a symlink to $BIN_DIR/gptme elsewhere on PATH is fine.
+elif [ "$(resolve "$USER_GPTME")" != "$(resolve "$BIN_DIR/gptme")" ]; then
+  # Not `uv tool update-shell`: it does nothing when $BIN_DIR is on PATH, only later.
+  # The profile line works whether or not $BIN_DIR is on PATH; uninstalling the
+  # other copy only helps when it is.
+  warn "Typing gptme runs another copy: $USER_GPTME, not $BIN_DIR/gptme."
+  case ":$USER_PATH:" in
+    *":$BIN_DIR:"*) warn "Uninstall that copy, or add this line to the end of your shell profile:" ;;
+    *) warn "Add this line to the end of your shell profile:" ;;
+  esac
+  warn "  export PATH=\"$BIN_DIR:\$PATH\""
 fi
 
 # Playwright install hint if browser extra was requested
 if [ "$NO_EXTRAS" -eq 0 ] && [ -n "$EXTRAS" ] && printf '%s' "$EXTRAS" | grep -q browser; then
   # uv and pipx link gptme from its own environment; playwright is only in there.
-  PLAYWRIGHT="$(dirname "$(readlink -f "$BIN_DIR/gptme")")/playwright"
+  PLAYWRIGHT="$(dirname "$(resolve "$BIN_DIR/gptme")")/playwright"
   printf '\n'
   say "Browser support requires Playwright browsers:"
   printf '  "%s" install chromium\n\n' "$PLAYWRIGHT"

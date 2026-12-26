@@ -25,8 +25,8 @@ from ..config import get_config
 from ..hooks import HookType, StopPropagation
 from ..logmanager import check_for_modifications
 from ..message import Message
-from ..util.git_cmd import GIT_CMD
-from ..util.workspace import get_workspace_cwd
+from ..util.git_cmd import git_inspect_cmd, git_inspect_env
+from ..util.workspace import current_workspace, get_workspace_cwd
 from .base import ToolSpec
 
 if TYPE_CHECKING:
@@ -45,15 +45,23 @@ def autocommit() -> Message:
     # conversations); None keeps the CLI's process cwd.
     cwd = get_workspace_cwd()
     try:
+        inspect = git_inspect_cmd(current_workspace())
         # See if there are any changes to commit by checking for
         # changes, excluding untracked files.
         status_result_porcelain = subprocess.run(
-            [GIT_CMD, "status", "--porcelain", "--untracked-files=no"],
+            [
+                *inspect,
+                "status",
+                "--porcelain",
+                "--untracked-files=no",
+                "--ignore-submodules=dirty",
+            ],
             cwd=cwd,
             capture_output=True,
             text=True,
             check=True,
             timeout=30,
+            env=git_inspect_env(),
         )
 
         if not status_result_porcelain.stdout.strip():
@@ -61,22 +69,31 @@ def autocommit() -> Message:
 
         # Get current git status
         status_result = subprocess.run(
-            [GIT_CMD, "status"],
+            [*inspect, "status", "--ignore-submodules=dirty"],
             cwd=cwd,
             capture_output=True,
             text=True,
             check=True,
             timeout=30,
+            env=git_inspect_env(),
         )
 
         # Get git diff to show what changed
         diff_result = subprocess.run(
-            [GIT_CMD, "diff", "HEAD"],
+            [
+                *inspect,
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--ignore-submodules=dirty",
+                "HEAD",
+            ],
             cwd=cwd,
             capture_output=True,
             text=True,
             check=True,
             timeout=30,
+            env=git_inspect_env(),
         )
 
         # Create a message for the LLM to handle the commit

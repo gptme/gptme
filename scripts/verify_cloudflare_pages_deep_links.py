@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 def load_spa_redirect_sources(redirects_path: Path) -> list[str]:
     sources: list[str] = []
-    for raw_line in redirects_path.read_text().splitlines():
+    for raw_line in redirects_path.read_text(encoding="utf-8").splitlines():
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue

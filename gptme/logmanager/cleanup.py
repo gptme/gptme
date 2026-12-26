@@ -91,10 +91,13 @@ def cleanup_conversation(
 
 def delete_empty_conversation(conv_id: str, *, max_messages: int = 1) -> bool:
     """Delete only if the discovered conversation is still safe for cleanup."""
-    from ..util.conversation_ids import validate_conversation_id
+    from ..util.conversation_ids import conversation_id_lookup_error
     from .conversations import get_logs_dir
 
-    validate_conversation_id(conv_id)
+    # The chat exists already, so the stricter rule for naming a new one would
+    # refuse a listed chat such as ``draft..notes``.
+    if error := conversation_id_lookup_error(conv_id):
+        raise ValueError(error)
     # Do not load metadata here: legacy ChatConfig loading creates a workspace
     # and can recreate a directory deleted since the discovery scan.
     conv = ConversationMeta(

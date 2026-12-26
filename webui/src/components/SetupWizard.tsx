@@ -25,6 +25,7 @@ import { formatUnknownError, messageFromApiErrorBody } from '@/utils/errors';
 import { isLocalApiBaseUrl } from '@/utils/openConversationPath';
 import { fetchProviderConfigured } from '@/utils/providerStatus';
 import { isTauriEnvironment, invokeTauri } from '@/utils/tauri';
+import { clearCloudSignInStarted, markCloudSignInStarted } from '@/utils/cloudSignIn';
 import { isCloudApiBaseUrl, isDemoMode, processConnectionFromHash } from '@/utils/connectionConfig';
 import { getActiveServer, sameOriginServer$ } from '@/stores/servers';
 import {
@@ -798,6 +799,7 @@ export function SetupWizard() {
     // will handle the callback and connect automatically.
     setConnectError(null);
     setCloudLoginStarted(true);
+    markCloudSignInStarted();
     cloudLoginStartBaseUrlRef.current = connectionConfig.baseUrl;
 
     // In Tauri, hand the URL to the OS browser via the opener plugin instead of
@@ -1002,7 +1004,7 @@ export function SetupWizard() {
                     {isDeterminingTauriMode
                       ? 'Checking whether this build manages a local gptme server.'
                       : isRemoteOnlyTauri
-                        ? 'Connect to Bob or another self-hosted gptme instance by URL. No on-device server.'
+                        ? 'Connect to your own gptme-server by URL. No on-device server.'
                         : managesLocalServer
                           ? 'Run gptme on your machine. The server starts automatically.'
                           : 'Run gptme-server on your machine. Bring your own API keys.'}
@@ -1038,7 +1040,7 @@ export function SetupWizard() {
                 {isDeterminingTauriMode
                   ? 'Checking whether this build manages a local gptme server.'
                   : isRemoteOnlyTauri
-                    ? 'Connect this app to Bob, gptme.ai, or another remote gptme server.'
+                    ? 'Connect this app to your own gptme-server.'
                     : managesLocalServer
                       ? 'The gptme server is managed automatically by the desktop app.'
                       : 'Start the gptme server to get going.'}
@@ -1057,7 +1059,7 @@ export function SetupWizard() {
                   </p>
                   <Input
                     autoComplete="url"
-                    placeholder="https://bob.example.com"
+                    placeholder="https://gptme.example.com"
                     value={remoteBaseUrl}
                     onChange={(event) => setRemoteBaseUrl(event.target.value)}
                     onKeyDown={(event) => {
@@ -1069,7 +1071,7 @@ export function SetupWizard() {
                   />
                   <Input
                     autoComplete="off"
-                    placeholder="Optional API token"
+                    placeholder="API token"
                     type="password"
                     value={remoteAuthToken}
                     onChange={(event) => setRemoteAuthToken(event.target.value)}
@@ -1081,7 +1083,8 @@ export function SetupWizard() {
                     }}
                   />
                   <p className="text-xs text-muted-foreground">
-                    For Bob or other self-hosted servers, paste the base URL and token here.
+                    Paste the server's base URL and the token it printed at startup. Leave the token
+                    empty only if the server runs with auth disabled.
                   </p>
                 </div>
               ) : managesLocalServer ? (
@@ -1155,7 +1158,7 @@ export function SetupWizard() {
                 </div>
               )}
               {connectError && (
-                <div className="rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                <div className="rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive dark:text-red-400">
                   {connectError}
                 </div>
               )}
@@ -1208,7 +1211,7 @@ export function SetupWizard() {
                   </div>
                 )}
                 {connectError && (
-                  <div className="rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                  <div className="rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive dark:text-red-400">
                     {connectError}
                   </div>
                 )}
@@ -1225,6 +1228,7 @@ export function SetupWizard() {
                 onClick={() => {
                   setStep('mode');
                   setCloudLoginStarted(false);
+                  clearCloudSignInStarted();
                   setConnectError(null);
                 }}
               >
@@ -1338,7 +1342,7 @@ export function SetupWizard() {
                       settings.
                     </p>
                     {apiKeyError && (
-                      <div className="rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                      <div className="rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive dark:text-red-400">
                         {apiKeyError}
                       </div>
                     )}
@@ -1446,7 +1450,7 @@ export function SetupWizard() {
                     </div>
                   )}
                   {subscriptionError && (
-                    <div className="rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                    <div className="rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive dark:text-red-400">
                       {subscriptionError}
                     </div>
                   )}

@@ -2,6 +2,7 @@
 Gives the assistant the ability to save whole files, or append to them.
 """
 
+import os
 import re
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
@@ -10,15 +11,18 @@ from typing import Literal
 
 from ..hooks import confirm
 from ..message import Message
-from ..util import path_with_tilde
+from ..util import file_history, path_with_tilde
 from ..util.ask_execute import execute_with_confirmation
 from ..util.file_write import write_text_preserving_original
-from ..util.workspace import current_workspace, resolve_in_workspace
+from ..util.workspace import (
+    check_not_conversation_config,
+    current_workspace,
+    resolve_in_workspace,
+)
 from .base import (
     Parameter,
     ToolSpec,
     ToolUse,
-    detect_newline,
     file_newline,
     get_path,
 )
@@ -81,6 +85,53 @@ def _read_text_safe(path: Path) -> str | None:
         return None
 
 
+def _read_tail_text(path: Path) -> str | None:
+    """Read the end of a file as text, or None when it is unreadable or not UTF-8.
+
+    An append only changes the end of the file, so its preview does not need the
+    rest. Files up to ``_APPEND_TAIL_BYTES`` are read whole; from a longer one the
+    first, probably cut, line is dropped.
+    """
+    try:
+        with path.open("rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            start = max(0, size - _APPEND_TAIL_BYTES)
+            f.seek(start)
+            data = f.read(_APPEND_TAIL_BYTES)
+        if start:
+            _, newline, rest = data.partition(b"\n")
+            if newline and rest:
+                data = rest
+            else:
+                # One long line: only skip a character cut in half.
+                while data and data[0] & 0xC0 == 0x80:
+                    data = data[1:]
+        text = data.decode("utf-8")
+    except (UnicodeDecodeError, OSError):
+        return None
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _inspect_line_endings(path: Path) -> tuple[str, bool]:
+    """Return a file's dominant line ending and whether its last line is ended.
+
+    Same answer as ``detect_newline`` on the whole content, without holding a
+    large file in memory. The line ending is ``""`` for an empty file.
+    """
+    crlf = lf = 0
+    last = b""
+    with path.open("rb") as f:
+        while chunk := f.read(_READ_CHUNK_BYTES):
+            lf += chunk.count(b"\n")
+            crlf += chunk.count(b"\r\n")
+            if last == b"\r" and chunk.startswith(b"\n"):
+                crlf += 1
+            last = chunk[-1:]
+    if not last:
+        return "", True
+    return ("\r\n" if crlf and crlf >= lf - crlf else "\n"), last == b"\n"
+
+
 def _is_non_regular(path: Path) -> bool:
     """True if path exists but is not a regular file (FIFO, device, directory).
 
@@ -90,12 +141,14 @@ def _is_non_regular(path: Path) -> bool:
     return path.exists() and not path.is_file()
 
 
-def _get_preview_lang(path: Path) -> str | None:
+def _get_preview_lang(
+    path: Path, read: Callable[[Path], str | None] = _read_text_safe
+) -> str | None:
     """Use diff highlighting only when the existing file can be previewed as text."""
     path = resolve_in_workspace(path)
     if not path.exists():
         return None
-    return "diff" if _read_text_safe(path) is not None else None
+    return "diff" if read(path) is not None else None
 
 
 @dataclass(frozen=True)
@@ -160,17 +213,19 @@ def preview_append(content: str, path: Path | None) -> str | None:
     """Prepare preview content for append operation."""
     assert path
     path = resolve_in_workspace(path)
-    if path.exists():
-        current = _read_text_safe(path)
-        if current is None:
-            return content  # can't diff binary files, show new content only
-        if not current.endswith("\n"):
-            current += "\n"
-    else:
-        current = ""
-    new = current + content
-    return preview_save(new, path)
+    if not path.exists():
+        return content
+    current = _read_tail_text(path)
+    if current is None:
+        return content  # can't diff binary files, show new content only
+    new = current if not current or current.endswith("\n") else current + "\n"
+    diff_str = Patch(current, new + content).diff_minimal()
+    return diff_str if diff_str.strip() else None
 
+
+# How much of the end of a file an append preview reads.
+_APPEND_TAIL_BYTES = 64 * 1024
+_READ_CHUNK_BYTES = 1024 * 1024
 
 # Regex for detecting placeholder lines like "# ... rest of content" or "// ... content here"
 re_placeholder = re.compile(r"^\s*(#|//|\"{3})\s*\.{3}.*$", re.MULTILINE)
@@ -194,6 +249,7 @@ def execute_save_impl(
 
     # Print full path to give agent feedback about where exactly the file is saved
     path = resolve_in_workspace(path)
+    check_not_conversation_config(path)
 
     # Path traversal protection: validate relative paths stay within cwd
     # Absolute paths are intentional and allowed, relative paths should not escape cwd
@@ -325,6 +381,7 @@ def execute_append_impl(
     assert path
     path_display = path
     path = resolve_in_workspace(path)
+    check_not_conversation_config(path)
 
     # Path traversal protection: validate relative paths stay within cwd
     # (matches the same check in execute_save_impl)
@@ -392,7 +449,9 @@ def execute_append_impl(
     # Decide the separator and line ending from raw bytes: a non-UTF-8 file is
     # not empty, and a CRLF file must not get LF lines appended.
     try:
-        before_bytes = path.read_bytes() if path.exists() else b""
+        newline, ends_with_newline = (
+            _inspect_line_endings(path) if path.exists() else ("", True)
+        )
     except OSError as err:
         yield Message(
             "system",
@@ -400,10 +459,9 @@ def execute_append_impl(
             metadata={"tool_status": "failed"},
         )
         return
-    newline = detect_newline(before_bytes) if before_bytes else ""
-    if before_bytes:
+    if newline:
         content = content.replace("\r\n", "\n")
-    if before_bytes and not before_bytes.endswith(b"\n"):
+    if not ends_with_newline:
         content = "\n" + content
 
     # Hooks may have replaced the destination; do not open a FIFO or device.
@@ -411,8 +469,14 @@ def execute_append_impl(
         yield Message("system", f"Cannot append to {path_display}: not a regular file")
         return
 
-    with open(path, "a", encoding="utf-8", newline=newline) as f:
-        f.write(content)
+    file_history.before_write(path)
+    try:
+        with open(path, "a", encoding="utf-8", newline=newline) as f:
+            f.write(content)
+    except BaseException:
+        file_history.forget(path)
+        raise
+    file_history.after_write(path)
 
     # POST receives only the appended chunk, including any inserted separator,
     # before the text stream translates newlines (not the whole resulting file).
@@ -474,7 +538,9 @@ def _validate_and_execute(
         yield Message("system", f"Cannot {operation} to {path}: not a regular file")
         return
 
-    preview_lang = _get_preview_lang(path)
+    preview_lang = _get_preview_lang(
+        path, _read_text_safe if operation == "save" else _read_tail_text
+    )
     confirm_msg = f"Save to {path}?" if operation == "save" else f"Append to {path}?"
     execute_fn: Callable[[str, Path | None], Generator[Message, None, None]] = (
         execute_save_impl if operation == "save" else execute_append_impl

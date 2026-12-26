@@ -240,7 +240,7 @@ def test_openai_429_retries_only_transient_errors(
         return httpx2.Response(429, json={"error": body})
 
     monkeypatch.setattr(llm_openai, "get_max_retries", lambda: 3)
-    monkeypatch.setattr(llm_openai, "backoff_wait", lambda *args: False)
+    monkeypatch.setattr(llm_openai, "backoff_wait", lambda *args, **kwargs: False)
     messages = [Message("user", "hi")]
     transport = httpx2.MockTransport(respond)
     with OpenAI(
@@ -491,6 +491,19 @@ def test_independent_scope_deadline_capped_by_enclosing_request(monkeypatch):
         assert solo.deadline == now + recovery.DEFAULT_RECOVERY_SECONDS
     with recovery.recovery_scope() as later:
         assert later.deadline == now + recovery.DEFAULT_RECOVERY_SECONDS
+
+
+def test_independent_scope_does_not_report_retries_to_the_main_consumer():
+    """A hook's own failed request must not show up as "the reply failed"."""
+    notices: list[recovery.RetryNotice] = []
+    error = ConnectionError("transient")
+    with recovery.recovery_notifications(notices.append, adapter_retries=True):
+        with recovery.independent_recovery_scope():
+            assert recovery._notification.get() is None
+            recovery.notify_retry(1, 3, error, 0.0)
+        assert notices == []
+        recovery.notify_retry(1, 3, error, 0.0)
+    assert len(notices) == 1
 
 
 def test_shared_scope_retries_and_does_not_reset_allowance(monkeypatch):

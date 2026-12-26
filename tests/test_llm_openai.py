@@ -619,6 +619,45 @@ def test_message_conversion_tool_response_with_image():
         image_path.unlink(missing_ok=True)
 
 
+@pytest.mark.parametrize(
+    ("name", "size", "reason"),
+    [
+        ("scan.tiff", 4, "only local PNG, JPEG, GIF and WebP"),
+        ("scan.png", 20 * 1024 * 1024 + 1, "Image size exceeds 20MB"),
+    ],
+)
+def test_message_conversion_tool_response_says_why_a_file_is_not_shown(
+    tmp_path, name, size, reason
+):
+    """A vision model must learn why a picture did not arrive, and not that it lacks vision."""
+    init_tools(allowlist=["save"])
+    scan = tmp_path / name
+    with scan.open("wb") as f:
+        f.truncate(size)
+    call = '@ipython(call1): {"code": "view_image(\'scan\')"}'
+    messages = [
+        Message(role="user", content="Can you view this image?"),
+        Message(role="assistant", content=call),
+        Message("system", "Viewing image", call_id="call1", files=[scan]),
+    ]
+    tool_save = get_tool("save")
+    assert tool_save
+    model = get_model("openai/gpt-4o")
+    messages_dicts, _ = _prepare_messages_for_api(messages, model.full, [tool_save])
+    assert messages_dicts[-1]["role"] == "user"
+    content = str(messages_dicts[-1]["content"])
+    assert reason in content
+    assert name in content
+    assert "Model doesn't support" not in content
+
+    # The same file attached to a user message gets the same reason
+    attached = [Message(role="user", content="What is this?", files=[scan])]
+    messages_dicts, _ = _prepare_messages_for_api(attached, model.full, None)
+    content = str(messages_dicts[-1]["content"])
+    assert reason in content
+    assert "Model doesn't support" not in content
+
+
 def test_message_conversion_tool_response_with_image_no_vision():
     """Tool responses with images on non-vision models should not generate follow-up messages."""
     import tempfile
@@ -657,6 +696,9 @@ def test_message_conversion_tool_response_with_image_no_vision():
             "Non-vision model should not generate follow-up image message"
         )
         assert messages_dicts[2]["role"] == "tool"
+        # The model must learn that the picture did not arrive.
+        assert "doesn't support viewing" in str(messages_dicts[2]["content"])
+        assert str(image_path) in str(messages_dicts[2]["content"])
     finally:
         image_path.unlink(missing_ok=True)
 
@@ -1865,7 +1907,9 @@ class TestOpenAIRetryLogic:
             _handle_openai_transient_error(
                 error, attempt=0, max_retries=3, base_delay=0.1
             )
-        mock_wait.assert_called_once_with(12, None)
+        from gptme.llm.recovery import retry_wait_aborted
+
+        mock_wait.assert_called_once_with(12, None, retry_wait_aborted)
 
     @pytest.mark.slow
     def test_handle_openai_transient_error_server_error(self):
@@ -2100,6 +2144,52 @@ class TestOpenAIRetryLogic:
         ), (
             f"Expected an actionable 402 diagnostic mentioning max_tokens, got: {warning_messages}"
         )
+
+    @staticmethod
+    def _warnings_for(
+        caplog, status: int, message: str, text: str | None = None
+    ) -> list[str]:
+        import httpx2
+        from openai import APIStatusError
+
+        from gptme.llm.llm_openai import _handle_openai_transient_error
+
+        response = httpx2.Response(status, request=httpx2.Request("POST", "http://x"))
+        error = APIStatusError(
+            text or f"Error code: {status} - {message}",
+            response=response,
+            body={"detail" if text else "message": message},
+        )
+        with caplog.at_level("WARNING"), pytest.raises(APIStatusError):
+            _handle_openai_transient_error(
+                error, attempt=0, max_retries=3, base_delay=0.1
+            )
+        return [r.getMessage() for r in caplog.records]
+
+    def test_out_of_credits_says_the_reason_once(self, caplog):
+        reason = "Insufficient credits. Add more at https://example.com/Credits"
+        (warning,) = self._warnings_for(caplog, 402, reason)
+        assert warning.count(reason) == 1
+        assert "{" not in warning
+
+    def test_out_of_credits_reason_only_in_the_body(self, caplog):
+        """openai 3 leaves just the code in the text for some body shapes."""
+        (warning,) = self._warnings_for(
+            caplog, 402, "Insufficient credits", text="Error code: 402"
+        )
+        assert "Insufficient credits" in warning
+
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "registry.ollama.ai/library/gemma:2b does not support tools",
+            '"auto" tool choice requires --enable-auto-tool-choice and '
+            "--tool-call-parser to be set",
+        ],
+    )
+    def test_server_without_tool_calls_names_the_way_out(self, caplog, message):
+        (warning,) = self._warnings_for(caplog, 400, message)
+        assert "--tool-format markdown" in warning
 
     def test_handle_openai_transient_error_generic_402_no_diagnostic(self, caplog):
         """Test that a generic 402 (no OpenRouter hint keywords) does NOT emit the
@@ -6848,3 +6938,71 @@ def test_parse_api_timeout_values():
     assert parse_api_timeout("", None) is None
     assert parse_api_timeout("300", None) == 300.0
     assert parse_api_timeout("0.5", None) == 0.5
+
+
+class TestReasoningOutsideOutputCount:
+    """Providers that bill reasoning as output but leave it out of the output count.
+
+    The usage objects are real replies from 2026-12-24.
+    """
+
+    @staticmethod
+    def _usage(prompt: int, completion: int, total: int, reasoning: int | None = None):
+        from openai.types.completion_usage import CompletionUsage
+
+        raw: dict = {
+            "prompt_tokens": prompt,
+            "completion_tokens": completion,
+            "total_tokens": total,
+        }
+        if reasoning is not None:
+            raw["completion_tokens_details"] = {"reasoning_tokens": reasoning}
+        return CompletionUsage.model_validate(raw)
+
+    @pytest.mark.parametrize(
+        ("model", "usage", "output", "reasoning"),
+        [
+            # Gemini: only the total shows it
+            ("gemini/gemini-3-flash-preview", (13, 11, 158), 145, 134),
+            # cut off by the token limit while still thinking
+            ("gemini/gemini-3-flash-preview", (18, 0, 55), 37, 37),
+            # xAI: named in the details, not in the output count
+            ("xai/grok-4-fast", (206, 2, 624, 416), 418, 416),
+            # OpenAI: already part of the output count
+            ("openai/gpt-5", (100, 50, 150, 40), 50, 40),
+            # an unexplained gap elsewhere is not guessed to be reasoning
+            ("groq/some-model", (13, 11, 158), 11, None),
+            ("gemini/gemini-2.5-flash", (13, 3, 16), 3, None),
+        ],
+    )
+    def test_output_includes_reasoning(self, model, usage, output, reasoning):
+        from gptme.llm.llm_openai import _record_usage
+
+        metadata = _record_usage(self._usage(*usage), model)
+
+        assert metadata is not None
+        assert metadata["usage"]["input_tokens"] == usage[0]
+        assert metadata["usage"]["output_tokens"] == output
+        assert metadata["usage"].get("reasoning_tokens") == reasoning
+
+    def test_reasoning_is_in_the_cost(self):
+        from gptme.llm.llm_openai import _record_usage
+        from gptme.llm.models import get_model
+
+        model = "gemini/gemini-3-flash-preview"
+        metadata = _record_usage(self._usage(13, 11, 158), model)
+
+        meta = get_model(model)
+        assert metadata is not None
+        assert metadata["cost"] == pytest.approx(
+            (13 * meta.price_input + 145 * meta.price_output) / 1e6
+        )
+
+    def test_token_mismatch_is_not_shown_to_users(self, caplog):
+        from gptme.llm.llm_openai import _record_usage
+
+        with caplog.at_level("INFO"):
+            _record_usage(self._usage(13, 11, 158), "gemini/gemini-3-flash-preview")
+            _record_usage(self._usage(13, 11, 158), "groq/some-model")
+
+        assert "does not match sum of parts" not in caplog.text

@@ -7,14 +7,14 @@ for triggering auto-compaction.
 import logging
 from typing import Literal
 
-from ...llm.models import get_default_model, get_model
+from ...llm.models import ModelMeta, get_default_model, get_model
 from ...message import Message, len_tokens
-from ...util.context_budget import get_context_budget
+from ...util.context_budget import get_context_budget, get_request_input_limit
 from ...util.context_measurement import (
     measure_context_tokens,
     measure_provider_overhead,
 )
-from ...util.reduce import message_contains_tool_use
+from ...util.reduce import _utf8_bound, message_contains_tool_use
 from .engine import _has_reasoning_block, _is_tool_output, _previous_visible_message
 
 logger = logging.getLogger(__name__)
@@ -32,6 +32,10 @@ TRIM_TARGET_RATIO = 0.7
 
 # Leave room for the normal tool loop to save durable state before compaction.
 REMINDER_RATIO = 0.9
+
+# Compact at this share of the ``limit_log`` cut-off, so that the next message
+# does not cross it before compaction has run.
+_REQUEST_LIMIT_RATIO = 0.95
 
 CompactAction = Literal["none", "rule_based", "summarize"]
 
@@ -176,6 +180,17 @@ def estimate_compaction_savings(
     return total_tokens, total_estimated_savings, estimated_reasoning_savings
 
 
+def _near_request_limit(log: list[Message], model: ModelMeta) -> bool:
+    """Whether ``limit_log`` is about to drop messages from this log."""
+    threshold = int(_REQUEST_LIMIT_RATIO * get_request_input_limit(model))
+    visible = [m for m in log if not m.ui_only]
+    # The byte bound is cheap and avoids tokenizing logs that surely fit.
+    return (
+        _utf8_bound(visible) >= threshold
+        and len_tokens(visible, model.model) >= threshold
+    )
+
+
 def should_auto_compact(
     log: list[Message],
     limit: int | None = None,
@@ -208,6 +223,13 @@ def should_auto_compact(
 
     # One budget means one trigger: no separate provider-window fraction.
     would_trigger = total_tokens >= limit
+
+    # ``limit_log`` cuts by the local estimate. When the provider counts fewer
+    # tokens than that (common for non-English text), it starts dropping the
+    # oldest messages first, which also keeps the provider count under the
+    # budget for good. Compact before that happens.
+    if not would_trigger:
+        would_trigger = _near_request_limit(log, model)
 
     if not would_trigger:
         return "none"

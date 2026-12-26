@@ -18,7 +18,11 @@ from typing import TYPE_CHECKING
 from ..hooks import HookType, trigger_hook
 from ..message import Message
 from ..util.ask_execute import execute_with_confirmation
-from ..util.workspace import current_workspace, resolve_in_workspace
+from ..util.workspace import (
+    check_not_conversation_config,
+    current_workspace,
+    resolve_in_workspace,
+)
 from .base import (
     Parameter,
     ToolSpec,
@@ -77,6 +81,7 @@ def _resolve_path(raw_path: str, *, resolve_symlinks: bool = True) -> Path:
         path = resolve_in_workspace(path_display)
     except (OSError, RuntimeError) as err:
         raise ValueError(f"Cannot resolve path {path_display}: {err}") from err
+    check_not_conversation_config(path)
 
     if not path_display.is_absolute():
         cwd = current_workspace()
