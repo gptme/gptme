@@ -369,7 +369,7 @@ def _may_mask_known_check(command: str) -> bool:
             ):
                 return _could_be_relevant(text if reordered else text[start:])
             # Publication in a sibling pipeline stage runs concurrently.
-            if _could_be_relevant(last):
+            if any(_could_be_relevant(stage) for stage in [*producers, last]):
                 return True
             # With pipefail the check stops a pure `&&` chain. `set -e` is no proof
             # for more: bash ignores it in conditions and before `&&` or `||`.

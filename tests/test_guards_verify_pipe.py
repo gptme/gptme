@@ -390,6 +390,7 @@ def test_allows(command: str) -> None:
         'set -o pipefail; git commit -m "$(pytest | tail)" | cat',
         'set -o pipefail; echo "$(pytest | tail)" | ruff check . | cat && git push',
         "set -o pipefail; git commit -F <(pytest | tail)",
+        "set -o pipefail; (pytest | git push | cat)",
         'set -o pipefail; git commit -m "$(cd repo; pytest | tail -1)"',
         "(pytest>logs/results.txt | tail) && git push",
         "pytest>logs/results.txt | tail && git push",
