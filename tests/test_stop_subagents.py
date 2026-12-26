@@ -736,3 +736,85 @@ def test_a_sequential_wait_does_not_use_thread_join():
     release.set()
     waiter.join(5)
     assert not waiter.is_alive()
+
+
+def test_planner_executor_stopped_while_launching_ends_its_process(
+    tmp_path, monkeypatch
+):
+    """A planner's subprocess executor publishes its process like any launcher."""
+    import gptme.cli.main as cli_main
+    import gptme.util.git_worktree as git_worktree
+    from gptme.tools.subagent import execution
+
+    launching, launch = threading.Event(), threading.Event()
+    reaped: list[object] = []
+
+    def slow_launch(**kwargs):
+        launching.set()
+        assert launch.wait(10)
+        return "process"
+
+    monkeypatch.setattr(cli_main, "get_logdir", lambda name: tmp_path / name)
+    monkeypatch.setattr(git_worktree, "get_git_root", lambda ws: tmp_path)
+    monkeypatch.setattr(
+        git_worktree,
+        "create_worktree",
+        lambda root, branch_name: tmp_path / branch_name,
+    )
+    monkeypatch.setattr(execution, "_run_subagent_subprocess", slow_launch)
+    monkeypatch.setattr(execution, "_monitor_subprocess", lambda sa: None)
+    monkeypatch.setattr(
+        execution,
+        "_reap_pipeline_subprocess",
+        lambda sa, process: (reaped.append(process), sa._pipeline_reap_done.set()),
+    )
+    execution._run_planner(
+        "plan-stop",
+        "ctx",
+        [{"id": "t1", "description": "do t1", "role": "verify"}],
+        execution_mode="parallel",
+    )
+    canceller = threading.Thread(target=api._cancel_run, args=(_run("plan-stop-t1"),))
+    try:
+        assert launching.wait(10)
+        canceller.start()
+        canceller.join(0.5)
+        assert canceller.is_alive(), "returned before the executor's process ended"
+    finally:
+        launch.set()
+    canceller.join(10)
+    assert not canceller.is_alive()
+    assert reaped == ["process"]
+
+
+def test_stop_waits_for_a_pipeline_cancel_that_is_still_ending_the_process(tmp_path):
+    """The pipeline cached the cancel first; Stop must still wait for the process."""
+    import subprocess
+
+    from gptme.tools.subagent.types import ended_now, set_subagent_result_if_absent
+
+    release = threading.Event()
+    child = _add_child(
+        tmp_path, "pipe-first", release, tmp_path, execution_mode="subprocess"
+    )
+    with subprocess.Popen(["sleep", "30"], start_new_session=True) as process:
+        try:
+            object.__setattr__(child, "process", process)
+            object.__setattr__(child, "_reap_started", True)
+            assert set_subagent_result_if_absent(
+                "pipe-first",
+                ended_now("cancelled", "pipeline", child.started_at),
+                attempt=child,
+            )
+            canceller = threading.Thread(target=api._cancel_run, args=(child,))
+            canceller.start()
+            canceller.join(0.5)
+            assert canceller.is_alive(), (
+                "returned while the pipeline was still ending it"
+            )
+            child._pipeline_reap_done.set()
+            canceller.join(5)
+            assert not canceller.is_alive()
+        finally:
+            process.kill()
+            release.set()

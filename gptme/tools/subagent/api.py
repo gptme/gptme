@@ -1869,6 +1869,10 @@ def _cancel_run(
         # the cache — preventing a race where the hook's set_subagent_result_if_absent
         # would win with the wrong status.
         if not set_subagent_result_if_absent(agent_id, cancelled_result, attempt=sa):
+            if sa._reap_started:
+                # A pipeline cancel is still ending the process; a caller that
+                # waits for it to be gone (a headless Stop) must wait too.
+                sa._pipeline_reap_done.wait(10)
             return f"Subagent '{agent_id}' already finished before cancellation."
         with _subagents_lock:
             current = next(
@@ -2457,6 +2461,10 @@ def subagent_continue(
                     launch_ready = threading.Event()
                     this_run = _continued_ref[0]
                     with this_run._cancel_lock:
+                        if this_run.cancel_event.is_set():
+                            # Stopped while queued for a slot: do not start it.
+                            this_run._pipeline_reap_done.set()
+                            raise RequestAborted
                         object.__setattr__(this_run, "_launch_ready", launch_ready)
                     try:
                         process = _exec._run_subagent_subprocess(

@@ -2263,6 +2263,16 @@ def _run_planner(
                             )
                             _cleanup_isolation(_sa)
                             return
+                    # Same handshake as api._launch_subprocess: a Stop that catches
+                    # this run before its process exists waits for it to be ended.
+                    launch_ready = threading.Event()
+                    with _sa._cancel_lock:
+                        cancelled_early = _sa.cancel_event.is_set()
+                        if not cancelled_early:
+                            object.__setattr__(_sa, "_launch_ready", launch_ready)
+                    if cancelled_early:
+                        _cleanup_isolation(_sa)
+                        return
                     try:
                         process = _run_subagent_subprocess(
                             tools_arg=_tools_arg,
@@ -2278,7 +2288,12 @@ def _run_planner(
                             reasoning_effort=reasoning_effort,
                             context_window=_context_window,
                         )
-                    except Exception as e:
+                    except BaseException as e:
+                        # No handle will be published: release a waiting Stop.
+                        _sa._pipeline_reap_done.set()
+                        launch_ready.set()
+                        if not isinstance(e, Exception):
+                            raise
                         logger.error(
                             f"Executor {_sa.agent_id} subprocess failed: {e}",
                             exc_info=True,
@@ -2299,7 +2314,9 @@ def _run_planner(
                             )
                         _cleanup_isolation(_sa)
                         return
-                    object.__setattr__(_sa, "process", process)
+                    from .api import _publish_process  # api imports this module
+
+                    _publish_process(_sa, process, launch_ready)
                     _monitor_subprocess(_sa)
                 finally:
                     release_thread()
