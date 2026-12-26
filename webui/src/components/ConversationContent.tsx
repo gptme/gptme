@@ -1878,7 +1878,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
           />
         </div>
       </div>
-      <ChatAnnouncer conversation$={conversation$} />
+      <ChatAnnouncer conversation$={conversation$} isActivePane={isActivePane} />
     </main>
   );
 };

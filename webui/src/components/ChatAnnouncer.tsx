@@ -42,7 +42,7 @@ function announceTool({ tooluse }: NonNullable<ConversationState['pendingTool']>
   Object.entries(others).forEach(([key, value]) => {
     // A native call can repeat its content as the keyword argument `content`: say it
     // once. Any other argument is its own, whatever its value equals.
-    if (key === 'content' && value === tooluse.content) return;
+    if (key === 'content' && tooluse.content && value === tooluse.content) return;
     add(value, `${key}: `);
   });
   return [
@@ -62,9 +62,11 @@ function announceTool({ tooluse }: NonNullable<ConversationState['pendingTool']>
  * a tool or a question waits, or the answer is complete. It speaks once for each,
  * not once for each word that streams in.
  */
-export const ChatAnnouncer: FC<{ conversation$: Observable<ConversationState> | undefined }> = ({
-  conversation$,
-}) => {
+export const ChatAnnouncer: FC<{
+  conversation$: Observable<ConversationState> | undefined;
+  // Enter confirms a tool only in the active pane, so another pane stays silent.
+  isActivePane?: () => boolean;
+}> = ({ conversation$, isActivePane }) => {
   const running = use$(() => {
     const conversation = conversation$?.get();
     return !!conversation && isTurnRunning(conversation);
@@ -76,8 +78,10 @@ export const ChatAnnouncer: FC<{ conversation$: Observable<ConversationState> | 
   // A live region speaks only when its text changes, so a second request that reads
   // the same as the first (another approval of the same command) gets an inaudible
   // character that makes it differ.
-  const announce = (next: string) =>
+  const announce = (next: string) => {
+    if (isActivePane && !isActivePane()) return;
     setText((previous) => (previous === next ? `${next}\u200b` : next));
+  };
 
   // A reconnect delivers the same pending tool again as a new object: go by the ids.
   const toolId = pendingTool?.id;

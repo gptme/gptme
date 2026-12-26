@@ -138,6 +138,26 @@ it('says a named argument that is empty', () => {
   expect(region()).toHaveTextContent('Run save? notes.txt content: (empty) Press Enter');
 });
 
+it('says an empty named argument when the call mirrors an empty content', () => {
+  act(() =>
+    setPendingTool(id, 'tool-1', {
+      tool: 'save',
+      args: [],
+      content: '',
+      kwargs: { path: 'notes.txt', content: '' },
+    } as unknown as ToolUse)
+  );
+  expect(region()).toHaveTextContent('Run save? notes.txt content: (empty) Press Enter');
+});
+
+it('stays silent in a pane that Enter does not confirm in', () => {
+  render(<ChatAnnouncer conversation$={conversations$.get(id)} isActivePane={() => false} />);
+  act(() => setPendingTool(id, 'tool-1', { tool: 'shell', args: [], content: 'ls' }));
+  const [active, inactive] = screen.getAllByTestId('chat-announcer');
+  expect(active).toHaveTextContent('Run shell? ls');
+  expect(inactive).toBeEmptyDOMElement();
+});
+
 it('announces a second approval that reads the same as the first', () => {
   const tooluse = { tool: 'shell', args: [], content: 'ls' } as ToolUse;
   act(() => setPendingTool(id, 'tool-1', tooluse));
