@@ -586,7 +586,7 @@ def show_token():
     "--host",
     default="127.0.0.1",
     show_default=True,
-    help="Address the device reaches the server on; a link is printed only for a non-loopback one",
+    help="Address the device reaches the server on (the machine's LAN address for another device)",
 )
 @click.option("--port", default=5700, show_default=True, help="Port of the server")
 def pair_device(host: str, port: int) -> None:
@@ -605,8 +605,9 @@ def pair_device(host: str, port: int) -> None:
         host = f"[{host}]"
     shown = devices.format_code(code)
     click.echo(f"Pairing code: {shown}")
-    # A link to this machine's own loopback address is useless on the phone.
-    if host.strip("[]") not in ("127.0.0.1", "localhost", "::1", "0.0.0.0", "::"):
+    # A wildcard bind address is not an address anyone can open. A loopback one
+    # works for a browser on this machine, which is where a refused key shows up.
+    if host.strip("[]") not in ("0.0.0.0", "::"):
         click.echo(f"Or open:      http://{host}:{port}/#pair={shown}")
     click.echo(f"Valid for {ttl // 60} minutes and for one device.")
 

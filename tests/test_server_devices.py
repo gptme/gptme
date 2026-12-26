@@ -313,16 +313,22 @@ def test_pair_command_shows_a_code_that_pairs(data_dir):
     assert "Phone" in listed.output
 
 
-def test_pair_command_prints_no_link_to_the_loopback_address(data_dir):
+def test_pair_command_prints_a_link_for_this_machine_but_not_for_a_wildcard(data_dir):
     from click.testing import CliRunner
 
     from gptme.server.cli import main
 
-    result = CliRunner().invoke(main, ["pair"])
+    local = CliRunner().invoke(main, ["pair"])
+    assert local.exit_code == 0, local.output
+    assert "Pairing code:" in local.output
+    assert "http://127.0.0.1:5700/#pair=" in local.output
 
-    assert result.exit_code == 0, result.output
-    assert "Pairing code:" in result.output
-    assert "#pair=" not in result.output
+    # 0.0.0.0 and :: are bind addresses, not something a browser can open.
+    for wildcard in ("0.0.0.0", "::"):
+        result = CliRunner().invoke(main, ["pair", "--host", wildcard])
+        assert result.exit_code == 0, result.output
+        assert "Pairing code:" in result.output
+        assert "#pair=" not in result.output
 
 
 def test_name_loses_control_characters(data_dir):

@@ -504,7 +504,7 @@ export const WelcomeView = () => {
       return `The local gptme server appears to be running, but it is not allowing requests from ${window.location.origin} yet. Restart it with --cors-origin to allow this page.`;
     }
     if (keyRefused) {
-      return 'The server answered but no longer accepts this key: it restarted with a new one, or this device was removed. On the computer running the server, run "gptme-server pair --host ADDRESS" (the address this device reaches it on) and open the link it prints.';
+      return 'The server answered but no longer accepts this key: it restarted with a new one, or this device was removed. On the computer running the server, run "gptme-server pair" and open the link it prints (from another device, add --host ADDRESS: the address that device reaches the server on).';
     }
     return isDefaultLocalServer
       ? 'Start a local gptme server or point the app at another server before starting a chat.'

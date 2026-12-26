@@ -744,8 +744,8 @@ describe('WelcomeView', () => {
 
     expect(screen.queryByText(/Cannot reach/i)).not.toBeInTheDocument();
     expect(screen.getByText(/no longer accepts this device/i)).toBeInTheDocument();
-    // Without --host the command prints a code and no link, and the page has no code field.
-    expect(screen.getByText(/gptme-server pair --host/i)).toBeInTheDocument();
+    // The page has no code field, so the advice must lead to the link the command prints.
+    expect(screen.getByText(/gptme-server pair" and open the link/i)).toBeInTheDocument();
   });
 
   it('shows docs link (but not install step) when a non-default server is disconnected', () => {

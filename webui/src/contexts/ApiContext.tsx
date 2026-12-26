@@ -721,7 +721,9 @@ export function ApiProvider({
       try {
         // A cloud instance that just woke can take longer than the probe timeout,
         // and connect() cancelled the auto-connect loop, so nothing would retry.
-        await connect(config, undefined, {
+        // The exchange made its server the active one in the same tick, but this
+        // render still holds the previous one: name the server connect() must use.
+        await connect(config, getActiveServer()?.id, {
           onTransientFailure: () => void restartAutoConnect(),
         });
       } catch {
