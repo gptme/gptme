@@ -132,7 +132,8 @@ _DATA_OPTION_TEXT_RE = re.compile(
     r"(?<=[ \t])(?:-m|--message|--body|-b|--title|-t|--notes)(?:=|[ \t]+)"
     r"(?:'[^']*'|\"[^\"$`\\]*\")"
 )
-_UNQUOTED_SEPARATORS = frozenset("\n;|&()`")
+_COMMAND_SEPARATORS = frozenset("\n;|&")
+_CASE_RE = re.compile(r"\bcase\s")
 # The commands whose options those are. Another command, above all a shell, may
 # run the same text as code.
 _MESSAGE_COMMAND_RE = re.compile(
@@ -224,21 +225,34 @@ def _drop_message_options(text: str) -> str:
     # Strip a span only where it starts outside any quote: inside one it could
     # swallow live code (`echo " -m '"; (a | b) && git push; echo "'"`).
     quote_at = _quote_state_at(text)
-    starts = [0]
+    if any(not quote_at[m.start()] for m in _CASE_RE.finditer(text)):
+        return text  # the `)` of a case pattern closes nothing
+    # Where the command around each position starts. After `$(...)` the text
+    # belongs to the outer command again: `eval $(x) git -m '...'` is eval's.
+    changes, starts = [0], [0]
+    outer: list[tuple[str, int]] = []
     escaped = False
     for i, ch in enumerate(text):
         if escaped:
             escaped = False  # `\;` is an argument, not the end of a command
         elif ch == "\\" and quote_at[i] != "'":
             escaped = True
-        elif ch in _UNQUOTED_SEPARATORS and not quote_at[i]:
+        elif quote_at[i]:
+            continue
+        elif ch == ")" or (ch == "`" and outer and outer[-1][0] == "`"):
+            changes.append(i + 1)
+            starts.append(outer.pop()[1] if outer else i)
+        elif ch in _COMMAND_SEPARATORS or ch in "(`":
+            if ch in "(`":
+                outer.append((ch, starts[-1]))
+            changes.append(i + 1)
             starts.append(i + 1)
     is_message_command: dict[int, bool] = {}
 
     def strip(match: re.Match[str]) -> str:
         if quote_at[match.start()]:
             return match.group(0)
-        start = starts[bisect_right(starts, match.start()) - 1]
+        start = starts[bisect_right(changes, match.start()) - 1]
         if start not in is_message_command:
             is_message_command[start] = (
                 _MESSAGE_COMMAND_RE.match(text, start, match.start()) is not None

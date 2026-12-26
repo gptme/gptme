@@ -473,8 +473,20 @@ def test_a_shell_script_after_a_message_option_is_not_message_text(
     assert guard.evaluate(command) == UNSUPPORTED
 
 
-def test_an_escaped_separator_does_not_start_another_command() -> None:
-    command = r"eval true\; git -m 'x; pytest | tail; git push'"
+@pytest.mark.parametrize(
+    "before",
+    [
+        r"eval true\; git",
+        "eval $(true) git",
+        "eval `true` git",
+        "eval $(git status)",
+        "eval $(a; git log) $(b)",
+        "git $(case a in a) bash -c",
+        "true) git",
+    ],
+)
+def test_message_options_belong_to_the_command_around_them(before: str) -> None:
+    command = f"{before} -m 'x; pytest | tail; git push'"
     assert guard.evaluate(command) == UNSUPPORTED
 
 
@@ -483,6 +495,8 @@ def test_an_escaped_separator_does_not_start_another_command() -> None:
     [
         "git commit -m 'a | b'",
         "cd x && GIT_EDITOR=true timeout 60 git -C y commit -m 'a | b' && git push",
+        "git commit --date=$(date) --author=`id -un` -m 'a | b' && git push",
+        "x=$(git commit -m 'a | b'); git push",
         "(git commit -m 'a | b' -m \"c | d\"); git push",
         "if true; then gh pr create --title 'a | b' --body 'c | d'; fi",
         "/usr/bin/gh pr create -t 'a | b' -b 'c | d' > out; (git push)",
