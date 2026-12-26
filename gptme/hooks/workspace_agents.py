@@ -850,20 +850,15 @@ def _program_args(cmdline: list[str]) -> list[str]:
     Every other argument is data. ``tail -f ~/gptme`` or an editor opened on a
     checkout named ``gptme`` is not an agent.
     """
-    # Not always argv[0]: ``env python3 script``, or on macOS a path with a space,
-    # which ``ps`` output splits in two.
-    interpreter = next(
-        (
-            i
-            for i, arg in enumerate(cmdline[:3])
-            if _INTERPRETER_RE.fullmatch(os.path.basename(arg))
-        ),
-        None,
-    )
-    if interpreter is None:
+    if cmdline and os.path.basename(cmdline[0]) == "env":  # env -S A=1 python3 script
+        start = (
+            i for i, a in enumerate(cmdline) if i and a[0:1] != "-" and "=" not in a
+        )
+        cmdline = cmdline[next(start, 0) :]
+    if not cmdline or not _INTERPRETER_RE.fullmatch(os.path.basename(cmdline[0])):
         return cmdline[:1]
 
-    rest = iter(cmdline[interpreter + 1 :])
+    rest = iter(cmdline[1:])
     for arg in rest:
         if re.fullmatch(r"-\w*m", arg):
             return [cmdline[0], *islice(rest, 1)]  # python -m gptme

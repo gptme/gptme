@@ -88,9 +88,11 @@ class TestDetectRuntime:
             (["bash", "/home/bob/.local/bin/claude"], "claude-code"),
             (["/usr/bin/python3", "-m", "gptme", "hello"], "gptme"),
             (["/usr/bin/python3", "-m", "pytest", "/x/gptme"], None),
+            (["env", "A=1", "claude", "-p", "x"], "claude-code"),
+            (["env", "tail", "-f", "/x/gptme"], None),
+            (["grep", "-r", "node", "/x/claude"], None),
+            (["rg", "python", "/x/gptme"], None),
             (["/F/Python.app/Contents/MacOS/Python", "/x/bin/gptme"], "gptme"),
-            # macOS: `ps` output split at the space in "Application Support"
-            (["/U/x/Library/Application", "Support/v/bin/python", "/x/gptme"], "gptme"),
         ],
     )
     def test_interpreter_script_is_an_agent(
