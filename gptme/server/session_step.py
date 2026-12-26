@@ -45,7 +45,7 @@ from ..prompts import _loaded_agent_files_var
 from ..telemetry import trace_function
 from ..tools import ToolUse, get_native_tools, stamp_tool_result_timing
 from ..tools._url_safety import set_session_allow_hosts
-from ..tools.autocompact.recovery import recover_reply
+from ..tools.autocompact.recovery import overflow_advice, recover_reply
 from ..tools.base import toolcall_re, unanswered_call_ids
 from ..util.context_measurement import anchor_context_usage, input_log_digest
 from ..util.cost_tracker import CostTracker, session_id_for_logdir
@@ -2856,6 +2856,9 @@ def step(
             skill_error_type = type(e).__name__
             logger.exception(f"Error during step execution: {e}")
             error_message = str(e) or "Generation failed"
+            if advice := overflow_advice(e):
+                # First, since the web UI shows only the first line at the prompt.
+                error_message = f"{advice}\n\n{error_message}"
             session.last_error = error_message
             try:
                 # Same stale manager as the reply commit: serialize with
