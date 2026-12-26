@@ -266,7 +266,8 @@ the rest of the session.
 If you are writing a message when a dialog opens, the keys you type still go to
 that message, :kbd:`Enter` and :kbd:`Tab` included. Press :kbd:`Esc` to move the
 keyboard to the dialog; then its own keys answer it, and a second :kbd:`Esc`
-skips it. Your message is kept.
+skips it. Your message is kept. :kbd:`PageUp` and :kbd:`PageDown` scroll the
+preview.
 
 Commands
 --------

@@ -175,6 +175,50 @@ async def test_editing_keys_stay_with_the_message(app, kind):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", [*DIALOGS, *QUESTIONS])
+async def test_a_typo_is_mended_where_it_is(app, kind):
+    """Left scrolled the preview, so the correction landed at the end."""
+    options = ["one", "two", "three"] if "choice" in kind else None
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        composer = app.query_one("#input", ChatInput)
+        composer._history = []
+        await pilot.press(*"ad tests")
+        answered = Mock()
+        dialog = (
+            DIALOGS[kind]()
+            if kind in DIALOGS
+            else ElicitScreen(
+                ElicitationRequest(type=kind, prompt="Which?", options=options)
+            )
+        )
+        app.push_screen(dialog, answered)
+        await pilot.pause()
+
+        await pilot.press("ctrl+left", "left", "d")
+        assert composer.text == "add tests"
+        await pilot.press("home", "delete", "A", "end", "!")
+        assert composer.text == "Add tests!"
+        await pilot.press(
+            "ctrl+j", "x", "up", "home", "ctrl+d", "a", "down", "end", "y"
+        )
+        assert composer.text == "add tests!\nxy"
+        await pilot.press("shift+home", "z", "ctrl+a", "ctrl+k")
+        await pilot.pause()
+        assert composer.text == "add tests!\n"
+        assert app.screen is dialog
+        assert "[esc] answer" in _help(app)
+        answered.assert_not_called()
+
+        # Ctrl+D quits on an empty input, but not from under a question
+        await pilot.press("ctrl+u", "backspace", "ctrl+u", "ctrl+d", "n")
+        await pilot.pause()
+        assert composer.text == "n"
+        assert app.screen is dialog
+        answered.assert_not_called()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", QUESTIONS)
 async def test_question_has_the_keyboard_when_no_message_is_written(app, kind):
     options = ["one", "two", "three"] if "choice" in kind else None

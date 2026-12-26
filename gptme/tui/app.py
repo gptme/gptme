@@ -2170,6 +2170,9 @@ class DialogScreen(ModalScreen[_DialogResult]):
     # Set once the user has turned from that message to the dialog.
     answering = False
     DRAFT_HELP = "[esc] answer   (you are writing: other keys go to your message)"
+    # These keep their meaning while the user writes: scroll the question into
+    # view, and interrupt.
+    DIALOG_KEYS = ("pageup", "pagedown", "ctrl+c", "super+c")
 
     def _sync_draft(self) -> ChatInput | None:
         """The composer if its unsent message keeps the keyboard, else None."""
@@ -2201,27 +2204,26 @@ class DialogScreen(ModalScreen[_DialogResult]):
         composer = self._sync_draft()
         if composer is None:
             return False
-        edits = {
-            "backspace": composer.action_delete_left,
-            "ctrl+w": composer.action_delete_word_left,
-            "ctrl+u": composer.action_delete_to_start_of_line,
-            "ctrl+z": composer.action_undo,
-            "ctrl+y": composer.action_redo,
-        }
+        # what the composer itself would do with the key: move, select, delete...
+        edits = composer._bindings.key_to_bindings.get(event.key, [])
         if event.key == "escape":
             self._start_answering()
-        elif edit := edits.get(event.key):
-            edit()
-        elif event.is_printable or event.key in (
-            "enter",
-            "alt+enter",
-            "shift+enter",
-            "ctrl+j",
-            "tab",
-        ):
-            await composer._on_key(event)
         elif event.key == "shift+tab":
             pass  # would move the focus, and with it the keyboard, to the answer
+        elif event.key in self.DIALOG_KEYS:
+            return False
+        elif event.key == "ctrl+d":
+            composer.action_delete_right()  # never quits here, even without text
+        elif (
+            edits
+            or event.is_printable
+            or event.key in ("enter", "alt+enter", "shift+enter", "ctrl+j", "tab")
+            or event.key in ("alt+left", "alt+right")  # by word, as ctrl+left
+        ):
+            await composer._on_key(event)
+            # it handles some keys itself, like Up for the history
+            if edits and not event._no_default_action:
+                await composer.run_action(edits[0].action)
         else:
             return False
         event.stop()
