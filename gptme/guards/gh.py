@@ -3,8 +3,9 @@
 Ported from gptme-contrib's ``gh-body-quoting-guard.py``. A gh command is denied
 when a word would be expanded by the shell, when it uses syntax the strict
 tokenizer does not model, when gh runs behind a wrapper, or when a text flag has
-no value. Single-quoted text and ``--body-file`` stay allowed. Reasons never echo
-the command, since it may carry sensitive text.
+no value. Single-quoted text and ``--body-file`` stay allowed, and so is a command
+whose gh calls all only read, however it is written. Reasons never echo the
+command, since it may carry sensitive text.
 """
 
 from __future__ import annotations
@@ -162,6 +163,55 @@ WRAPPER_REASON = (
     "interpret. Run gh as its own command, with its text as a single-quoted "
     "literal or a --body-file FILE."
 )
+
+# gh calls that only read. They carry no text to GitHub, so shell expansion,
+# loops and wrappers around them cannot mangle a post. ``gh`` must be followed
+# directly by one of these; any other spelling gets the strict check.
+_READ_ONLY_CALL = re.compile(
+    r"[ \t]+(?:(?:-R|--repo)[ \t=][^\s;&|()]+[ \t]+)?"
+    r"(?:(?:pr|issue|run|release|repo|workflow|label|cache)[ \t]+"
+    r"(?:view|list|checks|diff|status|watch|download)|auth[ \t]+status"
+    r"|search[ \t]+(?:code|commits|issues|prs|repos)|(?P<api>api))(?![\w-])"
+)
+_API_METHOD = re.compile(r"(?<!\S)(?:-[A-Za-z]*X|--method)[\s=]*(?!GET(?!\w))[^\s=]")
+_API_INPUT = re.compile(r"(?<!\S)--input(?![\w-])")
+# A request field: ``-f key=value``, a computed one (``-f "$FIELD"``), or a text
+# key without its value.
+_API_FIELD = re.compile(
+    r"(?<!\S)(?:-[A-Za-z]*[fF]|--field|--raw-field)[\s=]*"
+    r"(?:[\w\[\].-]+=|[$`]|(?:body|title|message)(?!\w)|$)"
+)
+_API_GRAPHQL = re.compile(r"[ \t]+graphql(?![\w/-])")
+
+
+def _only_reads(command: str) -> bool:
+    """True when every gh call in *command* is visibly a read.
+
+    Works on raw text so that it also covers syntax the tokenizer rejects. The
+    API checks look at the whole command, not one call: a flag of another
+    program can only make the answer stricter.
+    """
+    if _computed_command_with_text_flag(command):
+        return False
+    text = command.replace("\\\n", "").translate(str.maketrans("", "", "'\"\\"))
+    calls = list(GH_MARKER.finditer(text))
+    if not calls:
+        return False
+    for call in calls:
+        read = _READ_ONLY_CALL.match(text, call.end())
+        if read is None:
+            return False
+        if read["api"] is None:
+            continue
+        if _API_METHOD.search(text) or _API_INPUT.search(text):
+            return False
+        # Fields turn a REST call into a POST. A GraphQL call always has them,
+        # and only writes when it says "mutation".
+        if _API_FIELD.search(text) and not (
+            _API_GRAPHQL.match(text, read.end()) and "mutation" not in text
+        ):
+            return False
+    return True
 
 
 def _basename(word: Word) -> str:
@@ -389,6 +439,8 @@ def _only_data_sinks(
 
 def evaluate(command: str) -> str | None:
     """Return a generic deny reason for *command*, or None to allow it."""
+    if _only_reads(command):
+        return None
     try:
         pipelines = split_pipelines(command, redirects=True, heredocs=True)
     except Exception:
