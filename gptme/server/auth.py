@@ -553,6 +553,7 @@ def require_auth(f):
                 return jsonify({"error": "Missing bearer credentials"}), 401
 
         # 2. Check HttpOnly cookie (for SSE/EventSource connections)
+        removed_cookie = False
         if not token:
             # Browsers share cookies across ports, so another page on this host
             # can add a value of the same name, and theirs may come first.
@@ -561,8 +562,8 @@ def require_auth(f):
                     logger.debug("Using cookie authentication")
                     flask.g.authenticated_by_cookie = True
                     return f(*args, **kwargs)
-                if _is_cookie_of_removed_device(value):
-                    return _device_removed_response()
+                # A later cookie may still be valid, so answer after the loop.
+                removed_cookie = removed_cookie or _is_cookie_of_removed_device(value)
                 # Cookies set by older versions hold the raw token until the
                 # webui replaces them; it is compared below.
                 if token is None or secrets.compare_digest(
@@ -608,7 +609,7 @@ def require_auth(f):
                 flask.g.device_id = device["id"]
                 devices.touch_device(device["id"])
                 return f(*args, **kwargs)
-            if was_removed:
+            if was_removed or removed_cookie:
                 return _device_removed_response()
             logger.warning("Invalid or expired token")
             return jsonify({"error": "Invalid or expired token"}), 401

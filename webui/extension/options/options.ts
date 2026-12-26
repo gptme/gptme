@@ -66,6 +66,8 @@ async function pairWithCode(serverUrl: string, code: string): Promise<string | n
   if (!response.ok || !body.key) {
     return body.error ?? `Pairing failed (${response.status}).`;
   }
+  // Address and key change together, and only once the server accepted the code.
+  await chrome.storage.sync.set({ serverUrl });
   await chrome.storage.local.set({ apiKey: body.key });
   el<HTMLInputElement>('apiKey').value = body.key;
   return null;
@@ -85,7 +87,6 @@ document.addEventListener('DOMContentLoaded', async () => {
       result.textContent = 'Enter the server address and the pairing code.';
       return;
     }
-    await chrome.storage.sync.set({ serverUrl });
     const error = await pairWithCode(serverUrl, code);
     result.textContent = error ?? 'Paired ✓';
     if (!error) el<HTMLInputElement>('pairCode').value = '';

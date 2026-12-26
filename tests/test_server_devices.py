@@ -156,6 +156,36 @@ def test_cookie_of_a_device_ends_when_the_device_is_removed(client):
     assert refused.get_json()["code"] == "device_removed"
 
 
+def test_a_valid_cookie_after_a_removed_devices_cookie_still_works(client):
+    _, first = _pair(client)
+    removed = first.get_json()
+    client.post(
+        "/api/v2/auth/cookie",
+        headers={"Authorization": f"Bearer {removed['key']}"},
+    )
+    stale = client.get_cookie("gptme_auth", path="/api/").value
+    devices.remove_device(removed["device_id"])
+    _, second = _pair(client, "Laptop")
+    client.delete_cookie("gptme_auth", path="/api/")
+    client.post(
+        "/api/v2/auth/cookie",
+        headers={"Authorization": f"Bearer {second.get_json()['key']}"},
+    )
+    fresh = client.get_cookie("gptme_auth", path="/api/").value
+    client.delete_cookie("gptme_auth", path="/api/")
+
+    # Two cookies of one name: the test client's jar can hold only one.
+    raw = client.application.test_client(use_cookies=False)
+
+    def ping(*values):
+        cookie = "; ".join(f"gptme_auth={v}" for v in values)
+        return raw.get("/api/ping", headers={"Cookie": cookie})
+
+    assert ping(stale, fresh).status_code == 200
+    only_stale = ping(stale)
+    assert only_stale.get_json()["code"] == "device_removed"
+
+
 def test_a_device_cannot_manage_devices_with_its_key_or_its_cookie(client):
     _, response = _pair(client)
     paired = response.get_json()
