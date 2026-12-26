@@ -27,6 +27,7 @@ from gptme.hooks.workspace_agents import (
     _has_flag,
     _init_tracking,
     _parse_etime,
+    _parse_gptme,
     _split_windows_cmdline,
     assess_staleness,
     detect_runtime,
@@ -89,6 +90,8 @@ class TestDetectRuntime:
             (["/usr/bin/python3", "-m", "gptme", "hello"], "gptme"),
             (["/usr/bin/python3", "-m", "pytest", "/x/gptme"], None),
             (["env", "A=1", "claude", "-p", "x"], "claude-code"),
+            (["/bin/bash", "-e", "/x/bin/claude", "-p", "x"], "claude-code"),
+            (["/bin/bash", "-xc", "/x/bin/claude"], None),
             (["env", "tail", "-f", "/x/gptme"], None),
             (["grep", "-r", "node", "/x/claude"], None),
             (["rg", "python", "/x/gptme"], None),
@@ -99,6 +102,12 @@ class TestDetectRuntime:
         self, cmd: list[str], runtime: str | None
     ) -> None:
         assert detect_runtime(cmd) == runtime
+
+    @pytest.mark.parametrize("flag", ["--model", "-m"])
+    def test_model_of_gptme_started_as_a_module(self, flag: str) -> None:
+        cmd = ["/usr/bin/python3", "-m", "gptme", flag, "opus", "-n"]
+        assert _parse_gptme(1, cmd, "/x").model == "opus"
+        assert _parse_gptme(1, cmd[:3], "/x").model is None
 
     def test_macos_program_path_with_a_space(self, tmp_path: Path) -> None:
         """`ps` prints no quotes; Claude's desktop app runs from such a path."""

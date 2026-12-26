@@ -858,11 +858,13 @@ def _program_args(cmdline: list[str]) -> list[str]:
     if not cmdline or not _INTERPRETER_RE.fullmatch(os.path.basename(cmdline[0])):
         return cmdline[:1]
 
+    # A shell's -e and -m are switches (``#!/bin/bash -e``), only its -c is code.
+    shell = re.search(r"sh(\.exe)?$", cmdline[0], re.IGNORECASE)
     rest = iter(cmdline[1:])
     for arg in rest:
-        if re.fullmatch(r"-\w*m", arg):
+        if not shell and re.fullmatch(r"-\w*m", arg):
             return [cmdline[0], *islice(rest, 1)]  # python -m gptme
-        if re.fullmatch(r"-\w*[ce]|--eval", arg):
+        if re.fullmatch(r"-\w*c" if shell else r"-\w*[ce]|--eval", arg):
             break  # inline code, no script
         if arg in _INTERPRETER_VALUE_FLAGS:
             next(rest, None)
@@ -1165,6 +1167,11 @@ def _parse_claude_code(pid: int, cmdline: list[str], cwd: str) -> AgentInfo:
 
 def _parse_gptme(pid: int, cmdline: list[str], cwd: str) -> AgentInfo:
     """Extract metadata from a gptme process."""
+    # ``python -m gptme``: that -m is Python's, not the model's.
+    for i, (flag, module) in enumerate(zip(cmdline, cmdline[1:], strict=False)):
+        if module == "gptme" and re.fullmatch(r"-\w*m", flag):
+            cmdline = cmdline[i + 1 :]
+            break
     model = _extract_flag(cmdline, "--model", "-m")
     is_non_interactive = _has_flag(cmdline, "--non-interactive", "-n")
     mode = "autonomous" if is_non_interactive else "interactive"
