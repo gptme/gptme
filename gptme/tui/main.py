@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 from ..cli.completion import complete_model
 from ..commands.resume_prompt import ResumePromptArgs, append_cli_resume_prompt
-from ..config import setup_config_from_cli
+from ..config import require_workspace_exists, setup_config_from_cli
 from ..config.trust import sanitize_for_prompt
 from ..dirs import get_logs_dir
 from ..init import init, init_logging
@@ -465,7 +465,8 @@ def _run_acp(
     "-w",
     "--workspace",
     default=None,
-    help="Workspace directory (default: current directory).",
+    help="Workspace directory (default: current directory, or the saved "
+    "workspace when resuming).",
 )
 @click.option(
     "-t",
@@ -540,6 +541,9 @@ def main(
     workspace_path = (
         Path(workspace).expanduser().resolve() if workspace else _current_dir()
     )
+    # Check before setup_config_from_cli saves it with the conversation.
+    if not workspace_path.is_dir():
+        raise click.UsageError(f"Workspace is not a directory: {workspace_path}")
 
     config = setup_config_from_cli(
         workspace=workspace_path,
@@ -553,6 +557,14 @@ def main(
         workspace_explicit=bool(workspace),
     )
     assert config.chat and config.chat.tool_format
+    # A resume without -w returns to the conversation's own workspace, as in the CLI.
+    workspace_path = config.chat.workspace
+    try:
+        require_workspace_exists(workspace_path)
+    except OSError as e:
+        raise click.ClickException(
+            f"{e}\nOr pass -w DIR to continue the conversation in another directory."
+        ) from e
 
     # The TUI is always interactive: never load the `complete` tool, which is
     # meant for autonomous sessions (matches CLI behavior, where it is only
