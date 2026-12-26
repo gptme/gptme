@@ -628,9 +628,10 @@ def test_user_server_does_not_borrow_another_projects_loaded_one(two_workspaces)
     assert _get_mcp_client(name, session=True) is clients[0]
 
 
-def test_revoked_server_is_closed_without_a_chat_config(
+def test_config_without_a_workspace_closes_nothing(
     two_workspaces, monkeypatch: pytest.MonkeyPatch
 ):
+    """Listing tools from a plain config, started in a project's directory."""
     ws_a, _ws_b, clients = two_workspaces
     _enter(ws_a)
     config = Config()
@@ -640,7 +641,22 @@ def test_revoked_server_is_closed_without_a_chat_config(
     set_discovery_workspace(None)
     monkeypatch.chdir(ws_a)
     create_mcp_tools(config)
-    clients[0].close.assert_called_once()
+    clients[0].close.assert_not_called()
+
+
+def test_refused_lookup_leaves_the_config_alone(two_workspaces):
+    ws_a, _ws_b, clients = two_workspaces
+    specs = _enter(ws_a)
+    config = Config()
+    config.user = replace(config.user, mcp=None)
+    config.chat = ChatConfig(workspace=ws_a)
+    project = Config.from_workspace(ws_a).project
+    assert project is not None
+    config.project = replace(project, mcp=None, _workspace=ws_a)
+    set_config(config)
+    assert "No MCP client found" in _ping(specs)
+    assert config.user.mcp is None
+    clients[0].call_tool.assert_not_called()
 
 
 def test_unload_closes_the_client_the_session_sees(two_workspaces):
