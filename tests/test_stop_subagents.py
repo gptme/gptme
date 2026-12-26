@@ -1,0 +1,890 @@
+"""Stop and Ctrl+C must end the sub-agents of the turn, not only the waiting cell."""
+
+import importlib
+import os
+import shlex
+import signal
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from gptme.logmanager import LogManager
+from gptme.message import Message
+from gptme.tools import execute_msg, init_tools
+from gptme.tools import python as python_tool
+from gptme.tools.subagent import api
+from gptme.tools.subagent.types import Subagent, _subagents, _subagents_lock
+from gptme.util.interrupt import handle_keyboard_interrupt
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="uses POSIX shell commands and signals"
+)
+
+
+def _wait_for(condition, timeout: float = 20) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+@pytest.fixture(autouse=True)
+def _inprocess_python(monkeypatch):
+    monkeypatch.setattr(python_tool, "_IPYTHON_BACKEND", "inprocess")
+    init_tools(["shell", "ipython", "subagent"])
+    with _subagents_lock:
+        before = list(_subagents)
+    yield
+    with _subagents_lock:
+        _subagents[:] = before
+
+
+def _delegate_and_wait(tmp_path: Path) -> tuple[str, Path, Path]:
+    """A cell that waits for a sub-agent whose command runs for five seconds."""
+    started, finished = tmp_path / "started", tmp_path / "finished"
+    command = (
+        f"touch {shlex.quote(str(started))}; sleep 5; "
+        f"touch {shlex.quote(str(finished))}"
+    )
+    # mock/echo repeats the prompt, so the child runs this command.
+    prompt = f"run\n\n```shell\n{command}\n```"
+    cell = (
+        "from gptme.tools.subagent import subagent, subagent_wait\n"
+        f"subagent('w', {prompt!r}, model='mock/echo')\nsubagent_wait('w', timeout=30)"
+    )
+    return f"```ipython\n{cell}\n```", started, finished
+
+
+def _reaped(into: list, sa: Subagent, process: object) -> None:
+    into.append(process)
+    sa._pipeline_reap_done.set()
+
+
+def _run(agent_id: str) -> Subagent:
+    with _subagents_lock:
+        return next(s for s in reversed(_subagents) if s.agent_id == agent_id)
+
+
+def _assert_child_stopped(started_at: float, finished: Path) -> None:
+    child = _run("w")
+    assert _wait_for(lambda: child.status().status == "cancelled", 3)
+    assert child.status().result == "Stopped by the user"
+    assert child.thread is not None
+    assert _wait_for(lambda: not child.thread.is_alive(), 4), "child kept running"
+    time.sleep(max(0, 6 - (time.monotonic() - started_at)))
+    assert not finished.exists(), "the child's command ran to its end"
+
+
+def test_ctrl_c_stops_the_subagent_and_ends_the_turn(tmp_path, monkeypatch, request):
+    chat = importlib.import_module("gptme.chat")  # gptme.chat is also a function
+
+    reply, started, finished = _delegate_and_wait(tmp_path)
+    replies: list[str] = []
+    real_step = chat.step
+
+    def step(log, *args, **kwargs):
+        if threading.current_thread() is not threading.main_thread():
+            yield from real_step(log, *args, **kwargs)  # the child's own steps
+            return
+        replies.append(reply)
+        msg = Message("assistant", reply if len(replies) == 1 else "It failed.")
+        yield msg
+        yield from execute_msg(msg, log, kwargs.get("workspace"))
+
+    monkeypatch.setattr(chat, "step", step)
+    # As the command line does.
+    before = signal.signal(signal.SIGINT, handle_keyboard_interrupt)
+    request.addfinalizer(lambda: signal.signal(signal.SIGINT, before))
+    manager = LogManager(
+        [Message("user", "delegate it")], logdir=tmp_path / "log", lock=False
+    )
+    times: list[float] = []
+
+    def press_ctrl_c():
+        if _wait_for(started.exists):
+            times.append(time.monotonic())
+            os.kill(os.getpid(), signal.SIGINT)
+
+    threading.Thread(target=press_ctrl_c, daemon=True).start()
+    assert chat._process_message_conversation(manager, False, "markdown", "mock/echo")
+
+    assert times, "the child's command did not start"
+    assert len(replies) == 1, "the turn went on after Ctrl+C"
+    _assert_child_stopped(times[0], finished)
+
+
+def test_server_stop_stops_the_subagent(client, tmp_path):
+    from gptme.server.session_models import SessionManager
+
+    reply, started, finished = _delegate_and_wait(tmp_path)
+    url = f"/api/v2/conversations/test-stop-subagent-{time.time_ns()}"
+    response = client.put(
+        url,
+        json={
+            "prompt": "none",
+            "config": {"chat": {"model": "mock/echo"}},
+            "messages": [
+                {"role": "user", "content": "delegate it"},
+                {"role": "assistant", "content": reply},
+            ],
+        },
+    )
+    assert response.status_code == 200
+    body = {"session_id": response.get_json()["session_id"]}
+    session = SessionManager.get_session(body["session_id"])
+    assert session is not None
+    # Started after the user's last message, but before this rerun.
+    release = threading.Event()
+    logdir = LogManager.load(url.rsplit("/", 1)[1], lock=False).logdir
+    earlier = _add_child(tmp_path, "earlier", release, logdir, parent_branch="main")
+    time.sleep(0.01)
+    tool_id = client.post(f"{url}/rerun", json=body).get_json()["tool_ids"][0]
+    client.post(
+        f"{url}/tool/confirm", json={**body, "tool_id": tool_id, "action": "confirm"}
+    )
+    assert _wait_for(started.exists), "the child's command did not start"
+    started_at = time.monotonic()
+
+    assert client.post(f"{url}/interrupt", json=body).status_code == 200
+
+    assert _wait_for(lambda: not session._executing_tools, 3)
+    _assert_child_stopped(started_at, finished)
+    assert earlier.status().status == "running"
+    release.set()
+
+
+def test_a_wait_that_is_interrupted_leaves_the_subagent_running(tmp_path):
+    """An interrupt in Thread.join() marked the child as finished (Python < 3.13)."""
+    from gptme.util.interrupt import raise_in_thread
+
+    release = threading.Event()
+    worker = threading.Thread(target=release.wait, daemon=True)
+    worker.start()
+    sa = Subagent("waited", "p", worker, tmp_path / "child", None)
+    with _subagents_lock:
+        _subagents.append(sa)
+    main = threading.get_ident()
+    threading.Timer(0.5, raise_in_thread, (main, KeyboardInterrupt)).start()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            api.subagent_wait("waited", timeout=5)
+        assert worker.is_alive()
+        assert sa.is_running()
+    finally:
+        release.set()
+
+
+def _add_child(
+    tmp_path: Path, agent_id: str, release: threading.Event, parent: Path, **kwargs
+) -> Subagent:
+    worker = threading.Thread(target=release.wait, daemon=True)
+    worker.start()
+    child = tmp_path / agent_id
+    child.mkdir()
+    sa = Subagent(agent_id, "p", worker, child, None, parent_logdir=parent, **kwargs)
+    with _subagents_lock:
+        _subagents.append(sa)
+    return sa
+
+
+def test_stop_spares_other_turns_and_conversations(tmp_path, monkeypatch):
+    """Also in a reply that starts by itself: no user message opens that turn."""
+    chat = importlib.import_module("gptme.chat")
+    release = threading.Event()
+    manager = LogManager(
+        [Message("user", "first"), Message("assistant", "ok")],
+        logdir=tmp_path / "log",
+        lock=False,
+    )
+    earlier = _add_child(tmp_path, "earlier", release, manager.logdir)
+    time.sleep(0.01)
+    this_turn: list[Subagent] = []
+
+    def step(log, *args, **kwargs):
+        this_turn.append(_add_child(tmp_path, "now", release, manager.logdir))
+        this_turn.append(_add_child(tmp_path, "foreign", release, tmp_path / "other"))
+        raise KeyboardInterrupt
+        yield
+
+    monkeypatch.setattr(chat, "step", step)
+    try:
+        assert chat._process_message_conversation(
+            manager, False, "markdown", "mock/echo"
+        )
+        now, foreign = this_turn
+        assert now.status().status == "cancelled"
+        assert earlier.status().status == "running"
+        assert foreign.status().status == "running"
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("ctrl_c", [False, True])
+def test_a_decline_spares_the_subagents_unless_ctrl_c_came_with_it(
+    tmp_path, monkeypatch, ctrl_c
+):
+    """A step that declines one call and consumes Ctrl+C ends the turn's sub-agents."""
+    chat = importlib.import_module("gptme.chat")
+    release = threading.Event()
+    manager = LogManager(
+        [Message("user", "go"), Message("assistant", "calling tools")],
+        logdir=tmp_path / "log",
+        lock=False,
+    )
+    started: list[Subagent] = []
+
+    def step(log, *args, **kwargs):
+        started.append(_add_child(tmp_path, "now", release, manager.logdir))
+        yield Message("system", chat.DECLINED_CONTENT)
+        if ctrl_c:
+            yield Message(
+                "system", chat.INTERRUPT_CONTENT, metadata={"interrupt_marker": True}
+            )
+
+    monkeypatch.setattr(chat, "step", step)
+    try:
+        chat._process_message_conversation(manager, False, "markdown", "mock/echo")
+        assert started[0].status().status == ("cancelled" if ctrl_c else "running")
+    finally:
+        release.set()
+
+
+def test_steering_and_hook_prompts_do_not_start_a_turn():
+    from gptme.tools.subagent.stop import last_prompt_at
+
+    prompt = Message("user", "delegate it")
+    messages = [
+        prompt,
+        Message("assistant", "ok"),
+        Message("user", "nudge", metadata={"harness_nudge": True}),
+        Message("user", "steer", metadata={"steer": True}),
+    ]
+    assert last_prompt_at(messages) == prompt.timestamp.timestamp()
+
+
+@pytest.mark.parametrize("woken", [False, True])
+def test_server_stop_while_generating_on_another_branch(client, tmp_path, woken):
+    """Nothing pending or running: only the reservation names the branch."""
+    from gptme.server.session_models import SessionManager
+
+    url = f"/api/v2/conversations/test-stop-branch-{time.time_ns()}"
+    response = client.put(
+        url,
+        json={
+            "prompt": "none",
+            "config": {"chat": {"model": "mock/echo"}},
+            "messages": [{"role": "user", "content": "delegate it"}],
+        },
+    )
+    body = {"session_id": response.get_json()["session_id"]}
+    session = SessionManager.get_session(body["session_id"])
+    assert session is not None
+    logdir = LogManager.load(url.rsplit("/", 1)[1], lock=False).logdir
+    (logdir / "branches").mkdir(exist_ok=True)
+    (logdir / "branches" / "other.jsonl").write_bytes(
+        (logdir / "conversation.jsonl").read_bytes()
+    )
+    release = threading.Event()
+    child = _add_child(tmp_path, "b", release, logdir, parent_branch="other")
+    session.generating = True
+    session.generating_branch = "other"
+    if woken:  # by background work, after the child had been started
+        session.woken_at = time.time()
+    try:
+        assert client.post(f"{url}/interrupt", json=body).status_code == 200
+        stopped = _wait_for(lambda: child.status().status == "cancelled", 2)
+        assert stopped is not woken
+    finally:
+        release.set()
+
+
+def test_server_stop_dates_each_branch_by_its_own_session(client, tmp_path):
+    """A session that woke later on another branch does not move this cutoff."""
+    from gptme.server.session_models import SessionManager
+
+    url = f"/api/v2/conversations/test-stop-two-sessions-{time.time_ns()}"
+    response = client.put(
+        url,
+        json={
+            "prompt": "none",
+            "config": {"chat": {"model": "mock/echo"}},
+            "messages": [{"role": "user", "content": "delegate it"}],
+        },
+    )
+    body = {"session_id": response.get_json()["session_id"]}
+    session = SessionManager.get_session(body["session_id"])
+    assert session is not None
+    conversation_id = url.rsplit("/", 1)[1]
+    logdir = LogManager.load(conversation_id, lock=False).logdir
+    (logdir / "branches").mkdir(exist_ok=True)
+    (logdir / "branches" / "other.jsonl").write_bytes(
+        (logdir / "conversation.jsonl").read_bytes()
+    )
+    release = threading.Event()
+    child = _add_child(tmp_path, "b", release, logdir, parent_branch="other")
+    session.generating = True
+    session.generating_branch = "other"
+    session.woken_at = child.started_at - 1  # before the child started
+    sibling = SessionManager.create_session(conversation_id)
+    sibling.generating = True
+    sibling.generating_branch = "main"
+    sibling.woken_at = child.started_at + 60  # a later wake on another branch
+    try:
+        assert client.post(f"{url}/interrupt", json=body).status_code == 200
+        assert _wait_for(lambda: child.status().status == "cancelled", 5)
+    finally:
+        release.set()
+
+
+def test_cancel_reaches_a_subprocess_that_is_just_starting(tmp_path):
+    """The launcher reads the event under the lock when it publishes the process."""
+    release = threading.Event()
+    child = _add_child(
+        tmp_path, "starting", release, tmp_path, execution_mode="subprocess"
+    )
+    try:
+        with child._cancel_lock:
+            canceller = threading.Thread(target=api._cancel_run, args=(child,))
+            canceller.start()
+            canceller.join(0.3)
+            assert canceller.is_alive(), "it decided without the launcher's lock"
+        canceller.join(5)
+        assert child.cancel_event.is_set()
+        assert child.status().status == "cancelled"
+    finally:
+        release.set()
+
+
+def test_a_process_published_after_the_cancel_is_ended(tmp_path):
+    """Launch and continuation publish through the same function."""
+    import subprocess
+
+    release = threading.Event()
+    child = _add_child(
+        tmp_path, "launching", release, tmp_path, execution_mode="subprocess"
+    )
+    with subprocess.Popen(["sleep", "30"], start_new_session=True) as process:
+        try:
+            api._cancel_run(child)
+            api._publish_process(child, process)
+            assert process.wait(5) != 0
+        finally:
+            process.kill()
+            release.set()
+
+
+def test_cancel_waits_for_a_launching_process_to_be_ended(tmp_path):
+    """A headless Stop returns only once the process it caught mid-launch is gone."""
+    import subprocess
+
+    release = threading.Event()
+    child = _add_child(
+        tmp_path, "launching2", release, tmp_path, execution_mode="subprocess"
+    )
+    object.__setattr__(child, "_launch_ready", threading.Event())
+    with subprocess.Popen(["sleep", "30"], start_new_session=True) as process:
+        try:
+            canceller = threading.Thread(target=api._cancel_run, args=(child,))
+            canceller.start()
+            assert _wait_for(child.cancel_event.is_set, 5)
+            canceller.join(0.3)
+            assert canceller.is_alive(), "returned before the launcher ended it"
+            api._publish_process(child, process, child._launch_ready)
+            canceller.join(10)
+            assert not canceller.is_alive()
+            assert process.poll() is not None
+        finally:
+            process.kill()
+            release.set()
+
+
+@pytest.mark.parametrize("pipeline_first", [False, True])
+def test_stop_and_a_pipeline_cancel_reap_a_process_once(
+    tmp_path, monkeypatch, pipeline_first
+):
+    """Two reaps would signal the process and its shells twice."""
+    import subprocess
+
+    from gptme.tools.subagent import execution
+
+    reaps: list[object] = []
+    release = threading.Event()
+    child = _add_child(
+        tmp_path, "piped", release, tmp_path, execution_mode="subprocess"
+    )
+
+    def reap(sa, process):
+        reaps.append(process)
+        if not pipeline_first:
+            # The pipeline cancels the same run while Stop is reaping it.
+            api._cancel_pipeline_attempt(sa)
+        process.kill()
+        process.wait(5)
+        sa._pipeline_reap_done.set()
+
+    monkeypatch.setattr(execution, "_reap_pipeline_subprocess", reap)
+    with subprocess.Popen(["sleep", "30"], start_new_session=True) as process:
+        try:
+            api._publish_process(child, process)
+            if pipeline_first:
+                object.__setattr__(child, "_reap_started", True)
+                threading.Timer(0.3, reap, args=(child, process)).start()
+            api._cancel_run(child)
+            assert process.poll() is not None, "returned while the process ran"
+            assert reaps == [process]
+        finally:
+            process.kill()
+            release.set()
+
+
+def test_continuation_stopped_while_launching_ends_its_process(tmp_path, monkeypatch):
+    from gptme.tools.subagent import execution
+
+    launching, launch = threading.Event(), threading.Event()
+    published: list[object] = []
+
+    def slow_launch(**kwargs):
+        launching.set()
+        assert launch.wait(10)
+        return "process"
+
+    monkeypatch.setattr(execution, "_run_subagent_subprocess", slow_launch)
+    monkeypatch.setattr(execution, "_monitor_subprocess", lambda sa: None)
+    monkeypatch.setattr(
+        execution,
+        "_reap_pipeline_subprocess",
+        lambda sa, process: _reaped(published, sa, process),
+    )
+    logdir = tmp_path / "continued"
+    logdir.mkdir()
+    LogManager(
+        [Message("user", "p"), Message("assistant", "done")], logdir=logdir, lock=False
+    ).write()
+    finished = threading.Thread(target=lambda: None)
+    finished.start()
+    finished.join()
+    child = Subagent(
+        "continued",
+        "p",
+        finished,
+        logdir,
+        None,
+        execution_mode="subprocess",
+        workdir=tmp_path,
+    )
+    with _subagents_lock:
+        _subagents.append(child)
+    api.subagent_continue("continued", "go on")
+    canceller = threading.Thread(target=api._cancel_run, args=(_run("continued"),))
+    try:
+        assert launching.wait(10)
+        canceller.start()
+        canceller.join(0.5)
+        # A headless Stop must not return before the process it caught is gone.
+        assert canceller.is_alive(), "returned before the launcher ended the process"
+    finally:
+        launch.set()
+    canceller.join(10)
+    assert not canceller.is_alive()
+    assert published == ["process"]
+
+
+def test_partial_output_of_a_stopped_cell_is_kept(tmp_path):
+    from gptme.util.interrupt import raise_in_thread
+
+    main = threading.get_ident()
+    printed = tmp_path / "printed"
+
+    def stop_once_printed():
+        if _wait_for(printed.exists):
+            raise_in_thread(main, KeyboardInterrupt)
+
+    threading.Thread(target=stop_once_printed, daemon=True).start()
+    code = (
+        "import time; from pathlib import Path\n"
+        f"print('PARTIAL'); Path({str(printed)!r}).touch(); time.sleep(9)"
+    )
+    outputs = []
+    with pytest.raises(KeyboardInterrupt):
+        for message in python_tool.execute_python(code, [], None):
+            outputs.append(message.content)  # noqa: PERF401 - keep partial output
+    assert len(outputs) == 1
+    assert "PARTIAL" in outputs[0]
+
+
+@pytest.mark.asyncio
+async def test_tui_ctrl_c_stops_the_subagent(tmp_path, monkeypatch):
+    pytest.importorskip("textual")
+    from gptme.tui.app import GptmeApp
+
+    reply, started, finished = _delegate_and_wait(tmp_path)
+    replies: list[str] = []
+
+    def step(log, *args, **kwargs):
+        replies.append(reply)
+        msg = Message("assistant", reply if len(replies) == 1 else "It failed.")
+        yield msg
+        yield from execute_msg(msg, log, kwargs.get("workspace"))
+
+    monkeypatch.setattr("gptme.tui.app.step", step)
+    manager = LogManager(
+        [Message("system", "prompt")], logdir=tmp_path / "log", lock=False
+    )
+    app = GptmeApp(manager, workspace=tmp_path, auto_confirm=True)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.query_one("#input").text = "delegate it"  # type: ignore[attr-defined]
+        await pilot.press("enter")
+        for _ in range(100):
+            if started.exists():
+                break
+            await pilot.pause(0.1)
+        assert started.exists(), "the child's command did not start"
+        started_at = time.monotonic()
+        app.action_interrupt()
+        await app.workers.wait_for_complete()
+        assert time.monotonic() - started_at < 4
+        assert len(replies) == 1, "the turn went on after Ctrl+C"
+    _assert_child_stopped(started_at, finished)
+
+
+def test_a_cell_that_raises_keyboard_interrupt_itself_is_an_ordinary_error():
+    outputs = list(python_tool.execute_python("raise KeyboardInterrupt", [], None))
+    assert "KeyboardInterrupt" in outputs[-1].content
+
+
+def test_server_step_starts_a_turn(client):
+    """Also without a new message, e.g. when the user asks to go on."""
+    from gptme.server.session_models import SessionManager
+
+    url = f"/api/v2/conversations/test-stop-step-{time.time_ns()}"
+    response = client.put(
+        url,
+        json={"prompt": "none", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    body = {"session_id": response.get_json()["session_id"], "model": "mock/echo"}
+    before = time.time()
+    assert client.post(f"{url}/step", json=body).status_code == 200
+    session = SessionManager.get_session(body["session_id"])
+    assert session is not None
+    assert session.woken_at >= before
+    assert _wait_for(lambda: not session.generating)
+
+
+@pytest.mark.slow
+def test_cell_timeout_is_not_a_user_stop(monkeypatch):
+    monkeypatch.setenv("GPTME_IPYTHON_TIMEOUT", "0.2")
+    outputs = list(python_tool.execute_python("import time; time.sleep(0.5)", [], None))
+    assert "Execution timed out after 0.2s" in outputs[-1].content
+    assert "Stopped before it finished" not in outputs[-1].content
+
+
+@pytest.mark.slow
+def test_stop_reaps_subprocesses_in_parallel(tmp_path):
+    """Stop three SIGTERM-ignoring children before the headless parent exits."""
+    import subprocess
+
+    from gptme.tools.subagent.stop import stop_turn_subagents
+
+    manager = LogManager([], logdir=tmp_path / "parent", lock=False)
+    release = threading.Event()
+    processes = []
+    try:
+        for index in range(3):
+            ready = tmp_path / f"ready-{index}"
+            process = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    (
+                        "import signal, time; from pathlib import Path; "
+                        "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                        f"Path({str(ready)!r}).touch(); time.sleep(60)"
+                    ),
+                ],
+                start_new_session=True,
+            )
+            processes.append(process)
+            assert _wait_for(ready.exists, 5)
+            child = _add_child(
+                tmp_path,
+                f"parallel-{index}",
+                release,
+                manager.logdir,
+                execution_mode="subprocess",
+                process=process,
+            )
+            api.persist_subagent_meta(child)
+        started = time.monotonic()
+        stop_turn_subagents(manager, 0)
+        assert all(p.poll() is not None for p in processes), "a child survived Stop"
+        assert time.monotonic() - started < 8, "shutdown serialized on the registry"
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                process.kill()
+            process.wait(5)
+        release.set()
+
+
+@pytest.mark.slow
+def test_server_stop_after_a_compaction_checkpoint(client, tmp_path):
+    from gptme.server.session_models import SessionManager
+
+    url = f"/api/v2/conversations/test-stop-checkpoint-{time.time_ns()}"
+    response = client.put(
+        url,
+        json={"prompt": "none", "messages": [{"role": "user", "content": "go"}]},
+    )
+    body = {"session_id": response.get_json()["session_id"]}
+    session = SessionManager.get_session(body["session_id"])
+    assert session is not None
+    session.generating = True
+    session.generating_branch = "main"
+    session.woken_at = time.time()
+    manager = LogManager.load(url.rsplit("/", 1)[1], lock=False)
+    release = threading.Event()
+    child = _add_child(tmp_path, "checkpoint-child", release, manager.logdir)
+    manager.append(
+        Message("user", "checkpoint", metadata={"compaction_checkpoint_view": "main"})
+    )
+    manager.write()
+    try:
+        assert client.post(f"{url}/interrupt", json=body).status_code == 200
+        assert _wait_for(lambda: child.status().status == "cancelled", 2)
+    finally:
+        release.set()
+
+
+@pytest.mark.slow
+def test_stop_waits_for_thread_child_process_escalation(tmp_path):
+    import subprocess
+
+    from gptme.tools.subagent.stop import stop_turn_subagents
+    from gptme.util.interrupt import _hook_popen, stoppable_worker
+
+    manager = LogManager([], logdir=tmp_path / "parent", lock=False)
+    ready = tmp_path / "ready"
+    processes: list[subprocess.Popen] = []
+
+    def run():
+        try:
+            with stoppable_worker():
+                code = (
+                    "import subprocess, sys\n"
+                    "subprocess.run([sys.executable, '-c', "
+                    + repr(
+                        "import signal, time; from pathlib import Path; "
+                        "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                        f"Path({str(ready)!r}).touch(); time.sleep(60)"
+                    )
+                    + "])"
+                )
+                message = Message("assistant", f"```ipython\n{code}\n```")
+                list(execute_msg(message, manager.log))
+        except KeyboardInterrupt:
+            pass
+
+    # Install gptme's own hook first, or it would wrap the patch below and be
+    # lost with it, leaving later tests without process tracking.
+    _hook_popen()
+    # Keep the actual Popen handle so poll() also reaps a killed child.
+    real_popen = subprocess.Popen.__init__
+
+    def record(process, *args, **kwargs):
+        real_popen(process, *args, **kwargs)
+        if threading.current_thread() is worker:
+            processes.append(process)
+
+    from contextvars import copy_context
+    from unittest.mock import patch
+
+    context = copy_context()
+    worker = threading.Thread(target=lambda: context.run(run), daemon=True)
+    child_dir = tmp_path / "child"
+    child_dir.mkdir()
+    child = Subagent(
+        "escalate", "p", worker, child_dir, None, parent_logdir=manager.logdir
+    )
+    with _subagents_lock:
+        _subagents.append(child)
+    with patch.object(subprocess.Popen, "__init__", record):
+        worker.start()
+        try:
+            assert _wait_for(ready.exists, 5)
+            stop_turn_subagents(manager, 0)
+            assert processes
+            # SIGKILL has been sent; allow the kernel to schedule and reap it.
+            # This is shorter than the asynchronous SIGTERM grace period.
+            processes[0].wait(timeout=0.1)
+            with pytest.raises(ProcessLookupError):
+                os.kill(processes[0].pid, 0)
+        finally:
+            for process in processes:
+                if process.poll() is None:
+                    process.kill()
+                process.wait(5)
+            worker.join(5)
+
+
+def test_a_tool_run_by_a_tool_leaves_its_caller_stoppable():
+    from gptme.util.interrupt import (
+        enter_tool_window,
+        stop_worker_tool,
+        stoppable_worker,
+    )
+
+    nested_done = threading.Event()
+    stopped = threading.Event()
+
+    def run():
+        with stoppable_worker():
+            outer = enter_tool_window()
+            assert outer is not None
+            try:
+                inner = enter_tool_window()
+                if inner is not None:
+                    inner.end()
+                nested_done.set()
+                _wait_for(lambda: False, 5)
+            except KeyboardInterrupt:
+                stopped.set()
+            finally:
+                outer.end()
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    assert nested_done.wait(5)
+    stop_worker_tool(worker)
+    assert stopped.wait(2)
+    worker.join(5)
+
+
+def test_a_sequential_wait_does_not_use_thread_join():
+    """Thread.join() hit by Ctrl+C marks the waited-for thread finished (< 3.13)."""
+    from gptme.tools.subagent import execution
+
+    release = threading.Event()
+    worker = threading.Thread(target=release.wait, daemon=True)
+    worker.start()
+    waiter = threading.Thread(target=execution._wait_while_alive, args=(worker,))
+    waiter.start()
+    waiter.join(0.3)
+    assert waiter.is_alive()
+    release.set()
+    waiter.join(5)
+    assert not waiter.is_alive()
+
+
+def test_planner_executor_stopped_while_launching_ends_its_process(
+    tmp_path, monkeypatch
+):
+    """A planner's subprocess executor publishes its process like any launcher."""
+    import gptme.cli.main as cli_main
+    import gptme.util.git_worktree as git_worktree
+    from gptme.tools.subagent import execution
+
+    launching, launch = threading.Event(), threading.Event()
+    reaped: list[object] = []
+
+    def slow_launch(**kwargs):
+        launching.set()
+        assert launch.wait(10)
+        return "process"
+
+    monkeypatch.setattr(cli_main, "get_logdir", lambda name: tmp_path / name)
+    monkeypatch.setattr(git_worktree, "get_git_root", lambda ws: tmp_path)
+    monkeypatch.setattr(
+        git_worktree,
+        "create_worktree",
+        lambda root, branch_name: tmp_path / branch_name,
+    )
+    monkeypatch.setattr(execution, "_run_subagent_subprocess", slow_launch)
+    monkeypatch.setattr(execution, "_monitor_subprocess", lambda sa: None)
+    monkeypatch.setattr(
+        execution,
+        "_reap_pipeline_subprocess",
+        lambda sa, process: _reaped(reaped, sa, process),
+    )
+    execution._run_planner(
+        "plan-stop",
+        "ctx",
+        [{"id": "t1", "description": "do t1", "role": "verify"}],
+        execution_mode="parallel",
+    )
+    canceller = threading.Thread(target=api._cancel_run, args=(_run("plan-stop-t1"),))
+    try:
+        assert launching.wait(10)
+        canceller.start()
+        canceller.join(0.5)
+        assert canceller.is_alive(), "returned before the executor's process ended"
+    finally:
+        launch.set()
+    canceller.join(10)
+    assert not canceller.is_alive()
+    assert reaped == ["process"]
+
+
+def test_stop_waits_for_a_pipeline_cancel_that_is_still_ending_the_process(tmp_path):
+    """The pipeline cached the cancel first; Stop must still wait for the process."""
+    import subprocess
+
+    from gptme.tools.subagent.types import ended_now, set_subagent_result_if_absent
+
+    release = threading.Event()
+    child = _add_child(
+        tmp_path, "pipe-first", release, tmp_path, execution_mode="subprocess"
+    )
+    with subprocess.Popen(["sleep", "30"], start_new_session=True) as process:
+        try:
+            object.__setattr__(child, "process", process)
+            object.__setattr__(child, "_reap_started", True)
+            assert set_subagent_result_if_absent(
+                "pipe-first",
+                ended_now("cancelled", "pipeline", child.started_at),
+                attempt=child,
+            )
+            canceller = threading.Thread(target=api._cancel_run, args=(child,))
+            canceller.start()
+            canceller.join(0.5)
+            assert canceller.is_alive(), (
+                "returned while the pipeline was still ending it"
+            )
+            child._pipeline_reap_done.set()
+            canceller.join(5)
+            assert not canceller.is_alive()
+        finally:
+            process.kill()
+            release.set()
+
+
+def test_stop_waits_for_a_launch_the_pipeline_already_cancelled(tmp_path):
+    """The pipeline cached the cancel while the process was still launching."""
+    from gptme.tools.subagent.types import ended_now, set_subagent_result_if_absent
+
+    release = threading.Event()
+    child = _add_child(
+        tmp_path, "pipe-launch", release, tmp_path, execution_mode="subprocess"
+    )
+    object.__setattr__(child, "_launch_ready", threading.Event())
+    child.cancel_event.set()
+    assert set_subagent_result_if_absent(
+        "pipe-launch",
+        ended_now("cancelled", "pipeline", child.started_at),
+        attempt=child,
+    )
+    canceller = threading.Thread(target=api._cancel_run, args=(child,))
+    try:
+        canceller.start()
+        canceller.join(0.5)
+        assert canceller.is_alive(), "returned while the launcher had no process ended"
+        child._pipeline_reap_done.set()
+        canceller.join(5)
+        assert not canceller.is_alive()
+    finally:
+        release.set()

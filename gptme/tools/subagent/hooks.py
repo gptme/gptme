@@ -434,10 +434,8 @@ def _session_end_subagent_cleanup(
     Subprocess-mode subagents receive SIGTERM → SIGKILL after 5s (handled
     by ``subagent_cancel`` internally).  Thread-mode subagents have their
     result pre-marked as cancelled so the orchestrator will not block
-    waiting for them; the underlying Python thread is not forcibly stopped
-    (Python does not support forcible thread termination) — it continues
-    until its next natural checkpoint checks the cached result or the
-    process exits.
+    waiting for them. The tool they are running is stopped, and the thread
+    ends at its next checkpoint or when the process exits.
 
     Bounded: the per-agent cancel wait is capped at ~5s (subprocess
     SIGKILL escalation); the overall hook never blocks indefinitely.
