@@ -356,6 +356,9 @@ def test_allows(command: str) -> None:
         "D=$(pwd); pytest | tail && git commit -m 'Document PIPESTATUS'",
         "D=$(pwd); pytest | tail; echo PIPESTATUS; git push",
         "D=$(pwd); false && set -o pipefail; pytest | tail && git push",
+        "set -e x -o pipefail; (pytest | tail -1) && git push",
+        "set -- -o pipefail; (pytest | tail -1) && git push",
+        "set -o bogus -o pipefail; (pytest | tail -1) && git push",
         "if false; then set -o pipefail; fi; pytest | tail && git push",
         # Reading the status alone is not proof that publication depends on it.
         "pytest | tail -1; [ ${PIPESTATUS[0]} = 0 ] && git push",
