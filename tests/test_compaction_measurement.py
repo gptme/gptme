@@ -25,6 +25,35 @@ def test_provider_input_triggers_below_text_estimate():
     assert should_auto_compact(messages, limit=1000) == "summarize"
 
 
+def test_compacts_before_limit_log_drops_messages_the_provider_counts_low():
+    """A provider that counts fewer tokens than the local estimate must not
+    leave the log to ``limit_log``, which silently drops the oldest messages."""
+    from gptme.llm.models import get_default_model, get_model
+    from gptme.util.context_budget import get_request_input_limit
+
+    model = get_default_model() or get_model("gpt-4")
+    limit = get_request_input_limit(model)
+
+    def low_counted_log(size: float) -> list[Message]:
+        turn = Message("user", "word " * 500)
+        count = int(limit * size) // len_tokens(turn, model.model)
+        prefix = [Message("user", "The codeword is BLUEHERON"), *[turn] * count]
+        response = Message(
+            "assistant",
+            "Working",
+            metadata={
+                "usage": {"input_tokens": limit // 2},
+                "input_log_messages": len(prefix),
+                "input_log_digest": input_log_digest(prefix),
+            },
+        )
+        return [*prefix, response]
+
+    assert should_auto_compact(low_counted_log(0.8), limit=limit) == "none"
+    log = low_counted_log(0.98)
+    assert should_auto_compact(log, limit=limit) == "summarize"
+
+
 def test_usage_plus_response_and_new_tool_result():
     from gptme.util.context_measurement import measure_context_tokens
 

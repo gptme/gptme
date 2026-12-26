@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Literal
 
 from ..config import get_config
-from .git_cmd import git_inspect_cmd
+from .git_cmd import git_inspect_cmd, git_inspect_env
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +32,7 @@ def get_tree_output(workspace: Path, method: TreeMethod = "git") -> str | None:
             capture_output=True,
             text=True,
             timeout=1,
+            env=git_inspect_env(),
         )
         in_git_repo = result.returncode == 0
     except Exception as e:
@@ -77,6 +78,7 @@ def get_tree_output(workspace: Path, method: TreeMethod = "git") -> str | None:
                 encoding="utf-8",
                 errors="replace",
                 timeout=5,
+                env=git_inspect_env(),
             )
             if result.returncode != 0:
                 logger.debug(f"Method {current_method} failed: {result.stderr}")

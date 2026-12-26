@@ -232,10 +232,10 @@ async def test_acp_startup_diagnostics(tmp_path: Path) -> None:
 @pytest.mark.skipif(sys.platform == "win32", reason="Uses POSIX shell commands")
 @pytest.mark.asyncio
 async def test_acp_cancel_running_tool(tmp_path: Path) -> None:
-    # Let the shell run longer than the agent's cancellation grace period.
+    # Longer than any wait below: "hi" is only answered if Stop ended the command.
     app = _app(
         tmp_path,
-        "Run this:\n```shell\ntouch started && sleep 3\n```",
+        "Run this:\n```shell\ntouch started && sleep 60\n```",
         command=[sys.executable, "-P", "-m", "gptme.acp"],
     )
     assert app.client.env
@@ -248,14 +248,9 @@ async def test_acp_cancel_running_tool(tmp_path: Path) -> None:
                 assert not app.error, app.error
                 await asyncio.sleep(0.02)
         await pilot.press("ctrl+c")
-        await wait_for_status(app, "Waiting for cancelled tool")
-        assert "Executing shell • turn cancelled" in transcript(app)
         await pilot.press("h", "i", "enter")
-        assert "1 queued" in str(app._status.content)
-        assert "Ctrl+C cancel" not in str(app._status.content)
-        await pilot.press("ctrl+c")
-        assert not app._session.done()
         await wait_for_status(app, "max_turn_requests")
+        assert "Executing shell • turn cancelled" in transcript(app)
         assert "Echo: hi" in transcript(app)
 
 

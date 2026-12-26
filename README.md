@@ -140,7 +140,7 @@ For more history, see the [Timeline](https://gptme.org/docs/timeline.html) and [
   <details>
   <summary>Features</summary>
   <ul>
-    <li> Textual-based <code>gptme-tui</code> (<code>uv tool install 'gptme[tui]'</code>)
+    <li> Textual-based <code>gptme-tui</code> (<code>uv tool install --force 'gptme[tui]'</code>)
     <li> Queue prompts while the agent is working
     <li> Collapsible tool output
     <li> Status bar with model, token usage, and agent state
@@ -321,7 +321,7 @@ for a ready-to-paste Claude Desktop configuration and MCP client setup.
 **[ACP (Agent Client Protocol)][docs-acp]** — connect a terminal UI, editor, or script to gptme.
 
 ```sh
-uv tool install 'gptme[acp]'
+uv tool install --force 'gptme[acp]'
 ```
 
 Configure your client to launch `gptme-acp` to stream replies and review tool calls. To drive gptme or another ACP agent from Python, install `gptme[acp]` in your project environment and follow the [Python client example](https://gptme.org/docs/acp.html#use-gptme-as-a-python-client).
@@ -450,9 +450,9 @@ uv tool install gptme
 # With pipx (requires Python 3.11.5+, see the note below)
 pipx install gptme
 
-# With optional extras
-uv tool install 'gptme[browser]'  # Playwright for web browsing
-uv tool install 'gptme[all]'      # Everything
+# With optional extras (--force also covers an existing install)
+uv tool install --force 'gptme[browser]'  # Playwright for web browsing
+uv tool install --force 'gptme[all]'      # Everything
 
 # Latest from git with all extras
 uv tool install 'git+https://github.com/gptme/gptme.git[all]'
@@ -463,6 +463,8 @@ uv tool install 'git+https://github.com/gptme/gptme.git[all]'
 > It installs gptme 0.35.1, the last release for that Python, which stops on the first prompt with
 > `ModuleNotFoundError: No module named 'tomli'`. Check `python3 --version` first. If it is older than 3.11.5,
 > use uv, or, if a newer Python is installed, point pipx at it: `pipx install --python python3.12 gptme`.
+
+To keep gptme away from the rest of your machine, [run it in Docker](https://gptme.org/docs/docker.html).
 
 ### Quick Start
 
@@ -541,7 +543,8 @@ gptme -n 'summarize the git diff'       # fully non-interactive, for scripts and
 gptme -r                                # resume the most recent conversation
 ```
 
-Use `@path` to attach a local file or directory. Ordinary path mentions stay as
+Use `@path` to attach a local file or directory; PDF, Word, Excel and PowerPoint
+files are attached as their text. Ordinary path mentions stay as
 text; for spaces, enclose the reference in backticks (`` `@my notes.txt` ``).
 Set `GPTME_AUTO_INCLUDE_PATHS=1` to restore legacy implicit path inclusion.
 See the [attachment guide](https://gptme.org/docs/usage.html#prompt-attachments)
@@ -705,7 +708,7 @@ Grok Bot, Devin). See [Alternatives][docs-alternatives] for the maintained table
 ### How do I install it?
 
 ```sh
-curl -sSf https://gptme.ai/install.sh | sh   # auto-detects uv or pipx
+curl -sSf https://gptme.ai/install.sh | sh   # uses uv or pipx, installs uv if you have neither
 ```
 
 Or install directly with `uv tool install gptme`, or with `pipx install gptme` if your Python is 3.11.5 or newer

@@ -31,6 +31,7 @@ from ..tools.base import ToolSpec, find_json_end, toolcall_re, truncate_tool_des
 from ..tools.native_names import canonical_tool_name, native_tool_name
 from .constants import _MIN_RESPONSE_TOKENS, parse_api_timeout
 from .models import ModelMeta, get_model
+from .request_cancel import RequestAborted, owned_provider_client, request_aborted
 from .request_limits import (
     bounded_attempts,
     bounded_client,
@@ -42,6 +43,7 @@ from .retry_policy import (
     DEFAULT_BASE_DELAY,
     SDK_MAX_RETRIES,
     get_max_retries,
+    outlasts_retries,
     retry_delay_for_error,
 )
 from .utils import (
@@ -745,7 +747,11 @@ def _handle_anthropic_transient_error(
         should_retry = True
 
     # Re-raise if not transient or max retries reached
-    if not should_retry or attempt == max_retries - 1:
+    if (
+        not should_retry
+        or attempt == max_retries - 1
+        or outlasts_retries(e, max_retries - 1 - attempt)
+    ):
         raise e
 
     delay = retry_delay_for_error(e, attempt, base_delay)
@@ -756,7 +762,13 @@ def _handle_anthropic_transient_error(
     )
     if status_code in [200, "200"]:
         logger.warning(f"Status code was strangely 200. Error details: {e}")
-    if backoff_wait(delay, generation):
+    # Imported here: recovery imports the adapters' shared helpers.
+    from .recovery import notify_retry, retry_wait_aborted
+
+    notify_retry(attempt + 1, max_retries, e, delay)
+    if backoff_wait(delay, generation, retry_wait_aborted):
+        if request_aborted():
+            raise RequestAborted("Subagent cancelled during provider retry") from e
         logger.warning("Retry backoff aborted, re-raising original error")
         raise e
 
@@ -791,6 +803,10 @@ def retry_on_overloaded(
             )
             last_error: Exception | None = None
             for attempt in range(attempts):
+                # A thread-mode cancel must not start another request after the
+                # in-flight one was aborted, including during retry backoff.
+                if request_aborted():
+                    raise RequestAborted("Subagent cancelled before provider request")
                 # Do not start or retry a request after a thread-mode subagent's
                 # deadline. The wrapped function performs the same check when it
                 # computes the per-request timeout. If the deadline expires
@@ -806,7 +822,13 @@ def retry_on_overloaded(
                     raise
                 try:
                     return func(*args, **kwargs)
+                except RequestAborted:
+                    raise
                 except Exception as e:
+                    if request_aborted():
+                        raise RequestAborted(
+                            "Subagent cancelled during provider request"
+                        ) from e
                     last_error = e
                     _handle_anthropic_transient_error(
                         e, attempt, attempts, base_delay, generation=generation
@@ -1177,19 +1199,47 @@ def chat(
             optional_params["tools"] = tools_dict
         if thinking_param is not None:
             optional_params["thinking"] = thinking_param
-        response: anthropic.types.Message = send_client.messages.create(
-            model=api_model,
-            messages=messages_dicts,
-            system=system_messages,
-            max_tokens=max_tokens,
-            **optional_params,
-            **output_config_kwargs,
-            **_extra_headers_kwargs(messages, send_client),
-            **_fast_mode_kwargs(),
-            # Apply the subagent budget when present; ordinary calls still need
-            # an explicit timeout to bypass the SDK's streaming-required check.
-            timeout=timeout,
-        )
+        # Eligibility is the original client, so a user-supplied transport is
+        # not replaced. Timeout and redirects come from the bounded client: a
+        # recovery deadline and redirect ban must survive the private HTTP/1
+        # rebuild. max_retries=0 so the SDK cannot send again after a socket abort.
+        send_http = getattr(send_client, "_client", None)
+        follow = getattr(send_http, "follow_redirects", True)
+        follow_redirects = follow if isinstance(follow, bool) else True
+        raw_timeout = getattr(send_client, "timeout", None)
+        http_timeout: float | Timeout | None
+        match raw_timeout:
+            case bool():
+                http_timeout = None
+            case int() | float():
+                http_timeout = float(raw_timeout)
+            case Timeout() | None:
+                http_timeout = raw_timeout
+            case _:
+                http_timeout = None
+        with owned_provider_client(
+            http_timeout,
+            follow_redirects=follow_redirects,
+            http_client=getattr(client, "_client", None),
+        ) as owned:
+            caller = (
+                send_client.with_options(http_client=owned, max_retries=0)
+                if owned is not None
+                else send_client
+            )
+            response: anthropic.types.Message = caller.messages.create(
+                model=api_model,
+                messages=messages_dicts,
+                system=system_messages,
+                max_tokens=max_tokens,
+                **optional_params,
+                **output_config_kwargs,
+                **_extra_headers_kwargs(messages, caller),
+                **_fast_mode_kwargs(),
+                # Apply the subagent budget when present; ordinary calls still need
+                # an explicit timeout to bypass the SDK's streaming-required check.
+                timeout=timeout,
+            )
     content = response.content
     metadata = _stamp_served_model(
         _stamp_reasoning_effort(
@@ -1916,10 +1966,6 @@ def _handle_tools(message_dicts: Iterable[dict]) -> Generator[dict, None, None]:
             yield message
 
     yield from pending_notices
-
-
-# File extensions allowed for image uploads
-ALLOWED_FILE_EXTS = ["jpg", "jpeg", "png", "gif", "webp"]
 
 
 def _process_file(message_dict: dict) -> dict:

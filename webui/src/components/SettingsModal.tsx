@@ -1,4 +1,4 @@
-import { useState, forwardRef, useEffect } from 'react';
+import { useState, forwardRef, useEffect, lazy } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -8,11 +8,15 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import { Settings } from 'lucide-react';
+import { LazyPane } from '@/components/ErrorBoundary';
 import { use$ } from '@legendapp/state/react';
 import { settingsModal$, type SettingsCategory } from '@/stores/settingsModal';
-import { SettingsContent } from './SettingsContent';
 export type { SettingsCategory } from '@/stores/settingsModal';
 export { settingsModal$ } from '@/stores/settingsModal';
+
+const SettingsContent = lazy(() =>
+  import('./SettingsContent').then((m) => ({ default: m.SettingsContent }))
+);
 
 interface SettingsModalProps {
   children?: React.ReactNode;
@@ -66,11 +70,15 @@ export const SettingsModal = forwardRef<HTMLButtonElement, SettingsModalProps>(
             <DialogDescription>Customize your gptme experience</DialogDescription>
           </DialogHeader>
 
-          <SettingsContent
-            activeCategory={activeCategory}
-            onCategoryChange={setActiveCategory}
-            onClose={() => handleOpenChange(false)}
-          />
+          {/* DialogContent mounts its children only while the dialog is shown, exit
+              animation included, so the chunk still loads on first open. */}
+          <LazyPane>
+            <SettingsContent
+              activeCategory={activeCategory}
+              onCategoryChange={setActiveCategory}
+              onClose={() => handleOpenChange(false)}
+            />
+          </LazyPane>
         </DialogContent>
       </Dialog>
     );

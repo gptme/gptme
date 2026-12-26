@@ -50,7 +50,10 @@ def extract_content_summary(content: str, max_words: int = 100) -> str:
         r"\.\.\.?\s*\^\s*C\s+Interrupted\s*$", "", content, flags=re.IGNORECASE
     )
     content = re.sub(
-        r"\s*(interrupted|aborted|cancelled)\s*$", "", content, flags=re.IGNORECASE
+        r"\s*\[?(interrupted|aborted|cancelled)\]?\s*$",
+        "",
+        content,
+        flags=re.IGNORECASE,
     )
 
     # Clean up extra whitespace and newlines

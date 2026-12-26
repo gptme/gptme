@@ -134,7 +134,7 @@ export const WelcomeView = () => {
   const isDefaultLocalServer = isDefaultLocalServerUrl(activeServerBaseUrl);
   const hostHandlesConnection = hideLocalConnectionHelp && isDefaultLocalServer;
 
-  const installCommand = `pipx install 'gptme[server]'`;
+  const installCommand = `pipx install --force 'gptme[server]'`;
   const serverCommand = `gptme-server --cors-origin='${window.location.origin}'`;
   // Chrome 142+ Local Network Access only gates requests from a non-local page
   // origin to a loopback/local server, so the permission hint below is only
@@ -256,7 +256,8 @@ export const WelcomeView = () => {
       chat: {
         model: options.model,
         reasoning_effort: options.reasoningEffort,
-        workspace: options.workspace || '.',
+        // '.' means no choice; sent as is, the server would take its own directory.
+        workspace: options.workspace === '.' ? undefined : options.workspace,
       },
     });
     if (mountedRef.current) navigate(chatRoute(conversationId));
@@ -373,12 +374,20 @@ export const WelcomeView = () => {
   // primary way to configure a server URL. Desktop Tauri manages its own server
   // and keeps the CTA hidden (#3407).
   const isRemoteOnlyTauri = isTauri && managesLocalServer === false;
+  // The mobile app cannot run a server, so advice on starting a local one is no use there.
+  const isLocalServerImpossible = isRemoteOnlyTauri && isDefaultLocalServer;
+  // Until the app says whether it runs a server, any advice may be the wrong one.
+  const tauriStatusPending = isTauri && managesLocalServer === null;
+  const showDisconnected =
+    connectionStatus === 'disconnected' && !hostHandlesConnection && !tauriStatusPending;
   const showWizardCta = isDefaultLocalServer && !demoMode && (!isTauri || isRemoteOnlyTauri);
 
   // Classify the last connection failure into actionable buckets for targeted guidance.
   const errorBucket = (() => {
     if (!lastConnectionResult || lastConnectionResult.ok) return 'unknown';
-    const { reason, url } = lastConnectionResult;
+    const { reason, url, blocker } = lastConnectionResult;
+    if (blocker === 'insecure_content') return 'insecure';
+    if (blocker === 'cross_origin') return 'cors';
     if (reason === 'cors') return isLikelyChromeCorsPna(url) ? 'pna' : 'cors';
     return reason; // 'network' | 'timeout' | 'http_error' | 'parse_error'
   })();
@@ -462,13 +471,21 @@ export const WelcomeView = () => {
         return 'The built-in server failed to start. Click "Restart server" to try again.';
       }
     }
+    if (isLocalServerImpossible) {
+      // Name the button that is on screen next to this text.
+      const setupButton = isFirstVisit ? 'Get started' : 'Run setup';
+      return `This app cannot run a gptme server itself. Use "${setupButton}" to sign in to gptme.ai or connect to your own gptme-server.`;
+    }
+    if (errorBucket === 'insecure') {
+      return lastConnectionResult && !lastConnectionResult.ok ? lastConnectionResult.message : '';
+    }
     if (errorBucket === 'network') {
       return isDefaultLocalServer
         ? 'The gptme server is not running. Start one with the command below.'
         : 'Connection refused — check that the server is running and the URL is correct.';
     }
     if (errorBucket === 'pna') {
-      return `Chrome blocked this connection (Local Network Access). Click Allow if a permission prompt appeared, then retry. If no prompt appeared, try opening ${activeServerBaseUrl} directly in your browser first.`;
+      return `Chrome blocked this connection (Local Network Access). Click Allow if a permission prompt appeared, then retry. If no prompt appeared, try opening ${activeServerBaseUrl} directly in your browser first. If gptme-server is not running, start it first.`;
     }
     if (errorBucket === 'cors') {
       return `The server rejected cross-origin requests from ${window.location.origin}. Restart it with --cors-origin to allow this page.`;
@@ -559,11 +576,12 @@ export const WelcomeView = () => {
               </Alert>
             )}
 
-            {connectionStatus === 'disconnected' && !hostHandlesConnection && (
+            {showDisconnected && (
               <Alert className="mx-auto w-full max-w-2xl border-amber-500/30 bg-amber-500/10 text-left">
                 <Server className="h-4 w-4 text-amber-700 dark:text-amber-300" />
                 <AlertTitle>
-                  {showHostedLoopbackCorsHint || (isDefaultLocalServer && errorBucket === 'cors')
+                  {!isLocalServerImpossible &&
+                  (showHostedLoopbackCorsHint || (isDefaultLocalServer && errorBucket === 'cors'))
                     ? 'Local gptme server needs browser access'
                     : isDefaultLocalServer
                       ? 'No gptme server connected'
@@ -571,12 +589,14 @@ export const WelcomeView = () => {
                 </AlertTitle>
                 <AlertDescription className="space-y-3">
                   <p>{disconnectedDesc}</p>
-                  {(errorBucket === 'cors' || showHostedLoopbackCorsHint) && (
-                    <code className="block rounded-md border border-amber-500/20 bg-background/80 px-3 py-2 font-mono text-xs">
-                      {serverCommand}
-                    </code>
-                  )}
+                  {!isLocalServerImpossible &&
+                    (errorBucket === 'cors' || showHostedLoopbackCorsHint) && (
+                      <code className="block rounded-md border border-amber-500/20 bg-background/80 px-3 py-2 font-mono text-xs">
+                        {serverCommand}
+                      </code>
+                    )}
                   {errorBucket !== 'pna' &&
+                    errorBucket !== 'insecure' &&
                     !isDefaultLocalServer &&
                     isHostedOrigin &&
                     isActiveServerLoopback && (
@@ -588,7 +608,7 @@ export const WelcomeView = () => {
                         <code>--cors-origin</code> flag alone is not enough.
                       </p>
                     )}
-                  {showGuidedSetup && (
+                  {showGuidedSetup && !isRemoteOnlyTauri && (
                     <p className="text-sm text-muted-foreground">
                       New to gptme? The setup guide walks you through installing a local server or
                       using the managed gptme.ai option — no copy-pasting required.
@@ -598,6 +618,7 @@ export const WelcomeView = () => {
                     isDefaultLocalServer &&
                     !isFirstVisit &&
                     errorBucket !== 'cors' &&
+                    errorBucket !== 'insecure' &&
                     !showHostedLoopbackCorsHint && (
                       <div className="space-y-2">
                         <p className="text-xs text-muted-foreground">
@@ -655,17 +676,20 @@ export const WelcomeView = () => {
                       <RotateCcw className="mr-2 h-4 w-4" />
                       {isRetryingConnection ? 'Retrying...' : 'Retry connection'}
                     </Button>
-                    {!isTauri && isDefaultLocalServer && !isFirstVisit && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => void handleCopyServerCommand()}
-                      >
-                        <Copy className="mr-2 h-4 w-4" />
-                        Copy start command
-                      </Button>
-                    )}
+                    {!isTauri &&
+                      isDefaultLocalServer &&
+                      !isFirstVisit &&
+                      errorBucket !== 'insecure' && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => void handleCopyServerCommand()}
+                        >
+                          <Copy className="mr-2 h-4 w-4" />
+                          Copy start command
+                        </Button>
+                      )}
                     {!showGuidedSetup && (
                       <Button
                         type="button"

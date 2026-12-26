@@ -18,6 +18,13 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, ParamSpec, TypeVar
 
+from ...llm.request_cancel import (
+    RequestAborted,
+    abort_thread,
+    bind_thread_request_cancel,
+    register_thread_request_cancel,
+    release_thread_request_cancel,
+)
 from ...llm.retry_abort import bind_thread_generation, release_thread
 
 _F = TypeVar("_F", bound=Callable[..., Any])
@@ -70,6 +77,7 @@ from .types import (
     _subagents,
     _subagents_lock,
     clarification_result_from_content,
+    ended_now,
     preserved_notice,
     resolve_role_defaults,
     set_subagent_result_if_absent,
@@ -519,11 +527,11 @@ def _write_cancel_op(logdir: Path, agent_id: str) -> None:
     lock_file.parent.mkdir(parents=True, exist_ok=True)
     lock_file.touch(exist_ok=True)
 
-    with lock_file.open("r+") as lock_fd:
+    with lock_file.open("r+", encoding="utf-8") as lock_fd:
         if fcntl is not None:
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
         try:
-            with control_file.open("a") as f:
+            with control_file.open("a", encoding="utf-8") as f:
                 f.write(record + "\n")
         finally:
             if fcntl is not None:
@@ -1203,7 +1211,9 @@ def _spawn_subagent(
                 except Exception as e:
                     logger.error(f"ACP subagent {agent_id} failed: {e}", exc_info=True)
                     if not set_subagent_result_if_absent(
-                        agent_id, ReturnType("failure", str(e)), attempt=own_run
+                        agent_id,
+                        ended_now("failure", str(e), own_run.started_at),
+                        attempt=own_run,
                     ):
                         return
                     notify_completion(
@@ -1366,7 +1376,7 @@ def _spawn_subagent(
                 # attempt=sa: another conversation may hold this ID by now
                 # (gptme/gptme#4990); the failure must stay on this run.
                 if set_subagent_result_if_absent(
-                    agent_id, ReturnType("failure", str(e)), attempt=sa
+                    agent_id, ended_now("failure", str(e), sa.started_at), attempt=sa
                 ):
                     notify_completion(
                         agent_id,
@@ -1472,6 +1482,7 @@ def _spawn_subagent(
             # Bind retry generation at thread birth so test-teardown interrupts
             # abort backoffs even for LLM calls that start after teardown.
             bind_thread_generation()
+            bind_thread_request_cancel()
             _sem = get_slot_sem()
             _sem.acquire()
             try:
@@ -1508,12 +1519,14 @@ def _spawn_subagent(
                         max_time=max_time,
                         started_at=_subagent_launch_time,
                     )
+                except RequestAborted:
+                    return
                 except Exception as e:
                     # If subagent creation fails, notify with error status
                     logger.error(f"Subagent {agent_id} failed during execution: {e}")
                     cached = set_subagent_result_if_absent(
                         agent_id,
-                        ReturnType("failure", str(e)),
+                        ended_now("failure", str(e), _subagent_launch_time),
                         attempt=_own_run[0] if _own_run else None,
                     )
                     # Preserve the location even when timeout/cancel won the cache
@@ -1588,6 +1601,7 @@ def _spawn_subagent(
                     except Exception as e:
                         logger.warning(f"Failed to notify subagent completion: {e}")
             finally:
+                release_thread_request_cancel()
                 release_thread()
                 _sem.release()
 
@@ -1636,6 +1650,7 @@ def _spawn_subagent(
             fork_tool_schema=fork_tool_schema,
         )
         _own_run.append(sa)
+        register_thread_request_cancel(t)
         with _subagents_lock:
             _subagents.append(sa)
             with _subagent_results_lock:
@@ -1711,8 +1726,10 @@ def _timeout_subagent(
             f"Subagent '{agent_id}' subprocess killed after {max_time}s (max_time)."
         )
     elif sa.execution_mode == "thread":
+        if sa.thread is not None:
+            abort_thread(sa.thread)
         logger.info(
-            "Subagent '%s' timed out after %ss and will stop at its next checkpoint.",
+            "Subagent '%s' timed out after %ss; aborting a registered provider read.",
             agent_id,
             max_time,
         )
@@ -1733,9 +1750,14 @@ def subagent_cancel(agent_id: str) -> str:
     so the agent's cooperative checkpoint can exit cleanly before SIGTERM arrives,
     then sends SIGTERM (and SIGKILL after 5s) as escalation.
 
-    For thread-mode subagents, writes the cancel op and marks the result cache so
-    callers don't block.  The thread stops at its next STEP_PRE checkpoint and
-    releases its concurrency slot.
+    For thread-mode subagents, writes the cancel op and marks the result cache.
+    A non-streaming read on that worker's private HTTP client is aborted once
+    its socket is registered, so a call blocked before response headers can
+    raise and the worker can exit. The shared provider client is not closed
+    and the thread is not killed. A call that has not reached the provider
+    stops at the cancel flag or its next STEP_PRE checkpoint. A user-supplied
+    transport is not replaced, and a connect that has not exposed a socket yet
+    is not aborted.
 
     ACP-mode subagents keep today's cache-mark-only behavior (no control file).
 
@@ -1770,7 +1792,7 @@ def _cancel_pipeline_attempt(sa: Subagent) -> str:
     try:
         cancelled = set_subagent_result_if_absent(
             sa.agent_id,
-            ReturnType("cancelled", "Cancelled by orchestrator"),
+            ended_now("cancelled", "Cancelled by orchestrator", sa.started_at),
             attempt=sa,
         )
     finally:
@@ -1807,7 +1829,9 @@ def _cancel_subagent(
     if not sa.is_running():
         return f"Subagent '{agent_id}' is not running (already finished)."
 
-    cancelled_result = ReturnType("cancelled", "Cancelled by orchestrator")
+    cancelled_result = ended_now(
+        "cancelled", "Cancelled by orchestrator", sa.started_at
+    )
 
     if sa.execution_mode == "subprocess" and sa.process:
         # Mark result BEFORE writing the control file so the cooperative checkpoint
@@ -1839,7 +1863,9 @@ def _cancel_subagent(
         return f"Subagent '{agent_id}' cancelled."
     if sa.execution_mode == "thread":
         # Thread mode: mark result BEFORE writing the control file (same race fix).
-        # The thread stops at its next STEP_PRE checkpoint and releases the slot.
+        # Then abort a registered non-streaming read so the worker can exit.
+        # A call that has not reached the provider still stops at STEP_PRE.
+        # This does not kill the thread or close the shared client.
         if not set_subagent_result_if_absent(agent_id, cancelled_result, attempt=sa):
             return f"Subagent '{agent_id}' already finished before cancellation."
         # Serialize the enqueue with continuation's queue cleanup/publication.
@@ -1862,14 +1888,18 @@ def _cancel_subagent(
                 # Control file is unavailable; signal the thread in-memory so the
                 # STEP_PRE checkpoint hook can still stop it at its next step.
                 sa.cancel_event.set()
+        if sa.thread is not None:
+            abort_thread(sa.thread)
         logger.info(
-            f"Subagent '{agent_id}' marked cancelled (thread will stop at next checkpoint)."
+            "Subagent '%s' marked cancelled; aborting a registered provider read.",
+            agent_id,
         )
         if _play_cue:
             play_tool_sound("cancel")
         return (
             f"Subagent '{agent_id}' marked as cancelled. "
-            "The background thread will stop at its next cooperative checkpoint."
+            "A registered non-streaming provider read is aborted; "
+            "the thread is not killed."
         )
     # ACP mode: threads cannot be stopped; keep cache-mark-only behavior.
     if not set_subagent_result_if_absent(agent_id, cancelled_result, attempt=sa):
@@ -2346,6 +2376,7 @@ def subagent_continue(
 
     def run_continuation() -> None:
         bind_thread_generation()
+        bind_thread_request_cancel()
         # The registry entry is published before cached terminal state is cleared.
         # Wait until that handoff is complete before producing a new result.
         start_gate.wait()
@@ -2410,13 +2441,20 @@ def subagent_continue(
 
                     assert sa.acp_session_id is not None
                     result = asyncio.run(_run_acp_turn(sa, workspace, message))
+                    if result.status == "failure" and result.duration_s is None:
+                        result = replace(
+                            result,
+                            duration_s=max(0.0, time.time() - continuation_started_at),
+                        )
                 else:
                     raise ValueError(
                         f"Unsupported subagent execution mode: {sa.execution_mode!r}"
                     )
+            except RequestAborted:
+                return
             except Exception as e:
                 logger.error(f"Subagent {agent_id} continuation failed: {e}")
-                result = ReturnType("failure", str(e))
+                result = ended_now("failure", str(e), continuation_started_at)
             else:
                 if sa.execution_mode == "thread":
                     with _subagents_lock:
@@ -2430,9 +2468,10 @@ def subagent_continue(
                     with _subagent_results_lock:
                         result = _subagent_results.get(
                             agent_id,
-                            ReturnType(
+                            ended_now(
                                 "failure",
                                 "Subprocess continuation exited without a result.",
+                                continuation_started_at,
                             ),
                         )
 
@@ -2455,6 +2494,7 @@ def subagent_continue(
             if writer_lease is not None:
                 writer_lease.close()  # no-op if the launcher already closed it
             prompt_queue_closed.set()
+            release_thread_request_cancel()
             release_thread()
             sem.release()
 
@@ -2527,6 +2567,8 @@ def subagent_continue(
                     f"cannot clear stale cancellation before continuing: {e}"
                 ) from e
             _subagents[:] = [s for s in _subagents if s.agent_id != agent_id]
+            if continued.execution_mode == "thread":
+                register_thread_request_cancel(thread)
             _subagents.append(continued)
             persist_subagent_meta(continued)
             # Start while holding the registry lock. A concurrent caller will then

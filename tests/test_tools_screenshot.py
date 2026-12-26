@@ -39,6 +39,49 @@ class TestValidateScreenshotPath:
         result = _validate_screenshot_path(path)
         assert result == path.resolve()
 
+    @pytest.mark.parametrize("inside", [True, False])
+    def test_string_path(self, tmp_path: Path, monkeypatch, inside):
+        """Models pass the path as text; the same boundary applies."""
+        monkeypatch.setattr("gptme.tools.screenshot.OUTPUT_DIR", tmp_path / "out")
+        path = str(tmp_path / ("out/a.png" if inside else "a.png"))
+        with patch("gptme.tools.screenshot.IS_MACOS", True), patch("subprocess.run"):
+            if inside:
+                assert screenshot(path) == Path(path).resolve()
+            else:
+                with pytest.raises(ValueError, match="Leave the path out"):
+                    screenshot(path)
+
+    def test_a_plain_name_is_a_file_in_the_output_directory(
+        self, tmp_path: Path, monkeypatch
+    ):
+        monkeypatch.setattr("gptme.tools.screenshot.OUTPUT_DIR", tmp_path / "out")
+        with patch("gptme.tools.screenshot.IS_MACOS", True), patch("subprocess.run"):
+            assert screenshot("a.png") == (tmp_path / "out/a.png").resolve()
+            with pytest.raises(ValueError, match="must be within"):
+                screenshot("../a.png")
+
+    @pytest.mark.parametrize(
+        ("display", "used"), [(None, ":1"), ("", ":1"), (":7", ":7")]
+    )
+    def test_capture_uses_the_default_display(
+        self, tmp_path: Path, monkeypatch, display, used
+    ):
+        """computer() works on :1 when DISPLAY is unset; captures must too."""
+        monkeypatch.setattr("gptme.tools.screenshot.OUTPUT_DIR", tmp_path)
+        monkeypatch.setattr("gptme.tools.screenshot.IS_MACOS", False)
+        monkeypatch.setattr("gptme.tools.screenshot.IS_WAYLAND", False)
+        monkeypatch.setattr("gptme.tools.screenshot.os.name", "posix")
+        if display is None:
+            monkeypatch.delenv("DISPLAY", raising=False)
+        else:
+            monkeypatch.setenv("DISPLAY", display)
+        with (
+            patch("shutil.which", lambda c: c == "scrot"),
+            patch("subprocess.run") as run,
+        ):
+            screenshot()
+        assert run.call_args.kwargs["env"]["DISPLAY"] == used
+
     def test_valid_subdirectory(self, tmp_path: Path, monkeypatch):
         """Accepts path in subdirectory of OUTPUT_DIR."""
         monkeypatch.setattr("gptme.tools.screenshot.OUTPUT_DIR", tmp_path)

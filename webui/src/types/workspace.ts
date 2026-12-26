@@ -34,4 +34,10 @@ export interface Model3DPreview {
   mime_type: string;
 }
 
-export type FilePreview = TextPreview | BinaryPreview | ImagePreview | Model3DPreview;
+export interface MediaPreview {
+  type: 'pdf' | 'audio' | 'video';
+  content: string; // blob URL
+}
+
+export type FilePreview =
+  TextPreview | BinaryPreview | ImagePreview | Model3DPreview | MediaPreview;

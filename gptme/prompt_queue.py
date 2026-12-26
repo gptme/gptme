@@ -59,7 +59,7 @@ def _prompt_queue_lock(logdir: Path) -> Iterator[None]:
         if not logdir.is_dir():
             raise FileNotFoundError(f"Conversation no longer exists: {logdir}")
         lock_path = _get_prompt_queue_lock_path(logdir)
-        with lock_path.open("a+") as fd:
+        with lock_path.open("a+", encoding="utf-8") as fd:
             if fcntl is not None:
                 fcntl.flock(fd, fcntl.LOCK_EX)
             try:

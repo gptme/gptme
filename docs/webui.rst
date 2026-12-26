@@ -67,6 +67,11 @@ Running it
 The modern UI is bundled in gptme release packages. Run ``gptme-server`` and
 open http://localhost:5700.
 
+Each new chat works in an empty folder of its own, not in your project. To work on a
+project, start ``gptme-server`` in its folder, then
+click **New folder** under the message box and choose the project before you send the
+first message. Any other folder can be entered under **Options → Workspace**.
+
 .. note::
 
    Release packages ship the modern UI, which ``gptme-server`` serves from

@@ -1,6 +1,7 @@
 import contextvars
 import logging
 import os
+import re
 import shutil
 import time
 from collections.abc import Callable
@@ -20,7 +21,8 @@ from playwright.sync_api import (
 
 from gptme.config import get_config
 
-from ..util.install import get_browser_install_command
+from ..util.install import get_browser_deps_command, get_browser_install_command
+from ..util.output_scope import detach_output
 
 logger = logging.getLogger(__name__)
 
@@ -290,6 +292,7 @@ class BrowserThread:
         # not close them, so they are closed explicitly before each disconnect.
         self._borrowed_pages: list[Page] = []
         self.thread = Thread(target=self._run, daemon=True)
+        detach_output(self.thread)  # one browser for all conversations
         self.thread.start()
         # Wait for browser to be ready
         if not self.ready.wait(timeout=TIMEOUT):
@@ -350,25 +353,36 @@ class BrowserThread:
                 browser = None  # Ensure browser is None after failed launch
                 error: Exception
 
-                if "executable doesn't exist" in str(e).lower():
+                install_target = (
+                    "chromium-headless-shell"
+                    if self.engine == "chromium"
+                    else self.engine
+                )
+                missing_library = re.search(
+                    r"error while loading shared libraries: ([^:\s]+)", str(e)
+                )
+                if missing_library:
+                    error = RuntimeError(
+                        "The browser needs system libraries that are not installed "
+                        f"({missing_library[1]}). On Debian or Ubuntu, run: "
+                        + get_browser_deps_command(install_target)
+                    )
+                elif "executable doesn't exist" in str(e).lower():
                     if self.executable_path:
                         error = RuntimeError(
                             f"Custom browser executable not found: {self.executable_path}. "
                             "Ensure the path exists and is executable."
                         )
                     else:
-                        install_target = (
-                            "chromium-headless-shell"
-                            if self.engine == "chromium"
-                            else self.engine
-                        )
                         error = RuntimeError(
                             "Browser executable not found. Run: "
                             + get_browser_install_command(install_target)
                         )
                 else:
                     error = e
-                logger.error(f"Failed to launch browser: {e}", exc_info=True)
+                # A missing browser or library is explained by our own message.
+                # Playwright's names a command that pipx and uv don't install.
+                logger.error(f"Failed to launch browser: {error}", exc_info=error is e)
                 return error
 
         try:
