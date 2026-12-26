@@ -750,6 +750,15 @@ def _session_end_ipython_cleanup(
     # SESSION_END hook must not clear a replacement session's live namespace.
     if manager.logdir and not kwargs.get("server_managed"):
         reset_conversation_ipython(manager.logdir.name)
+    if manager.logdir and not kwargs.get("server_managed"):
+        # SESSION_END only fires for a conversation's last session, so this
+        # never drops state a live session still needs. The executor keeps a
+        # kernel per conversation otherwise. Server-managed cleanup runs in
+        # SessionManager._evict_idle_conversation_state instead, after its
+        # liveness re-check, so a delayed hook cannot close a replacement.
+        from .remote_executor import release_remote_session
+
+        release_remote_session(manager.logdir.name)
     yield from ()
 
 
@@ -1103,37 +1112,68 @@ def _strip_message_controls(msg: Message) -> Message:
 
 def _execute_python_kernel(code: str) -> Generator[Message, None, None]:
     """Execute *code* in the separate Jupyter kernel process."""
-    from .python_kernel import get_backend
+    from .remote_executor import (
+        RemoteExecutorError,
+        current_session_id,
+        get_remote_executor,
+    )
 
-    backend = get_backend()
-    for name, func in registered_functions.items():
-        if backend._bridge._functions.get(name) is not func:
-            backend.register_bridge_function(func)
     try:
-        result = backend.execute(code, timeout=_get_timeout())
-    except RuntimeError as exc:
-        yield Message(
-            "system",
-            f"Kernel error: {_redact_cell_output(str(exc))}\n\nFalling back is not automatic; set GPTME_IPYTHON_BACKEND=inprocess to use in-process mode.",
-        )
+        remote = get_remote_executor()
+    except RemoteExecutorError as exc:
+        yield Message("system", f"Error: {exc}")
         return
-    except KeyboardInterrupt:
-        backend.interrupt()
-        backend._drain_until_idle()
-        partial = backend.partial_output()
-        if output := _format_cell_output(partial.stdout, partial.stderr):
+
+    if remote is not None:
+        # The kernel runs in the executor, outside this process's secret
+        # boundary. Host-registered bridge functions are not available there.
+        try:
+            from ..util.workspace import get_sandbox_root
+
+            result = remote.run_python(
+                current_session_id(),
+                str(current_workspace()),
+                code,
+                _get_timeout(),
+                workspace=str(get_sandbox_root()),
+            )
+        except RemoteExecutorError as exc:
+            yield Message("system", f"Error: remote tool executor failed: {exc}")
+            return
+        bridge_messages: list[Message] = []
+    else:
+        from .python_kernel import get_backend
+
+        backend = get_backend()
+        for name, func in registered_functions.items():
+            if backend._bridge._functions.get(name) is not func:
+                backend.register_bridge_function(func)
+        try:
+            result = backend.execute(code, timeout=_get_timeout())
+        except RuntimeError as exc:
             yield Message(
                 "system",
-                "Execution interrupted.\n\n" + strip_terminal_controls(output),
-                metadata={"tool_status": "failed"},
+                f"Kernel error: {_redact_cell_output(str(exc))}\n\nFalling back is not automatic; set GPTME_IPYTHON_BACKEND=inprocess to use in-process mode.",
             )
-        raise
+            return
+        except KeyboardInterrupt:
+            backend.interrupt()
+            backend._drain_until_idle()
+            partial = backend.partial_output()
+            if output := _format_cell_output(partial.stdout, partial.stderr):
+                yield Message(
+                    "system",
+                    "Execution interrupted.\n\n" + strip_terminal_controls(output),
+                    metadata={"tool_status": "failed"},
+                )
+            raise
+        bridge_messages = backend._bridge.messages
 
     # If the cell returned Message / list[Message] objects directly (via the
     # kernel's displayhook wrapper), deliver them and skip the summary, exactly
     # as the in-process path does on isinstance(result.result, list) returns.
     if (
-        backend._bridge.messages
+        bridge_messages
         and result.result_text is None
         and not result.stdout
         and not result.stderr
@@ -1141,10 +1181,10 @@ def _execute_python_kernel(code: str) -> Generator[Message, None, None]:
         and not result.images
         and not result.image_notices
     ):
-        yield from (_strip_message_controls(m) for m in backend._bridge.messages)
+        yield from (_strip_message_controls(m) for m in bridge_messages)
         return
 
-    yield from (_strip_message_controls(m) for m in backend._bridge.messages)
+    yield from (_strip_message_controls(m) for m in bridge_messages)
     output = ""
 
     if result.stdout:
@@ -1261,8 +1301,17 @@ def execute_python(
         )
         return
 
-    # Kernel mode: execute in a separate Jupyter kernel process
-    if _resolve_kernel_backend():
+    # Kernel mode: execute in a separate Jupyter kernel process. A configured
+    # remote executor (GPTME_TOOL_EXECUTOR) always uses a kernel, in the executor.
+    from .remote_executor import RemoteExecutorError, get_remote_executor
+
+    try:
+        remote = get_remote_executor()
+    except RemoteExecutorError as exc:
+        yield Message("system", f"Error: {exc}")
+        return
+
+    if remote is not None or _resolve_kernel_backend():
         # The kernel runs cells in the session workspace (see KernelBackend.execute).
         cwd = current_workspace()
         pre_images = _snapshot_images(cwd)

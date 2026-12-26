@@ -85,6 +85,7 @@ Where to start
    custom_tool
    hooks
    guards
+   remote-tool-executor
    mcp
 
 .. toctree::

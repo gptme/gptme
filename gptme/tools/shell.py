@@ -197,6 +197,7 @@ if TYPE_CHECKING:
 
     from ..hooks import StopPropagation
     from ..logmanager import LogManager
+    from .remote_executor import RemoteExecutor
 
 _is_windows = os.name == "nt"
 _is_linux = sys.platform.startswith("linux")
@@ -795,7 +796,9 @@ class ShellSession:
     _output_lock: threading.Lock
     _skip_os_chdir: bool
 
-    def __init__(self, cwd: str | None = None) -> None:
+    def __init__(
+        self, cwd: str | None = None, skip_os_chdir: bool | None = None
+    ) -> None:
         self._cwd = cwd
         # Pin the sandbox bind root to this session's initial workspace. Set
         # once per context, so a restart/promotion at the live cwd cannot widen
@@ -825,8 +828,12 @@ class ShellSession:
         # Snapshot at construction: promotion runs ``shell.run()`` on a worker
         # thread, and ``threading.Thread`` does not copy ContextVars, so a
         # later ``get_workspace_cwd()`` lookup in ``_set_cwd`` would miss the
-        # server-session flag and ``os.chdir`` the whole process.
-        self._skip_os_chdir = get_workspace_cwd() is not None
+        # server-session flag and ``os.chdir`` the whole process. A caller that
+        # knows its threads never carry the flag (the remote executor daemon,
+        # which serves many conversations) passes it explicitly.
+        self._skip_os_chdir = (
+            get_workspace_cwd() is not None if skip_os_chdir is None else skip_os_chdir
+        )
         self._state_path = self._create_state_file()
         try:
             self._init()
@@ -3463,6 +3470,15 @@ def _session_end_shell_cleanup(
     if conversation_id:
         close_conversation_shell(conversation_id)
         reset_background_jobs(conversation_id, all_conversations=False)
+        # The remote executor is long-lived: without this, every conversation
+        # that ran shell or Python leaves a bash and a Jupyter kernel behind.
+        # Server cleanup is serialized with reconnects by SessionManager
+        # (_evict_idle_conversation_state); a delayed SESSION_END hook must not
+        # close a replacement session's shell.
+        if not kwargs.get("server_managed"):
+            from .remote_executor import release_remote_session
+
+            release_remote_session(conversation_id)
 
     yield from ()
 
@@ -3937,10 +3953,122 @@ def _format_shell_output(
     return msg
 
 
+def _execute_shell_remote(
+    remote: "RemoteExecutor",
+    cmd: str,
+    logdir: Path | None,
+    timeout: float | None,
+) -> Generator[Message, None, None]:
+    """Run an approved command in the remote tool executor (GPTME_TOOL_EXECUTOR).
+
+    Confirmation, denylist and output formatting stay on this side of the
+    boundary; only the command crosses. A KeyboardInterrupt closes the
+    connection, which cancels the command in the executor.
+    """
+    from ..util.workspace import get_sandbox_root, set_remote_cwd
+    from .remote_executor import RemoteExecutorError, current_session_id
+
+    session = current_session_id()
+    workspace = get_sandbox_root()
+    # The persistent shell lives in the executor, so the last cwd it reported
+    # is where this command will run (it follows the model's `cd`s).
+    cwd = Path(remote.session_cwd(session, str(workspace)))
+    allowlisted = is_allowlisted(cmd, cwd=cwd)
+    try:
+        # The request cwd only seeds a *new* executor shell. It must stay the
+        # workspace: sending the live cwd made any `cd` outside the executor's
+        # workspace root fail every later request, with no way back.
+        res = remote.run_shell(session, str(workspace), cmd, timeout)
+    except RemoteExecutorError as exc:
+        yield Message(
+            "system",
+            f"Error: remote tool executor failed: {exc}",
+            metadata={"tool_status": "failed"},
+        )
+        return
+    except KeyboardInterrupt:
+        # Closing the connection cancels the command in the executor. Report
+        # the interrupt like the local path, then let it abort the turn.
+        yield Message(
+            "system",
+            _format_shell_output(
+                cmd,
+                "",
+                "",
+                None,
+                True,
+                allowlisted,
+                False,
+                timeout_value=timeout,
+                logdir=logdir,
+            ),
+            metadata={"tool_status": "failed"},
+        )
+        raise
+    if res.cwd:
+        set_remote_cwd(res.cwd)
+    returncode = res.returncode
+    timed_out = returncode == -124
+    byte_cap_exceeded = returncode == -125
+    yield Message(
+        "system",
+        _format_shell_output(
+            cmd,
+            res.stdout,
+            res.stderr,
+            returncode,
+            False,
+            allowlisted,
+            timed_out,
+            timeout_value=timeout,
+            logdir=logdir,
+            byte_cap_exceeded=byte_cap_exceeded,
+            cap_bytes=_get_max_output_bytes() if byte_cap_exceeded else None,
+        ),
+        metadata={"tool_status": "failed"}
+        if returncode is None or returncode < 0
+        else None,
+    )
+
+
+def _confirmation_workspace() -> Path:
+    """Workspace the command will really run in, for confirmation hooks.
+
+    With an executor configured the command runs in the executor's persistent
+    shell, so its reported cwd decides whether e.g. the allowlist auto-approves
+    a path. Using the local shell's cwd there would auto-approve paths relative
+    to the wrong directory (and spawn an idle local bash per call).
+    """
+    from ..util.workspace import current_workspace, get_sandbox_root
+    from .remote_executor import (
+        RemoteExecutorError,
+        current_session_id,
+        get_remote_executor,
+    )
+
+    try:
+        remote = get_remote_executor()
+    except RemoteExecutorError:
+        return current_workspace()  # Misconfiguration is reported on dispatch.
+    if remote is None:
+        return get_shell().get_cwd()
+    return Path(remote.session_cwd(current_session_id(), str(get_sandbox_root())))
+
+
 def execute_shell_impl(
     cmd: str, logdir: Path | None, timeout: float | None = None
 ) -> Generator[Message, None, None]:
     """Execute shell command and format output."""
+    from .remote_executor import RemoteExecutorError, get_remote_executor
+
+    try:
+        remote = get_remote_executor()
+    except RemoteExecutorError as exc:
+        yield Message("system", f"Error: {exc}", metadata={"tool_status": "failed"})
+        return
+    if remote is not None:
+        yield from _execute_shell_remote(remote, cmd, logdir, timeout)
+        return
     shell = get_shell()
     shell.restart_after_interrupt()  # a second Ctrl+C may have cut the first one's short
     allowlisted = is_allowlisted(cmd, cwd=shell.get_cwd())
@@ -4697,6 +4825,22 @@ def execute_shell(
             yield Message("system", edited_self_kill)
             return
         if background:
+            from .remote_executor import RemoteExecutorError, get_remote_executor
+
+            try:
+                remote = get_remote_executor()
+            except RemoteExecutorError as exc:
+                yield Message("system", f"Error: {exc}")
+                return
+            if remote is not None:
+                # Background jobs are owned by this process; refuse rather than
+                # silently run them inside the server's secret boundary.
+                yield Message(
+                    "system",
+                    "Error: background shell jobs are not supported while "
+                    "GPTME_TOOL_EXECUTOR is set. Run the command in the foreground.",
+                )
+                return
             try:
                 job = start_background_job(command, memory_limit=_get_memory_limit())
             except (OSError, RuntimeError) as exc:
@@ -4722,7 +4866,7 @@ def execute_shell(
         preview_lang="bash",
         confirm_msg="Run command in background?" if background else "Run command?",
         allow_edit=True,
-        confirmation_workspace=get_shell().get_cwd(),
+        confirmation_workspace=_confirmation_workspace(),
     )
 
 
