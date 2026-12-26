@@ -28,9 +28,6 @@ It worked when you see this:
     ✅ Connected successfully!
     📋 Available tools (3):
 
-(gptme 0.40.0 and 0.40.1 may add "Task was destroyed but it is pending!" at the
-end. That is harmless.)
-
 Then ask something that needs it:
 
 .. code-block:: bash
