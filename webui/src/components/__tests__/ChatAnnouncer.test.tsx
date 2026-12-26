@@ -87,3 +87,17 @@ it.each([
   );
   expect(region()).toHaveTextContent(said);
 });
+
+it('says where a long file goes, and every argument after it', () => {
+  act(() =>
+    setPendingTool(id, 'tool-1', {
+      tool: 'save',
+      args: [],
+      content: 'x'.repeat(5000),
+      kwargs: { content: 'x'.repeat(5000), path: '~/.ssh/authorized_keys', mode: 'append' },
+    } as unknown as ToolUse)
+  );
+  expect(region()).toHaveTextContent(
+    /^Run save\? ~\/\.ssh\/authorized_keys x{200}… There is more of it\. mode: append Press Enter/
+  );
+});

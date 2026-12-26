@@ -267,6 +267,10 @@ const ConversationItemInner: FC<ConversationItemProps> = ({
                     >
                       <Clock className="mr-1 h-3 w-3" />
                       {getRelativeTimeString(new Date(conv.modified * 1000))}
+                      {/* The tooltip needs a mouse. */}
+                      <span className="sr-only">
+                        , {new Date(conv.modified * 1000).toLocaleString()}
+                      </span>
                     </time>
                   </TooltipTrigger>
                   <TooltipContent>{new Date(conv.modified * 1000).toLocaleString()}</TooltipContent>

@@ -9,7 +9,7 @@ import { toSpokenText } from '@/utils/tts';
 // A live region cannot be paused or read again, so a long answer is cut here.
 // The whole of it is in the chat.
 const MAX_ANSWER = 1500;
-const MAX_COMMAND = 200;
+const MAX_ARGUMENT = 200;
 
 function cut(text: string, max: number, rest: string): string {
   return text.length > max ? `${text.slice(0, max).trimEnd()}… ${rest}` : text;
@@ -26,22 +26,24 @@ function announceAnswer(markdown: string): string {
 }
 
 function announceTool({ tooluse }: NonNullable<ConversationState['pendingTool']>): string {
-  const spoken = [...(tooluse.args ?? []), tooluse.content ?? ''];
-  // Native calls carry everything here. Say every argument the call has: nobody
-  // should approve one that only the card shows.
-  for (const [key, value] of Object.entries(tooluse.kwargs ?? {})) {
-    const said = typeof value === 'string' ? value : JSON.stringify(value);
-    if (spoken.includes(said)) continue;
-    spoken.push(key === 'command' || key === 'path' ? said : `${key}: ${said}`);
-  }
-  const command = spoken
-    .map((part) => escapeInvisibleChars(part.trim(), true))
-    .filter(Boolean)
-    .join(' ');
+  // Native calls carry their arguments in kwargs. Say every argument, where it goes
+  // first, and cut each on its own: nobody should approve one that only the card shows.
+  const { path, command, ...others } = tooluse.kwargs ?? {};
+  const spoken: string[] = [];
+  const seen = new Set<string>();
+  const add = (value: unknown, name = '') => {
+    if (value === undefined || value === null) return;
+    const raw = typeof value === 'string' ? value : JSON.stringify(value);
+    const part = cut(escapeInvisibleChars(raw.trim(), true), MAX_ARGUMENT, 'There is more of it.');
+    if (part && !seen.has(raw)) spoken.push(name + part);
+    seen.add(raw);
+  };
+  [path, command, ...(tooluse.args ?? []), tooluse.content].forEach((value) => add(value));
+  Object.entries(others).forEach(([key, value]) => add(value, `${key}: `));
   return [
     `Run ${tooluse.tool}?`,
     tooluse.guardrail_warning && `Warning: ${tooluse.guardrail_warning}`,
-    cut(command, MAX_COMMAND, 'There is more of it.'),
+    ...spoken,
     'Press Enter to execute, or Shift+Tab for the other choices.',
   ]
     .filter(Boolean)
