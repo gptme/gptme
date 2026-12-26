@@ -62,6 +62,43 @@ def copy_logdir_tree(source: Path, dest: Path) -> None:
         shutil.copytree(source, dest, ignore=_ignore_special, dirs_exist_ok=True)
 
 
+def _ignore_unreadable_kinds(directory: str, names: list[str]) -> list[str]:
+    """``copytree`` filter: skip FIFOs, sockets and devices, but keep symlinks."""
+    skipped = [
+        name
+        for name in names
+        if stat.S_IFMT((Path(directory) / name).lstat().st_mode)
+        not in (stat.S_IFREG, stat.S_IFDIR, stat.S_IFLNK)
+    ]
+    if skipped:
+        logger.warning("Fork skips special files in %s: %s", directory, skipped)
+    return skipped
+
+
+def copy_workspace_for_fork(
+    workspace: Path, source_logdir: Path, dest_logdir: Path
+) -> Path:
+    """Return the fork's workspace, copying one that belongs to the source.
+
+    A workspace inside the source's log folder is deleted together with the
+    source, so the fork needs its own copy. Any other workspace is shared.
+    Symlinks are copied as links.
+    """
+    own = resolve_path(source_logdir) / "workspace"
+    if resolve_path(workspace) != own:
+        return workspace
+    dest = resolve_path(dest_logdir) / "workspace"
+    if own.is_dir():
+        shutil.copytree(
+            own,
+            dest,
+            symlinks=True,
+            ignore=_ignore_unreadable_kinds,
+            dirs_exist_ok=True,
+        )
+    return dest
+
+
 def _fork_message_file_reference(
     file_ref: FilePath, source_attachments: Path, dest_attachments: Path
 ) -> tuple[FilePath, bool]:
