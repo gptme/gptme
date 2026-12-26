@@ -227,7 +227,9 @@ def _inline_message_heredocs(command: str) -> str:
         end = re.compile(rf"^{indent}{match['d']}$", re.MULTILINE).search(
             command, match.end()
         )
-        close = _MESSAGE_CLOSE_RE.match(command, end.end()) if end else None
+        if end is None:
+            break
+        close = _MESSAGE_CLOSE_RE.match(command, end.end())
         if close is None:
             break
         # Inside `$(...)` bash 5.2 also ends the body at `EOF)`, so a body line
