@@ -1,0 +1,250 @@
+"""Stop and Ctrl+C must end the sub-agents of the turn, not only the waiting cell."""
+
+import importlib
+import os
+import shlex
+import signal
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from gptme.logmanager import LogManager
+from gptme.message import Message
+from gptme.tools import execute_msg, init_tools
+from gptme.tools import python as python_tool
+from gptme.tools.subagent import api
+from gptme.tools.subagent.types import Subagent, _subagents, _subagents_lock
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="uses POSIX shell commands and signals"
+)
+
+
+def _wait_for(condition, timeout: float = 20) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+@pytest.fixture(autouse=True)
+def _inprocess_python(monkeypatch):
+    monkeypatch.setattr(python_tool, "_IPYTHON_BACKEND", "inprocess")
+    init_tools(["shell", "ipython", "subagent"])
+    with _subagents_lock:
+        before = list(_subagents)
+    yield
+    with _subagents_lock:
+        _subagents[:] = before
+
+
+def _delegate_and_wait(tmp_path: Path) -> tuple[str, Path, Path]:
+    """A cell that waits for a sub-agent whose command runs for five seconds."""
+    started, finished = tmp_path / "started", tmp_path / "finished"
+    command = (
+        f"touch {shlex.quote(str(started))}; sleep 5; "
+        f"touch {shlex.quote(str(finished))}"
+    )
+    # mock/echo repeats the prompt, so the child runs this command.
+    prompt = f"run\n\n```shell\n{command}\n```"
+    cell = (
+        "from gptme.tools.subagent import subagent, subagent_wait\n"
+        f"subagent('w', {prompt!r}, model='mock/echo')\nsubagent_wait('w', timeout=30)"
+    )
+    return f"```ipython\n{cell}\n```", started, finished
+
+
+def _run(agent_id: str) -> Subagent:
+    with _subagents_lock:
+        return next(s for s in reversed(_subagents) if s.agent_id == agent_id)
+
+
+def _assert_child_stopped(started_at: float, finished: Path) -> None:
+    child = _run("w")
+    assert _wait_for(lambda: child.status().status == "cancelled", 3)
+    assert child.status().result == "Stopped by the user"
+    assert child.thread is not None
+    assert _wait_for(lambda: not child.thread.is_alive(), 4), "child kept running"
+    time.sleep(max(0, 6 - (time.monotonic() - started_at)))
+    assert not finished.exists(), "the child's command ran to its end"
+
+
+def test_ctrl_c_stops_the_subagent_and_ends_the_turn(tmp_path, monkeypatch):
+    chat = importlib.import_module("gptme.chat")  # gptme.chat is also a function
+
+    reply, started, finished = _delegate_and_wait(tmp_path)
+    replies: list[str] = []
+    real_step = chat.step
+
+    def step(log, *args, **kwargs):
+        if threading.current_thread() is not threading.main_thread():
+            yield from real_step(log, *args, **kwargs)  # the child's own steps
+            return
+        replies.append(reply)
+        msg = Message("assistant", reply if len(replies) == 1 else "It failed.")
+        yield msg
+        yield from execute_msg(msg, log, kwargs.get("workspace"))
+
+    monkeypatch.setattr(chat, "step", step)
+    manager = LogManager(
+        [Message("user", "delegate it")], logdir=tmp_path / "log", lock=False
+    )
+    times: list[float] = []
+
+    def press_ctrl_c():
+        if _wait_for(started.exists):
+            times.append(time.monotonic())
+            os.kill(os.getpid(), signal.SIGINT)
+
+    threading.Thread(target=press_ctrl_c, daemon=True).start()
+    assert chat._process_message_conversation(manager, False, "markdown", "mock/echo")
+
+    assert times, "the child's command did not start"
+    assert len(replies) == 1, "the turn went on after Ctrl+C"
+    _assert_child_stopped(times[0], finished)
+
+
+def test_server_stop_stops_the_subagent(client, tmp_path):
+    from gptme.server.session_models import SessionManager
+
+    reply, started, finished = _delegate_and_wait(tmp_path)
+    url = f"/api/v2/conversations/test-stop-subagent-{time.time_ns()}"
+    response = client.put(
+        url,
+        json={
+            "prompt": "none",
+            "config": {"chat": {"model": "mock/echo"}},
+            "messages": [
+                {"role": "user", "content": "delegate it"},
+                {"role": "assistant", "content": reply},
+            ],
+        },
+    )
+    assert response.status_code == 200
+    body = {"session_id": response.get_json()["session_id"]}
+    session = SessionManager.get_session(body["session_id"])
+    assert session is not None
+    tool_id = client.post(f"{url}/rerun", json=body).get_json()["tool_ids"][0]
+    client.post(
+        f"{url}/tool/confirm", json={**body, "tool_id": tool_id, "action": "confirm"}
+    )
+    assert _wait_for(started.exists), "the child's command did not start"
+    started_at = time.monotonic()
+
+    assert client.post(f"{url}/interrupt", json=body).status_code == 200
+
+    assert _wait_for(lambda: not session._executing_tools, 3)
+    _assert_child_stopped(started_at, finished)
+
+
+def test_a_wait_that_is_interrupted_leaves_the_subagent_running(tmp_path):
+    """An interrupt in Thread.join() marked the child as finished (Python < 3.13)."""
+    from gptme.util.interrupt import raise_in_thread
+
+    release = threading.Event()
+    worker = threading.Thread(target=release.wait, daemon=True)
+    worker.start()
+    sa = Subagent("waited", "p", worker, tmp_path / "child", None)
+    with _subagents_lock:
+        _subagents.append(sa)
+    main = threading.get_ident()
+    threading.Timer(0.5, raise_in_thread, (main, KeyboardInterrupt)).start()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            api.subagent_wait("waited", timeout=5)
+        assert worker.is_alive()
+        assert sa.is_running()
+    finally:
+        release.set()
+
+
+def test_stop_spares_other_turns_and_conversations(tmp_path):
+    from gptme.tools.subagent.stop import stop_turn_subagents
+
+    release = threading.Event()
+    manager = LogManager(
+        [Message("user", "first"), Message("assistant", "ok")],
+        logdir=tmp_path / "log",
+        lock=False,
+    )
+
+    def add(agent_id: str, logdir: Path) -> Subagent:
+        worker = threading.Thread(target=release.wait, daemon=True)
+        worker.start()
+        child = tmp_path / agent_id
+        child.mkdir()
+        sa = Subagent(agent_id, "p", worker, child, None, parent_logdir=logdir)
+        with _subagents_lock:
+            _subagents.append(sa)
+        return sa
+
+    earlier = add("earlier", manager.logdir)
+    time.sleep(0.01)
+    manager.append(Message("user", "second"))
+    this_turn = add("this-turn", manager.logdir)
+    foreign = add("foreign", tmp_path / "other")
+    # Neither a hook's prompt nor a steering message starts a new turn.
+    manager.append(Message("user", "nudge", metadata={"harness_nudge": True}))
+    manager.append(Message("user", "steer", metadata={"steer": True}))
+    try:
+        stop_turn_subagents(manager)
+        assert this_turn.status().status == "cancelled"
+        assert earlier.is_running()
+        assert foreign.is_running()
+    finally:
+        release.set()
+
+
+def test_partial_output_of_a_stopped_cell_is_kept():
+    from gptme.util.interrupt import raise_in_thread
+
+    main = threading.get_ident()
+    threading.Timer(1, raise_in_thread, (main, KeyboardInterrupt)).start()
+    code = "print('PARTIAL')\nimport time; time.sleep(9)"
+    outputs = []
+    with pytest.raises(KeyboardInterrupt):
+        for message in python_tool.execute_python(code, [], None):
+            outputs.append(message.content)  # noqa: PERF401 - keep partial output
+    assert len(outputs) == 1
+    assert "PARTIAL" in outputs[0]
+
+
+@pytest.mark.asyncio
+async def test_tui_ctrl_c_stops_the_subagent(tmp_path, monkeypatch):
+    pytest.importorskip("textual")
+    from gptme.tui.app import GptmeApp
+
+    reply, started, finished = _delegate_and_wait(tmp_path)
+    replies: list[str] = []
+
+    def step(log, *args, **kwargs):
+        replies.append(reply)
+        msg = Message("assistant", reply if len(replies) == 1 else "It failed.")
+        yield msg
+        yield from execute_msg(msg, log, kwargs.get("workspace"))
+
+    monkeypatch.setattr("gptme.tui.app.step", step)
+    manager = LogManager(
+        [Message("system", "prompt")], logdir=tmp_path / "log", lock=False
+    )
+    app = GptmeApp(manager, workspace=tmp_path, auto_confirm=True)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.query_one("#input").text = "delegate it"  # type: ignore[attr-defined]
+        await pilot.press("enter")
+        for _ in range(100):
+            if started.exists():
+                break
+            await pilot.pause(0.1)
+        assert started.exists(), "the child's command did not start"
+        started_at = time.monotonic()
+        app.action_interrupt()
+        await app.workers.wait_for_complete()
+        assert time.monotonic() - started_at < 4
+        assert len(replies) == 1, "the turn went on after Ctrl+C"
+    _assert_child_stopped(started_at, finished)

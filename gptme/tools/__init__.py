@@ -16,7 +16,11 @@ from ..constants import INTERRUPT_CONTENT
 from ..message import Message
 from ..plugins import get_plugin_tool_modules
 from ..telemetry import trace_function
-from ..util.interrupt import clear_interruptible
+from ..util.interrupt import (
+    clear_interruptible,
+    enter_tool_window,
+    raise_if_worker_stopped,
+)
 from ..util.terminal import terminal_state_title
 from ._allowlist import (
     allowlist_contains_glob,
@@ -1157,11 +1161,17 @@ def execute_msg(
                 outputs: list[Message] = []
                 elapsed_ms: float | None = None
                 try:
-                    for output in tooluse.execute(
-                        log=log, workspace=workspace, call_index=index
-                    ):
-                        # Preserve partial output if execution is interrupted.
-                        outputs.append(output)  # noqa: PERF402
+                    window = enter_tool_window()
+                    try:
+                        raise_if_worker_stopped()
+                        for output in tooluse.execute(
+                            log=log, workspace=workspace, call_index=index
+                        ):
+                            # Preserve partial output if execution is interrupted.
+                            outputs.append(output)  # noqa: PERF402
+                    finally:
+                        if window is not None:
+                            window.end()
                     elapsed_ms = (time.monotonic() - t0) * 1000
                     # Only the final own result gets the duration. Progress and
                     # hook messages must not multiply the measured call time.

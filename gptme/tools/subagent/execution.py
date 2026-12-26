@@ -36,6 +36,7 @@ from ...llm.retry_abort import bind_thread_generation, release_thread
 from ...message import Message
 from ...prompt_queue import drain_steer_prompts
 from ...util.env_flag import env_flag
+from ...util.interrupt import stoppable_worker
 from ...util.workspace import current_workspace
 from .. import (
     clear_tools,
@@ -1037,20 +1038,21 @@ def _create_subagent_thread(
     chat_context.run(shell._promoted_next_state.set, None)
 
     try:
-        chat_context.run(
-            chat,
-            prompt_msgs,
-            initial_msgs,
-            logdir=logdir,
-            workspace=workspace,
-            model=model,
-            stream=False,
-            no_confirm=True,
-            interactive=False,
-            show_hidden=False,
-            tool_format=tool_format,
-            output_format="quiet",
-        )
+        with stoppable_worker():
+            chat_context.run(
+                chat,
+                prompt_msgs,
+                initial_msgs,
+                logdir=logdir,
+                workspace=workspace,
+                model=model,
+                stream=False,
+                no_confirm=True,
+                interactive=False,
+                show_hidden=False,
+                tool_format=tool_format,
+                output_format="quiet",
+            )
     finally:
         # Clear the deadline so it does not leak to a later call on this thread.
         if max_time is not None and started_at is not None:

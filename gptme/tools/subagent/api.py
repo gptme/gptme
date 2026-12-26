@@ -49,6 +49,7 @@ def _without_inprocess_cwd_pin(fn: _F) -> _F:
     return wrapper  # type: ignore[return-value]
 
 
+from ...util.interrupt import stop_worker_tool
 from ...util.workspace import current_workspace, resolve_in_workspace
 from .. import get_session_allowlist, set_session_allowlist
 from .._url_safety import (
@@ -1727,9 +1728,10 @@ def _timeout_subagent(
         )
     elif sa.execution_mode == "thread":
         if sa.thread is not None:
+            stop_worker_tool(sa.thread)
             abort_thread(sa.thread)
         logger.info(
-            "Subagent '%s' timed out after %ss; aborting a registered provider read.",
+            "Subagent '%s' timed out after %ss; stopping its tool or provider read.",
             agent_id,
             max_time,
         )
@@ -1751,10 +1753,11 @@ def subagent_cancel(agent_id: str) -> str:
     then sends SIGTERM (and SIGKILL after 5s) as escalation.
 
     For thread-mode subagents, writes the cancel op and marks the result cache.
-    A non-streaming read on that worker's private HTTP client is aborted once
-    its socket is registered, so a call blocked before response headers can
-    raise and the worker can exit. The shared provider client is not closed
-    and the thread is not killed. A call that has not reached the provider
+    The tool it is running is stopped, as Ctrl+C does, along with the command it
+    started. A non-streaming read on that worker's private HTTP client is
+    aborted once its socket is registered, so a call blocked before response
+    headers can raise and the worker can exit. The shared provider client is
+    not closed. A call that has not reached the provider
     stops at the cancel flag or its next STEP_PRE checkpoint. A user-supplied
     transport is not replaced, and a connect that has not exposed a socket yet
     is not aborted.
@@ -1799,6 +1802,8 @@ def _cancel_pipeline_attempt(sa: Subagent) -> str:
         if sa.execution_mode == "subprocess" and process is not None:
             _exec._reap_pipeline_subprocess(sa, process)
     if sa.execution_mode == "thread" and cancelled:
+        if sa.thread is not None:
+            stop_worker_tool(sa.thread)
         with _subagents_lock:
             current = next(
                 (s for s in reversed(_subagents) if s.agent_id == sa.agent_id), None
@@ -1815,8 +1820,6 @@ def _cancel_pipeline_attempt(sa: Subagent) -> str:
 def _cancel_subagent(
     agent_id: str, *, _attempt: Subagent | None = None, _play_cue: bool = False
 ) -> str:
-    from ...util.sound import play_tool_sound
-
     if _attempt is not None:
         if _attempt.agent_id != agent_id:
             raise ValueError(f"Subagent with ID {agent_id} not found.")
@@ -1825,13 +1828,20 @@ def _cancel_subagent(
 
     if sa is None:
         raise ValueError(f"Subagent with ID {agent_id} not found.")
+    return _cancel_run(sa, _play_cue=_play_cue)
 
+
+def _cancel_run(
+    sa: Subagent, *, reason: str = "Cancelled by orchestrator", _play_cue: bool = False
+) -> str:
+    """Cancel this run, which the caller has looked up."""
+    from ...util.sound import play_tool_sound
+
+    agent_id = sa.agent_id
     if not sa.is_running():
         return f"Subagent '{agent_id}' is not running (already finished)."
 
-    cancelled_result = ended_now(
-        "cancelled", "Cancelled by orchestrator", sa.started_at
-    )
+    cancelled_result = ended_now("cancelled", reason, sa.started_at)
 
     if sa.execution_mode == "subprocess" and sa.process:
         # Mark result BEFORE writing the control file so the cooperative checkpoint
@@ -1842,7 +1852,7 @@ def _cancel_subagent(
             return f"Subagent '{agent_id}' already finished before cancellation."
         with _subagents_lock:
             current = next(
-                (s for s in reversed(_subagents) if s.agent_id == agent_id), None
+                (s for s in reversed(_subagents) if s.logdir == sa.logdir), None
             )
             if current is not sa:
                 return f"Subagent '{agent_id}' changed before cancellation."
@@ -1863,16 +1873,16 @@ def _cancel_subagent(
         return f"Subagent '{agent_id}' cancelled."
     if sa.execution_mode == "thread":
         # Thread mode: mark result BEFORE writing the control file (same race fix).
-        # Then abort a registered non-streaming read so the worker can exit.
-        # A call that has not reached the provider still stops at STEP_PRE.
-        # This does not kill the thread or close the shared client.
+        # Then stop its running tool, or abort a registered non-streaming read,
+        # so the worker can exit. A call that has not reached the provider still
+        # stops at STEP_PRE. This does not close the shared client.
         if not set_subagent_result_if_absent(agent_id, cancelled_result, attempt=sa):
             return f"Subagent '{agent_id}' already finished before cancellation."
         # Serialize the enqueue with continuation's queue cleanup/publication.
         # Result persistence above can yield after the old child has stopped.
         with _subagents_lock:
             current = next(
-                (s for s in reversed(_subagents) if s.agent_id == agent_id), None
+                (s for s in reversed(_subagents) if s.logdir == sa.logdir), None
             )
             if current is not sa:
                 return f"Subagent '{agent_id}' changed before cancellation."
@@ -1889,18 +1899,20 @@ def _cancel_subagent(
                 # STEP_PRE checkpoint hook can still stop it at its next step.
                 sa.cancel_event.set()
         if sa.thread is not None:
+            stop_worker_tool(sa.thread)
             abort_thread(sa.thread)
         logger.info(
-            "Subagent '%s' marked cancelled; aborting a registered provider read.",
+            "Subagent '%s' marked cancelled; stopping its tool or provider read.",
             agent_id,
         )
         if _play_cue:
             play_tool_sound("cancel")
         return (
             f"Subagent '{agent_id}' marked as cancelled. "
-            "A registered non-streaming provider read is aborted; "
-            "the thread is not killed."
+            "Its running command or non-streaming provider read is stopped."
         )
+    # A subprocess that has not started yet: its launcher checks this event.
+    sa.cancel_event.set()
     # ACP mode: threads cannot be stopped; keep cache-mark-only behavior.
     if not set_subagent_result_if_absent(agent_id, cancelled_result, attempt=sa):
         return f"Subagent '{agent_id}' already finished before cancellation."
@@ -2946,6 +2958,17 @@ def subagent_status(agent_id: str) -> dict:
     return asdict(sa.status())
 
 
+def _join(thread: threading.Thread, timeout: float) -> None:
+    """Wait for ``thread``, stopping at once on Ctrl+C.
+
+    Not Thread.join(): before Python 3.13 an interrupt that lands there marks
+    the *waited-for* thread as finished, and a running sub-agent reads as failed.
+    """
+    deadline = time.monotonic() + timeout
+    while thread.is_alive() and (left := deadline - time.monotonic()) > 0:
+        time.sleep(min(left, 0.05))
+
+
 def _wait_for_subprocess_outcome(
     sa: Subagent, launcher: threading.Thread, timeout: float, *, exact: bool = False
 ) -> ReturnType:
@@ -2960,7 +2983,7 @@ def _wait_for_subprocess_outcome(
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return ReturnType("running")
-        launcher.join(timeout=min(remaining, 0.05))
+        time.sleep(min(remaining, 0.05))
 
 
 def subagent_wait(
@@ -3017,7 +3040,7 @@ def _wait_subagent(
             )
     elif sa.execution_mode == "acp" and sa.thread:
         # ACP mode: wait for the wrapper thread
-        sa.thread.join(timeout=timeout)
+        _join(sa.thread, timeout)
         if sa.thread.is_alive():
             logger.warning(
                 f"Subagent {agent_id} ACP thread still running after {timeout}s timeout"
@@ -3025,7 +3048,7 @@ def _wait_subagent(
             )
     elif sa.thread:
         # Thread mode: join thread
-        sa.thread.join(timeout=timeout)
+        _join(sa.thread, timeout)
 
     if status is None:
         # Shadowed runs report their own outcome via sa.status() instead of

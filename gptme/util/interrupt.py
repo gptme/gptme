@@ -230,8 +230,56 @@ class ToolInterrupt:
                 return
             raise_in_thread(self._thread_id, KeyboardInterrupt)
             processes = set(self._processes)
+        if os.name == "nt":  # kill_processes needs POSIX process groups
+            return
         # Unblocks a tool that waits for a process. Takes a moment, so not here.
         threading.Thread(target=kill_processes, args=(processes,), daemon=True).start()
+
+
+# Chat loops on worker threads whose running tool another thread may stop
+# (thread-mode sub-agents). Outside stoppable_worker(), tool_window() does nothing.
+_workers: dict[threading.Thread, tuple[ToolInterrupt, threading.Event]] = {}
+
+
+@contextmanager
+def stoppable_worker() -> Generator[None, None, None]:
+    """Let stop_worker_tool() reach the tools this thread runs in this block."""
+    thread = threading.current_thread()
+    tool = ToolInterrupt()
+    _workers[thread] = (tool, threading.Event())
+    try:
+        yield
+    finally:
+        tool.end()
+        _workers.pop(thread, None)
+
+
+def enter_tool_window() -> ToolInterrupt | None:
+    """Open the window in which stop_worker_tool() reaches this thread.
+
+    Returns what to call end() on, or None on a thread that isn't stoppable.
+    """
+    worker = _workers.get(threading.current_thread())
+    if worker is None:
+        return None
+    worker[0].start()
+    return worker[0]
+
+
+def raise_if_worker_stopped() -> None:
+    """Raise if this thread was stopped before its next tool started."""
+    worker = _workers.get(threading.current_thread())
+    if worker is not None and worker[1].is_set():
+        raise KeyboardInterrupt
+
+
+def stop_worker_tool(thread: threading.Thread) -> None:
+    """Stop the tool that a stoppable worker runs, and any it would start next."""
+    worker = _workers.get(thread)
+    if worker is None or worker[1].is_set():
+        return
+    worker[1].set()
+    worker[0].interrupt()
 
 
 _real_sleep = time.sleep

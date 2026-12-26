@@ -1014,6 +1014,8 @@ def _process_message_conversation(
 
     Note: Confirmation is now handled within ToolUse.execute() using the hook system.
     """
+    from .tools.subagent.stop import stop_turn_subagents
+
     interrupted = False
     max_steps: int | None = None
     max_steps_str = os.environ.get("GPTME_MAX_STEPS")
@@ -1092,6 +1094,7 @@ def _process_message_conversation(
             save_partial_reply(manager, interrupt)
             if not _close_interrupted_tool_calls(manager):
                 manager.append(Message("system", INTERRUPT_CONTENT))
+            stop_turn_subagents(manager)
             interrupted = True
             _idle_autowake_blocked.set(True)
             break
@@ -1131,6 +1134,9 @@ def _process_message_conversation(
         ):
             if not is_output_json() and not is_output_quiet():
                 console.log("Execution stopped, returning to prompt.")
+            # Declining a call is not a stop: sub-agents keep working then.
+            if not any(msg.content == DECLINED_CONTENT for msg in response_msgs):
+                stop_turn_subagents(manager)
             interrupted = True
             _idle_autowake_blocked.set(True)
             break

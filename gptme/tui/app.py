@@ -5462,6 +5462,10 @@ class GptmeApp(App):
             reason = describe_provider_failure(e)
             self.call_from_thread(self._show_info, f"Error: {reason}", True)
         finally:
+            if self._interrupt_event.is_set():
+                from ..tools.subagent.stop import stop_turn_subagents
+
+                stop_turn_subagents(manager)
             if self._interrupt_event.is_set() or self._quitting:
                 outcome = "abandoned"
             record_skill_phase(

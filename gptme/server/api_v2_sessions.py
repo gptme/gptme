@@ -27,6 +27,7 @@ from ..hooks.server_elicit import list_pending_events as list_pending_elicitatio
 from ..llm.models import get_default_model, get_model
 from ..logmanager import LogManager
 from ..message import Message
+from ..tools.subagent.stop import stop_turn_subagents
 from .api_v2_common import (
     EventType,
     _conversation_config_response,
@@ -1932,6 +1933,17 @@ def api_conversation_interrupt(conversation_id: str):
                             if tool_branch == branch
                         )
         stop_running_tools(conversation_id)
+        if interrupted:
+            for branch in revoked_branches or {"main"}:
+                try:
+                    # Not awaited: ending a process can take seconds, and this
+                    # request holds the conversation lock.
+                    stop_turn_subagents(
+                        LogManager.load(conversation_id, branch=branch, lock=False),
+                        wait=False,
+                    )
+                except Exception:
+                    logger.exception("Failed to stop sub-agents on interrupt")
         # Wake blocked hooks only after every session's continuation is revoked.
         # Do this even if the generation flag was already cleared while waiting.
         if cancel_pending_elicitations(conversation_id):
