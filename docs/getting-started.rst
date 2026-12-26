@@ -42,7 +42,7 @@ If ``uv`` is not installed, you can install it using pip, pipx, or your system p
 
        uv tool install --force --python 3.12 gptme
        # or
-       pipx install --python python3.12 gptme
+       pipx install --force --python python3.12 gptme
 
 If pipx is not installed, you can install it using pip:
 
