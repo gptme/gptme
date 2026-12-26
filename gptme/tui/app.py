@@ -2175,6 +2175,8 @@ class DialogScreen(ModalScreen[_DialogResult]):
     _padded: tuple[ChatScroll, Spacing] | None = None
 
     def on_mount(self) -> None:
+        # where each area was scrolled to while _refit_scroll_area works
+        self._scrolled: dict[Widget, int] = {}
         self._dock_above_input()
         self.call_after_refresh(self._reserve_chat_space)
         # the composer can move while the dialog is open without the screen
@@ -2231,8 +2233,20 @@ class DialogScreen(ModalScreen[_DialogResult]):
     def _refit_scroll_area(self) -> None:
         """The room changed, maybe grew: start again from the stylesheet's height."""
         for area in self.query(self.SCROLL_AREAS):
+            # at full height there is nothing to scroll, which resets the offset
+            self._scrolled.setdefault(area, area.scroll_offset.y)
             area.styles.max_height = None
-        self.call_after_refresh(self._fit_scroll_area)
+        self.call_after_refresh(self._fit_and_scroll_back)
+
+    def _fit_and_scroll_back(self) -> None:
+        self._fit_scroll_area()
+        self.call_after_refresh(self._scroll_back)
+
+    def _scroll_back(self) -> None:
+        for area, y in self._scrolled.items():
+            if not isinstance(area, OptionList):  # shows its highlight instead
+                area.scroll_to(y=y, animate=False)
+        self._scrolled.clear()
 
     def _fit_scroll_area(self) -> None:
         """Shrink the part that scrolls to the rows the dialog has for it.

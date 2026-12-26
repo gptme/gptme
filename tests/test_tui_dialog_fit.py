@@ -124,6 +124,30 @@ async def test_preview_grows_back_when_the_message_box_shrinks(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_preview_keeps_its_place_when_the_message_box_grows(tmp_path):
+    """Whoever reads the end of a command isn't thrown back to its start."""
+    app = _app(tmp_path)
+    async with app.run_test(size=(80, 30)) as pilot:
+        await pilot.pause()
+        screen = ConfirmScreen(None, _command(40))
+        await app.push_screen(screen)
+        await pilot.pause(0.6)
+        preview = screen.query_one("#confirm-preview")
+        await pilot.press("end")
+        await pilot.wait_for_scheduled_animations()
+        place = preview.scroll_offset.y
+        height = preview.region.height
+        assert place > 0
+        app.query_one("#input-row").styles.height = 8
+        await pilot.pause(0.6)
+        assert preview.region.height < height
+        assert preview.scroll_offset.y == place
+        await pilot.resize_terminal(80, 28)
+        await pilot.pause(0.6)
+        assert preview.scroll_offset.y == place
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("lines", [3, 40])
 async def test_description_takes_the_rows_it_needs(tmp_path, lines):
     app = _app(tmp_path)
