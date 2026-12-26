@@ -2,6 +2,7 @@
 
 import errno
 import logging
+import os
 import shutil
 import stat
 from dataclasses import replace
@@ -62,17 +63,50 @@ def copy_logdir_tree(source: Path, dest: Path) -> None:
         shutil.copytree(source, dest, ignore=_ignore_special, dirs_exist_ok=True)
 
 
-def _ignore_unreadable_kinds(directory: str, names: list[str]) -> list[str]:
-    """``copytree`` filter: skip FIFOs, sockets and devices, but keep symlinks."""
-    skipped = [
-        name
-        for name in names
-        if stat.S_IFMT((Path(directory) / name).lstat().st_mode)
-        not in (stat.S_IFREG, stat.S_IFDIR, stat.S_IFLNK)
-    ]
+def _is_copyable(path: Path) -> bool:
+    """Whether a workspace entry is a link, or a file or folder we can read."""
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:  # deleted since the folder was listed
+        return False
+    if stat.S_ISLNK(mode):
+        return True
+    if stat.S_ISDIR(mode):
+        return os.access(path, os.R_OK | os.X_OK)
+    return stat.S_ISREG(mode) and os.access(path, os.R_OK)
+
+
+def _ignore_uncopyable(directory: str, names: list[str]) -> list[str]:
+    """``copytree`` filter: skip what cannot be read, but keep symlinks."""
+    skipped = [name for name in names if not _is_copyable(Path(directory) / name)]
     if skipped:
-        logger.warning("Fork skips special files in %s: %s", directory, skipped)
+        logger.warning("Fork skips files it can't copy in %s: %s", directory, skipped)
     return skipped
+
+
+def _copy_if_present(source: str, dest: str) -> None:
+    """``copy2`` for a workspace that another process may be changing."""
+    try:
+        shutil.copy2(source, dest)
+    except FileNotFoundError:
+        logger.warning("Fork skips %s: deleted during the copy", source)
+
+
+def _retarget_links(dest: Path, roots: list[Path]) -> None:
+    """Point absolute links into the source workspace at the fork's copy."""
+    for directory, dirs, files in os.walk(dest):
+        for path in (Path(directory) / name for name in dirs + files):
+            if not path.is_symlink():
+                continue
+            target = Path(os.readlink(path))
+            for root in roots:
+                if target.is_relative_to(root):
+                    is_dir = path.is_dir()
+                    path.unlink()
+                    path.symlink_to(
+                        dest / target.relative_to(root), target_is_directory=is_dir
+                    )
+                    break
 
 
 def copy_workspace_for_fork(
@@ -82,7 +116,8 @@ def copy_workspace_for_fork(
 
     A workspace inside the source's log folder is deleted together with the
     source, so the fork gets its own copy at the same relative path. Any other
-    workspace is shared. Symlinks are copied as links.
+    workspace is shared. Symlinks are copied as links; absolute ones into the
+    copied workspace point at the copy.
 
     If the workspace is the log folder itself (the fallback without a
     ``workspace`` entry), the fork uses its own log folder and nothing is
@@ -100,9 +135,13 @@ def copy_workspace_for_fork(
             source,
             dest,
             symlinks=True,
-            ignore=_ignore_unreadable_kinds,
+            ignore=_ignore_uncopyable,
+            copy_function=_copy_if_present,
             dirs_exist_ok=True,
         )
+        # The log folder may itself be reached through a link.
+        relative = source.relative_to(source_root)
+        _retarget_links(dest, [source, source_logdir.absolute() / relative])
     return dest
 
 

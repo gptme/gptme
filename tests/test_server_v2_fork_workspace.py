@@ -9,6 +9,7 @@ pytest.importorskip("flask")
 
 from gptme.config import ChatConfig
 from gptme.dirs import get_logs_dir
+from gptme.logmanager import fork as fork_module
 from gptme.logmanager.fork import copy_workspace_for_fork
 
 _SRC = "fork-workspace-src"
@@ -116,3 +117,61 @@ def test_fork_does_not_link_to_a_missing_source_workspace(client):
 
     assert (fork / "workspace").is_dir()
     assert not (fork / "workspace").is_symlink()
+
+
+def test_fork_links_into_the_workspace_point_at_the_copy(client, tmp_path):
+    _create(client)
+    workspace = get_logs_dir() / _SRC / "workspace"
+    (workspace / "data").mkdir()
+    (workspace / "data" / "a.txt").write_text("work")
+    (workspace / "absolute").symlink_to(workspace / "data")
+    (workspace / "resolved").symlink_to(workspace.resolve() / "data" / "a.txt")
+    (workspace / "relative").symlink_to("data")
+    (workspace / "outside").symlink_to(tmp_path)
+
+    copy = _fork(client) / "workspace"
+    assert client.delete(f"/api/v2/conversations/{_SRC}").status_code == 200
+
+    assert (copy / "absolute" / "a.txt").read_text() == "work"
+    assert (copy / "resolved").read_text() == "work"
+    assert (copy / "relative" / "a.txt").read_text() == "work"
+    assert os.readlink(copy / "outside") == str(tmp_path)
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads everything"
+)
+def test_fork_skips_unreadable_files(client):
+    _create(client)
+    workspace = get_logs_dir() / _SRC / "workspace"
+    (workspace / "readable").write_text("work")
+    (workspace / "secret").write_text("x")
+    (workspace / "secret").chmod(0)
+    (workspace / "closed").mkdir()
+    (workspace / "closed").chmod(0)
+    try:
+        copy = _fork(client) / "workspace"
+    finally:
+        (workspace / "closed").chmod(0o700)
+
+    assert [p.name for p in copy.iterdir()] == ["readable"]
+
+
+def test_fork_skips_a_file_deleted_during_the_copy(client, monkeypatch):
+    _create(client)
+    workspace = get_logs_dir() / _SRC / "workspace"
+    (workspace / "kept").write_text("work")
+    (workspace / "gone").write_text("x")
+    is_copyable = fork_module._is_copyable
+
+    def delete_after_check(path):
+        result = is_copyable(path)
+        if path.name == "gone":
+            path.unlink()
+        return result
+
+    monkeypatch.setattr(fork_module, "_is_copyable", delete_after_check)
+
+    copy = _fork(client) / "workspace"
+
+    assert [p.name for p in copy.iterdir()] == ["kept"]
