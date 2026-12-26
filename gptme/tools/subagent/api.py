@@ -1853,7 +1853,11 @@ def _cancel_run(
 
     process = None
     launching = False
+    cached: bool | None = None
     if sa.execution_mode == "subprocess":
+        # Cache the result before the event is visible: a launcher that sees the
+        # event ends the process at once, and its monitor must not cache first.
+        cached = set_subagent_result_if_absent(agent_id, cancelled_result, attempt=sa)
         # _publish_process() sets the process and reads the event under this lock:
         # either we get the process here, or the launcher ends it.
         with sa._cancel_lock:
@@ -1868,7 +1872,7 @@ def _cancel_run(
         # can never observe the cancel op without a "cancelled" result already in
         # the cache — preventing a race where the hook's set_subagent_result_if_absent
         # would win with the wrong status.
-        if not set_subagent_result_if_absent(agent_id, cancelled_result, attempt=sa):
+        if not cached:
             if sa._reap_started:
                 # A pipeline cancel is still ending the process; a caller that
                 # waits for it to be gone (a headless Stop) must wait too.
@@ -1944,13 +1948,15 @@ def _cancel_run(
         )
     # ACP mode: threads cannot be stopped; keep cache-mark-only behavior.
     # A subprocess that has not started yet is ended by its launcher.
-    if not set_subagent_result_if_absent(agent_id, cancelled_result, attempt=sa):
-        return f"Subagent '{agent_id}' already finished before cancellation."
+    if cached is None:
+        cached = set_subagent_result_if_absent(agent_id, cancelled_result, attempt=sa)
     if launching:
         # The launcher ends the process it is starting once it has published it.
         # A caller that waits for the process to be gone (a headless Stop) needs
-        # that done before it returns.
+        # that done before it returns, whoever cached the result.
         sa._pipeline_reap_done.wait(10)
+    if not cached:
+        return f"Subagent '{agent_id}' already finished before cancellation."
     logger.info(
         f"Subagent '{agent_id}' (ACP) marked cancelled (no cooperative checkpoint)."
     )

@@ -60,6 +60,11 @@ def _delegate_and_wait(tmp_path: Path) -> tuple[str, Path, Path]:
     return f"```ipython\n{cell}\n```", started, finished
 
 
+def _reaped(into: list, sa: Subagent, process: object) -> None:
+    into.append(process)
+    sa._pipeline_reap_done.set()
+
+
 def _run(agent_id: str) -> Subagent:
     with _subagents_lock:
         return next(s for s in reversed(_subagents) if s.agent_id == agent_id)
@@ -415,7 +420,7 @@ def test_continuation_stopped_while_launching_ends_its_process(tmp_path, monkeyp
     monkeypatch.setattr(
         execution,
         "_reap_pipeline_subprocess",
-        lambda sa, process: (published.append(process), sa._pipeline_reap_done.set()),
+        lambda sa, process: _reaped(published, sa, process),
     )
     logdir = tmp_path / "continued"
     logdir.mkdir()
@@ -766,7 +771,7 @@ def test_planner_executor_stopped_while_launching_ends_its_process(
     monkeypatch.setattr(
         execution,
         "_reap_pipeline_subprocess",
-        lambda sa, process: (reaped.append(process), sa._pipeline_reap_done.set()),
+        lambda sa, process: _reaped(reaped, sa, process),
     )
     execution._run_planner(
         "plan-stop",
@@ -818,3 +823,30 @@ def test_stop_waits_for_a_pipeline_cancel_that_is_still_ending_the_process(tmp_p
         finally:
             process.kill()
             release.set()
+
+
+def test_stop_waits_for_a_launch_the_pipeline_already_cancelled(tmp_path):
+    """The pipeline cached the cancel while the process was still launching."""
+    from gptme.tools.subagent.types import ended_now, set_subagent_result_if_absent
+
+    release = threading.Event()
+    child = _add_child(
+        tmp_path, "pipe-launch", release, tmp_path, execution_mode="subprocess"
+    )
+    object.__setattr__(child, "_launch_ready", threading.Event())
+    child.cancel_event.set()
+    assert set_subagent_result_if_absent(
+        "pipe-launch",
+        ended_now("cancelled", "pipeline", child.started_at),
+        attempt=child,
+    )
+    canceller = threading.Thread(target=api._cancel_run, args=(child,))
+    try:
+        canceller.start()
+        canceller.join(0.5)
+        assert canceller.is_alive(), "returned while the launcher had no process ended"
+        child._pipeline_reap_done.set()
+        canceller.join(5)
+        assert not canceller.is_alive()
+    finally:
+        release.set()
