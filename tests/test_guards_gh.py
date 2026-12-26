@@ -128,6 +128,7 @@ ALLOWED_READS = [
     "head=$(gh pr view 1 --json headRefOid -q .headRefOid)",
     'gh -R "$REPO" issue view "$N" --comments',
     'gh api "repos/$R/pulls/$n/comments" --jq ".[] | .id" | wc -l',
+    'gh api "$URL" --paginate --jq "$FILTER" > $OUT',
     "gh api -X GET search/code -q .total_count --paginate > $OUT",
     "x=$(gh api graphql -f query='{ viewer { login } }' -F n=$N)",
     'if gh auth status; then gh search prs --author "$ME"; fi',
@@ -172,7 +173,14 @@ NOT_ONLY_READS = [
     "gh api --method=POST repos/o/r/issues/1 $ARGS",
     "echo $BODY | gh api repos/o/r/issues/1/comments --input - > $OUT",
     'gh api graphql -f query="mutation { x(body: \\"$(cmd)\\") }"',
-    'gh api repos/graphql/x/issues -f title="$(cmd)"',
+    'gh api repos/graphql/x/issues -f text="$(cmd)"',
+    # An expansion can hold the flags that turn a read into a post.
+    "gh api repos/o/r/issues/1/comments $ARGS",
+    'gh api repos/o/r/issues/1/comments "$@"',
+    'gh api repos/o/r/issues/1/comments --paginate "${FLAGS[@]}"',
+    "gh api repos/o/r/issues/1/comments $(cat args)",
+    'gh api "$@"',
+    "gh api repos/o/r/issues/1/comments 2>&1 $ARGS",
 ]
 
 

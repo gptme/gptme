@@ -188,6 +188,12 @@ _POST_WORDS = re.compile(
     r"(?:comment|create|edit|review|close|reopen|merge)(?![\w-])"
     r"|(?<!\S)(?:-[A-Za-z]*[fF]|--field|--raw-field)[\s=]*(?:body|title|message)="
 )
+_API_READ_VALUE_OPTIONS = frozenset(
+    {
+        "-H", "-X", "-f", "-F", "-p", "-q", "-t", "--cache", "--field", "--header",
+        "--hostname", "--jq", "--method", "--preview", "--raw-field", "--template",
+    }
+)  # fmt: skip
 _GH_OBJECTS = frozenset(
     {"api", "discussion", "gist", "issue", "label", "pr", "project", "release", "repo"}
 )
@@ -222,6 +228,29 @@ def _may_compute_gh(text: str) -> bool:
     return False
 
 
+def _may_hide_api_flags(text: str, start: int) -> bool:
+    """Whether an argument of the ``gh api`` call at *start* is only an expansion.
+
+    ``gh api URL $ARGS`` posts if ``$ARGS`` holds ``-f body=...``. The endpoint and
+    the value of an option may be computed: they are not read as flags.
+    """
+    end = re.compile(r"[\n;|)]|(?<![<>])&(?!>)").search(text, start)
+    value = False
+    endpoint = False
+    for word in text[start : end.start() if end else len(text)].split():
+        if value:
+            value = False
+        elif redirect := re.match(r"(?:\d*|&)[<>]+&?", word):
+            value = redirect.end() == len(word)  # its target is the next word
+        elif word.startswith("-"):
+            value = word in _API_READ_VALUE_OPTIONS
+        elif word[0] in "$`" and (endpoint or "@" in word):
+            return True
+        else:
+            endpoint = True
+    return False
+
+
 def _only_reads(command: str) -> bool:
     """True when every gh call in *command* is visibly a read.
 
@@ -242,6 +271,8 @@ def _only_reads(command: str) -> bool:
         if read["api"] is None:
             continue
         if _API_METHOD.search(text) or _API_INPUT.search(text):
+            return False
+        if _may_hide_api_flags(text, read.end()):
             return False
         # Fields turn a REST call into a POST. A GraphQL call always has them,
         # and only writes when it says "mutation".
