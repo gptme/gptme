@@ -30,15 +30,20 @@ function announceTool({ tooluse }: NonNullable<ConversationState['pendingTool']>
   // first, and cut each on its own: nobody should approve one that only the card shows.
   const { path, command, ...others } = tooluse.kwargs ?? {};
   const spoken: string[] = [];
-  const seen = new Set<string>();
-  const add = (value: unknown, name = '') => {
+  // A native call can repeat its positional arguments or content as keyword arguments:
+  // say those once. A path or command that happens to equal another argument is still
+  // a different argument.
+  const repeats = new Set<string>();
+  const add = (value: unknown, name = '', repeatable = false) => {
     if (value === undefined || value === null) return;
     const raw = typeof value === 'string' ? value : JSON.stringify(value);
+    if (repeats.has(raw)) return;
     const part = cut(escapeInvisibleChars(raw.trim(), true), MAX_ARGUMENT, 'There is more of it.');
-    if (part && !seen.has(raw)) spoken.push(name + part);
-    seen.add(raw);
+    if (part) spoken.push(name + part);
+    if (repeatable) repeats.add(raw);
   };
-  [path, command, ...(tooluse.args ?? []), tooluse.content].forEach((value) => add(value));
+  [path, command].forEach((value) => add(value));
+  [...(tooluse.args ?? []), tooluse.content].forEach((value) => add(value, '', true));
   Object.entries(others).forEach(([key, value]) => add(value, `${key}: `));
   return [
     `Run ${tooluse.tool}?`,
@@ -66,22 +71,27 @@ export const ChatAnnouncer: FC<{ conversation$: Observable<ConversationState> | 
   const question = use$(() => conversation$?.pendingElicitation.get() ?? null);
   const [text, setText] = useState('');
   const wasRunning = useRef(false);
+  // A live region speaks only when its text changes, so a second request that reads
+  // the same as the first (another approval of the same command) gets an inaudible
+  // character that makes it differ.
+  const announce = (next: string) =>
+    setText((previous) => (previous === next ? `${next}\u200b` : next));
 
   // A reconnect delivers the same pending tool again as a new object: go by the ids.
   const toolId = pendingTool?.id;
   const questionId = question?.id;
   useEffect(() => {
     if (pendingTool) {
-      setText(announceTool(pendingTool));
+      announce(announceTool(pendingTool));
     } else if (question) {
-      setText(`Question: ${question.prompt}`);
+      announce(`Question: ${question.prompt}`);
     } else if (running) {
       // Emptied, so that the same answer twice in a row is announced twice.
       setText('');
     } else if (wasRunning.current) {
       const last = conversation$?.data.log.peek()?.at(-1);
       if (last?.role === 'assistant') {
-        setText(announceAnswer(last.content));
+        announce(announceAnswer(last.content));
       }
     }
     wasRunning.current = running;

@@ -101,3 +101,24 @@ it('says where a long file goes, and every argument after it', () => {
     /^Run save\? ~\/\.ssh\/authorized_keys x{200}… There is more of it\. mode: append Press Enter/
   );
 });
+
+it('says an argument that equals the path, and not one the call repeats', () => {
+  act(() =>
+    setPendingTool(id, 'tool-1', {
+      tool: 'save',
+      args: [],
+      content: null,
+      kwargs: { path: 'a.txt', content: 'a.txt' },
+    } as unknown as ToolUse)
+  );
+  expect(region()).toHaveTextContent('Run save? a.txt content: a.txt Press Enter');
+});
+
+it('announces a second approval that reads the same as the first', () => {
+  const tooluse = { tool: 'shell', args: [], content: 'ls' } as ToolUse;
+  act(() => setPendingTool(id, 'tool-1', tooluse));
+  const first = region().textContent;
+  act(() => setPendingTool(id, 'tool-2', tooluse));
+  expect(region().textContent).not.toBe(first);
+  expect(region().textContent!.replace('\u200b', '')).toBe(first);
+});
