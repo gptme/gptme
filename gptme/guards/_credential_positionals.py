@@ -225,6 +225,26 @@ def _script_is_inert(script: str) -> bool:
     return True
 
 
+# An option spelling with its script attached: `--command=SCRIPT`, `-cSCRIPT`.
+_ATTACHED_OPTION = re.compile(r"-[A-Za-z]+|--[a-z-]+=")
+
+
+def _without_scripts(words: list[str], scripts: list[str]) -> list[str]:
+    """Drop one spelling of each script: it is read as code, not as an operand."""
+    rest = list(words)
+    for script in scripts:
+        spellings = [word for word in rest if word == script] or [
+            word
+            for word in rest
+            if script
+            and word.endswith(script)
+            and _ATTACHED_OPTION.fullmatch(word[: -len(script)])
+        ]
+        if spellings:
+            rest.remove(spellings[0])
+    return rest
+
+
 def positional_secret_reason(
     name: str, args: list[str], scripts: list[str], stdin_code: bool | None
 ) -> str | None:
@@ -235,10 +255,7 @@ def positional_secret_reason(
     the scripts counts as an operand: a superset of the real positional
     parameters, so a misread option can only add refusals.
     """
-    operands = list(args)
-    for script in scripts:
-        if script in operands:
-            operands.remove(script)
+    operands = _without_scripts(args, scripts)
     if not any(_expands_secret(word) for word in operands):
         return None
     if stdin_code or (scripts and name not in _CHECKED_SHELLS):
@@ -262,22 +279,39 @@ def _takes_argv0(option: str) -> bool:
     )
 
 
+# Wrappers that can hand one of their own words to the command they run: as
+# argv[0] (`exec -a`), as an input (`find DIR -exec sh -c ... {}`, `xargs -a`,
+# `parallel ::: X`, `watch`) or as a trailing argument (`su USER -c ... X`).
+# bwrap does so only through `--argv0`. The options and operands of every other
+# wrapper (`flock FILE`, `sudo -u USER`) stay with the wrapper.
+ARGV_CARRIERS = frozenset({"exec", "find", "xargs", "parallel", "watch"})
+ARGV_CARRIERS |= {"su", "runuser"}
+
+
 def wrapper_secret_words(
     raw_words: list[str], words: list[str], shells: set[str]
 ) -> list[str]:
-    """Secret words a wrapper gave the shell as argv[0].
+    """Secret words a wrapper may give the shell it runs, as argv[0] or operand.
 
     `exec -a "$API_KEY" bash -c 'echo $0'` sets the shell's argv[0], which is
     `$0` when no operand follows the script. Unwrapping drops that value, so
-    return it to be checked as a trailing operand. Only argv[0] values count:
-    `env`/`sudo` also drop `NAME=VALUE` assignments, which are environment
-    variables, not positional parameters.
+    return it to be checked as a trailing operand. `env`/`sudo` also drop
+    `NAME=VALUE` assignments, which are environment variables, not positional
+    parameters.
     """
     if not words or PurePosixPath(words[0]).name not in shells:
         return []
-    if raw_words[len(raw_words) - len(words) :] != words:
-        return [word for word in raw_words if _expands_secret(word)]
-    dropped = raw_words[: len(raw_words) - len(words)]
+    cut = len(raw_words) - len(words)
+    rewritten = raw_words[cut:] != words
+    dropped = raw_words if rewritten else raw_words[:cut]
+    if "--argv0" not in dropped and not any(
+        PurePosixPath(word).name in ARGV_CARRIERS for word in dropped
+    ):
+        return []
+    if rewritten:
+        # `su -c SCRIPT USER` became `sh -c SCRIPT`: the script is still code.
+        scripts = words[2:3] if words[1:2] == ["-c"] else []
+        return [w for w in _without_scripts(raw_words, scripts) if _expands_secret(w)]
     # Clustered (`-ca`) and attached (`-a"$KEY"`) spellings hide the option from
     # an exact match, so keep every secret word except an `env`/`sudo`
     # `NAME=VALUE` assignment (an environment variable, not argv[0]).

@@ -1,9 +1,13 @@
 """Secrets passed to a shell script as positional parameters (gptme/gptme#6808)."""
 
+import shlex
+from unittest.mock import patch
+
 import pytest
 
-from gptme.guards._credential_output import credential_output_reason
-from gptme.guards._credential_positionals import _POSITIONAL_REASON
+from gptme.guards import _credential_output
+from gptme.guards._credential_output import _WRAPPER_NAMES, credential_output_reason
+from gptme.guards._credential_positionals import _POSITIONAL_REASON, ARGV_CARRIERS
 
 
 @pytest.mark.parametrize(
@@ -93,6 +97,28 @@ from gptme.guards._credential_positionals import _POSITIONAL_REASON
         # A wrapper can set argv[0], which is `$0` when no operand follows.
         """exec -a "$API_KEY" bash -c 'echo $0'""",
         """bwrap --argv0 "$API_KEY" --dev-bind / / bash -c 'echo $0'""",
+        # The same behind a wrapper that passes nothing on (gptme/gptme#6837).
+        """flock /l exec -a "$API_KEY" bash -c 'echo $0'""",
+        """sudo -u x bwrap --argv0 "$API_KEY" --dev-bind / / bash -c 'echo $0'""",
+        # argv[0] that looks like an option of the shell (review of #7405).
+        """exec -a "-$API_KEY" tcsh -c 'echo $0'""",
+        """exec -a "-$API_KEY" fish -c 'echo $argv'""",
+        """exec -a "-x$API_KEY" csh -c 'echo $0'""",
+        """exec -a "-$API_KEY" bash -c 'echo $0'""",
+        # No script: the shell names itself in the error it prints.
+        """exec -a "-x$API_KEY" bash -c""",
+        """exec -a "$API_KEY" sh -c""",
+        """exec -a "$API_KEY" bash -ec""",
+        """exec -a "$API_KEY" bash -c --""",
+        """exec -a "$API_KEY" bash -lc -e""",
+        """exec -a "$API_KEY" bash -o pipefail -c""",
+        # Wrappers that hand their own words to the command as arguments.
+        """su deploy -c 'echo $1' -- _ "$API_KEY\"""",
+        """su -c 'echo $0' deploy -- "$API_KEY\"""",
+        """su deploy -c 'shift; x="$API_KEY"' 'shift; x="$API_KEY"'""",
+        """find "$API_KEY" -exec sh -c 'echo "$1"' _ {} \\;""",
+        """parallel --plain bash -c 'echo $1' _ ::: "$API_KEY\"""",
+        """fish --command='echo $argv' "$API_KEY\"""",
         # Spellings of the operand.
         """sh -c 'echo "$1"' _ "${API_KEY}\"""",
         """sh -c 'echo "$1"' _ "Bearer $GITHUB_TOKEN\"""",
@@ -134,8 +160,21 @@ def test_secret_positional_is_refused(command: str) -> None:
         # An environment assignment is not a positional parameter (#6812 review).
         """env GH_TOKEN="$GH_TOKEN" bash -c 'gh api "$1"' _ repos/o/r""",
         """env -i GH_TOKEN="$GH_TOKEN" bash -c 'echo hi'""",
+        # The script of `su -c` is code, not an operand (gptme/gptme#6837).
+        """su -c 'export GH=$GITHUB_TOKEN; ./deploy.sh' deploy""",
+        """su deploy -c 'export GH=$GITHUB_TOKEN; ./deploy.sh'""",
+        """su --command='export GH=$GITHUB_TOKEN; ./deploy.sh' deploy""",
+        """runuser -c 'export GH=$GITHUB_TOKEN; ./deploy.sh' deploy""",
+        """fish --command="curl -u x:$API_KEY https://x.test\"""",
+        # These options and operands stay with the wrapper.
+        """flock "$KEY_LOCK" bash -c 'export A=1; run'""",
+        """flock "$KEY_LOCK" -c 'export A=1; run'""",
+        """sudo -u "$SECRET_USER" bash -c 'export A=1; run'""",
+        """bwrap --setenv API_KEY "$API_KEY" --dev-bind / / bash -c 'export A=1; run'""",
         # A secret operand with no `-c` script runs a file this guard never reads.
         """bash script.sh "$API_KEY\"""",
+        # This `-c` belongs to the script file.
+        """exec -a "$API_KEY" bash ./run.sh -c""",
     ],
 )
 def test_harmless_positional_use_is_allowed(command: str) -> None:
@@ -147,3 +186,31 @@ def test_reason_names_the_positional_rule() -> None:
         credential_output_reason("""sh -c '"shift"; echo "$1"' _ ok "$API_KEY\"""")
         == _POSITIONAL_REASON
     )
+
+
+def test_every_wrapper_is_classified() -> None:
+    """A new wrapper must be checked for words it passes to its command.
+
+    Add it to ``ARGV_CARRIERS`` if any of its own options or operands can reach
+    the command's argv, otherwise to this list.
+    """
+    keeps_its_words = set(
+        "builtin busybox bwrap chroot chrt command doas env fakechroot fakeroot "
+        "firejail flock ionice nice nohup proot script setsid stdbuf sudo taskset "
+        "time timeout unshare".split()
+    )
+    assert _WRAPPER_NAMES | {"find"} == keeps_its_words | ARGV_CARRIERS
+
+
+def test_nested_argv0_reads_each_script_once() -> None:
+    """Checking argv[0] must not scan the script again at every level."""
+    levels = 6
+    command = "echo hi"
+    for _ in range(levels):
+        command = f'exec -a "$API_KEY" bash -c {shlex.quote(command)}'
+    with patch(
+        "gptme.guards._credential_output._command_reason",
+        wraps=_credential_output._command_reason,
+    ) as reason:
+        assert credential_output_reason(command) is None
+    assert reason.call_count == levels + 1
