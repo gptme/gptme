@@ -522,7 +522,7 @@ export function parser_write(p, chunk) {
   }
   for (const char of chunk) {
     if (p.pending[0] === '\n') p.line_has_text = false;
-    p.eq_display = display_next(p.eq_display, char);
+    p.eq_display = display_next(p, char);
     const pending_with_char = p.pending + char;
     // pending holds the lookahead character. Keep its left context even when
     // add_text flushes at a chunk boundary (p.text may then be empty).
@@ -1631,7 +1631,7 @@ export function parser_write(p, chunk) {
         break;
 
       case '$':
-        if (p.token === IMAGE || p.token === STRIKE) break;
+        if (p.token === IMAGE || p.token === STRIKE || p.eq_display === 2) break;
 
         const delimiters = [' ', ':', ';', ')', '', ',', '!', '.', '?', ']', '\n'];
 
