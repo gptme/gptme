@@ -1881,7 +1881,15 @@ def _cancel_run(
         # Reap outside the registry lock so independent children stop in parallel.
         # This reaper fences shared shell PGIDs with the writer lease and attempt
         # metadata, so a continuation's shell groups cannot be killed by this run.
-        _exec._reap_pipeline_subprocess(sa, process)
+        # A pipeline cancel may have claimed the same handle: one of us reaps it,
+        # and the other waits, as a caller relies on the process being gone.
+        with sa._cancel_lock:
+            claimed = not sa._reap_started
+            object.__setattr__(sa, "_reap_started", True)
+        if claimed:
+            _exec._reap_pipeline_subprocess(sa, process)
+        else:
+            sa._pipeline_reap_done.wait(10)
         logger.info(f"Subagent '{agent_id}' subprocess terminated.")
         if _play_cue:
             play_tool_sound("cancel")

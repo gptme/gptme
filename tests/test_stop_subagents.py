@@ -305,6 +305,45 @@ def test_a_process_published_after_the_cancel_is_ended(tmp_path):
             release.set()
 
 
+@pytest.mark.parametrize("pipeline_first", [False, True])
+def test_stop_and_a_pipeline_cancel_reap_a_process_once(
+    tmp_path, monkeypatch, pipeline_first
+):
+    """Two reaps would signal the process and its shells twice."""
+    import subprocess
+
+    from gptme.tools.subagent import execution
+
+    reaps: list[object] = []
+    release = threading.Event()
+    child = _add_child(
+        tmp_path, "piped", release, tmp_path, execution_mode="subprocess"
+    )
+
+    def reap(sa, process):
+        reaps.append(process)
+        if not pipeline_first:
+            # The pipeline cancels the same run while Stop is reaping it.
+            api._cancel_pipeline_attempt(sa)
+        process.kill()
+        process.wait(5)
+        sa._pipeline_reap_done.set()
+
+    monkeypatch.setattr(execution, "_reap_pipeline_subprocess", reap)
+    with subprocess.Popen(["sleep", "30"], start_new_session=True) as process:
+        try:
+            api._publish_process(child, process)
+            if pipeline_first:
+                object.__setattr__(child, "_reap_started", True)
+                threading.Timer(0.3, reap, args=(child, process)).start()
+            api._cancel_run(child)
+            assert process.poll() is not None, "returned while the process ran"
+            assert reaps == [process]
+        finally:
+            process.kill()
+            release.set()
+
+
 def test_continuation_stopped_while_launching_ends_its_process(tmp_path, monkeypatch):
     from gptme.tools.subagent import execution
 
