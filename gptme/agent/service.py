@@ -93,6 +93,11 @@ class ServiceManager(ABC):
         ...
 
     @abstractmethod
+    def launcher(self, name: str) -> tuple[Path, Path] | None:
+        """The agent's workspace and the script its service starts."""
+        ...
+
+    @abstractmethod
     def status(self, name: str) -> ServiceStatus | None:
         """Get status of the agent service."""
         ...
@@ -315,6 +320,19 @@ WantedBy=timers.target
             "start", "--no-block", f"gptme-agent-{name}.service"
         )
         return result.returncode == 0
+
+    def launcher(self, name: str) -> tuple[Path, Path] | None:
+        """Ask systemd, because a drop-in can name another script."""
+        output = self._run_systemctl(
+            "show",
+            f"gptme-agent-{name}.service",
+            "--property=WorkingDirectory,ExecStart",
+        ).stdout
+        workspace = re.search(r"^WorkingDirectory=(/.*)$", output, re.MULTILINE)
+        script = re.search(r"^ExecStart=\{ path=(.*?) ; ", output, re.MULTILINE)
+        if not workspace or not script:
+            return None
+        return Path(workspace[1]), Path(script[1])
 
     def status(self, name: str) -> ServiceStatus | None:
         """Get status of the agent service."""
@@ -630,6 +648,14 @@ class LaunchdManager(ServiceManager):
             return False
         result = self._run_launchctl("start", self._label(name))
         return result.returncode == 0
+
+    def launcher(self, name: str) -> tuple[Path, Path] | None:
+        """Read both from the plist."""
+        try:
+            plist = plistlib.loads(self._plist_path(name).read_bytes())
+            return Path(plist["WorkingDirectory"]), Path(plist["ProgramArguments"][0])
+        except (OSError, plistlib.InvalidFileException, LookupError):
+            return None
 
     def status(self, name: str) -> ServiceStatus | None:
         """Get status of the agent."""

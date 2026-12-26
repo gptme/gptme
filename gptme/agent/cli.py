@@ -14,7 +14,9 @@ Usage:
 """
 
 import logging
+import shlex
 import sys
+import time
 from pathlib import Path
 
 import click
@@ -22,7 +24,12 @@ import click
 from ..cli.cmd_agents import run_scan
 from ..util.stdio import allow_unencodable_stdout
 from .doctor import run_doctor
-from .service import ServiceStatus, detect_service_manager, get_service_manager
+from .service import (
+    ServiceManager,
+    ServiceStatus,
+    detect_service_manager,
+    get_service_manager,
+)
 from .workspace import (
     DEFAULT_FORK_SCRIPT,
     DEFAULT_TEMPLATE_BRANCH,
@@ -563,6 +570,36 @@ def restart_cmd(name: str | None):
         sys.exit(1)
 
 
+# The launcher takes (deletes) this file and then skips its check for new work.
+RUN_REQUEST = Path("state") / "run-requested"
+RUN_WATCH_SECONDS = 5.0
+
+
+def _leave_run_request(workspace: Path) -> Path | None:
+    """Tell the launcher that somebody asked for this run."""
+    request = workspace / RUN_REQUEST
+    try:
+        request.parent.mkdir(exist_ok=True)
+        request.touch()
+    except OSError as e:
+        logger.warning("Could not write %s: %s", request, e)
+        return None
+    return request
+
+
+def _run_ended_early(manager: ServiceManager, name: str) -> bool:
+    """Watch the first seconds of a run. True if it is already over."""
+    deadline = time.monotonic() + RUN_WATCH_SECONDS
+    while time.monotonic() < deadline:
+        time.sleep(0.5)
+        status = manager.status(name)
+        if status is None:
+            return False  # no answer is no proof that it ended
+        if not status.running:
+            return True
+    return False
+
+
 @main.command("run")
 @click.argument("name", required=False)
 def run_cmd(name: str | None):
@@ -580,13 +617,51 @@ def run_cmd(name: str | None):
 
     agent_name = name or Path.cwd().name
 
+    status = manager.status(agent_name)
+    if status and status.running:
+        click.echo(f"⏳ Agent '{agent_name}' is already running, no second run started")
+        click.echo(f"Follow it: gptme-agent logs {agent_name} --follow")
+        return
+
+    launcher = manager.launcher(agent_name)
+    request = _leave_run_request(launcher[0]) if launcher else None
+
     click.echo(f"🚀 Triggering run for agent '{agent_name}'...")
-    if manager.run(agent_name):
-        click.echo("✅ Run triggered")
+    try:
+        if not manager.run(agent_name):
+            click.echo("❌ Failed to trigger run")
+            sys.exit(1)
+        ended = _run_ended_early(manager, agent_name)
+    finally:
+        # Older launchers don't know the request: never leave it for a later run.
+        ignored = request is not None and request.exists()
+        if request:
+            request.unlink(missing_ok=True)
+
+    if not ended:
+        click.echo("✅ The agent is running")
         click.echo()
-        click.echo(f"View logs: gptme-agent logs {agent_name} --follow")
+        click.echo(f"Follow it: gptme-agent logs {agent_name} --follow")
+        return
+
+    status = manager.status(agent_name)
+    exit_code = status.exit_code if status else None
+    if exit_code:
+        click.echo(f"❌ The run ended at once, with exit code {exit_code}")
     else:
-        click.echo("❌ Failed to trigger run")
+        click.echo("⚠️  The run is already over")
+    click.echo("The end of the agent's log:")
+    click.echo()
+    click.echo(manager.logs(agent_name, lines=10).rstrip() or "(empty)")
+    if launcher and ignored and not exit_code:
+        workspace, script = launcher
+        click.echo()
+        click.echo("If it found nothing new to do, this starts it anyway:")
+        click.echo(
+            f"  cd {shlex.quote(str(workspace))} && "
+            f"FORCE_SESSION=1 {shlex.quote(str(script))}"
+        )
+    if exit_code:
         sys.exit(1)
 
 
