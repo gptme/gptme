@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -298,6 +299,7 @@ def try_auto_name(
     messages: list[Message],
     model: str,
     max_assistant_msgs: int = MAX_ASSISTANT_MSGS_FOR_NAMING,
+    save_lock: AbstractContextManager | None = None,
 ) -> str | None:
     """Try to auto-generate a conversation name, updating config on success.
 
@@ -305,7 +307,9 @@ def try_auto_name(
     calling the LLM. Returns the generated name or None.
 
     Used by both CLI (chat.py) and server (session_step.py), each in a
-    background thread, to avoid duplicating naming logic.
+    background thread, to avoid duplicating naming logic. The server passes the
+    lock under which it changes and deletes conversations as ``save_lock``; it is
+    held to save the name, not during the LLM call.
     """
     if config.name:
         return None
@@ -322,19 +326,22 @@ def try_auto_name(
                 from ..config import ChatConfig as _ChatConfig
                 from ..config.chat import chat_config_lock
 
-                if not Path(logdir).exists():
-                    logger.debug("Conversation was deleted while being named")
-                    return None
-                with chat_config_lock(Path(logdir)):
-                    current = _ChatConfig.from_logdir(Path(logdir))
-                    if current.name:
-                        logger.debug("Conversation was named concurrently; keeping it")
+                with save_lock or nullcontext():
+                    if not Path(logdir).exists():
+                        logger.debug("Conversation was deleted while being named")
                         return None
-                    # Write only the name. The caller read its config before the
-                    # LLM call, so saving that copy would revert any setting
-                    # changed since (model, tools, ...).
-                    current.name = display_name
-                    current.save()
+                    with chat_config_lock(Path(logdir)):
+                        current = _ChatConfig.from_logdir(Path(logdir))
+                        if current.name:
+                            logger.debug(
+                                "Conversation was named concurrently; keeping it"
+                            )
+                            return None
+                        # Write only the name. The caller read its config before the
+                        # LLM call, so saving that copy would revert any setting
+                        # changed since (model, tools, ...).
+                        current.name = display_name
+                        current.save()
                 config.name = display_name
             else:
                 config.name = display_name

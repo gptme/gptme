@@ -1059,7 +1059,12 @@ def _auto_name_and_notify(
     """Name the conversation and notify SSE clients on success. Makes an LLM call."""
     from ..util.auto_naming import try_auto_name
 
-    name = try_auto_name(config, messages, model)
+    name = try_auto_name(
+        config,
+        messages,
+        model,
+        save_lock=SessionManager.conversation_lock(conversation_id),
+    )
     if name:
         # The step's config may predate a settings change made while the name was
         # generated; clients replace their copy with what this event carries.
