@@ -139,8 +139,9 @@ def _load() -> dict[str, Any]:
     except OSError:
         return _empty()
     stamp = (st.st_mtime_ns, st.st_size)
-    if _cache is not None and _cache[0] == stamp:
-        return _cache[1]
+    cache = _cache  # one read: another thread may reset the global meanwhile
+    if cache is not None and cache[0] == stamp:
+        return cache[1]
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):

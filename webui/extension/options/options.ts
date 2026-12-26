@@ -66,9 +66,10 @@ async function pairWithCode(serverUrl: string, code: string): Promise<string | n
   if (!response.ok || !body.key) {
     return body.error ?? `Pairing failed (${response.status}).`;
   }
+  // The key first: the code is spent, so it must not be lost to a failing sync write.
   // Address and key change together, and only once the server accepted the code.
-  await chrome.storage.sync.set({ serverUrl });
   await chrome.storage.local.set({ apiKey: body.key });
+  await chrome.storage.sync.set({ serverUrl });
   el<HTMLInputElement>('apiKey').value = body.key;
   return null;
 }
