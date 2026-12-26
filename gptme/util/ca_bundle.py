@@ -13,6 +13,10 @@ import platform
 import re
 import ssl
 import sys
+from pathlib import Path
+
+from ..dirs import get_data_dir
+from .file_write import write_private_text
 
 logger = logging.getLogger(__name__)
 
@@ -25,9 +29,6 @@ _CA_FILE_CANDIDATES = (
     "/etc/ssl/certs/ca-certificates.crt",
     "/etc/ssl/ca-bundle.pem",
 )
-# Records the value this module put in SSL_CERT_FILE, so a later run can tell
-# its own stale path from a user's override (the variable is inherited by children).
-_FALLBACK_MARKER = "GPTME_CERTIFI_FALLBACK_FILE"
 _HASHED_CERT = re.compile(r"[0-9a-fA-F]{8}\.\d")
 
 
@@ -45,29 +46,45 @@ def _has_system_ca_store() -> bool:
     return any(os.path.isfile(path) for path in _CA_FILE_CANDIDATES)
 
 
+def _fallback_file() -> Path:
+    return get_data_dir() / "cacert.pem"
+
+
+def _keep_bundle(bundle: str) -> str:
+    """Copy certifi's bundle to a place that outlives this process.
+
+    A onefile build unpacks certifi into a temp dir that dies with the server,
+    while programs started from the shell tool (a tmux, a dev server) inherit
+    SSL_CERT_FILE and may live on.
+    """
+    target = _fallback_file()
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        write_private_text(target, Path(bundle).read_text(encoding="utf-8"))
+    except OSError as e:  # a read-only container: good for this process at least
+        logger.warning("Could not copy the CA bundle to %s: %s", target, e)
+        return bundle
+    return str(target)
+
+
 def use_certifi_without_system_store() -> str | None:
     """Point ``SSL_CERT_FILE`` at certifi's bundle if a frozen Linux build has no CA store.
 
     Returns the bundle path when the fallback was applied, else ``None``. Does
     nothing when the user set ``SSL_CERT_FILE``/``SSL_CERT_DIR`` (even to a path
     that is missing), when a system store exists, outside a frozen build, or on
-    Windows/macOS, where httpx2 uses the OS trust store. A stale value left by
-    an earlier run of this fallback is replaced.
+    Windows/macOS, where httpx2 uses the OS trust store.
     """
     if not getattr(sys, "frozen", False):
         return None
     if platform.system() in ("Windows", "Darwin"):
         return None
-    # Only drop a value this fallback set itself, and re-decide. In onefile mode it
-    # points into a temp dir that dies with the server that set it, so a child
-    # (a long-lived tmux, a second server started from the shell tool) must not
-    # keep it, even while that server is still alive. A user's own override that
-    # names a missing path is kept: the connection must fail rather than silently
-    # trust public roots instead.
+    # Inherited from another server's fallback: decide again. A user's own override
+    # that names a missing path is kept: the connection must fail rather than
+    # silently trust public roots instead.
     cert_file = os.environ.get("SSL_CERT_FILE")
-    if cert_file and cert_file == os.environ.get(_FALLBACK_MARKER):
+    if cert_file and cert_file == str(_fallback_file()):
         del os.environ["SSL_CERT_FILE"]
-        del os.environ[_FALLBACK_MARKER]
         cert_file = None
     cert_dir = os.environ.get("SSL_CERT_DIR")
     if cert_file or cert_dir:
@@ -77,12 +94,10 @@ def use_certifi_without_system_store() -> str | None:
     try:
         import certifi
 
-        bundle = certifi.where()
-    except Exception:
-        return None
-    if not os.path.isfile(bundle):
+        bundle = _keep_bundle(certifi.where())
+    except Exception as e:
+        logger.warning("No system CA certificates found, and no fallback: %s", e)
         return None
     os.environ["SSL_CERT_FILE"] = bundle
-    os.environ[_FALLBACK_MARKER] = bundle
     logger.info("No system CA certificates found; using the bundled %s", bundle)
     return bundle
