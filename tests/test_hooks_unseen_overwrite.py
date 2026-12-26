@@ -88,7 +88,11 @@ def test_gptmes_own_list_of_changes_is_not_a_mention(existing, state, monkeypatc
     start = [
         Message("system", "You are gptme"),
         *prompt_workspace_runtime(existing.parent),
-        *inject_dirty_diff(None, existing.parent, []),
+        *(
+            m
+            for m in inject_dirty_diff(None, existing.parent, [])
+            if isinstance(m, Message)
+        ),
     ]
     listed = "\n".join(msg.content for msg in start)
     assert ("test_pages.py" in listed) == (state != "committed")
