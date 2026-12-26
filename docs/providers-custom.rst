@@ -74,6 +74,8 @@ Then: ``gptme 'hello' -m ollama/llama3.2:3b``
 | ("read only 2,050 of      | small and cut off gptme's        | serve``, or the setting in the app       |
 | about 11,000 tokens")     | instructions                     |                                          |
 +---------------------------+----------------------------------+------------------------------------------+
+| "does not support tools"  | Model has no native tool calls   | ``gptme --tool-format markdown``         |
++---------------------------+----------------------------------+------------------------------------------+
 | Tool use fails or loops   | Window too small (see above), or | Use 7B+ (e.g. ``llama3.1:8b``, Mistral)  |
 |                           | model too small for tool format  |                                          |
 +---------------------------+----------------------------------+------------------------------------------+
@@ -139,6 +141,12 @@ Then: ``gptme 'hello' -m lmstudio``
 Connection refused :1234
   **Cause:** Server not started
   **Fix:** Open LM Studio → Local Server → Start
+
+"This is too long for the model", already at the first message
+  **Cause:** The model's context window is smaller than gptme's instructions, about
+  11,000 tokens
+  **Fix:** Give it 32768 or more: **My Models** → gear icon next to the model, or
+  ``lms load <model> --context-length 32768``
 
 Empty or broken responses
   **Cause:** No model loaded in server tab
@@ -215,6 +223,20 @@ named ``[[providers]]`` entry.
 
     OPENAI_BASE_URL="http://localhost:8000/v1" \
       gptme 'hello' -m local/meta-llama/Llama-3.1-8B-Instruct
+
+vLLM rejects tool calls unless it is started with ``--enable-auto-tool-choice`` and the
+``--tool-call-parser`` for your model
+(`vLLM docs <https://docs.vllm.ai/en/latest/features/tool_calling.html>`__). Without
+them, add ``--tool-format markdown`` to the ``gptme`` command.
+
+**Example (llama.cpp):**
+
+.. code-block:: sh
+
+    # -c is the context window: gptme's instructions alone take about 11,000 tokens
+    llama-server -m model.gguf -c 32768 --port 8080
+
+    OPENAI_BASE_URL="http://localhost:8080/v1" gptme 'hello' -m local/model
 
 **Or as a named provider entry:**
 

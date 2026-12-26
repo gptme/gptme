@@ -51,6 +51,17 @@ class TestDetectRuntime:
             detect_runtime(["python3", "/home/bob/.local/bin/gptme", "-n"]) == "gptme"
         )
 
+    @pytest.mark.parametrize("name", ["tui", "server", "acp", "eval"])
+    def test_gptme_agent_entry_points(self, name: str) -> None:
+        cmd = ["/x/venv/bin/python", f"/home/bob/.local/bin/gptme-{name}"]
+        assert detect_runtime(cmd) == "gptme"
+
+    @pytest.mark.parametrize("name", ["codegraph-mcp", "wisdom-mcp", "util", "rag"])
+    def test_gptme_helpers_are_not_agents(self, name: str) -> None:
+        """A helper such as an MCP server gptme started is not a parallel agent."""
+        cmd = ["/x/venv/bin/python", f"/home/bob/.local/bin/gptme-{name}"]
+        assert detect_runtime(cmd) is None
+
     def test_claude_code(self) -> None:
         assert detect_runtime(["claude", "-p", "do stuff"]) == "claude-code"
 

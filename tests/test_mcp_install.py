@@ -68,7 +68,7 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[P
 
 def _executable(path: Path, text: str = "#!/bin/sh\n") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     path.chmod(0o755)
     return path
 
@@ -109,7 +109,7 @@ def _path(home: Path, client: str) -> Path:
 
 def _write(path: Path, text: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     return path
 
 
@@ -401,6 +401,7 @@ def test_json_config_symlink_and_bom(isolated_home: Path):
 @pytest.mark.skipif(os.name == "nt", reason="hard links need NTFS privileges")
 def test_install_refuses_hard_linked_config(isolated_home: Path):
     path = _write(_path(isolated_home, "cursor"), '{"mcpServers": {}}')
+    path.parent.chmod(0o755)  # umask 002 would allow a rewrite in place
     alias = path.with_name("alias.json")
     os.link(path, alias)
     result = _run("install", "--client", "cursor")
@@ -496,7 +497,7 @@ def test_config_edit_preserves_security_metadata_inode(
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux xattrs")
 @pytest.mark.parametrize("verb", ["install", "uninstall"])
-def test_config_edit_refuses_unpreservable_metadata(isolated_home: Path, verb: str):
+def test_config_edit_keeps_extended_metadata(isolated_home: Path, verb: str):
     path = _write(
         _path(isolated_home, "cursor"),
         json.dumps({"mcpServers": {"gptme": {**AGENT_ENTRY, "args": []}}}),
@@ -505,13 +506,12 @@ def test_config_edit_refuses_unpreservable_metadata(isolated_home: Path, verb: s
         os.setxattr(path, "user.gptme-test", b"retain")
     except OSError:
         pytest.skip("filesystem does not support user xattrs")
-    original = path.read_bytes()
     before = path.stat()
     options = ["--tools", "shell"] if verb == "install" else []
     result = _run(verb, "--client", "cursor", *options)
-    assert result.exit_code == 1
-    assert "extended metadata" in result.output
-    assert path.read_bytes() == original
+    assert result.exit_code == 0, result.output
+    servers = json.loads(path.read_text())["mcpServers"]
+    assert set(servers) == ({"gptme"} if verb == "install" else set())
     assert path.stat().st_ino == before.st_ino
     assert os.getxattr(path, "user.gptme-test") == b"retain"
 

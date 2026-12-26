@@ -334,6 +334,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Output separator for test paths (default: lines).",
     )
     parser.add_argument(
+        "--only",
+        metavar="FILE",
+        help="Shard only the test paths listed in FILE, one per line "
+        "(ci_affected_tests.py output for a PR).",
+    )
+    parser.add_argument(
         "--summary",
         action="store_true",
         help="Print per-shard balance summary instead of a single shard's paths.",
@@ -354,6 +360,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error(str(exc))
 
     files = discover_test_files(args.roots)
+    if args.only:
+        wanted = set(Path(args.only).read_text(encoding="utf-8").split())
+        files = [f for f in files if f in wanted]
     weights = [analyze_file(p) for p in files]
     weight_by_path = {fw.path: fw for fw in weights}
 

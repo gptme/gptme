@@ -43,6 +43,19 @@ def start_cwd(
     return state, revision, cwd
 
 
+def published_cwd(conversation: str, branch: str) -> tuple[Path, Path] | None:
+    """The workspace and directory the next call on this branch starts in.
+
+    Only looks: unlike ``start_cwd`` it neither creates nor resets the state.
+    """
+    with SessionManager.conversation_lock(conversation), _states_lock:
+        state = _states.get((conversation, branch))
+        if state is None:
+            return None
+        cwd = state.cwd if state.cwd.is_dir() else state.workspace
+        return state.workspace, cwd
+
+
 def publish_cwd(
     conversation: str,
     branch: str,

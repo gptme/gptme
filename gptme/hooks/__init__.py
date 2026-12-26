@@ -243,6 +243,9 @@ def init_hooks(
         "anomaly_watchdog": lambda: __import__(
             "gptme.hooks.anomaly_watchdog", fromlist=["register"]
         ).register(),
+        "unseen_overwrite": lambda: __import__(
+            "gptme.hooks.unseen_overwrite", fromlist=["register"]
+        ).register(),
         # Tool confirmation hooks (mode-specific, not registered by default)
         "cli_confirm": lambda: __import__(
             "gptme.hooks.cli_confirm", fromlist=["register"]
@@ -323,10 +326,10 @@ def init_hooks(
         else:
             logger.warning(f"Hook '{hook_name}' not found")
 
-    # Register plugin hooks (unified registry)
-    from ..plugins.registry import get_all_plugins
+    # Register plugin hooks (scoped to current config)
+    from ..plugins.registry import get_active_plugins
 
-    for plugin in get_all_plugins():
+    for plugin in get_active_plugins(config):
         if plugin.register_hooks:
             try:
                 plugin.register_hooks()

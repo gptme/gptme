@@ -586,3 +586,79 @@ describe('groupMemberIndices', () => {
     expect(groupMemberIndices(roles.entries())).toEqual({ 1: [1, 2] });
   });
 });
+
+describe('a request error that ends the turn', () => {
+  const refusal = msg('system', 'Error: Payment required — no credits left.');
+  const call: Message = { ...msg('assistant', '@shell(c1): {"command":"make"}') };
+  const result: Message = {
+    ...msg('system', 'Ran command: `make`'),
+    call_id: 'c1',
+    metadata: { tool_call: 0 },
+  };
+  const build = (messages: Message[]) => buildStepRoles(messages, () => false);
+
+  it('stays visible below the steps that ran before it', () => {
+    const roles = build([msg('user', 'go'), call, result, call, result, refusal]);
+    expect(roles.get(1)).toMatchObject({ type: 'group-start', count: 2 });
+    expect(roles.get(4)).toMatchObject({ type: 'tool-result' });
+    expect(roles.has(5)).toBe(false);
+  });
+
+  it('keeps every error of retries that failed too', () => {
+    const roles = build([msg('user', 'go'), call, result, refusal, refusal]);
+    expect(roles.has(3)).toBe(false);
+    expect(roles.has(4)).toBe(false);
+  });
+
+  it('is a step again once a retry went on', () => {
+    const roles = build([msg('user', 'go'), call, result, refusal, msg('assistant', 'done')]);
+    expect(roles.get(3)).toMatchObject({ groupId: 1 });
+    expect(roles.get(4)).toEqual({ type: 'response' });
+  });
+
+  it("does not take a tool's own error for it", () => {
+    for (const toolError of [
+      { ...msg('system', 'Error: no such file'), call_id: 'c1' },
+      { ...msg('system', 'Error: no such file'), metadata: { tool_call: 0 } },
+    ] as Message[]) {
+      const roles = build([msg('user', 'go'), call, toolError]);
+      expect(roles.get(2)).toMatchObject({ type: 'tool-result', groupId: 1 });
+    }
+  });
+
+  it('leaves an unmarked error a step when the last reply has no marked result', () => {
+    // Older servers did not mark results, so this can be the tool's own error, also for a
+    // tool the web UI does not know.
+    const failed = msg('system', 'Error: exit 2');
+    for (const block of ['```shell\nmake\n```', '```mytool\nx\n```']) {
+      const fenced = msg('assistant', block);
+      const roles = build([msg('user', 'go'), fenced, failed]);
+      expect(roles.get(2)).toMatchObject({ groupId: 1 });
+
+      // An earlier reply's mark says nothing about the last reply's results.
+      const upgraded = build([msg('user', 'go'), call, result, fenced, failed]);
+      expect(upgraded.get(4)).toMatchObject({ groupId: 1 });
+    }
+  });
+
+  it('is not hidden by a call without a result or a hook message, once results say whose they are', () => {
+    const fenced = msg('assistant', '```shell\nmake\n```\n```shell\nmake test\n```');
+    const stamped = (content: string): Message => ({
+      ...msg('system', content),
+      metadata: { tool_call: 0 },
+    });
+    // Two calls, but the first one failed and the second never ran.
+    const stopped = build([msg('user', 'go'), fenced, stamped('Error: exit 2'), refusal]);
+    expect(stopped.get(2)).toMatchObject({ type: 'tool-result', groupId: 1 });
+    expect(stopped.has(3)).toBe(false);
+
+    const hook = msg('system', '# Relevant Lessons');
+    const roles = build([msg('user', 'go'), fenced, hook, stamped('Error: exit 2')]);
+    expect(roles.has(3)).toBe(true);
+  });
+
+  it('leaves an error right after the prompt to the prompt', () => {
+    const roles = build([msg('user', 'go'), refusal]);
+    expect(roles.get(1)).toMatchObject({ type: 'group-start', count: 1 });
+  });
+});

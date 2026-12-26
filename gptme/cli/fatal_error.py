@@ -3,22 +3,38 @@
 from __future__ import annotations
 
 import json
+import logging
+import os
 import re
 import time
+import traceback
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from io import FileIO
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import Any
 
-if TYPE_CHECKING:
-    from pathlib import Path
+import click
 
+from ..dirs import LogsDirError
+
+logger = logging.getLogger(__name__)
 
 # Exit codes for non-interactive fatal failures (documented in docs/cli.rst).
 # These mirror POSIX sysexits.h conventions where applicable.
 EXIT_RATE_LIMIT = 75  # EX_TEMPFAIL — quota exhausted, retry later
 EXIT_AUTH_ERROR = 76  # EX_PROTOCOL — credential / permission problem
 EXIT_MODEL_UNAVAIL = 77  # EX_NOPERM   — model/service not reachable
+
+
+class ReportLogsDirError(click.Command):
+    """Report a logs directory that cannot be created as one error line."""
+
+    def invoke(self, ctx: click.Context) -> Any:
+        try:
+            return super().invoke(ctx)
+        except LogsDirError as e:
+            raise click.ClickException(str(e)) from e
 
 
 def _is_conversation_lock_error(e: BaseException) -> bool:
@@ -30,13 +46,109 @@ def _is_conversation_lock_error(e: BaseException) -> bool:
     return "another gptme instance" in msg and "is using" in msg
 
 
+def _is_bare_socks_proxy(name: str, value: str) -> bool:
+    return name.lower() in ("all_proxy", "http_proxy", "https_proxy") and (
+        value.lower().startswith("socks://")
+    )
+
+
 def _format_fatal_error(e: BaseException) -> str:
     """Message text for a fatal error, without KeyError's repr-style quoting."""
     if isinstance(e, KeyError) and len(e.args) == 1 and isinstance(e.args[0], str):
         return e.args[0]
+    if str(e).startswith("Unknown scheme for proxy URL"):
+        # GNOME sets socks://, which httpx rejects without naming the variable.
+        # Name it, but never print its value: proxy URLs can carry a password.
+        names = [n for n, v in os.environ.items() if _is_bare_socks_proxy(n, v)]
+        if names:
+            return (
+                f"Unsupported proxy scheme socks:// in {', '.join(sorted(names))}. "
+                "Use socks5:// instead."
+            )
+    from ..llm.credential_errors import describe_provider_failure
+
+    return describe_provider_failure(e)
+
+
+def _is_users_to_fix(e: BaseException) -> bool:
+    """A failed request that the user's key, account, model or address explains."""
+    from ..llm.credential_errors import _status_code, describe_unsendable_request
     from ..llm.recovery import describe_connection_failure
 
-    return describe_connection_failure(e) or str(e)
+    if not getattr(e, "_gptme_from_llm_reply", False):
+        return False
+    return _status_code(e) in (401, 402, 403, 404, 429) or bool(
+        describe_connection_failure(e) or describe_unsendable_request(e)
+    )
+
+
+def _missing_model_hint(e: BaseException) -> str | None:
+    """What to do when the provider says that it doesn't have the model.
+
+    Providers retire models, and one that ``/account setup`` saved months ago
+    is not a choice the user remembers making.
+    """
+    from ..config import config_path, get_config, get_default_model_source
+    from ..llm.models import RECOMMENDED_MODELS, get_default_model
+
+    model = get_default_model()
+    if model is None or not _has_http_status_code(e, str(e), (404,)):
+        return None
+    # The provider gets the name without a pinned host (``model@host``).
+    name = model.model.split("@", 1)[0]
+    # A 404 that doesn't name the model is about something else, like the URL
+    # or a longer name (gpt-4o-mini, not gpt-4o). A full stop may end a sentence.
+    if not re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w-]|[.:]\w)", str(e)):
+        return None
+
+    hint = f"{model.provider} may have retired {name}, or your account can't use it."
+    recommended = RECOMMENDED_MODELS.get(model.provider)
+    if recommended and recommended != name:
+        hint += f" Try: gptme -m {model.provider}/{recommended}"
+    else:
+        hint += " Choose another one with: gptme -m <provider>/<model>"
+    config = get_config()
+    saved = config.user.models.default or config.get_env("MODEL")
+    if saved == model.full and get_default_model_source() == "config.toml":
+        hint += f"\nIt is saved as your default model in {config_path}"
+    return hint
+
+
+def _log_fatal_error(e: BaseException, *, verbose: bool) -> None:
+    """Log a fatal error, with where in gptme it was raised."""
+    from ..init import NoProviderError
+
+    if isinstance(e, NoProviderError) and not verbose:
+        # A new user's first run, not a crash: only say what to do next.
+        logger.error(str(e))
+        return
+    if not verbose and _is_users_to_fix(e):
+        # A rejected key or a mistyped model is not a crash in gptme.
+        logger.error(_format_fatal_error(e))
+        return
+
+    logger.error("Fatal error occurred")
+    hint = _missing_model_hint(e)
+    if verbose:
+        logger.error(e, exc_info=e)
+    else:
+        logger.error(_format_fatal_error(e))
+    if hint:
+        logger.error(hint)
+    if hint or verbose:
+        return
+    # Last call site in gptme code, for context
+    gptme_dir = Path(__file__).parent.parent.resolve()
+    gptme_frames = [
+        frame
+        for frame in traceback.extract_tb(e.__traceback__)
+        if Path(frame.filename).is_relative_to(gptme_dir)
+    ]
+    if gptme_frames:
+        last_frame = gptme_frames[-1]
+        logger.error(
+            f"  at {last_frame.filename}:{last_frame.lineno} in {last_frame.name}"
+        )
 
 
 def _has_http_status_code(e: BaseException, emsg: str, codes: tuple[int, ...]) -> bool:

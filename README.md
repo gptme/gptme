@@ -140,7 +140,7 @@ For more history, see the [Timeline](https://gptme.org/docs/timeline.html) and [
   <details>
   <summary>Features</summary>
   <ul>
-    <li> Textual-based <code>gptme-tui</code> (<code>pipx install 'gptme[tui]'</code>)
+    <li> Textual-based <code>gptme-tui</code> (<code>pipx install --force 'gptme[tui]'</code>)
     <li> Queue prompts while the agent is working
     <li> Collapsible tool output
     <li> Status bar with model, token usage, and agent state
@@ -321,7 +321,7 @@ for a ready-to-paste Claude Desktop configuration and MCP client setup.
 **[ACP (Agent Client Protocol)][docs-acp]** — connect a terminal UI, editor, or script to gptme.
 
 ```sh
-pipx install 'gptme[acp]'
+pipx install --force 'gptme[acp]'
 ```
 
 Configure your client to launch `gptme-acp` to stream replies and review tool calls. To drive gptme or another ACP agent from Python, install `gptme[acp]` in your project environment and follow the [Python client example](https://gptme.org/docs/acp.html#use-gptme-as-a-python-client).
@@ -450,13 +450,15 @@ pipx install gptme
 # With uv
 uv tool install gptme
 
-# With optional extras
-pipx install 'gptme[browser]'  # Playwright for web browsing
-pipx install 'gptme[all]'      # Everything
+# With optional extras (--force also covers an existing install)
+pipx install --force 'gptme[browser]'  # Playwright for web browsing
+pipx install --force 'gptme[all]'      # Everything
 
 # Latest from git with all extras
 uv tool install 'git+https://github.com/gptme/gptme.git[all]'
 ```
+
+To keep gptme away from the rest of your machine, [run it in Docker](https://gptme.org/docs/docker.html).
 
 ### Quick Start
 
@@ -535,7 +537,8 @@ gptme -n 'summarize the git diff'       # fully non-interactive, for scripts and
 gptme -r                                # resume the most recent conversation
 ```
 
-Use `@path` to attach a local file or directory. Ordinary path mentions stay as
+Use `@path` to attach a local file or directory; PDF, Word, Excel and PowerPoint
+files are attached as their text. Ordinary path mentions stay as
 text; for spaces, enclose the reference in backticks (`` `@my notes.txt` ``).
 Set `GPTME_AUTO_INCLUDE_PATHS=1` to restore legacy implicit path inclusion.
 See the [attachment guide](https://gptme.org/docs/usage.html#prompt-attachments)
@@ -699,7 +702,7 @@ Grok Bot, Devin). See [Alternatives][docs-alternatives] for the maintained table
 ### How do I install it?
 
 ```sh
-curl -sSf https://gptme.ai/install.sh | sh   # auto-detects uv or pipx
+curl -sSf https://gptme.ai/install.sh | sh   # uses uv or pipx, installs uv if you have neither
 ```
 
 Or install directly with `pipx install gptme` / `uv tool install gptme` (Python 3.11.5+).

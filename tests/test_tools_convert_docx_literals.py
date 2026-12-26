@@ -1,7 +1,6 @@
 """Rendered semantics of literal Word paragraphs, using saved/reloaded DOCX."""
 
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from markdown_it import MarkdownIt
@@ -10,6 +9,7 @@ pytest.importorskip("docx")
 from docx import Document
 
 from gptme.tools.convert import _para_to_md, convert_file
+from gptme.util.documents import DocxParagraph
 
 
 @pytest.mark.parametrize(
@@ -157,11 +157,11 @@ def test_intentional_word_styles_survive_literal_escaping(tmp_path: Path) -> Non
 
 
 def test_fallback_text_and_blank_paragraph() -> None:
-    para = SimpleNamespace(text="[literal] &copy;", runs=[], style=None)
+    para = DocxParagraph([("[literal] &copy;", False, False)])
     tokens = MarkdownIt().parse(_para_to_md(para))
     assert "".join(c.content for c in tokens[1].children or []) == para.text
     assert all(c.type == "text" for c in tokens[1].children or [])
-    assert _para_to_md(SimpleNamespace(text="  ", runs=[], style=None)) == ""
+    assert _para_to_md(DocxParagraph([("  ", False, False)])) == ""
 
 
 def test_literal_paragraphs_around_table_keep_rendered_blocks(tmp_path: Path) -> None:

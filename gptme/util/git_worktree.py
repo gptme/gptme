@@ -11,7 +11,7 @@ import subprocess
 import uuid
 from pathlib import Path
 
-from .git_cmd import GIT_CMD, git_inspect_cmd
+from .git_cmd import GIT_CMD, git_inspect_cmd, git_inspect_env
 
 logger = logging.getLogger(__name__)
 
@@ -33,19 +33,10 @@ def has_changes(worktree_path: Path) -> bool:
         for a clean worktree with a known branch-creation baseline. This does
         not change cleanup's directory-removal policy or recover dirty files.
     """
+    # 1. Uncommitted changes (staged or unstaged)
+    if has_uncommitted_changes(worktree_path):
+        return True
     try:
-        # 1. Uncommitted changes (staged or unstaged)
-        result = subprocess.run(
-            [*git_inspect_cmd(), "status", "--porcelain", "--untracked-files=all"],
-            cwd=worktree_path,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=10,
-        )
-        if result.returncode != 0 or result.stdout:
-            return True
-
         # 2. Committed changes: find commits in the worktree branch that are
         # not reachable from the commit the branch was created at (initial
         # entry in the branch's reflog).
@@ -59,6 +50,7 @@ def has_changes(worktree_path: Path) -> bool:
             text=True,
             check=False,
             timeout=10,
+            env=git_inspect_env(),
         )
         if branch_r.returncode != 0:
             return True
@@ -80,6 +72,7 @@ def has_changes(worktree_path: Path) -> bool:
             text=True,
             check=False,
             timeout=10,
+            env=git_inspect_env(),
         )
         if reflog_r.returncode != 0:
             return True
@@ -96,6 +89,7 @@ def has_changes(worktree_path: Path) -> bool:
             text=True,
             check=False,
             timeout=10,
+            env=git_inspect_env(),
         )
         if ahead_r.returncode != 0:
             return True
@@ -108,25 +102,57 @@ def has_changes(worktree_path: Path) -> bool:
         return True
 
 
+def _has_files(directory: Path) -> bool:
+    try:
+        return any(directory.iterdir())
+    except FileNotFoundError:
+        return False  # left out by a sparse checkout
+
+
 def has_uncommitted_changes(worktree_path: Path) -> bool:
     """Return True if the worktree has staged/unstaged/untracked files.
 
     Unlike :func:`has_changes` this ignores commits: committed work survives
     removal of the directory on the preserved branch, uncommitted files do not.
-    Errs towards True when git cannot answer.
+    Errs towards True when git cannot answer, and for every worktree with files
+    in a submodule: git is not allowed to look in there (see git_inspect_cmd).
     """
     try:
         result = subprocess.run(
-            [*git_inspect_cmd(), "status", "--porcelain", "--untracked-files=all"],
+            [
+                *git_inspect_cmd(worktree_path),
+                "status",
+                "--porcelain",
+                "--untracked-files=all",
+                "--ignore-submodules=dirty",
+            ],
+            env=git_inspect_env(),
             cwd=worktree_path,
             capture_output=True,
             text=True,
             check=False,
             timeout=10,
         )
+        if result.returncode != 0 or result.stdout:
+            return True
+        index = subprocess.run(
+            [*git_inspect_cmd(), "ls-files", "--stage", "-z"],
+            env=git_inspect_env(),
+            cwd=worktree_path,
+            capture_output=True,
+            encoding="utf-8",
+            errors="surrogateescape",
+            check=False,
+            timeout=10,
+        )
+        # Mode 160000 is a submodule.  `git worktree add` leaves it empty.
+        return index.returncode != 0 or any(
+            _has_files(worktree_path / entry.split("\t", 1)[1])
+            for entry in index.stdout.split("\0")
+            if entry.startswith("160000 ")
+        )
     except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
         return True
-    return result.returncode != 0 or bool(result.stdout)
 
 
 def worktree_is_clean(worktree_path: Path) -> bool:
@@ -156,6 +182,7 @@ def get_git_root(path: Path | None = None) -> Path | None:
             text=True,
             cwd=path or Path.cwd(),
             timeout=10,
+            env=git_inspect_env(),
         )
         if result.returncode == 0:
             return Path(result.stdout.strip())
@@ -173,6 +200,7 @@ def _worktree_branch_marker(worktree_path: Path) -> Path:
         text=True,
         check=True,
         timeout=10,
+        env=git_inspect_env(),
     )
     return Path(result.stdout.strip()) / "gptme-created-branch"
 
@@ -266,7 +294,22 @@ def cleanup_worktree(
 
     # Try to find repo_path if not given
     if repo_path is None:
-        repo_path = get_git_root(worktree_path)
+        try:
+            common = subprocess.run(
+                [*git_inspect_cmd(), "rev-parse", "--git-common-dir"],
+                cwd=worktree_path,
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=10,
+                env=git_inspect_env(),
+            ).stdout.strip()
+            common_path = (worktree_path / common).resolve()
+            repo_path = (
+                common_path.parent if common_path.name == ".git" else common_path
+            )
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
+            repo_path = get_git_root(worktree_path)
 
     # Smart cleanup: preserve the branch when the worktree has local changes.
     # The working-tree directory is always removed; only the branch ref is kept.
@@ -335,7 +378,7 @@ def cleanup_worktree(
                 text=True,
                 timeout=10,
             )
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
             pass
     else:
         # No repo_path — just remove the directory

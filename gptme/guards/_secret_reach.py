@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 
-from ._credential_output import _unwrap
+from ._credential_output import _SHELLS, _command_string, _unwrap
 from ._credential_words import _split_words, argument_word
 
 _LIMIT = 256
@@ -805,6 +805,29 @@ def _grep_may_print_values(grep: _Grep | None) -> bool:
     return not (set(grep.flags) & set("qlLc"))
 
 
+def _env_value_lines(lines: list[str]) -> list[str]:
+    """Lines of an env file that carry a value, incl. those of a quoted multiline one."""
+    kept: list[str] = []
+    quote = ""  # the quote a value opened on an earlier line
+    for line in lines:
+        if quote:
+            kept.append(line)
+            rest = line
+        elif "=" in line and not line.lstrip().startswith("#"):
+            kept.append(line)
+            value = line.partition("=")[2].lstrip()
+            if value[:1] not in ("'", '"'):
+                continue
+            quote, rest = value[0], value[1:]
+        else:
+            continue
+        if quote == '"':
+            rest = re.sub(r"\\.", "", rest)
+        if quote in rest:
+            quote = ""
+    return kept
+
+
 def _matches_values(grep: _Grep, path: str) -> bool:
     if set(grep.flags) & set("qlLc"):
         return False
@@ -824,9 +847,7 @@ def _matches_values(grep: _Grep, path: str) -> bool:
     if grep.crlf and "z" not in grep.flags:
         lines = [line.removesuffix("\r") for line in lines]
     if Path(path).name.startswith(".env") and not set(grep.flags) & {"C", "z"}:
-        lines = [
-            line for line in lines if "=" in line and not line.lstrip().startswith("#")
-        ]
+        lines = _env_value_lines(lines)
     # Smart case is selected for the entire pattern set, not each alternative.
     ignore_case = "i" in grep.flags or (
         "S" in grep.flags
@@ -995,9 +1016,17 @@ def find_secret_reach(
             # would any secret operand beside the word that defeated the split.
             return (node.text or b"").decode(errors="replace")
         words = _unwrap(raw_words)
-        if not words or Path(words[0]).name not in _READERS:
+        if not words:
             continue
         name = Path(words[0]).name
+        if name in _SHELLS:
+            # `bash -c 'cat .env'`: the script is judged like the outer command.
+            # Each nested script is shorter than its parent, so this ends.
+            if script := _command_string(words[1:], wrapper=name):
+                pending.append(_parse_bash(script.encode()))
+            continue
+        if name not in _READERS:
+            continue
         grep = (
             _parse_grep(words[1:], ripgrep=name == "rg", node=node, workspace=workspace)
             if name in {"grep", "egrep", "fgrep", "rg"}

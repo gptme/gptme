@@ -31,7 +31,14 @@ LOCK_FILENAME = ".prompt-queue.lock"
 
 
 class PromptQueueError(ValueError):
-    """A prompt cannot be queued as written (e.g. it is not valid UTF-8)."""
+    """A prompt cannot be queued as written (e.g. it is not valid UTF-8).
+
+    ``parked`` counts the valid prompts of a rejected batch that were saved.
+    """
+
+    def __init__(self, message: str, *, parked: int = 0) -> None:
+        super().__init__(message)
+        self.parked = parked
 
 
 def get_prompt_queue_path(logdir: Path) -> Path:
@@ -52,7 +59,7 @@ def _prompt_queue_lock(logdir: Path) -> Iterator[None]:
         if not logdir.is_dir():
             raise FileNotFoundError(f"Conversation no longer exists: {logdir}")
         lock_path = _get_prompt_queue_lock_path(logdir)
-        with lock_path.open("a+") as fd:
+        with lock_path.open("a+", encoding="utf-8") as fd:
             if fcntl is not None:
                 fcntl.flock(fd, fcntl.LOCK_EX)
             try:
@@ -164,9 +171,25 @@ def requeue_prompts(
         # Same typed rejection as queue_prompt so HTTP callers get 400, not 500.
         raise PromptQueueError(
             f"Prompt content is not encodable as UTF-8 ({rejected} of "
-            f"{len(records)} rejected, {len(deliverable)} parked): {first_error}"
+            f"{len(records)} rejected, {len(deliverable)} parked): {first_error}",
+            parked=len(deliverable),
         ) from first_error
     return len(records)
+
+
+def park_prompts(logdir: Path, messages: list[Message], *, prepend: bool = True) -> int:
+    """``requeue_prompts`` for the chat loop, which has no caller to reject to.
+
+    Encodable prompts are parked as usual; unencodable ones are reported and
+    dropped, since no later write could encode them either. Returns the number
+    parked. The caller must clear its in-memory copies whenever this returns:
+    keeping them would run the parked prompts again once the queue is drained.
+    """
+    try:
+        return requeue_prompts(logdir, messages, prepend=prepend)
+    except PromptQueueError as error:
+        logger.error("Dropped queued prompt(s): %s", error)
+        return error.parked
 
 
 def _write_parked_lines(
@@ -179,7 +202,7 @@ def _write_parked_lines(
                 line
                 for line in queue_path.read_text(
                     encoding="utf-8", errors="surrogateescape"
-                ).splitlines()
+                ).split("\n")
                 if line.strip()
             ]
         lines = new_lines + existing if prepend else existing + new_lines
@@ -398,9 +421,11 @@ def _drain_prompts(
         if not queue_path.exists():
             return []
 
-        lines = queue_path.read_text(
-            encoding="utf-8", errors="surrogateescape"
-        ).splitlines()
+        # JSONL: str.splitlines() would also split on U+2028/U+2029/U+0085,
+        # which are valid unescaped inside JSON strings.
+        lines = queue_path.read_text(encoding="utf-8", errors="surrogateescape").split(
+            "\n"
+        )
         drained: list[Message] = []
         remaining: list[str] = []
         for line in lines:

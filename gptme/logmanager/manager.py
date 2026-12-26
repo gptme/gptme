@@ -4,6 +4,7 @@ Log is an immutable wrapper around a list of Messages with JSON serialization.
 LogManager handles conversation persistence, branching, views, and file locking.
 """
 
+import atexit
 import errno
 import hashlib
 import importlib
@@ -15,6 +16,7 @@ import stat
 import textwrap
 import threading
 import time
+import weakref
 from typing import Any
 
 try:
@@ -47,6 +49,7 @@ from typing import (
 
 from dateutil.parser import isoparse
 from rich import print
+from rich.markup import escape
 
 from ..config import ChatConfig
 from ..dirs import get_logs_dir
@@ -61,11 +64,13 @@ from ..tools import ToolUse
 from ..util.content import is_message_command
 from ..util.context import enrich_messages_with_context
 from ..util.conversation_ids import conversation_id_error, validate_conversation_id
+from ..util.env_flag import env_flag
 from ..util.generate_name import display_name_from_id
 from ..util.reduce import (
     _drop_orphaned_tool_pairs,
     limit_log,
 )
+from ..util.terminal import strip_escape_sequences
 from ..util.uri import URI
 from . import eventlog
 from .durability import existing_parent, sync_directories, sync_directory
@@ -120,6 +125,17 @@ def _reset_lock_owners_after_fork() -> None:
 if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_reset_lock_owners_after_fork)
 
+# Managers to unlock at exit. Weak on purpose: an exit callback per manager
+# would keep each one, its whole log and its lock alive until the process ends.
+_lock_holders: "weakref.WeakSet[LogManager]" = weakref.WeakSet()
+
+
+@atexit.register
+def _release_locks_at_exit() -> None:
+    for manager in list(_lock_holders):
+        manager._release_lock()
+
+
 # Field names accepted by Message.__init__, used to drop unknown keys when
 # reading stored logs (forward-compatibility with logs from newer versions).
 _MESSAGE_FIELD_NAMES = frozenset(
@@ -127,6 +143,21 @@ _MESSAGE_FIELD_NAMES = frozenset(
     for f in fields(Message)
     if f.name not in ("unknown_fields", "_unknown_fields_content")
 )
+
+
+def workspace_for_logdir(logdir: Path) -> Path:
+    """Workspace of the conversation in *logdir*, read without loading its log."""
+    ws = logdir / "workspace"
+    if ws.is_symlink() or ws.exists():
+        return ws.resolve()
+    # Fallback: if symlink creation failed (e.g. Windows without symlink privileges),
+    # retrieve the canonical workspace from the saved chat config.
+    try:
+        from ..config.chat import ChatConfig
+
+        return ChatConfig.from_logdir(logdir).workspace
+    except Exception:
+        return ws.resolve()
 
 
 def conversation_name_error(value: str) -> str | None:
@@ -311,7 +342,7 @@ def _disk_snapshot(
         return merged
     disk = [
         msg
-        for line in raw.decode("utf-8", "replace").splitlines()
+        for line in raw.decode("utf-8", "replace").split("\n")
         if (msg := _parse_jsonl_message(line, target, mtime)) is not None
     ]
     if len(disk) != len(merged.messages):
@@ -1511,18 +1542,13 @@ def _is_backup_branch(name: str, branches: Iterable[str]) -> bool:
     return False
 
 
-def _legacy_alias_hash(file_hashes: dict[str, str], key: str) -> str | None:
-    """Return a hash stored under another spelling of the attachment at ``key``."""
-    for path, digest in file_hashes.items():
-        if path != key and attachment_hash_key(Path(path)) == key:
-            return digest
-    return None
-
-
-def _has_unclaimed_attachment(
+def _legacy_alias_hashes(
     files: list[Path | URI], file_hashes: dict[str, str]
-) -> bool:
-    """True if a local attachment has neither its own hash nor a legacy alias.
+) -> dict[str, str]:
+    """Map attachments to a hash stored under another spelling of their path.
+
+    Empty if a local attachment has neither its own hash nor a legacy alias.
+    Resolves each stored path once: a message can carry hundreds of files.
 
     A legacy log keeps one attach-time hash per file. An alias is matched by
     resolving it *today*, so a retargeted symlink can point at another attached
@@ -1531,10 +1557,21 @@ def _has_unclaimed_attachment(
     Missing or inaccessible attachments still count: they may have owned an
     alias when attached, regardless of whether they can be snapshotted today.
     """
-    keys = {attachment_hash_key(Path(path)) for path in file_hashes}
-    return any(
-        not isinstance(f, URI) and attachment_hash_key(f) not in keys for f in files
-    )
+    keys = {path: attachment_hash_key(Path(path)) for path in file_hashes}
+    claimed = set(keys.values())
+    if any(
+        not isinstance(f, URI) and attachment_hash_key(f) not in claimed for f in files
+    ):
+        return {}
+    aliases: dict[str, str] = {}
+    for path, key in keys.items():
+        if path != key:
+            aliases.setdefault(key, file_hashes[path])
+    return aliases
+
+
+class ConversationLockedError(RuntimeError):
+    """Another process holds the conversation's writer lock."""
 
 
 class LogManager:
@@ -1549,6 +1586,8 @@ class LogManager:
     _lock_fd: FileIO | None = None
     _windows_lock_key: Path | None = None
     _tmpdir: TemporaryDirectory | None = None  # Store to prevent premature GC
+    # What the last /undo left: until that changes, the next message is the user's
+    undone_to: list[Message] | None = None
 
     @classmethod
     def get_current_log(cls) -> "LogManager | None":
@@ -1619,10 +1658,7 @@ class LogManager:
             )
             with gate:
                 self.logdir.mkdir(parents=True, exist_ok=True)
-                self._lockfile = self.logdir / ".lock"
-                self._lockfile.touch(exist_ok=True)
-                self._lock_fd = FileIO(self._lockfile, "r+")
-                self._acquire_lock()
+                self._open_lock()
         else:
             self.logdir.mkdir(parents=True, exist_ok=True)
 
@@ -1705,6 +1741,13 @@ class LogManager:
         # lock acquisition must leave the caller's current log untouched.
         _current_log_var.set(self)
 
+    def _open_lock(self) -> None:
+        """Take the lifetime lock. Caller holds the lifecycle gate."""
+        self._lockfile = self.logdir / ".lock"
+        self._lockfile.touch(exist_ok=True)
+        self._lock_fd = FileIO(self._lockfile, "r+")
+        self._acquire_lock()
+
     def _acquire_lock_fd(self) -> bool:
         """Acquire the OS lock and record ownership; false means same-process reuse."""
         assert self._lock_fd is not None, "_acquire_lock_fd called without open fd"
@@ -1747,16 +1790,20 @@ class LogManager:
 
         Uses fcntl on Unix, msvcrt on Windows.
         """
-        import atexit
-
         assert self._lock_fd is not None, "_acquire_lock called without open fd"
 
         try:
             reused = not self._acquire_lock_fd()
-            atexit.register(self._release_lock)
+            _lock_holders.add(self)
             if reused:
                 return
-        except (BlockingIOError, OSError, PermissionError):
+        except (BlockingIOError, OSError, PermissionError) as e:
+            if e.errno in (errno.ENOSPC, errno.EDQUOT):
+                # We hold the lock but can't write our PID: the disk is full,
+                # and no other instance is involved.
+                self._lock_fd.close()
+                self._lock_fd = None
+                raise
             # Lock is held - check if it's us or another process
             lock_pid = self._read_lock_pid()
 
@@ -1773,11 +1820,11 @@ class LogManager:
                         self._acquire_lock_fd()
                     except (BlockingIOError, OSError, PermissionError):
                         continue
-                    atexit.register(self._release_lock)
+                    _lock_holders.add(self)
                     return
                 self._lock_fd.close()
                 self._lock_fd = None
-                raise RuntimeError(
+                raise ConversationLockedError(
                     f"Another gptme instance is using {self.logdir}"
                 ) from None
 
@@ -1788,7 +1835,7 @@ class LogManager:
                     # Process is alive - can't acquire lock
                     self._lock_fd.close()
                     self._lock_fd = None
-                    raise RuntimeError(
+                    raise ConversationLockedError(
                         f"Another gptme instance (PID {lock_pid}) is using "
                         f"{self.logdir}"
                     )
@@ -1802,7 +1849,7 @@ class LogManager:
                     self._lock_fd = FileIO(self._lockfile, "r+")
                     # Retry lock acquisition
                     reused = not self._acquire_lock_fd()
-                    atexit.register(self._release_lock)
+                    _lock_holders.add(self)
                     if reused:
                         return
                     return
@@ -1810,7 +1857,7 @@ class LogManager:
             # Could not read PID - fail with generic message
             self._lock_fd.close()
             self._lock_fd = None
-            raise RuntimeError(
+            raise ConversationLockedError(
                 f"Another gptme instance is using {self.logdir}"
             ) from None
 
@@ -1842,7 +1889,7 @@ class LogManager:
     def _read_lock_pid(self) -> int | None:
         """Read PID from lock file, or None if unreadable."""
         try:
-            with open(self._lockfile) as f:
+            with open(self._lockfile, encoding="utf-8") as f:
                 lock_pid_str = f.read().strip()
                 if lock_pid_str.isdigit():
                     return int(lock_pid_str)
@@ -1907,17 +1954,7 @@ class LogManager:
     @property
     def workspace(self) -> Path:
         """Path to workspace directory (resolves symlink if exists)."""
-        ws = self.logdir / "workspace"
-        if ws.is_symlink() or ws.exists():
-            return ws.resolve()
-        # Fallback: if symlink creation failed (e.g. Windows without symlink privileges),
-        # retrieve the canonical workspace from the saved chat config.
-        try:
-            from ..config.chat import ChatConfig
-
-            return ChatConfig.from_logdir(self.logdir).workspace
-        except Exception:
-            return ws.resolve()
+        return workspace_for_logdir(self.logdir)
 
     @property
     def log(self) -> Log:
@@ -2027,6 +2064,8 @@ class LogManager:
         self._require_writable_transcript()
         # Store files by content hash and update message with hashes
         msg = self._store_message_files(msg)
+        if msg.role == "assistant":
+            self.undone_to = None
 
         # If on a view branch, dual-write to both its branch AND view
         if self.current_view and self.current_view in self._views:
@@ -2074,8 +2113,10 @@ class LogManager:
 
         file_hashes = dict(msg.file_hashes)  # Start with existing hashes
         # Judged on the hashes as loaded: the loop adds snapshots as it goes.
-        trust_aliases = preserve_existing and not _has_unclaimed_attachment(
-            msg.files, msg.file_hashes
+        aliases = (
+            _legacy_alias_hashes(msg.files, msg.file_hashes)
+            if preserve_existing
+            else {}
         )
         for filepath in msg.files:
             # Skip URIs - they can't be stored locally
@@ -2083,16 +2124,15 @@ class LogManager:
                 continue
             try:
                 key = attachment_hash_key(filepath)
-                if trust_aliases:
-                    # Before #5991 the attach-time hash was keyed by the path
-                    # as typed, so a reload missed it and snapshotted the
-                    # file's current content under the resolved key. That
-                    # alias is the version the user attached: adopt it.
-                    alias_hash = _legacy_alias_hash(file_hashes, key)
-                    if alias_hash and get_stored_path(
-                        self.logdir, alias_hash, filepath.suffix
-                    ):
-                        file_hashes[key] = alias_hash
+                # Before #5991 the attach-time hash was keyed by the path as
+                # typed, so a reload missed it and snapshotted the file's
+                # current content under the resolved key. That alias is the
+                # version the user attached: adopt it.
+                alias_hash = aliases.get(key)
+                if alias_hash and get_stored_path(
+                    self.logdir, alias_hash, filepath.suffix
+                ):
+                    file_hashes[key] = alias_hash
                 existing_hash = file_hashes.get(key)
                 if (
                     preserve_existing
@@ -2309,6 +2349,7 @@ class LogManager:
             return None
         trace_path = self.logdir / self._TRACE_FILENAME
         with NamedTemporaryFile(
+            encoding="utf-8",
             mode="w",
             dir=self.logdir,
             prefix=f".{self._TRACE_FILENAME}.",
@@ -2337,7 +2378,7 @@ class LogManager:
         if not trace_path.exists():
             return None
         try:
-            data = json.loads(trace_path.read_text())
+            data = json.loads(trace_path.read_text(encoding="utf-8"))
             return ModelSelectionTrace.from_dict(data)
         except (json.JSONDecodeError, ValueError):
             logger.warning(
@@ -2762,9 +2803,15 @@ class LogManager:
             undid = updated[-1]
             updated = updated.pop()
             if not quiet:
-                print(
-                    f"[red]  {undid.role}: {textwrap.shorten(undid.content.strip(), width=50, placeholder='...')}[/]",
+                # The model's or a tool's text: no sequence or markup of its own.
+                start = escape(
+                    textwrap.shorten(
+                        strip_escape_sequences(undid.content),
+                        width=50,
+                        placeholder="...",
+                    )
                 )
+                print(f"[red]  {undid.role}: {start}[/]")
             peek = updated[-1] if updated else None
         self._reconcile_branch_history(previous, updated)
         self.log = self._mark_deleted_acp_prompts(previous, updated)
@@ -3129,7 +3176,9 @@ class LogManager:
             self.logdir,
             logsdir / name,
             symlinks=True,
-            ignore=lambda d, _: [".lock"] if Path(d) == self.logdir else [],
+            ignore=lambda d, _: (
+                [".lock", "file-history"] if Path(d) == self.logdir else []
+            ),
         )
         self.logdir = logsdir / name
         self._sync_root = sync_root
@@ -3537,7 +3586,7 @@ def prepare_messages(
 
     # Evidence replay: re-inject relevant earlier messages lost to compaction.
     # Enabled with GPTME_EVIDENCE_REPLAY=1. Only activates when logdir is known.
-    if os.environ.get("GPTME_EVIDENCE_REPLAY") and logdir is not None:
+    if env_flag("GPTME_EVIDENCE_REPLAY") and logdir is not None:
         master_logfile = logdir / "conversation.jsonl"
         if master_logfile.exists():
             from ..util.replay import inject_relevant_evidence  # fmt: skip
@@ -3720,6 +3769,14 @@ def _parse_jsonl_message(
     return None
 
 
+def _parse_iso_timestamp(value: str) -> datetime:
+    # fromisoformat is much faster; dateutil covers the forms it rejects
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return isoparse(value)
+
+
 def _message_from_json_line(line: str, path: PathLike, file_mtime: datetime) -> Message:
     from ..util.uri import parse_file_reference
 
@@ -3733,7 +3790,7 @@ def _message_from_json_line(line: str, path: PathLike, file_mtime: datetime) -> 
     files = [parse_file_reference(f) for f in json_data.pop("files", [])]
     file_hashes = json_data.pop("file_hashes", {})
     if "timestamp" in json_data:
-        json_data["timestamp"] = isoparse(json_data["timestamp"])
+        json_data["timestamp"] = _parse_iso_timestamp(json_data["timestamp"])
     else:
         # Old messages lack timestamps; use file mtime instead of
         # datetime.now() (the Message default) to avoid making old
@@ -3741,7 +3798,7 @@ def _message_from_json_line(line: str, path: PathLike, file_mtime: datetime) -> 
         json_data["timestamp"] = file_mtime
     # Migrate flat metadata format to nested usage format
     if json_data.get("metadata"):
-        json_data["metadata"] = _migrate_metadata(json_data["metadata"])
+        json_data["metadata"] = _migrate_metadata(json_data["metadata"], from_json=True)
     # Set aside unknown keys so logs written by a newer gptme version (with
     # message fields this version doesn't know about) stay readable instead of
     # crashing the whole read with a TypeError. They are written back by

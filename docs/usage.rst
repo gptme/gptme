@@ -29,11 +29,20 @@ directories attach a bounded file listing, not every file's contents.
 
     gptme 'review this' @src/main.py @README.md
     gptme 'what do you see?' @image.png
-    gptme 'summarize this' '`@my notes.txt`'
+    gptme 'how much do I pay in total?' @invoice-1.pdf @invoice-2.pdf
+    gptme 'summarize this' '@my notes.txt'
 
-Inside a chat, use the same backtick-wrapped reference for names with spaces:
-```@my notes.txt```. Shell single quotes in the example preserve the backticks
-literally. Clipboard image paste in the CLI inserts an explicit attachment.
+On the command line, quote a name with spaces as for any other command, or let
+the shell complete it.
+
+PDF, Word, Excel and PowerPoint files (and their OpenDocument twins) are
+attached as their text: a PDF by page, a spreadsheet by sheet with dates shown
+as dates, a presentation by slide. Nothing extra needs installing. A scanned PDF
+has no text layer; gptme says so instead of sending an empty page. The ``read``
+tool reads the same files the same way.
+
+Inside a chat, wrap the reference in backticks: ```@my notes.txt```. Clipboard
+image paste in the CLI inserts an explicit attachment.
 Ordinary pasted text follows the same rules as typed text.
 
 The CLI, TUI, queued prompts, and in-turn steering share this policy.
@@ -214,15 +223,15 @@ You can ask the assistant to create new files or modify existing ones:
 Making Changes
 ^^^^^^^^^^^^^^
 
-You can start chats and request changes directly from the command line. The contents of any mentioned text files will be included as context, and the assistant will generate patches to apply the requested changes:
+You can start chats and request changes directly from the command line. Attach the file with ``@`` to include its contents as context, and the assistant will generate patches to apply the requested changes:
 
 .. code-block:: bash
 
-   gptme 'make improvements to life.py so dead cells fade out over time'
+   gptme 'make improvements to @life.py so dead cells fade out over time'
 
 .. chat::
 
-   User: make improvements to life.py so dead cells fade out over time
+   User: make improvements to @life.py so dead cells fade out over time
    ```life.py
    ...
    ```
@@ -357,7 +366,8 @@ Machine-readable output
 
 Pair ``--non-interactive`` with ``--output-format json`` when stdout needs to
 be consumed by another program. In JSON mode, gptme emits one JSON object per
-line on stdout (JSONL):
+line on stdout (JSONL). Everything else, such as the live output of a command,
+goes to stderr:
 
 .. code-block:: bash
 

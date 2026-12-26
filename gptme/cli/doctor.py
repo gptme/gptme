@@ -51,6 +51,7 @@ from ..util.install import (
     get_extras_install_command,
     get_upgrade_command,
 )
+from ..util.stdio import allow_unencodable_stdout
 
 # NOTE: gptme.llm (providers/models/validate) is imported inside the checks that
 # need it: it costs ~100+ ms and `gptme-doctor --help` does not use it.
@@ -244,7 +245,7 @@ def _oauth_token_expiry(provider: str) -> tuple[float | None, bool]:
         if not path.exists():
             continue
         try:
-            data = json.loads(path.read_text())
+            data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         entries = [data]
@@ -279,6 +280,8 @@ def _check_api_keys(verbose: bool = False) -> list[CheckResult]:
     }
 
     for provider in PROVIDERS:
+        if provider == "mock":
+            continue  # offline, there is nothing to configure
         # Handle OAuth-based providers separately
         if provider in OAUTH_PROVIDERS:
             if provider in available_provider_map:
@@ -645,6 +648,32 @@ def _model_override_blocking_repair() -> str | None:
     return _model_source_label(source)
 
 
+def _gh_has_login(gh_path: str) -> bool:
+    """Whether gh has a stored login or token.
+
+    ``gh auth token`` only exists since gh 2.17 and asks for github.com, so a
+    nonzero exit is checked again with ``gh auth status`` (an older gh, or a
+    login for a GitHub Enterprise host only). That one also fails when it can't
+    reach GitHub, so its words decide and not its exit code.
+    """
+    for args in (["auth", "token"], ["auth", "status"]):
+        try:
+            result = subprocess.run(
+                [gh_path, *args],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+                timeout=5,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return True  # can't tell; don't report a missing login
+        if result.returncode == 0:
+            return True
+    return "not logged in" not in (result.stdout or "")
+
+
 def _check_tools(verbose: bool = False) -> list[CheckResult]:
     """Check required and optional tool dependencies."""
     results = []
@@ -694,7 +723,7 @@ def _check_tools(verbose: bool = False) -> list[CheckResult]:
         (
             "vips",
             "libvips - fast image processing, PDF rasterization fallback for browser tool",
-            "Install with: sudo apt install libvips-tools  or  brew install vips",
+            "Install from https://www.libvips.org/install.html (Debian/Ubuntu: libvips-tools, macOS: brew install vips)",
         ),
         ("rg", "ripgrep - fast file searching", None),
         ("ast-grep", "AST-based code search", None),
@@ -730,7 +759,17 @@ def _check_tools(verbose: bool = False) -> list[CheckResult]:
     # Check optional tools
     for tool, desc, fix_hint in optional_tools:
         path = shutil.which(tool)
-        if path:
+        if path and tool == "gh" and not _gh_has_login(path):
+            results.append(
+                CheckResult(
+                    name="Tool: gh",
+                    status=CheckStatus.WARNING,
+                    message="Installed but not logged in - GitHub integration fails",
+                    fix_hint="Run: gh auth login",
+                    details=path if verbose else None,
+                )
+            )
+        elif path:
             results.append(
                 CheckResult(
                     name=f"Tool: {tool}",
@@ -1541,7 +1580,7 @@ def _expected_playwright_browsers() -> list[str]:
     if not browsers_json.exists():
         return []
     try:
-        data = json.loads(browsers_json.read_text())
+        data = json.loads(browsers_json.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
 
@@ -2720,6 +2759,7 @@ def main(verbose: bool = False, output_json: bool = False, fix: bool = False):
         gptme-doctor --json       # Machine-readable output
         gptme-doctor --fix        # Repair config corruption and provider setup
     """
+    allow_unencodable_stdout()
     sys.exit(doctor(verbose, output_json, fix))
 
 

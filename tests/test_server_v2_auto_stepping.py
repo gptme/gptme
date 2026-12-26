@@ -626,9 +626,9 @@ def test_multi_tool_per_message(
     assert os.path.exists(ts_file_b), f"Second tool output {ts_file_b} missing"
 
     # Verify serial execution: file B timestamp >= file A
-    with open(ts_file_a) as f:
+    with open(ts_file_a, encoding="utf-8") as f:
         ts_a = int(f.read().strip())
-    with open(ts_file_b) as f:
+    with open(ts_file_b, encoding="utf-8") as f:
         ts_b = int(f.read().strip())
     assert ts_b >= ts_a, f"Tools ran out of order: ts_a={ts_a}, ts_b={ts_b}"
 
