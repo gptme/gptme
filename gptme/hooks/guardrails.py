@@ -88,6 +88,12 @@ from ..guards.secret_path import (
     _find_secret_path_in_cmd as _find_secret_path_in_cmd,
 )
 from ..guards.secret_path import (
+    _glob_may_name_secret as _glob_may_name_secret,
+)
+from ..guards.secret_path import (
+    _is_secret_basename as _is_secret_basename,
+)
+from ..guards.secret_path import (
     _is_secret_path as _is_secret_path,
 )
 from ..guards.secret_path import (
@@ -1309,11 +1315,28 @@ def _tool_block_reason(
     block_reason: str | None = None
 
     if tool_use.tool == "shell":
-        cmd = (preview or tool_use.preview_content or "").strip()
-        if cmd:
+        # Check every text that may run, not one preferred source: a Markdown
+        # call keeps its command in ``content`` while ``preview`` is a rendered
+        # (fenced) copy, so judging only the preview lets command-position rules
+        # (the secret-name glob check) miss the executed command.
+        content = getattr(tool_use, "content", None)
+        kwargs_command = (getattr(tool_use, "kwargs", None) or {}).get("command")
+        texts: list[str] = []
+        for text in (
+            content,
+            kwargs_command,
+            preview,
+            getattr(tool_use, "preview_content", None),
+        ):
+            cmd = (text or "").strip()
+            if cmd and cmd not in texts:
+                texts.append(cmd)
+        for cmd in texts:
             block_reason = _shell_text_block_reason(
                 cmd, "shell command", workspace, _shell_cwd(workspace)
             )
+            if block_reason:
+                break
 
     elif tool_use.tool == "read":
         # Not dead code: reads dispatched by ToolUse.execute() are policed at

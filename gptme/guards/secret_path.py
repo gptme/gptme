@@ -21,6 +21,7 @@ from urllib.parse import unquote, urlsplit
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+from ._bash_parse import _split_lines
 from ._secret_reach import find_secret_reach
 
 RULE = "secret-path"
@@ -290,13 +291,22 @@ def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
             continue
         return True
 
-    # Check for secret file extensions (basename only to avoid false positives)
-    basename = Path(expanded).name.lower()
+    # Secret file names (basename only to avoid false positives)
+    return _is_secret_basename(Path(expanded).name)
+
+
+def _is_secret_basename(name: str) -> bool:
+    """Whether a bare file name is a secret by name alone.
+
+    Shared with the shell allowlist (``shell_validation._token_is_sensitive``)
+    so ``cat .env`` is not auto-approved while guardrails would block it.
+    """
+    basename = name.lower()
     for ext in _SECRET_EXTENSIONS:
         if basename.endswith(ext):
             return True
     # Common literal filenames without extensions
-    if basename in ("id_rsa", "id_ecdsa", "id_ed25519", "id_dsa", "credentials"):
+    if basename in _SECRET_LITERAL_NAMES:
         return True
     # gptme's own secrets file, also next to a project's gptme.toml.
     if basename == "config.local.toml":
@@ -316,6 +326,187 @@ def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
         # underscore-separated: .env.example, .env-example and .env_sample are
         # all checked-in placeholders, not live secrets.
         return re.split(r"[._-]", basename)[-1] not in _ENV_TEMPLATE_WORDS
+    return False
+
+
+_SECRET_LITERAL_NAMES = ("id_rsa", "id_ecdsa", "id_ed25519", "id_dsa", "credentials")
+# What a secret name looks like, as globs. :func:`_globs_overlap` decides exactly
+# whether a command's glob can match one, so no wildcard spelling needs its own
+# rule. Only common ``.env`` qualifiers are listed: with any qualifier, ``*.py``
+# would prompt because it matches ``prod.env.py``.
+_ENV_QUALIFIERS = (
+    "local",
+    "production",
+    "prod",
+    "test",
+    "staging",
+    "dev",
+    "development",
+    "secret",
+)
+_SECRET_NAME_GLOBS: tuple[str, ...] = (
+    *_SECRET_LITERAL_NAMES,
+    *(f"*{ext}" for ext in _SECRET_EXTENSIONS),
+    "*.env",
+    *(f"*.env[._-]{qualifier}" for qualifier in _ENV_QUALIFIERS),
+)
+# Any qualifier (``.env.docker``) counts once the pattern itself supplies part of
+# the ``.env`` marker (``.e*docker``, ``*v.qa``).
+_ENV_ANY_QUALIFIER_GLOB = "*.env[._-]*"
+
+_TEMPLATE_TAILS = tuple(
+    f"{sep}{word}" for sep in "._-" for word in sorted(_ENV_TEMPLATE_WORDS)
+)
+# Total length after brace expansion; bounds the work on a hostile token.
+_GLOB_MAX_LENGTH = 1024
+
+# One pattern element: a set of characters, its complement, or ``*``.
+_GlobElement = tuple[str, bool] | None
+
+
+def _parse_glob(pattern: str) -> list[_GlobElement]:
+    """Split a bash glob into elements; ``None`` stands for ``*``."""
+    elements: list[_GlobElement] = []
+    for part in re.findall(r"\*+|\[[^\]]+\]|.", pattern, re.DOTALL):
+        if part[0] == "*":
+            elements.append(None)
+        elif part == "?":
+            elements.append(("", True))
+        elif part[0] == "[" and len(part) > 2:
+            negated = part[1] in "!^"
+            body = part[2:-1] if negated else part[1:-1]
+            # Secret names are ASCII, so a range is cut there; ``[a-\uffff]``
+            # would otherwise expand to 65k characters.
+            chars = re.sub(
+                r"(.)-(.)",
+                lambda m: "".join(map(chr, range(ord(m[1]), min(ord(m[2]), 127) + 1))),
+                body,
+                flags=re.DOTALL,
+            )
+            # ``_is_secret_basename`` ignores case, so ``ID_RS[A]`` counts. A
+            # negated class only excludes a letter if it excludes both cases.
+            if negated:
+                excluded = set(chars)
+                chars = "".join(
+                    c for c in excluded if {c.lower(), c.upper()} <= excluded
+                )
+            elements.append((chars.lower(), negated))
+        else:
+            elements.append((part.lower(), False))
+    return elements
+
+
+def _elements_meet(a: tuple[str, bool], b: tuple[str, bool]) -> bool:
+    """Whether some character satisfies both elements."""
+    (a_chars, a_not), (b_chars, b_not) = a, b
+    if a_not and b_not:
+        return True
+    if a_not:
+        return any(c not in a_chars for c in b_chars)
+    if b_not:
+        return any(c not in b_chars for c in a_chars)
+    return any(c in b_chars for c in a_chars)
+
+
+def _globs_overlap(
+    pattern: list[_GlobElement], name: list[_GlobElement], *, anchor_env: bool = False
+) -> bool:
+    """Whether some file name matches both ``pattern`` and ``name``.
+
+    A trailing ``*`` in ``pattern`` does not supply a dot: ``log*`` could match
+    ``log.pem``, but prompting for every prefix glob is noise (maintainer
+    review, 2026-12-23). With ``anchor_env``, ``*`` alone may not supply the
+    whole ``.env`` marker of ``name`` (``_ENV_ANY_QUALIFIER_GLOB``).
+    """
+    last = len(pattern) - 1
+    marker = range(1, 5)  # ".env" in "*.env[._-]*"
+    seen: set[tuple[int, int, bool]] = set()
+    todo = [(0, 0, not anchor_env)]
+    while todo:
+        state = todo.pop()
+        if state in seen:
+            continue
+        seen.add(state)
+        i, j, anchored = state
+        if i == len(pattern) and j == len(name):
+            if anchored:
+                return True
+            continue
+        p = pattern[i] if i < len(pattern) else None
+        n = name[j] if j < len(name) else None
+        p_star = i < len(pattern) and p is None
+        n_star = j < len(name) and n is None
+        if p_star:
+            todo.append((i + 1, j, anchored))
+        if n_star:
+            todo.append((i, j + 1, anchored))
+        if p_star and n is not None:
+            if i != last or n[1] or n[0] != ".":
+                todo.append((i, j + 1, anchored))
+        elif n_star and p is not None:
+            todo.append((i + 1, j, anchored))
+        elif p is not None and n is not None and _elements_meet(p, n):
+            todo.append((i + 1, j + 1, anchored or j in marker))
+    return False
+
+
+def _brace_expand(pattern: str, limit: int = 64) -> list[str] | None:
+    """Expand flat ``{a,b}`` groups; ``None`` if unbalanced or over ``limit``.
+
+    A range (``{a..z}``) becomes ``*``, which covers whatever it expands to.
+    """
+    out = [re.sub(r"\{[^{},]*\.\.[^{},]*\}", "*", pattern)]
+    while any("{" in p for p in out):
+        nxt: list[str] = []
+        for p in out:
+            m = re.search(r"\{([^{}]*)\}", p)
+            if m is None:
+                if "{" in p or "}" in p:
+                    return None
+                nxt.append(p)
+                continue
+            nxt.extend(p[: m.start()] + alt + p[m.end() :] for alt in m[1].split(","))
+        if len(nxt) > limit:
+            return None
+        out = nxt
+    return out
+
+
+@functools.lru_cache(maxsize=512)
+def _glob_may_name_secret(pattern: str) -> bool:
+    """Whether a slash-free glob or brace pattern can expand to a secret name.
+
+    The shell expands these after validation, so ``cat .env*`` reads ``.env``
+    even though the literal token is not a secret name. Two trade-offs keep
+    ordinary globs quiet: see :func:`_globs_overlap`.
+    """
+    if not any(char in pattern for char in "*?[{"):
+        return False
+    # Bracket forms ``_parse_glob`` cannot read (``[]n]``, ``[[:alpha:]]``,
+    # ``[.x.]``, ``[=x=]``) fail closed instead of mis-splitting.
+    if re.search(r"\[[!^]?\]|\[:|\[\.[^\]]*\.\]|\[=[^\]]*=\]", pattern):
+        return True
+    expanded = _brace_expand(pattern)
+    if expanded is None or sum(map(len, expanded)) > _GLOB_MAX_LENGTH:
+        return True
+    for alt in expanded:
+        if not any(char in alt for char in "*?["):
+            if _is_secret_basename(alt):
+                return True
+            continue
+        # Everything it matches is a template (``*.env.example``).
+        if alt.lower().endswith(_TEMPLATE_TAILS):
+            continue
+        # Maintainer review (2026-12-23): ``e*``, ``en*`` and ``env*`` ask too.
+        if re.match(r"(e|en|env)[*?\[]", alt.lower()):
+            return True
+        elements = _parse_glob(alt)
+        if any(
+            _globs_overlap(elements, _parse_glob(name)) for name in _SECRET_NAME_GLOBS
+        ) or _globs_overlap(
+            elements, _parse_glob(_ENV_ANY_QUALIFIER_GLOB), anchor_env=True
+        ):
+            return True
     return False
 
 
@@ -501,6 +692,22 @@ def _attached_short_values(word: str) -> Iterator[str]:
         yield glued
 
 
+def _command_readings(cmd: str) -> list[str]:
+    """``cmd`` as written, plus its readings with line continuations joined.
+
+    ``shlex`` keeps a backslash-newline inside the word: ``cat .env\\`` plus a
+    newline lexes to ``".env\\ncat"``, so the raw text alone hides the name. But
+    no join is right everywhere (quotes, heredocs, comments ending in a
+    backslash), so each one is scanned *in addition to* the original. A wrong
+    join can then only add a match, never hide one. ``_split_lines`` drops what
+    it takes for a comment, which the plain replacement keeps.
+    """
+    if "\\\n" not in cmd:
+        return [cmd]
+    joined = (cmd.replace("\\\n", ""), "\n".join(_split_lines(cmd)))
+    return list(dict.fromkeys((cmd, *joined)))
+
+
 @_credential_files_scoped
 def _find_secret_path_in_cmd(
     cmd: str, workspace: Path | None = None, exempt: Path | None = None
@@ -510,6 +717,16 @@ def _find_secret_path_in_cmd(
     ``workspace`` anchors relative operands; ``exempt`` (default ``workspace``)
     is the directory exempted from broad system prefixes.
     """
+    for reading in _command_readings(cmd):
+        if secret := _scan_for_secret_path(reading, workspace, exempt):
+            return secret
+    return None
+
+
+def _scan_for_secret_path(
+    cmd: str, workspace: Path | None, exempt: Path | None
+) -> str | None:
+    """Scan one reading of a command (see :func:`_command_readings`)."""
     if read := _substitution_read_secret(cmd, workspace, exempt):
         return read
 
@@ -603,6 +820,25 @@ def _find_secret_path_in_cmd(
         lambda path: _normalize_path_token(path, decode_file_uri=False),
         links_to_secret=lambda path: _spelling_links_to_secret(path, base),
         workspace=base,
+    )
+
+
+@_credential_files_scoped
+def reads_secret(cmd: str, cwd: Path | None = None) -> bool:
+    """Whether a reader in ``cmd`` reaches a secret file through its operands.
+
+    Narrower than :func:`detect`: a secret name that is only listed (``ls .env``)
+    or searched for (``grep .env src``) does not count.
+    """
+    return any(
+        find_secret_reach(
+            reading,
+            lambda path: _is_secret_path(path, cwd, cwd),
+            lambda path: _normalize_path_token(path, decode_file_uri=False),
+            links_to_secret=lambda path: _spelling_links_to_secret(path, cwd),
+            workspace=cwd,
+        )
+        for reading in _command_readings(cmd)
     )
 
 

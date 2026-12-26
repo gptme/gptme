@@ -1534,9 +1534,12 @@ class TestSensitiveArgs:
     @pytest.mark.parametrize(
         "command", ["ls *.py", "grep foo *.txt", "find . -name '*.py'"]
     )
-    def test_search_pattern_with_effective_cwd_still_allowlisted(self, command: str):
+    def test_search_pattern_with_effective_cwd_still_allowlisted(
+        self, command: str, tmp_path: Path
+    ):
         """Resolving cwd must not turn non-path glob patterns into path globs."""
-        assert is_allowlisted(command, cwd=Path("/tmp"))
+        # Not /tmp: a glob over a huge directory is not resolved, so it asks.
+        assert is_allowlisted(command, cwd=tmp_path)
 
     def test_relative_read_uses_effective_cwd(self):
         """Relative operands are resolved from the persistent shell's cwd."""
@@ -1635,6 +1638,300 @@ class TestSensitiveArgs:
         config" put the token into the conversation without a prompt.
         """
         assert not is_allowlisted(f"{reader} {path}")
+
+    @pytest.mark.parametrize("reader", ["cat", "grep KEY", "head", "tail"])
+    @pytest.mark.parametrize(
+        "path",
+        [
+            ".env",
+            "./.env",
+            "app/.env.production",
+            "prod.env.local",
+            "deploy/server.pem",
+        ],
+    )
+    def test_secret_basenames_not_allowlisted(self, reader: str, path: str):
+        """Guardrails blocks these by name, but the allowlist auto-approved them.
+
+        Both checks now share ``guards.secret_path._is_secret_basename``.
+        """
+        assert not is_allowlisted(f"{reader} {path}")
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            ".env*",
+            ".e?v",
+            ".env.*",
+            "id_rs?",
+            "id_*",
+            "server.pe?",
+            "*.pem",
+            "cred*",
+            "{.env,notes.txt}",
+            "[.]env*",
+            ".e*",
+            "*pem",
+            "*key",
+            "*env",
+            ".en*",
+            "prod*env",
+            ".[^a]nv",
+            "id_[^x]sa",
+            "deploy/.env*",
+            "*_rsa",
+            "*entials",
+            "c*ls",
+            "i*_ed25519",
+            "*sa",
+            "[w]eb.key",
+            "[S]erver.pem",
+            "ID_RS[A]",
+            "ID_RS[A-Z]",
+            ".en?",
+            ".en[v]",
+            ".e[n]v",
+            ".env?",
+            # A wildcard that spans the marker's separator expands to a live
+            # secret name: `.e*local` reads `.env.local`.
+            ".e*local",
+            ".en*local",
+            ".e*.l*al",
+            "*v.local",
+            # A literal before the wildcard can already commit it to the marker
+            # even when the suffix is unlisted: `.e*r` reads `.env`,
+            # `.e*docker` reads `.env.docker`, `.en*qa` reads `.env.qa`
+            # (maintainer review, 2026-12-23).
+            ".e*r",
+            ".e*docker",
+            ".en*qa",
+            # A wildcard can stand for the part of the name before `.env`
+            # (maintainer re-review, 2026-12-23): `*nv` reads `prod.env`,
+            # `staging*v` reads `staging.env`, `st*.local` reads
+            # `st.env.local`.
+            "*nv",
+            "*[n]v",
+            "my*nv",
+            "staging*v",
+            "s*local",
+            "st*.local",
+        ],
+    )
+    @pytest.mark.parametrize("reader", ["cat", "grep KEY"])
+    def test_secret_name_globs_not_allowlisted(self, reader: str, path: str):
+        """The shell expands these to the secret after validation (P1 review)."""
+        assert not is_allowlisted(f"{reader} {path}")
+        # Same answer when a cwd is known.
+        assert not is_allowlisted(f"cd /tmp && {reader} {path}")
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "*.py",
+            "*.md",
+            "test_*.py",
+            "README?",
+            "{a,b}.txt",
+            # A trailing wildcard only reaches a key extension by inventing the
+            # dot (`log*` -> `log.pem`); that is a false positive, while
+            # `cred*` -> `credentials` stays sensitive.
+            "log*",
+            "test_*",
+            "Cargo*.lock",
+            "src*.txt",
+        ],
+    )
+    def test_ordinary_globs_still_allowlisted(self, path: str):
+        assert is_allowlisted(f"cat {path}")
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "ls .env",
+            "ls test_*",
+            "ls *",
+            "stat .env",
+            "du .env",
+            "tree .env",
+            "which .env",
+            "type .env",
+            "echo 'edit your .env'",
+        ],
+    )
+    def test_metadata_only_commands_do_not_ask_for_secret_names(self, cmd: str):
+        """These never print file contents, so the name/glob rule is noise."""
+        assert is_allowlisted(cmd)
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "ls .env",
+            "stat .env",
+            "du .env",
+            "tree .env",
+            "echo .env",
+            "ls *.env",
+            # A virtualenv directory named .env: cd prints nothing.
+            "cd .env",
+        ],
+    )
+    def test_metadata_only_commands_with_cwd_do_not_ask(self, cmd: str, tmp_path: Path):
+        """The shell tool always passes the workspace; the joined path must not
+        bring the name rule back for a command that never prints contents."""
+        assert is_allowlisted(cmd, cwd=tmp_path)
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "tree --fromfile .env",
+            "tree --fromfile deploy/server.pem",
+            "tree --fromtabfile .env",
+            "tree --infofile .env",
+            "tree --infofile=.env",
+            # -H HTML output copies these files verbatim into the page.
+            "tree -H . --hintro=.env",
+            "tree -H . --hintro .env",
+            "tree -H . --houtro=deploy/server.pem",
+            "tree -H . --houtro prod.env.local",
+            "du --files0-from=.env",
+            "du --files0-from .env",
+        ],
+    )
+    def test_metadata_commands_that_print_a_file_ask(self, cmd: str, tmp_path: Path):
+        """These options read the file and print its lines, unlike ``tree .env``."""
+        assert not is_allowlisted(cmd)
+        assert not is_allowlisted(cmd, cwd=tmp_path)
+
+    def test_listing_from_an_ordinary_file_does_not_ask(self):
+        assert is_allowlisted("tree --fromfile listing.txt")
+
+    @pytest.mark.parametrize("cmd", ["cat .env", "wc .env", "file .env"])
+    def test_content_commands_still_ask_for_secret_names(self, cmd: str):
+        assert not is_allowlisted(cmd)
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "grep -rn .env src",
+            "grep api.key config.py",
+            "rg credentials src",
+            "grep id_rsa notes.txt",
+        ],
+    )
+    def test_unquoted_literal_search_pattern_allowlisted(self, cmd: str):
+        """A pattern word with no glob metacharacter reaches grep unchanged."""
+        assert is_allowlisted(cmd)
+
+    @pytest.mark.parametrize(
+        "cmd",
+        ["grep 'api.key' config.py", "grep -rn '\\.env' src", "grep id_rsa notes.txt"],
+    )
+    def test_search_pattern_allowlisted_with_cwd(self, cmd: str, tmp_path: Path):
+        """Production passes the workspace as cwd; patterns must still pass."""
+        (tmp_path / "src").mkdir()
+        assert is_allowlisted(cmd, cwd=tmp_path)
+
+    def test_unquoted_glob_search_pattern_still_checked(self):
+        assert not is_allowlisted("grep KEY .en* src")
+
+    def test_regex_with_spaces_not_mistaken_for_glob(self):
+        assert is_allowlisted("grep 'import .*' src.py")
+
+    @pytest.mark.parametrize(
+        "cmd",
+        ["cat 'prod '*.pe?", "cat 'my '*.pe?", "head 'prod '*.pem"],
+    )
+    def test_quoted_space_glob_not_allowlisted(self, cmd: str):
+        """A space from a quoted segment is a filename character, not a regex.
+
+        The shell concatenates ``'prod '`` with the glob, so this reads
+        ``prod server.pem``; the old whitespace guard fail-opened on it.
+        """
+        assert not is_allowlisted(cmd)
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "grep 'TODO.*' notes.txt",
+            "grep -rn 'import.*' .",
+            "rg 'error.*' src",
+            "ag 'foo.*bar' src",
+            "grep -e 'TODO.*' notes.txt",
+            "grep --regexp 'TODO.*' notes.txt",
+            'grep "TODO.*" notes.txt',
+            # Pattern text that merely looks like a secret name reads no file.
+            "grep -rn '\\.env' src",
+            "grep 'api.key' config.py",
+            "grep -e '.pem' notes.txt",
+            "grep -n -e 'TODO.*' -e 'FIXME.*' notes.txt",
+        ],
+    )
+    def test_search_pattern_not_mistaken_for_glob(self, cmd: str):
+        """A regex like ``TODO.*`` is matched by grep, never expanded to TODO.env."""
+        assert is_allowlisted(cmd)
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "grep KEY .env*",
+            "grep 'TODO.*' .env*",
+            "grep -e KEY .en?",
+            "grep -f .env* notes.txt",
+            "rg 'x.*' .e[n]v",
+            # An unquoted pattern word is glob-expanded by bash before grep runs.
+            "grep .e* notes.txt",
+            "grep .env* notes.txt",
+            "grep -e .en? notes.txt",
+            # Quoted pattern text must not exempt a same-spelled file operand.
+            "grep '.env*' .env*",
+            "grep -e '.en?' .en?",
+            "grep .env* '.env*'",
+            # Partly quoted words still glob.
+            "grep -e'.e*' notes.txt",
+            "grep .e'*' notes.txt",
+        ],
+    )
+    def test_search_file_operand_glob_still_confirmed(self, cmd: str):
+        """Only the pattern is exempt; file operands still expand to secrets."""
+        assert not is_allowlisted(cmd)
+
+    def test_glob_may_name_secret_edges(self):
+        """Direct checks of the helper's bail-outs (not reachable via a reader)."""
+        from gptme.guards.secret_path import _brace_expand, _glob_may_name_secret
+
+        assert sorted(_brace_expand("{a,b}{c,d}") or []) == ["ac", "ad", "bc", "bd"]
+        assert _brace_expand("{a,{b,c}}") == ["a", "b", "a", "c"]  # nested
+        assert _brace_expand("a{b") is None  # unbalanced
+        assert _brace_expand("{1,2,3}{1,2,3}{1,2,3}{1,2,3}", limit=8) is None
+        assert not _glob_may_name_secret("notes.txt")  # no metacharacters
+        assert _glob_may_name_secret("***")  # expands to every visible file
+        assert _glob_may_name_secret("a{b*")  # unbalanced brace: confirm
+        assert _glob_may_name_secret("????????")  # prod.env
+        assert not _glob_may_name_secret("{a,b}{c,d}??")
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            # A lone escaped quote lexes under POSIX rules only; the unquoting
+            # fallback must not drop the redirect or leave quotes on a path.
+            'cat "\\"" <~/.ssh/id_rsa',
+            'cat "\\"" "/etc/shadow"',
+        ],
+    )
+    def test_escaped_quote_does_not_hide_a_read(self, cmd: str):
+        assert not is_allowlisted(cmd)
+
+    @pytest.mark.parametrize(
+        "path", [".e[]n]v", ".en[[:alpha:]]", ".en[[.v.]]", ".en[[=v=]]", "[^]x]env"]
+    )
+    def test_unreadable_bracket_forms_confirm(self, path: str):
+        """``[]n]`` and POSIX classes are not tokenized; they fail closed."""
+        assert not is_allowlisted(f"cat {path}")
+
+    @pytest.mark.parametrize("path", [".env.example", ".envrc", "environment.md"])
+    def test_env_templates_and_lookalikes_still_allowlisted(self, path: str):
+        """Templates and .envrc are not live secrets."""
+        assert is_allowlisted(f"cat {path}")
 
     def test_git_credentials_sibling_still_allowlisted(self):
         """Prefix boundary: ~/.git-credentials-backup is not the credential file."""
@@ -2663,6 +2960,144 @@ def test_shellcheck_style_findings_are_not_shown(default_shellcheck, monkeypatch
     has_issues, should_block, message = check_with_shellcheck(cmd)
     assert has_issues and not should_block
     assert "potential issues" in message
+
+
+class TestSharedSecretCheck:
+    """Auto-approval asks the same reach check guardrails uses (gptme#6834)."""
+
+    @pytest.fixture
+    def project(self, tmp_path: Path) -> Path:
+        (tmp_path / ".env").write_text("KEY=synthetic\n")
+        (tmp_path / "src").mkdir()
+        (tmp_path / "src" / "app.py").write_text("KEY = 1\n")
+        (tmp_path / "notes.txt").write_text("KEY\n")
+        return tmp_path
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            'tree --fromfile "$FILES"',
+            'tree "--fromfile" "$FILES"',
+            'du --files0-from="$FILES"',
+            'cat <<EOF && head "$INPUT"\nplain text\nEOF',
+        ],
+    )
+    def test_unresolved_reader_words_ask(self, project: Path, cmd: str):
+        assert not is_allowlisted(cmd, cwd=project)
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "grep -r KEY .",
+            "rg -uu KEY .",
+            "rg --hidden KEY",
+            "cat ~/.config/gptme/credentials/x.json",
+            "ls ~/.config/gptme/credentials",
+            # Names that exist only once bash expands them.
+            r"cat $'\x2eenv'",
+            r"cat $'/etc/sh\x61dow'",
+            "cat $'/etc/shadow'",
+            'cat $"/etc/shadow"',
+            "cat < $'/etc/shadow'",
+            "cat $\\\n'/etc/shadow'",
+            "cat $GOOGLE_APPLICATION_CREDENTIALS",
+            'head "$SOME_FILE"',
+            "cat ${SOME_FILE}",
+            "cat < $SOME_FILE",
+            "ls; cat $SOME_FILE",
+        ],
+    )
+    def test_asks(self, project: Path, cmd: str):
+        assert not is_allowlisted(cmd, cwd=project)
+
+    @pytest.mark.parametrize("name", ["server.pem", "id_rsa", "prod.env"])
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "cat *",
+            "cat **",
+            "grep -r KEY *",
+            "cat * | sort -u",
+            "wc --files0-from *",
+        ],
+    )
+    def test_bare_star_asks_only_beside_a_secret(
+        self, project: Path, name: str, cmd: str
+    ):
+        assert is_allowlisted(cmd, cwd=project)  # ``*`` skips the hidden .env
+        (project / name).write_text("KEY=synthetic\n")
+        assert not is_allowlisted(cmd, cwd=project)
+
+    def test_bare_star_asks_beside_a_link_to_a_secret(self, project: Path):
+        (project / "readme").symlink_to(project / ".env")
+        assert not is_allowlisted("cat *", cwd=project)
+
+    def test_bare_star_asks_beside_a_file_named_like_an_option(self, project: Path):
+        (project / "-r").touch()
+        assert not is_allowlisted("grep KEY *", cwd=project)
+
+    def test_bare_star_asks_when_the_directory_is_gone(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        def gone() -> str:
+            raise FileNotFoundError
+
+        monkeypatch.setattr("os.getcwd", gone)
+        assert not is_allowlisted("cat *")
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "cat < *",
+            "cat < a.txt *",
+            "cat <a.txt -- *",
+            "cat <<E *\nbody\nE",
+            "ls && cat < *",
+            "ls | cat < *",
+            "grep -r KEY < a.txt *",
+            "du --files0-from *",
+        ],
+    )
+    def test_bare_star_the_reader_scan_misses_asks(self, project: Path, cmd: str):
+        (project / "src" / "prod.env").write_text("KEY=synthetic\n")
+        (project / "server.pem").write_text("KEY=synthetic\n")
+        assert not is_allowlisted(cmd, cwd=project)
+
+    @pytest.mark.parametrize("cmd", ["cat *", "cat * | sort -u", "cat < *"])
+    def test_bare_star_after_cd_asks(self, project: Path, cmd: str):
+        """The directory listing does not follow ``cd``."""
+        (project / "server.pem").write_text("KEY=synthetic\n")
+        assert not is_allowlisted(f"cd {project} && {cmd}", cwd=project / "src")
+        assert not is_allowlisted(f"cd ..\n{cmd}", cwd=project / "src")
+
+    def test_variable_is_not_resolved_from_our_environment(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """The persistent shell may hold another value for the same name."""
+        monkeypatch.setenv("SOME_FILE", "notes.txt")
+        assert not is_allowlisted("cat $SOME_FILE", cwd=project)
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "grep -rn KEY src",
+            "rg KEY .",  # skips hidden files, so .env is not read
+            "rg KEY",
+            "cat notes.txt",
+            "cat *.txt",
+            "ls .env",
+            "grep -rn .env src",
+            "grep '$HOME' notes.txt",
+            "grep 'KEY$' notes.txt",
+            'echo "$PATH"',
+            "cat $HOME/notes.txt",
+            "cat <<EOF\n$USER\nEOF",
+            "cat notes.txt  # was $OLD",
+            "ls ~/.config/gptme",
+        ],
+    )
+    def test_does_not_ask(self, project: Path, cmd: str):
+        assert is_allowlisted(cmd, cwd=project)
 
 
 # ── ANSI-C and locale strings ────────────────────────────────────────
