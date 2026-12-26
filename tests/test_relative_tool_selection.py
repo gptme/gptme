@@ -97,6 +97,13 @@ def test_relative_selector_shape():
     assert relative_tool_selector(["+read", "subagent"]) == "+read,subagent"
 
 
+@pytest.mark.parametrize("selection", [["-none"], ["+none"], ["+read,none"], ["-NONE"]])
+def test_relative_selector_refuses_none_like_the_parser(selection):
+    """`--tools -none` is refused; a saved or API list must not load the defaults."""
+    with pytest.raises(ValueError, match="'none' must be used alone"):
+        relative_tool_selector(selection)
+
+
 def test_canonicalize_relative_spec_paths(tmp_path, monkeypatch):
     tool_file = tmp_path / "custom_rel.py"
     tool_file.write_text("# placeholder\n")

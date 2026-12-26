@@ -70,6 +70,10 @@ def relative_tool_selector(tools: list[str] | None) -> str | None:
             "Cannot mix '+tool' (additive) and '-tool' (exclusion) syntax "
             f"in tool selection {tools!r}"
         )
+    if any(part.lstrip("+-").strip().lower() == "none" for part in parts):
+        raise ValueError(
+            f"'none' must be used alone without a '+' or '-' prefix in {tools!r}"
+        )
     # A bare entry joins an additive list, as in ``--tools +read,subagent``: the
     # web UI appends the tool a user adds to the saved ``["+read"]``. Next to an
     # exclusion it could mean either, so it is refused, as in ``--tools``.
