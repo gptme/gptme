@@ -454,6 +454,43 @@ def test_git_diff_asks_before_it_shows_a_secret(repo):
     assert shell(repo, "git diff --cached").reason is None
 
 
+def test_git_diff_asks_for_files_and_folders_named_by_hash(repo):
+    (repo / "secrets").mkdir(exist_ok=True)
+    (repo / "secrets" / "key.txt").write_text("KEY=1\n")
+    (repo / ".env").write_text("KEY=1\n")
+    git(repo, "add", "-f", ".env", "secrets")
+    git(repo, "commit", "-qm", "x")
+
+    def name(rev: str) -> str:
+        return subprocess.run(
+            ["git", "rev-parse", rev],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+
+    known, secret = name("HEAD:a.py"), name("HEAD:.env")
+    folder, head = name("HEAD:secrets"), name("HEAD")
+    git(repo, "tag", "-a", "hidden", secret, "-m", "x")
+    for command in (
+        f"git diff {known} {secret}",
+        f"git diff {known[:10]} {secret[:10]}",
+        f"git diff {known}..{secret}",
+        f"git diff {known} hidden",
+        f"git diff {head} {folder}",
+    ):
+        assert shell(repo, command).reason is None, command
+    for command in (
+        f"git diff {head}",
+        "git diff HEAD~1..HEAD~2 -- a.py",
+        "git diff --stat HEAD~1 HEAD~2",
+        "git diff --cached HEAD",
+        "git diff a.py",
+    ):
+        assert shell(repo, command).reason, command
+
+
 @pytest.mark.parametrize(
     "command",
     ["ruff format .", "ruff check --fix a.py", "black .", "uv run isort .", "go fmt"],

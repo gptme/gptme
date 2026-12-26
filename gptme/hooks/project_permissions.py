@@ -657,6 +657,9 @@ def _git_runs_nothing_else(args: list[str], root: Path, cwd: Path) -> bool:
             for arg in args[1:]
             if arg in ("--", "--cached", "--staged") or not arg.startswith("-")
         ]
+        # A file or folder named by its hash shows no name to judge it by.
+        for rev in ask("rev-parse", "--revs-only", *what).split():
+            ask("rev-parse", "--verify", rev.lstrip("^") + "^{commit}")
         # A renamed file is listed under its new name only, unless told otherwise.
         names = ask("diff", "--no-renames", "--name-only", "-z", *what).split("\0")
         return not any(_may_hold_credentials(top / n, top) for n in names if n)
