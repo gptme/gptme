@@ -16545,9 +16545,6 @@ It worked when you see this:
     ✅ Connected successfully!
     📋 Available tools (3):
 
-(gptme 0.40.0 and 0.40.1 may add "Task was destroyed but it is pending!" at the
-end. That is harmless.)
-
 Then ask something that needs it:
 
 .. code-block:: bash
@@ -23032,7 +23029,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 376,759 source lines · 576,402 test lines · generated 2026-12-26T04:24:21+00:00
+Profile: **monorepo** · 376,808 source lines · 576,508 test lines · generated 2026-12-26T04:57:01+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23087,7 +23084,7 @@ Counts exclude prose and configuration files.
 |---|---:|---:|---:|---|
 | Core | 140,672 | 11,741 | 8% | 2026-12-26 |
 | Tools | 67,820 | 0 | 0% | 2026-12-26 |
-| Web UI | 64,831 | 71,648 | 52% | 2026-12-26 |
+| Web UI | 64,880 | 71,754 | 52% | 2026-12-26 |
 | Eval | 33,467 | 153 | 0% | 2026-12-23 |
 | Server | 31,189 | 0 | 0% | 2026-12-26 |
 | LLM | 18,827 | 0 | 0% | 2026-12-26 |
@@ -23109,7 +23106,7 @@ Counts exclude prose and configuration files.
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
-| 2026-W52 | d9db6325fa | 376,759 | 576,402 | `gptme/server/api_v2.py` (6,621) |
+| 2026-W52 | 0f6f332dae | 376,808 | 576,508 | `gptme/server/api_v2.py` (6,621) |
 
 
    :parser: myst_parser.parsers.docutils_
