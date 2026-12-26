@@ -1447,12 +1447,16 @@ def test_normalize_tool_allowlist_does_not_warn_per_item():
     mock_warning.assert_not_called()
 
 
-def test_tool_descriptions_within_openai_limit():
+def test_tool_descriptions_within_openai_limit(monkeypatch):
     """All tool descriptions must fit within OpenAI's 1024-char function description limit.
 
     When using --tool-format tool, descriptions > 1024 chars cause a WARNING and
     are truncated, which can silently degrade tool quality. See #1697.
     """
+    # Functions of opt-in tools that an earlier test loaded (subagent, screenshot)
+    # stay registered and would lengthen the ipython description.
+    monkeypatch.setattr("gptme.tools.python.registered_functions", {})
+    clear_tools()
     init_tools()
     MAX_CHARS = 1024
     # Mirror the composite expression used in _spec2tool (llm_openai.py) to catch
