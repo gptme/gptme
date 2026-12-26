@@ -1342,6 +1342,11 @@ def api_conversation_rerun(conversation_id: str):
     if not session:
         return flask.jsonify({"error": f"Session not found: {session_id}"}), 404
     # Validate conversation exists before checking ownership (same as step).
+    # By its folder: a conversation can have the requested branch but no main.
+    if not (get_logs_dir() / conversation_id).is_dir():
+        return flask.jsonify(
+            {"error": f"Conversation not found: {conversation_id}"}
+        ), 404
     loaded = _load_conversation(conversation_id, branch)
     if not isinstance(loaded, LogManager):
         return loaded
