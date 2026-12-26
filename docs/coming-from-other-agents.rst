@@ -92,8 +92,9 @@ What you type by habit
      - Start gptme with ``gptme --resume`` for the last conversation in this
        directory, or ``gptme --name NAME`` for another one.
    * - ``!command``
-     - Runs that exact command with the shell tool (same as ``/shell command``).
-       Commands that change something still ask first.
+     - Runs that exact command with the shell tool. The assistant sees the output
+       but does not reply until you write something; with ``/shell command`` it
+       replies at once. Commands that change something still ask first.
    * - ``# remember this``
      - Goes to the model as text and is not kept. Put lasting rules in
        ``AGENTS.md``.

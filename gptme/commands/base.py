@@ -356,13 +356,15 @@ def handle_cmd(
     if cmd.startswith("!"):
         shell_cmd = cmd[1:].strip()
         logger.debug(f"Executing shell shortcut: {shell_cmd}")
-        yield from _run_cmd(
+        # Unlike /shell, the model sees the output but waits for the user to speak.
+        for msg in _run_cmd(
             "shell",
             shell_cmd.split(),
             f"shell {shell_cmd}",
             manager,
             from_user=from_user,
-        )
+        ):
+            yield as_command_output(msg)
         return
 
     cmd = cmd.lstrip("/")

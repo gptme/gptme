@@ -155,6 +155,8 @@ class TestBangShellShortcut:
             msgs = list(handle_cmd("!echo hi > made.txt", manager, from_user=True))
 
         assert len(msgs) == 1
+        # Kept for the model, but it must not answer before the user speaks.
+        assert (msgs[0].metadata or {}).get("command_output") is True
         assert captured == [("shell", "echo hi > made.txt", True)]
 
 
