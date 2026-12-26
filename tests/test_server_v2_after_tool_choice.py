@@ -90,14 +90,17 @@ def test_tool_result_after_choice(client, action):
     assert ("chose not to execute" in results[0]) == (action == "skip")
 
 
-def test_failed_model_lookup_does_not_stop_an_approved_tool(client):
+@pytest.mark.parametrize("action", ["auto", "confirm"])
+def test_failed_model_lookup_does_not_stop_a_tool(client, action):
     from gptme.llm.models import get_default_model, get_model
 
     client.application.config["SERVER_DEFAULT_MODEL"] = get_model("openai/gpt-4")
     used = []
 
     def probe(*a, **k):
-        used.append(getattr(get_default_model(), "full", None))
+        default = get_default_model()
+        assert default is not None
+        used.append(default)
 
     def lookup(model):
         # Fail in the tool thread only: the step resolves the model as well.
@@ -106,7 +109,9 @@ def test_failed_model_lookup_does_not_stop_an_approved_tool(client):
         return get_model(model)
 
     with mock.patch("gptme.llm.models.get_model", lookup):
-        log, _ = _tool_turn(client, "confirm", probe)
+        log, _ = _tool_turn(client, action, probe)
 
     assert any(m.call_id == "call_1" and "hi" in m.content for m in log)
-    assert used == ["anthropic/claude-sonnet-4-6"]
+    assert [m.full for m in used] == ["anthropic/claude-sonnet-4-6"]
+    # Without approval the step's own model data stays in use.
+    assert (used[0].provider == "unknown") == (action == "confirm")

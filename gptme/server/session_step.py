@@ -2998,6 +2998,7 @@ def step(
                         max_tokens=max_tokens,
                         temperature=temperature,
                         top_p=top_p,
+                        model_is_default=True,
                     )
         if first_auto_id is None and not session.pending_tools:
             # A checkpoint request is a real follow-up turn, not a status
@@ -3408,6 +3409,7 @@ def start_tool_execution(
     max_tokens: int | None = None,
     temperature: float | None = None,
     top_p: float | None = None,
+    model_is_default: bool = False,
 ) -> threading.Thread:
     """Execute a tool and handle its output.
 
@@ -3421,6 +3423,9 @@ def start_tool_execution(
     that tool execution reads from and writes to the correct branch, and so that
     the continuation step (started after all tools finish) also runs on the same
     branch.  Defaults to ``"main"`` to match the default in ``step()``.
+
+    ``model_is_default`` says that the caller's context already has ``model`` as
+    its default model, as in ``step()``, so it need not be looked up again.
     """
 
     # Capture the generation epoch at queue time, not thread-start time. If an
@@ -3494,15 +3499,9 @@ def start_tool_execution(
             # An approved tool starts from the HTTP request's context, where the
             # default is still the server's model. Hooks and compaction must use
             # the conversation's.
-            from ..llm.models import (
-                ModelMeta,
-                get_default_model,
-                get_model,
-                set_default_model,
-            )
+            if not model_is_default:
+                from ..llm.models import ModelMeta, get_model, set_default_model
 
-            current_default = get_default_model()
-            if current_default is None or current_default.full != model:
                 try:
                     model_meta = get_model(model)
                 except Exception:
