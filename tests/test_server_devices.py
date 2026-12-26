@@ -193,3 +193,19 @@ def test_removed_device_loses_the_stream_it_holds_open(monkeypatch, server_state
     # The stream ends instead of waiting for more events.
     assert b"".join(stream) is not None
     response.close()
+
+
+def test_pair_command_shows_a_code_that_pairs(data_dir):
+    from click.testing import CliRunner
+
+    from gptme.server.cli import main
+
+    result = CliRunner().invoke(main, ["pair", "--host", "192.168.1.20"])
+
+    assert result.exit_code == 0, result.output
+    link = next(line for line in result.output.splitlines() if "#pair=" in line)
+    assert "http://192.168.1.20:5700/#pair=" in link
+    code = link.split("#pair=")[1]
+    assert devices.redeem_pairing_code(code, "Phone") is not None
+    listed = CliRunner().invoke(main, ["devices"])
+    assert "Phone" in listed.output
