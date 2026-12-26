@@ -233,8 +233,10 @@ _REORDERING_RE = re.compile(
 )
 _SUBSTITUTION_RE = re.compile(r"\$\([^()]*\)|\$\{[^{}]*\}")
 _COMPOUND_END_RE = re.compile(r"\)|(?<!\S)(?:\}|fi|done|esac)(?!\S)")
+# Only an initial command is known to run: `false && set -o pipefail; ...`
+# does not enable pipefail, even though its text contains a matching set.
 _SET_PIPEFAIL_RE = re.compile(
-    r"(?:^|[;\n]|&&)[ \t]*set[ \t]+-[\w \t\-]*o[ \t]+pipefail[ \t]*(?=[;\n]|&&)"
+    r"^[ \t\n]*set[ \t]+-[\w \t\-]*o[ \t]+pipefail[ \t]*(?=[;\n]|&&)"
 )
 _OPTION_CHANGE_RE = re.compile(r"\+\w*[eo]|(?<![\w.\-])(?:shopt|eval|trap)(?![\w.\-])")
 
