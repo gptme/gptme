@@ -1,5 +1,6 @@
 import '@testing-library/jest-dom';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { ComponentProps } from 'react';
 import { observable } from '@legendapp/state';
 import { serverRegistry$ } from '@/stores/servers';
 import { TooltipProvider } from '@/components/ui/tooltip';
@@ -1311,6 +1312,78 @@ describe('Model selector (gptme#3440)', () => {
     const badge = screen.getByTestId('model-selector');
     expect(badge).toHaveTextContent('gpt-4o');
     expect(badge).toBeEnabled();
+  });
+
+  describe('while the host says the server would refuse the next message', () => {
+    const reason = 'No free credits left. They are back at 01:00.';
+    const composer = (blocked: boolean, props: Partial<ComponentProps<typeof ChatInput>>) => (
+      <EmbeddedContextProvider
+        getSendBlockedReason={(url) =>
+          blocked && url === 'http://localhost:5700' ? reason : undefined
+        }
+      >
+        <ChatInput conversationId="blocked-chat" autoFocus$={observable(false)} {...props} />
+      </EmbeddedContextProvider>
+    );
+    const textbox = () => screen.getByRole('textbox', { name: 'Chat message' });
+
+    it('says why, keeps the text, and sends again without a reload', async () => {
+      const onSend = jest.fn().mockResolvedValue(undefined);
+      const { rerender } = render(composer(true, { onSend }));
+      expect(textbox()).toHaveAccessibleDescription(expect.stringContaining(reason));
+      fireEvent.change(textbox(), { target: { value: 'and now a chart' } });
+      fireEvent.keyDown(textbox(), { key: 'Enter' });
+      expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
+      expect(screen.getByTestId('model-selector')).toBeEnabled();
+      expect(onSend).not.toHaveBeenCalled();
+      expect(textbox()).toHaveValue('and now a chart');
+
+      rerender(composer(false, { onSend }));
+      expect(screen.queryByText(reason)).not.toBeInTheDocument();
+      fireEvent.keyDown(textbox(), { key: 'Enter' });
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+      expect(onSend.mock.calls[0][0]).toBe('and now a chart');
+    });
+
+    it('holds a queued message and sends it once the block is gone', async () => {
+      const onSend = jest.fn().mockResolvedValue(undefined);
+      act(() => mockConversation$.isGenerating.set(true));
+      const { rerender } = render(composer(false, { onSend }));
+      fireEvent.change(textbox(), { target: { value: 'then the summary' } });
+      fireEvent.keyDown(textbox(), { key: 'Enter' });
+      expect(screen.getByText('Queued: then the summary')).toBeInTheDocument();
+
+      rerender(composer(true, { onSend }));
+      act(() => mockConversation$.isGenerating.set(false));
+      expect(screen.getByText('Queued: then the summary')).toBeInTheDocument();
+      expect(onSend).not.toHaveBeenCalled();
+
+      rerender(composer(false, { onSend }));
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+      expect(onSend.mock.calls[0][0]).toBe('then the summary');
+    });
+
+    it('still stops the running turn', async () => {
+      const onInterrupt = jest.fn().mockResolvedValue(undefined);
+      act(() => mockConversation$.isGenerating.set(true));
+      render(composer(true, { onSend: jest.fn(), onInterrupt }));
+      fireEvent.submit(textbox().closest('form')!);
+      await waitFor(() => expect(onInterrupt).toHaveBeenCalled());
+    });
+
+    it('leaves a conversation on another server alone', () => {
+      mockBaseUrl = 'https://remote.example.test';
+      render(composer(true, { onSend: jest.fn() }));
+      expect(screen.queryByText(reason)).not.toBeInTheDocument();
+    });
+
+    it('saves an edit but does not re-run it', () => {
+      const onEditSave = jest.fn();
+      render(composer(true, { editMode: true, value: 'edited', onChange: jest.fn(), onEditSave }));
+      expect(screen.getByRole('button', { name: 'Save & Re-run' })).toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      expect(onEditSave).toHaveBeenCalledWith('edited', [], [], false);
+    });
   });
 
   it('shows the model after an embedded host reconnects', () => {
