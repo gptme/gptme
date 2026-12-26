@@ -736,6 +736,12 @@
 </dd></dl>
 
 <dl class="std option">
+<dt class="sig sig-object std" id="cmdoption-gptme-server-serve-default-workspace">
+<span class="sig-name descname"><span class="pre">--default-workspace</span></span><span class="sig-prename descclassname"> <span class="pre">&lt;default_workspace&gt;</span></span><a class="headerlink" href="#cmdoption-gptme-server-serve-default-workspace" title="Link to this definition">#</a></dt>
+<dd><p>Default workspace for new conversations that don’t specify one, e.g. an agent’s repository on a deployment that serves that agent. Without it, new conversations get an isolated per-conversation workspace (&#64;log). An explicit client workspace, including <a class="reference external" href="mailto:'&#37;&#52;&#48;log">‘<span>&#64;</span>log</a>’, still wins. Can also be set via the GPTME_SERVER_DEFAULT_WORKSPACE environment variable.</p>
+</dd></dl>
+
+<dl class="std option">
 <dt class="sig sig-object std" id="cmdoption-gptme-server-serve-voice">
 <span class="sig-name descname"><span class="pre">--voice</span></span><span class="sig-prename descclassname"></span><a class="headerlink" href="#cmdoption-gptme-server-serve-voice" title="Link to this definition">#</a></dt>
 <dd><p>Enable realtime voice: start a gptme-voice sidecar for each realtime provider with an API key (OPENAI_API_KEY, XAI_API_KEY). Requires gptme-voice. Can also be set via GPTME_SERVER_VOICE=1.</p>
@@ -779,6 +785,14 @@
 <span class="sig-name descname"><span class="pre">GPTME_SERVER_DEFAULT_PROFILE</span></span></dt>
 <dd><blockquote>
 <div><p>Provide a default for <a class="reference internal" href="#cmdoption-gptme-server-serve-default-profile"><code class="xref std std-option docutils literal notranslate"><span class="pre">--default-profile</span></code></a></p>
+</div></blockquote>
+</dd></dl>
+
+<dl class="std envvar" id="gptme-server-serve-default-workspace-gptme-server-default-workspace">
+<dt class="sig sig-object std">
+<span class="sig-name descname"><span class="pre">GPTME_SERVER_DEFAULT_WORKSPACE</span></span></dt>
+<dd><blockquote>
+<div><p>Provide a default for <a class="reference internal" href="#cmdoption-gptme-server-serve-default-workspace"><code class="xref std std-option docutils literal notranslate"><span class="pre">--default-workspace</span></code></a></p>
 </div></blockquote>
 </dd></dl>
 
