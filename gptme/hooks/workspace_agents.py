@@ -541,7 +541,7 @@ def _get_process_cmdline(pid: int) -> list[str]:
                 text=True,
                 timeout=10,
             ).strip()
-            return shlex.split(out) if out else []
+            return _split_ps_args(out) if out else []
         except (
             subprocess.CalledProcessError,
             subprocess.TimeoutExpired,
@@ -580,6 +580,20 @@ def _get_all_pids() -> list[int]:
     if system == "Windows":
         return _get_windows_pids()
     return []
+
+
+def _split_ps_args(line: str) -> list[str]:
+    """Split the arguments ``ps`` prints without quotes.
+
+    Claude's desktop app on macOS runs from ``~/Library/Application Support/...``:
+    a program path with spaces is put together again if that file exists.
+    """
+    args = shlex.split(line)
+    if args and args[0].startswith("/") and not os.path.isfile(args[0]):
+        for end in range(2, min(len(args), 6) + 1):
+            if os.path.isfile(program := " ".join(args[:end])):
+                return [program, *args[end:]]
+    return args
 
 
 def _get_all_cmdlines() -> dict[int, list[str]] | None:
@@ -625,7 +639,7 @@ def _get_all_cmdlines() -> dict[int, list[str]] | None:
             if not sep or not pid_str.isdigit():
                 continue
             try:
-                args = shlex.split(args_str)
+                args = _split_ps_args(args_str)
             except ValueError:
                 args = [args_str]
             if args:

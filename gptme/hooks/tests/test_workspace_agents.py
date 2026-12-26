@@ -18,6 +18,7 @@ from gptme.hooks.workspace_agents import (
     _extract_flag,
     _format_agent_line,
     _format_duration,
+    _get_all_cmdlines,
     _get_all_pids,
     _get_process_cmdline,
     _get_process_cwd,
@@ -96,6 +97,26 @@ class TestDetectRuntime:
         self, cmd: list[str], runtime: str | None
     ) -> None:
         assert detect_runtime(cmd) == runtime
+
+    def test_macos_program_path_with_a_space(self, tmp_path: Path) -> None:
+        """`ps` prints no quotes; Claude's desktop app runs from such a path."""
+        program = tmp_path / "Application Support" / "Claude" / "claude"
+        program.parent.mkdir(parents=True)
+        program.touch()
+        with (
+            patch(
+                "gptme.hooks.workspace_agents.platform.system", return_value="Darwin"
+            ),
+            patch(
+                "gptme.hooks.workspace_agents.subprocess.check_output",
+                return_value=f"  12 {program} -p hi\n  13 tail -f {program}\n",
+            ),
+        ):
+            cmdlines = _get_all_cmdlines()
+        assert cmdlines is not None
+        assert cmdlines[12] == [str(program), "-p", "hi"]
+        assert detect_runtime(cmdlines[12]) == "claude-code"
+        assert detect_runtime(cmdlines[13]) is None
 
     def test_claude_code(self) -> None:
         assert detect_runtime(["claude", "-p", "do stuff"]) == "claude-code"
