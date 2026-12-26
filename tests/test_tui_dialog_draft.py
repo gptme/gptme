@@ -13,7 +13,11 @@ pytest.importorskip("textual")
 from textual import events
 from textual.widgets import Static
 
-from gptme.hooks.elicitation import ElicitationRequest
+from gptme.hooks.elicitation import (
+    ElicitationRequest,
+    ElicitationResponse,
+    FormField,
+)
 from gptme.logmanager import LogManager
 from gptme.tui.app import (
     ChatInput,
@@ -123,8 +127,10 @@ async def test_question_gets_the_keyboard_only_when_asked(app, kind):
         else:
             app.post_message(events.Paste("c"))
         await pilot.pause()
-        assert app.prompt_queue == ["add 2 x"]
-        assert composer.text == "bc"
+        # while a secret is asked for, Enter doesn't send, see below
+        queued, left = ([], "add 2 xbc") if kind == "secret" else (["add 2 x"], "bc")
+        assert app.prompt_queue == queued
+        assert composer.text == left
         assert app.screen is dialog
         answered.assert_not_called()
 
@@ -137,7 +143,7 @@ async def test_question_gets_the_keyboard_only_when_asked(app, kind):
         answered.assert_called_once()
         result = answered.call_args.args[0]
         assert (result.values if kind == "multi_choice" else result.value) == expected
-        assert composer.text == "bc"
+        assert composer.text == left
         app.generating = False
 
 
@@ -393,6 +399,81 @@ async def test_copied_secret_never_joins_the_message(app):
 
 
 @pytest.mark.asyncio
+async def test_typed_secret_is_never_sent(app):
+    """A password manager types the password and Enter, whatever has the keyboard."""
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        app.generating = True  # submissions queue
+        composer = app.query_one("#input", ChatInput)
+        history = list(composer._history)
+        await pilot.press(*"check ")
+        answered = Mock()
+        app.push_screen(
+            ElicitScreen(ElicitationRequest(type="secret", prompt="Password?")),
+            answered,
+        )
+        await pilot.pause()
+        assert "[enter] doesn't send" in _help(app)
+        await pilot.press(*"hunter2", "enter")
+        await pilot.pause()
+        assert app.prompt_queue == []
+        assert composer._history == history
+        assert composer.text == "check hunter2"  # in sight, to be removed
+        answered.assert_not_called()
+
+        await pilot.press("ctrl+w", "escape", *"hunter2", "enter")
+        await pilot.pause()
+        assert answered.call_args.args[0].value == "hunter2"
+        assert "hunter2" not in composer.text
+        app.generating = False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", DIALOGS)
+async def test_next_dialog_has_to_be_read_first(app, kind):
+    """Esc, "y" for one command must not leave the next one open to "also"."""
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        composer = app.query_one("#input", ChatInput)
+        await pilot.press(*"please ")
+        first, second = Mock(), Mock()
+        app.push_screen(ConfirmScreen(None, "ls"), first)
+        await pilot.pause()
+        await pilot.press("escape", "y")
+        await pilot.pause()
+        first.assert_called_once()
+        app.push_screen(DIALOGS[kind](), second)
+        await pilot.pause()
+        assert "you are writing" in _help(app)
+        await pilot.press(*"any")
+        assert composer.text == "please any"
+        second.assert_not_called()
+        assert not app.auto_confirm
+
+
+def test_only_later_questions_of_a_form_follow_up(app, monkeypatch):
+    asked = []
+
+    def ask(request, follow_up=False):
+        asked.append((request.prompt, follow_up))
+        return ElicitationResponse.text("x")
+
+    monkeypatch.setattr(app, "_ask_elicit", ask)
+    monkeypatch.setattr(app, "_elicit_notice", lambda message: None)
+    form = ElicitationRequest(
+        type="form",
+        prompt="Login",
+        fields=[
+            FormField(name="user", prompt="User?"),
+            FormField(name="password", prompt="Password?"),
+        ],
+    )
+    for _ in range(2):
+        app._tui_elicit_hook(form)
+    assert [follow_up for _, follow_up in asked] == [False, True, False, True]
+
+
+@pytest.mark.asyncio
 async def test_next_question_of_a_form_keeps_the_keyboard(app):
     """The password for the second question was sent as a message."""
     async with app.run_test(size=(110, 30)) as pilot:
@@ -402,14 +483,14 @@ async def test_next_question_of_a_form_keeps_the_keyboard(app):
         await pilot.press(*"draft ")
         answers = []
 
-        def ask(kind, then):
+        def ask(kind, then, follow_up=False):
             app.push_screen(
-                ElicitScreen(ElicitationRequest(type=kind, prompt="?")), then
+                ElicitScreen(ElicitationRequest(type=kind, prompt="?"), follow_up), then
             )
 
         def first(result):
             answers.append(result.value)
-            ask("secret", lambda r: answers.append(r.value))
+            ask("secret", lambda r: answers.append(r.value), follow_up=True)
 
         ask("text", first)
         await pilot.pause()

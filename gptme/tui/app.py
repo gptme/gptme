@@ -2172,6 +2172,9 @@ class DialogScreen(ModalScreen[_DialogResult]):
     drafting = False
     # Set once the user has turned from that message to the dialog.
     answering = False
+    # The next question of the same form: it keeps the keyboard if the user had
+    # turned to the one before. Anything else that opens has to be read first.
+    follow_up = False
     DRAFT_HELP = "[esc] answer   (you are writing: other keys go to your message)"
     # These keep their meaning while the user writes: scroll the question into
     # view, and interrupt.
@@ -2184,9 +2187,11 @@ class DialogScreen(ModalScreen[_DialogResult]):
         if (composer := self._composer()) is None:
             return None
         if composer.text and not self.drafting:
-            if composer.left_at == (composer.text, composer.selection):
-                # Already turned from this message to the dialog before, and not
-                # back since: the next question of a form, or the next tool call.
+            if self.follow_up and composer.left_at == (
+                composer.text,
+                composer.selection,
+            ):
+                # turned from this message to the form, and not back since
                 self.answering = True
                 return None
             self.drafting = True
@@ -2473,9 +2478,15 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
     # on_mount decides who gets the keyboard: the answer or an unsent message
     AUTO_FOCUS = ""
 
-    def __init__(self, request: ElicitationRequest) -> None:
+    def __init__(self, request: ElicitationRequest, follow_up: bool = False) -> None:
         super().__init__()
         self.request = request
+        self.follow_up = follow_up
+        if request.type == "secret":
+            self.DRAFT_HELP = (
+                "[esc] answer   (you are writing: keys go to your message, "
+                "[enter] doesn't send it now)"
+            )
 
     @property
     def _confirm_default(self) -> bool:
@@ -2597,6 +2608,17 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
             event.stop()
             event.prevent_default()
             self._paste_secret(events.Paste(self.app.clipboard))
+            return
+        if (
+            req.type == "secret"
+            and event.key == "enter"
+            and self._sync_draft() is not None
+        ):
+            # A password typed (by hand or by a password manager) without Esc is
+            # in the message now. Sending would save it in the input history and
+            # give it to the model.
+            event.stop()
+            event.prevent_default()
             return
         if await self._type_into_draft(event):
             return
@@ -6065,14 +6087,23 @@ class GptmeApp(App):
     def _tui_elicit_hook(self, request: ElicitationRequest) -> ElicitationResponse:
         """ELICIT hook; called from the worker thread, blocks on the dialog."""
         if request.type == "form":
-            return _cli_form(request, ask=self._ask_elicit, say=self._elicit_notice)
+            asked = False
+
+            def ask(question: ElicitationRequest) -> ElicitationResponse:
+                nonlocal asked
+                follow_up, asked = asked, True
+                return self._ask_elicit(question, follow_up)
+
+            return _cli_form(request, ask=ask, say=self._elicit_notice)
         return self._ask_elicit(request)
 
     def _elicit_notice(self, message: str) -> None:
         if message := message.strip():
             self.call_from_thread(self.notify, message, severity="warning")
 
-    def _ask_elicit(self, request: ElicitationRequest) -> ElicitationResponse:
+    def _ask_elicit(
+        self, request: ElicitationRequest, follow_up: bool = False
+    ) -> ElicitationResponse:
         if request.type == "confirmation":
             try:
                 _confirmation_default(request)
@@ -6100,7 +6131,7 @@ class GptmeApp(App):
                 result["r"] = r or ElicitationResponse.cancel()
                 done.set()
 
-            dialog = ElicitScreen(request)
+            dialog = ElicitScreen(request, follow_up)
             if self._child_view is not None:
                 self._pending_parent_confirm = (dialog, on_result)
             else:
