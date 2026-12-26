@@ -1447,14 +1447,18 @@ def test_normalize_tool_allowlist_does_not_warn_per_item():
     mock_warning.assert_not_called()
 
 
-def test_builtin_tool_descriptions_are_not_truncated():
+def test_builtin_tool_descriptions_are_not_truncated(monkeypatch):
     """A built-in tool's description must fit the cap, or its end is dropped.
 
     Every available tool is loaded, because ipython names the functions of all
-    of them. That also keeps the result independent of which tests ran before.
+    of them. The names go into registries of their own: the real ones are shared
+    by the whole process, so tests before and after this one would see each other.
     """
+    from gptme.tools import python as python_tool
     from gptme.tools.base import MAX_TOOL_DESCRIPTION_LENGTH
 
+    monkeypatch.setattr(python_tool, "registered_functions", {})
+    monkeypatch.setattr(python_tool, "registered_function_tools", {})
     available = get_available_tools(include_mcp=False)
     init_tools([tool.name for tool in available if tool.is_available])
     # Mirror the composite expression used in _spec2tool (llm_openai.py) to catch
