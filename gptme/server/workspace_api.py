@@ -21,6 +21,7 @@ from werkzeug.exceptions import HTTPException
 
 from ..logmanager import LogManager
 from ..util.file_storage import get_stored_path
+from .api_v2_agents import INITIAL_WORKING_DIRECTORY
 from .api_v2_common import (
     _validate_conversation_id,
     server_error,
@@ -341,6 +342,18 @@ def _send_raw(
     return response
 
 
+_SERVED_LOGDIR_DIRS = {"attachments", "files", "workspace"}
+
+
+def _is_internal_logdir_file(path: Path, logdir: Path) -> bool:
+    """True for a resolved path inside *logdir* outside the served subtrees."""
+    try:
+        rel = path.relative_to(logdir.resolve())
+    except ValueError:
+        return False  # resolved elsewhere (e.g. the symlinked workspace)
+    return bool(rel.parts) and rel.parts[0] not in _SERVED_LOGDIR_DIRS
+
+
 def safe_workspace_path(workspace: Path, path: str | None = None) -> Path:
     """
     Safely resolve a path within a workspace.
@@ -471,6 +484,33 @@ def list_directory(
             continue
 
     return sorted(files, key=lambda f: (f["type"] == "file", f["name"].lower()))
+
+
+class ServerDirectoryResponse(BaseModel):
+    """The folder the server was started in."""
+
+    path: str | None = Field(
+        None,
+        description="Absolute path, or null when there is none worth offering: the filesystem root (e.g. an app started by the desktop) or a folder that no longer exists.",
+    )
+
+
+@workspace_api.route("/api/v2/server/directory")
+@require_auth
+@api_doc_simple(
+    responses={200: ServerDirectoryResponse, 401: ErrorResponse}, tags=["workspace"]
+)
+def server_directory():
+    """Get the folder the server was started in.
+
+    New conversations don't work there unless the client asks for it: without an
+    explicit workspace they get an empty folder of their own ("@log"). Clients use
+    this path to offer the folder as a choice. It needs authentication, unlike
+    ``/api/v2``, because the path tells about the machine.
+    """
+    path = INITIAL_WORKING_DIRECTORY
+    usable = path != Path(path.anchor) and path.is_dir()
+    return flask.jsonify({"path": str(path) if usable else None})
 
 
 @workspace_api.route("/api/v2/conversations/<string:conversation_id>/workspace")
@@ -802,7 +842,10 @@ def serve_conversation_file(conversation_id: str, filepath: str):
                     {"error": "Path escapes conversation directory"}
                 ), 400
 
-        if not path.exists():
+        # The logdir also holds config.toml (per-conversation MCP secrets that
+        # the config API masks), the conversation log and lock files. Only the
+        # attachment and snapshot subtrees are meant to be served from it.
+        if _is_internal_logdir_file(path, logdir) or not path.exists():
             # Fallback: try workspace-relative (for backwards compat)
             try:
                 path = safe_workspace_path(workspace, filepath)
@@ -810,6 +853,9 @@ def serve_conversation_file(conversation_id: str, filepath: str):
                 # filepath is valid within logdir but escapes workspace
                 # (unusual config); fall through to 404
                 pass
+            # The logdir can be the workspace (no `workspace` link in it).
+            if _is_internal_logdir_file(path, logdir):
+                return flask.jsonify({"error": "File not found"}), 404
 
         # An attachment snapshot is stored under its attach-time suffix, which
         # for a symlinked file differs from the suffix of the path clients see.

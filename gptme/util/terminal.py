@@ -37,6 +37,16 @@ _CSI_SEQUENCE = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]")
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0e-\x1f\x7f-\x9f]")
 
 
+def set_env_hint(name: str, value: str) -> str:
+    """The command that sets an environment variable in the user's shell.
+
+    Windows terminals open PowerShell, which rejects ``export``.
+    """
+    if os.name == "nt":
+        return f"$env:{name} = '{value}'"
+    return f"export {name}='{value}'"
+
+
 def strip_csi_sequences(text: str) -> str:
     """Remove CSI sequences: the cursor moves, line erases and colour codes.
 
@@ -47,14 +57,76 @@ def strip_csi_sequences(text: str) -> str:
     return _CSI_SEQUENCE.sub("", text)
 
 
+def strip_escape_sequences(text: str) -> str:
+    """Remove CSI sequences and all other control characters but whitespace.
+
+    Carriage returns are kept. No escape byte survives, so nothing in the result
+    can start a terminal sequence.
+    """
+    return _CONTROL_CHARS.sub("", strip_csi_sequences(text))
+
+
 def strip_terminal_controls(text: str) -> str:
     """Remove terminal control sequences from untrusted text.
 
     A lone carriage return becomes a newline so text cannot overwrite the line
     it is printed on.
     """
-    text = _CONTROL_CHARS.sub("", strip_csi_sequences(text))
+    text = strip_escape_sequences(text)
     return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def show_terminal_controls(text: str) -> str:
+    """Write control characters as visible escapes such as ``\\x1b``.
+
+    For text the user is asked to approve: printing them could redraw the prompt,
+    and removing them would hide a part of what runs. The characters that change
+    the reading direction show a command in another order than it runs.
+    """
+    text = _DIRECTION_CONTROL.sub(lambda m: f"\\u{ord(m[0]):04x}", text)
+    return _HIDDEN_CONTROL.sub(
+        lambda m: f"\\x{ord(m[0]):02x}", text.replace("\r\n", "\n")
+    )
+
+
+def drop_control_characters(text: str) -> str:
+    """Remove every control character but tab and newline."""
+    return _HIDDEN_CONTROL.sub("", text)
+
+
+_HIDDEN_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+_DIRECTION_CONTROL = re.compile(r"[\u202a-\u202e\u2066-\u2069]")
+
+
+# Sequences a live echo keeps: colours and erase-in-line (progress lines).
+_ECHO_SAFE_CSI = re.compile(r"\x1b\[[0-9;:]*[mK]")
+_ESCAPE_OR_CONTROL = re.compile(f"{_CSI_SEQUENCE.pattern}|{_CONTROL_CHARS.pattern}")
+# A chunk may end inside a sequence. Real ones are short, so the bound only
+# stops a never-ending parameter list from being held back forever.
+_INCOMPLETE_ESCAPE = re.compile(r"(?:\x1b|(?:\x1b\[|\x9b)[0-?]{0,64}[ -/]{0,8})\Z")
+
+
+class LiveEchoFilter:
+    """Filter command output that is echoed to the terminal as it arrives.
+
+    Colours, erase-in-line and carriage returns pass, so progress output still
+    renders on its own line. Every other control sequence is removed. The filter
+    holds back an escape sequence split across chunks until it is complete; use
+    one instance per stream and command.
+    """
+
+    def __init__(self) -> None:
+        self._pending = ""
+
+    def feed(self, text: str) -> str:
+        """Return the part of the stream that can be printed now."""
+        text = self._pending + text
+        incomplete = _INCOMPLETE_ESCAPE.search(text)
+        cut = incomplete.start() if incomplete else len(text)
+        self._pending = text[cut:]
+        return _ESCAPE_OR_CONTROL.sub(
+            lambda m: m[0] if _ECHO_SAFE_CSI.fullmatch(m[0]) else "", text[:cut]
+        )
 
 
 # Global state for conversation name

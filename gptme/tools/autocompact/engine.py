@@ -32,7 +32,7 @@ from .events import append_phase0_shadow_event
 from .scoring import (
     PruneDecision,
     compress_content,
-    score_tool_output_relevance,
+    score_tool_outputs_relevance,
 )
 
 logger = logging.getLogger(__name__)
@@ -140,6 +140,7 @@ def prune_stale_tool_outputs(
     logdir: Path | None = None,
     *,
     for_estimate: bool = False,
+    scores: dict[int, float] | None = None,
 ) -> tuple[list[Message], int]:
     """Phase 0 pre-pass: stub stale tool outputs that are unlikely to be needed.
 
@@ -170,26 +171,31 @@ def prune_stale_tool_outputs(
     Returns:
         (pruned_log, tokens_saved) — same length as ``log``, and tokens saved.
     """
-    pruned: list[Message] = []
-    tokens_saved = 0
-
+    candidates: list[tuple[int, int]] = []
     for idx, msg in enumerate(log):
         if msg.pinned or idx < keep_head:
-            pruned.append(msg)
             continue
 
         prev = _previous_visible_message(log, idx)
         if not _is_tool_output(msg, prev):
-            pruned.append(msg)
             continue
 
         msg_tokens = len_tokens(msg.content, model_name)
         if msg_tokens < _PRUNE_MIN_TOKENS:
-            pruned.append(msg)
             continue
 
-        relevance = score_tool_output_relevance(msg, idx, log)
+        candidates.append((idx, msg_tokens))
+
+    if scores is None and candidates:
+        scores = score_tool_outputs_relevance(log, (idx for idx, _ in candidates))
+
+    pruned: list[Message] = list(log)
+    tokens_saved = 0
+
+    for idx, msg_tokens in candidates:
+        relevance = scores.get(idx, 5.0) if scores is not None else 5.0
         if relevance < _PRUNE_SCORE_THRESHOLD:
+            msg = log[idx]
             stub = _stale_output_stub(
                 msg, msg_tokens, logdir, for_estimate=for_estimate
             )
@@ -199,9 +205,7 @@ def prune_stale_tool_outputs(
                 f"Phase 0: stubbing stale tool output at idx {idx} "
                 f"(score={relevance:.2f}, tokens={msg_tokens} -> {stub_tokens})"
             )
-            pruned.append(msg.replace(content=stub))
-        else:
-            pruned.append(msg)
+            pruned[idx] = msg.replace(content=stub)
 
     return pruned, tokens_saved
 
@@ -211,6 +215,8 @@ def shadow_prune_stale_tool_outputs(
     model_name: str,
     keep_head: int = 0,
     logdir: Path | None = None,
+    *,
+    scores: dict[int, float] | None = None,
 ) -> list[PruneDecision]:
     """Shadow / dry-run pass: return per-message keep/drop decisions without modifying the log.
 
@@ -251,8 +257,7 @@ def shadow_prune_stale_tool_outputs(
         List of :class:`~.scoring.PruneDecision` objects, one per eligible
         tool-output message, in the same order as they appear in ``log``.
     """
-    decisions: list[PruneDecision] = []
-
+    tool_outputs: list[tuple[int, int]] = []
     for idx, msg in enumerate(log):
         if msg.pinned or idx < keep_head:
             continue
@@ -262,7 +267,18 @@ def shadow_prune_stale_tool_outputs(
             continue
 
         msg_tokens = len_tokens(msg.content, model_name)
+        tool_outputs.append((idx, msg_tokens))
 
+    scoreable_indices = [
+        idx for idx, msg_tokens in tool_outputs if msg_tokens >= _PRUNE_MIN_TOKENS
+    ]
+    if scores is None and scoreable_indices:
+        scores = score_tool_outputs_relevance(log, scoreable_indices)
+
+    decisions: list[PruneDecision] = []
+
+    for idx, msg_tokens in tool_outputs:
+        msg = log[idx]
         if msg_tokens < _PRUNE_MIN_TOKENS:
             # Below size floor — always kept; record with score=None
             decisions.append(
@@ -278,7 +294,7 @@ def shadow_prune_stale_tool_outputs(
             )
             continue
 
-        relevance = score_tool_output_relevance(msg, idx, log)
+        relevance = scores.get(idx, 5.0) if scores is not None else 5.0
 
         if relevance < _PRUNE_SCORE_THRESHOLD:
             # Match the persisted / estimate stub, not the no-logdir one-liner.

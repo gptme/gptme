@@ -4,8 +4,9 @@ Common types and utilities for the gptme server API.
 
 import logging
 import os
+import re
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import TYPE_CHECKING, Literal, TypedDict
 
 import flask
 from typing_extensions import NotRequired
@@ -19,10 +20,16 @@ from ..config import (
     load_user_config,
     set_config,
 )
+from ..config.chat import require_workspace_exists
 from ..config.models import MCP_SECRET_KEY_RE
+from ..config.user import InvalidConfigError
+from ..logmanager import LogManager
 from ..message import Message
 from ..util.conversation_ids import conversation_id_error
 from ..util.uri import URI, is_uri
+
+if TYPE_CHECKING:
+    from ..tools import ToolUse
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +44,29 @@ _REDACT_SENTINEL = "***"
 
 # env/header keys whose values are secrets in MCP server configs.
 _MCP_SECRET_KEY_RE = MCP_SECRET_KEY_RE
+
+# Line breaks inside a multi-line TOML string, while secrets are matched line by
+# line. TOML allows neither of these two control characters in a file.
+_FOLDED_BREAKS = {ord("\n"): "\x00", ord("\r"): "\x01"}
+_TOML_STRING_OR_COMMENT_RE = re.compile(
+    r'''"""(?:[^\\]|\\.)*?"""|\'{3}.*?\'{3}|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|#[^\n]*''',
+    re.DOTALL,
+)
+
+
+def fold_multiline_strings(content: str) -> str:
+    """Put every multi-line string of a TOML text on one line."""
+    return _TOML_STRING_OR_COMMENT_RE.sub(
+        lambda m: (
+            m[0].translate(_FOLDED_BREAKS) if m[0].startswith(('"""', "'''")) else m[0]
+        ),
+        content,
+    )
+
+
+def unfold_multiline_strings(content: str) -> str:
+    """Undo :func:`fold_multiline_strings`."""
+    return content.replace("\x00", "\n").replace("\x01", "\r")
 
 
 def _redact_mcp_secret_values(values: dict) -> dict:
@@ -98,19 +128,111 @@ def _execution_config_error(
     return None
 
 
+def _load_execution_config(logdir: Path) -> ChatConfig | tuple[flask.Response, int]:
+    """Load saved config for execution, mapping config errors to 400."""
+    try:
+        chat_config = ChatConfig.load_or_create(logdir)
+    except InvalidConfigError as exc:
+        return flask.jsonify({"error": str(exc)}), 400
+    if error := _execution_config_error(chat_config):
+        return error
+    return chat_config
+
+
+def _step_config_error(chat_config: ChatConfig) -> tuple[flask.Response, int] | None:
+    """Validate saved workspace, project config, and tools before spawning a step.
+
+    Runs without MCP discovery so it is fast and safe to call under the
+    conversation lock before reserving generation or discarding approvals.
+    """
+    try:
+        require_workspace_exists(chat_config.workspace)
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        return flask.jsonify({"error": str(exc)}), 400
+    try:
+        config = Config.from_workspace(workspace=chat_config.workspace)
+    except InvalidConfigError as exc:
+        return flask.jsonify({"error": str(exc)}), 400
+    # The worker sets the conversation's config before importing tools, so a
+    # custom tool reading get_config().chat or its saved [env] at import time
+    # must see it here too.
+    config.chat = chat_config
+    previous = get_config()
+    set_config(config)
+    try:
+        if error := _unknown_tool_error(chat_config):
+            return error
+        from ..tools._allowlist import is_tool_file_path
+        from ..tools.base import load_from_file
+
+        for entry in chat_config.tools or []:
+            if not is_tool_file_path(entry):
+                continue
+            try:
+                load_from_file(Path(entry).expanduser())
+            except ValueError as exc:
+                return flask.jsonify({"error": str(exc)}), 400
+            except Exception as exc:
+                return flask.jsonify({"error": f"Failed to load tool: {exc}"}), 400
+    finally:
+        set_config(previous)
+    return None
+
+
+def _load_step_config(logdir: Path) -> ChatConfig | tuple[flask.Response, int]:
+    """Load and pre-validate saved config for POST /step before reserving."""
+    chat_config = _load_execution_config(logdir)
+    if isinstance(chat_config, tuple):
+        return chat_config
+    if step_error := _step_config_error(chat_config):
+        return step_error
+    return chat_config
+
+
+# Tools that, in text formats, run everything a confirm "edit" replaces from the
+# content. Others read their command from args (```gh repo delete x``` keeps the
+# whole command on the first line), so an edited content would be ignored. New
+# tools stay off this list until someone has checked what they read.
+_CONTENT_EDITABLE_TOOLS = frozenset(
+    {"shell", "ipython", "tmux", "save", "append", "patch"}
+)
+
+
+def _tool_edit_error(tooluse: "ToolUse") -> tuple[flask.Response, int] | None:
+    """Refuse an edit that would report success and then run the original call.
+
+    An edit replaces only ``content``. Native tool calls keep their arguments in
+    kwargs, and tools read kwargs before content; tools outside
+    ``_CONTENT_EDITABLE_TOOLS`` may read args instead.
+    """
+    if tooluse.kwargs is not None:
+        kind = "native tool calls"
+    elif tooluse.tool not in _CONTENT_EDITABLE_TOOLS:
+        kind = f"{tooluse.tool} calls"
+    else:
+        return None
+    error = f"edit is not supported for {kind}; skip the call instead"
+    return flask.jsonify({"error": error}), 400
+
+
 def _init_request_tools(chat_config: ChatConfig) -> tuple[flask.Response, int] | None:
     """Set this request thread's config and initialize its tool registry.
 
     A saved ``chat.tools`` entry naming an unknown tool is a client config
     error, reported as a 400 like the message route, not a 500.
     """
-    from ..tools import init_tools
+    from ..tools import clear_tools, init_tools
+    from .session_models import SessionManager
 
-    config = Config.from_workspace(workspace=chat_config.workspace)
+    try:
+        config = Config.from_workspace(workspace=chat_config.workspace)
+    except InvalidConfigError as exc:
+        return flask.jsonify({"error": str(exc)}), 400
     config.chat = chat_config
     set_config(config)
+    clear_tools()
     try:
-        init_tools(chat_config.tools)
+        init_tools(SessionManager.clamp_to_server_tools(chat_config.tools))
     except ValueError as exc:
         return flask.jsonify({"error": str(exc)}), 400
     except Exception as exc:
@@ -204,11 +326,14 @@ def _unknown_tool_error(
     if not candidates:
         return None
     previous = get_config()
-    config = (
-        Config(user=load_user_config(), project=None)
-        if fresh_workspace
-        else Config.from_workspace(workspace=chat_config.workspace)
-    )
+    try:
+        config = (
+            Config(user=load_user_config(), project=None)
+            if fresh_workspace
+            else Config.from_workspace(workspace=chat_config.workspace)
+        )
+    except InvalidConfigError as exc:
+        return flask.jsonify({"error": str(exc)}), 400
     config.chat = chat_config
     set_config(config)
     try:
@@ -350,6 +475,29 @@ def _validate_branch(branch: object) -> tuple[flask.Response, int] | None:
     return None
 
 
+def _request_branch(req_json: dict) -> str | tuple[flask.Response, int]:
+    """Return the request's ``branch``, defaulting to ``main``."""
+    branch = req_json.get("branch", "main")
+    if error := _validate_branch(branch):
+        return error
+    assert isinstance(branch, str)
+    return branch
+
+
+def _load_conversation(
+    conversation_id: str, branch: str = "main"
+) -> LogManager | tuple[flask.Response, int]:
+    """Load a conversation log, or a 404 if the conversation or branch is missing."""
+    try:
+        return LogManager.load(conversation_id, branch=branch, lock=False)
+    except FileNotFoundError:
+        if branch != "main":
+            return flask.jsonify({"error": f"Branch not found: {branch}"}), 404
+        return flask.jsonify(
+            {"error": f"Conversation not found: {conversation_id}"}
+        ), 404
+
+
 def _is_debug_errors_enabled() -> bool:
     """Check if detailed error messages should be shown.
 
@@ -426,6 +574,7 @@ class ToolUseDict(TypedDict):
     content: str | None
     kwargs: NotRequired[dict[str, str] | None]
     confirmation_header: NotRequired[str | None]
+    guardrail_warning: NotRequired[str | None]
 
 
 # Event Type Definitions

@@ -123,12 +123,38 @@ function isDefaultLoopbackTarget(baseUrl: string): boolean {
   return ['http://127.0.0.1:5700', 'http://localhost:5700'].includes(baseUrl.replace(/\/+$/, ''));
 }
 
-// The Tauri sidecar target: the default loopback URL (first launch), or the
-// sidecar URL a previous launch already synced into the registry. The token
-// rotates every launch, so both must receive the fresh sidecar token.
-function isTauriSidecarTarget(baseUrl: string, port: number): boolean {
+// The Tauri sidecar target: the default loopback URL (first launch), the
+// sidecar URL a previous launch already synced into the registry, or an entry
+// the app pointed at its sidecar (`sidecarManaged`) on another loopback port.
+// When 5700 was taken the sidecar runs on a free port that changes between
+// launches, and the marked entry follows it. The token rotates every launch, so
+// each of these must receive the fresh sidecar token.
+function isTauriSidecarTarget(
+  baseUrl: string,
+  port: number,
+  sidecarManaged = false,
+  ownCredential = false
+): boolean {
+  const trimmed = baseUrl.replace(/\/+$/, '');
   return (
-    isDefaultLoopbackTarget(baseUrl) || baseUrl.replace(/\/+$/, '') === `http://127.0.0.1:${port}`
+    // A default-loopback entry with a token of the user's own is their server.
+    (isDefaultLoopbackTarget(baseUrl) && !ownCredential) ||
+    trimmed === `http://127.0.0.1:${port}` ||
+    (sidecarManaged && /^http:\/\/127\.0\.0\.1:\d+$/.test(trimmed))
+  );
+}
+
+// A token on an entry the app does not manage, found while the app's server had
+// to leave 5700, means something else holds 5700 and the user configured that
+// server themselves: leave it alone rather than overwrite their token. Whatever
+// the token looks like, since users also make theirs with `openssl rand -hex 32`.
+// When the sidecar runs on 5700 itself, the entry is the app's own, as before.
+function hasOwnCredential(server: ServerConfig | undefined, sidecarPort?: number): boolean {
+  return (
+    Boolean(server?.authToken) &&
+    !server?.sidecarManaged &&
+    sidecarPort !== undefined &&
+    sidecarPort !== 5700
   );
 }
 
@@ -233,6 +259,34 @@ export function ApiProvider({
         : activeServerRef.current;
       let client: IApiClient;
       if (activeServer) {
+        const sidecarManaged = Boolean(activeServer.sidecarManaged);
+        const ownCredential = hasOwnCredential(activeServer, tauriServerStatus?.port);
+        // `switchServer` passes the entry's stored URL and token back in. For the
+        // app's own server both may date from an earlier launch (another port, an
+        // old token), so they are not the caller's choice and must not win over
+        // the running sidecar. That holds for a marked entry and for an unmarked
+        // default-port one without a credential of the user's own (the preset, or
+        // an earlier build's entry), which the registry sync only reaches while
+        // it is selected.
+        const passedStoredSidecarValues =
+          (sidecarManaged || (isDefaultLoopbackTarget(activeServer.baseUrl) && !ownCredential)) &&
+          config?.baseUrl === activeServer.baseUrl &&
+          (config?.authToken ?? null) === (activeServer.authToken ?? null);
+        const callerBaseUrl = passedStoredSidecarValues ? undefined : config?.baseUrl;
+        const callerAuthToken = passedStoredSidecarValues ? undefined : config?.authToken;
+
+        // A caller URL on 5700 is not the app's server once the app had to leave
+        // 5700: what holds it is someone else's, and must not get the app's token.
+        const callerIsSidecar =
+          callerBaseUrl !== undefined &&
+          tauriServerStatus &&
+          isTauriSidecarTarget(
+            callerBaseUrl,
+            tauriServerStatus.port,
+            false,
+            tauriServerStatus.port !== 5700
+          );
+
         const updates: Partial<ServerConfig> = {
           ...(config?.baseUrl !== undefined && { baseUrl: config.baseUrl }),
           ...(config?.authToken !== undefined && { authToken: config.authToken }),
@@ -251,16 +305,30 @@ export function ApiProvider({
           managesLocalServer &&
           tauriServerStatus &&
           !tauriServerStatus.existing_server_detected &&
-          isTauriSidecarTarget(activeServer.baseUrl, tauriServerStatus.port) &&
-          (config?.baseUrl === undefined ||
-            isTauriSidecarTarget(config.baseUrl, tauriServerStatus.port))
+          isTauriSidecarTarget(
+            activeServer.baseUrl,
+            tauriServerStatus.port,
+            sidecarManaged,
+            ownCredential
+          ) &&
+          (callerBaseUrl === undefined || callerIsSidecar)
         ) {
-          if (config?.baseUrl === undefined) {
-            updates.baseUrl = `http://127.0.0.1:${tauriServerStatus.port}`;
+          const sidecarUrl = `http://127.0.0.1:${tauriServerStatus.port}`;
+          if (callerBaseUrl === undefined) {
+            updates.baseUrl = sidecarUrl;
           }
-          if (config?.authToken === undefined && tauriServerStatus.auth_token) {
+          if (callerAuthToken === undefined && tauriServerStatus.auth_token) {
             updates.authToken = tauriServerStatus.auth_token;
             updates.useAuthToken = true;
+          }
+          // The entry now points at the app's own server: mark it, so the next
+          // launch moves it along when the sidecar gets another port. Not when
+          // the caller passed a token of their own.
+          if (
+            (updates.baseUrl ?? activeServer.baseUrl).replace(/\/+$/, '') === sidecarUrl &&
+            (callerAuthToken === undefined || callerAuthToken === tauriServerStatus.auth_token)
+          ) {
+            updates.sidecarManaged = true;
           }
         }
 
@@ -271,10 +339,10 @@ export function ApiProvider({
           managesLocalServer &&
           tauriServerStatus &&
           !tauriServerStatus.existing_server_detected &&
-          isTauriSidecarTarget(activeServer.baseUrl, tauriServerStatus.port) &&
-          config?.baseUrl !== undefined &&
-          !isTauriSidecarTarget(config.baseUrl, tauriServerStatus.port) &&
-          config.authToken === undefined &&
+          isTauriSidecarTarget(activeServer.baseUrl, tauriServerStatus.port, sidecarManaged) &&
+          callerBaseUrl !== undefined &&
+          !callerIsSidecar &&
+          callerAuthToken === undefined &&
           activeServer.authToken
         ) {
           updates.authToken = null;
@@ -659,22 +727,36 @@ export function ApiProvider({
   const tauriServerBaseUrl = tauriServerStatus
     ? `http://127.0.0.1:${tauriServerStatus.port}`
     : null;
+  const activeSidecarManaged = Boolean(activeServer?.sidecarManaged);
+  const activeOwnCredential = hasOwnCredential(activeServer, tauriServerStatus?.port);
+  const isActiveSidecarTarget = Boolean(
+    tauriServerStatus &&
+    isTauriSidecarTarget(
+      connectionConfig.baseUrl,
+      tauriServerStatus.port,
+      activeSidecarManaged,
+      activeOwnCredential
+    )
+  );
   const needsTauriServerUrlSync = Boolean(
     isTauri &&
     tauriServerBaseUrl &&
     activeServer &&
-    isDefaultLoopbackTarget(connectionConfig.baseUrl) &&
+    isActiveSidecarTarget &&
     connectionConfig.baseUrl.replace(/\/+$/, '') !== tauriServerBaseUrl
   );
 
   useEffect(() => {
     if (!activeServer || !tauriServerStatus || !tauriServerBaseUrl) return;
-    if (!isTauriSidecarTarget(connectionConfig.baseUrl, tauriServerStatus.port)) return;
+    if (!isActiveSidecarTarget) return;
     if (!needsTauriServerUrlSync && !tauriServerStatus?.auth_token) return;
 
     const updates: Partial<ServerConfig> = {};
     if (needsTauriServerUrlSync) {
+      // Marked, so another saved entry on this port does not block the move
+      // (servers.ts) and the next launch moves it along again.
       updates.baseUrl = tauriServerBaseUrl;
+      updates.sidecarManaged = true;
     }
     if (tauriServerStatus?.auth_token) {
       // Only inject the sidecar token when Tauri manages the server.  If an
@@ -686,10 +768,21 @@ export function ApiProvider({
         updates.authToken = tauriServerStatus.auth_token;
         updates.useAuthToken = true;
       }
+      // The entry holds the app's token now: without the mark, a later launch
+      // that finds the port taken would leave it behind on the old port. Always
+      // sent with the token, because `updateServer` drops the mark when the
+      // token changes without it (a token pasted in by hand).
+      if (
+        (!activeServer.sidecarManaged || updates.authToken !== undefined) &&
+        !tauriServerStatus.existing_server_detected
+      ) {
+        updates.sidecarManaged = true;
+      }
     }
     if (Object.keys(updates).length === 0) return;
     updateServer(activeServer.id, updates);
   }, [
+    isActiveSidecarTarget,
     activeServer,
     connectionConfig.baseUrl,
     needsTauriServerUrlSync,
@@ -698,6 +791,96 @@ export function ApiProvider({
     tauriServerStatus?.auth_token,
     tauriServerStatus?.existing_server_detected,
   ]);
+
+  // The entries the app points at its own server follow it even while another
+  // server is selected. Otherwise Local keeps last launch's port and token, the
+  // selector's probe of them fails, and the click never reaches `switchServer`.
+  useEffect(() => {
+    if (!tauriServerStatus || !tauriServerBaseUrl || !tauriServerStatus.auth_token) return;
+    if (tauriServerStatus.existing_server_detected) return;
+    for (const server of registry.servers) {
+      if (!server.sidecarManaged || server.id === registry.activeServerId) continue;
+      if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(server.baseUrl.replace(/\/+$/, ''))) continue;
+      if (
+        server.baseUrl.replace(/\/+$/, '') === tauriServerBaseUrl &&
+        server.authToken === tauriServerStatus.auth_token &&
+        server.useAuthToken
+      ) {
+        continue;
+      }
+      updateServer(server.id, {
+        baseUrl: tauriServerBaseUrl,
+        authToken: tauriServerStatus.auth_token,
+        useAuthToken: true,
+        sidecarManaged: true,
+      });
+    }
+  }, [
+    registry.servers,
+    registry.activeServerId,
+    tauriServerBaseUrl,
+    tauriServerStatus,
+    tauriServerStatus?.auth_token,
+    tauriServerStatus?.existing_server_detected,
+  ]);
+
+  // An entry on 5700 with a token and no mark is either the user's own server or
+  // the app's token from a build that did not mark it, and the two look alike.
+  // The app's token rotates every launch, so what holds 5700 now refuses it; the
+  // user's own token is accepted by their server. Ask it once, and mark the
+  // entry unless the token is accepted, so the app's server is followed.
+  //
+  // Only the selected entry is asked, at the URL the user saved: that is where
+  // the app is about to send its token anyway, so the probe discloses nothing
+  // new. An unselected entry is asked once the user selects it. A user's own
+  // token that what holds 5700 refuses or cannot be asked cannot be told from
+  // the app's old token; the entry is unusable with it either way, so it
+  // follows the app's server.
+  const probedUnmarkedRef = useRef(new Set<string>());
+  useEffect(() => {
+    if (!tauriServerStatus || tauriServerStatus.existing_server_detected) return;
+    if (!tauriServerStatus.auth_token || tauriServerStatus.port === 5700) return;
+    const server = activeServer;
+    if (!server?.authToken || server.sidecarManaged || !isDefaultLoopbackTarget(server.baseUrl)) {
+      return;
+    }
+    const probedUrl = server.baseUrl.replace(/\/+$/, '');
+    const key = `${server.id}:${server.authToken}:${probedUrl}:${tauriServerStatus.port}`;
+    if (probedUnmarkedRef.current.has(key)) return;
+    probedUnmarkedRef.current.add(key);
+    const { id, authToken } = server;
+    // Re-read: the entry may have been edited while the request was out. A
+    // refusal only says something about the URL and token that were asked.
+    const markIfUnchanged = () => {
+      const current = serverRegistry$.get().servers.find((s) => s.id === id);
+      if (
+        current?.authToken === authToken &&
+        current.baseUrl.replace(/\/+$/, '') === probedUrl &&
+        !current.sidecarManaged
+      ) {
+        updateServer(id, { sidecarManaged: true });
+      }
+    };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    void fetch(`${probedUrl}/api/v2/conversations?limit=1`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+      signal: controller.signal,
+    })
+      .finally(() => clearTimeout(timer))
+      .then((response) => {
+        if (response.status === 401 || response.status === 403) markIfUnchanged();
+      })
+      .catch((error: unknown) => {
+        // Too slow says nothing about the token (a server that is starting up).
+        if (error instanceof DOMException && error.name === 'AbortError') return;
+        // Not readable from here: nothing answered, or a program that is not a
+        // gptme server and so refuses the preflight the webview sends first.
+        // The app cannot use what holds 5700 with this token either, so the
+        // entry follows the app's own server.
+        markIfUnchanged();
+      });
+  }, [activeServer, tauriServerStatus]);
 
   const shouldSkipInitialMobileAutoConnect =
     isTauri && managesLocalServer === false && isDefaultLoopbackTarget(connectionConfig.baseUrl);

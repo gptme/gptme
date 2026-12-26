@@ -51,6 +51,7 @@ from ..util.install import (
     get_extras_install_command,
     get_upgrade_command,
 )
+from ..util.stdio import allow_unencodable_stdout
 
 # NOTE: gptme.llm (providers/models/validate) is imported inside the checks that
 # need it: it costs ~100+ ms and `gptme-doctor --help` does not use it.
@@ -279,6 +280,8 @@ def _check_api_keys(verbose: bool = False) -> list[CheckResult]:
     }
 
     for provider in PROVIDERS:
+        if provider == "mock":
+            continue  # offline, there is nothing to configure
         # Handle OAuth-based providers separately
         if provider in OAUTH_PROVIDERS:
             if provider in available_provider_map:
@@ -694,7 +697,7 @@ def _check_tools(verbose: bool = False) -> list[CheckResult]:
         (
             "vips",
             "libvips - fast image processing, PDF rasterization fallback for browser tool",
-            "Install with: sudo apt install libvips-tools  or  brew install vips",
+            "Install from https://www.libvips.org/install.html (Debian/Ubuntu: libvips-tools, macOS: brew install vips)",
         ),
         ("rg", "ripgrep - fast file searching", None),
         ("ast-grep", "AST-based code search", None),
@@ -2720,6 +2723,7 @@ def main(verbose: bool = False, output_json: bool = False, fix: bool = False):
         gptme-doctor --json       # Machine-readable output
         gptme-doctor --fix        # Repair config corruption and provider setup
     """
+    allow_unencodable_stdout()
     sys.exit(doctor(verbose, output_json, fix))
 
 

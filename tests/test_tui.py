@@ -1,5 +1,6 @@
 """Tests for the Textual TUI (requires the `tui` extra)."""
 
+import contextlib
 import json
 import os
 import signal
@@ -15,6 +16,7 @@ from rich.text import Text
 from textual.color import Color
 from textual.filter import ANSIToTruecolor
 from textual.widgets import Collapsible, Static
+from textual.worker import WorkerCancelled
 
 from gptme.logmanager import LogManager
 from gptme.message import Message, MessageMetadata
@@ -249,6 +251,7 @@ async def test_slash_command_help(tmp_path):
         inp = app.query_one("#input", ChatInput)
         inp.text = "/help"
         await pilot.press("enter")
+        await app.workers.wait_for_complete()
         await pilot.pause()
         infos = list(app.query(InfoMessage))
         assert infos, "expected /help output to be shown"
@@ -297,6 +300,7 @@ async def test_skill_command_drains_prompt_queue_and_starts_generation(
             inp = app.query_one("#input", ChatInput)
             inp.text = "/skill:parity-demo"
             await pilot.press("enter")
+            await app.workers.wait_for_complete()
             await pilot.pause()
 
             user_contents = [m.content for m in manager.log if m.role == "user"]
@@ -417,6 +421,7 @@ async def test_interactive_command_fails_fast(tmp_path):
         inp = app.query_one("#input", ChatInput)
         inp.text = "/impersonate"  # prompts via input() when no args given
         await pilot.press("enter")
+        await app.workers.wait_for_complete()
         await pilot.pause()
         infos = [str(i.render()) for i in app.query(InfoMessage)]
         assert any("interactive input" in i for i in infos), infos
@@ -3867,7 +3872,9 @@ async def test_exit_command_does_not_submit_queued_prompt(tmp_path, monkeypatch)
     monkeypatch.setattr(app, "_start_generation", lambda: started.append(True))
     async with app.run_test() as pilot:
         await pilot.pause()
-        await app.workers.wait_for_complete()
+        # Exiting cancels the worker that ran /exit if it hasn't returned yet.
+        with contextlib.suppress(WorkerCancelled):
+            await app.workers.wait_for_complete()
         await pilot.pause()
     assert started == []
     assert [m.content for m in app.manager.log if m.role == "user"] == ["/exit"]

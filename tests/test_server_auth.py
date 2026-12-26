@@ -291,3 +291,143 @@ def test_empty_bearer_does_not_fall_back(auth_token: str) -> None:
         assert response.status_code == 401
         assert response.json is not None
         assert response.json["error"] == "Missing bearer credentials"
+
+
+def _issue_cookies(client, token: str) -> dict[str, str]:
+    """Auth cookie values by path, as a browser would receive them."""
+    from http.cookies import SimpleCookie
+
+    from gptme.server.auth import AUTH_COOKIE_NAME
+
+    response = client.post(
+        "/api/v2/auth/cookie", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert response.status_code == 200
+    morsels = [
+        SimpleCookie(header)[AUTH_COOKIE_NAME]
+        for header in response.headers.getlist("Set-Cookie")
+    ]
+    return {morsel["path"]: morsel.value for morsel in morsels}
+
+
+def _get_with_cookie(app, value: str, path: str = "/api/v2/conversations"):
+    from gptme.server.auth import AUTH_COOKIE_NAME
+
+    client = app.test_client(use_cookies=False)
+    return client.get(path, headers={"Cookie": f"{AUTH_COOKIE_NAME}={value}"})
+
+
+def test_auth_cookie_is_not_the_server_token(auth_token: str) -> None:
+    """Any port on the host receives the cookie, so it must not be the token."""
+    from gptme.server.app import create_app
+
+    app = create_app()
+    cookies = _issue_cookies(app.test_client(), auth_token)
+    assert set(cookies) == {"/api/", "/preview/"}
+    assert not any(auth_token in value for value in cookies.values())
+
+    value = cookies["/api/"]
+    assert _get_with_cookie(app, value).status_code == 200
+    client = app.test_client()
+    url = "/api/v2/conversations"
+    bearer = client.get(url, headers={"Authorization": f"Bearer {value}"})
+    assert bearer.status_code == 401
+    assert client.get(url, query_string={"token": value}).status_code == 401
+
+
+def test_auth_cookie_is_bound_to_its_path(auth_token: str) -> None:
+    from gptme.server.app import create_app
+
+    app = create_app()
+    cookies = _issue_cookies(app.test_client(), auth_token)
+    assert _get_with_cookie(app, cookies["/preview/"]).status_code == 401
+    # Port 1 is refused after authentication, so only 401 means "not accepted".
+    preview = "/preview/1/"
+    assert _get_with_cookie(app, cookies["/api/"], preview).status_code == 401
+    assert _get_with_cookie(app, cookies["/preview/"], preview).status_code != 401
+
+
+def test_auth_cookie_expires_and_cannot_renew_itself(
+    auth_token: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    from gptme.server.app import create_app
+    from gptme.server.auth import AUTH_COOKIE_MAX_AGE, AUTH_COOKIE_NAME
+
+    app = create_app()
+    value = _issue_cookies(app.test_client(), auth_token)["/api/"]
+    renewal = app.test_client(use_cookies=False).post(
+        "/api/v2/auth/cookie", headers={"Cookie": f"{AUTH_COOKIE_NAME}={value}"}
+    )
+    assert renewal.status_code == 403
+    assert "Set-Cookie" not in renewal.headers
+
+    expires, signature = value.split(".")
+    extended = f"{int(expires) + 1}.{signature}"
+    assert _get_with_cookie(app, extended).status_code == 401
+
+    later = time.time() + AUTH_COOKIE_MAX_AGE + 1
+    monkeypatch.setattr("gptme.server.auth.time.time", lambda: later)
+    assert _get_with_cookie(app, value).status_code == 401
+
+
+def test_auth_cookie_is_revoked_by_a_new_token(
+    auth_token: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.server.app import create_app
+
+    app = create_app()
+    value = _issue_cookies(app.test_client(), auth_token)["/api/"]
+    monkeypatch.setattr("gptme.server.auth._server_token", "a-different-token")
+    assert _get_with_cookie(app, value).status_code == 401
+
+
+def test_shadowed_cookie_still_authenticates(auth_token: str) -> None:
+    """A same-host page on another port can add a junk gptme_auth cookie first."""
+    from gptme.server.app import create_app
+    from gptme.server.auth import AUTH_COOKIE_NAME
+
+    app = create_app()
+    with app.test_client(use_cookies=False) as client:
+        valid = client.get(
+            "/api/v2/conversations",
+            headers={"Cookie": f"{AUTH_COOKIE_NAME}={auth_token}"},
+        )
+        assert valid.status_code == 200, valid.json
+        for cookie in (
+            f"{AUTH_COOKIE_NAME}=junk; {AUTH_COOKIE_NAME}={auth_token}",
+            f"{AUTH_COOKIE_NAME}={auth_token}; {AUTH_COOKIE_NAME}=junk",
+        ):
+            response = client.get("/api/v2/conversations", headers={"Cookie": cookie})
+            assert response.status_code == 200
+        wrong = client.get(
+            "/api/v2/conversations",
+            headers={"Cookie": f"{AUTH_COOKIE_NAME}=junk; {AUTH_COOKIE_NAME}=junk2"},
+        )
+        assert wrong.status_code == 401
+
+
+@pytest.mark.parametrize("junk", ["", "junk", "1.2", "9999999999.aa"])
+def test_an_issued_cookie_authenticates_behind_a_foreign_one(
+    auth_token: str, junk: str
+) -> None:
+    from gptme.server.app import create_app
+    from gptme.server.auth import AUTH_COOKIE_NAME
+
+    app = create_app()
+    value = _issue_cookies(app.test_client(), auth_token)["/api/"]
+    assert (
+        _get_with_cookie(app, f"{junk}; {AUTH_COOKIE_NAME}={value}").status_code == 200
+    )
+
+    # The origin check still sees that a cookie authenticates the request.
+    response = app.test_client(use_cookies=False).put(
+        "/api/v2/conversations/x",
+        headers={
+            "Cookie": f"{AUTH_COOKIE_NAME}={junk}; {AUTH_COOKIE_NAME}={value}",
+            "Origin": "http://localhost:9999",
+        },
+        json={},
+    )
+    assert response.status_code == 403

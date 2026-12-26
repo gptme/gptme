@@ -1,5 +1,7 @@
 """Tests for MCP adapter functionality."""
 
+import html
+import json
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -11,6 +13,7 @@ from gptme.config import Config, MCPConfig, MCPServerConfig
 from gptme.llm.utils import parameters2dict
 from gptme.mcp.registry import MCPRegistry, MCPServerInfo
 from gptme.message import Message
+from gptme.tools.base import ToolFormat
 from gptme.tools.mcp_adapter import (
     _build_tool_specs_for_server,
     _config_server_tool_names,
@@ -78,6 +81,38 @@ def test_imported_enums_reach_native_schema(
     examples = specs[0].examples
     assert callable(examples)
     assert f"<{param_type or 'value'}>" in examples("markdown")
+
+
+@pytest.mark.parametrize("tool_format", ["markdown", "xml", "tool"])
+def test_example_shows_each_argument_once(
+    mock_config: Config, tool_format: ToolFormat
+) -> None:
+    """The example is a call the server would accept, not JSON inside JSON."""
+    listing = ListToolsResult(
+        tools=[
+            Tool(
+                name="read_query",
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "database": {"type": "string"},
+                        "limit": {"type": "integer"},
+                    },
+                    "required": ["query", "database"],
+                },
+            )
+        ]
+    )
+    specs = _build_tool_specs_for_server(
+        MCPServerConfig(name="sqlite"), listing, mock_config, {}
+    )
+    # Rendering looks the tool up, as it does in a session.
+    with patch("gptme.tools.get_tool", return_value=specs[0]):
+        example = specs[0].get_examples(tool_format)
+    shown = html.unescape(example)
+    arguments = json.loads(shown[shown.index("{") : shown.rindex("}") + 1])
+    assert arguments == {"query": "<string>", "database": "<string>"}
 
 
 def test_imported_description_reaches_anthropic_native_schema(

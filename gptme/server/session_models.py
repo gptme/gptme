@@ -104,6 +104,10 @@ class ToolExecution:
     # Set with approval_source "risk_class", for clients to show.
     risk_class: str | None = None
     approval_reason: str | None = None
+    # What the guardrail warns about, for clients to show before the approval.
+    guardrail_warning: str | None = None
+    # Which check wrote it (see ConversationSession.next_guardrail_check).
+    guardrail_check: int = 0
 
     def __post_init__(self) -> None:
         if self.tooluse.tool == "memory":
@@ -127,6 +131,8 @@ class ToolExecution:
         }
         if self.tooluse.confirmation_header is not None:
             tooluse["confirmation_header"] = self.tooluse.confirmation_header
+        if self.guardrail_warning is not None:
+            tooluse["guardrail_warning"] = self.guardrail_warning
         return {
             "tool_id": self.tool_id,
             "tooluse": tooluse,
@@ -198,6 +204,8 @@ class ConversationSession(BaseSession):
     events: list[EventType] = field(default_factory=list)
     _events_offset: int = 0  # number of events trimmed from front of list
     pending_tools: dict[str, ToolExecution] = field(default_factory=dict)
+    # Number of the newest check of the waiting calls' guardrail warnings.
+    _guardrail_checks: int = 0
     # Saved reply whose calls are not registered yet (post-generation hooks and
     # auto-naming may block). Guard with step_lock, like reply commit/registration.
     _unregistered_tool_branch: str | None = None
@@ -245,6 +253,11 @@ class ConversationSession(BaseSession):
 
     _writer_workers: int = field(default=0, repr=False)
     _writer_closing: bool = field(default=False, repr=False)
+
+    def next_guardrail_check(self) -> int:
+        """Number a check of the waiting calls. Call under conversation_lock."""
+        self._guardrail_checks += 1
+        return self._guardrail_checks
 
     def retain_writer_worker(self) -> bool:
         """Pin session ownership before dispatch, including tool continuations."""
@@ -454,6 +467,9 @@ class SessionManager:
     # watch-wake threads can resolve a model without Flask request context
     # or the notifying thread's ContextVar.
     _server_default_model_full: str | None = None
+    # The server's ``--tools`` allowlist (None = unrestricted), for step
+    # threads that have no Flask app context.
+    _server_tool_allowlist: list[str] | None = None
     # Conversations whose last event wake deferred because config.toml was
     # degraded/unreadable, mapped to that file's stat signature so the
     # background monitor retries once config.toml changes on disk.
@@ -475,6 +491,61 @@ class SessionManager:
     def set_server_default_model(cls, model: str | None) -> None:
         """Record the process-wide server default model for watch-wake."""
         cls._server_default_model_full = model
+
+    @classmethod
+    def set_server_tool_allowlist(cls, allowlist: list[str] | None) -> None:
+        """Record the process-wide ``--tools`` allowlist for step threads."""
+        from ..config.core import allow_conversation_mcp_servers
+
+        cls._server_tool_allowlist = None if allowlist is None else list(allowlist)
+        allow_conversation_mcp_servers(allowlist is None)
+
+    @classmethod
+    def restricts_tools(cls) -> bool:
+        """Whether the server runs with a ``--tools`` allowlist."""
+        return cls._server_tool_allowlist is not None
+
+    @classmethod
+    def clamp_to_server_tools(cls, tools: list[str] | None) -> list[str] | None:
+        """The tools a step may load: ``tools`` cut to the ``--tools`` allowlist.
+
+        Every way a conversation is created (tasks, agents, transcripts, A2A,
+        ...) ends in a step, so the bound is enforced here rather than at each
+        creation path. ``None`` (all tools) means the allowlist itself.
+        Presets, globs and hint patterns resolve to the concrete names they
+        match, of which only the allowlisted ones are kept. Unrestricted servers
+        get ``tools`` back unchanged.
+        """
+        allowlist = cls._server_tool_allowlist
+        if allowlist is None:
+            return tools
+        from ..tools import get_toolchain
+        from ..tools._allowlist import (
+            TOOL_PRESETS,
+            is_hint_pattern,
+            tool_matches_allowlist,
+        )
+
+        allowed = {t.name for t in get_toolchain(allowlist, strict=False)}
+        allowed.update(allowlist)
+        clamped: list[str] = []
+        for entry in allowlist if tools is None else tools:
+            pattern = (
+                entry in TOOL_PRESETS
+                or is_hint_pattern(entry)
+                or any(c in entry for c in "*?[")
+            )
+            # A saved name can belong to an MCP server of the conversation's own
+            # workspace, which is not visible here: compare it with the patterns too.
+            if not pattern and (
+                entry in allowed or tool_matches_allowlist(entry, allowlist)
+            ):
+                names = [entry]
+            else:
+                found = [t.name for t in get_toolchain([entry], strict=False)]
+                names = [n for n in found if n in allowed]
+            clamped += [n for n in names if n not in clamped]
+        return clamped
 
     @classmethod
     def release_shell_wake_hold(
@@ -1073,8 +1144,18 @@ class SessionManager:
                     )
             return
         first, *rest = queued
-        for agent_id, status, summary, parent_branch in rest:
-            _completion_queue.put((logdir, agent_id, status, summary, parent_branch))
+        # Put the rest back at the head, not the tail: a producer may have
+        # queued a newer completion since the take. They must be back before
+        # the wake so the dispatched step can drain them. Writing the deque
+        # directly is deliberate: ``take_queued_completions`` already rebuilds
+        # ``.queue`` under this mutex, nothing uses ``task_done``/``join``, and
+        # ``_completion_queue`` is unbounded, so ``put``'s accounting is moot.
+        if rest:
+            with _completion_queue.mutex:
+                _completion_queue.queue.extendleft(
+                    (logdir, *item) for item in reversed(rest)
+                )
+                _completion_queue.not_empty.notify(len(rest))
         agent_id, status, summary, parent_branch = first
         delivered = False
         try:

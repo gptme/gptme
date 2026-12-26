@@ -14,7 +14,7 @@ import tomlkit
 
 from ..config.user import _read_config_text
 from ..util import resolve_path
-from ..util.git_cmd import GIT_CMD
+from ..util.git_cmd import GIT_CMD, git_inspect_cmd, git_inspect_env
 
 try:
     import yaml
@@ -290,12 +290,13 @@ def check_submodules(workspace: Path, report: DoctorReport, fix: bool = False) -
 
     try:
         result = subprocess.run(
-            [GIT_CMD, "submodule", "status"],
+            [*git_inspect_cmd(), "submodule", "status"],
             cwd=workspace,
             capture_output=True,
             text=True,
             timeout=10,
             check=False,
+            env=git_inspect_env(),
         )
         if result.returncode != 0:
             report.warn("Submodules", "could not check status")

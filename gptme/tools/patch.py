@@ -19,7 +19,11 @@ from ..message import Message
 from ..util import path_with_tilde
 from ..util.ask_execute import execute_with_confirmation
 from ..util.file_write import write_text_preserving_original
-from ..util.workspace import current_workspace, resolve_in_workspace
+from ..util.workspace import (
+    check_not_conversation_config,
+    current_workspace,
+    resolve_in_workspace,
+)
 from .base import (
     Parameter,
     ToolSpec,
@@ -320,10 +324,11 @@ class Patch:
             if after_divider.startswith(UPDATED[1:]):
                 # Special case: empty content followed immediately by UPDATED marker
                 modified = ""
+                rest = after_divider[len(UPDATED[1:]) :]
             else:
                 if UPDATED not in after_divider:  # pragma: no cover
                     raise ValueError("invalid patch format: missing >>>>>>> UPDATED")
-                modified, _ = re.split(re.escape(UPDATED), after_divider, maxsplit=1)
+                modified, rest = re.split(re.escape(UPDATED), after_divider, maxsplit=1)
 
                 # Check for extra ======= markers in the updated content
                 # Use regex with negative lookahead to match exactly 7 equals signs
@@ -334,6 +339,59 @@ class Patch:
                         "invalid patch format: extra ======= marker found in updated content. "
                         "Use only one ======= between original and updated content."
                     )
+
+            remainder = rest.replace("\r\n", "\n")
+            if (
+                "<<<<<<< ORIGINAL" in rest
+                or DIVIDER in "\n" + remainder
+                or UPDATED in "\n" + remainder
+            ):
+                # Hunks are split on the LF ORIGINAL marker above, so a following
+                # hunk whose markers use CRLF never becomes its own segment: it
+                # used to be dropped here while the earlier hunks still applied.
+                # Parse trailing hunks one by one instead of losing the edit, and
+                # keep the body intact when only the opener is CRLF so a trailing
+                # content CR before an LF divider stays part of ORIGINAL. The
+                # divider and closing markers are checked too: a near-miss opener
+                # (different case or spacing) still leaves those in the remainder
+                # and must not be dropped in silence either.
+                if ORIGINAL not in remainder:
+                    raise ValueError(
+                        "invalid patch format: a hunk after `>>>>>>> UPDATED` "
+                        "could not be parsed. Use the same LF markers for every hunk."
+                    )
+                yield Patch(original, modified)
+                first_trailing = re.search(r"<<<<<<< ORIGINAL(?:\r\n|\n)", rest)
+                if first_trailing is None:  # pragma: no cover
+                    raise ValueError(
+                        "invalid patch format: a hunk after `>>>>>>> UPDATED` "
+                        "could not be parsed. Use the same LF markers for every hunk."
+                    )
+                prefix = rest[: first_trailing.start()]
+                if re.search(r"(?m)^(?:<<<<<<<|=======|>>>>>>>)", prefix):
+                    raise ValueError(
+                        "invalid patch format: a hunk after `>>>>>>> UPDATED` "
+                        "could not be parsed. Use the same LF markers for every hunk."
+                    )
+                trailing_rest = rest[first_trailing.start() :]
+                for block in re.split(
+                    r"(?=<<<<<<< ORIGINAL(?:\r\n|\n))", trailing_rest
+                ):
+                    if not block.strip():
+                        continue
+                    candidate = block.replace(
+                        "<<<<<<< ORIGINAL\r\n", "<<<<<<< ORIGINAL\n", 1
+                    )
+                    try:
+                        trailing = list(cls._from_codeblock(candidate))
+                    except ValueError:
+                        if "\r\n" not in candidate:
+                            raise
+                        trailing = list(
+                            cls._from_codeblock(candidate.replace("\r\n", "\n"))
+                        )
+                    yield from trailing
+                continue
 
             yield Patch(original, modified)
 
@@ -407,6 +465,7 @@ def execute_patch_impl(
     # Print full path to give agent feedback about exactly which file is being patched
     path_display = path
     path = resolve_in_workspace(path)
+    check_not_conversation_config(path)
 
     # Path traversal protection: validate relative paths stay within cwd
     # Absolute paths are intentional and allowed, relative paths should not escape cwd

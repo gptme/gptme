@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from .app import GptmeApp
 
 from ..cli.completion import complete_model
+from ..commands.resume_prompt import ResumePromptArgs, append_cli_resume_prompt
 from ..config import setup_config_from_cli
 from ..config.trust import sanitize_for_prompt
 from ..dirs import get_logs_dir
@@ -88,6 +89,7 @@ def _print_history(manager: LogManager, limit: int = 50) -> None:
     """Print past messages to the terminal before an inline session starts."""
     from rich.console import Console
 
+    from ..util.rich_text import WithoutControls
     from .app import (
         _highlight_default,
         _show_hidden_default,
@@ -107,7 +109,7 @@ def _print_history(manager: LogManager, limit: int = 50) -> None:
         for renderable in renderables_for_message(
             msg, show_thinking=show_thinking, highlight=highlight
         ):
-            console.print(renderable)
+            console.print(WithoutControls(renderable))
 
 
 # Ctrl+C presses this soon after the TUI quits are treated as reflexive and
@@ -591,6 +593,14 @@ def main(
         # UnreadableConversationError (a ValueError): the transcript has bytes
         # but no readable rows; it was left untouched.
         raise click.ClickException(str(e)) from e
+    # A resume keeps the persisted system prompt. When -m switched the model,
+    # append a replacement prompt for the new model/tool format, as /model does.
+    if is_existing:
+        config._cli_resume_prompt = ResumePromptArgs()
+        append_cli_resume_prompt(
+            manager, model=config.chat.model, tool_format=config.chat.tool_format
+        )
+
     os.chdir(workspace_path)
 
     app = GptmeApp(

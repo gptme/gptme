@@ -326,6 +326,7 @@ export function createDemoApiClient(baseUrl: string = DEMO_BASE_URL): IApiClient
     // User / server identity — serve demo stubs.
     getUserInfo: async () => DEMO_USER_INFO,
     getServerInfo: async () => ({ version: 'demo' }),
+    getServerDirectory: async () => null,
     getServerHealth: async (): Promise<ServerHealth> => ({
       session_count: 0,
       generating_count: 0,

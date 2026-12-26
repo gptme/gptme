@@ -1067,7 +1067,7 @@ describe('useConversation', () => {
     warn.mockRestore();
   });
 
-  it('records a sibling completion without clearing the running tool', async () => {
+  it('leaves the shown tool alone when a sibling completes', async () => {
     renderHook(() => useConversation('chat-placeholder'));
     await waitFor(() => expect(eventHandlers).toBeDefined());
     const conv$ = conversations$.get('chat-placeholder')!;
@@ -1081,7 +1081,7 @@ describe('useConversation', () => {
     // auto-1 holds the execution slot; auto-2 finishes first.
     act(() => eventHandlers!.onToolComplete!('auto-2', 700, true));
     expect(conv$.executingTool.get()?.id).toBe('auto-1');
-    expect(conv$.lastCompletedTool.get()?.toolName).toBe('read');
+    expect(conv$.lastCompletedTool.get()).toBeNull();
     act(() => eventHandlers!.onToolComplete!('auto-1', 900, true));
     expect(conv$.executingTool.get()).toBeNull();
     expect(conv$.lastCompletedTool.get()?.toolName).toBe('shell');
@@ -1090,7 +1090,7 @@ describe('useConversation', () => {
   });
 
   it.each(['running', 'sibling'])(
-    'preserves both completions after replayed reconnect when %s finishes first',
+    'keeps the result of the shown tool after replayed reconnect when %s finishes first',
     async (first) => {
       renderHook(() => useConversation('chat-placeholder'));
       await waitFor(() => expect(eventHandlers).toBeDefined());
@@ -1116,10 +1116,10 @@ describe('useConversation', () => {
       const second = first === 'running' ? 'sibling' : 'running';
       for (const id of [first, second]) {
         act(() => eventHandlers!.onToolComplete!(id, 700, true));
-        expect(conv$.lastCompletedTool.get()?.toolName).toBe(id === 'running' ? 'shell' : 'read');
-        expect(conv$.executingTool.get()?.id ?? null).toBe(
-          id === 'sibling' && first === 'sibling' ? 'running' : null
-        );
+        const siblingFirst = id === 'sibling' && first === 'sibling';
+        expect(conv$.executingTool.get()?.id ?? null).toBe(siblingFirst ? 'running' : null);
+        // The card looks its result up by tool id: the sibling must not replace it.
+        expect(conv$.lastCompletedTool.get()?.toolId).toBe(siblingFirst ? undefined : 'running');
       }
     }
   );
@@ -1495,6 +1495,45 @@ describe('useConversation', () => {
       await rejected;
     });
     expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('approval');
+  });
+
+  it('does not start a new task that was stopped while its history loads', async () => {
+    initConversation('task-1-0', undefined, { needsInitialStep: true });
+    conversations$.get('task-1-0')!.isGenerating.set(true);
+    let load!: (data: unknown) => void;
+    primaryClient.getConversation = jest.fn(() => new Promise((resolve) => (load = resolve)));
+    const { result } = renderHook(() => useConversation('task-1-0'));
+    await waitFor(() => expect(primaryClient.getConversation).toHaveBeenCalled());
+
+    await act(async () => result.current.interruptGeneration());
+    expect(conversations$.get('task-1-0')!.isGenerating.get()).toBe(false);
+    await act(async () =>
+      load({
+        id: 'task-1-0',
+        name: 'Task',
+        log: [{ role: 'user', content: 'ship it', timestamp: '2026-12-25T12:00:00Z' }],
+        logfile: 'task-1-0',
+        branches: {},
+        workspace: '.',
+      })
+    );
+    await waitFor(() => expect(subscribeToEvents).toHaveBeenCalled());
+    act(() => eventHandlers!.onConnected!());
+
+    expect(step).not.toHaveBeenCalled();
+    expect(conversations$.get('task-1-0')!.isGenerating.get()).toBe(false);
+  });
+
+  it('does not show a new task as running when its history fails to load', async () => {
+    initConversation('task-2-0', undefined, { needsInitialStep: true });
+    conversations$.get('task-2-0')!.isGenerating.set(true);
+    primaryClient.getConversation = jest.fn().mockRejectedValue(new Error('offline'));
+    renderHook(() => useConversation('task-2-0'));
+
+    await waitFor(() => expect(conversations$.get('task-2-0')!.loadError.get()).toBe('offline'));
+    expect(conversations$.get('task-2-0')!.isGenerating.get()).toBe(false);
+    // Retry still starts it
+    expect(conversations$.get('task-2-0')!.needsInitialStep.get()).toBe(true);
   });
 
   it('retries generation without reposting a saved user message', async () => {
@@ -3120,6 +3159,49 @@ describe('useConversation', () => {
       expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('remaining');
     }
   );
+
+  it('does not reopen a stopped turn from a snapshot taken before the Stop', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const conv$ = conversations$.get('chat-placeholder')!;
+    act(() => eventHandlers!.onMessageStart!());
+    expect(conv$.toolTurnOpen.get()).toBe(true);
+    await act(async () => {
+      await result.current.interruptGeneration();
+    });
+    const running = { generating: true, pendingTools: [] };
+    act(() => eventHandlers!.onToolState!(running));
+    expect(conv$.toolTurnOpen.get()).toBe(false);
+    act(() => eventHandlers!.onReconnectState!({ ...running, resumed: true, reconnectAttempt: 1 }));
+    expect(conv$.toolTurnOpen.get()).toBe(false);
+
+    // Another viewer's turn whose end was missed: a snapshot can still close it.
+    act(() => eventHandlers!.onMessageStart!());
+    act(() => eventHandlers!.onToolExecuting!('theirs'));
+    expect(conv$.toolTurnOpen.get()).toBe(true);
+    act(() => eventHandlers!.onToolState!({ generating: false, pendingTools: [] }));
+    expect(conv$.toolTurnOpen.get()).toBe(false);
+
+    // Once the server has settled the Stop, its snapshots decide again.
+    act(() => eventHandlers!.onInterrupted!());
+    act(() => eventHandlers!.onToolState!(running));
+    expect(conv$.toolTurnOpen.get()).toBe(true);
+  });
+
+  it('asks for a snapshot after silence even if the client returns no promise', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    jest.useFakeTimers();
+    try {
+      act(() => eventHandlers!.onMessageStart!());
+      act(() => eventHandlers!.onMessageComplete!({ role: 'assistant', content: 'Reply' }));
+      // The stub's refreshEventState returns undefined.
+      act(() => jest.advanceTimersByTime(5000));
+      expect(primaryClient.refreshEventState).toHaveBeenCalledWith('chat-placeholder');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 
   it('ignores a late Skip failure after a new approval arrives', async () => {
     const { result } = renderHook(() => useConversation('chat-placeholder'));

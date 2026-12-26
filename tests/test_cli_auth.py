@@ -1,5 +1,6 @@
 """Tests for the `gptme-auth login` device flow."""
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -119,14 +120,16 @@ def test_persistent_network_error_stops_at_deadline_and_reports_cause():
     def fake_sleep(seconds):
         clock["t"] += seconds
 
+    # Replace the module's `time`, not `time.sleep` itself: that one is shared, so a
+    # thread another test left behind would move this clock too.
+    fake_time = SimpleNamespace(sleep=fake_sleep, monotonic=lambda: clock["t"])
     posts = [_resp(200, AUTHORIZE)] + [
         requests.exceptions.ConnectionError("net down")
     ] * 500
     runner = CliRunner()
     with (
         patch("requests.post", side_effect=posts) as post,
-        patch("gptme.cli.auth.time.sleep", side_effect=fake_sleep),
-        patch("gptme.cli.auth.time.monotonic", side_effect=lambda: clock["t"]),
+        patch("gptme.cli.auth.time", fake_time),
         patch("gptme.cli.auth.webbrowser.open"),
         patch("gptme.llm.llm_gptme._save_token") as save,
     ):
@@ -302,3 +305,68 @@ def test_openrouter_headless_prints_port_forward_hint() -> None:
     assert seen["open"] is False
     hint = f"ssh -L {OAUTH_CALLBACK_PORT}:localhost:{OAUTH_CALLBACK_PORT}"
     assert hint in output.getvalue()
+
+
+def test_login_escapes_rich_markup_in_poll_error() -> None:
+    """Server error strings containing Rich closing tags must not raise MarkupError."""
+    result, _, _, save = _login(
+        [_resp(200, AUTHORIZE), _resp(400, {"error": "bad [/foo] error"})]
+    )
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "bad [/foo] error" in result.output
+    save.assert_not_called()
+
+
+def test_login_escapes_rich_markup_in_url_and_device_fields() -> None:
+    """URLs and device-flow fields containing brackets must render literally."""
+    auth_payload = {
+        **AUTHORIZE,
+        "user_code": "CODE-[/bar]",
+        "verification_uri": "https://example.test/[/baz]",
+    }
+    runner = CliRunner()
+    with (
+        patch(
+            "requests.post",
+            side_effect=[
+                _resp(200, auth_payload),
+                _resp(200, {"access_token": "tok", "sub": "user[/qux]"}),
+            ],
+        ),
+        patch("gptme.cli.auth.time.sleep"),
+        patch("gptme.cli.auth.webbrowser.open"),
+        patch("gptme.llm.llm_gptme._save_token"),
+    ):
+        result = runner.invoke(
+            main,
+            ["login", "--url", "https://svc.test/[/foo]", "--no-browser"],
+        )
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert "https://svc.test/[/foo]" in result.output
+    assert "CODE-[/bar]" in result.output
+    assert "user[/qux]" in result.output
+
+
+def test_openrouter_escapes_rich_markup_in_error() -> None:
+    """OpenRouter OAuth errors with Rich markup tags must exit cleanly."""
+    with patch(
+        "gptme.llm.llm_openrouter_subscription.oauth_get_api_key",
+        side_effect=RuntimeError("server said [/foo]"),
+    ):
+        result = CliRunner().invoke(main, ["openrouter", "--no-browser"])
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "server said [/foo]" in result.output
+
+
+def test_openai_subscription_escapes_rich_markup_in_error() -> None:
+    """OpenAI subscription errors with Rich markup tags must exit cleanly."""
+    with patch(
+        "gptme.llm.llm_openai_subscription.oauth_authenticate",
+        side_effect=RuntimeError("server said [/foo]"),
+    ):
+        result = CliRunner().invoke(main, ["openai-subscription", "--no-browser"])
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "server said [/foo]" in result.output

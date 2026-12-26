@@ -20,6 +20,16 @@ Rules
      - ``tmux kill-server`` without ``-L``/``-S`` (or with one that still reaches
        your server), and ``pkill``/``killall`` of tmux. ``TMUX_TMPDIR`` does not
        help, because ``$TMUX`` takes precedence over it.
+   * - ``shell-denylist``, ``credential-output``
+     - Destructive commands, and commands that print tokens or the environment.
+   * - ``secret-path``
+     - Reads of keys, ``.env`` files, ``config.local.toml`` and credential
+       directories, also inside ``bash -c '...'``. A recursive search is denied
+       only if it would print a value from such a file.
+   * - ``verify-pipe``
+     - ``pytest | tail -1 && git commit``: the pipe hides a failed check from the
+       ``git commit``, ``git push`` or ``gh pr create``/``merge`` after it. Run
+       the check on its own, or start with ``set -o pipefail;``.
    * - ``gh-body-quoting``
      - ``gh`` commands whose text the shell would expand, and ``gh`` commands
        using redirections, substitutions or wrappers. Use single quotes or
@@ -29,10 +39,8 @@ Inside gptme
 ------------
 
 These rules are part of the :ref:`guardrail hook <guardrails-hook>`, so
-``GPTME_GUARDRAILS`` selects ``shadow`` (default, log only), ``enforce`` or
-``off``. gptme also applies its destructive-command, secret-path and
-credential-output rules. Those are **not yet** part of ``gptme.guards``, so
-other harnesses do not get them.
+``GPTME_GUARDRAILS`` selects ``shadow`` (default, warn only), ``enforce`` or
+``off``.
 
 Other harnesses
 ---------------
