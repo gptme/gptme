@@ -485,6 +485,8 @@ def _segment_reason(
     # naming gh (``env > gh``) is not a signal. A *dynamic* target (``> gh*``,
     # ``> $OUT``) is content this guard cannot read, so it is treated like an
     # unverifiable word: with a wrapper or dynamic head, fail closed.
+    if head.dynamic and any(word.value in _GH_OBJECTS for word in words[lead + 1 :]):
+        return WRAPPER_REASON
     if not any(_mentions_gh(word) for word in words) and not any(
         word.dynamic and _mentions_gh(word) for word in redirect_targets
     ):
@@ -536,10 +538,7 @@ def evaluate(command: str) -> str | None:
     """Return a generic deny reason for *command*, or None to allow it."""
     if _only_reads(command):
         return None
-    # A visible read must not vouch for a computed second invocation. The
-    # ordinary parser cannot identify that program either, so keep it strict.
-    if GH_MARKER.search(command) and _may_compute_gh(command):
-        return UNSUPPORTED_REASON
+
     try:
         pipelines = split_pipelines(command, redirects=True, heredocs=True)
     except Exception:

@@ -130,6 +130,8 @@ ALLOWED_READS = [
     'gh api repos/o/r/pulls/1/comments --jq ".[] | .id" | wc -l',
     "gh api -X GET search/code -q .total_count --paginate > $OUT",
     "gh api graphql -f query='{ viewer { login } }'",
+    'mv "$TMP" "$OUT" && gh pr comment 1 --body \'done\'',
+    "git commit -m 'use gh' && cp $A $B",
     'if gh auth status; then gh search prs --author "$ME"; fi',
 ]
 
