@@ -239,7 +239,9 @@ _SET_PIPEFAIL_RE = re.compile(
     r"^[ \t\n]*set[ \t]+(?:-e[ \t]+|-u[ \t]+)*"
     r"-(?:e|u)*o[ \t]+pipefail[ \t]*(?=[;\n]|&&)"
 )
-_OPTION_CHANGE_RE = re.compile(r"\+\w*[eo]|(?<![\w.\-])(?:shopt|eval|trap)(?![\w.\-])")
+_OPTION_CHANGE_RE = re.compile(
+    r"\+\w*[eo]|(?<![\w.\-])(?:shopt|eval|trap|source)(?![\w.\-])|(?:^|[;\n|&()])[ \t]*\.(?=[ \t])"
+)
 
 
 def _runs_known_check(text: str) -> bool:
@@ -537,15 +539,20 @@ def evaluate(command: str) -> str | None:
     if _has_pipe(command) and outside:
         if _may_mask_known_check(command):
             return UNSUPPORTED_REASON
-        # `time` and `[[` change nothing about the commands around them.
-        if all(
-            stage[0].value in {"time", "[["}
-            or stage[0].value in {"echo", "printf", "ls"}
-            for stage in outside.values()
-        ):
-            masked = _masked(pipelines, _pipefail_before(pipelines))
-            if masked:
+        masked = _masked(pipelines, _pipefail_before(pipelines))
+        if masked:
+            # `time` and `[[` change nothing about the commands around them.
+            if all(
+                stage[0].value in {"time", "[["}
+                or stage[0].value in {"echo", "printf", "ls"}
+                for stage in outside.values()
+            ):
                 return UNSUPPORTED_REASON
+            # A fully parsed masked pipeline before any outside-grammar stage
+            # is still masked even if unrelated syntax appears later.
+            first_outside = min(outside)
+            if any(idx < first_outside for idx in masked):
+                return MASKED_REASON
         return None
 
     if _masked(pipelines, _pipefail_before(pipelines)):

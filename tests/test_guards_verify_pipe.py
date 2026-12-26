@@ -367,11 +367,26 @@ def test_allows(command: str) -> None:
         "pytest | tail -1; [ ${PIPESTATUS[0]} = 0 ] && git push",
         "set -o pipefail; time set +o pipefail; pytest | cat && git push",
         "set -o pipefail; time set +o pipefail; ./run-tests | cat && git push",
+        "set -o pipefail; source env.sh; pytest | tail && git push",
+        "set -o pipefail; . env.sh; pytest | tail && git push",
         "pytest>test.log | tail && git push",
     ],
 )
 def test_refuses_relevant_unsupported_syntax(command: str) -> None:
     assert guard.evaluate(command) == UNSUPPORTED
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git diff --exit-code | cat && git push; bash -c true",
+        "./run-tests | cat && git push; trap 'rm -f tmp' EXIT",
+    ],
+)
+def test_masked_pipeline_before_trailing_outside_stage_still_blocked(
+    command: str,
+) -> None:
+    assert guard.evaluate(command) == MASKED
 
 
 @pytest.mark.parametrize(
