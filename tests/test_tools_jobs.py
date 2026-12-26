@@ -482,6 +482,12 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "# don't\nkill {1,2}",
         "echo $(kill {1,2})",
         'x="$(kill {1,2})"',
+        # gptme/gptme#6922: a brace command word as the first word inside $(...)
+        # or backticks is an ERROR spanning the substitution, so brace expansion
+        # never sees it. Same text without the substitution ({kill,2}) is refused.
+        "echo $({kill,2})",
+        "echo $(true; {kill,2})",
+        "echo `{kill,2}`",
         "kill {1,2}",
         "kill {0..9}",
         "kill -- {-3..-1}",
@@ -776,6 +782,12 @@ def test_nested_substitutions_with_braces_are_parsed_once_per_level():
             cmd = f"echo {{a,b}} $({cmd})"
         return cmd
 
+    def nested_quoted(depth: int, innermost: str) -> str:
+        cmd = innermost
+        for _ in range(depth):
+            cmd = f'echo {{a,b}} "$({cmd})"'
+        return cmd
+
     parses = 0
     parse = shell._parse_bash
 
@@ -795,6 +807,11 @@ def test_nested_substitutions_with_braces_are_parsed_once_per_level():
         assert find_self_kill(nested(30, "kill {1,2}")) is not None
         assert find_self_kill(nested(30, "kill {1,2}; echo ok")) is not None
         assert find_self_kill(nested(30, "echo ok; kill 2 {a,b}")) is not None
+        parses = 0
+        assert find_self_kill(nested_quoted(30, "echo ok")) is None
+        assert parses < 100
+        assert find_self_kill(nested_quoted(30, "kill 2")) is not None
+        assert find_self_kill(nested_quoted(30, "{kill,2}")) is not None
 
 
 @pytest.mark.parametrize(
@@ -816,6 +833,68 @@ def test_brace_expanded_copy_keeps_the_kill_in_view(script, refused):
 
     with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
         assert (find_self_kill(script) is not None) is refused
+
+
+@pytest.mark.parametrize(
+    ("script", "refused"),
+    [
+        # gptme/gptme#6922: tree-sitter-bash recovers `{kill,2}` inside $(...) /
+        # backticks as an ERROR whose text starts at the substitution delimiter.
+        ("echo $({kill,2})", True),
+        ("echo $(true; {kill,2})", True),
+        ("echo `{kill,2}`", True),
+        ("echo $( {kill,2} )", True),
+        ("echo $(true; {kill,2}; echo ok)", True),
+        ("echo $(echo $({kill,2}))", True),
+        ("echo `echo $({kill,2})`", True),
+        ("$({kill,2})", True),
+        ("`{kill,2}`", True),
+        # The same substitution with a brace that is not a protected kill.
+        ("echo $({echo,ok})", False),
+        ("echo $(true; {echo,ok})", False),
+        ("echo `{echo,ok}`", False),
+        ("echo $({kill,3})", False),
+        ("echo $(true; {kill,3})", False),
+        ("echo `{kill,3}`", False),
+        ("echo $( { echo, ok } )", False),
+        # Double-quoted substitutions and ${...} still expand the brace (6950).
+        ('x="$({kill,2})"', True),
+        ('echo "$({kill,2})"', True),
+        ('echo "`{kill,2}`"', True),
+        ("echo ${x:-$({kill,2})}", True),
+        ('echo "${x:-$({kill,2})}"', True),
+        ('echo "$(echo $({kill,2}))"', True),
+        ("echo \"${x:-'$({kill,2})'}\"", True),
+        ('x="$({echo,hi})"', False),
+        (r'echo "\$({kill,2})"', False),
+        ("echo '${x:-$({kill,2})}'", False),
+        ("echo ${x:-'$({kill,2})'}", False),
+    ],
+)
+def test_brace_command_word_inside_substitution_is_self_kill(script, refused):
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
+        assert (find_self_kill(script) is not None) is refused
+
+
+def test_error_substitution_unwrap_is_bounded():
+    """Nested `$($({kill,2}))` ERRORs must shrink and not recurse forever."""
+    import time
+
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    inner = "{kill,2}"
+    nested = "$(" * 40 + inner + ")" * 40
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
+        start = time.monotonic()
+        assert find_self_kill(f"echo {nested}") is not None
+        assert find_self_kill(f'echo "{nested}"') is not None
+        assert find_self_kill(f"echo ${{x:-{nested}}}") is not None
+        assert find_self_kill("$(" * 40 + "{echo,ok}" + ")" * 40) is None
+        # Unterminated / malformed: no hang, no traceback.
+        find_self_kill("echo $({kill,2}")
+        assert time.monotonic() - start < 5
 
 
 @pytest.mark.parametrize(
