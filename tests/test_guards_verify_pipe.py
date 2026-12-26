@@ -350,6 +350,7 @@ def test_allows(command: str) -> None:
         # An unknown check in plain syntax, next to a keyword that changes nothing.
         "./run-tests | tail -1; git push; [[ -f x ]] && echo y",
         "time ls; ./run-tests | tail -1; git push",
+        "time ./run-tests | tail -1 && git push",
         "set -euo pipefail; if pytest | tail; then echo ok; fi; git push",
         "trap 'set +o pipefail' DEBUG; set -o pipefail; pytest | cat && git push",
         "D=$(pwd); pytest | tail && git commit -m 'Document PIPESTATUS'",

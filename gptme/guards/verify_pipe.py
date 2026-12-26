@@ -525,7 +525,7 @@ def evaluate(command: str) -> str | None:
         # `time` and `[[` change nothing about the commands around them.
         if all(stage[0].value in {"time", "[["} for stage in outside.values()):
             masked = _masked(pipelines, _pipefail_before(pipelines))
-            if masked.keys() - outside.keys():
+            if masked:
                 return UNSUPPORTED_REASON
         return None
 
