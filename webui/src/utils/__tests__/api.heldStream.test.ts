@@ -142,6 +142,25 @@ describe('a stream whose greeting never comes', () => {
     client.dispose();
   });
 
+  it.each(['pause', 'replace'])(
+    'discards a diagnostic answer after %s of its subscription',
+    async (action) => {
+      let answer!: (value: unknown) => void;
+      const { client, callbacks } = await setup(() => new Promise((resolve) => (answer = resolve)));
+      await wait(5000);
+      const replacement = createSseCallbacks();
+      if (action === 'pause') client.pauseEventStream('conv-1');
+      else await client.subscribeToEvents('conv-1', replacement);
+      callbacks.onConnectionState.mockClear();
+      replacement.onConnectionState.mockClear();
+      answer(await answers());
+      await settle();
+      expect(callbacks.onConnectionState).not.toHaveBeenCalled();
+      expect(replacement.onConnectionState).not.toHaveBeenCalled();
+      client.dispose();
+    }
+  );
+
   it('does not blame a proxy once the greeting came while it asked', async () => {
     let answer!: (value: unknown) => void;
     const { client, callbacks } = await setup(() => new Promise((r) => (answer = r)));

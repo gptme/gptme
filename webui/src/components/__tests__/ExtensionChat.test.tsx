@@ -1141,6 +1141,37 @@ describe('first use', () => {
     expect(screen.getByRole('button', { name: 'New conversation' })).toBeEnabled();
   });
 
+  it.each(['new', 'load'])(
+    'discards a failed poll from before successful %s navigation',
+    async (kind) => {
+      answers.LIST_CONVS = { ok: true, conversations: [{ id: 'other', name: 'other chat' }] };
+      answers.LOAD_CONV = { ok: true, conversation: { id: 'other', log: [] } };
+      render(<ExtensionChat />);
+      await screen.findByText('● Connected');
+      answers.PING = { ok: false };
+      await act(async () => jest.advanceTimersByTimeAsync(3000));
+      let answer!: (value: unknown) => void;
+      const originalSend = chrome.runtime.sendMessage;
+      Object.assign(chrome.runtime, {
+        sendMessage: (msg: Record<string, unknown>) =>
+          msg.type === 'PING' ? new Promise((resolve) => (answer = resolve)) : originalSend(msg),
+      });
+      await act(async () => jest.advanceTimersByTimeAsync(3000));
+      await act(async () => {
+        if (kind === 'new')
+          fireEvent.click(screen.getByRole('button', { name: 'New conversation' }));
+        else fireEvent.change(screen.getByRole('combobox'), { target: { value: 'other' } });
+      });
+      expect(sent).toContainEqual(
+        expect.objectContaining({ type: kind === 'new' ? 'CREATE_CONV' : 'LOAD_CONV' })
+      );
+      await act(async () => answer({ ok: false }));
+      expect(screen.getByText('● Connected')).toBeInTheDocument();
+      expect(screen.getByRole('textbox')).toBeEnabled();
+      expect(screen.getByRole('button', { name: 'New conversation' })).toBeEnabled();
+    }
+  );
+
   it('keeps trying when the server fails to start a conversation', async () => {
     answers.CREATE_CONV = { ok: false, error: 'Failed to fetch' };
     render(<ExtensionChat />);

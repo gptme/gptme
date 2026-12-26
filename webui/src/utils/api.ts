@@ -1845,6 +1845,12 @@ export class ApiClient {
     // says why and offers Retry, which subscribes again.
     if (failedCreations.get(conversationId)?.refused) return;
 
+    // A fresh subscription supersedes pending diagnostics; internal retries
+    // still share the probe started by their greeting timeout.
+    if (reconnectAttempt === 0) {
+      const seen = this.ungreetedStreams.get(conversationId);
+      if (seen) this.ungreetedStreams.set(conversationId, { ...seen });
+    }
     // Close any existing event stream for this conversation (keeping its
     // callbacks: this is a (re)subscription, not the app giving up on it).
     this.teardownEventStream(conversationId);
@@ -2350,6 +2356,9 @@ export class ApiClient {
     if (!this.eventCallbacks.has(conversationId)) return;
     window.clearTimeout(this.deadStreamRetries.get(conversationId)?.timer);
     this.teardownEventStream(conversationId);
+    // Preserve the diagnosis for wake, but invalidate a pending probe's callback.
+    const seen = this.ungreetedStreams.get(conversationId);
+    if (seen) this.ungreetedStreams.set(conversationId, { ...seen });
     this.deadStreamRetries.set(conversationId, { attempt: 1 });
     this.installWakeListeners();
   }
