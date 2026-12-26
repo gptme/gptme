@@ -28,7 +28,11 @@ export function openHit(
     messageIndex: hit.message_index,
     query,
   };
-  navigate(chatRoute(hit.id, options.queryString), {
+  const destination = chatRoute(hit.id, options.queryString);
+  const [pathname, search] = destination.split('?');
+  const params = new URLSearchParams(search);
+  if (hit.serverId) params.set('server', hit.serverId);
+  navigate(`${pathname}${params.size ? `?${params}` : ''}`, {
     state: { openAt },
     replace: options.replace,
   });

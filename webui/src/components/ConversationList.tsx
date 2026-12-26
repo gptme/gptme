@@ -204,7 +204,7 @@ export const ConversationList: FC<Props> = ({
   const handleOpenHit = (hit: TextHit) => {
     // Selecting is the owner's business (and closes the drawer on a phone); the
     // entry it leaves in the history then gets the place to stand at.
-    onSelect(hit.id);
+    onSelect(hit.id, hit.serverId);
     const queryString = filterQuery ? new URLSearchParams({ search: filterQuery }).toString() : '';
     openHit(navigate, hit, textSearch.query, { queryString, replace: true });
   };

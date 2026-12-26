@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { use$ } from '@legendapp/state/react';
 import { useApi } from '@/contexts/ApiContext';
 import type { TextHit } from '@/types/conversation';
+import { serverRegistry$ } from '@/stores/servers';
 
 const MIN_TEXT_SEARCH_LEN = 2;
 const DEBOUNCE_MS = 300;
@@ -38,9 +39,11 @@ export function useTextSearch(rawQuery: string): TextSearch {
       const request = ++requestRef.current;
       setIsSearching(true);
       try {
+        const serverId = serverRegistry$.activeServerId.peek();
         const page = await api.searchMessages(query, from);
         if (request !== requestRef.current) return;
-        setHits((previous) => (from ? [...previous, ...page.hits] : page.hits));
+        const ownedHits = page.hits.map((hit) => ({ ...hit, serverId }));
+        setHits((previous) => (from ? [...previous, ...ownedHits] : ownedHits));
         setCursor(page.next_cursor);
       } catch (error) {
         if (request !== requestRef.current) return;

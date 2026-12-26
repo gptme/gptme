@@ -15,17 +15,23 @@ function draw(): void {
 function findText(root: HTMLElement, needle: string): Range[] {
   const ranges: Range[] = [];
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const nodes: { node: Text; start: number; end: number }[] = [];
+  let text = '';
   while (walker.nextNode()) {
     const node = walker.currentNode as Text;
-    const text = node.data.toLowerCase();
-    // Lowercasing can change the length (Turkish dotted I); the offsets would be off.
-    if (text.length !== node.length) continue;
-    for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + needle.length)) {
-      const range = document.createRange();
-      range.setStart(node, at);
-      range.setEnd(node, at + needle.length);
-      ranges.push(range);
-    }
+    const lowered = node.data.toLowerCase();
+    // Keep offsets aligned; a length-changing character cannot be highlighted.
+    text += lowered.length === node.length ? lowered : '\0'.repeat(node.length);
+    nodes.push({ node, start: text.length - node.length, end: text.length });
+  }
+  for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + needle.length)) {
+    const first = nodes.find(({ end }) => end > at);
+    const last = nodes.find(({ end }) => end >= at + needle.length);
+    if (!first || !last) continue;
+    const range = document.createRange();
+    range.setStart(first.node, at - first.start);
+    range.setEnd(last.node, at + needle.length - last.start);
+    ranges.push(range);
   }
   return ranges;
 }
