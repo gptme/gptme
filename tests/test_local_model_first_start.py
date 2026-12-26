@@ -402,16 +402,16 @@ def test_first_start_picks_the_format_of_the_chosen_model(tmp_path, explicit, ex
 
 
 @pytest.mark.parametrize(
-    ("error", "exit_code"),
+    ("error", "message"),
     [
-        (RuntimeError("ChatGPT sign-in did not finish"), 1),
-        (EOFError(), 1),
-        (KeyboardInterrupt(), 1),
+        (RuntimeError("ChatGPT sign-in did not finish"), "sign-in did not finish"),
+        (EOFError(), "Aborted!"),  # Ctrl+D
+        (KeyboardInterrupt(), "Aborted!"),
     ],
 )
 @pytest.mark.parametrize("picked_old_one", [False, True])
 def test_failed_first_setup_leaves_no_empty_conversation(
-    tmp_path, monkeypatch, capsys, error, exit_code, picked_old_one
+    tmp_path, monkeypatch, capsys, error, message, picked_old_one
 ):
     """Runs the real command: a started conversation stays, a new one goes."""
     from gptme.cli import main as cli_main
@@ -430,8 +430,11 @@ def test_failed_first_setup_leaves_no_empty_conversation(
     ):
         cli_main.main(args=[], prog_name="gptme")
     set_up.assert_called_once()
-    assert exited.value.code == exit_code
-    assert "Traceback" not in capsys.readouterr().err
+    assert exited.value.code == 1
+    shown = "".join(capsys.readouterr())
+    assert message in shown
+    assert "Traceback" not in shown
+    assert ("Fatal error" in shown) is isinstance(error, RuntimeError)
     assert logdir.exists() is picked_old_one
 
 

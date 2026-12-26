@@ -127,8 +127,10 @@ def _ends_gptme_on_error(
         yield
     except BaseException as e:
         clean_up()
-        if isinstance(e, click.ClickException) or not isinstance(e, Exception):
-            raise  # Click reports these, Ctrl+C too
+        if isinstance(e, click.ClickException | EOFError) or not isinstance(
+            e, Exception
+        ):
+            raise  # Click reports these, Ctrl+C and Ctrl+D too
         _log_fatal_error(e, verbose=verbose)
         sys.exit(1)
 
