@@ -501,26 +501,25 @@ def _read_work_dir_from_unit_file(unit_path: Path) -> str | None:
     return last
 
 
-def _read_on_calendar_from_timer_file(timer_path: Path) -> str | None:
-    """Read OnCalendar from an existing systemd timer unit file.
+def _read_on_calendar_from_timer_file(timer_path: Path) -> list[str]:
+    """Read the OnCalendar schedules from an existing systemd timer unit file.
 
-    systemd uses the last non-empty assignment when OnCalendar= appears more
-    than once (an empty ``OnCalendar=`` resets the list).
+    systemd runs at every OnCalendar= in the file; an empty one clears the
+    ones above it.
     """
-    last: str | None = None
+    schedules: list[str] = []
     try:
         for raw in timer_path.read_text(encoding="utf-8").splitlines():
-            line = raw.strip()
-            if not line.startswith("OnCalendar"):
-                continue
-            key, sep, value = line.partition("=")
+            key, sep, value = raw.partition("=")
             if not sep or key.strip() != "OnCalendar":
                 continue
-            val = value.strip()
-            last = val or None
+            if val := value.strip():
+                schedules.append(val)
+            else:
+                schedules.clear()
     except OSError:
         pass
-    return last
+    return schedules
 
 
 def _detect_platform() -> str:
@@ -791,23 +790,18 @@ def init(
         )
         if schedule_is_default:
             if existing_timer.exists():
-                existing_cal = _read_on_calendar_from_timer_file(existing_timer)
-                if existing_cal:
-                    named_schedule = _SCHEDULE_BY_CALENDAR.get(existing_cal)
-                    if named_schedule:
-                        timer_schedule = named_schedule
-                        click.echo(
-                            f"  Preserved existing timer schedule {timer_schedule!r} "
-                            "(pass --timer-schedule to override)",
-                            err=True,
-                        )
+                existing_cals = _read_on_calendar_from_timer_file(existing_timer)
+                if existing_cals:
+                    shown = ", ".join(existing_cals)
+                    if named_schedule := _SCHEDULE_BY_CALENDAR.get(shown):
+                        timer_schedule = shown = named_schedule
                     else:
-                        preserved_on_calendar = existing_cal
-                        click.echo(
-                            f"  Preserved existing timer schedule {existing_cal!r} "
-                            "(pass --timer-schedule to override)",
-                            err=True,
-                        )
+                        preserved_on_calendar = "\nOnCalendar=".join(existing_cals)
+                    click.echo(
+                        f"  Preserved existing timer schedule {shown!r} "
+                        "(pass --timer-schedule to override)",
+                        err=True,
+                    )
             elif existing_service.exists():
                 timer_schedule = "on-demand"
                 click.echo(
