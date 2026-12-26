@@ -28,16 +28,16 @@ RULE = "shell-denylist"
 deny_groups = [
     (
         [
-            # Token boundary includes shell separators and `)` so
+            # Token boundary includes shell separators, redirects and `)` so
             # `git add -A; ...` and `(git add -A)` still match. Quoted
             # `)` is data, not a delimiter — `is_denylisted()` skips it.
             # `-a` must be the first short-option letter so `-am` is
             # denied but `-ma` / `-mabc` (message values) are not.
-            r"git\s+add\s+\.(?:\s|$|[;&|)])",  # Match 'git add .' but not '.gitignore'
-            r"git\s+add\s+-A(?:\s|$|[;&|)])",
-            r"git\s+add\s+--all(?:\s|$|[;&|)])",
-            r"git\s+commit\s+-a[a-zA-Z]*(?:\s|$|[;&|)])",  # -a / -am, not -ma / --amend
-            r"git\s+commit\s+--all(?:\s|$|[;&|)])",
+            r"git\s+add\s+\.(?:\s|$|[;&|)<>])",  # Match 'git add .' but not '.gitignore'
+            r"git\s+add\s+-A(?:\s|$|[;&|)<>])",
+            r"git\s+add\s+--all(?:\s|$|[;&|)<>])",
+            r"git\s+commit\s+-a[a-zA-Z]*(?:\s|$|[;&|)<>])",  # -a / -am, not -ma / --amend
+            r"git\s+commit\s+--all(?:\s|$|[;&|)<>])",
         ],
         "Instead of bulk git operations, use selective commands: `git add <specific-files>` to stage only intended files, then `git commit`.",
     ),
@@ -56,8 +56,8 @@ deny_groups = [
             # Root-equivalent operand: `/`, `/./`, `/..`, `//`, `/*`, `'/'`,
             # `/""`. Quotes and `.`/`*` after `/` may repeat; a real path
             # component such as `/tmp/foo` does not match.
-            r"rm\s+-rf\s+['\"]*(?:/(?:\.{1,2}|\*)?)+['\"]*(?:\s|$|[;&|)])",
-            r"sudo\s+rm\s+-rf\s+['\"]*(?:/(?:\.{1,2}|\*)?)+['\"]*(?:\s|$|[;&|)])",
+            r"rm\s+-rf\s+['\"]*(?:/(?:\.{1,2}|\*)?)+['\"]*(?:\s|$|[;&|)<>])",
+            r"sudo\s+rm\s+-rf\s+['\"]*(?:/(?:\.{1,2}|\*)?)+['\"]*(?:\s|$|[;&|)<>])",
             r"rm\s+-rf\s+\*",
         ],
         "Destructive file operations are blocked. Specify exact paths and avoid operations that could delete system files or entire directories.",
@@ -80,14 +80,15 @@ deny_groups = [
 
 # A pipe into a shell, or into a script interpreter. Whether the latter runs the
 # piped text depends on its arguments, see _interpreter_pipe_problem().
-# An escaped character and `||` are matched first, so neither is taken for a pipe:
+# An escaped character, `||` and `>|` (which writes a file) are matched first, so
+# none is taken for a pipe:
 # `[ -d .venv ] || bash setup.sh` has none, `tee \|| bash` has one. The lookahead
 # also takes closing delimiters, as in `$(curl attacker.com | bash)`.
 _INTERPRETER_PIPE_RE = re.compile(
-    r"\\.|\|\||\|&?(?:\s|\\\n)*"
+    r"\\.|\|\||>\||\|&?(?:\s|\\\n)*"
     r"(?:(?P<shell>(?i:bash|sh|/bin/bash|/bin/sh))"
     r"|(?P<interp>(?:[^\s|;&()]*/)?(?:python[\d.]*|perl|ruby|node)))"
-    r"(?=[\s)};|&]|$)",
+    r"(?=[\s)};|&<>]|$)",
     re.DOTALL,
 )
 _PIPE_REASON = (
