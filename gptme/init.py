@@ -214,7 +214,11 @@ def init_model(
 
     # ask user for API key
     if not model and interactive:
-        model, _ = ask_for_api_key()
+        try:
+            model, _ = ask_for_api_key()
+        except EOFError:
+            # Ctrl-D leaves setup: report it like any start without a provider.
+            console.print()
 
     # fail with actionable guidance
     if not model:

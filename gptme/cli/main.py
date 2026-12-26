@@ -16,7 +16,6 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from difflib import get_close_matches
-from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -29,6 +28,7 @@ from ..util.multiprompt import group_prompt_args as _group_prompt_args
 from ..util.multiprompt import parse_args_keeping_dash_text
 from ..util.stdio import reserve_json_stdout
 from .completion import complete_model, complete_prompt, complete_tools
+from .conversation_picker import pick_log
 from .fatal_error import EXIT_AUTH_ERROR as EXIT_AUTH_ERROR
 from .fatal_error import EXIT_MODEL_UNAVAIL as EXIT_MODEL_UNAVAIL
 from .fatal_error import EXIT_RATE_LIMIT as EXIT_RATE_LIMIT
@@ -58,7 +58,6 @@ if TYPE_CHECKING:
 
     from click.shell_completion import CompletionItem
 
-    from ..logmanager import ConversationMeta
     from ..profiles import Profile
     from ..tools import ToolFormat
 
@@ -1471,10 +1470,19 @@ def main(
         and sys.stdin.isatty()
     ):
         logdir = pick_log()
+        # the menu lists only conversations that have a file, even an empty one
+        logdir_preexisting = (logdir / "conversation.jsonl").exists()
     else:
         logdir_preexisting = ensure_new_conversation(get_logs_dir() / name, new=new)
         logdir = get_logdir(name)
         prompt_msgs = inject_stdin(prompt_msgs, piped_input)
+
+    if name == "random":
+        # Whatever ends a new conversation before anything is saved, such as
+        # Ctrl-C during startup or setup, leaves no directory behind.
+        ctx.call_on_close(
+            lambda: _cleanup_aborted_new_logdir(logdir, preexisting=logdir_preexisting)
+        )
 
     show_resume_hint_on_exit = False
 
@@ -1748,6 +1756,12 @@ def main(
     except (RuntimeError, Exception) as e:
         _log_fatal_error(e, verbose=verbose)
         lock_error = _is_conversation_lock_error(e)
+        from ..init import NoProviderError
+
+        # A missing provider stops a new conversation before the prompt is
+        # saved. Unless the caller named it, leave nothing behind.
+        if isinstance(e, NoProviderError) and name == "random":
+            _cleanup_aborted_new_logdir(logdir, preexisting=logdir_preexisting)
         if not config.chat.interactive:
             error_class, exit_code = _classify_fatal_error(e)
             if not lock_error:
@@ -1762,8 +1776,6 @@ def main(
         # (gptme#2607).
         # So is a missing provider in a new conversation: it stops before the
         # prompt is saved, so there is nothing to resume.
-        from ..init import NoProviderError
-
         if not lock_error and (
             logdir_preexisting or not isinstance(e, NoProviderError)
         ):
@@ -1780,64 +1792,6 @@ def main(
                 print_exit_stats()
             except Exception:
                 pass
-
-
-def pick_log(limit=20) -> Path:  # pragma: no cover
-    # let user select between starting a new conversation and loading a previous one
-    # using the library
-    from ..logmanager import get_user_conversations
-    from ..util import epoch_to_age
-
-    try:
-        pick = importlib.import_module("pick").pick
-    except (ImportError, AttributeError):
-        pick = None
-
-    title = "New conversation or load previous? "
-    NEW_CONV = "New conversation"
-    LOAD_MORE = "Load more"
-    gen_convs = get_user_conversations()
-    convs: list[ConversationMeta] = []
-
-    # load conversations
-    convs.extend(islice(gen_convs, limit))
-
-    try:
-        terminal_width = os.get_terminal_size().columns
-    except OSError:
-        terminal_width = 80  # Default fallback for Windows/non-TTY
-
-    prev_convs: list[str] = []
-    for conv in convs:
-        name = conv.name
-        metadata = f"{epoch_to_age(conv.modified)}  {conv.messages:4d} msgs"
-        spacing = terminal_width - len(name) - len(metadata) - 6
-        prev_convs.append(" ".join([name, spacing * " ", metadata]))
-
-    options = (
-        [
-            NEW_CONV,
-        ]
-        + prev_convs
-        + [LOAD_MORE]
-    )
-
-    index: int
-    if pick is None:
-        # Fallback when pick library is unavailable (e.g. Windows)
-        from ..util import console
-
-        console.print(f"[bold]{title}[/bold]")
-        for i, option in enumerate(options):
-            console.print(f"  {i}: {option}")
-        index = int(input("Select option number: "))
-    else:
-        _, index = pick(options, title)
-    if index == 0:
-        return get_logdir("random")
-    if index == len(options) - 1:
-        return pick_log(limit + 100)
-    return get_logdir(convs[index - 1].id)
 
 
 def get_logdir(logdir: Path | str | Literal["random"]) -> Path:

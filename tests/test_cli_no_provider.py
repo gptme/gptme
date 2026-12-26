@@ -5,7 +5,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+import click
 import pytest
+from click.testing import CliRunner
+
+import gptme.chat  # noqa: F401  # loaded so tests can patch it
+from gptme.cli.main import main
 
 
 def run_without_provider(tmp_path: Path, *args: str) -> subprocess.CompletedProcess:
@@ -18,6 +23,7 @@ def run_without_provider(tmp_path: Path, *args: str) -> subprocess.CompletedProc
         if key in os.environ
     }
     env |= {"HOME": str(home), "USERPROFILE": str(home), "PYTHONUTF8": "1"}
+    env["GPTME_LOGS_HOME"] = str(home / "logs")
     return subprocess.run(
         [sys.executable, "-m", "gptme", *args, "hello"],
         cwd=tmp_path,
@@ -28,6 +34,14 @@ def run_without_provider(tmp_path: Path, *args: str) -> subprocess.CompletedProc
         encoding="utf-8",
         timeout=120,
     )
+
+
+def conversation_dirs(logs: Path) -> list[Path]:
+    return [path for path in logs.iterdir() if not path.name.startswith(".")]
+
+
+def conversations(tmp_path: Path) -> list[Path]:
+    return conversation_dirs(tmp_path / "home" / "logs")
 
 
 def test_missing_provider_prints_setup_steps_not_a_crash(tmp_path: Path):
@@ -41,6 +55,15 @@ def test_missing_provider_prints_setup_steps_not_a_crash(tmp_path: Path):
     assert "init.py" not in output
     # The prompt was not saved, so there is no conversation to go back to.
     assert "resume with" not in output
+    assert conversations(tmp_path) == []
+
+
+def test_missing_provider_keeps_a_named_conversation(tmp_path: Path):
+    """A caller that chose the name can read the error from its log."""
+    run_without_provider(tmp_path, "--non-interactive", "--name", "mine")
+
+    assert [path.name for path in conversations(tmp_path)] == ["mine"]
+    assert "error: " in (conversations(tmp_path)[0] / "conversation.jsonl").read_text()
 
 
 def test_missing_provider_keeps_the_traceback_with_verbose(tmp_path: Path):
@@ -151,3 +174,80 @@ def test_log_fatal_error_prints_only_the_reason_for_a_model_or_limit(caplog, sta
 
     messages = [r.getMessage() for r in caplog.records]
     assert messages == [f"Error code: {status} - nope"]
+
+
+def test_ctrl_d_at_setup_is_a_missing_provider(monkeypatch):
+    from gptme import init
+
+    def ask_for_api_key():
+        raise EOFError
+
+    monkeypatch.setattr(init, "ask_for_api_key", ask_for_api_key)
+    monkeypatch.setattr(init, "resolve_model_source", lambda *a, **kw: None)
+    monkeypatch.setattr(init, "guess_provider_from_config", lambda: None)
+
+    with pytest.raises(init.NoProviderError):
+        init.init_model(interactive=True)
+
+
+@pytest.fixture
+def interrupted_setup(tmp_path, monkeypatch) -> list[Path]:
+    """Make setup end with Ctrl-C. Returns the logdirs it was started with."""
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
+    monkeypatch.chdir(tmp_path)
+    logdirs: list[Path] = []
+
+    def chat(prompt_msgs, initial_msgs, logdir, *args, **kwargs):
+        logdirs.append(logdir)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(sys.modules["gptme.chat"], "chat", chat)
+    return logdirs
+
+
+def test_interrupted_setup_leaves_no_conversation(interrupted_setup):
+    """Ctrl-C at the provider prompt, before anything was saved."""
+    result = CliRunner().invoke(main, ["--non-interactive", "hello"])
+
+    assert result.exit_code == 1
+    assert interrupted_setup, result.output
+    assert not interrupted_setup[0].exists()
+
+
+def test_ctrl_c_during_startup_leaves_no_conversation(
+    interrupted_setup, tmp_path, monkeypatch
+):
+    """A slow context_cmd is a likely place for it, well before the chat starts."""
+
+    def get_prompt(*args, **kwargs):
+        assert conversation_dirs(tmp_path / "logs"), "nothing to clean up"
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("gptme.prompts.get_prompt", get_prompt)
+
+    result = CliRunner().invoke(main, ["--non-interactive", "hello"])
+
+    assert result.exit_code == 1
+    assert interrupted_setup == [], "startup went on after Ctrl-C"
+    assert conversation_dirs(tmp_path / "logs") == []
+
+
+@pytest.mark.parametrize("picked_existing", [True, False])
+def test_interrupted_setup_keeps_a_picked_conversation(
+    interrupted_setup, tmp_path, monkeypatch, picked_existing
+):
+    """The menu also lists conversations whose file is empty. They are not ours to delete."""
+    picked = tmp_path / "logs" / "old"
+    picked.mkdir(parents=True)
+    (picked / "notes.txt").write_text("keep me")
+    if picked_existing:
+        (picked / "conversation.jsonl").touch()
+    monkeypatch.setattr("gptme.cli.main.pick_log", lambda: picked)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")  # it turns the menu off
+
+    with pytest.raises(click.Abort):
+        main.main(args=[], standalone_mode=False)
+
+    assert interrupted_setup == [picked]
+    assert picked.exists() is picked_existing
