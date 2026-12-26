@@ -108,6 +108,17 @@ class TestDetectRuntime:
     def test_shell_inline_code_is_not_an_agent(self, shell: str, flags: str) -> None:
         assert detect_runtime([shell, flags, "/x/bin/claude -p hi"]) is None
 
+    @pytest.mark.parametrize("flag", ["-Wignore", "-Xdev"])
+    def test_python_attached_option_keeps_script(self, flag: str) -> None:
+        assert detect_runtime(["python3", flag, "/x/bin/gptme", "-n"]) == "gptme"
+
+    def test_module_text_in_prompt_keeps_metadata(self) -> None:
+        cmd = ["gptme", "--model", "opus", "--name", "run", "-n", "--", "-m", "gptme"]
+        info = _parse_gptme(1, cmd, "/x")
+        assert info.model == "opus"
+        assert info.conversation_id == "run"
+        assert info.mode == "autonomous"
+
     @pytest.mark.parametrize("flag", ["--model", "-m"])
     def test_model_of_gptme_started_as_a_module(self, flag: str) -> None:
         cmd = ["/usr/bin/python3", "-m", "gptme", flag, "opus", "-n"]
@@ -135,6 +146,26 @@ class TestDetectRuntime:
         assert cmdlines[12] == [program, "-p", "hi"]
         assert detect_runtime(cmdlines[12]) == "claude-code"
         assert detect_runtime(cmdlines[13]) is None
+
+    def test_macos_interpreter_script_with_a_space(self) -> None:
+        program = "/Users/Jane Doe/.local/bin/gptme"
+        with (
+            patch(
+                "gptme.hooks.workspace_agents.platform.system", return_value="Darwin"
+            ),
+            patch(
+                "gptme.hooks.workspace_agents.subprocess.check_output",
+                return_value=f"  12 /usr/bin/python3 {program} -n\n",
+            ),
+            patch(
+                "gptme.hooks.workspace_agents.os.path.isfile",
+                side_effect=lambda path: path in {"/usr/bin/python3", program},
+            ),
+        ):
+            cmdlines = _get_all_cmdlines()
+        assert cmdlines is not None
+        assert cmdlines[12] == ["/usr/bin/python3", program, "-n"]
+        assert detect_runtime(cmdlines[12]) == "gptme"
 
     def test_claude_code(self) -> None:
         assert detect_runtime(["claude", "-p", "do stuff"]) == "claude-code"

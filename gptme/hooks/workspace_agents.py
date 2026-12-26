@@ -592,7 +592,16 @@ def _split_ps_args(line: str) -> list[str]:
     if args and args[0].startswith("/") and not os.path.isfile(args[0]):
         for end in range(2, min(len(args), 6) + 1):
             if os.path.isfile(program := " ".join(args[:end])):
-                return [program, *args[end:]]
+                args = [program, *args[end:]]
+                break
+    programs = _program_args(args)
+    if len(programs) == 2 and programs[1].startswith("/"):
+        start = args.index(programs[1], 1)
+        if not os.path.isfile(args[start]):
+            for end in range(start + 2, min(len(args), start + 6) + 1):
+                if os.path.isfile(script := " ".join(args[start:end])):
+                    args = [*args[:start], script, *args[end:]]
+                    break
     return args
 
 
@@ -862,6 +871,8 @@ def _program_args(cmdline: list[str]) -> list[str]:
     shell = re.search(r"sh(\.exe)?$", cmdline[0], re.IGNORECASE)
     rest = iter(cmdline[1:])
     for arg in rest:
+        if arg.startswith(("-W", "-X")) and len(arg) > 2:
+            continue  # Python warning / implementation option with an attached value
         if not shell and re.fullmatch(r"-\w*m", arg):
             return [cmdline[0], *islice(rest, 1)]  # python -m gptme
         if re.fullmatch(r"-\w*c\w*" if shell else r"-\w*[ce]|--eval", arg):
@@ -1168,7 +1179,12 @@ def _parse_claude_code(pid: int, cmdline: list[str], cwd: str) -> AgentInfo:
 def _parse_gptme(pid: int, cmdline: list[str], cwd: str) -> AgentInfo:
     """Extract metadata from a gptme process."""
     # ``python -m gptme``: that -m is Python's, not the model's.
-    for i, (flag, module) in enumerate(zip(cmdline, cmdline[1:], strict=False)):
+    # Search only through the interpreter prefix, never through prompt text.
+    programs = _program_args(cmdline)
+    prefix_end = cmdline.index(programs[-1]) if programs else 0
+    for i, (flag, module) in enumerate(
+        zip(cmdline[:prefix_end], cmdline[1 : prefix_end + 1], strict=False)
+    ):
         if module == "gptme" and re.fullmatch(r"-\w*m", flag):
             cmdline = cmdline[i + 1 :]
             break
