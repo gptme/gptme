@@ -5,7 +5,12 @@ from pathlib import Path
 import pytest
 
 import gptme.config.user as user_mod
-from gptme.config import Config, load_user_config, resolve_model_source
+from gptme.config import (
+    Config,
+    load_user_config,
+    reload_config,
+    resolve_model_source,
+)
 
 
 def _by_account_setup(_monkeypatch: pytest.MonkeyPatch) -> str:
@@ -25,6 +30,31 @@ def _by_sign_in(monkeypatch: pytest.MonkeyPatch) -> str:
     return f"openai-subscription/{get_recommended_model('openai-subscription')}"
 
 
+def _by_doctor(monkeypatch: pytest.MonkeyPatch) -> str:
+    from click.testing import CliRunner
+
+    from gptme.cli import doctor
+    from gptme.llm.models import get_recommended_model
+
+    broken = doctor.CheckResult(
+        "Model: Default", doctor.CheckStatus.ERROR, "Provider is not configured"
+    )
+    summary = {"total": 1, "ok": 0, "warning": 0, "error": 1, "skipped": 0}
+    monkeypatch.setattr(
+        doctor, "run_diagnostics", lambda *_a, **_k: ([broken], summary)
+    )
+    monkeypatch.setattr(doctor, "_is_interactive_terminal", lambda: True)
+    monkeypatch.setattr(doctor, "_validate_oauth_for_repair", lambda *_a: None)
+    monkeypatch.setattr(
+        doctor,
+        "_subscription_default_candidate",
+        lambda _results: "openai-subscription",
+    )
+    result = CliRunner().invoke(doctor.main, ["--fix"], input="y\n")
+    assert "cannot replace" not in result.output
+    return f"openai-subscription/{get_recommended_model('openai-subscription')}"
+
+
 def _by_server(monkeypatch: pytest.MonkeyPatch) -> str:
     pytest.importorskip("flask")
     from gptme.server.api_v2 import _persist_default_model
@@ -38,7 +68,9 @@ OLD_DEFAULT = '[models]\ndefault = "anthropic/claude-old"\n'
 OLD_ENV = '[env]\nMODEL = "anthropic/claude-old"\n'
 
 
-@pytest.mark.parametrize("save", [_by_account_setup, _by_sign_in, _by_server])
+@pytest.mark.parametrize(
+    "save", [_by_account_setup, _by_sign_in, _by_doctor, _by_server]
+)
 @pytest.mark.parametrize(
     ("main", "local"),
     [
@@ -71,6 +103,8 @@ def test_reported_default_is_used_by_the_next_start(
     local_path = main_path.with_name("config.local.toml")
     if local is not None:
         local_path.write_text(local, encoding="utf-8")
+
+    reload_config()  # start with these files, as a new process does
 
     model = save(monkeypatch)
 

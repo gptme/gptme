@@ -2256,7 +2256,7 @@ class TestModelOverrideRepair:
         ):
             assert _model_override_blocking_repair() is None
 
-    def test_local_default_blocks_main_config_repair(self, tmp_path, monkeypatch):
+    def test_local_default_can_be_replaced(self, tmp_path, monkeypatch):
         config_path = tmp_path / "config.toml"
         config_path.write_text('[models]\ndefault = "openai/gpt-4o"\n')
         (tmp_path / "config.local.toml").write_text(
@@ -2275,7 +2275,7 @@ class TestModelOverrideRepair:
                 )
             ),
         ):
-            assert _model_override_blocking_repair() == "config.local.toml"
+            assert _model_override_blocking_repair() is None
 
     def test_runtime_default_does_not_block_main_config_repair(
         self, tmp_path, monkeypatch

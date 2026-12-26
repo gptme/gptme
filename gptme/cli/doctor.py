@@ -630,20 +630,14 @@ def _validate_oauth_for_repair(results: list[CheckResult]) -> None:
 
 
 def _model_override_blocking_repair() -> str | None:
-    """Return a model source that writing main user config cannot replace."""
+    """Return a model source that saving a user default cannot replace."""
     resolution = resolve_model_source(_doctor_config())
     if resolution is None:
         return None
     _model, source = resolution
-    if source == "models.default":
-        origin = get_model_source_origin(source)
-        return (
-            origin
-            if origin not in (None, "config.toml", "config.runtime.toml")
-            else None
-        )
-    if source == "MODEL":
-        # User [env].MODEL is below a newly written [models].default.
+    if source in ("models.default", "MODEL"):
+        # save_default_model() replaces [models].default in the file that sets it,
+        # and user [env].MODEL is below that.
         return None
     return _model_source_label(source)
 
