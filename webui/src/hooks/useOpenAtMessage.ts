@@ -64,6 +64,8 @@ export function useOpenAtMessage({
         .finally(() => setLoadsEnded((n) => n + 1));
       return;
     }
+    // A search can see messages that a cached transcript lacks: wait for them.
+    if (openAt.messageIndex >= logOffset + messageCount) return;
     openedRef.current = openAt.id;
     // Two frames: the first lets the opened conversation draw, and lets its own
     // scroll to the newest message happen before this one.

@@ -81,6 +81,16 @@ def test_a_passage_over_a_line_break_is_found_after_a_dotted_capital_i(logs):
     assert (hit.before, hit.match, hit.after) == ("Dear landlord,", "", "")
 
 
+def test_a_passage_over_a_unicode_line_separator_shows_its_line(logs):
+    _conv(
+        logs,
+        "separator",
+        ("user", "Intro\u2028Dear landlord,\nthe boiler is broken"),
+    )
+    (hit,) = _search("landlord,\nthe boiler").hits
+    assert (hit.before, hit.match, hit.after) == ("Dear landlord,", "", "")
+
+
 @pytest.mark.parametrize("ascii_only", [True, False])
 @pytest.mark.parametrize(
     ("content", "query"),
