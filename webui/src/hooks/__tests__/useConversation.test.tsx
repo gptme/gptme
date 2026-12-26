@@ -1525,38 +1525,42 @@ describe('useConversation', () => {
   });
 
   it.each([
-    ['is left', 1],
-    ['is left and opened again', 2],
-  ])('starts a new task once when its page %s while its history loads', async (_, opened) => {
-    const id = `task-left-${opened}`;
-    initConversation(id, undefined, { needsInitialStep: true });
-    const loads: ((data: unknown) => void)[] = [];
-    primaryClient.getConversation = jest.fn(() => new Promise((resolve) => loads.push(resolve)));
-    const first = renderHook(() => useConversation(id));
-    await waitFor(() => expect(loads).toHaveLength(1));
-    first.unmount();
-    if (opened === 2) {
-      renderHook(() => useConversation(id));
-      await waitFor(() => expect(loads).toHaveLength(2));
+    ['is left', 1, 1],
+    ['is left and opened again', 1, 2],
+    ['is left in both panes and opened again', 2, 3],
+  ])(
+    'starts a new task once when its page %s while its history loads',
+    async (_, panes, opened) => {
+      const id = `task-left-${opened}`;
+      initConversation(id, undefined, { needsInitialStep: true });
+      const loads: ((data: unknown) => void)[] = [];
+      primaryClient.getConversation = jest.fn(() => new Promise((resolve) => loads.push(resolve)));
+      const first = Array.from({ length: panes }, () => renderHook(() => useConversation(id)));
+      await waitFor(() => expect(loads).toHaveLength(panes));
+      first.forEach((pane) => pane.unmount());
+      if (opened > panes) {
+        renderHook(() => useConversation(id));
+        await waitFor(() => expect(loads).toHaveLength(opened));
+      }
+
+      await act(async () =>
+        loads.forEach((load) =>
+          load({
+            id,
+            name: 'Task',
+            log: [{ role: 'user', content: 'ship it', timestamp: '2026-12-25T12:00:00Z' }],
+            logfile: id,
+            branches: {},
+            workspace: '.',
+          })
+        )
+      );
+      await waitFor(() => expect(subscribeToEvents).toHaveBeenCalledTimes(1));
+      act(() => eventHandlers!.onConnected!());
+
+      expect(step).toHaveBeenCalledTimes(1);
     }
-
-    await act(async () =>
-      loads.forEach((load) =>
-        load({
-          id,
-          name: 'Task',
-          log: [{ role: 'user', content: 'ship it', timestamp: '2026-12-25T12:00:00Z' }],
-          logfile: id,
-          branches: {},
-          workspace: '.',
-        })
-      )
-    );
-    await waitFor(() => expect(subscribeToEvents).toHaveBeenCalledTimes(1));
-    act(() => eventHandlers!.onConnected!());
-
-    expect(step).toHaveBeenCalledTimes(1);
-  });
+  );
 
   it.each(['history', 'config'])(
     'does not connect to a new chat that is deleted after its page was left, while its %s loads',
