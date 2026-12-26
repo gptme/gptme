@@ -2289,7 +2289,7 @@ class DialogScreen(ModalScreen[_DialogResult]):
 
     def _letter_answers(self) -> dict[str, Callable[[], None]] | None:
         """What each letter answers; None if a message can't be begun here."""
-        raise NotImplementedError
+        return None
 
     def _release_held(self) -> events.Key | None:
         """Take back the letter that is waiting to answer."""
@@ -2328,14 +2328,16 @@ class DialogScreen(ModalScreen[_DialogResult]):
             cast("GptmeApp", self.app).answered_with = (event.key, until)
             answers[event.key]()
 
-    def _is_pressed_again(self, event: events.Key | None = None) -> bool:
+    def _is_pressed_again(
+        self, event: events.Key | None = None, *, enter_at: float = 0.0
+    ) -> bool:
         """An impatient second press must not answer the next dialog.
 
-        Without an event it is the Enter that was pressed last.
+        Without an event it is an Enter that was pressed at `enter_at`.
         """
         key, until = getattr(self.app, "answered_with", ("", 0.0))
         # when it was pressed, which can be long before a busy screen handles it
-        at = event.time if event else getattr(self.app, "pressed_at", 0.0)
+        at = event.time if event else enter_at
         if (event and event.key not in (key, "enter")) or at >= until:
             return False
         # a key held down goes on for as long as it repeats
@@ -2640,6 +2642,19 @@ class UrlConfirmScreen(DialogScreen[list[str]]):
         self.dismiss([])
 
 
+class AnswerInput(Input):
+    """Remembers when the Enter that submits it was pressed.
+
+    `Submitted` arrives later: by then the app may be handling the next key.
+    """
+
+    submitted_at = 0.0
+
+    async def action_submit(self) -> None:
+        self.submitted_at = getattr(self.app, "pressed_at", 0.0)
+        await super().action_submit()
+
+
 class ElicitScreen(DialogScreen[ElicitationResponse]):
     """Docked dialog answering an agent's ``elicit`` request.
 
@@ -2729,7 +2744,7 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
                 )
             elif req.type != "confirmation":
                 default = "" if req.default is None else str(req.default)
-                yield Input(
+                yield AnswerInput(
                     value=default,
                     password=req.type == "secret",
                     id="elicit-input",
@@ -2875,7 +2890,8 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
         event.stop()
         default = self.request.default
         untouched = event.value == ("" if default is None else str(default))
-        if untouched and self._is_pressed_again():
+        enter_at = cast(AnswerInput, event.input).submitted_at
+        if untouched and self._is_pressed_again(enter_at=enter_at):
             return
         value = event.value if self.request.type == "secret" else event.value.strip()
         if not value and self.request.default is not None:
@@ -2896,7 +2912,8 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
     def action_done_multi(self) -> None:
         options = self.request.options or []
         selected = self.query_one("#elicit-multi", SelectionList).selected
-        if not selected and self._is_pressed_again():
+        enter_at = getattr(self.app, "pressed_at", 0.0)
+        if not selected and self._is_pressed_again(enter_at=enter_at):
             return
         self.dismiss(ElicitationResponse.multi([options[i] for i in sorted(selected)]))
 

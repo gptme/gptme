@@ -14,7 +14,7 @@ import pytest
 pytest.importorskip("textual")
 
 from textual import events
-from textual.widgets import Static
+from textual.widgets import Input, Static
 
 from gptme.hooks.elicitation import ElicitationRequest, ElicitationType
 from gptme.logmanager import LogManager
@@ -360,6 +360,42 @@ async def test_a_late_enter_on_a_busy_screen_answers_nothing(app, delay, kind):
         assert time.monotonic() > app.answered_with[1]
         app.post_message(enter)
         await pilot.pause()
+        second.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_key_after_a_late_enter_does_not_make_it_count(app, delay, monkeypatch):
+    """The app may handle the next key before the question hears of the Enter."""
+    delay(1.5)
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        second = Mock()
+        app.push_screen(
+            ConfirmScreen(None, "rm notes.txt"),
+            lambda _: app.push_screen(_question("text", default="prod"), second),
+        )
+        await pilot.pause()
+        await pilot.press("y", "y")
+        await pilot.pause()
+        enter = events.Key("enter", None)
+        assert enter.time < app.answered_with[1]
+        time.sleep(1.7)  # blocks the event loop
+        field = app.screen.query_one("#elicit-input", Input)
+        post = field.post_message
+        submitted = []
+
+        def post_with_next_key(message):
+            if isinstance(message, Input.Submitted):
+                submitted.append(message)
+                app.post_message(events.Key("p", "p"))
+            return post(message)
+
+        monkeypatch.setattr(field, "post_message", post_with_next_key)
+        app.post_message(enter)
+        await pilot.pause()
+        await pilot.pause()
+        assert submitted
+        assert app.pressed_at > app.answered_with[1]  # the "p" was handled
         second.assert_not_called()
 
 
