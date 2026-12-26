@@ -36,11 +36,13 @@ interface HostChatOptions {
   /** Return the host's credits page for a message that ran out of host credits. */
   getCreditPurchaseUrl?: (error: string, serverUrl: string) => string | undefined;
   /**
-   * Why this server would refuse the next message (e.g. no credits left), as one
-   * line for the composer. While it returns text, the composer keeps what is
-   * typed and queued but sends nothing. Pass a new function when the answer changes.
+   * Why the server would refuse the next message to this model (e.g. no credits
+   * left), as one line for the composer. While it returns text, the composer keeps
+   * what is typed and queued but sends nothing. The model matters because one on
+   * the user's own key or subscription is not the host's to refuse; it is undefined
+   * until known. Pass a new function when the answer changes.
    */
-  getSendBlockedReason?: (serverUrl: string) => string | undefined;
+  getSendBlockedReason?: (serverUrl: string, model: string | undefined) => string | undefined;
 }
 
 interface EmbeddedContextValue extends HostChatOptions {

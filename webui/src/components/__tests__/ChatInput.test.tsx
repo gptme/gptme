@@ -1318,8 +1318,10 @@ describe('Model selector (gptme#3440)', () => {
     const reason = 'No free credits left. They are back at 01:00.';
     const composer = (blocked: boolean, props: Partial<ComponentProps<typeof ChatInput>>) => (
       <EmbeddedContextProvider
-        getSendBlockedReason={(url) =>
-          blocked && url === 'http://localhost:5700' ? reason : undefined
+        getSendBlockedReason={(url, model) =>
+          blocked && url === 'http://localhost:5700' && !model?.startsWith('groq/')
+            ? reason
+            : undefined
         }
       >
         <ChatInput conversationId="blocked-chat" autoFocus$={observable(false)} {...props} />
@@ -1375,6 +1377,16 @@ describe('Model selector (gptme#3440)', () => {
       mockBaseUrl = 'https://remote.example.test';
       render(composer(true, { onSend: jest.fn() }));
       expect(screen.queryByText(reason)).not.toBeInTheDocument();
+    });
+
+    it('sends to a model the host does not pay for', async () => {
+      mockConversation$.chatConfig.set({ chat: { model: 'groq/llama' } });
+      const onSend = jest.fn().mockResolvedValue(undefined);
+      render(composer(true, { onSend }));
+      expect(screen.queryByText(reason)).not.toBeInTheDocument();
+      fireEvent.change(textbox(), { target: { value: 'on my own key' } });
+      fireEvent.keyDown(textbox(), { key: 'Enter' });
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
     });
 
     it('saves an edit but does not re-run it', () => {

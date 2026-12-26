@@ -836,7 +836,11 @@ export const ChatInput: FC<Props> = ({
 
   // The host knows the server would refuse the next message. Typing, files and
   // the model menu stay usable; only what starts or steers a turn waits.
-  const hostBlock = getSendBlockedReason?.(draftOwner?.baseUrl ?? '');
+  const hostBlockFor = (model: string | undefined) =>
+    getSendBlockedReason?.(draftOwner?.baseUrl ?? '', model);
+  const hostBlock = hostBlockFor(effectiveModel);
+  // A queued message goes to the model it was written for.
+  const queueBlocked = !!hostBlockFor(messageQueue[0]?.options.model ?? effectiveModel);
   // Text for a live voice call does not go through the refused server request.
   const sendBlocked = !!hostBlock && !editMode && !(voiceCallHere && attachedFiles.length === 0);
 
@@ -881,7 +885,7 @@ export const ChatInput: FC<Props> = ({
   // tool confirmation, which would flush mid-step).
   useEffect(() => {
     // Held, not dropped: wasBusy stays armed, so the queue goes on after the block.
-    if (hostBlock && !isBusy) return;
+    if (queueBlocked && !isBusy) return;
     if (wasBusy.current && !isBusy && !editingQueuedMessage && messageQueue.length > 0) {
       const sendKey = storageKey ?? '';
       if (!onSend || queueSendInFlight.current.has(sendKey)) return;
@@ -995,7 +999,7 @@ export const ChatInput: FC<Props> = ({
     setMessageQueue,
     editingQueuedMessage,
     storageKey,
-    hostBlock,
+    queueBlocked,
   ]);
 
   // Sync workspace from sidebar/agent selection (only for new conversations).
