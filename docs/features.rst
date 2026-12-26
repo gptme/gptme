@@ -261,6 +261,9 @@ The `gptme-agent-template <https://github.com/gptme/gptme-agent-template>`_ prov
    # Install as a recurring service (runs every 30 min by default)
    gptme-agent install
 
+   # Start the first run now instead of waiting for the schedule
+   gptme-agent run
+
    # Check on your agent
    gptme-agent status
    gptme-agent logs --follow
