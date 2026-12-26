@@ -63,6 +63,7 @@ from gptme.llm.models import (
     set_default_model,
 )
 from gptme.llm.models.types import is_custom_provider
+from gptme.llm.oauth_signin import raise_if_cancelled
 from gptme.llm.validate import (
     ApiKeyValidationStatus,
     validate_api_key_status,
@@ -5513,6 +5514,25 @@ def _pending_subscription_task(provider: str) -> dict | None:
     return None
 
 
+# How long a cancel waits for credentials that are being stored.
+_SUBSCRIPTION_COMMIT_WAIT_S = 10.0
+
+
+def _new_subscription_task(task_id: str, provider: str) -> dict:
+    return {
+        "task_id": task_id,
+        "status": "pending",
+        "provider": provider,
+        "model": None,
+        "error": None,
+        "oauth_url": None,
+        "created_at": time.monotonic(),
+        "cancel": threading.Event(),  # set by DELETE
+        "finished": threading.Event(),  # set when the worker is gone
+        "committing": False,  # credentials are being stored: too late to cancel
+    }
+
+
 def _reuse_or_create_subscription_task(provider: str) -> tuple[str, bool]:
     """Return `(task_id, created)` for one in-flight flow per provider.
 
@@ -5527,15 +5547,7 @@ def _reuse_or_create_subscription_task(provider: str) -> tuple[str, bool]:
         if existing is not None:
             return str(existing["task_id"]), False
         task_id = _secrets.token_urlsafe(16)
-        _subscription_tasks[task_id] = {
-            "task_id": task_id,
-            "status": "pending",
-            "provider": provider,
-            "model": None,
-            "error": None,
-            "oauth_url": None,
-            "created_at": time.monotonic(),
-        }
+        _subscription_tasks[task_id] = _new_subscription_task(task_id, provider)
         return task_id, True
 
 
@@ -5581,12 +5593,38 @@ def _is_headless_server() -> bool:
     return is_headless()
 
 
-def _run_subscription_oauth(task_id: str, provider: str, app: flask.Flask) -> None:
-    """Background thread: run OAuth flow, update task state on completion."""
+def _wait_for_cancelled_flows(
+    provider: str, cancel: threading.Event, deadline: float
+) -> None:
+    """Wait until cancelled sign-ins of this provider have released the callback port."""
     with _subscription_tasks_lock:
-        created_at = (_subscription_tasks.get(task_id) or {}).get(
-            "created_at", time.monotonic()
+        leaving = [
+            other["finished"]
+            for other in _subscription_tasks.values()
+            if other["provider"] == provider
+            and other["status"] == "cancelled"
+            and "finished" in other
+        ]
+    for finished in leaving:
+        while not finished.wait(0.1):
+            if cancel.is_set() or time.monotonic() >= deadline:
+                return
+
+
+def _run_subscription_oauth(task_id: str, provider: str, app: flask.Flask) -> None:
+    """Background thread: run OAuth flow, update task state on completion.
+
+    The providers hand over how to store the credentials instead of storing
+    them, so that this thread and a cancel can agree on who came first:
+    ``committing`` is set, or the task is cancelled, under the same lock.
+    """
+    with _subscription_tasks_lock:
+        task = _subscription_tasks.setdefault(
+            task_id, _new_subscription_task(task_id, provider)
         )
+        created_at = float(task["created_at"])
+        cancel: threading.Event = task.setdefault("cancel", threading.Event())
+        finished: threading.Event = task.setdefault("finished", threading.Event())
 
     def _on_url_ready(url: str) -> bool:
         """Store the OAuth URL; return False to skip opening a local browser.
@@ -5596,9 +5634,8 @@ def _run_subscription_oauth(task_id: str, provider: str, app: flask.Flask) -> No
         listener. Raising here would drop the verifier and the listener.
         """
         with _subscription_tasks_lock:
-            task = _subscription_tasks.get(task_id)
-            if task is not None:
-                task["oauth_url"] = url
+            raise_if_cancelled(cancel)
+            task["oauth_url"] = url
         if _is_headless_server():
             logger.info(
                 "Headless server: skipping browser open; OAuth URL stored for client"
@@ -5609,58 +5646,78 @@ def _run_subscription_oauth(task_id: str, provider: str, app: flask.Flask) -> No
     # Cap the OAuth wait so the thread stops before the task would be pruned.
     remaining = created_at + _SUBSCRIPTION_TASK_TTL_S - time.monotonic()
     oauth_timeout = max(_OAUTH_TIMEOUT_FLOOR_S, remaining - _OAUTH_RESULT_GRACE_S)
+    saves: list[Callable[[], object]] = []
     try:
+        # A token exchange that is under way ends after 30 seconds at the latest.
+        _wait_for_cancelled_flows(provider, cancel, time.monotonic() + 35)
+        raise_if_cancelled(cancel)
         if provider == "openai-subscription":
             from ..llm.llm_openai_subscription import oauth_authenticate
 
-            oauth_authenticate(timeout=oauth_timeout, on_url_ready=_on_url_ready)
+            oauth_authenticate(
+                timeout=oauth_timeout,
+                on_url_ready=_on_url_ready,
+                cancel=cancel,
+                defer_save=saves.append,
+            )
         elif provider == "grok-subscription":
             from ..llm.llm_grok_subscription import (
                 oauth_authenticate as grok_oauth_authenticate,
             )
 
-            grok_oauth_authenticate(timeout=oauth_timeout, on_url_ready=_on_url_ready)
+            grok_oauth_authenticate(
+                timeout=oauth_timeout,
+                on_url_ready=_on_url_ready,
+                cancel=cancel,
+                defer_save=saves.append,
+            )
         elif provider == "openrouter":
             from ..llm.llm_openrouter_subscription import oauth_get_api_key
 
             api_key = oauth_get_api_key(
-                timeout=oauth_timeout, on_url_ready=_on_url_ready
+                timeout=oauth_timeout, on_url_ready=_on_url_ready, cancel=cancel
             )
-            # Persist and apply immediately so the running server picks it up.
-            env_var = "OPENROUTER_API_KEY"
-            set_config_value(f"env.{env_var}", api_key, reload=False, local=True)
-            os.environ[env_var] = api_key
+
+            def _save_openrouter_key() -> None:
+                # Persist and apply immediately so the running server picks it up.
+                env_var = "OPENROUTER_API_KEY"
+                set_config_value(f"env.{env_var}", api_key, reload=False, local=True)
+                os.environ[env_var] = api_key
+
+            saves.append(_save_openrouter_key)
         else:
             raise ValueError(f"Unknown subscription provider: {provider}")
 
-        model = _SUBSCRIPTION_DEFAULT_MODELS.get(provider)
-        _persist_subscription_default_model(provider, app)
         with _subscription_tasks_lock:
-            _subscription_tasks[task_id] = {
-                "task_id": task_id,
-                "status": "connected",
-                "provider": provider,
-                "model": model,
-                "error": None,
-                # Fresh TTL so the client can retrieve the result after a long wait.
-                "created_at": time.monotonic(),
-            }
+            raise_if_cancelled(cancel)
+            task["committing"] = True
+        for save in saves:
+            save()
+        _persist_subscription_default_model(provider, app)
+        result: dict[str, object] = {
+            "status": "connected",
+            "model": _SUBSCRIPTION_DEFAULT_MODELS.get(provider),
+            "oauth_url": None,
+        }
         logger.info("Subscription OAuth completed for provider %s", provider)
     except Exception as exc:
-        logger.warning("Subscription OAuth failed for %s: %s", provider, exc)
+        if cancel.is_set():
+            logger.info("Subscription OAuth cancelled for provider %s", provider)
+        else:
+            logger.warning("Subscription OAuth failed for %s: %s", provider, exc)
+        # Storing may be what failed, so this is no longer a sign-in going through.
+        result = {"status": "error", "error": str(exc), "committing": False}
+
+    try:
         with _subscription_tasks_lock:
-            existing_oauth_url = (_subscription_tasks.get(task_id) or {}).get(
-                "oauth_url"
-            )
-            _subscription_tasks[task_id] = {
-                "task_id": task_id,
-                "status": "error",
-                "provider": provider,
-                "model": None,
-                "error": str(exc),
-                "oauth_url": existing_oauth_url,
-                "created_at": time.monotonic(),
-            }
+            if not cancel.is_set():
+                # Fresh TTL so the client can retrieve the result after a long wait.
+                task.update(result, created_at=time.monotonic())
+                _subscription_tasks[task_id] = task
+    finally:
+        # After the result is stored: a cancel that waited for the storing to end
+        # must find the outcome, not a task that is still ``committing``.
+        finished.set()
 
 
 @v2_api.route("/api/v2/user/subscription-connect", methods=["POST"])
@@ -5722,7 +5779,7 @@ def api_subscription_connect():
     description=(
         "Returns the current status of a subscription OAuth task started via "
         "POST /api/v2/user/subscription-connect. "
-        "Poll until status is 'connected' or 'error'."
+        "Poll until status is 'connected', 'error' or 'cancelled'."
     ),
     responses={
         200: SubscriptionConnectStatusResponse,
@@ -5739,6 +5796,56 @@ def api_subscription_connect_status(task_id: str):
     if payload is None:
         return flask.jsonify({"error": "Unknown task ID"}), 404
     return flask.jsonify(payload)
+
+
+@v2_api.route("/api/v2/user/subscription-connect/<task_id>", methods=["DELETE"])
+@require_auth
+@api_doc(
+    summary="Cancel a subscription OAuth task",
+    description=(
+        "Stops a pending sign-in. After a 200 with status 'cancelled' no "
+        "credentials and no default model are stored, even if the user finishes "
+        "the sign-in in the browser. Returns 409 when the sign-in has already "
+        "gone through. Cancelling twice is fine."
+    ),
+    responses={
+        200: SubscriptionConnectStatusResponse,
+        404: ErrorResponse,
+        409: ErrorResponse,
+        503: ErrorResponse,
+    },
+    tags=["user"],
+)
+def api_subscription_connect_cancel(task_id: str):
+    """Cancel a pending subscription OAuth task."""
+    deadline = time.monotonic() + _SUBSCRIPTION_COMMIT_WAIT_S
+    while True:
+        with _subscription_tasks_lock:
+            _prune_subscription_tasks()
+            task = _subscription_tasks.get(task_id)
+            if task is None:
+                return flask.jsonify({"error": "Unknown task ID"}), 404
+            if task["status"] == "connected":
+                return flask.jsonify(
+                    {"error": "The sign-in has already gone through"}
+                ), 409
+            if not (task["status"] == "pending" and task.get("committing")):
+                # The decision is made under the lock that ``committing`` is set under.
+                if task["status"] == "pending":
+                    task.update(
+                        status="cancelled", oauth_url=None, created_at=time.monotonic()
+                    )
+                    task["cancel"].set()
+                return flask.jsonify(_public_subscription_task(task))
+            finished = task["finished"]
+            # Read under the lock: a worker that is gone without storing a result
+            # must not spin this loop, one that stores it from here on is asked again.
+            gone = finished.is_set()
+        # Storing can still fail: answer once it is known whether it went through.
+        if gone or not finished.wait(max(0.0, deadline - time.monotonic())):
+            return flask.jsonify(
+                {"error": "The credentials are still being stored, try again"}
+            ), 503
 
 
 @v2_api.route("/api/v2/user/favorites", methods=["POST"])

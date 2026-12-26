@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { observable } from '@legendapp/state';
 import { takeCloudSignInStarted } from '@/utils/cloudSignIn';
 import { SetupWizard } from '../SetupWizard';
@@ -190,7 +190,7 @@ jest.mock('lucide-react', () => ({
 }));
 
 jest.mock('sonner', () => ({
-  toast: { success: jest.fn(), error: jest.fn(), warning: jest.fn() },
+  toast: { success: jest.fn(), error: jest.fn(), info: jest.fn(), warning: jest.fn() },
 }));
 
 describe('SetupWizard', () => {
@@ -2464,6 +2464,188 @@ describe('SetupWizard', () => {
     );
   });
 
+  // Every sign-in stays pending; `start` and `cancel` answer POST and DELETE.
+  function mockPendingSignIn(
+    cancel: () => Promise<unknown> = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ status: 'cancelled' }),
+    }),
+    start: (n: number) => Promise<void> = async () => {}
+  ) {
+    let started = 0;
+    mockFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      const href = String(url);
+      const method = init?.method ?? 'GET';
+      if (href.includes('/api/v2/user/subscription-connect')) {
+        if (method === 'DELETE') return cancel();
+        if (method === 'POST') {
+          started += 1;
+          const n = started;
+          await start(n);
+          return { ok: true, status: 202, json: async () => ({ task_id: `task-${n}` }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ status: 'pending' }) };
+      }
+      if (href.endsWith('/api/v2/models')) {
+        return { ok: true, status: 200, json: async () => ({ models: [], recommended: [] }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ provider_configured: false }) };
+    });
+  }
+  const signInCalls = (method: string) =>
+    mockFetch.mock.calls
+      .filter(
+        ([url, init]) =>
+          String(url).includes('/subscription-connect') && (init?.method ?? 'GET') === method
+      )
+      .map(([url]) => String(url).split('/subscription-connect')[1]);
+  const connectButton = () => screen.getByTestId('setup-wizard-subscription-connect');
+
+  it('cancels the sign-in on the server and lets the user start another', async () => {
+    mockPendingSignIn();
+    await reachProviderStep();
+    fireEvent.click(connectButton());
+    await screen.findByText(/sign in with your browser/i);
+
+    fireEvent.click(screen.getByTestId('setup-wizard-subscription-cancel'));
+    await waitFor(() => expect(connectButton()).not.toBeDisabled());
+    expect(signInCalls('DELETE')).toEqual(['/task-1']);
+    expect(screen.queryByText(/sign in with your browser/i)).not.toBeInTheDocument();
+
+    fireEvent.click(connectButton());
+    await screen.findByText(/sign in with your browser/i);
+    expect(signInCalls('POST')).toHaveLength(2);
+    expect(signInCalls('DELETE')).toEqual(['/task-1']);
+  });
+
+  it.each([/skip for now/i, /use gptme\.ai instead/i])(
+    'cancels the sign-in when the user leaves with %s',
+    async (name) => {
+      mockPendingSignIn();
+      await reachProviderStep();
+      fireEvent.click(connectButton());
+      await screen.findByText(/sign in with your browser/i);
+      fireEvent.click(screen.getByRole('button', { name }));
+      await waitFor(() => expect(signInCalls('DELETE')).toEqual(['/task-1']));
+    }
+  );
+
+  it('cancels the sign-in when the wizard unmounts', async () => {
+    mockPendingSignIn();
+    await reachProviderStep();
+    fireEvent.click(connectButton());
+    await screen.findByText(/sign in with your browser/i);
+    cleanup();
+    await waitFor(() => expect(signInCalls('DELETE')).toEqual(['/task-1']));
+  });
+
+  it('cancels a sign-in that was still starting, before another may start', async () => {
+    let answer = () => {};
+    mockPendingSignIn(undefined, () => new Promise<void>((resolve) => (answer = resolve)));
+    await reachProviderStep();
+    fireEvent.click(connectButton());
+    fireEvent.click(screen.getByTestId('setup-wizard-subscription-cancel'));
+    expect(connectButton()).toBeDisabled();
+    expect(signInCalls('DELETE')).toEqual([]);
+
+    answer();
+    await waitFor(() => expect(connectButton()).not.toBeDisabled());
+    expect(signInCalls('DELETE')).toEqual(['/task-1']);
+    expect(signInCalls('GET')).toEqual([]);
+  });
+
+  it.each([
+    ['info', /already gone through/i, async () => ({ ok: false, status: 409 })],
+    ['warning', /could not cancel/i, () => Promise.reject(new TypeError('Failed to fetch'))],
+  ] as const)('says so when a cancel did not happen (%s)', async (kind, text, cancel) => {
+    mockPendingSignIn(cancel);
+    await reachProviderStep();
+    fireEvent.click(connectButton());
+    await screen.findByText(/sign in with your browser/i);
+    fireEvent.click(screen.getByTestId('setup-wizard-subscription-cancel'));
+    await waitFor(() => expect(toast[kind]).toHaveBeenCalledWith(expect.stringMatching(text)));
+    if (kind === 'info') {
+      // Connected after all, so there is nothing left to set up.
+      await screen.findByRole('heading', { name: /you're all set/i });
+    } else {
+      expect(connectButton()).not.toBeDisabled();
+    }
+  });
+
+  it('shows the error when the cancel finds that storing the credentials failed', async () => {
+    mockPendingSignIn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ status: 'error', error: 'Read-only file system' }),
+    }));
+    await reachProviderStep();
+    fireEvent.click(connectButton());
+    await screen.findByText(/sign in with your browser/i);
+    fireEvent.click(screen.getByTestId('setup-wizard-subscription-cancel'));
+    await screen.findByText(/read-only file system/i);
+    expect(connectButton()).not.toBeDisabled();
+    expect(toast.warning).not.toHaveBeenCalled();
+  });
+
+  it('asks again while the server is still storing the credentials', async () => {
+    const answers = [
+      { ok: false, status: 503 },
+      { ok: false, status: 409 },
+    ];
+    mockPendingSignIn(async () => answers.shift());
+    await reachProviderStep();
+    fireEvent.click(connectButton());
+    await screen.findByText(/sign in with your browser/i);
+    fireEvent.click(screen.getByTestId('setup-wizard-subscription-cancel'));
+    await screen.findByRole('heading', { name: /you're all set/i });
+    expect(signInCalls('DELETE')).toEqual(['/task-1', '/task-1']);
+    expect(toast.warning).not.toHaveBeenCalled();
+  });
+
+  it('allows no new sign-in after a timeout until the server has ended the old one', async () => {
+    let answer = (_: unknown) => {};
+    mockPendingSignIn(() => new Promise((resolve) => (answer = resolve)));
+    await reachProviderStep();
+    const now = jest.spyOn(Date, 'now');
+    try {
+      const start = Date.now();
+      fireEvent.click(connectButton());
+      await screen.findByText(/sign in with your browser/i);
+      now.mockReturnValue(start + 6 * 60 * 1000);
+      await waitFor(() => expect(signInCalls('DELETE')).toEqual(['/task-1']), { timeout: 4000 });
+      expect(connectButton()).toBeDisabled();
+      answer({ ok: true, status: 200 });
+      await screen.findByText(/sign-in timed out/i);
+      expect(connectButton()).not.toBeDisabled();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('keeps the storing error when the timeout cancel finds one', async () => {
+    let answer = (_: unknown) => {};
+    mockPendingSignIn(() => new Promise((resolve) => (answer = resolve)));
+    await reachProviderStep();
+    const now = jest.spyOn(Date, 'now');
+    try {
+      const start = Date.now();
+      fireEvent.click(connectButton());
+      await screen.findByText(/sign in with your browser/i);
+      now.mockReturnValue(start + 6 * 60 * 1000);
+      await waitFor(() => expect(signInCalls('DELETE')).toEqual(['/task-1']), { timeout: 4000 });
+      answer({
+        ok: true,
+        status: 200,
+        json: async () => ({ status: 'error', error: 'Read-only file system' }),
+      });
+      await screen.findByText(/read-only file system/i);
+      expect(screen.queryByText(/sign-in timed out/i)).not.toBeInTheDocument();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('renders a clickable OAuth URL while subscription sign-in is pending', async () => {
     const oauthUrl = 'https://auth.openai.com/oauth/authorize?code_challenge=abc';
     mockFetch.mockImplementation(async (url: string, init?: RequestInit) => {
@@ -2642,7 +2824,11 @@ describe('SetupWizard', () => {
         jest.runAllTicks();
       });
 
-      expect(mockFetch.mock.calls.length).toBe(fetchCountAfterStart);
+      // No poll any more: the one request left is the cancel.
+      const afterUnmount = mockFetch.mock.calls.slice(fetchCountAfterStart);
+      expect(afterUnmount.map(([url, init]) => [init?.method, String(url)])).toEqual([
+        ['DELETE', expect.stringMatching(/\/subscription-connect\/pending-task$/)],
+      ]);
     } finally {
       jest.useRealTimers();
     }

@@ -88,7 +88,11 @@ def client(tmp_path, monkeypatch, request):
         return worker
 
     # Replace only this module's thread constructor, not the stdlib globally.
-    monkeypatch.setattr(api_mod, "threading", SimpleNamespace(Thread=tracked_thread))
+    monkeypatch.setattr(
+        api_mod,
+        "threading",
+        SimpleNamespace(Thread=tracked_thread, Event=threading.Event),
+    )
     test_client = app.test_client()
     original_get = test_client.get
 

@@ -4,6 +4,7 @@ import socket
 import threading
 import time
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, call, patch
 from uuid import UUID
@@ -1718,3 +1719,67 @@ def test_pasted_callback_reader_stops_when_login_ends_elsewhere():
     llm_openai_subscription._read_pasted_callback(idle, "s", stop)
     assert calls["n"] == 3
     assert llm_openai_subscription._OAuthCallbackHandler.authorization_code is None
+
+
+def test_port_with_only_a_closed_connection_in_time_wait_is_available():
+    """The callback server closes a browser's spare connection first, which
+    leaves a TIME_WAIT on its port; the next sign-in must still get the port."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        client = socket.create_connection(("127.0.0.1", port))
+        accepted, _ = listener.accept()
+        accepted.close()  # the server side closes first: TIME_WAIT is on `port`
+        client.recv(1)
+        client.close()
+    assert llm_openai_subscription._is_port_available(port)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as busy:
+        busy.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        busy.bind(("127.0.0.1", port))
+        busy.listen()
+        assert not llm_openai_subscription._is_port_available(port)
+
+
+def test_port_check_does_not_set_reuseaddr_on_windows(monkeypatch):
+    """On Windows SO_REUSEADDR lets a bind pass over a live listener, so the
+    probe must not set it there."""
+    options: list[tuple[int, int, int]] = []
+
+    class FakeSocket:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def setsockopt(self, level, name, value):
+            options.append((level, name, value))
+
+        def bind(self, addr):
+            pass
+
+    # Namespaces on the module, so only _is_port_available sees the fakes (the
+    # real socket and sys modules are shared with every thread in the process).
+    monkeypatch.setattr(
+        llm_openai_subscription,
+        "socket",
+        SimpleNamespace(
+            socket=lambda *a: FakeSocket(),
+            AF_INET=socket.AF_INET,
+            SOCK_STREAM=socket.SOCK_STREAM,
+            SOL_SOCKET=socket.SOL_SOCKET,
+            SO_REUSEADDR=socket.SO_REUSEADDR,
+        ),
+    )
+    monkeypatch.setattr(
+        llm_openai_subscription, "sys", SimpleNamespace(platform="win32")
+    )
+    assert llm_openai_subscription._is_port_available(1455)
+    assert options == []
+    monkeypatch.setattr(
+        llm_openai_subscription, "sys", SimpleNamespace(platform="linux")
+    )
+    assert llm_openai_subscription._is_port_available(1455)
+    assert [o[1] for o in options] == [socket.SO_REUSEADDR]
