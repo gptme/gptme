@@ -209,10 +209,10 @@ def create_app(
     static_folder = _resolve_static_folder(webui_dir)
     app = flask.Flask(__name__, static_folder=static_folder)
 
-    # The deprecated ?token= fallback must not reach the access log.
+    # The deprecated ?token= fallback and preview tickets must not reach the logs.
     from ..util.url_redaction import install_werkzeug_token_redaction
 
-    install_werkzeug_token_redaction()
+    install_werkzeug_token_redaction(app.logger)
     app.config["MAX_CONTENT_LENGTH"] = MAX_REQUEST_BYTES
     json_cap = max_json_request_bytes()
 

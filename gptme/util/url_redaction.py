@@ -1,10 +1,13 @@
-"""Keep the server token out of request logs and telemetry.
+"""Keep the server token and preview tickets out of request logs and telemetry.
 
 ``require_auth`` still accepts the token as a ``?token=`` query parameter (SSE
 from a cross-origin UI). Request URLs reach the werkzeug access log and, with
 Flask instrumentation, ``http.target``/``http.url`` span attributes. The
 instrumentation re-sets those after any request hook, so spans are redacted at
 export instead (:class:`~gptme.util._telemetry_privacy.ErrorSafeOTLPSpanExporter`).
+
+A preview ticket is part of the path, and of the query when a page is told where to
+connect. It is found by its prefix, so it does not matter where it stands.
 """
 
 import logging
@@ -22,12 +25,22 @@ _QUERY_KEY = re.compile(r"(?:^|[?&;])([^=?&;#\s\"']*)=")
 _QUERY_VALUE = re.compile(r"[^&#\s]*")
 REDACTED = "REDACTED"
 
-# Span attributes that can carry the request URL or its query string.
-_URL_ATTRIBUTES = ("http.target", "http.url", "url.query", "url.full")
+PREVIEW_TICKET_PREFIX = "gptme-pvt-"
+_PREVIEW_TICKET = re.compile(re.escape(PREVIEW_TICKET_PREFIX) + r"[A-Za-z0-9_-]+")
+
+# Span attributes that can carry the request URL or a part of it.
+_URL_ATTRIBUTES = ("http.target", "http.url", "url.path", "url.query", "url.full")
+
+
+def redact_preview_tickets(text: str) -> str:
+    """Replace the preview tickets in ``text``."""
+    return _PREVIEW_TICKET.sub(PREVIEW_TICKET_PREFIX + REDACTED, text)
 
 
 def redact_url_token(text: str) -> str:
-    """Replace the value of any ``token=`` query parameter in ``text``."""
+    """Replace preview tickets and the value of any ``token=`` parameter in ``text``."""
+
+    text = redact_preview_tickets(text)
 
     parts: list[str] = []
     pos = 0
@@ -57,11 +70,14 @@ class QueryTokenFilter(logging.Filter):
         return True
 
 
-def install_werkzeug_token_redaction() -> None:
-    """Attach :class:`QueryTokenFilter` to the werkzeug access logger (idempotent)."""
-    log = logging.getLogger("werkzeug")
-    if not any(isinstance(f, QueryTokenFilter) for f in log.filters):
-        log.addFilter(QueryTokenFilter())
+def install_werkzeug_token_redaction(app_logger: logging.Logger | None = None) -> None:
+    """Attach :class:`QueryTokenFilter` to the werkzeug access logger (idempotent).
+
+    Flask writes the path of a request that failed to ``app_logger``.
+    """
+    for log in (logging.getLogger("werkzeug"), app_logger):
+        if log and not any(isinstance(f, QueryTokenFilter) for f in log.filters):
+            log.addFilter(QueryTokenFilter())
 
 
 def redact_url_attributes(attributes: Any) -> dict[str, Any] | None:

@@ -34,6 +34,16 @@ SECRET = "srv-secret-token-74ab"
         ("/x?token=ab;cd'ef\"gh&b=2", "/x?token=REDACTED&b=2"),
         (f"/x?a=?token={SECRET}", "/x?a=?token=REDACTED"),
         (f"token={SECRET}&b=2", "token=REDACTED&b=2"),
+        (
+            (
+                "/preview/6080/~ticket/gptme-pvt-aB_-9/vnc.html?path=preview%2F6080%2F"
+                "~ticket%2Fgptme-pvt-aB_-9%2Fwebsockify"
+            ),
+            (
+                "/preview/6080/~ticket/gptme-pvt-REDACTED/vnc.html?path=preview%2F6080%2F"
+                "~ticket%2Fgptme-pvt-REDACTED%2Fwebsockify"
+            ),
+        ),
         ("/x?mytoken=keep&a=1", "/x?mytoken=keep&a=1"),
         ("/x?a=1", "/x?a=1"),
     ],
@@ -45,7 +55,7 @@ def test_redact_url_token(text: str, expected: str) -> None:
 def test_long_address_does_not_block_the_server() -> None:
     """The filter sees every request, also those without a login."""
     start = time.perf_counter()
-    for part in ("?", "?a", "&token=", "token=?"):
+    for part in ("?", "?a", "&token=", "token=?", "gptme-pvt-"):
         redact_url_token("/" + part * (60_000 // len(part)))
     assert time.perf_counter() - start < 2
 
