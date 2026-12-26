@@ -703,6 +703,9 @@ export function ApiProvider({
             ? error.message
             : 'Failed to authenticate. The link may have expired.';
         toast.error(message);
+        // A stale or used link must not leave a connection that worked disconnected:
+        // the connect effect skipped its run because of the hash.
+        void restartAutoConnect();
         return;
       } finally {
         // The exchange is the only step the UI must block on: once the token is
