@@ -30,21 +30,20 @@ function announceTool({ tooluse }: NonNullable<ConversationState['pendingTool']>
   // first, and cut each on its own: nobody should approve one that only the card shows.
   const { path, command, ...others } = tooluse.kwargs ?? {};
   const spoken: string[] = [];
-  // A native call can repeat its positional arguments or content as keyword arguments:
-  // say those once. A path or command that happens to equal another argument is still
-  // a different argument.
-  const repeats = new Set<string>();
-  const add = (value: unknown, name = '', repeatable = false) => {
+  const add = (value: unknown, name = '') => {
     if (value === undefined || value === null) return;
     const raw = typeof value === 'string' ? value : JSON.stringify(value);
-    if (repeats.has(raw)) return;
     const part = cut(escapeInvisibleChars(raw.trim(), true), MAX_ARGUMENT, 'There is more of it.');
     if (part) spoken.push(name + part);
-    if (repeatable) repeats.add(raw);
   };
   [path, command].forEach((value) => add(value));
-  [...(tooluse.args ?? []), tooluse.content].forEach((value) => add(value, '', true));
-  Object.entries(others).forEach(([key, value]) => add(value, `${key}: `));
+  [...(tooluse.args ?? []), tooluse.content].forEach((value) => add(value));
+  Object.entries(others).forEach(([key, value]) => {
+    // A native call can repeat its content as the keyword argument `content`: say it
+    // once. Any other argument is its own, whatever its value equals.
+    if (key === 'content' && value === tooluse.content) return;
+    add(value, `${key}: `);
+  });
   return [
     `Run ${tooluse.tool}?`,
     // The scope or destination the card shows above the arguments. Never cut.

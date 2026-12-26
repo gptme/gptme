@@ -114,6 +114,18 @@ it('says an argument that equals the path, and not one the call repeats', () => 
   expect(region()).toHaveTextContent('Run save? a.txt content: a.txt Press Enter');
 });
 
+it('says a named argument whose value equals the content', () => {
+  act(() =>
+    setPendingTool(id, 'tool-1', {
+      tool: 'shell',
+      args: [],
+      content: 'true',
+      kwargs: { background: true },
+    } as unknown as ToolUse)
+  );
+  expect(region()).toHaveTextContent('Run shell? true background: true Press Enter');
+});
+
 it('announces a second approval that reads the same as the first', () => {
   const tooluse = { tool: 'shell', args: [], content: 'ls' } as ToolUse;
   act(() => setPendingTool(id, 'tool-1', tooluse));
