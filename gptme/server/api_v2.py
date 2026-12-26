@@ -113,6 +113,7 @@ from ..message import Message
 from ..prompt_queue import (
     PromptQueueError,
     append_steer_prompts,
+    client_id_is_queued,
     discard_stranded_steers,
     drain_prompt_queue,
     queue_prompt,
@@ -3965,9 +3966,12 @@ def api_conversation_steer(conversation_id: str):
                 flask.jsonify({"error": f"Conversation not found: {conversation_id}"}),
                 404,
             )
-        # Queued before, but the client never got the answer.
+        # Queued before, but the client never got the answer. The queue on disk
+        # remembers across a restart; the cache covers what a turn already took.
         steer_key = (conversation_id, client_id)
-        if client_id is not None and steer_key in _accepted_steers:
+        if client_id is not None and (
+            steer_key in _accepted_steers or client_id_is_queued(logdir, client_id)
+        ):
             return flask.jsonify({"status": "ok"})
         sessions = SessionManager.get_sessions_for_conversation(conversation_id)
         # The WebUI steers main only. Conversation-wide busy state can belong
@@ -3988,7 +3992,7 @@ def api_conversation_steer(conversation_id: str):
         if not busy:
             return flask.jsonify({"error": "No turn that can be steered"}), 409
         try:
-            queue_prompt(logdir, content, steer=True)
+            queue_prompt(logdir, content, steer=True, client_id=client_id)
         except PromptQueueError as error:
             return flask.jsonify({"error": str(error)}), 400
         if client_id is not None:

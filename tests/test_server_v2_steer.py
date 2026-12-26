@@ -352,3 +352,32 @@ def test_early_stop_before_the_drain_keeps_steer(setup_conversation, auth_header
             time.sleep(0.05)
 
     assert ("user", "keep me") in _log(setup_conversation, auth_headers)
+
+
+def test_steer_queued_before_a_restart_is_not_queued_again(
+    setup_conversation, auth_headers
+):
+    """A restart empties the process's cache, but the queue on disk remembers."""
+    from gptme.server import api_v2
+
+    sent: list[int] = []
+    _run_turn(
+        setup_conversation,
+        auth_headers,
+        ["First answer.", "Second answer."],
+        lambda: (
+            sent.append(
+                _steer(
+                    setup_conversation, auth_headers, "again", client_id="r"
+                ).status_code
+            ),
+            api_v2._accepted_steers.clear(),
+            sent.append(
+                _steer(
+                    setup_conversation, auth_headers, "again", client_id="r"
+                ).status_code
+            ),
+        ),
+    )
+    assert sent == [200, 200]
+    assert _log(setup_conversation, auth_headers).count(("user", "again")) == 1

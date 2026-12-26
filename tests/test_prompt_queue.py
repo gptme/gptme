@@ -14,6 +14,7 @@ import pytest
 from gptme.message import Message, MessageMetadata
 from gptme.prompt_queue import (
     PromptQueueError,
+    client_id_is_queued,
     drain_prompt_queue,
     drain_steer_prompts,
     get_prompt_queue_path,
@@ -291,3 +292,16 @@ def test_park_prompts_counts_only_what_it_parked(tmp_path):
     batch = [Message("user", "ok-1"), Message("user", bad), Message("user", "/ok-2")]
     assert park_prompts(tmp_path, batch) == 2
     assert [m.content for m in drain_prompt_queue(tmp_path)] == ["ok-1", "/ok-2"]
+
+
+def test_client_id_is_queued_until_drained(tmp_path: Path) -> None:
+    """The queue file is what survives a restart, so it is what remembers the id."""
+    assert not client_id_is_queued(tmp_path, "a")
+    queue_prompt(tmp_path, "one more thing", steer=True, client_id="a")
+    queue_prompt(tmp_path, "other", steer=True, client_id="b", branch="side")
+    assert client_id_is_queued(tmp_path, "a")
+    assert not client_id_is_queued(tmp_path, "b")
+    assert client_id_is_queued(tmp_path, "b", branch="side")
+    assert not client_id_is_queued(tmp_path, "a" * 5)
+    drain_steer_prompts(tmp_path)
+    assert not client_id_is_queued(tmp_path, "a")

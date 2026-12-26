@@ -239,6 +239,7 @@ def queue_prompt(
     peer_sender_pid: int | None = None,
     peer_message_id: str | None = None,
     peer_sender_logdir: str | None = None,
+    client_id: str | None = None,
 ) -> None:
     """Append a prompt to a conversation queue.
 
@@ -253,6 +254,8 @@ def queue_prompt(
         peer_sender_pid: Sender process ID.
         peer_message_id: Correlation nonce for this peer message.
         peer_sender_logdir: Optional sender conversation directory.
+        client_id: The sender's id for this prompt, so that one sent again can be
+            recognised while it is still queued (see ``client_id_is_queued``).
     """
     queue_path = get_prompt_queue_path(logdir)
     record: dict = {
@@ -266,6 +269,8 @@ def queue_prompt(
 
     if branch != "main":
         record["branch"] = branch
+    if client_id is not None:
+        record["client_id"] = client_id
     if peer_sender is not None:
         record["peer_sender"] = peer_sender
     if peer_sender_pid is not None:
@@ -286,6 +291,34 @@ def queue_prompt(
         ) from error
     with _prompt_queue_lock(logdir), queue_path.open("a", encoding="utf-8") as f:
         f.write(json.dumps(record) + "\n")
+
+
+def client_id_is_queued(logdir: Path, client_id: str, *, branch: str = "main") -> bool:
+    """Whether a prompt queued with this ``client_id`` still waits in the queue.
+
+    The queue is on disk, so this holds across a server restart, unlike a cache
+    kept in the process.
+    """
+    queue_path = get_prompt_queue_path(logdir)
+    with _prompt_queue_lock(logdir):
+        try:
+            text = queue_path.read_text(encoding="utf-8", errors="surrogateescape")
+        except FileNotFoundError:
+            return False
+    for line in text.split("\n"):
+        if client_id not in line:
+            continue
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if (
+            isinstance(record, dict)
+            and record.get("client_id") == client_id
+            and record.get("branch", "main") == branch
+        ):
+            return True
+    return False
 
 
 def drain_prompt_queue(
