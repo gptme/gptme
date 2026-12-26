@@ -8,15 +8,24 @@ import type { Message } from '@/types/conversation';
 export function hasAssistantReplyAfter(
   log: Message[],
   index: number,
-  continuationLen = 0
+  continuation: Pick<Message, 'role' | 'content'>[] = []
 ): boolean {
   if (index < 0) return false;
-  // The recorded continuation can be stale after history edits, so it never
-  // hides a later prompt: rows inside it only skip the assistant check.
+  // The recorded continuation can be stale after history edits (a peer may
+  // delete rows from it), so it is matched row by row: a row that no longer
+  // equals its recorded counterpart is new, and a new assistant row answers.
   const rows = log.slice(index + 1);
+  let inContinuation = true;
   for (let i = 0; i < rows.length; i++) {
-    if (rows[i].role === 'user') return false;
-    if (i >= continuationLen && rows[i].role === 'assistant') return true;
+    const row = rows[i];
+    if (row.role === 'user') return false;
+    const saved = continuation[i];
+    inContinuation =
+      inContinuation &&
+      saved !== undefined &&
+      saved.role === row.role &&
+      saved.content === row.content;
+    if (!inContinuation && row.role === 'assistant') return true;
   }
   return false;
 }

@@ -1145,3 +1145,38 @@ def test_precommit_formatting_does_not_mark_changed_since(
     assert done.changed_since == [b.resolve()]
     assert a.read_text(encoding="utf-8") == "a0\n"
     assert b.read_text(encoding="utf-8") == "external\n"
+
+
+def test_precommit_timeout_after_formatting_does_not_mark_changed_since(
+    manager, tmp_path, monkeypatch
+):
+    """A hook timeout after the formatter rewrote the file still counts as gptme's change."""
+    import subprocess
+    from types import SimpleNamespace
+
+    from gptme.tools import precommit
+
+    a = tmp_path / "a.py"
+    a.write_text("a0\n", encoding="utf-8")
+    write(a, "x=1\n")
+    turn = current_turn(manager)
+
+    def fake_run(cmd, **kwargs):
+        if "--version" in cmd:
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        a.write_text("x = 1\n", encoding="utf-8")  # the formatter ran...
+        raise subprocess.TimeoutExpired(cmd, 30)  # ...then a later hook hung
+
+    monkeypatch.setattr(
+        precommit, "_resolve_check_config", lambda: ("pre-commit", tmp_path, None)
+    )
+    monkeypatch.setattr(precommit, "_checks_enabled", lambda *_a: True)
+    monkeypatch.setattr(precommit, "run_checks_per_file", lambda: True)
+    monkeypatch.setattr(precommit.subprocess, "run", fake_run)
+
+    msgs = list(precommit.run_precommit_on_file(None, tmp_path, a, "x=1\n"))
+    assert msgs and "timed out" in msgs[0].content
+
+    ch = file_history.changes(manager.logdir, turn)
+    assert ch is not None
+    assert ch.changed_since == []

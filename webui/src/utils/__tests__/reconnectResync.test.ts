@@ -782,6 +782,30 @@ describe('mergeReconnectSnapshot', () => {
       expect(log[1]).toMatchObject({ _status: 'failed' });
     });
 
+    it('a peer deleting a continuation row does not hide the new reply', () => {
+      const staleStep: Message = {
+        ...lostStep,
+        _retry: {
+          ...lostStep._retry!,
+          continuation: [
+            { role: 'assistant', content: 'old answer', timestamp: '2026-11-24T10:00:05Z' },
+            { role: 'system', content: 'Error: gone', timestamp: '2026-11-24T10:00:06Z' },
+          ],
+        },
+      };
+      const diagnostic: Message = {
+        role: 'system',
+        content: 'Error: gone',
+        timestamp: '2026-11-24T10:00:06Z',
+      };
+      const { log } = mergeReconnectSnapshot(
+        [user, staleStep],
+        [user, savedPrompt, diagnostic, laterReply],
+        opts
+      );
+      expect(log[1]._status).not.toBe('failed');
+    });
+
     it('keeps a real mid-turn error even when an assistant reply follows', () => {
       const { log } = mergeReconnectSnapshot(
         [user, midTurnError],

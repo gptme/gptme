@@ -423,16 +423,20 @@ def run_precommit_on_file(
         unmodified = path.resolve() in {
             p.resolve() for p in file_history.unmodified_in_current_turn()
         }
-        result = subprocess.run(
-            cmd,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=30,
-            cwd=root if root is not None else current_workspace(),
-        )
-        if unmodified:
-            file_history.after_write(path)
+        try:
+            result = subprocess.run(
+                cmd,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                cwd=root if root is not None else current_workspace(),
+            )
+        finally:
+            # A formatter may have rewritten the file before a later hook
+            # timed out; its output is still gptme's, not an external edit.
+            if unmodified:
+                file_history.after_write(path)
 
         if result.returncode != 0:
             # Pre-commit checks failed

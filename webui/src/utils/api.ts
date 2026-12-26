@@ -160,7 +160,7 @@ function mergeAuthoritativeLogPrefix(conversationId: string, snapshot: Message[]
       const stepAnswered =
         previous._status === 'failed' &&
         previous._retry?.stepUnconfirmed &&
-        hasAssistantReplyAfter(snapshot, snapshotIndex, previous._retry.continuation?.length ?? 0);
+        hasAssistantReplyAfter(snapshot, snapshotIndex, previous._retry.continuation);
       const retry =
         stepAnswered && previous._retry
           ? (({ stepUnconfirmed: _drop, ...rest }) => rest)(previous._retry)
@@ -249,8 +249,7 @@ function settleUnconfirmedPrompts(
             sameLogMessage({ ...entry, timestamp: entry._savedAt }, saved))
       );
       if (at < 0) return entry;
-      const continuationLen = entry._retry.continuation?.length ?? 0;
-      const answered = hasAssistantReplyAfter(snapshot, at, continuationLen);
+      const answered = hasAssistantReplyAfter(snapshot, at, entry._retry.continuation);
       if (!answered) return entry;
       const { stepUnconfirmed: _drop, ...retry } = entry._retry;
       return {

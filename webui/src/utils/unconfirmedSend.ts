@@ -52,7 +52,7 @@ export function adoptOwnPrompt(conversationId: string, message: Message, sendId:
 export function isStepAlreadyAnswered(conversationId: string, prompt: Message): boolean {
   const log = (conversations$.get(conversationId)?.data.log.peek() ?? []) as Message[];
   const idx = log.findIndex((m) => m.timestamp === prompt.timestamp);
-  return hasAssistantReplyAfter(log, idx, prompt._retry?.continuation?.length ?? 0);
+  return hasAssistantReplyAfter(log, idx, prompt._retry?.continuation);
 }
 
 /**
@@ -66,7 +66,7 @@ export function clearUnconfirmedStepFailure(conversationId: string): void {
   for (let i = 0; i < log.length; i++) {
     const entry = log[i];
     if (entry._status !== 'failed' || !entry._retry?.stepUnconfirmed) continue;
-    if (hasAssistantReplyAfter(log, i, entry._retry.continuation?.length ?? 0)) {
+    if (hasAssistantReplyAfter(log, i, entry._retry.continuation)) {
       const { stepUnconfirmed: _drop, ...retry } = entry._retry;
       log$![i].set({ ...entry, _status: 'sent', _error: '', _retry: retry });
     }
