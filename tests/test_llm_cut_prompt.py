@@ -114,6 +114,14 @@ def test_tools_the_chat_template_left_out(ask, read, maybe_left_out):
     assert "https://docs.ollama.com/context-length" in said
 
 
+def test_tools_with_an_empty_message_do_not_fail(ask):
+    """A message with only an image has no text, so nothing but the tools counts."""
+    init_tools(allowlist=["shell"])
+    shell = get_tool("shell")
+    assert shell
+    assert "read only 20 of" in ask(20, messages=[Message("user", "")], tools=[shell])
+
+
 @pytest.mark.parametrize("read", [8000, 7000, 9500, 0, None])
 def test_nothing_is_said_when_the_instructions_were_read(ask, read):
     assert ask(read) == ""

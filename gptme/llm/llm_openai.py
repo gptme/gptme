@@ -490,7 +490,8 @@ def _warn_if_prompt_was_cut(
     _cut_prompt_reported.add(model)
     sent = instructions + len_tokens(messages[len(leading) :], model)
     # A window of that size looks the same: Ollama reads 2050 tokens at 4096.
-    if tools and 0.8 <= read / (sent - tools) <= 1.2:
+    without_tools = sent - tools
+    if tools and 0.8 * without_tools <= read <= 1.2 * without_tools:
         logger.warning(
             "The model server read only %s of about %s tokens, so expect odd answers. "
             "Either its context window is too small and it cut off the start, where "
