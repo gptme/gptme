@@ -1063,6 +1063,49 @@ jobs:
             gh release upload "$TAG" "$(dirname "$f")/$new" --clobber
           done
 
+  populate-latest-json-notes:
+    name: Populate release notes in latest.json
+    needs: [release]
+    if: >-
+      !cancelled() &&
+      (startsWith(github.ref, 'refs/tags/v') || inputs.tag != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Copy release summary into latest.json notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if ! gh release download "$TAG" --pattern "latest.json" --clobber; then
+            echo "No latest.json on release $TAG; skipping."
+            exit 0
+          fi
+          gh api "repos/${GH_REPO}/releases/tags/${TAG}" --jq '.body // ""' > release_body.txt
+          python3 - <<'PY'
+          import json, re
+          with open("latest.json", "r", encoding="utf-8") as f:
+              manifest = json.load(f)
+          with open("release_body.txt", "r", encoding="utf-8") as f:
+              body = f.read()
+          lines = [
+              re.sub(r"[`*]+", "", line.strip().lstrip("-*• "))
+              for line in body.splitlines()
+              if line.strip() and not line.strip().startswith(("#", "```", "---"))
+          ]
+          text = " ".join(lines[:6])
+          sentences = re.findall(r"[^.!?]+[.!?](?:\s|$)", text)
+          notes = " ".join(s.strip() for s in sentences[:3]).strip() or text[:240].strip()
+          if notes and not manifest.get("notes"):
+              manifest["notes"] = notes
+              with open("latest.json", "w", encoding="utf-8") as f:
+                  json.dump(manifest, f, indent=2)
+          PY
+          gh release upload "$TAG" latest.json --clobber
+
   # gptme.org/downloads/ is prerendered with the releases known at docs build
   # time. Installers land here long after the release commit triggered that
   # build, so rebuild the docs once this run's uploads are done (succeeded or

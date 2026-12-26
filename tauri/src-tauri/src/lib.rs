@@ -2,12 +2,11 @@
 use std::collections::VecDeque;
 #[cfg(desktop)]
 use std::net::TcpListener;
+// Not desktop-only: `server_port()` and `ActiveWorkState` are compiled for mobile too.
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::Arc;
 #[cfg(desktop)]
-use std::sync::atomic::AtomicBool;
-// Not desktop-only: `server_port()` is compiled for mobile too.
-use std::sync::atomic::{AtomicU16, Ordering};
-#[cfg(desktop)]
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use tauri::{Emitter, Manager};
 use tauri_plugin_deep_link::DeepLinkExt;
@@ -20,12 +19,13 @@ use tauri_plugin_log::{Target, TargetKind};
 use tauri_plugin_shell::process::CommandChild;
 #[cfg(desktop)]
 use tauri_plugin_shell::ShellExt;
-#[cfg(desktop)]
-use tauri_plugin_updater::UpdaterExt;
 
 mod computer_permissions;
 mod downloads;
 mod lan_access;
+#[cfg(desktop)]
+mod mei_cleanup;
+mod updater;
 use lan_access::{disable_lan_access, enable_lan_access, get_lan_access_status, LanAccess};
 
 const GPTME_SERVER_PORT: u16 = 5700;
@@ -755,87 +755,17 @@ fn handle_deep_link_urls(app: &tauri::AppHandle, urls: Vec<url::Url>) {
     }
 }
 
-#[cfg(desktop)]
-async fn check_for_updates(app: tauri::AppHandle) {
-    // Respect user opt-out via environment variable (truthy values: 1, true, yes, on)
-    if std::env::var("GPTME_DISABLE_AUTO_UPDATE")
-        .map(|v| matches!(v.to_lowercase().as_str(), "1" | "true" | "yes" | "on"))
-        .unwrap_or(false)
-    {
-        log::debug!("Update check disabled via GPTME_DISABLE_AUTO_UPDATE");
-        return;
-    }
+/// Tracks whether the web UI currently has a turn or command running, so
+/// closing the desktop window can ask for confirmation before stopping it.
+#[derive(Default)]
+struct ActiveWorkState {
+    running: Arc<AtomicBool>,
+    force_close: Arc<AtomicBool>,
+}
 
-    // Skip if pubkey is absent or still a placeholder (key not yet configured)
-    let pubkey = app
-        .config()
-        .plugins
-        .0
-        .get("updater")
-        .and_then(|v| v.get("pubkey"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    if pubkey.is_empty() || pubkey.starts_with("PLACEHOLDER") {
-        log::debug!("Update check skipped: updater public key is not configured");
-        return;
-    }
-
-    let updater = match app.updater() {
-        Ok(u) => u,
-        Err(e) => {
-            log::debug!("Updater not available (pubkey not configured?): {}", e);
-            return;
-        }
-    };
-    let update = match updater.check().await {
-        Ok(Some(u)) => u,
-        Ok(None) => {
-            log::debug!("No update available");
-            return;
-        }
-        Err(e) => {
-            log::warn!("Update check failed: {}", e);
-            return;
-        }
-    };
-    let version = update.version.clone();
-    let body = update.body.clone().unwrap_or_default();
-    log::info!("Update available: v{}", version);
-    let msg = format!(
-        "A new version of gptme is available: v{}\n\n{}\n\nDownload and install now?",
-        version,
-        body.lines().take(5).collect::<Vec<_>>().join("\n")
-    );
-    let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
-    MessageDialogBuilder::new(app.dialog().clone(), "Update Available", msg)
-        .kind(MessageDialogKind::Info)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "Install Update".to_string(),
-            "Later".to_string(),
-        ))
-        .show(move |accepted| {
-            let _ = tx.send(accepted);
-        });
-    if rx.await.unwrap_or(false) {
-        log::info!(
-            "User accepted update, downloading and installing v{}",
-            version
-        );
-        if let Err(e) = update.download_and_install(|_, _| {}, || {}).await {
-            log::error!("Update install failed: {}", e);
-            MessageDialogBuilder::new(
-                app.dialog().clone(),
-                "Update Failed",
-                format!("Failed to install update v{}: {}", version, e),
-            )
-            .kind(MessageDialogKind::Error)
-            .buttons(MessageDialogButtons::Ok)
-            .show(|_| {});
-        } else {
-            log::info!("Update installed, restarting...");
-            app.restart();
-        }
-    }
+#[tauri::command]
+fn set_work_running(running: bool, state: tauri::State<'_, ActiveWorkState>) {
+    state.running.store(running, Ordering::Relaxed);
 }
 
 /// Route webview downloads to a durable, user-visible destination and report
@@ -954,6 +884,7 @@ pub fn run() {
     {
         builder = builder.plugin(tauri_plugin_shell::init());
         builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+        builder = builder.plugin(tauri_plugin_window_state::Builder::new().build());
     }
 
     builder
@@ -965,6 +896,12 @@ pub fn run() {
             enable_lan_access,
             disable_lan_access,
             get_lan_access_status,
+            set_work_running,
+            updater::get_app_version,
+            updater::get_update_status,
+            updater::check_for_update,
+            updater::install_update,
+            updater::restart_app,
         ])
         .setup(|app| {
             log::info!("Starting gptme application");
@@ -1025,8 +962,20 @@ pub fn run() {
                 CHOSEN_SERVER_PORT.store(port, Ordering::Relaxed);
             }
             app.manage(LanAccess::new(server_port()));
+            app.manage(updater::UpdaterState::new());
+            app.manage(ActiveWorkState::default());
             #[cfg(not(desktop))]
             app.manage(ServerProcess);
+
+            #[cfg(desktop)]
+            {
+                std::thread::spawn(|| {
+                    let removed = mei_cleanup::cleanup_stale_mei_dirs();
+                    if removed > 0 {
+                        log::info!("Cleaned up {} stale gptme _MEI folder(s)", removed);
+                    }
+                });
+            }
 
             #[cfg(desktop)]
             {
@@ -1076,7 +1025,7 @@ pub fn run() {
             {
                 let update_handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
-                    check_for_updates(update_handle).await;
+                    updater::check_for_updates_background(update_handle).await;
                 });
             }
 
@@ -1084,9 +1033,39 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             #[cfg(desktop)]
-            if let tauri::WindowEvent::CloseRequested { .. } = event {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let app = window.app_handle();
+                if let Some(work) = app.try_state::<ActiveWorkState>() {
+                    let is_running = work.running.load(Ordering::Relaxed);
+                    let forced = work.force_close.load(Ordering::Relaxed);
+                    if is_running && !forced {
+                        api.prevent_close();
+                        let win = window.clone();
+                        let force_flag = work.force_close.clone();
+                        let running_flag = work.running.clone();
+                        MessageDialogBuilder::new(
+                            app.dialog().clone(),
+                            "gptme is still running",
+                            "A command or response is still running. Closing now will stop it.",
+                        )
+                        .kind(MessageDialogKind::Warning)
+                        .buttons(MessageDialogButtons::OkCancelCustom(
+                            "Stop and close".to_string(),
+                            "Keep running".to_string(),
+                        ))
+                        .show(move |stop_and_close| {
+                            if stop_and_close {
+                                force_flag.store(true, Ordering::Relaxed);
+                                running_flag.store(false, Ordering::Relaxed);
+                                cleanup_server_process(win.app_handle());
+                                let _ = win.close();
+                            }
+                        });
+                        return;
+                    }
+                }
                 log::info!("Window close requested, cleaning up gptme-server...");
-                cleanup_server_process(window.app_handle());
+                cleanup_server_process(app);
             }
 
             #[cfg(not(desktop))]
