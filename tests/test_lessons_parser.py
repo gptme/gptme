@@ -1140,6 +1140,9 @@ def test_unquoted_glob_starting_with_brace_loads(
     [
         ("{*.py,*.sql}", "{*.py,*.sql}"),
         ("*", "*"),
+        ("*Dockerfile", "*Dockerfile"),
+        ("*rc # config", "*rc"),
+        ("*_test", "*_test"),
         ("{src,tests}/**/*.py # rule", "{src,tests}/**/*.py"),
         ("**/*.py # rule", "**/*.py"),
         (r"{app,pages}/**/\[slug\].tsx", r"{app,pages}/**/\[slug\].tsx"),
@@ -1169,6 +1172,27 @@ def test_glob_block_list_leaves_description_example_unchanged(tmp_path: Path):
     lesson = parse_lesson(path)
     assert lesson.metadata.description == "globs:\n  - {src,tests}/**\n"
     assert lesson.metadata.globs == ["**/*.py"]
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        "",
+        "# &Dockerfile is not an anchor\n",
+        'description: "use &Dockerfile"\n',
+        "description: |\n  use &Dockerfile\n",
+        'pattern: &Dockerfiles "**/*.py"\n',
+    ],
+)
+@pytest.mark.parametrize("prefix", ["globs: ", "globs:\n  - ", "globs:\n- "])
+def test_glob_alias_like_pattern_without_anchor_loads(
+    tmp_path: Path, metadata: str, prefix: str
+):
+    path = tmp_path / "lesson.mdc"
+    path.write_text(f"---\n{metadata}{prefix}*Dockerfile\n---\n# Rules\nBody\n")
+    lesson = parse_lesson(path)
+    assert lesson.metadata.globs == ["*Dockerfile"]
+    assert not lesson.malformed_frontmatter
 
 
 def test_glob_block_list_preserves_yaml_alias(tmp_path: Path):
