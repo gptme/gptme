@@ -346,7 +346,7 @@ def _fix_unquoted_globs(frontmatter_str: str) -> str:
             prefix, value, rest = match.groups()
             # Preserve aliases only when YAML has declared the anchor already.
             # Scanning repaired lines ignores anchor-like text in comments/prose.
-            if item and re.fullmatch(r"\*[\w-]+", value):
+            if re.fullmatch(r"\*[\w-]+", value):
                 try:
                     anchored = any(
                         isinstance(token, yaml.tokens.AnchorToken)

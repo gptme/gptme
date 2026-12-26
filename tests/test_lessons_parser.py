@@ -1236,6 +1236,18 @@ def test_glob_block_list_preserves_yaml_alias(tmp_path: Path):
     assert "python" in lesson.metadata.keywords
 
 
+def test_glob_scalar_preserves_yaml_alias(tmp_path: Path):
+    path = tmp_path / "lesson.mdc"
+    path.write_text(
+        '---\npattern: &python "**/*.py"\nglobs: *python # shared pattern\n'
+        "---\n# Rules\nBody\n"
+    )
+    lesson = parse_lesson(path)
+    assert lesson.metadata.globs == ["**/*.py"]
+    assert "python" in lesson.metadata.keywords
+    assert not lesson.malformed_frontmatter
+
+
 def test_glob_block_list_quoting_leaves_other_lists_unchanged():
     from gptme.lessons.parser import _fix_unquoted_globs
 
