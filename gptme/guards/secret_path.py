@@ -137,16 +137,18 @@ _SECRET_ABS_PREFIXES: tuple[str, ...] = (
     "/boot/",
     "/etc/ssh/",
 )
-# Machine-wide statistics in /proc: read-only files without per-process data.
-# Exact paths, so ``/proc/self/environ`` and ``/proc/*`` stay refused.
-_PUBLIC_PROC_FILES = frozenset(
-    f"/proc/{name}"
-    for name in (
-        "cpuinfo", "diskstats", "filesystems", "loadavg", "meminfo", "stat",
-        "swaps", "uptime", "version", "vmstat",
-        "pressure/cpu", "pressure/io", "pressure/memory",
-    )
-)  # fmt: skip
+# Statistics under /proc and /sys: counters, limits and a program's name or file.
+# Whole paths, so ``/proc/1/environ``, ``cmdline``, ``fd``, ``root``, globs and
+# ``..`` stay refused. The process is often a shell variable (``/proc/$pid/io``),
+# which the reader-reach scan drops if it is unset.
+_STATISTICS_FILE = re.compile(
+    r"/proc/(?:cpuinfo|diskstats|filesystems|loadavg|meminfo|swaps|uptime|version"
+    r"|vmstat|pressure/(?:cpu|io|memory))"
+    r"|/proc/(?:(?:\d+|self|\$\w+|\$\{\w+\})/)?"
+    r"(?:cgroup|comm|exe|io|limits|oom_score|oom_score_adj|schedstat|stat|statm|status)"
+    r"|/sys/fs/cgroup(?:/(?!\.\.?(?:/|\Z))[\w.@:\\-]+)*/?",
+    re.ASCII,
+)
 
 # File extension patterns that typically contain secrets.
 _SECRET_EXTENSIONS: tuple[str, ...] = (
@@ -270,8 +272,6 @@ def _is_secret_path(
 
 
 def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
-    if expanded in _PUBLIC_PROC_FILES:
-        return False
     for secret_dir in _SECRET_HOME_DIRS:
         if _path_has_prefix(expanded, _normalize_path_token(secret_dir)):
             return True
@@ -282,6 +282,8 @@ def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
     for prefix in _SECRET_ABS_PREFIXES:
         normalized = _normalize_path_token(prefix)
         if not _path_has_prefix(expanded, normalized):
+            continue
+        if _STATISTICS_FILE.fullmatch(expanded):
             continue
         # ``exempt_under`` is the workspace the tool operates in. Only the
         # user's own home directory is exempt: a container running as root has
