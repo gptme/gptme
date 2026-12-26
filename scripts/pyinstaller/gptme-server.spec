@@ -43,6 +43,8 @@ hiddenimports = [
     '_ssl',
     '_hashlib',
     '_json',
+    # CA bundle used when the machine has no system store (gptme/gptme#7198)
+    'certifi',
     # gptme modules
     'gptme.server.cli',
     'gptme.server.api_v2',
