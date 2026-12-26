@@ -406,6 +406,16 @@ def restore_root_log_handlers() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def letters_answer_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Don't wait in TUI dialogs for a letter to turn out to be a message.
+
+    ``test_tui_dialog_first_letter.py`` tests that wait.
+    """
+    if tui := sys.modules.get("gptme.tui.app"):
+        monkeypatch.setattr(tui.DialogScreen, "ANSWER_DELAY", 0)
+
+
+@pytest.fixture(autouse=True)
 def fresh_rich_console(monkeypatch: pytest.MonkeyPatch) -> None:
     """Let each test create rich's global console itself.
 

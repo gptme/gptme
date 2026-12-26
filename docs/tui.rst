@@ -263,7 +263,9 @@ turn ends, and so does everything queued after it.
 
 When a tool is about to execute, a confirmation dialog shows a preview;
 press :kbd:`y` to execute, :kbd:`n` to skip, or :kbd:`a` to auto-confirm for
-the rest of the session.
+the rest of the session. These letters answer after half a second. If you go on
+typing in that time, or begin with any other letter, you are writing a message,
+and nothing is answered. :kbd:`Enter`, or the same letter twice, answers at once.
 
 If you are writing a message when a dialog opens, the keys you type still go to
 that message, :kbd:`Enter` and :kbd:`Tab` included. Press :kbd:`Esc` to move the

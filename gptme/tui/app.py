@@ -53,6 +53,7 @@ from textual.filter import ANSIToTruecolor, LineFilter
 from textual.geometry import Offset, Size, Spacing
 from textual.message import Message as TextualMessage
 from textual.screen import ModalScreen, Screen
+from textual.timer import Timer
 from textual.widget import Widget
 from textual.widgets import (
     Collapsible,
@@ -157,8 +158,6 @@ from .work import (
 )
 
 if TYPE_CHECKING:
-    from textual.timer import Timer
-
     from ..tools.subagent import SubagentSnapshot
 
 
@@ -2221,6 +2220,12 @@ class DialogScreen(ModalScreen[_DialogResult]):
     # view, and interrupt.
     DIALOG_KEYS = ("pageup", "pagedown", "ctrl+c", "super+c")
 
+    # With no message yet, a letter is either an answer or the first one of a
+    # message ("also add tests"). A letter that answers waits this long: if more
+    # text follows, it was a message.
+    ANSWER_DELAY = 0.5
+    _held: tuple[events.Key, Timer] | None = None
+
     def _sync_draft(self) -> ChatInput | None:
         """The composer if its unsent message keeps the keyboard, else None."""
         if self.answering:
@@ -2270,11 +2275,72 @@ class DialogScreen(ModalScreen[_DialogResult]):
             composer.left_at = (composer.text, composer.selection)
         self._show_help(Text(self._hint()))
 
+    def _letter_answers(self) -> dict[str, Callable[[], None]] | None:
+        """What each letter answers; None if a message can't be begun here."""
+        raise NotImplementedError
+
+    def _release_held(self) -> events.Key | None:
+        """Take back the letter that is waiting to answer."""
+        if self._held is None:
+            return None
+        event, timer = self._held
+        timer.stop()
+        self._held = None
+        self._show_help(Text(self._hint()))
+        return event
+
+    def _answer_held(self) -> None:
+        event = self._release_held()
+        answers = self._letter_answers()
+        # not if the dialog was closed, or covered by another, in the meantime
+        if event is not None and answers and self.is_active:
+            answers[event.key]()
+
+    async def _begin_message(self, event: events.Key) -> bool:
+        """Tell the first letters of a message from an answer; True if handled."""
+        answers = self._letter_answers()
+        if self.answering or answers is None:
+            return False
+        if self._held is not None:
+            if event.key in ("enter", self._held[0].key):
+                self._answer_held()
+            elif event.key == "backspace":
+                self._release_held()
+            elif event.key in ("escape", "ctrl+c", "super+c"):
+                self._release_held()
+                return False
+            elif event.is_printable:
+                first = self._release_held()
+                await self._write(*([first] if first else []), event)
+            else:
+                return False
+        elif event.key in answers:
+            if not self.ANSWER_DELAY:
+                return False  # its binding answers now
+            self._held = (event, self.set_timer(self.ANSWER_DELAY, self._answer_held))
+            self._show_help(
+                Text(f"[{event.key}] in a moment   (or go on writing your message)")
+            )
+        elif event.is_printable and not (event.character or "").isspace():
+            await self._write(event)
+        else:
+            return False
+        event.stop()
+        event.prevent_default()
+        return True
+
+    async def _write(self, *keys: events.Key) -> None:
+        """Begin a message with these keys; it has the keyboard from then on."""
+        if (composer := self._composer()) is not None:
+            for key in keys:
+                await composer._on_key(key)
+            self._sync_draft()
+
     async def _type_into_draft(self, event: events.Key) -> bool:
         """Pass a key on to the message being written; True if it went there."""
         composer = self._sync_draft()
         if composer is None:
-            return False
+            return await self._begin_message(event)
         # what the composer itself would do with the key: move, select, delete...
         edits = composer._bindings.key_to_bindings.get(event.key, [])
         if event.key == "escape":
@@ -2436,6 +2502,12 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
             return "[y/enter] execute   [n] skip   [a] auto-confirm session"
         return "[y] execute   [n/enter] skip"
 
+    def _letter_answers(self) -> dict[str, Callable[[], None]]:
+        answers = {"y": self.action_confirm, "n": self.action_skip}
+        if self.confirmation_default:
+            answers["a"] = self.action_auto
+        return answers
+
     async def on_key(self, event: events.Key) -> None:
         await self._type_into_draft(event)
 
@@ -2485,6 +2557,9 @@ class UrlConfirmScreen(DialogScreen[list[str]]):
 
     def _hint(self) -> str:
         return "[y/enter] fetch   [n/esc] skip"
+
+    def _letter_answers(self) -> dict[str, Callable[[], None]]:
+        return {"y": self.action_confirm, "n": self.action_skip}
 
     async def on_key(self, event: events.Key) -> None:
         await self._type_into_draft(event)
@@ -2554,6 +2629,16 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
             return "[↑/↓] move   [space] toggle   [enter] done   [esc] cancel"
         return "[enter] submit   [esc] cancel"
 
+    def _letter_answers(self) -> dict[str, Callable[[], None]] | None:
+        if self.hold_message or self.query("#elicit-input"):
+            return None  # the field takes the letters, or a login is being typed
+        if self.request.type == "confirmation":
+            return {
+                "y": lambda: self._answer_yes_no(True),
+                "n": lambda: self._answer_yes_no(False),
+            }
+        return {}
+
     def compose(self) -> ComposeResult:
         req = self.request
         options = req.options or []
@@ -2615,6 +2700,11 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
     def _start_answering(self) -> None:
         super()._start_answering()
         self._focus_answer()
+
+    async def _write(self, *keys: events.Key) -> None:
+        await super()._write(*keys)
+        if self.request.type != "confirmation":
+            self.set_focus(None)  # Enter would still pick the marked option
 
     def _focus_answer(self) -> None:
         for widget in self.query(
@@ -2679,7 +2769,9 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
             event.stop()
             event.prevent_default()
             return
-        if await self._type_into_draft(event):
+        digit = bool(event.character and event.character.isdigit())
+        picks = req.type == "choice" and digit and self._sync_draft() is None
+        if not picks and await self._type_into_draft(event):
             return
         if self.answering and event.is_printable:
             for answer in self.query("#elicit-input").results(Input):
@@ -2707,6 +2799,8 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         event.stop()
+        if self.drafting and not self.answering:
+            return  # the Enter of a message begun just before
         options = self.request.options or []
         self.dismiss(ElicitationResponse.text(options[event.option_index]))
 
