@@ -444,7 +444,7 @@ def test_preview_http_response_stops_when_its_device_is_removed(data_dir, monkey
     app = flask.Flask(__name__)
     with app.test_request_context("/preview/1234/"):
         flask.g.device_id = device_id
-        body = iter(proxy._http_stream_proxy(1234, "").response)  # type: ignore[arg-type]
+        body = iter(proxy._http_stream_proxy(1234, "").response)
         assert next(body) == b"data: more\n\n"
         devices.remove_device(device_id)
         assert list(body) == []
