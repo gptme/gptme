@@ -4,6 +4,7 @@ Tests the allowlist/denylist logic, quote/heredoc parsing, pipe detection,
 and redirection detection in gptme/tools/shell_validation.py.
 """
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -440,6 +441,50 @@ class TestIsDenylisted:
     def test_git_add_all_long(self):
         denied, _, _ = is_denylisted("git add --all")
         assert denied
+
+    def test_git_add_bulk_spellings_denied(self):
+        for cmd in (
+            "git stage -A",
+            "git stage .",
+            "git add -u",
+            "git add -u --",
+            "git add -- .",
+            "git add --update -- && git commit -m x",
+            "git add --update && git commit",
+            "git add :/",
+            "git add -u .",
+            "git add -u 2>&1",
+            "git add -uv",
+            "git add -u -v",
+            "git add --update --verbose",
+            "git add -v -u; git commit -m x",
+        ):
+            denied, _, matched = is_denylisted(cmd)
+            assert denied, (cmd, matched)
+
+    def test_git_add_scoped_spellings_ok(self):
+        for cmd in (
+            "git add -u src/a.py",
+            "git add -uv src/a.py",
+            "git add -u -- src/a.py",
+            "git add -nu",
+            "git add -un --",
+            "git add -- src/a.py",
+            "git add --dry-run -u",
+            "git add --no-all src/a.py",
+            "git add :/src",
+            "git stage file.py",
+        ):
+            denied, _, matched = is_denylisted(cmd)
+            assert not denied, (cmd, matched)
+
+    @pytest.mark.skipif(os.name == "nt", reason="Windows keeps a cwd from deletion")
+    def test_git_bulk_denied_in_a_deleted_directory(self, tmp_path, monkeypatch):
+        gone = tmp_path / "gone"
+        gone.mkdir()
+        monkeypatch.chdir(gone)
+        gone.rmdir()
+        assert is_denylisted("git add -A")[0]
 
     def test_git_commit_all(self):
         denied, _, _ = is_denylisted("git commit -a")

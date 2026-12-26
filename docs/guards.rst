@@ -39,7 +39,10 @@ Rules
        your server), and ``pkill``/``killall`` of tmux. ``TMUX_TMPDIR`` does not
        help, because ``$TMUX`` takes precedence over it.
    * - ``shell-denylist``, ``credential-output``
-     - Destructive commands, and commands that print tokens or the environment.
+     - Destructive commands, broad staging (``git add -A``/``-u``/``.``, ``git commit -a``), and commands that print tokens or the environment. Broad staging is
+       allowed in a repository without commits, and in one with ``git config
+       safety.allowBroadStaging true``. In a shared checkout ``git-shared-checkout``
+       still refuses it.
    * - ``secret-path``
      - Reads of keys, ``.env`` files, ``config.local.toml`` and credential
        directories, also inside ``bash -c '...'``. A recursive search is denied
@@ -50,11 +53,27 @@ Rules
        the check on its own, or start with ``set -o pipefail;``. With the opt-in
        ``--rewrite`` flag and Bash/Monitor matcher described below, Claude Code
        gets a corrected command where one can be built; otherwise it is denied.
+   * - ``git-shared-checkout``
+     - Whole-tree operations (``stash``, ``reset``, ``reset --hard``,
+       ``clean -f``, ``checkout .``, ...) in repos with
+       ``git config safety.sharedCheckout true``.
+   * - ``git-shared-stash``
+     - Writes to the stash stack in a repo with linked worktrees.
+   * - ``git-unverifiable``
+     - Guarded git commands whose target directory or syntax cannot be determined.
+       A prefix ``GIT_DIR=/path git ...`` and ``git --git-dir=/path`` are
+       followed.
    * - ``gh-body-quoting``
      - ``gh`` commands whose text the shell would expand, and ``gh`` commands
        using redirections, substitutions or wrappers. Use single quotes or
        ``--body-file``.
        Commands whose ``gh`` calls all only read are allowed in any syntax.
+
+The git rules catch accidental commands in their usual spellings. They are not a
+sandbox: git run through ``bash -c``, ``eval``, a variable command name
+(``$g reset``) or ``$'...'`` quoting is not recognised. A path held in a
+variable (``git checkout -- "$f"``) is treated as one path, not the whole tree.
+Neither ``export GIT_DIR=...`` nor ``env -S`` is modelled.
 
 Inside gptme
 ------------

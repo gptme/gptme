@@ -1346,7 +1346,11 @@ def test_is_denylisted_git_bulk_operations():
         "  git   add   .  ",  # whitespace normalization
     ]
 
-    expected_reason = "Instead of bulk git operations, use selective commands: `git add <specific-files>` to stage only intended files, then `git commit`."
+    expected_reason = (
+        "Instead of bulk git operations, use selective commands: `git add <specific-files>` "
+        "to stage only intended files, then `git commit`. In a repository where only you "
+        "work, `git config safety.allowBroadStaging true` allows them."
+    )
 
     for cmd in dangerous_git_commands:
         is_denied, reason, matched_cmd = is_denylisted(cmd)
@@ -2449,6 +2453,48 @@ def test_shell_background_flag_starts_whole_command():
     assert start.call_args.args[0] == "cd /tmp\nprintf ready"
     assert "background shell job #7" in messages[-1].content
     assert "automatically" in messages[-1].content
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["as-sent", "edited"])
+def test_background_broad_staging_is_judged_where_the_job_runs(
+    tmp_path, monkeypatch, edited
+):
+    """The foreground shell's repository cannot exempt a job that runs elsewhere."""
+    import subprocess
+    from unittest.mock import patch
+
+    from gptme.hooks.confirm import ConfirmationResult
+    from gptme.tools.shell import execute_shell, get_shell
+
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    open_repo, closed_repo = tmp_path / "open", tmp_path / "closed"
+    for repo in (open_repo, closed_repo):
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run(
+        ["git", *identity, "commit", "-q", "--allow-empty", "-m", "init"],
+        cwd=closed_repo,
+        check=True,
+    )
+    monkeypatch.chdir(closed_repo)  # where a background job starts
+    monkeypatch.setattr(get_shell(), "_cwd", str(open_repo))
+
+    confirm = ConfirmationResult.confirm()
+    command = "true" if edited else "git add -A"
+    results = [ConfirmationResult.edit("git add -A"), confirm] if edited else [confirm]
+    with (
+        patch("gptme.hooks.get_confirmation", side_effect=results) as get_confirmation,
+        patch("gptme.tools.shell.start_background_job") as start,
+    ):
+        messages = list(
+            execute_shell(None, None, {"command": command, "background": "true"})
+        )
+
+    start.assert_not_called()
+    assert any("allowBroadStaging" in msg.content for msg in messages)
+    for call in get_confirmation.call_args_list:
+        assert call.kwargs["workspace"] == closed_repo.resolve()
 
 
 def test_shell_background_flag_reports_spawn_failure():

@@ -810,7 +810,7 @@ def _complete_hook(
                     # repository-controlled path that may since have changed.
                     validation_content = script_content or verify_cmd
                     _is_denied, _deny_reason, _matched_cmd = is_denylisted(
-                        validation_content
+                        validation_content, workspace
                     )
                     if _is_denied:
                         logger.warning(

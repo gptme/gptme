@@ -2463,7 +2463,10 @@ def execute_bg_command(
         return
 
     # Check if command is denylisted - blocked even for background jobs
-    is_denied, deny_reason, matched_cmd = is_denylisted(command)
+    workspace_cwd = get_workspace_cwd()  # where the job starts; None: process cwd
+    is_denied, deny_reason, matched_cmd = is_denylisted(
+        command, Path(workspace_cwd) if workspace_cwd else None
+    )
     if is_denied:
         yield policy_block_message(
             "denylist-bg",
