@@ -757,6 +757,7 @@ def test_cmd_tools_load_watch_clears_implicit_watch(tmp_path):
         ("+wat*", "python", False),
         ("+w*", "python", False),
         ("-watch", "watch", False),
+        ("-save,+wat*", "python", False),
     ],
 )
 def test_relative_tools_load_preserves_watch_provenance(
