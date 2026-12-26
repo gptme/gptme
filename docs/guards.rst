@@ -59,7 +59,13 @@ Claude Code (``~/.claude/settings.json``):
    ]}]}}
 
 ``--rewrite`` answers a masked check (``verify-pipe``) with a corrected command
-instead of a denial. Use it only with ``Monitor`` in the matcher: with ``Bash``
+instead of a denial. Enable it only when Claude Code runs commands in Bash
+without an inherited ``lastpipe`` setting. Other shells (including zsh) can run
+pipeline stages in the parent shell; the correction's subshell would lose their
+state. Leave ``--rewrite`` off for those shells. The hook cannot detect the
+caller's shell or inherited options from its input.
+
+Use it only with ``Monitor`` in the matcher: with ``Bash``
 alone, Claude Code also sends the commands of its Monitor tool to the hook, but
 ignores a corrected command and runs the original.
 

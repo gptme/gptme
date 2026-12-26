@@ -478,7 +478,10 @@ def rewrite(command: str) -> str | None:
     The braces run in the current shell,
     so ``exit`` ends the whole call. The stages of ``P`` run in subshells anyway, so
     the parentheses change nothing but keep ``pipefail`` from the rest, which runs as
-    written if every stage succeeds with ordinary pipeline subshell behavior.
+    written if every stage succeeds with ordinary Bash pipeline subshell behavior.
+    This opt-in API requires Bash without inherited lastpipe; the adapter cannot
+    infer a caller's shell from its input. It is not safe for zsh's parent-shell
+    final pipeline stage.
     Calls mentioning ``lastpipe`` are not rewritten: its final stage can run in
     the current shell, which the wrapper cannot preserve. A consumer can fail
     after a check that passed
