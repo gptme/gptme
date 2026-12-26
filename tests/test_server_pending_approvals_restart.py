@@ -476,8 +476,11 @@ def test_a_call_answered_in_a_terminal_is_not_run_again(
     for tool_id in tool_ids if answered else tool_ids[:1]:
         response, ran = _run(client, conversation_id, connected, tool_id, action)
         if answered:
-            assert response.status_code == 409
-            assert "already answered" in response.json["error"]
+            if tool_id == tool_ids[0]:
+                assert response.status_code == 409
+                assert "already answered" in response.json["error"]
+            else:  # the first click removed both cards
+                assert response.status_code == 404
             assert not ran
             assert (logdir / "conversation.jsonl").read_bytes() == log
         else:  # nobody answered it there, so the card still counts
@@ -487,6 +490,30 @@ def test_a_call_answered_in_a_terminal_is_not_run_again(
         assert not _connect(client, conversation_id)["pending_tools"]
         assert conversation_id not in pending_approvals._holds
         assert conversation_id not in pending_approvals._opened_elsewhere
+
+
+def test_a_sibling_answered_in_a_terminal_does_not_run_along(client, monkeypatch):
+    """Approving one call runs the batch, so its answered calls go first."""
+    from gptme.dirs import get_logs_dir
+    from gptme.server import pending_approvals
+
+    conversation_id = _waiting(client)
+    connected = _connect(client, conversation_id)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")  # it turns the log lock off
+    pending_approvals._holds.pop(conversation_id).close()
+    with other_process(get_logs_dir() / conversation_id):
+        with SessionManager.conversation_lock(conversation_id):
+            pending_approvals.save_pending_approvals(conversation_id)
+        manager = LogManager.load(conversation_id, lock=False)
+        manager.append(Message("system", "ran there", call_id="call_b"))
+        manager.write()
+
+    first = connected["pending_tools"][0]["tool_id"]
+    with patch("gptme.server.api_v2_sessions._publish_tool_state") as publish:
+        response, ran = _run(client, conversation_id, connected, first)
+    assert response.status_code == 200, response.json
+    assert ran == ["echo a"]
+    publish.assert_called_with(conversation_id)
 
 
 def test_the_log_is_read_only_once_the_terminal_is_gone(client, monkeypatch):

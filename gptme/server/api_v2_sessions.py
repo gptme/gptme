@@ -1072,7 +1072,6 @@ def api_conversation_tool_confirm(conversation_id: str):
         if session is None or tool_exec is None:
             return flask.jsonify({"error": f"Tool not found: {tool_id}"}), 404
         if refusal := refused_after_terminal(conversation_id, session, tool_exec):
-            _publish_tool_state(conversation_id)
             return flask.jsonify({"error": refusal}), 409
 
     # Refuse an edit the tool would ignore, before resolving any hook confirmation.
