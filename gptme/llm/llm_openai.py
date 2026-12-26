@@ -462,6 +462,9 @@ def _warn_if_prompt_was_cut(
     Ollama cuts a prompt that exceeds its context window from the start, where the
     instructions are, and answers what is left without an error. Its default window is
     4096 tokens below 24 GB of VRAM; gptme's first message takes about 11000.
+
+    llama.cpp drops the tool descriptions, also without an error, when the model's chat
+    template has no place for them.
     """
     if provider != "local" and not is_custom_provider(provider):
         return
@@ -475,8 +478,10 @@ def _warn_if_prompt_was_cut(
     # server may count that very differently.
     leading = list(takewhile(lambda m: m.role == "system", messages))
     instructions = len_tokens(leading, model)
+    tools = 0
     if tools_dict:
-        instructions += len_tokens(json.dumps(tools_dict, ensure_ascii=False), model)
+        tools = len_tokens(json.dumps(tools_dict, ensure_ascii=False), model)
+        instructions += tools
     # Ollama counts the whole prompt on every turn, but a server may leave out what it
     # had cached. If it read enough before, its window is large enough.
     most_read = max(read, _most_tokens_read.get(model, 0))
@@ -486,6 +491,20 @@ def _warn_if_prompt_was_cut(
         return
     _cut_prompt_reported.add(model)
     sent = instructions + len_tokens(messages[len(leading) :], model)
+    # A window of that size looks the same: Ollama reads 2050 tokens at 4096.
+    without_tools = sent - tools
+    if tools and 0.8 * without_tools <= read <= 1.2 * without_tools:
+        logger.warning(
+            "The model server read only %s of about %s tokens, so expect odd answers. "
+            "Either its context window is too small and it cut off the start, where "
+            "gptme's instructions are: give the model 32768 tokens or more (Ollama's "
+            "default is 4096, see https://docs.ollama.com/context-length). Or the "
+            "model's chat template has no place for tools: if a larger window changes "
+            "nothing, start gptme with --tool-format markdown.",
+            f"{read:,}",
+            f"{round(sent, -2):,}",
+        )
+        return
     logger.warning(
         "The model server read only %s of about %s tokens. It cut off the start, "
         "where gptme's instructions are, so expect odd answers. Give the model a "
