@@ -1,0 +1,195 @@
+"""Paired devices: a phone is connected once and keeps working after a restart."""
+
+import os
+import stat
+
+import pytest
+
+pytest.importorskip(
+    "flask", reason="flask not installed, install server extras (-E server)"
+)
+
+from flask import Flask
+
+from gptme.server import devices
+
+
+@pytest.fixture
+def data_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setattr(devices, "_cache", None)
+    return tmp_path
+
+
+@pytest.fixture
+def client(data_dir, monkeypatch):
+    import gptme.server.auth as auth
+
+    monkeypatch.delenv("GPTME_DISABLE_AUTH", raising=False)
+    monkeypatch.setenv("GPTME_SERVER_TOKEN", "the-server-token")
+    monkeypatch.setattr(auth, "_server_token", None)
+    monkeypatch.setattr(auth, "_auth_enabled", True)
+    app = Flask(__name__)
+    app.register_blueprint(auth.auth_api)
+    return app.test_client()
+
+
+def _pair(client, name="Phone"):
+    code = client.post(
+        "/api/v2/auth/pairing-code",
+        headers={"Authorization": "Bearer the-server-token"},
+    ).get_json()["code"]
+    response = client.post("/api/v2/auth/pair", json={"code": code, "name": name})
+    return code, response
+
+
+def test_paired_key_works_and_survives_a_restart(client, monkeypatch):
+    import gptme.server.auth as auth
+
+    _, response = _pair(client)
+    assert response.status_code == 200
+    key = response.get_json()["key"]
+
+    # "Restart": a new process has a new server token and an empty cache.
+    monkeypatch.setenv("GPTME_SERVER_TOKEN", "a-brand-new-token")
+    monkeypatch.setattr(auth, "_server_token", None)
+    monkeypatch.setattr(devices, "_cache", None)
+
+    ok = client.get("/api/v2/auth/devices", headers={"Authorization": f"Bearer {key}"})
+    assert ok.status_code == 200
+    assert [d["name"] for d in ok.get_json()["devices"]] == ["Phone"]
+
+
+def test_removed_device_is_refused_with_a_sentence_that_says_so(client):
+    _, response = _pair(client)
+    paired = response.get_json()
+    server = {"Authorization": "Bearer the-server-token"}
+
+    assert (
+        client.delete(
+            f"/api/v2/auth/devices/{paired['device_id']}", headers=server
+        ).status_code
+        == 200
+    )
+
+    refused = client.get(
+        "/api/v2/auth/devices", headers={"Authorization": f"Bearer {paired['key']}"}
+    )
+    assert refused.status_code == 401
+    assert "removed" in refused.get_json()["error"]
+    # A key that never existed does not get that sentence.
+    never = client.get(
+        "/api/v2/auth/devices", headers={"Authorization": "Bearer nonsense"}
+    )
+    assert never.status_code == 401
+    assert "removed" not in never.get_json()["error"]
+
+
+def test_code_is_single_use(client):
+    code, first = _pair(client)
+    assert first.status_code == 200
+    again = client.post("/api/v2/auth/pair", json={"code": code})
+    assert again.status_code == 401
+
+
+def test_code_expires(client, monkeypatch):
+    code, _ = devices.create_pairing_code()
+    real = devices.time.time()
+    monkeypatch.setattr(
+        devices.time, "time", lambda: real + devices.PAIRING_CODE_TTL + 1
+    )
+    assert devices.redeem_pairing_code(code) is None
+
+
+def test_five_wrong_codes_void_every_pending_code(data_dir):
+    code, _ = devices.create_pairing_code()
+    for _ in range(devices.MAX_WRONG_TRIES):
+        assert devices.redeem_pairing_code("WRONGCODE") is None
+    assert devices.redeem_pairing_code(code) is None
+
+
+def test_wrong_tries_below_the_limit_leave_the_code_usable(data_dir):
+    code, _ = devices.create_pairing_code()
+    for _ in range(devices.MAX_WRONG_TRIES - 1):
+        assert devices.redeem_pairing_code("WRONGCODE") is None
+    assert devices.redeem_pairing_code(code) is not None
+
+
+def test_code_is_accepted_as_typed(data_dir):
+    code, _ = devices.create_pairing_code()
+    typed = devices.format_code(code).lower().replace("-", " ")
+    assert devices.redeem_pairing_code(typed) is not None
+
+
+def test_nothing_secret_is_stored_in_clear(data_dir):
+    code, _ = devices.create_pairing_code()
+    _, key = devices.redeem_pairing_code(code) or ("", "")
+    path = devices.get_devices_file()
+    assert code not in path.read_text() and key not in path.read_text()
+    if os.name == "posix":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_cookie_of_a_device_ends_when_the_device_is_removed(client):
+    _, response = _pair(client)
+    paired = response.get_json()
+    key = {"Authorization": f"Bearer {paired['key']}"}
+
+    assert client.post("/api/v2/auth/cookie", headers=key).status_code == 200
+    # The test client now carries the cookie and no header.
+    assert client.get("/api/v2/auth/devices").status_code == 200
+
+    devices.remove_device(paired["device_id"])
+    assert client.get("/api/v2/auth/devices").status_code == 401
+
+
+def test_a_device_cannot_make_a_pairing_code_from_its_cookie(client):
+    _, response = _pair(client)
+    key = {"Authorization": f"Bearer {response.get_json()['key']}"}
+    client.post("/api/v2/auth/cookie", headers=key)
+    assert client.post("/api/v2/auth/pairing-code").status_code == 403
+
+
+def test_environment_token_still_works(client):
+    ok = client.get(
+        "/api/v2/auth/devices", headers={"Authorization": "Bearer the-server-token"}
+    )
+    assert ok.status_code == 200
+
+
+def test_removed_device_loses_the_stream_it_holds_open(monkeypatch, server_state_home):
+    import json
+
+    import gptme.server.auth as auth
+    from gptme.server.app import create_app
+    from gptme.server.session_models import SessionManager
+
+    monkeypatch.delenv("GPTME_DISABLE_AUTH", raising=False)
+    monkeypatch.setenv("GPTME_SERVER_TOKEN", "the-server-token")
+    monkeypatch.setattr(devices, "_cache", None)
+    monkeypatch.setattr(auth, "_server_token", None)
+    app = create_app()
+    client = app.test_client()
+
+    code, _ = devices.create_pairing_code()
+    device_id, key = devices.redeem_pairing_code(code) or ("", "")
+    headers = {"Authorization": f"Bearer {key}"}
+    created = client.put(
+        "/api/v2/conversations/paired-stream", json={"prompt": "Test"}, headers=headers
+    )
+    assert created.status_code == 200, created.get_json()
+
+    response = client.get(
+        f"/api/v2/conversations/paired-stream/events?session_id={created.json['session_id']}",
+        headers=headers,
+        buffered=False,
+    )
+    stream = response.iter_encoded()
+    assert json.loads(next(stream).decode().removeprefix("data: "))["type"]
+
+    devices.remove_device(device_id)
+    for session in SessionManager.get_sessions_for_conversation("paired-stream"):
+        session.event_flag.set()
+    # The stream ends instead of waiting for more events.
+    assert b"".join(stream) is not None
+    response.close()

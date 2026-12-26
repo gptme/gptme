@@ -581,6 +581,58 @@ def show_token():
         click.echo("=" * 60)
 
 
+@main.command("pair")
+def pair_device():
+    """Show a code that pairs one more device (valid five minutes, used once).
+
+    The device keeps working after the server restarts, until you remove it
+    with ``gptme-server devices remove``. Not written to any log.
+    """
+    from . import devices
+
+    try:
+        code, ttl = devices.create_pairing_code()
+    except OSError as e:
+        raise click.ClickException(str(e)) from e
+    click.echo(f"Pairing code: {devices.format_code(code)}")
+    click.echo(f"Valid for {ttl // 60} minutes and for one device.")
+    click.echo("Enter it in the app, the extension or the web UI under Servers.")
+
+
+@main.group("devices", invoke_without_command=True)
+@click.pass_context
+def devices_group(ctx: click.Context):
+    """List the devices paired with this server, or remove one."""
+    if ctx.invoked_subcommand is not None:
+        return
+    import datetime
+
+    from . import devices
+
+    listed = devices.list_devices()
+    if not listed:
+        click.echo("No devices paired. Make a code with: gptme-server pair")
+        return
+    for d in listed:
+        seen = (
+            datetime.datetime.fromtimestamp(d["last_seen"])
+            .astimezone()
+            .strftime("%Y-%m-%d %H:%M")
+        )
+        click.echo(f"{d['id']}  {d['name']}  (last here {seen})")
+
+
+@devices_group.command("remove")
+@click.argument("device_id")
+def remove_device(device_id: str):
+    """End a device: its next request is refused."""
+    from . import devices
+
+    if not devices.remove_device(device_id):
+        raise click.ClickException(f"No paired device {device_id}")
+    click.echo(f"Removed {device_id}")
+
+
 @main.command("openapi")
 @click.option("-o", "--output", default="openapi.json", help="Output file path")
 def generate_openapi(output: str):
