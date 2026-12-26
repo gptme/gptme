@@ -118,7 +118,10 @@ async def test_question_gets_the_keyboard_only_when_asked(app, kind):
 
         await pilot.press("2", "space", "x", "enter", "b")
         await pilot.pause()
-        app.post_message(events.Paste("c"))
+        if kind == "secret":  # a paste would answer it, see below
+            await pilot.press("c")
+        else:
+            app.post_message(events.Paste("c"))
         await pilot.pause()
         assert app.prompt_queue == ["add 2 x"]
         assert composer.text == "bc"
@@ -328,5 +331,121 @@ async def test_paste_joins_the_message(app):
         composer.select_all()
         app.post_message(events.Paste("instead"))
         await pilot.pause()
-        assert composer.text == "instead"
+        await pilot.press("!")  # used to replace what was just pasted
+        assert composer.text == "instead!"
         answered.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("default", [None, "old-key"])
+async def test_pasted_secret_never_joins_the_message(app, default):
+    """The key landed in the message, and Enter sent it to the model."""
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        app.generating = True  # submissions queue
+        composer = app.query_one("#input", ChatInput)
+        history = list(composer._history)
+        await pilot.press(*"check this")
+        answered = Mock()
+        app.push_screen(
+            ElicitScreen(
+                ElicitationRequest(type="secret", prompt="API key?", default=default)
+            ),
+            answered,
+        )
+        await pilot.pause()
+        app.post_message(events.Paste("sk-12"))
+        await pilot.pause()
+        assert composer.text == "check this"
+        assert "you are writing" not in _help(app)
+        answered.assert_not_called()
+
+        await pilot.press("3")
+        app.post_message(events.Paste("4"))
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+        result = answered.call_args.args[0]
+        assert result.value == "sk-1234"
+        assert result.sensitive
+        assert composer.text == "check this"
+        assert app.prompt_queue == []
+        assert composer._history == history
+        app.generating = False
+
+
+@pytest.mark.asyncio
+async def test_copied_secret_never_joins_the_message(app):
+    """Ctrl+V pastes what was copied inside the app, without a paste event."""
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        await pilot.press(*"check this")
+        app.copy_to_clipboard("sk-1")
+        answered = Mock()
+        app.push_screen(
+            ElicitScreen(ElicitationRequest(type="secret", prompt="API key?")), answered
+        )
+        await pilot.pause()
+        await pilot.press("ctrl+v", "enter")
+        await pilot.pause()
+        assert answered.call_args.args[0].value == "sk-1"
+        assert app.query_one("#input", ChatInput).text == "check this"
+
+
+@pytest.mark.asyncio
+async def test_next_question_of_a_form_keeps_the_keyboard(app):
+    """The password for the second question was sent as a message."""
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        app.generating = True  # submissions queue
+        composer = app.query_one("#input", ChatInput)
+        await pilot.press(*"draft ")
+        answers = []
+
+        def ask(kind, then):
+            app.push_screen(
+                ElicitScreen(ElicitationRequest(type=kind, prompt="?")), then
+            )
+
+        def first(result):
+            answers.append(result.value)
+            ask("secret", lambda r: answers.append(r.value))
+
+        ask("text", first)
+        await pilot.pause()
+        await pilot.press("escape", *"al", "enter")
+        await pilot.pause()
+        assert "you are writing" not in _help(app)
+        await pilot.press(*"hunter2", "enter")
+        await pilot.pause()
+        assert answers == ["al", "hunter2"]
+        assert app.prompt_queue == []
+        assert composer.text == "draft "
+
+        # back at the message, even without changing it: it has the keyboard again
+        await pilot.press("x", "backspace")
+        assert composer.text == "draft "
+        answered = Mock()
+        app.push_screen(ConfirmScreen(None, "rm notes.txt"), answered)
+        await pilot.pause()
+        await pilot.press("a")
+        assert composer.text == "draft a"
+        answered.assert_not_called()
+        app.generating = False
+
+
+@pytest.mark.asyncio
+async def test_inline_dialog_shows_the_message_it_covers(app):
+    app.inline = True
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        await pilot.press(*"please ")
+        app.push_screen(ConfirmScreen(None, "rm notes.txt"))
+        await pilot.pause()
+        assert "> please" in _help(app)
+        await pilot.press("a", "d", "d")
+        app.post_message(events.Paste(" [b]tests"))
+        await pilot.pause()
+        assert "> please add [b]tests" in _help(app)
+        await pilot.press("escape")
+        assert "please" not in _help(app)

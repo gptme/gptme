@@ -1872,6 +1872,8 @@ class ChatInput(TextArea):
         self._history_saved = ""  # text buffered when browsing started
         self._history_edits: dict[str, str] = {}
         self._history_filter: list[str] = []  # prefix-filtered view; empty = unfiltered
+        # text and selection when the user turned from this message to a dialog
+        self.left_at: tuple[str, Selection] | None = None
 
     @property
     def _draw_cursor(self) -> bool:
@@ -1991,6 +1993,7 @@ class ChatInput(TextArea):
         return super().edit(edit)
 
     async def _on_key(self, event: events.Key) -> None:
+        self.left_at = None  # the user is back at this message
         if event.key == "enter":
             event.stop()
             event.prevent_default()
@@ -2178,26 +2181,48 @@ class DialogScreen(ModalScreen[_DialogResult]):
         """The composer if its unsent message keeps the keyboard, else None."""
         if self.answering:
             return None
-        try:
-            composer = self.app.screen_stack[0].query_one("#input", ChatInput)
-        except NoMatches:
+        if (composer := self._composer()) is None:
             return None
         if composer.text and not self.drafting:
+            if composer.left_at == (composer.text, composer.selection):
+                # Already turned from this message to the dialog before, and not
+                # back since: the next question of a form, or the next tool call.
+                self.answering = True
+                return None
             self.drafting = True
-            self._show_help(self.DRAFT_HELP)
+            self._show_draft(composer)
         return composer if self.drafting else None
+
+    def _composer(self) -> ChatInput | None:
+        try:
+            return self.app.screen_stack[0].query_one("#input", ChatInput)
+        except NoMatches:
+            return None
+
+    def _show_draft(self, composer: ChatInput) -> None:
+        """Say where the keys go. Inline, the dialog hides the message: show it."""
+        text = Text(self.DRAFT_HELP)
+        if getattr(self.app, "inline", False):
+            row, column = composer.cursor_location
+            line = composer.document.get_line(row) + " "
+            text.append("\n> " + line[:column])
+            text.append(line[column], style="reverse")
+            text.append(line[column + 1 :])
+        self._show_help(text)
 
     def _hint(self) -> str:
         """Name the keys that answer this dialog."""
         raise NotImplementedError
 
-    def _show_help(self, text: str) -> None:
-        self.query_one("#confirm-help", Static).update(Text(text))
+    def _show_help(self, text: Text) -> None:
+        self.query_one("#confirm-help", Static).update(text)
 
     def _start_answering(self) -> None:
         """Hand the keyboard from the message to the dialog."""
         self.answering = True
-        self._show_help(self._hint())
+        if (composer := self._composer()) is not None:
+            composer.left_at = (composer.text, composer.selection)
+        self._show_help(Text(self._hint()))
 
     async def _type_into_draft(self, event: events.Key) -> bool:
         """Pass a key on to the message being written; True if it went there."""
@@ -2226,6 +2251,8 @@ class DialogScreen(ModalScreen[_DialogResult]):
                 await composer.run_action(edits[0].action)
         else:
             return False
+        if not self.answering:
+            self._show_draft(composer)
         event.stop()
         event.prevent_default()
         return True
@@ -2240,7 +2267,9 @@ class DialogScreen(ModalScreen[_DialogResult]):
         before = composer.text
         await composer._on_paste(event)  # collapses a long paste
         if composer.text == before:
-            composer.replace(event.text, *composer.selection)
+            result = composer.replace(event.text, *composer.selection)
+            composer.move_cursor(result.end_location)
+        self._show_draft(composer)
 
     def on_mount(self) -> None:
         self._sync_draft()
@@ -2534,6 +2563,24 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
         ):
             widget.focus()
 
+    async def on_paste(self, event: events.Paste) -> None:
+        """A paste answers a request for a secret, even while a message is written.
+
+        In the message, a pasted key would be readable, saved in the input
+        history and sent to the model.
+        """
+        if self.request.type != "secret" or self._sync_draft() is None:
+            return  # DialogScreen.on_paste handles the rest
+        event.stop()
+        self._paste_secret(event)
+
+    def _paste_secret(self, event: events.Paste) -> None:
+        self._start_answering()
+        answer = self.query_one("#elicit-input", Input)
+        answer.select_on_focus = False  # the next key must not replace the paste
+        answer.value = ""  # a paste replaces the default, as when it has the focus
+        answer._on_paste(event)
+
     def on_descendant_focus(self) -> None:
         """A click on the answer moves the keyboard there, like Esc."""
         if self.drafting and not self.answering and self.request.type != "confirmation":
@@ -2541,6 +2588,16 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
 
     async def on_key(self, event: events.Key) -> None:
         req = self.request
+        if (
+            req.type == "secret"
+            and event.key in ("ctrl+v", "super+v")
+            and self.app.clipboard
+            and self._sync_draft() is not None
+        ):
+            event.stop()
+            event.prevent_default()
+            self._paste_secret(events.Paste(self.app.clipboard))
+            return
         if await self._type_into_draft(event):
             return
         if req.type == "confirmation":

@@ -268,6 +268,8 @@ that message, :kbd:`Enter` and :kbd:`Tab` included. Press :kbd:`Esc` to move the
 keyboard to the dialog; then its own keys answer it, and a second :kbd:`Esc`
 skips it. Your message is kept. :kbd:`PageUp` and :kbd:`PageDown` scroll the
 preview.
+If the agent asks for a secret, such as an API key, pasted text goes to that
+question and not to your message.
 
 Commands
 --------
