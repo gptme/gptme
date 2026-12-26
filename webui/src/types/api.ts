@@ -209,6 +209,7 @@ export interface CreateConversationRequest {
 // Request to send a message
 export interface SendMessageRequest extends Message {
   branch?: string;
+  client_id?: string;
 }
 
 // Agent info returned with conversation

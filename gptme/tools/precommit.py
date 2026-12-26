@@ -339,6 +339,8 @@ def handle_precommit_command(ctx: CommandContext) -> Generator[Message, None, No
     Yields:
         Messages with pre-commit check results
     """
+    from ..commands.base import as_command_output  # fmt: skip
+
     # Undo the command message itself
     ctx.manager.undo(1, quiet=True)
 
@@ -349,9 +351,11 @@ def handle_precommit_command(ctx: CommandContext) -> Generator[Message, None, No
         if not success and failed_check_message:
             yield Message("system", failed_check_message, quiet=False)
         elif success:
-            yield Message("system", "Pre-commit checks passed ✓")
+            yield as_command_output(Message("system", "Pre-commit checks passed ✓"))
         else:
-            yield Message("system", "Pre-commit checks not enabled or no issues found")
+            yield as_command_output(
+                Message("system", "Pre-commit checks not enabled or no issues found")
+            )
 
     except KeyboardInterrupt:
         raise
@@ -518,6 +522,7 @@ tool = ToolSpec(
     instructions="""
 """.strip(),
     available=check_precommit_available,
+    available_hint="precommit needs pre-commit or prek on PATH",
     hooks={
         "precommit_file": (
             HookType.FILE_SAVE_POST.value,

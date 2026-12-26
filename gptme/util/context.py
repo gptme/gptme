@@ -262,7 +262,7 @@ def _read_text_capped(f: Path) -> str:
 
 
 def _read_stored_content_capped(
-    logdir: Path, file_hash: str, suffix: str
+    logdir: Path, file_hash: str, suffix: str, name: str
 ) -> str | None:
     """Like ``read_stored_content``, but reads at most the content cap."""
     from .file_storage import get_stored_path
@@ -270,6 +270,11 @@ def _read_stored_content_capped(
     stored_path = get_stored_path(logdir, file_hash, suffix)
     if stored_path is None:
         return None
+    from .documents import DOCUMENT_SUFFIXES  # fmt: skip
+
+    if suffix.lower() in DOCUMENT_SUFFIXES:
+        # The snapshot taken when the message was written, not the live file.
+        return _document_text(stored_path, name)
     try:
         return _read_text_capped(stored_path)
     except (UnicodeDecodeError, OSError):
@@ -379,12 +384,50 @@ def md_codeblock(lang: str | Path, content: str) -> str:
     return f"{fence}{lang}\n{content}\n{fence}"
 
 
+def document_as_codeblock(path: Path, display_path: Path | str | None = None) -> str:
+    """The text of a PDF, Word, Excel or PowerPoint file as a codeblock.
+
+    The first line says what was extracted ("3 pages"), or why nothing could be.
+    """
+    label = display_path if display_path is not None else path
+    return md_codeblock(label, _document_text(path, path.name))
+
+
+def _scan_images(path: Path) -> list[Path]:
+    """Pictures of the pages of a scanned PDF, if the model can see pictures."""
+    from ..llm.models import get_default_model  # fmt: skip
+    from .documents import is_scanned_pdf, pdf_page_images  # fmt: skip
+
+    model = get_default_model()
+    if model is None or not model.supports_vision or not is_scanned_pdf(path):
+        return []
+    return pdf_page_images(path)
+
+
+def _document_text(path: Path, name: str) -> str:
+    from .documents import DocumentError, document_to_text  # fmt: skip
+
+    try:
+        doc = document_to_text(path)
+    except DocumentError as e:
+        # A saved copy is named after its hash, which means nothing to the user.
+        return f"Cannot read {name}: {str(e).replace(path.name, name)}"
+    header = f"Text extracted from {name} ({doc.summary}"
+    header += ", truncated)" if doc.truncated else ")"
+    text = doc.text.replace(path.name, name) if doc.scanned else doc.text
+    return header + "\n\n" + _check_content_size(text, name)
+
+
 def textfile_as_codeblock(
     path: Path, *, display_path: Path | None = None
 ) -> str | None:
     """Include file content as a codeblock."""
+    from .documents import is_document  # fmt: skip
+
     try:
         if path.exists() and path.is_file():
+            if is_document(path):
+                return document_as_codeblock(path, display_path)
             try:
                 return md_codeblock(
                     display_path if display_path is not None else path,
@@ -431,6 +474,7 @@ def embed_attached_file_content(
     logdir = manager.logdir if manager else None
 
     read_paths: dict[Path, Path] = {}
+    scan_images: list[Path] = []
     for orig_f, f in files_with_originals:
         read_path = orig_f.expanduser()
         if not read_path.is_absolute():
@@ -440,6 +484,8 @@ def embed_attached_file_content(
         read_paths[orig_f] = read_path
         # Try to read from content-addressed storage first (if available)
         stored_content = None
+        stored_path = None
+        images: list[Path] = []
         if logdir and msg.file_hashes:
             # Hashes are keyed by the resolved path (as persisted); fall back
             # to the path as typed for messages snapshotted before #5991.
@@ -457,12 +503,17 @@ def embed_attached_file_content(
             )
             if file_hash:
                 stored_content = _read_stored_content_capped(
-                    logdir, file_hash, f.suffix
+                    logdir, file_hash, f.suffix, f.name
                 )
+                from .file_storage import get_stored_path  # fmt: skip
+
+                stored_path = get_stored_path(logdir, file_hash, f.suffix)
 
         if stored_content is not None:
             # Use stored content (preserves original version)
             files_text[orig_f] = md_codeblock(f, stored_content)
+            if stored_path:
+                images = _scan_images(stored_path)
         else:
             # Fall back to reading from original path
             try:
@@ -485,6 +536,7 @@ def embed_attached_file_content(
                     # Non-text file, skip
                     continue
                 files_text[orig_f] = content
+                images = _scan_images(read_path)
             else:
                 if not file_stat:
                     files_text[orig_f] = md_codeblock(
@@ -494,15 +546,24 @@ def embed_attached_file_content(
                     files_text[orig_f] = md_codeblock(
                         f, "<file was modified after message>"
                     )
+        if images:
+            files_text[orig_f] += (
+                f"\n\n{len(images)} page picture(s) of {f.name} are attached: read them, "
+                "and say so if some pages or parts are missing."
+            )
+            scan_images += images
     # Provider handlers still need readable paths for unembedded attachments.
     file_content = "\n\n".join(files_text.values())
     return replace(
         msg,
         content=msg.content + ("\n\n" + file_content if file_content else ""),
         files=[
-            read_paths[orig_f]
-            for orig_f, _ in files_with_originals
-            if orig_f not in files_text
+            *(
+                read_paths[orig_f]
+                for orig_f, _ in files_with_originals
+                if orig_f not in files_text
+            ),
+            *scan_images,
         ],
     )
 
@@ -861,8 +922,13 @@ def _include_paths(
                                 total_content_size += content_size
                                 append_msg += "\n\n" + stripped
                     continue
+                from .documents import is_document  # fmt: skip
+
+                # A document is counted by its extracted text below, not by its
+                # file size: a large PDF can hold little text and vice versa.
                 over_budget = (
                     f.is_file()
+                    and not is_document(f)
                     and min(f.stat().st_size, CONTENT_SIZE_WARN_THRESHOLD)
                     + total_content_size
                     > INCLUDE_PATHS_MAX_CONTENT
@@ -1502,6 +1568,12 @@ def _resource_to_codeblock(
         # check if prompt is a path, if so, replace it with the contents of that file
         f = _prompt_file_path(prompt)
         if f.exists() and f.is_file():
+            from .documents import is_document  # fmt: skip
+
+            if is_document(f):
+                # A scan is attached as a file, so its pages reach the model as
+                # pictures (embed_attached_file_content).
+                return None if _scan_images(f) else document_as_codeblock(f, prompt)
             file_content = _check_content_size(_read_text_capped(f), str(f))
             return md_codeblock(prompt, file_content)
         if f.exists() and f.is_dir():
@@ -1639,7 +1711,9 @@ def _parse_prompt_files(prompt: str) -> Path | None:
             return p
         except UnicodeDecodeError:
             # If not text, check if supported binary format
-            if p.suffix[1:].lower() in (*IMAGE_EXTS, "pdf"):
+            from .documents import is_document  # fmt: skip
+
+            if p.suffix[1:].lower() in (*IMAGE_EXTS, "pdf") or is_document(p):
                 return p
             return None
     except PermissionError:

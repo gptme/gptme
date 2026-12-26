@@ -1,4 +1,4 @@
-import type { IApiClient } from '@/utils/api';
+import type { ConnectionProbeResult, IApiClient } from '@/utils/api';
 import {
   getConnectionConfigFromSources,
   processConnectionFromHash,
@@ -6,6 +6,7 @@ import {
 } from '@/utils/connectionConfig';
 import {
   getActiveServer,
+  keepServerCopy,
   updateServer,
   serverRegistry$,
   setActiveServer,
@@ -175,6 +176,23 @@ export function shouldSkipHostedLoopbackAutoConnect(
   }
 }
 
+/**
+ * The server answered (or the browser refused), so the same probe fails again.
+ * Not a reply that isn't from gptme: a Wi-Fi sign-in page or a proxy goes away.
+ */
+const isPermanentFailure = (probe: ConnectionProbeResult | null): boolean =>
+  !!probe && !probe.ok && (probe.reason === 'cors' || probe.status === 401 || probe.status === 403);
+
+const probeFailureMessage = (probe: ConnectionProbeResult | null): string => {
+  const message = 'Could not connect to gptme instance.';
+  if (!probe || probe.ok) return message;
+  if (probe.reason === 'http_error' && probe.status === 403) {
+    return `${message} Tried ${probe.url}. Server returned 403 Forbidden — check auth token / permissions.`;
+  }
+  const hint = probe.reason === 'parse_error' ? ' — is this URL really a gptme server?' : '';
+  return `${message} Tried ${probe.url}. ${probe.message}${hint}`;
+};
+
 const stopAutoConnect = () => {
   // Invalidate any in-flight probe: if it resolves later it must not set state
   // or clear a retry timer that a newer attempt scheduled.
@@ -247,7 +265,7 @@ export function ApiProvider({
     async (
       config?: Partial<ConnectionConfig>,
       serverId?: string,
-      options?: { suppressErrorToast?: boolean }
+      options?: { suppressErrorToast?: boolean; onTransientFailure?: () => void }
     ) => {
       stopAutoConnect();
 
@@ -432,7 +450,9 @@ export function ApiProvider({
             errorMessage += ' Error: ' + error.message;
           }
         }
-        if (!options?.suppressErrorToast) {
+        if (options?.onTransientFailure && !isPermanentFailure(probe)) {
+          options.onTransientFailure();
+        } else if (!options?.suppressErrorToast) {
           toast.error(errorMessage);
         }
         throw error;
@@ -566,19 +586,7 @@ export function ApiProvider({
       // scheduled retries silent, and report before classifying permanent errors
       // so every manual failure produces exactly one toast.
       if (probe.isManualRetry) {
-        let message = 'Could not connect to gptme instance.';
-        if (lastResult && !lastResult.ok) {
-          message += ` Tried ${lastResult.url}.`;
-          if (lastResult.reason === 'http_error' && lastResult.status === 403) {
-            message += ' Server returned 403 Forbidden — check auth token / permissions.';
-          } else {
-            message += ` ${lastResult.message}`;
-            if (lastResult.reason === 'parse_error') {
-              message += ' — is this URL really a gptme server?';
-            }
-          }
-        }
-        toast.error(message);
+        toast.error(probeFailureMessage(lastResult));
       }
       if (lastResult && !lastResult.ok && lastResult.reason === 'cors') {
         console.log('[ApiContext] CORS/PNA failure — stopping auto-connect (use manual reconnect)');
@@ -591,20 +599,28 @@ export function ApiProvider({
           // This toast must carry the two facts the user needs: which URL was
           // refused and which origin the server has to allow.
           toast.error(
-            `Server blocked the connection (CORS) — check server config. Tried ${lastResult.url}. Allow requests from ${window.location.origin}.`
+            // No server setting lifts a mixed-content block, so say what does.
+            lastResult.blocker === 'insecure_content'
+              ? lastResult.message
+              : `Server blocked the connection (CORS) — check server config. Tried ${lastResult.url}. Allow requests from ${window.location.origin}.`
           );
         }
         return;
       }
       // A 401 means the server is up and asking for a token. Retrying the same
-      // unauthenticated probe will never recover; the user has to paste it.
-      if (lastResult && !lastResult.ok && lastResult.status === 401) {
-        console.log('[ApiContext] 401 — stopping auto-connect (token required)');
+      // unauthenticated probe will never recover; the user has to paste it. A 403
+      // won't recover by itself either.
+      if (lastResult && !lastResult.ok && isPermanentFailure(lastResult)) {
+        console.log('[ApiContext] Permanent failure — stopping auto-connect:', lastResult.message);
         stopAutoConnect();
-        if (!isInitialAttempt && !probe.isManualRetry) {
+        // The page asks for the token after a 401 on load; anything else needs a word.
+        const promptsForToken = isInitialAttempt && lastResult.status === 401;
+        if (!promptsForToken && !probe.isManualRetry) {
           toast.error(
-            lastResult.message ||
-              'Server is running but requires a bearer token. Paste it in settings.'
+            lastResult.status === 401
+              ? lastResult.message ||
+                  'Server is running but requires a bearer token. Paste it in settings.'
+              : probeFailureMessage(lastResult)
           );
         }
         return;
@@ -677,17 +693,9 @@ export function ApiProvider({
       console.log('[ApiContext] Auth code detected, starting exchange...');
       setIsExchangingAuthCode(true);
 
+      let config: ConnectionConfig;
       try {
-        const config = await processConnectionFromHash(currentHash);
-        console.log('[ApiContext] Auth code exchange successful, connecting');
-        // The exchange is the only step the UI must block on: once the token is
-        // registered, the chat shell can render while the connection probe runs
-        // in the background (isConnecting$/isConnected$ drive the indicators).
-        // Keeping the bootstrap gate up through connect() holds a blank
-        // "signing in" screen for the full probe round-trips — or many seconds
-        // against a waking instance.
-        setIsExchangingAuthCode(false);
-        await connect(config);
+        config = await processConnectionFromHash(currentHash);
       } catch (error) {
         console.error('[ApiContext] Auth code exchange failed:', error);
         const message =
@@ -695,8 +703,26 @@ export function ApiProvider({
             ? error.message
             : 'Failed to authenticate. The link may have expired.';
         toast.error(message);
+        return;
       } finally {
+        // The exchange is the only step the UI must block on: once the token is
+        // registered, the chat shell can render while the connection probe runs
+        // in the background (isConnecting$/isConnected$ drive the indicators).
+        // Keeping the bootstrap gate up through connect() holds a blank
+        // "signing in" screen for the full probe round-trips — or many seconds
+        // against a waking instance.
         setIsExchangingAuthCode(false);
+      }
+
+      console.log('[ApiContext] Auth code exchange successful, connecting');
+      try {
+        // A cloud instance that just woke can take longer than the probe timeout,
+        // and connect() cancelled the auto-connect loop, so nothing would retry.
+        await connect(config, undefined, {
+          onTransientFailure: () => void restartAutoConnect(),
+        });
+      } catch {
+        // connect() has reported it, or the loop above is retrying.
       }
     };
 
@@ -834,8 +860,9 @@ export function ApiProvider({
   // the app is about to send its token anyway, so the probe discloses nothing
   // new. An unselected entry is asked once the user selects it. A user's own
   // token that what holds 5700 refuses or cannot be asked cannot be told from
-  // the app's old token; the entry is unusable with it either way, so it
-  // follows the app's server.
+  // the app's old token; the entry is unusable with it for now, so it follows
+  // the app's server. Without an answer the URL and token are kept in a copy.
+  // Once the app has an entry, any other one is the user's and is not asked.
   const probedUnmarkedRef = useRef(new Set<string>());
   useEffect(() => {
     if (!tauriServerStatus || tauriServerStatus.existing_server_detected) return;
@@ -844,6 +871,7 @@ export function ApiProvider({
     if (!server?.authToken || server.sidecarManaged || !isDefaultLoopbackTarget(server.baseUrl)) {
       return;
     }
+    if (registry.servers.some((s) => s.sidecarManaged)) return;
     const probedUrl = server.baseUrl.replace(/\/+$/, '');
     const key = `${server.id}:${server.authToken}:${probedUrl}:${tauriServerStatus.port}`;
     if (probedUnmarkedRef.current.has(key)) return;
@@ -851,14 +879,18 @@ export function ApiProvider({
     const { id, authToken } = server;
     // Re-read: the entry may have been edited while the request was out. A
     // refusal only says something about the URL and token that were asked.
-    const markIfUnchanged = () => {
-      const current = serverRegistry$.get().servers.find((s) => s.id === id);
+    const markIfUnchanged = (keepCopy = false) => {
+      const servers = serverRegistry$.get().servers;
+      // A different probe may have established app ownership while this one waited.
+      if (servers.some((s) => s.sidecarManaged)) return;
+      const current = servers.find((s) => s.id === id);
       if (
         current?.authToken === authToken &&
         current.baseUrl.replace(/\/+$/, '') === probedUrl &&
         !current.sidecarManaged
       ) {
-        updateServer(id, { sidecarManaged: true });
+        const appId = keepCopy ? keepServerCopy(id) : id;
+        if (appId) updateServer(appId, { sidecarManaged: true });
       }
     };
     const controller = new AbortController();
@@ -874,13 +906,14 @@ export function ApiProvider({
       .catch((error: unknown) => {
         // Too slow says nothing about the token (a server that is starting up).
         if (error instanceof DOMException && error.name === 'AbortError') return;
-        // Not readable from here: nothing answered, or a program that is not a
-        // gptme server and so refuses the preflight the webview sends first.
-        // The app cannot use what holds 5700 with this token either, so the
-        // entry follows the app's own server.
-        markIfUnchanged();
+        // Not readable from here: nothing answered, or what holds 5700 refuses
+        // the preflight the webview sends first. That is a program that is not a
+        // gptme server, or the user's own server without this origin in its CORS
+        // list. The app cannot use it now, so the entry follows the app's own
+        // server, but the token may be good: keep it.
+        markIfUnchanged(true);
       });
-  }, [activeServer, tauriServerStatus]);
+  }, [activeServer, registry.servers, tauriServerStatus]);
 
   const shouldSkipInitialMobileAutoConnect =
     isTauri && managesLocalServer === false && isDefaultLoopbackTarget(connectionConfig.baseUrl);

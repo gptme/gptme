@@ -41,9 +41,13 @@ API_VERSION = 2
 # CONTRACT_REVISION bump: clients can detect the capability instead of guessing
 # whether starring returns 405 (gptme/gptme#5187).
 # Revision 4 — optional macOS computer permission status.
-# Revision 5 — optional /api/v2 "default_workspace" (server --default-workspace),
+# Revision 5 — transcript turns accept `role: system` with a structured
+# `tool_call`. An older server silently skips the unknown role (HTTP 200,
+# possibly `already_acked`), so a separately released voice sidecar needs the
+# revision to tell whether tool-call turns are stored.
+# Revision 6 — optional /api/v2 "default_workspace" (server --default-workspace),
 # so clients can show where a new conversation will run before the first send.
-CONTRACT_REVISION = 5
+CONTRACT_REVISION = 6
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +127,11 @@ class MessageCreateRequest(BaseModel):
         None, description="Optional per-request tool allowlist"
     )
     branch: str = Field("main", description="Conversation branch")
+    client_id: str | None = Field(
+        None,
+        description="Echoed in the message_added event (up to 100 characters). "
+        "A message sent again with the same id is not saved twice.",
+    )
 
 
 class SteerRequest(BaseModel):
@@ -680,10 +689,20 @@ class TranscriptTurn(BaseModel):
 
     role: str = Field(
         ...,
-        description="Message role (user or assistant)",
-        pattern="^(user|assistant)$",
+        description=(
+            "Message role (user or assistant). system is accepted only for a "
+            "turn with a turn_id and a tool_call; the server builds its text."
+        ),
+        pattern="^(user|assistant|system)$",
     )
-    text: str = Field(..., description="Transcript text content")
+    text: str = Field("", description="Transcript text content")
+    tool_call: dict | None = Field(
+        None,
+        description=(
+            "A realtime tool call made by the voice agent: name, status, "
+            "duration_s, arguments (preview bounded to 200 chars) and at."
+        ),
+    )
     ended_at: float | None = Field(
         None, description="Unix timestamp when this turn ended"
     )

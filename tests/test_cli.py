@@ -87,6 +87,17 @@ def _write_conversation(
     return conv_dir
 
 
+def test_help_examples_attach_what_they_name(runner: CliRunner):
+    """A bare path, or a URL without a scheme, reaches the model as plain text."""
+    result = runner.invoke(cli.main, ["--help"], terminal_width=200)
+    assert result.exit_code == 0
+    examples = re.findall(
+        r'^ +gptme .*"[^"]+" (\S*[./]\S*)', result.output, re.MULTILINE
+    )
+    assert len(examples) >= 3, result.output
+    assert all(e.startswith(("@", "https://")) for e in examples), examples
+
+
 def test_help(runner: CliRunner):
     result = runner.invoke(cli.main, ["--help"])
     assert result.exit_code == 0
@@ -619,6 +630,24 @@ def test_model_rejects_unknown_provider_before_context_cmd(
     assert result.exit_code == 2, result.output
     assert "Unknown provider: badprovider" in result.output
     assert "Traceback" not in result.output
+
+
+@pytest.mark.parametrize("provider", ["local", "azure"])
+def test_provider_without_default_model_asks_for_one(
+    monkeypatch, tmp_path: Path, runner: CliRunner, provider: str
+):
+    """A bare provider name that has no default model ended in a traceback."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setattr(
+        "gptme.prompts.get_prompt",
+        lambda **kwargs: pytest.fail("get_prompt was called before model validation"),
+    )
+    monkeypatch.setattr("gptme.telemetry.init_telemetry", lambda **kwargs: None)
+
+    result = runner.invoke(cli.main, ["-m", provider, "--non-interactive", "hello"])
+
+    assert result.exit_code == 2, result.output
+    assert f"gptme -m {provider}/your-model-name" in " ".join(result.output.split())
 
 
 def test_model_rejects_unknown_bare_name_before_context_cmd(
@@ -1571,7 +1600,7 @@ def test_fileblock(args: list[str], runner: CliRunner):
     assert result.exit_code == 0
 
     # read the file
-    with open("hello.py") as f:
+    with open("hello.py", encoding="utf-8") as f:
         content = f.read()
     assert content == "print('hello')\n"
 
@@ -1584,7 +1613,7 @@ def test_fileblock(args: list[str], runner: CliRunner):
     assert result.exit_code == 0
 
     # read the file
-    with open("hello.py") as f:
+    with open("hello.py", encoding="utf-8") as f:
         content = f.read()
     assert content == "print('hello')\nprint('world')\n"
 
@@ -1606,7 +1635,7 @@ def test_fileblock(args: list[str], runner: CliRunner):
     assert result.exit_code == 0
 
     # read the file
-    with open("hello/hello.py") as f:
+    with open("hello/hello.py", encoding="utf-8") as f:
         content = f.read()
     assert content == 'print("hello world")\n'
 
@@ -1628,7 +1657,7 @@ def test_shell_file(args: list[str], runner: CliRunner):
     # make sure we don't accidentally expand the filename and include it in the shell command
     # create new file with contents
     tmp_path = tempfile.mktemp()
-    with open(tmp_path, "w") as f:
+    with open(tmp_path, "w", encoding="utf-8") as f:
         f.write("yes")
     args.append(f"/shell cat {tmp_path}")
     result = runner.invoke(cli.main, args)
@@ -1832,7 +1861,9 @@ def test_attached_name_with_spaces_is_looked_up_in_the_workspace(
     workspace = tmp_path / "proj"
     workspace.mkdir()
     (workspace / "my notes.txt").write_text("x")
-    Path("only here.txt").write_text("x")  # the runner starts in its own directory
+    Path("only here.txt").write_text(
+        "x", encoding="utf-8"
+    )  # the runner starts in its own directory
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
@@ -2163,7 +2194,8 @@ def test_tools_glob_matching_no_tool_fails_cli_validation(
         pytest.param(
             ["--tools", "+hashline_edit,read"],
             None,
-            ["hashline_edit", "read"],
+            # `read` is a default tool, so the additive entry is already present.
+            ["hashline_edit"],
             id="additive",
         ),
         pytest.param(

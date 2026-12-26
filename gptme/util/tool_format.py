@@ -188,16 +188,20 @@ def format_tools_list(
             lines.append("")
             lines.append(f"Unavailable tools ({len(unavailable)}):")
             lines.append("")
-            lines.extend(
-                prefix
-                + format_tool_summary(
-                    tool,
-                    show_status,
-                    use_color=use_color,
-                    show_default=show_defaults,
+            for tool in sorted(unavailable, key=lambda t: t.name):
+                lines.append(
+                    prefix
+                    + format_tool_summary(
+                        tool,
+                        show_status,
+                        use_color=use_color,
+                        show_default=show_defaults,
+                    )
                 )
-                for tool in sorted(unavailable, key=lambda t: t.name)
-            )
+                if tool.available_hint and not compact:
+                    lines.append(
+                        f"{prefix}    → {escape_for_display(tool.available_hint)}"
+                    )
     else:
         # Only show available (default)
         if compact:
@@ -259,6 +263,11 @@ def format_tool_info(
     """
     lines: list[str] = []
 
+    from ..tools.base import (  # fmt: skip
+        _loaded_tool_names,
+        render_tool_conditionals,
+    )
+
     # Header
     lines.append(f"# {escape_for_display(tool.name)}")
     lines.append("")
@@ -268,14 +277,23 @@ def format_tool_info(
     # Status line
     status = "✓ available" if tool.is_available else "✗ not available"
     lines.append(f"Status: {status}")
+    if not tool.is_available and tool.available_hint:
+        lines.append(f"Requires: {escape_for_display(tool.available_hint)}")
+    if getattr(tool, "disabled_by_default", False):
+        lines.append(
+            f"Not loaded by default: start gptme with '-t +{escape_for_display(tool.name)}'"
+        )
+
+    # As the model sees them: without the {% if tools: ... %} markers
+    instructions = render_tool_conditionals(
+        tool.instructions or "", _loaded_tool_names()
+    )
 
     # Token estimates if requested
     if include_tokens:
         from ..message import len_tokens  # fmt: skip
 
-        instr_tokens = (
-            len_tokens(tool.instructions, "gpt-4") if tool.instructions else 0
-        )
+        instr_tokens = len_tokens(instructions, "gpt-4") if instructions else 0
         example_tokens = (
             len_tokens(tool.get_examples(), "gpt-4") if tool.get_examples() else 0
         )
@@ -286,13 +304,11 @@ def format_tool_info(
     lines.append("")
 
     # Instructions
-    if tool.instructions:
+    if instructions:
         lines.append("## Instructions")
         lines.append("")
         instr_lines = (
-            escape_for_display(tool.instructions, allow_newlines=True)
-            .strip()
-            .split("\n")
+            escape_for_display(instructions, allow_newlines=True).strip().split("\n")
         )
         if truncate and len(instr_lines) > max_lines:
             lines.extend(instr_lines[:max_lines])

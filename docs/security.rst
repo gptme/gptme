@@ -44,6 +44,15 @@ reading. Many power users run with ``--no-confirm`` most of the time. That is a
 reasonable choice *when the rest of this page is in place*, and a risky one when
 it isn't.
 
+A subagent cannot ask you anything. When its parent session asks before running
+tools, the subagent runs only what would be approved without asking (read-only
+tools and allowlisted shell commands) and skips the rest, telling the model why.
+To let subagents edit files and run other commands, start gptme with
+``--no-confirm``, or approve everything in the parent session (answer ``a`` in
+the terminal, or choose "Accept for this session" in the web UI). Approving a
+single call, or the next few, does not carry over. A subagent can still read
+files outside the workspace, also where the web UI would ask you first.
+
 .. note::
 
    gptme has an OS-level sandbox for the shell and Python tools
@@ -112,7 +121,7 @@ Blast radius
 
 Your laptop is a high-stakes place for an unsupervised agent: it holds SSH keys,
 cloud credentials, password managers, logged-in browser sessions, and personal
-files. A dedicated environment, such as a container or VM holding only the
+files. A dedicated environment, such as a :doc:`container <docker>` or VM holding only the
 repositories, tools, and scoped credentials the agent needs, can be let loose far
 more safely. gptme's own autonomous agents, like `Bob <https://github.com/TimeToBuildBob>`__
 (an autonomous agent that helps develop gptme; see :doc:`agents`), run this way: in their own
@@ -245,6 +254,17 @@ config.
 The same approval covers ``[lessons] dirs`` entries that lead outside the
 workspace, including through a symlink. Until then they are ignored; entries
 inside the workspace always load.
+
+To see which directories you approved, and to take an approval back:
+
+.. code-block:: bash
+
+    gptme-util trust list
+    gptme-util trust revoke path/to/project
+
+gptme then asks again the next time you start it there. A session that is already
+running keeps the settings it started with, such as environment variables, plugins
+and MCP servers. End it if you no longer trust the project.
 
 ``[plugin.*]`` tables, ``base_prompt`` / ``prompt``, and
 ``context.scout_model`` shape the model prompt rather than executing code, so

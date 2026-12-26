@@ -143,9 +143,14 @@ def memory_list(
         click.echo(json.dumps([e.to_dict() for e in entries], indent=2, default=str))
     else:
         for e in entries:
+            note = "" if e.is_living else f" ({e.status})"
+            if e.superseded_by:
+                note = f" (superseded by {_clean(e.superseded_by)})"
             click.echo(
-                f"{_clean(e.type):10s} {_clean(e.name)}  — {_clean_text(e.description)}"
+                f"{_clean(e.type):10s} {_clean(e.name)}{note}  — {_clean_text(e.description)}"
             )
+        if not entries:
+            click.echo("No memories found.", err=True)
     if store.errors:
         click.echo(
             f"({len(store.errors)} file(s) skipped: not memory entries)", err=True
@@ -195,6 +200,8 @@ def memory_search(pattern: str, type_: str | None, scope: str | None, as_json: b
             click.echo(
                 f"{_clean(e.type):10s} {_clean(e.name)}  — {_clean_text(e.description)}"
             )
+        if not matched:
+            click.echo("No matching memories.", err=True)
     if store.errors:
         click.echo(
             f"({len(store.errors)} file(s) skipped: not memory entries)", err=True
@@ -580,7 +587,7 @@ def memory_match(
     type=click.IntRange(min=1),
     default=1200,
     show_default=True,
-    help="Maximum body characters to inject per text result.",
+    help="Maximum characters of description and body to inject per text result.",
 )
 @click.option(
     "--dedup-session",
@@ -612,6 +619,9 @@ def memory_recall(
     if query is not None and prompt is not None:
         raise click.UsageError("use either QUERY or --prompt, not both")
     source = prompt if prompt is not None else query
+    # A typed QUERY is a question. --prompt and "-" are what hooks use, for
+    # every prompt of a session.
+    asked = query is not None and query != "-"
     prompt_text, payload_session, raw_stdin = _read_recall_payload(source)
     session_key = session_id or payload_session
     if dedup_session and not session_key:
@@ -634,7 +644,13 @@ def memory_recall(
     # never crowd unseen ones out of the -k cap.
     pool = max(limit, len(store.entries(status="living"))) if dedup else limit
     try:
-        result = recall(store, prompt_text, limit=pool, backend=backend)
+        result = recall(
+            store,
+            prompt_text,
+            limit=pool,
+            backend=backend,
+            single_term=asked,
+        )
     except (RecallBackendUnavailable, ValueError) as e:
         raise click.ClickException(_error(e)) from e
     if dedup and session_key:
@@ -661,6 +677,8 @@ def memory_recall(
         return
     if rendered:
         click.echo(rendered)
+    elif asked:
+        click.echo("No matching memories.", err=True)
 
 
 @memory.command("supersede")
@@ -676,6 +694,34 @@ def memory_supersede(old_name: str, new_name: str, scope: str | None):
     except (KeyError, OSError, ValueError, MemoryParseError) as e:
         raise click.ClickException(_error(e)) from e
     click.echo(f"Superseded {_clean(old.name)} -> {_clean(new.name)}")
+
+
+@memory.command("delete")
+@click.argument("name")
+@click.option("--scope", help="Root containing the entry (default: search all).")
+@click.option("-y", "--yes", is_flag=True, help="Delete without asking.")
+def memory_delete(name: str, scope: str | None, yes: bool):
+    """Forget an entry: delete its file and its line in the index.
+
+    Use ``supersede`` instead when a new entry replaces it and the old one
+    should stay readable.
+    """
+    from ..memory.schema import MemoryParseError  # fmt: skip
+
+    store = _store()
+    try:
+        entry = store.find_exact(name, scope=scope)
+        click.echo(f"{_clean(entry.name)}  — {_clean(entry.description)}")
+        # A file name from a repository is untrusted text too.
+        path = _clean(str(entry.path))
+        if not yes:
+            click.confirm(f"Delete {path}?", abort=True)
+        store.delete(entry)
+    except KeyError as e:
+        raise click.ClickException(str(e.args[0])) from e
+    except (OSError, ValueError, MemoryParseError) as e:
+        raise click.ClickException(_clean(str(e))) from e
+    click.echo(f"Deleted {path}")
 
 
 @memory.command("audit")

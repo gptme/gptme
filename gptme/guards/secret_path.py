@@ -7,12 +7,15 @@ secret-path shell command checks without importing ``gptme.hooks`` or
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 import shlex
 import sys
+from collections.abc import Callable
+from contextvars import ContextVar
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 from urllib.parse import unquote, urlsplit
 
 if TYPE_CHECKING:
@@ -52,6 +55,76 @@ _SECRET_HOME_DIRS: tuple[str, ...] = (
     "~/.config/gptme/config.local.toml",
     "~/.config/gptme",
 )
+
+# Agent CLIs that keep a login file under a directory an environment variable can
+# move: (variable, credential file name). The default spellings are in
+# ``_SECRET_HOME_DIRS``.
+_AGENT_CREDENTIAL_ENV: tuple[tuple[str, str], ...] = (
+    ("CLAUDE_CONFIG_DIR", ".credentials.json"),
+    ("CODEX_HOME", "auth.json"),
+)
+
+
+# Result of ``_agent_credential_files`` shared by every spelling check of one
+# scan (see ``_credential_files_scoped``); ``None`` outside a scan.
+_credential_files_scan: ContextVar[list[str] | None] = ContextVar(
+    "_credential_files_scan", default=None
+)
+
+_F = TypeVar("_F", bound=Callable[..., object])
+
+
+def _credential_files_scoped(func: _F) -> _F:
+    """Compute ``_agent_credential_files`` once per call of ``func``.
+
+    A scan checks thousands of spellings, and each lookup costs a ``realpath``
+    per file. The list is not kept past the call: the environment, the cwd and
+    the symlinks it resolves can all change between two tool calls.
+    """
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        if _credential_files_scan.get() is not None:
+            return func(*args, **kwargs)
+        token = _credential_files_scan.set(_agent_credential_files())
+        try:
+            return func(*args, **kwargs)
+        finally:
+            _credential_files_scan.reset(token)
+
+    return wrapper  # type: ignore[return-value]
+
+
+def _agent_credential_files() -> list[str]:
+    """Login files of agent CLIs, at the directory the environment points them to.
+
+    ``CLAUDE_CONFIG_DIR`` and ``CODEX_HOME`` move the file, so the default entries
+    alone leave the login file of a relocated profile readable. Claude ignores
+    relative config dirs; Codex resolves them against the process cwd, not the
+    tool workspace. Each file is listed as spelled, ``..``-collapsed and
+    symlink-resolved, because targets are compared in their resolved form too.
+    """
+    scanned = _credential_files_scan.get()
+    if scanned is not None:
+        return scanned
+    files: list[str] = []
+    for var, name in _AGENT_CREDENTIAL_ENV:
+        raw = os.environ.get(var, "")
+        if not raw:
+            continue
+        directory = os.path.expanduser(raw)
+        if var == "CODEX_HOME" and not os.path.isabs(directory):
+            try:
+                directory = os.path.join(os.getcwd(), directory)
+            except OSError:
+                continue  # no relative home can be resolved from a deleted cwd
+        if os.path.isabs(directory):
+            path = os.path.join(directory, name)
+            for spelling in (path, os.path.abspath(path), os.path.realpath(path)):
+                if spelling not in files:
+                    files.append(spelling)
+    return files
+
 
 # Absolute path prefixes that are always sensitive.
 _SECRET_ABS_PREFIXES: tuple[str, ...] = (
@@ -178,6 +251,7 @@ def _is_secret_path(
     expanded = _path_token_interpretations(path)
     root = exempt if exempt is not None else workspace
     exempt_under = str(root) if root is not None else None
+    # A quoted shell operand may name a literal '$' rather than an expansion.
     return any(
         _is_secret_spelling(s, exempt_under)
         for token in expanded
@@ -188,6 +262,9 @@ def _is_secret_path(
 def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
     for secret_dir in _SECRET_HOME_DIRS:
         if _path_has_prefix(expanded, _normalize_path_token(secret_dir)):
+            return True
+    for secret_file in _agent_credential_files():
+        if _path_has_prefix(expanded, secret_file):
             return True
 
     for prefix in _SECRET_ABS_PREFIXES:
@@ -424,6 +501,7 @@ def _attached_short_values(word: str) -> Iterator[str]:
         yield glued
 
 
+@_credential_files_scoped
 def _find_secret_path_in_cmd(
     cmd: str, workspace: Path | None = None, exempt: Path | None = None
 ) -> str | None:

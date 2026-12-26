@@ -31,7 +31,9 @@ def test_logical_or_with_pipe(shell):
     The shell tool was treating the first | in || as a pipe operator,
     causing it to split the command incorrectly and create double pipes.
     """
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".txt", delete=False
+    ) as f:
         f.write("line1\nline2\nline3\nline4\nline5\n")
         temp_file = f.name
 
@@ -76,7 +78,9 @@ def test_logical_or_with_file_redirect(shell):
     This is the core case from Issue #772: checking if a file exists
     with stderr redirected, with a fallback command.
     """
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".txt", delete=False
+    ) as f:
         f.write("fallback content\n")
         temp_file = f.name
 
@@ -137,7 +141,9 @@ def test_pipe_after_logical_or_with_stderr(shell):
     - logical OR (||)
     - pipe operator (|)
     """
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".txt", delete=False
+    ) as f:
         # Create file with many lines
         for i in range(30):
             f.write(f"line{i}\n")

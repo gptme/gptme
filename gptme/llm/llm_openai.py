@@ -85,6 +85,7 @@ from .retry_policy import (
     SDK_MAX_RETRIES,
     get_max_retries,
     is_quota_exhausted,
+    outlasts_retries,
     retry_delay_for_error,
 )
 from .utils import (
@@ -353,7 +354,9 @@ def _record_usage(
             return bare
         return None
 
-    counts = _extract_usage_token_counts(usage)
+    counts = _extract_usage_token_counts(
+        usage, hides_reasoning=model.startswith("gemini/")
+    )
     input_tokens = counts.input_tokens
     output_tokens = counts.output_tokens
     cache_read_tokens = counts.cache_read_tokens
@@ -462,6 +465,9 @@ def _warn_if_prompt_was_cut(
     Ollama cuts a prompt that exceeds its context window from the start, where the
     instructions are, and answers what is left without an error. Its default window is
     4096 tokens below 24 GB of VRAM; gptme's first message takes about 11000.
+
+    llama.cpp drops the tool descriptions, also without an error, when the model's chat
+    template has no place for them.
     """
     if provider != "local" and not is_custom_provider(provider):
         return
@@ -475,8 +481,10 @@ def _warn_if_prompt_was_cut(
     # server may count that very differently.
     leading = list(takewhile(lambda m: m.role == "system", messages))
     instructions = len_tokens(leading, model)
+    tools = 0
     if tools_dict:
-        instructions += len_tokens(json.dumps(tools_dict, ensure_ascii=False), model)
+        tools = len_tokens(json.dumps(tools_dict, ensure_ascii=False), model)
+        instructions += tools
     # Ollama counts the whole prompt on every turn, but a server may leave out what it
     # had cached. If it read enough before, its window is large enough.
     most_read = max(read, _most_tokens_read.get(model, 0))
@@ -486,6 +494,20 @@ def _warn_if_prompt_was_cut(
         return
     _cut_prompt_reported.add(model)
     sent = instructions + len_tokens(messages[len(leading) :], model)
+    # A window of that size looks the same: Ollama reads 2050 tokens at 4096.
+    without_tools = sent - tools
+    if tools and 0.8 * without_tools <= read <= 1.2 * without_tools:
+        logger.warning(
+            "The model server read only %s of about %s tokens, so expect odd answers. "
+            "Either its context window is too small and it cut off the start, where "
+            "gptme's instructions are: give the model 32768 tokens or more (Ollama's "
+            "default is 4096, see https://docs.ollama.com/context-length). Or the "
+            "model's chat template has no place for tools: if a larger window changes "
+            "nothing, start gptme with --tool-format markdown.",
+            f"{read:,}",
+            f"{round(sent, -2):,}",
+        )
+        return
     logger.warning(
         "The model server read only %s of about %s tokens. It cut off the start, "
         "where gptme's instructions are, so expect odd answers. Give the model a "
@@ -1207,12 +1229,23 @@ def _handle_openai_transient_error(
                     # or gateway (e.g. the gptme.ai LLM gateway). Non-transient:
                     # the account/key needs a top-up or switch, retrying will not
                     # help. See: https://github.com/gptme/gptme-cloud/issues/61
+                    from .recovery import restore_provider_reason  # fmt: skip
+
+                    restore_provider_reason(e)  # str(e) can be just the code
                     logger.warning(
                         "402 payment required — the provider or gateway reports "
                         "the account is out of credits. Top up or switch the API "
                         "key / account; gptme will not retry. Detail: %s",
-                        combined_error[:500],
+                        str(e)[:500],
                     )
+            elif e.status_code == 400 and (
+                "does not support tools" in combined_error  # Ollama
+                or "tool choice requires" in combined_error  # vLLM
+            ):
+                logger.warning(
+                    "The server does not accept native tool calls for this model. "
+                    "Start gptme with --tool-format markdown to use tools without them."
+                )
     elif isinstance(e, APIError):
         # Plain APIError: the OpenAI SDK raises this (not APIStatusError) when
         # an OpenAI-compatible provider sends an error inside an HTTP-200
@@ -1245,7 +1278,11 @@ def _handle_openai_transient_error(
             should_retry = True
 
     # Re-raise if not transient or max retries reached
-    if not should_retry or attempt == max_retries - 1:
+    if (
+        not should_retry
+        or attempt == max_retries - 1
+        or outlasts_retries(e, max_retries - 1 - attempt)
+    ):
         raise e
 
     delay = retry_delay_for_error(e, attempt, base_delay)
@@ -1254,7 +1291,11 @@ def _handle_openai_transient_error(
         f"OpenAI API transient error (status {status_code}), "
         f"retrying in {delay}s (attempt {attempt + 1}/{max_retries})"
     )
-    if backoff_wait(delay, generation, abort=request_aborted):
+    # Imported here: recovery imports the adapters' shared helpers.
+    from .recovery import notify_retry, retry_wait_aborted
+
+    notify_retry(attempt + 1, max_retries, e, delay)
+    if backoff_wait(delay, generation, retry_wait_aborted):
         if request_aborted():
             raise RequestAborted("Subagent cancelled during provider retry") from e
         logger.warning("Retry backoff aborted, re-raising original error")
@@ -3200,6 +3241,16 @@ def _merge_tool_results_with_same_call_id(
     return messages_new
 
 
+def _not_shown_warning(file: Any, model: ModelMeta) -> str:
+    """Say why a picture is missing: the model has no vision, or the file is unusable."""
+    if not model.supports_vision:
+        return f"[WARNING: Model doesn't support viewing file: {file}]"
+    return (
+        f"[WARNING: Can't show {file}: only local PNG, JPEG, GIF and WebP files "
+        "can be viewed. Convert other images to PNG first.]"
+    )
+
+
 def _process_file(msg: dict[str, Any], model: ModelMeta) -> dict[str, Any]:
     """Process remaining file attachments (images only) for non-tool-response messages.
 
@@ -3235,6 +3286,7 @@ def _process_file(msg: dict[str, Any], model: ModelMeta) -> dict[str, Any]:
         def check_vision():
             return model.supports_vision
 
+        n_parts = len(content)
         result = process_image_file(
             f,
             content,
@@ -3243,12 +3295,9 @@ def _process_file(msg: dict[str, Any], model: ModelMeta) -> dict[str, Any]:
             check_vision_support=check_vision,
         )
         if result is None:
-            content.append(
-                {
-                    "type": "text",
-                    "text": f"[WARNING: Model doesn't support viewing file: {f}]",
-                }
-            )
+            # A file that is too large or unreadable already got its reason
+            if len(content) == n_parts:
+                content.append({"type": "text", "text": _not_shown_warning(f, model)})
             continue
 
         data, media_type = result
@@ -3294,12 +3343,23 @@ def _process_msgs(
             text = msg.get("content")
             if not isinstance(text, list):
                 msg["content"] = [{"type": "text", "text": text}]
+            if files and not model.supports_vision:
+                # The tool said "Viewing image". Without this the model waits for
+                # a picture that never comes, or looks for another way to read it.
+                names = ", ".join(str(f) for f in files)
+                msg["content"].append(
+                    {
+                        "type": "text",
+                        "text": _not_shown_warning(names, model),
+                    }
+                )
             yield msg
 
             # Forward any images as a follow-up user message
             if files and model.supports_vision:
                 followup_content: list[dict[str, Any]] = []
                 for f in files:
+                    n_parts = len(followup_content)
                     result = process_image_file(
                         f,
                         followup_content,
@@ -3307,16 +3367,20 @@ def _process_msgs(
                         expand_user=False,
                         check_vision_support=lambda: model.supports_vision,
                     )
-                    if result is not None:
-                        data, media_type = result
-                        followup_content.append(
-                            {
-                                "type": "image_url",
-                                "image_url": {
-                                    "url": f"data:{media_type};base64,{data}"
-                                },
-                            }
-                        )
+                    if result is None:
+                        # A file that is too large or unreadable already got its reason
+                        if len(followup_content) == n_parts:
+                            followup_content.append(
+                                {"type": "text", "text": _not_shown_warning(f, model)}
+                            )
+                        continue
+                    data, media_type = result
+                    followup_content.append(
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": f"data:{media_type};base64,{data}"},
+                        }
+                    )
 
                 if followup_content:
                     yield {"role": "user", "content": followup_content}

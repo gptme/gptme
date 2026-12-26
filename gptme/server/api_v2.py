@@ -5,6 +5,7 @@ This module contains the main conversation CRUD endpoints for the V2 API.
 Session management, tool execution, and agent creation are handled by separate modules.
 """
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -74,6 +75,7 @@ from ..config.chat import chat_config_lock
 from ..config.models import (
     MCPConfig,
     MCPServerConfig,
+    _stringify_env,
     is_mcp_secret_key,
     mcp_server_destination,
     mcp_servers_by_name,
@@ -122,9 +124,12 @@ from .api_v2_agents import agents_api
 from .api_v2_common import (
     _MCP_SECRET_KEY_RE,
     _REDACT_SENTINEL,
+    MessageAddedEvent,
     _abs_to_rel_workspace,
     _conversation_config_response,
     _default_conversation_tools,
+    _init_request_tools,
+    _load_execution_config,
     _redact_mcp_secret_values,
     _resolve_requested_tools,
     _tools_unset,
@@ -137,13 +142,7 @@ from .api_v2_common import (
     unfold_multiline_strings,
     uploaded_file_size,
 )
-from .api_v2_sessions import (
-    SessionManager,
-    _discard_pending_approvals,
-    _has_queued_execution,
-    _publish_tool_state,
-    sessions_api,
-)
+from .api_v2_sessions import SessionManager, _publish_tool_state, sessions_api
 from .approval_policy import clear_approval_policy
 from .auth import is_authenticated, require_auth
 from .conversation_listing import ConversationListing
@@ -203,6 +202,12 @@ from .openapi_docs import (
     UserSettingsResponse,
     api_doc,
     api_doc_simple,
+)
+from .pending_approvals import (
+    _discard_pending_approvals,
+    _has_queued_execution,
+    clear_pending_approvals,
+    save_pending_approvals,
 )
 from .workspace_api import _open_beneath, _send_raw
 
@@ -1302,6 +1307,15 @@ def _restore_conversation_mcp_secrets(
     if not isinstance(mcp, dict) or not isinstance(mcp.get("servers"), list):
         return
     body_servers = [srv for srv in mcp["servers"] if isinstance(srv, dict)]
+    # Saved servers hold every value as a string, so `true` or `3600` in the body
+    # must become one too before comparing. MCPServerConfig rejects the rest.
+    for srv in body_servers:
+        for field_name in ("env", "headers"):
+            values = srv.get(field_name)
+            if isinstance(values, dict):
+                for key, value in values.items():
+                    if isinstance(value, (bool, int, float)):
+                        values.update(_stringify_env({key: value}))
     # Snapshot before restoring, so already-restored rows still count as masked.
     masked_ids = {id(srv) for srv in body_servers if _has_redacted_mcp_secret(srv)}
     body_name_counts: dict[str, int] = {}
@@ -1371,36 +1385,16 @@ def _parse_mcp_request(body: dict, current: MCPConfig) -> MCPConfig:
     on_disk = {srv.name: srv for srv in current.servers}
     seen: set[str] = set()
     for srv in mcp.servers:
-        if not isinstance(srv.name, str) or not srv.name.strip():
+        # MCPServerConfig has already checked each field's type.
+        if not srv.name.strip():
             raise ValueError("every MCP server needs a non-empty name")
         if srv.name in seen:
             raise ValueError(f"duplicate MCP server name: {srv.name}")
         seen.add(srv.name)
-        if not isinstance(srv.enabled, bool):
-            raise ValueError(f"{srv.name}: enabled must be a boolean")
-        if not isinstance(srv.command, str) or not isinstance(srv.url, str):
-            raise ValueError(f"{srv.name}: command and url must be strings")
-        for field_name in ("oauth_client_id", "oauth_client_secret_env"):
-            if not isinstance(getattr(srv, field_name), str):
-                raise ValueError(f"{srv.name}: {field_name} must be a string")
-        if not isinstance(srv.oauth_redirect_port, int) or isinstance(
-            srv.oauth_redirect_port, bool
-        ):
-            raise ValueError(f"{srv.name}: oauth_redirect_port must be an integer")
         if not srv.command and not srv.url:
             raise ValueError(f"{srv.name}: set either command or url")
-        if not isinstance(srv.args, list) or not all(
-            isinstance(a, str) for a in srv.args
-        ):
-            raise ValueError(f"{srv.name}: args must be a list of strings")
         for field_name in ("env", "headers"):
             values = getattr(srv, field_name)
-            if not isinstance(values, dict) or not all(
-                isinstance(k, str) and isinstance(v, str) for k, v in values.items()
-            ):
-                raise ValueError(
-                    f"{srv.name}: {field_name} must map strings to strings"
-                )
             original = getattr(on_disk.get(srv.name), field_name, {})
             for key, value in values.items():
                 if value != _REDACT_SENTINEL:
@@ -1596,7 +1590,11 @@ def api_session_delete(session_id: str):
     # Mark as not generating before removal so the step thread exits cleanly
     session.generating = False
     session.generating_since = None
-    session.pending_tools.clear()
+    if session.conversation_id:
+        # One lock hold: a reconnect in between would restore the approvals.
+        with SessionManager.conversation_lock(session.conversation_id):
+            session.pending_tools.clear()
+            save_pending_approvals(session.conversation_id)
 
     # Notify SSE clients before removing so they can react (avoids zombie streams)
     if session.conversation_id:
@@ -3143,12 +3141,18 @@ def _create_conversation(
             request_config.workspace = (logdir / "workspace").resolve()
         # A reused id (e.g. a logdir removed outside the server) starts at Ask.
         clear_approval_policy(conversation_id)
+        clear_pending_approvals(conversation_id)
         discard_stranded_steers(logdir)
 
         # Unknown tool names were rejected before the lock, in _parse_conversation_create.
         try:
             chat_config = ChatConfig.load_or_create(logdir, request_config)
-        except ValueError as exc:  # InvalidConfigError from the workspace gptme.toml
+            # Default tools before building the prompt so it only advertises tools the
+            # conversation will actually have.
+            if _tools_unset(chat_config.tools):
+                chat_config.tools = _default_conversation_tools()
+        # InvalidConfigError from the workspace gptme.toml, or an invalid TOOL_ALLOWLIST
+        except ValueError as exc:
             shutil.rmtree(logdir, ignore_errors=True)
             _invalidate_conversations_cache()
             return flask.jsonify({"error": str(exc)}), 400
@@ -3168,11 +3172,6 @@ def _create_conversation(
         # The config PATCH rebuild below must use the same resolution, so keep this
         # in the shared helper rather than inlining it here.
         _prompt_tool_format = _resolve_prompt_tool_format(chat_config)
-
-        # Default tools before building the prompt so it only advertises tools the
-        # conversation will actually have.
-        if _tools_unset(chat_config.tools):
-            chat_config.tools = _default_conversation_tools()
 
         # A new conversation owns a new dedup set. Flask reuses request threads and
         # does not reset this ContextVar, so a set bound by an earlier conversation
@@ -3256,6 +3255,50 @@ def _create_conversation(
     )
 
 
+# The `client_id`s of the last messages saved, with the time each was saved at, so
+# that one sent again because its answer got lost or came late isn't saved twice.
+# Oldest first. A message since deleted or cut away no longer counts as saved. A
+# command leaves no message in the log, so its id has no time and always counts.
+_saved_client_ids: dict[tuple[str, str, str], datetime | None] = {}
+_saved_client_ids_lock = threading.Lock()
+
+
+def _remember_client_id(
+    conversation_id: str, client_id: str | None, branch: str, msg: Message | None
+) -> None:
+    if client_id is None:
+        return
+    with _saved_client_ids_lock:
+        _saved_client_ids[conversation_id, branch, client_id] = (
+            msg.timestamp if msg else None
+        )
+        if len(_saved_client_ids) > 1000:
+            del _saved_client_ids[next(iter(_saved_client_ids))]
+
+
+def _client_id_still_saved(
+    logdir: Path, conversation_id: str, client_id: str, branch: str
+) -> bool:
+    """Whether the message sent with this id is still in the conversation."""
+    key = (conversation_id, branch, client_id)
+    with _saved_client_ids_lock:
+        if key not in _saved_client_ids:
+            return False
+        saved_at = _saved_client_ids[key]
+    if saved_at is None:
+        return True
+    try:
+        log = LogManager.load(logdir, branch=branch)
+    except Exception:
+        # Let the normal path report what is wrong with the conversation.
+        return False
+    if any(m.timestamp == saved_at for m in log.log.messages):
+        return True
+    with _saved_client_ids_lock:
+        _saved_client_ids.pop(key, None)
+    return False
+
+
 @v2_api.route("/api/v2/conversations/<string:conversation_id>", methods=["POST"])
 @require_auth
 @api_doc(
@@ -3313,6 +3356,21 @@ def api_conversation_post(conversation_id: str):
     if files_result is not None and (error := _too_many_attachments(len(files_result))):
         return error
 
+    client_id = req_json.get("client_id")
+    if not isinstance(client_id, str) or not 0 < len(client_id) <= 100:
+        client_id = None
+
+    def message_added(msg: Message, log: LogManager) -> MessageAddedEvent:
+        event: MessageAddedEvent = {
+            "type": "message_added",
+            "message": msg2dict(msg, log.workspace, log.logdir),
+        }
+        # Echoed, so a client recognizes its own message here even if the answer
+        # to this request gets lost.
+        if client_id is not None:
+            event["client_id"] = client_id
+        return event
+
     # Check conversation existence before branch to return accurate error messages.
     logdir = get_logs_dir() / conversation_id
     if not logdir.exists():
@@ -3321,13 +3379,23 @@ def api_conversation_post(conversation_id: str):
             404,
         )
 
-    with SessionManager.conversation_lock(conversation_id):
+    # Releases the log's lock on every return, or once a command has run. Kept
+    # longer, it would shut a terminal out of an idle conversation.
+    with (
+        contextlib.ExitStack() as log_lock,
+        SessionManager.conversation_lock(conversation_id),
+    ):
         # Another serialized DELETE may have removed it while we waited.
         if not logdir.exists():
             return (
                 flask.jsonify({"error": f"Conversation not found: {conversation_id}"}),
                 404,
             )
+
+        if client_id and _client_id_still_saved(
+            logdir, conversation_id, client_id, branch
+        ):
+            return flask.jsonify({"status": "ok"})
 
         # Current-epoch tools only: the WebUI posts the next message before
         # /step, so a tool revoked by /interrupt must not block it.
@@ -3344,7 +3412,7 @@ def api_conversation_post(conversation_id: str):
             )
 
         try:
-            log = LogManager.load(logdir, branch=branch)
+            log = log_lock.enter_context(LogManager.load(logdir, branch=branch))
         except FileNotFoundError:
             return (
                 flask.jsonify({"error": f"Branch not found: {branch}"}),
@@ -3358,12 +3426,16 @@ def api_conversation_post(conversation_id: str):
         # A reused request thread still holds the tools of the conversation it
         # served last; init_tools only appends, so start from an empty list.
         clear_tools()
-        try:
-            init_tools(SessionManager.clamp_to_server_tools(tool_allowlist))
-        except ValueError as exc:
-            return flask.jsonify({"error": str(exc)}), 400
-        except Exception as exc:
-            return flask.jsonify({"error": f"Failed to load tool: {exc}"}), 400
+        if tool_allowlist is not None:
+            try:
+                # A list sent with the request is never a saved one.
+                init_tools(
+                    SessionManager.clamp_to_server_tools(tool_allowlist), saved_tools=()
+                )
+            except ValueError as exc:
+                return flask.jsonify({"error": str(exc)}), 400
+            except Exception as exc:
+                return flask.jsonify({"error": f"Failed to load tool: {exc}"}), 400
 
         # Validate and convert file paths from JSON strings to Path objects
         file_paths: list[FilePath] = []
@@ -3405,6 +3477,7 @@ def api_conversation_post(conversation_id: str):
             # may call an LLM or tools, so keeping the lock held would block rather
             # than promptly reject concurrent mutations and /step requests.
             SessionManager.start_command(conversation_id)
+            command_log_lock = log_lock.pop_all()
         else:
             # A steering message the previous turn never reached was sent
             # before this one, so it goes into the log first.
@@ -3420,14 +3493,12 @@ def api_conversation_post(conversation_id: str):
 
             append_steer_prompts(logdir, _append_steered, branch=log.current_branch)
             msg = log.append(msg)
+            _remember_client_id(conversation_id, client_id, branch, msg)
 
             # Notify all sessions that a new message was added
             SessionManager.add_event(
                 conversation_id,
-                {
-                    "type": "message_added",
-                    "message": msg2dict(msg, log.workspace, log.logdir),
-                },
+                message_added(msg, log),
             )
 
             # Partial cache update: only refresh this conversation's entry so the
@@ -3440,11 +3511,19 @@ def api_conversation_post(conversation_id: str):
     from ..lessons.skill_commands import is_skill_command  # fmt: skip
     from ..util.cost_tracker import CostTracker, session_id_for_logdir  # fmt: skip
 
-    CostTracker.ensure_session(session_id_for_logdir(log.logdir))
-
     responses: list[Message] = []
     try:
+        CostTracker.ensure_session(session_id_for_logdir(log.logdir))
+        if tool_allowlist is None:
+            # A plain message needs no tools, a command its conversation's own, as
+            # a step does: this thread can still have those of another conversation.
+            chat_config = _load_execution_config(logdir)
+            if isinstance(chat_config, tuple):
+                return chat_config
+            if error := _init_request_tools(chat_config):
+                return error
         msg = log.append(msg)
+        _remember_client_id(conversation_id, client_id, branch, None)
         _len_after_cmd_append = len(log.log.messages)
 
         def _emit(m: Message) -> None:
@@ -3469,10 +3548,7 @@ def api_conversation_post(conversation_id: str):
         if not _is_skill:
             SessionManager.add_event(
                 conversation_id,
-                {
-                    "type": "message_added",
-                    "message": msg2dict(msg, log.workspace, log.logdir),
-                },
+                message_added(msg, log),
             )
 
         try:
@@ -3483,10 +3559,7 @@ def api_conversation_post(conversation_id: str):
             if _is_skill and len(log.log.messages) >= _len_after_cmd_append:
                 SessionManager.add_event(
                     conversation_id,
-                    {
-                        "type": "message_added",
-                        "message": msg2dict(msg, log.workspace, log.logdir),
-                    },
+                    message_added(msg, log),
                 )
             # Skill commands (and any other handler using queue_prompt) write
             # a follow-up user prompt to the durable queue instead of yielding.
@@ -3513,10 +3586,27 @@ def api_conversation_post(conversation_id: str):
                     "message": msg2dict(error_msg, log.workspace, log.logdir),
                 },
             )
+        from ..chat import _should_prompt_for_input  # fmt: skip
+
         return flask.jsonify(
-            {"status": "ok", "command": True, "responses": len(responses)}
+            {
+                "status": "ok",
+                "command": True,
+                "responses": len(responses),
+                # Clients call /step only if the command left something for the
+                # model to answer. The terminal's decision is not enough alone:
+                # /commit and /pre-commit remove their own line, so their work
+                # may be in a log with no user message left.
+                "awaiting_reply": not _should_prompt_for_input(log.log)
+                or bool(
+                    responses
+                    and responses[-1].role == "system"
+                    and not (responses[-1].metadata or {}).get("command_output")
+                ),
+            }
         )
     finally:
+        command_log_lock.close()
         SessionManager.finish_command(conversation_id)
 
 
@@ -4138,6 +4228,7 @@ def api_conversation_delete(conversation_id: str):
             logger.error(f"Error deleting conversation {conversation_id}: {e}")
             return flask.jsonify({"error": f"Could not delete conversation: {e}"}), 500
         clear_approval_policy(conversation_id)
+        clear_pending_approvals(conversation_id)
         discard_stranded_steers(logdir)
 
         # Evict before releasing the lock. If this runs after the lock
@@ -4749,7 +4840,11 @@ def api_conversation_config_patch(conversation_id: str):
         # init_tools mutates process-wide state; must run AFTER guards, not before.
         if tool_allowlist is not None:
             try:
-                init_tools(SessionManager.clamp_to_server_tools(tool_allowlist))
+                # A settings form echoes the saved list back.
+                init_tools(
+                    SessionManager.clamp_to_server_tools(tool_allowlist),
+                    saved_tools=existing_config._saved_tools,
+                )
             except ValueError as exc:
                 return flask.jsonify({"error": str(exc)}), 400
             except Exception as exc:
@@ -4875,7 +4970,13 @@ def api_conversation_config_patch(conversation_id: str):
         # without changing it. Sending valid `tools` repairs the conversation.
         clear_tools()
         try:
-            init_tools(SessionManager.clamp_to_server_tools(chat_config.tools))
+            if SessionManager.restricts_tools():
+                init_tools(
+                    SessionManager.clamp_to_server_tools(chat_config.tools),
+                    saved_tools=chat_config._saved_tools,
+                )
+            else:
+                init_tools(chat_config.tools)
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
         except Exception as exc:

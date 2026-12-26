@@ -26,6 +26,7 @@ const mockConversation$ = observable<{
   chatConfig: MockChatConfig;
   pendingModel?: string;
   pendingElicitation?: PendingElicitation | null;
+  pendingTool?: { id: string; tooluse: { tool: string } } | null;
 }>({
   isGenerating: false,
   executingTool: null,
@@ -99,12 +100,21 @@ jest.mock('@/stores/conversations', () => {
   };
 });
 
+// The server's provider status; the badge only reacts to a definite `false`.
+const mockFetchProviderConfigured = jest.fn();
+jest.mock('@/utils/providerStatus', () => ({
+  fetchProviderConfigured: (...args: unknown[]) => mockFetchProviderConfigured(...args),
+}));
+
 const mockSaveDefaultModel = jest.fn();
 let mockDefaultModel = '';
 let mockModelsLoading = false;
 let mockModels: ModelInfo[] = [];
 
 beforeEach(() => {
+  mockFetchProviderConfigured.mockReset();
+  // Unresolved: other tests see an unknown provider status, as before it was read.
+  mockFetchProviderConfigured.mockReturnValue(new Promise(() => {}));
   mockDefaultModel = '';
   mockModelsLoading = false;
   mockModels = [];
@@ -1049,6 +1059,47 @@ describe('ChatInput', () => {
     expect(stopButton).toHaveTextContent('Stop');
   });
 
+  it('does not stop the turn on Enter in an empty composer', () => {
+    mockConversation$.set({ isGenerating: true, executingTool: null, chatConfig: { chat: {} } });
+    const onInterrupt = jest.fn().mockResolvedValue(undefined);
+    render(
+      <ChatInput
+        conversationId="conv-a"
+        onSend={jest.fn()}
+        onInterrupt={onInterrupt}
+        autoFocus$={observable(false)}
+      />
+    );
+    const textarea = screen.getByRole('textbox', { name: 'Chat message' });
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+    expect(onInterrupt).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Stop generation' }));
+    expect(onInterrupt).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes Enter on to the approval card, but not a held key', () => {
+    mockConversation$.set({
+      isGenerating: false,
+      executingTool: null,
+      chatConfig: { chat: {} },
+      pendingTool: { id: 'tool-1', tooluse: { tool: 'shell' } },
+    });
+    const onInterrupt = jest.fn().mockResolvedValue(undefined);
+    render(
+      <ChatInput
+        conversationId="conv-a"
+        onSend={jest.fn()}
+        onInterrupt={onInterrupt}
+        autoFocus$={observable(false)}
+      />
+    );
+    const textarea = screen.getByRole('textbox', { name: 'Chat message' });
+    // fireEvent returns false when the default (the keypress) was prevented.
+    expect(fireEvent.keyDown(textarea, { key: 'Enter' })).toBe(true);
+    expect(fireEvent.keyDown(textarea, { key: 'Enter', repeat: true })).toBe(false);
+    expect(onInterrupt).not.toHaveBeenCalled();
+  });
+
   it('focuses the textarea on mount when autoFocus$ is true and resets the observable', async () => {
     // autoFocus$ must be reset to false after focusing so a stable observable
     // (useObservable in WelcomeView) doesn't re-trigger focus on subsequent renders.
@@ -1188,6 +1239,11 @@ describe('Model selector (gptme#3440)', () => {
       'aria-label',
       'Loading model...'
     );
+  });
+
+  it('is big enough for a finger on a touch screen', () => {
+    render(<ChatInput onSend={jest.fn()} autoFocus$={observable(false)} />);
+    expect(screen.getByTestId('model-selector')).toHaveClass('coarse:h-11', 'coarse:min-w-11');
   });
 
   it('does not offer effort levels from the fallback when a new chat inherits an unknown model', () => {
@@ -1364,6 +1420,47 @@ describe('Model selector (gptme#3440)', () => {
     expect(badge).toHaveTextContent('gpt-4o');
     // Must NOT show any variant of the legacy hardcoded fallback
     expect(badge).not.toHaveTextContent('claude-sonnet');
+  });
+
+  it('says there is no provider instead of showing a fallback model that cannot answer', async () => {
+    mockFetchProviderConfigured.mockResolvedValue(false);
+    mockConversation$.set({ isGenerating: false, executingTool: null, chatConfig: null });
+
+    render(<ChatInput conversationId="conv-a" onSend={jest.fn()} autoFocus$={observable(false)} />);
+
+    await waitFor(() =>
+      expect(screen.getByTestId('model-selector')).toHaveTextContent('No provider')
+    );
+    expect(screen.getByTestId('model-selector')).not.toHaveTextContent('claude-sonnet');
+  });
+
+  it("does not apply the active server's provider status to another server's conversation", async () => {
+    mockFetchProviderConfigured.mockResolvedValue(false);
+    mockConversation$.set({ isGenerating: false, executingTool: null, chatConfig: null });
+
+    render(
+      <ChatInput
+        conversationId="conv-a"
+        serverId="secondary"
+        onSend={jest.fn()}
+        autoFocus$={observable(false)}
+      />
+    );
+
+    await act(async () => {});
+    expect(mockFetchProviderConfigured).not.toHaveBeenCalled();
+    expect(screen.getByTestId('model-selector')).not.toHaveTextContent('No provider');
+  });
+
+  it('keeps the fallback model when the server cannot say whether it has a provider', async () => {
+    mockFetchProviderConfigured.mockRejectedValue(new Error('Failed to verify provider status'));
+    mockConversation$.set({ isGenerating: false, executingTool: null, chatConfig: null });
+
+    render(<ChatInput conversationId="conv-a" onSend={jest.fn()} autoFocus$={observable(false)} />);
+
+    await waitFor(() => expect(mockFetchProviderConfigured).toHaveBeenCalled());
+    await act(async () => {}); // let the rejection settle
+    expect(screen.getByTestId('model-selector')).toHaveTextContent('claude-sonnet-4-6');
   });
 
   it('shows a loading skeleton before chatConfig loads (not the wrong fallback model)', () => {

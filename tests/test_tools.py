@@ -123,17 +123,15 @@ def test_disabled_by_default_tool_error_includes_enable_hint():
     """Error for a disabled-by-default tool should tell the user how to enable it."""
     clear_tools()
     set_tool_format("tool")
-    # Init without 'read' — it's disabled_by_default and not in the allowlist
+    # Init without 'restart' — it's disabled_by_default and not in the allowlist
     init_tools(allowlist=["shell"])
 
-    results = list(
-        execute_msg(Message("assistant", '@read(call-read): {"path": "x.txt"}'))
-    )
+    results = list(execute_msg(Message("assistant", "@restart(call-restart): {}")))
 
     assert len(results) == 1
-    assert results[0].call_id == "call-read"
+    assert results[0].call_id == "call-restart"
     assert "not available for execution" in results[0].content
-    assert "--tools +read" in results[0].content
+    assert "--tools +restart" in results[0].content
 
 
 def test_disabled_tool_hint_uses_cache_not_rediscovery(monkeypatch):
@@ -147,13 +145,11 @@ def test_disabled_tool_hint_uses_cache_not_rediscovery(monkeypatch):
 
     monkeypatch.setattr("gptme.tools._discover_tools", boom)
 
-    results = list(
-        execute_msg(Message("assistant", '@read(call-read): {"path": "x.txt"}'))
-    )
+    results = list(execute_msg(Message("assistant", "@restart(call-restart): {}")))
 
     assert len(results) == 1
-    assert results[0].call_id == "call-read"
-    assert "--tools +read" in results[0].content
+    assert results[0].call_id == "call-restart"
+    assert "--tools +restart" in results[0].content
 
 
 def test_unavailable_tool_error_pairs_when_cache_empty():
@@ -1191,7 +1187,9 @@ sample_tool = ToolSpec(
 
 def test_load_from_file():
     """Test loading a ToolSpec from a .py file."""
-    with tempfile.NamedTemporaryFile(suffix=".py", mode="w", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", suffix=".py", mode="w", delete=False
+    ) as f:
         f.write(_SAMPLE_TOOL_PY)
         f.flush()
         path = Path(f.name)
@@ -1212,7 +1210,9 @@ def test_load_from_file_not_found():
 
 def test_load_from_file_not_py():
     """Test that loading a non-.py file raises ValueError."""
-    with tempfile.NamedTemporaryFile(suffix=".txt", mode="w", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", suffix=".txt", mode="w", delete=False
+    ) as f:
         f.write("not a tool")
         path = Path(f.name)
 
@@ -1225,7 +1225,9 @@ def test_load_from_file_not_py():
 
 def test_init_tools_with_file_path():
     """Test that init_tools supports .py file paths in the allowlist."""
-    with tempfile.NamedTemporaryFile(suffix=".py", mode="w", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", suffix=".py", mode="w", delete=False
+    ) as f:
         f.write(_SAMPLE_TOOL_PY)
         f.flush()
         path = Path(f.name)
@@ -1242,7 +1244,9 @@ def test_init_tools_with_file_path():
 
 def test_init_tools_mixed_names_and_files():
     """Test init_tools with both tool names and file paths."""
-    with tempfile.NamedTemporaryFile(suffix=".py", mode="w", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", suffix=".py", mode="w", delete=False
+    ) as f:
         f.write(_SAMPLE_TOOL_PY)
         f.flush()
         path = Path(f.name)

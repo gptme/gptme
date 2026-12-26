@@ -81,11 +81,19 @@ MASKED_REASON = (
     "command with `set -o pipefail;` AND connect the check to every later "
     "publication with only `&&` (not `;`, newline or `||`)."
 )
+REWRITE_NOTE = (
+    "A pipe could hide a failed check from a later commit, push or pr create/merge, "
+    "so that pipeline was wrapped in a pipefail subshell with an explicit status check. If "
+    "any stage fails, the call ends there with its status and nothing after it runs. "
+    "That includes `grep` finding nothing and a command cut off by `head` (141): "
+    "run the check in its own call if that happens."
+)
 UNSUPPORTED_REASON = (
-    "Blocked: this command combines a pipe with a commit, push or pr create/merge "
-    "using shell syntax the guard cannot verify (background &, "
-    "grouping, subshells, substitutions, heredocs, keywords such as if/for, or "
-    "a nested shell). Split it into separate Bash calls."
+    "Blocked: a check such as a test run or linter is piped before a commit, push or "
+    "pr create/merge, so its failure can stay hidden (a pipeline exits with its last "
+    "stage's status). The command also uses shell syntax the guard cannot verify "
+    "(background &, grouping, subshells, substitutions, heredocs, keywords such as "
+    "if/for, or a nested shell). Run the check in its own Bash call and read the result."
 )
 
 
@@ -414,7 +422,16 @@ def evaluate(command: str) -> str | None:
     ):
         return UNSUPPORTED_REASON
 
-    pipefail = _pipefail_before(pipelines)
+    return MASKED_REASON if _masked(pipelines, _pipefail_before(pipelines)) else None
+
+
+def _masked(pipelines: Sequence[Pipeline], pipefail: Sequence[bool]) -> dict[int, bool]:
+    """Pipelines that hide a failure from a publication.
+
+    Maps the index to whether stopping at that failure is enough: not when the
+    publication runs in the same pipeline, next to the check.
+    """
+    found: dict[int, bool] = {}
     for idx, pipeline in enumerate(pipelines):
         if len(pipeline.stages) < 2:
             continue
@@ -426,7 +443,8 @@ def evaluate(command: str) -> str | None:
                 for g, stage in zip(gated, pipeline.stages, strict=True)
             )
         ):
-            return MASKED_REASON
+            found[idx] = False
+            continue
         producers = pipeline.stages[:-1]
         # Pipefail propagates failure, but only a pure && path makes the later
         # action depend on that status. Once a list boundary/|| is crossed,
@@ -440,5 +458,55 @@ def evaluate(command: str) -> str | None:
         if any(not _is_benign(stage) for stage in producers) and any(
             _is_gated(stage) for stage in later
         ):
-            return MASKED_REASON
-    return None
+            found[idx] = True
+    return found
+
+
+def _has_fallback(pipelines: Sequence[Pipeline], idx: int) -> bool:
+    """Whether the command itself handles a failure of pipeline *idx* with ``||``."""
+    while pipelines[idx].separator == "&&" and idx + 1 < len(pipelines):
+        idx += 1
+    return pipelines[idx].separator == "||"
+
+
+def rewrite(command: str) -> str | None:
+    """*command* with every masked check stopping the call when it fails.
+
+    Each such pipeline ``P`` becomes
+    ``{ ( set -o pipefail; P ); case $? in 0) ;; *) exit $? ;; esac; }``.
+    Unlike an ``||`` handler, this preserves errexit inside pipeline functions.
+    The braces run in the current shell,
+    so ``exit`` ends the whole call. The stages of ``P`` run in subshells anyway, so
+    the parentheses change nothing but keep ``pipefail`` from the rest, which runs as
+    written if every stage succeeds with ordinary Bash pipeline subshell behavior.
+    This opt-in API requires Bash without inherited lastpipe; the adapter cannot
+    infer a caller's shell from its input. It is not safe for zsh's parent-shell
+    final pipeline stage.
+    Calls mentioning ``lastpipe`` are not rewritten: its final stage can run in
+    the current shell, which the wrapper cannot preserve. A consumer can fail
+    after a check that passed
+    (``grep`` without a match, a check cut off by ``head``). The call then ends there,
+    with the check's output already shown: cheaper than a denial, after which the
+    check has to run again. None when more than that would change.
+    """
+    if evaluate(command) != MASKED_REASON:
+        return None
+    pipelines = split_pipelines(command, redirects=True, heredocs=True)
+    masked = _masked(pipelines, _pipefail_before(pipelines))
+    if (
+        not all(masked.values())
+        # The wrapper resets both statuses.
+        or "pipestatus" in command.lower()
+        or "lastpipe" in command.lower()
+        or any("$?" in command[slice(*pipelines[idx].span)] for idx in masked)
+        or any(_has_fallback(pipelines, idx) for idx in masked)
+        or any(any(pipelines[idx].heredoc_bodies) for idx in masked)
+    ):
+        return None
+    for idx in reversed(masked):
+        start, end = pipelines[idx].span
+        command = (
+            f"{command[:start]}{{ ( set -o pipefail; {command[start:end]} );"
+            f" case $? in 0) ;; *) exit $? ;; esac; }}{command[end:]}"
+        )
+    return command

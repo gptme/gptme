@@ -124,7 +124,7 @@ class TestMetadata:
     @pytest.mark.parametrize(
         "error_number", [errno.ENOSPC, errno.EACCES, errno.EROFS, errno.EXDEV]
     )
-    def test_patch_write_failure_is_500_not_unreadable(
+    def test_patch_write_failure_is_not_unreadable(
         self,
         client: FlaskClient,
         monkeypatch: pytest.MonkeyPatch,
@@ -148,7 +148,8 @@ class TestMetadata:
         resp = client.patch(
             f"/api/v2/conversations/{cid}/metadata", json={"starred": True}
         )
-        assert resp.status_code == 500, resp.data
+        expected = 507 if error_number == errno.ENOSPC else 500
+        assert resp.status_code == expected, resp.data
         if existing:
             assert sidecar.read_bytes() == original
         else:

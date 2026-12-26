@@ -40,3 +40,26 @@ def test_docker_exports_exclude_local_project() -> None:
     assert (
         "requirements-browser.txt" in (ROOT / "scripts" / "Dockerfile.eval").read_text()
     )
+
+
+@pytest.mark.parametrize(
+    "name", sorted(p.name for p in (ROOT / "scripts").glob("Dockerfile*"))
+)
+def test_docker_copies_no_ignored_script(name: str) -> None:
+    """scripts/ is in .dockerignore, so each script an image copies needs an exception."""
+    ignored = (ROOT / ".dockerignore").read_text().splitlines()
+    assert "scripts" in ignored
+    for line in (ROOT / "scripts" / name).read_text().splitlines():
+        if line.startswith("COPY ") and "--from=" not in line:
+            for source in line.split()[1:-1]:
+                if source.startswith("scripts/"):
+                    assert f"!{source}" in ignored, f"{name} copies ignored {source}"
+
+
+@pytest.mark.parametrize(
+    "name", ["Dockerfile", "Dockerfile.computer", "Dockerfile.selfhost"]
+)
+def test_docker_images_that_serve_bundle_the_web_ui(name: str) -> None:
+    """Without the built UI the server answers / with 503."""
+    dockerfile = (ROOT / "scripts" / name).read_text()
+    assert "COPY --from=webui-builder /app/webui/dist" in dockerfile

@@ -376,7 +376,7 @@ def check_lessons(workspace: Path, report: DoctorReport) -> None:
         lesson_dirs.insert(0, default_lessons)
 
     if not lesson_dirs:
-        report.warn("Lessons", "no lesson directories found")
+        report.warn("Lessons", f"no lesson directories found in {workspace}")
         return
 
     # Scan all lesson files (track seen files to avoid double-counting overlapping dirs)
@@ -519,6 +519,29 @@ def check_autonomous_run(workspace: Path, report: DoctorReport) -> None:
     report.warn("Run script", "no autonomous run script found")
 
 
+def check_config_approval(workspace: Path, report: DoctorReport) -> None:
+    """Warn when unattended runs would skip the workspace's own gptme.toml."""
+    from ..config.project import get_project_config
+    from ..config.trust import is_project_trusted, trust_source
+
+    try:
+        project = get_project_config(workspace)
+    except Exception as e:
+        report.warn("Config approval", f"could not read gptme.toml: {e}")
+        return
+    if project is None:
+        return
+    if is_project_trusted(trust_source(project), workspace, stored_only=True):
+        report.passed("Config approval", "gptme.toml approved for unattended runs")
+    else:
+        report.warn(
+            "Config approval",
+            "gptme.toml not fully approved: scheduled runs skip the parts you "
+            "haven't approved (context_cmd, MCP, plugins, env). Run `gptme` here "
+            "once to approve it",
+        )
+
+
 def run_doctor(workspace: Path, fix: bool = False) -> DoctorReport:
     """Run all health checks on the workspace.
 
@@ -540,6 +563,7 @@ def run_doctor(workspace: Path, fix: bool = False) -> DoctorReport:
     check_submodules(workspace, report, fix=fix)
     check_lessons(workspace, report)
     check_context_script(workspace, report)
+    check_config_approval(workspace, report)
     check_autonomous_run(workspace, report)
 
     return report

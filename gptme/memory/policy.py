@@ -82,6 +82,10 @@ class IndexPolicy:
             ),
         )
 
+    def without(self, filename: str) -> IndexPolicy:
+        """Drop a deleted entry from the selection."""
+        return replace(self, selected=tuple(f for f in self.selected if f != filename))
+
     def entries(self, entries: list[MemoryEntry]) -> list[MemoryEntry]:
         by_file = {entry.filename: entry for entry in entries}
         selected = []
