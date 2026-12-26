@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING
 
 from rich import print
 from rich.console import Console
-from rich.markup import escape
 
 from ..util.ask_execute import print_confirmation_help, print_preview
 from ..util.clipboard import copy
@@ -194,7 +193,11 @@ def _handle_response(
 
     # A typing error (or a /command) decides nothing: skipping the tool and
     # telling the model about it would be a decision the user did not make.
-    print(f"Not an answer: {escape(repr(answer))}. Type ? for the options.")
+    Console().print(
+        f"Not an answer: {answer!r}. Type ? for the options.",
+        markup=False,
+        highlight=False,
+    )
     return None
 
 
