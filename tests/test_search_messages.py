@@ -61,6 +61,16 @@ def test_a_passage_over_a_line_break_is_found(logs):
     assert (hit.before, hit.match, hit.after) == ("Dear landlord,", "", "")
 
 
+def test_a_passage_over_a_line_break_shows_the_line_it_starts_on(logs):
+    _conv(
+        logs,
+        "pasted-late",
+        ("user", "Hi there\nDear landlord,\nthe boiler is broken\nagain today."),
+    )
+    (hit,) = _search("landlord,\nthe boiler").hits
+    assert (hit.before, hit.match, hit.after) == ("Dear landlord,", "", "")
+
+
 @pytest.mark.parametrize("ascii_only", [True, False])
 @pytest.mark.parametrize(
     ("content", "query"),

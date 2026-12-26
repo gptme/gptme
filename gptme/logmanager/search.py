@@ -100,10 +100,11 @@ def _excerpt(content: str, query: str) -> tuple[str, str, str] | None:
         before = ("…" if left else "") + line[left:start]
         after = line[end:right] + ("…" if right < len(line) else "")
         return before.lstrip(), line[start:end], after.rstrip()
-    if needle in content.lower() and len(content.lower()) == len(content):
-        # A query that runs over a line break: show where it starts, unmarked.
-        first = next((line for line in content.splitlines() if line.strip()), "")
-        return first.strip()[:_EXCERPT_CHARS], "", ""
+    lowered = content.lower()
+    if len(lowered) == len(content) and (found := lowered.find(needle)) >= 0:
+        # A query that runs over a line break: show the line it starts on, unmarked.
+        begin = max(content.rfind("\n", 0, found), content.rfind("\r", 0, found)) + 1
+        return content[begin:].splitlines()[0].strip()[:_EXCERPT_CHARS], "", ""
     return None
 
 
