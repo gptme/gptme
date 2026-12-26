@@ -576,6 +576,9 @@ def main(
     # autonomous runs may still list it, so filter defensively.
     if config.chat.tools and "complete" in config.chat.tools:
         config.chat.tools = [t for t in config.chat.tools if t != "complete"]
+        config.chat._relative_tools = tuple(
+            t for t in config.chat._relative_tools if t != "complete"
+        )
 
     try:
         init(

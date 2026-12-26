@@ -288,8 +288,7 @@ def cmd_tools(ctx: CommandContext):
         tool_name = args[1]
         # A ``watch`` already loaded here came from the session, not from this
         # load (a plugin tool may require it).
-        names_before_load = {t.name for t in get_tools()}
-        watch_before_load = "watch" in names_before_load
+        watch_before_load = "watch" in {t.name for t in get_tools()}
         try:
             new_tool = load_tool(tool_name, allow_required=True)
         except ValueError as e:
@@ -349,13 +348,9 @@ def cmd_tools(ctx: CommandContext):
         # A load is an explicit replacement: freeze the resolved names so a
         # stored ``+x``/``-x`` selector cannot reappear on CLI resume.
         # Keep the existing or recovered provenance unless this load is watch
-        # itself, or a tool this load added that requires it: that makes the
-        # saved watch explicit.
-        if new_tool.name == "watch" or any(
-            "watch" in tool.requires_tools
-            for tool in get_tools()
-            if tool.name not in names_before_load
-        ):
+        # itself, or a loaded tool requires it: the concrete list names that
+        # tool, so a non-interactive resume must not drop its watch.
+        if new_tool.name == "watch" or "watch" in required:
             chat_config.implicit_watch = False
         chat_config.save()
         # Auto-naming and other later saves use the session's live ChatConfig.

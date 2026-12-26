@@ -292,6 +292,9 @@ class ChatConfig:
     # spec so a later save() does not freeze the expansion. Underscore-prefixed,
     # so to_dict() omits it. Disk ``chat.tools`` is the one store.
     _relative_tool_spec: str | None = field(default=None, repr=False, compare=False)
+    # What that spec expanded to. Once ``tools`` differs, a caller replaced it
+    # and save() writes the replacement instead of the spec.
+    _relative_tools: tuple[str, ...] = field(default=(), repr=False, compare=False)
 
     # The ``tools`` list as read from disk. An entry from it that cannot run on
     # this machine is skipped at tool init; a newly requested one is an error.
@@ -515,6 +518,7 @@ class ChatConfig:
             "_preserved",
             "_degraded",
             "_relative_tool_spec",
+            "_relative_tools",
             "_saved_tools",
             "_load_failure",
             "agent",
@@ -852,7 +856,10 @@ class ChatConfig:
         chat_config_path = self._logdir / "config.toml"
 
         config_dict = self.to_dict()
-        if self._relative_tool_spec is not None:
+        if (
+            self._relative_tool_spec is not None
+            and tuple(self.tools or ()) == self._relative_tools
+        ):
             chat = config_dict.setdefault("chat", {})
             chat["tools"] = [self._relative_tool_spec]
             chat.pop("implicit_watch", None)

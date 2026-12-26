@@ -316,6 +316,19 @@ def test_later_save_keeps_relative_spec(tmp_path):
     assert not saved.implicit_watch
 
 
+@pytest.mark.parametrize("interactive", [True, False])
+@pytest.mark.parametrize("replacement", [[], ["read"]])
+def test_save_writes_tools_a_caller_replaced(tmp_path, interactive, replacement):
+    """The selector is a hint for the unchanged expansion, not for a new list."""
+    first = _setup(tmp_path, "+read", interactive)
+    assert first.chat
+    first.chat.save()
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == ["+read"]
+    first.chat.tools = replacement
+    first.chat.save()
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == replacement
+
+
 def test_init_tools_expands_relative_selector():
     loaded = [t.name for t in init_tools(["+read"], interactive=False)]
     defaults = [t.name for t in get_toolchain(None)]
@@ -1050,4 +1063,40 @@ def test_tools_load_of_a_tool_requiring_the_implicit_watch_makes_it_explicit(tmp
 
     saved = ChatConfig.from_logdir(logdir)
     assert saved.tools == ["shell", "watch", "observer"]
+    assert not saved.implicit_watch
+
+
+def test_tools_load_keeps_a_watch_that_an_earlier_tool_requires(tmp_path):
+    """``+observer`` brought ``watch`` in before this load: a non-interactive
+    resume must not drop it from under ``observer``."""
+    logdir = tmp_path / "logs"
+    ChatConfig(_logdir=logdir, tools=["+observer"]).save()
+    manager = MagicMock()
+    manager.log.messages = [Message("user", "hello")]
+    manager.logdir = logdir
+    ctx = CommandContext(args=["load", "read"], full_args="load read", manager=manager)
+    loaded = [
+        ToolSpec(name="observer", desc="observer", requires_tools=["watch"]),
+        ToolSpec(name="watch", desc="w"),
+    ]
+    read = ToolSpec(name="read", desc="read")
+
+    def fake_load_tool(name, **kwargs):
+        loaded.append(read)
+        return read
+
+    with (
+        patch("gptme.llm.models.get_default_model", return_value=MagicMock(full="p/m")),
+        patch("gptme.commands.llm._replacement_prompt", return_value=[]),
+        patch("gptme.tools.load_tool", side_effect=fake_load_tool),
+        patch("gptme.tools.get_tools", side_effect=lambda: list(loaded)),
+        patch(
+            "gptme.tools.resolve_tool_allowlist_spec",
+            return_value=(["observer", "watch"], True),
+        ),
+    ):
+        list(cmd_tools(ctx) or [])
+
+    saved = ChatConfig.from_logdir(logdir)
+    assert saved.tools == ["observer", "watch", "read"]
     assert not saved.implicit_watch

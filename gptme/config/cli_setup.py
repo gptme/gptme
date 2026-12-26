@@ -576,6 +576,7 @@ def setup_config_from_cli(
     # Persist hint for later save() of this live object (auto-naming, etc.).
     # Underscore field is excluded from toml; disk ``tools`` remains the store.
     config.chat._relative_tool_spec = persist_relative_spec
+    config.chat._relative_tools = tuple(config.chat.tools or ())
 
     if tool_format is None and ("chat", "tool_format") in config.chat._preserved:
         # The saved format is unknown to this version. The resolved runtime
@@ -603,7 +604,7 @@ def setup_config_from_cli(
             persist_chat,
             tools=[persist_relative_spec],
             implicit_watch=False,
-            _relative_tool_spec=persist_relative_spec,
+            _relative_tool_spec=None,
         )
     try:
         persist_chat.save()
@@ -629,7 +630,10 @@ def setup_config_from_cli(
         if config.chat.implicit_watch:
             tools = [name for name in tools if name != "watch"]
         if tools != list(config.chat.tools):
-            config.chat = replace(config.chat, tools=tools)
+            # This run's own adjustment, not a caller's replacement.
+            config.chat = replace(
+                config.chat, tools=tools, _relative_tools=tuple(tools)
+            )
         logger.debug("Adjusted non-interactive tool allowlist")
     # Runtime-only: a resume that switched models via -m must append a
     # replacement system prompt, as /model does, or the persisted prompt keeps
