@@ -112,7 +112,6 @@ def test_job_kill_text_is_never_run_as_bash(command):
 @pytest.mark.parametrize(
     ("command", "use"),
     [
-        ("kill 1", "job_stop(1)"),
         ("wait 1", "job_wait(1)"),
         ("wait 1 20m", "job_wait(1, timeout='20m')"),
         ("output 1", "job_output(1)"),
@@ -136,6 +135,24 @@ def test_legacy_control_naming_a_managed_job_gets_one_pointer_then_runs(
     _, bash = _run_shell(command)
     bash.assert_called_once()
     assert bash.call_args.args[0] == command
+
+
+@pytest.mark.usefixtures("jobs_reachable")
+def test_kill_naming_a_running_job_never_signals_a_pid(monkeypatch):
+    """A repeated `kill 1` still means the job; PID 1 needs the explicit spelling."""
+    monkeypatch.setattr("gptme.tools.shell_selfkill.protected_pids", lambda: {999999})
+    job = start_background_job("sleep 30")
+
+    for _ in range(3):
+        messages, bash = _run_shell("kill 1")
+        assert "job_stop(1)" in messages[-1].content
+        assert "command kill 1" in messages[-1].content
+        assert "again" not in messages[-1].content
+        bash.assert_not_called()
+    assert job.is_running()
+
+    _, bash = _run_shell("command kill 1")
+    bash.assert_called_once()
 
 
 @pytest.mark.usefixtures("jobs_reachable")

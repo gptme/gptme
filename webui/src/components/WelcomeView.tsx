@@ -799,7 +799,7 @@ export const WelcomeView = () => {
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="rounded-full border-border/70 bg-background/70 text-xs text-muted-foreground hover:bg-background hover:text-foreground"
+                    className="rounded-full border-border/70 bg-background/70 text-xs text-muted-foreground hover:bg-background hover:text-foreground coarse:h-11"
                     onClick={() => handleInputChange(suggestion)}
                     disabled={isSubmitting}
                   >
@@ -816,7 +816,7 @@ export const WelcomeView = () => {
                     <Button
                       variant="ghost"
                       size="sm"
-                      className="rounded-full border border-transparent text-muted-foreground hover:border-border/70 hover:bg-background/70"
+                      className="rounded-full border border-transparent text-muted-foreground hover:border-border/70 hover:bg-background/70 coarse:h-11"
                     >
                       <Server className="mr-2 h-4 w-4" />
                       {activeServer?.name || 'Server'}
@@ -843,7 +843,7 @@ export const WelcomeView = () => {
                 variant="ghost"
                 size="sm"
                 onClick={() => navigate(appRoute('/history'))}
-                className="rounded-full border border-transparent text-muted-foreground hover:border-border/70 hover:bg-background/70"
+                className="rounded-full border border-transparent text-muted-foreground hover:border-border/70 hover:bg-background/70 coarse:h-11"
               >
                 <History className="mr-2 h-4 w-4" />
                 Show history

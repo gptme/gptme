@@ -2755,3 +2755,10 @@ def test_search_duckduckgo_url_encodes_query(monkeypatch):
         "https://html.duckduckgo.com/html?q=c%2B%2B+%26+python+%231%3Fa%3Db"
     )
     managed.close.assert_called_once()
+
+
+def test_browser_tool_has_available_hint():
+    from gptme.tools.browser import tool
+
+    assert tool.available_hint
+    assert "gptme[browser]" in tool.available_hint

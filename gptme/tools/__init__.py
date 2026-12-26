@@ -848,21 +848,28 @@ def unavailable_tools(
 
     A plain name that no tool has here (``todoread``, which 0.31 renamed to
     ``todo``, or a plugin tool whose plugin is not installed) is included too: it
-    is as little use to the conversation as an unavailable one. File paths, presets, hint patterns, globs and dotted MCP
-    names are left out, since they may match something that needs live discovery.
+    is as little use to the conversation as an unavailable one. So are a tool file
+    that was deleted and, once MCP servers were asked, an MCP tool that none of them
+    has. Presets, hint patterns and globs are left out.
     """
     available = get_available_tools(include_mcp=include_mcp)
     by_name = {tool.name: tool for tool in available}
     matches: dict[str, list[ToolSpec]] = {}
     unavailable: dict[str, str] = {}
     for name in names:
-        if is_tool_file_path(name) or is_hint_pattern(name):
+        if is_tool_file_path(name):
+            if not Path(name).expanduser().exists():
+                unavailable[name] = f"Tool file '{name}' does not exist anymore."
+            continue
+        if is_hint_pattern(name):
             continue
         matched = matching_allowlist_tools(name, available)
         if matched:
             matches[name] = matched
         elif _PLAIN_TOOL_NAME.fullmatch(name):
             unavailable[name] = f"Tool '{name}' is not known here."
+        elif include_mcp and "." in name and not any(c in name for c in "*?["):
+            unavailable[name] = f"No MCP server here has the tool '{name}'."
 
     skipped: set[str] = set()
     for name, matched in matches.items():

@@ -23,7 +23,10 @@ test('right-to-left text runs from right to left, code and other text do not', a
   await expect(page.locator('[data-message-index]').first()).toBeVisible();
   await page.evaluate(async (content) => {
     const { replaceLog } = await import('/src/stores/conversations.ts');
-    replaceLog('introduction', [{ role: 'assistant', content }]);
+    replaceLog('introduction', [
+      { role: 'assistant', content },
+      { role: 'user', content: 'https://example.com هو الموقع' },
+    ]);
   }, reply);
 
   const message = page.locator('[data-message-index="0"] .prose');
@@ -48,6 +51,8 @@ test('right-to-left text runs from right to left, code and other text do not', a
   for (const code of ['pre', 'p > code']) {
     expect(await direction(message.locator(code).first()), code).toBe('ltr');
   }
+  const typed = page.locator('[data-message-index="1"]').getByText('هو الموقع');
+  expect(await direction(typed), 'a typed message').toBe('rtl');
   const table = (await message.locator('table').boundingBox())!;
   const paragraph = (await german.boundingBox())!;
   expect(table.x + table.width).toBeCloseTo(paragraph.x + paragraph.width, 0);

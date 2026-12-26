@@ -240,8 +240,45 @@ def test_typed_tool_that_does_not_exist_still_errors(tmp_path):
         )
 
 
-def test_unavailable_tools_leaves_out_globs_and_mcp_names():
+def test_unavailable_tools_leaves_out_globs_and_undiscovered_mcp_names():
     from gptme.tools import unavailable_tools
 
-    saved = ("works", "offline", "todoread", "server.tool", "dis*", "read-only")
-    assert set(unavailable_tools(saved)) == {"offline", "todoread"}
+    saved = ("works", "offline", "todoread", "server.tool", "ser*.t", "read-only")
+    assert set(unavailable_tools(saved)) == {"offline", "todoread", "server.tool"}
+    # Nobody asked the MCP servers: the name may still be right.
+    assert set(unavailable_tools(saved, include_mcp=False)) == {"offline", "todoread"}
+
+
+@pytest.mark.parametrize(
+    ("gone", "reason"),
+    [
+        ("server.search", "No MCP server here has the tool 'server.search'"),
+        ("/nowhere/my_tool.py", "Tool file '/nowhere/my_tool.py' does not exist"),
+    ],
+)
+def test_resume_without_a_deleted_tool_file_or_mcp_server(
+    tmp_path, caplog, gone, reason
+):
+    logdir = tmp_path / "conversation"
+    ChatConfig(_logdir=logdir, workspace=tmp_path, tools=["works", gone]).save()
+    chat_config = ChatConfig.load_or_create(logdir)
+
+    _, tools = prepare_execution_environment(
+        workspace=tmp_path, tools=chat_config.tools, chat_config=chat_config
+    )
+
+    assert [t.name for t in tools] == ["works"]
+    assert reason in caplog.text
+    # It comes back with the file or the server.
+    chat_config.save()
+    assert ChatConfig.from_logdir(logdir).tools == ["works", gone]
+
+
+@pytest.mark.parametrize("gone", ["server.search", "/nowhere/my_tool.py"])
+def test_typed_mcp_tool_or_file_that_does_not_exist_still_errors(tmp_path, gone):
+    with pytest.raises(ValueError, match="not found|does not exist"):
+        setup_config_from_cli(
+            workspace=tmp_path,
+            logdir=tmp_path / "new",
+            tool_allowlist=f"works,{gone}",
+        )

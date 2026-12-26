@@ -256,3 +256,62 @@ def test_interrupt_ends_a_loop(tmp_path) -> None:
         assert len(ticks.read_text().split()) == count
     finally:
         shell.close()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell")
+def test_call_after_a_long_command_answers_at_once(tmp_path, monkeypatch) -> None:
+    """A command past the foreground timeout goes to the background with its
+    shell; the next call must not wait behind it, and its result still arrives."""
+    from gptme.tools import shell
+    from gptme.tools.shell import reset_background_jobs
+
+    monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "1")
+    started_in: list[str] = []
+
+    class RecordingShell(shell.ShellSession):
+        def __init__(self, cwd=None, *args, **kwargs) -> None:
+            started_in.append(str(cwd))
+            super().__init__(cwd, *args, **kwargs)
+
+    monkeypatch.setattr(shell, "ShellSession", RecordingShell)
+    (tmp_path / "sub").mkdir()
+    server = GptmeMCPServer(tool_names=["shell"], workspace=str(tmp_path))
+    server._init_tools()
+    handler = server._server.request_handlers[types.CallToolRequest]
+
+    async def call(command: str) -> str:
+        params = types.CallToolRequestParams(
+            name="shell", arguments={"command": command}
+        )
+        result = await handler(
+            types.CallToolRequest(method="tools/call", params=params)
+        )
+        return result.root.content[0].text  # type: ignore[union-attr]
+
+    async def scenario() -> None:
+        await call("cd sub && export MARK=kept")
+        promoted = await call("sleep 4; echo long-done")
+        assert "Promoted to background" in promoted
+        assert "first call to a gptme tool after the job" in promoted
+
+        following = await call('echo "$MARK in $(basename "$PWD")"')
+        assert "kept in sub" in following
+        # A sandbox is pinned to the folder a shell starts in.
+        assert started_in == [str(tmp_path)] * 2
+        assert "Promoted" not in following
+
+        deadline = time.monotonic() + 20
+        later = ""
+        while "long-done" not in later and time.monotonic() < deadline:
+            await asyncio.sleep(0.5)
+            later = await call("true")
+        assert "Background shell job #1 finished (exit code 0)" in later
+        assert "long-done" in later
+        assert "finished" not in await call("true")
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        reset_background_jobs()
+        if server._shell_session:
+            server._shell_session.close()

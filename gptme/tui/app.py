@@ -964,9 +964,41 @@ def _keep_line_breaks(tokens: list[Token]) -> list[Token]:
     return tokens
 
 
+_LIST_ITEM = re.compile(r" {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+\S")
+_FENCE = re.compile(r"\s*(`{3,}|~{3,})(.*)")
+
+
+def _end_lists(src: str) -> str:
+    """Give a line typed directly after a list its own paragraph.
+
+    Markdown reads an unindented line there as part of the last item.
+    """
+    lines: list[str] = []
+    fence = ""
+    in_list = False
+    for line in src.split("\n"):
+        if match := _FENCE.match(line):
+            mark = match.group(1)
+            if not fence:
+                fence = mark
+            elif mark.startswith(fence) and not match.group(2).strip():
+                fence = ""
+            in_list = False
+        elif not fence:
+            if _LIST_ITEM.match(line):
+                in_list = True
+            elif not line.strip():
+                in_list = False
+            elif in_list and not line[0].isspace():
+                lines.append("")
+                in_list = False
+        lines.append(line)
+    return "\n".join(lines)
+
+
 class _UserMarkdownIt(MarkdownIt):
     def parse(self, src, env=None):
-        return _keep_line_breaks(super().parse(src, env))
+        return _keep_line_breaks(super().parse(_end_lists(src), env))
 
 
 def _user_parser() -> MarkdownIt:
@@ -974,7 +1006,7 @@ def _user_parser() -> MarkdownIt:
 
 
 def _user_rich_markdown(content: str) -> RichMarkdown:
-    markdown = RichMarkdown(content)
+    markdown = RichMarkdown(_end_lists(content))
     _keep_line_breaks(markdown.parsed)
     return markdown
 

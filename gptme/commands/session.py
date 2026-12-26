@@ -221,9 +221,19 @@ def cmd_undo(ctx: CommandContext) -> None:
     arg = ctx.args[0] if ctx.args else ""
     n = int(arg) if arg.isascii() and arg.isdecimal() else 1
     from ..util import file_history
+    from ..util.content import is_message_command  # fmt: skip
 
     messages = ctx.manager.log.messages
     cut = len(messages) - n
+    # A list printed by /skills, /mcp, ... goes together with the command.
+    if (
+        0 < cut < len(messages)
+        and (messages[cut].metadata or {}).get("command_output")
+        and messages[cut - 1].role == "user"
+        and is_message_command(messages[cut - 1].content)
+    ):
+        n += 1
+        cut -= 1
     turns, partial = file_history.turns_of_tail(messages, n)
     ctx.manager.undo(n)
     # The chat loop waits for the user instead of answering what is last now.
