@@ -26,6 +26,7 @@ import subprocess
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
+from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -850,8 +851,10 @@ def _program_args(cmdline: list[str]) -> list[str]:
 
     rest = iter(cmdline[interpreter + 1 :])
     for arg in rest:
-        if re.fullmatch(r"-\w*[cem]|--eval", arg):
-            break  # inline code or a module, no script
+        if re.fullmatch(r"-\w*m", arg):
+            return [cmdline[0], *islice(rest, 1)]  # python -m gptme
+        if re.fullmatch(r"-\w*[ce]|--eval", arg):
+            break  # inline code, no script
         if arg in _INTERPRETER_VALUE_FLAGS:
             next(rest, None)
         elif not arg.startswith("-"):

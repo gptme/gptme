@@ -3274,7 +3274,8 @@ def _answer_if_still_saved(
     if isinstance(saved_at, dict):
         return saved_at
     if saved_at is None:
-        return {"status": "ok"}
+        # Its answer says whether a reply is due, so don't guess: a Retry gets it.
+        return {"error": "This command is still running"}
     try:
         log = LogManager.load(logdir, branch=branch)
     except Exception:
@@ -3384,7 +3385,7 @@ def api_conversation_post(conversation_id: str):
         if client_id and (
             answer := _answer_if_still_saved(logdir, conversation_id, client_id, branch)
         ):
-            return flask.jsonify(answer)
+            return flask.jsonify(answer), 409 if "error" in answer else 200
 
         # Current-epoch tools only: the WebUI posts the next message before
         # /step, so a tool revoked by /interrupt must not block it.
@@ -3501,6 +3502,8 @@ def api_conversation_post(conversation_id: str):
     from ..util.cost_tracker import CostTracker, session_id_for_logdir  # fmt: skip
 
     responses: list[Message] = []
+    answer = {"status": "ok"}
+    running = False
     try:
         CostTracker.ensure_session(session_id_for_logdir(log.logdir))
         if tool_allowlist is None:
@@ -3513,6 +3516,7 @@ def api_conversation_post(conversation_id: str):
                 return error
         msg = log.append(msg)
         _remember_client_id(conversation_id, client_id, branch, None)
+        running = True
         _len_after_cmd_append = len(log.log.messages)
 
         def _emit(m: Message) -> None:
@@ -3592,9 +3596,10 @@ def api_conversation_post(conversation_id: str):
                 and not (responses[-1].metadata or {}).get("command_output")
             ),
         }
-        _remember_client_id(conversation_id, client_id, branch, answer)
         return flask.jsonify(answer)
     finally:
+        if running:
+            _remember_client_id(conversation_id, client_id, branch, answer)
         command_log_lock.close()
         SessionManager.finish_command(conversation_id)
 

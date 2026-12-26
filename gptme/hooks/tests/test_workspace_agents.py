@@ -85,12 +85,16 @@ class TestDetectRuntime:
             (["python3", "-X", "utf8", "/home/bob/.local/bin/gptme"], "gptme"),
             (["/usr/bin/env", "python3", "/home/bob/.local/bin/gptme"], "gptme"),
             (["bash", "/home/bob/.local/bin/claude"], "claude-code"),
+            (["/usr/bin/python3", "-m", "gptme", "hello"], "gptme"),
+            (["/usr/bin/python3", "-m", "pytest", "/x/gptme"], None),
             (["/F/Python.app/Contents/MacOS/Python", "/x/bin/gptme"], "gptme"),
             # macOS: `ps` output split at the space in "Application Support"
             (["/U/x/Library/Application", "Support/v/bin/python", "/x/gptme"], "gptme"),
         ],
     )
-    def test_interpreter_script_is_an_agent(self, cmd: list[str], runtime: str) -> None:
+    def test_interpreter_script_is_an_agent(
+        self, cmd: list[str], runtime: str | None
+    ) -> None:
         assert detect_runtime(cmd) == runtime
 
     def test_claude_code(self) -> None:
