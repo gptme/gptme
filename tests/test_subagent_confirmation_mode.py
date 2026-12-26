@@ -3,6 +3,7 @@
 import importlib
 import shutil
 import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -913,6 +914,49 @@ def test_server_subagent_denies_out_of_workspace_read(
     assert confirm_mod.session_uses_server_read_checks() is True
 
 
+@pytest.mark.parametrize(
+    "broken",
+    [
+        "gptme.server.risk_approval.assess_tool_risk",
+        "gptme.util.workspace.current_workspace",
+        "gptme.util.workspace.get_session_workspace",
+        "import",
+    ],
+)
+def test_server_subagent_read_is_denied_when_its_check_fails(
+    monkeypatch, tmp_path, _clean_approvals, broken
+):
+    """The hook runner swallows exceptions, so the hook itself must deny."""
+    from gptme.hooks import HookType, clear_hooks, trigger_hook
+    from gptme.hooks.types import ToolExecutePreData
+    from gptme.tools import init_tools
+
+    init_tools(["read"])
+    confirm_mod = importlib.import_module("gptme.hooks.confirm")
+    inside = tmp_path / "ok.txt"
+    inside.write_text("inside")
+    monkeypatch.chdir(tmp_path)
+    clear_hooks()
+    confirm_mod.register_subagent_fail_closed_confirm(server_read_checks=True)
+
+    def denials() -> list[str]:
+        # Without a workspace, so that every lookup in the check is reached.
+        data = ToolExecutePreData(tool_use=ToolUse("read", [str(inside)], ""))
+        list(trigger_hook(HookType.TOOL_EXECUTE_PRE, data))
+        return data.denials
+
+    assert not denials()  # allowed while the check works
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("check is broken")
+
+    if broken == "import":
+        monkeypatch.setitem(sys.modules, "gptme.server.risk_approval", None)
+    else:
+        monkeypatch.setattr(broken, fail)
+    assert any("failed" in reason for reason in denials())
+
+
 @pytest.mark.slow
 def test_server_subagent_read_check_without_server_extras(tmp_path):
     """The subprocess child needs the read policy, not Flask's server runtime."""
@@ -948,8 +992,6 @@ for path, denied in ((inside, False), (outside, True)):
     assert data.denied is denied, data.denials
 assert "flask" not in sys.modules
 """
-    import sys
-
     result = subprocess.run(
         [sys.executable, "-c", code, str(tmp_path)],
         check=False,

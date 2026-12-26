@@ -560,14 +560,25 @@ def subagent_server_read_pre_hook(data: Any) -> Generator[Any, None, None]:
     if tool_use is None or tool_use.tool != "read":
         return
 
-    from ..server.risk_approval import assess_tool_risk
-    from ..util.workspace import current_workspace, get_session_workspace
+    # The hook runner logs an exception and goes on, which would let the read
+    # through unchecked: a check that fails must deny it here.
+    try:
+        from ..server.risk_approval import assess_tool_risk
+        from ..util.workspace import current_workspace, get_session_workspace
 
-    # Relative paths open in the session's live directory, which the child's
-    # shell may have moved out of the workspace.
-    cwd = current_workspace()
-    workspace = getattr(data, "workspace", None) or get_session_workspace() or cwd
-    if assess_tool_risk(tool_use, workspace, cwd=cwd) is None:
+        # Relative paths open in the session's live directory, which the child's
+        # shell may have moved out of the workspace.
+        cwd = current_workspace()
+        workspace = getattr(data, "workspace", None) or get_session_workspace() or cwd
+        allowed = assess_tool_risk(tool_use, workspace, cwd=cwd) is not None
+    except Exception:
+        logger.exception("Could not check a subagent's read; denying it")
+        data.deny(
+            "Skipped read: the check whether this read requires confirmation "
+            "failed, and subagents cannot prompt. Run it in the main session."
+        )
+        return
+    if not allowed:
         data.deny(
             "Skipped read: this read requires confirmation, and the parent "
             "server session asks the user before reading outside the "
