@@ -182,6 +182,12 @@ def test_list_and_guess_include_saved_keyless_custom_provider(tmp_path):
         ({"api_key_env": "MYGATEWAY_API_KEY"}, {"MYGATEWAY_API_KEY": "k"}, True),
         ({"api_key": "k", "api_key_env": "MYGATEWAY_API_KEY"}, {}, True),
         ({"default_model": None}, {}, False),
+        # No key setting: a server on this computer needs none, a remote one does.
+        ({}, {}, False),
+        ({}, {"MYGATEWAY_API_KEY": "k"}, True),
+        ({"base_url": "http://localhost:11434/v1"}, {}, True),
+        ({"base_url": "http://[::1]:11434/v1"}, {}, True),
+        ({"base_url": "http://192.168.1.20:11434/v1"}, {}, False),
     ],
 )
 def test_custom_provider_that_cannot_start_is_not_listed(tmp_path, extra, env, listed):
