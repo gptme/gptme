@@ -1161,3 +1161,28 @@ def test_claude_haiku_5_5_has_first_class_metadata():
     assert meta.max_output == 128_000
     assert meta.price_input == 0.1
     assert meta.price_output == 0.5
+
+
+@pytest.mark.parametrize(
+    ("name", "context", "price_input"),
+    [
+        ("gpt-5.4-mini", 400_000, 0.75),
+        ("gpt-5.4-nano", 400_000, 0.2),
+        ("gpt-5.2", 400_000, 1.75),
+        ("gpt-5.1", 400_000, 1.25),
+        ("gpt-5.3-codex", 400_000, 1.75),
+    ],
+)
+def test_openai_models_that_still_work_have_their_own_limits(
+    name, context, price_input
+):
+    """They would borrow 1M tokens from GPT-5.5, and long chats would fail."""
+    model = get_model(f"openai/{name}")
+    assert (model.context, model.price_input) == (context, price_input)
+
+
+@pytest.mark.parametrize(
+    "name", ["gpt-5", "gpt-5-nano", "o1", "o3", "o3-mini", "o4-mini"]
+)
+def test_openai_models_that_are_switched_off_are_deprecated(name):
+    assert get_model(f"openai/{name}").deprecated

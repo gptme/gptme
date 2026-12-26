@@ -17,6 +17,7 @@ from gptme.eval.agents import GPTMe
 from gptme.eval.run import execute
 from gptme.eval.suites.basic import tests
 from gptme.eval.types import EvalSpec
+from gptme.llm.models import get_recommended_model
 from gptme.prompts import prompt_gptme
 
 from .hybrid_optimizer import HybridOptimizer
@@ -64,9 +65,9 @@ class ModelNameMapper:
         if base_model.startswith("anthropic/"):
             return "claude-sonnet-5-5"
         if base_model.startswith("openai/"):
-            return "gpt-5"
+            return get_recommended_model("openai")
         if "gemini" in base_model or base_model.startswith("google/"):
-            return "google/gemini-3-pro-preview"
+            return f"google/{get_recommended_model('gemini')}"
         return ModelNameMapper.to_dspy_format(base_model)
 
 
