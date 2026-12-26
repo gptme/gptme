@@ -56,9 +56,10 @@ def _print_summary(log_manager: "LogManager") -> None:
     """Have the LLM summarize a conversation and print it."""
     from ..llm import summarize  # fmt: skip
 
-    summary = summarize(log_manager.log.messages)
+    # The model may repeat escape sequences from tool output in the conversation.
+    summary = strip_terminal_controls(summarize(log_manager.log.messages).content)
     print(
-        f"\n    Summary:\n{textwrap.indent(summary.content, '    > ', predicate=lambda _: True)}"
+        f"\n    Summary:\n{textwrap.indent(summary, '    > ', predicate=lambda _: True)}"
     )
     print()
 

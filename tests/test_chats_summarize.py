@@ -31,12 +31,13 @@ def test_summarize_uses_the_provider_in_use(conversation, command):
     """No fixed model: that needed an OpenAI key, whichever provider you use."""
     with (
         patch("gptme.init.init") as init,
-        patch("gptme.llm._summarize_helper", return_value="- a greeting"),
+        patch("gptme.llm._summarize_helper", return_value="- a \x1b[2Jgreeting"),
     ):
         result = CliRunner().invoke(main, ["chats", *command, "--summarize"])
 
     assert result.exit_code == 0, result.output
     assert init.call_args.args == (None,)
+    # Printed once, without the clear-screen sequence the model repeated.
     assert result.output.count("- a greeting") == 1
 
 
