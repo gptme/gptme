@@ -38,6 +38,12 @@ describe('renderTypedText', () => {
     expect(render('javascript:alert(1)').querySelector('a')).toBeNull();
   });
 
+  it('lets the text decide its direction, and not an address in it', () => {
+    const root = render('https://a.example هو الموقع');
+    expect((root.firstElementChild as HTMLElement).dir).toBe('auto');
+    expect(root.querySelector('a')?.dir).toBe('ltr');
+  });
+
   it('replaces what was shown before', () => {
     const root = render('first');
     renderTypedText(root, 'second', true);

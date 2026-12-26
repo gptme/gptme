@@ -17,13 +17,16 @@ function trimUrl(url: string): string {
 function appendText(root: HTMLElement, text: string) {
   if (!text) return;
   const block = document.createElement('div');
-  block.className = 'whitespace-pre-wrap [overflow-wrap:anywhere]';
+  // As in the box it was typed in, each line runs in the direction of its own text.
+  block.dir = 'auto';
+  block.className = 'whitespace-pre-wrap [overflow-wrap:anywhere] [unicode-bidi:plaintext]';
   let from = 0;
   for (const match of text.matchAll(URL_RE)) {
     const url = trimUrl(match[0]);
     block.append(text.slice(from, match.index));
     const link = document.createElement('a');
     link.href = url;
+    link.dir = 'ltr'; // so that a leading address does not decide the direction of the line
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
     link.textContent = url;

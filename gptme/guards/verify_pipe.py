@@ -9,6 +9,7 @@ pipeline exits with the status of its last stage, and shells run without
 from __future__ import annotations
 
 import re
+from bisect import bisect_left, bisect_right
 from typing import TYPE_CHECKING, Literal
 
 from .shell import Pipeline, Word, split_pipelines
@@ -67,11 +68,7 @@ _GIT_PUBLISH_RE = re.compile(r"(?<![\w.\-])(?:commit|push)(?![\w\-])")
 _GH_RE = re.compile(r"(?<![\w.\-])gh(?![\w.\-])")
 _PR_RE = re.compile(r"(?<![\w.\-])pr\s")
 _PR_PUBLISH_RE = re.compile(r"(?<![\w.\-])(?:create|merge)(?![\w\-])")
-_GIT_VARIABLE_SUBCOMMAND_RE = re.compile(
-    r"(?<![\w.\-])git"
-    r"(?:\s+(?:(?:-[Cc]|--git-dir|--work-tree|--namespace)\s+\S+"
-    r"|(?!(?:-[Cc]|--git-dir|--work-tree|--namespace)\s)-\S*))*\s+[$`]"
-)
+_GIT_WORD_END_RE = re.compile(r"(?<![\w.\-])git\Z")
 
 MASKED_REASON = (
     "Blocked: a pipeline can hide a failed verification before a later "
@@ -81,11 +78,19 @@ MASKED_REASON = (
     "command with `set -o pipefail;` AND connect the check to every later "
     "publication with only `&&` (not `;`, newline or `||`)."
 )
+REWRITE_NOTE = (
+    "A pipe could hide a failed check from a later commit, push or pr create/merge, "
+    "so that pipeline was wrapped in a pipefail subshell with an explicit status check. If "
+    "any stage fails, the call ends there with its status and nothing after it runs. "
+    "That includes `grep` finding nothing and a command cut off by `head` (141): "
+    "run the check in its own call if that happens."
+)
 UNSUPPORTED_REASON = (
-    "Blocked: this command combines a pipe with a commit, push or pr create/merge "
-    "using shell syntax the guard cannot verify (background &, "
-    "grouping, subshells, substitutions, heredocs, keywords such as if/for, or "
-    "a nested shell). Split it into separate Bash calls."
+    "Blocked: a check such as a test run or linter is piped before a commit, push or "
+    "pr create/merge, so its failure can stay hidden (a pipeline exits with its last "
+    "stage's status). The command also uses shell syntax the guard cannot verify "
+    "(background &, grouping, subshells, substitutions, heredocs, keywords such as "
+    "if/for, or a nested shell). Run the check in its own Bash call and read the result."
 )
 
 
@@ -105,20 +110,44 @@ def _may_publish(segment: str) -> bool:
         and _PR_PUBLISH_RE.search(segment, pr.end())
     ):
         return True
-    return _GIT_VARIABLE_SUBCOMMAND_RE.search(segment) is not None
+    return _has_variable_subcommand(segment)
 
 
-# The rest of the header line after `<<'EOF'` is live shell code and is kept;
-# only the body lines up to the delimiter are data.
-_QUOTED_HEREDOC_RE = re.compile(
-    r"(?P<head><<-?[ \t]*(?P<q>['\"])(?P<d>\w+)(?P=q)[^\n]*)\n.*?^[ \t]*(?P=d)[ \t]*$",
-    re.DOTALL | re.MULTILINE,
-)
+def _has_variable_subcommand(segment: str) -> bool:
+    """Whether git's subcommand, past its own options, is held in a variable.
+
+    One walk over the words: a regex restarted at every ``git`` is quadratic.
+    """
+    after_git = takes_value = False
+    for word in segment.split():
+        if takes_value:
+            takes_value = False
+            continue
+        if after_git:
+            if word.startswith(("$", "`")):
+                return True
+            takes_value = word in _GIT_VALUE_OPTIONS
+            if word.startswith("-"):
+                continue
+        after_git = _GIT_WORD_END_RE.search(word, max(0, len(word) - 4)) is not None
+    return False
+
+
+_QUOTED_HEREDOC_RE = re.compile(r"<<-?[ \t]*(?P<q>['\"])(?P<d>\w+)(?P=q)")
 # Message text handed to a data-only option: a `|` there is data. Quoted text
 # elsewhere (`bash -c '...'`, `eval "..."`) stays visible as a possible pipe.
 _DATA_OPTION_TEXT_RE = re.compile(
     r"(?<=[ \t])(?:-m|--message|--body|-b|--title|-t|--notes)(?:=|[ \t]+)"
     r"(?:'[^']*'|\"[^\"$`\\]*\")"
+)
+_COMMAND_SEPARATORS = frozenset("\n;|&")
+_CASE_RE = re.compile(r"\bcase\s")
+# The commands whose options those are. Another command, above all a shell, may
+# run the same text as code.
+_MESSAGE_COMMAND_RE = re.compile(
+    r"\s*(?:(?:[{!]|then|do|else|if|while|until|time|command|nice"
+    r"|timeout[ \t]+[\d.]+[smhd]?|env|\w+=[\w./:,@%+\-]*)[ \t]+)*"
+    r"(?:[\w.\-~]*/)*(?:git|gh)[ \t]"
 )
 
 
@@ -156,22 +185,89 @@ _HEREDOC_CODE_CONSUMERS = _NESTED_SHELLS | {
 }
 
 
-def _heredoc_data_only(match: re.Match[str]) -> str:
-    """Drop a quoted heredoc body only when it is message text for git/gh."""
-    head = match.group("head")
-    # The header line around `<<` names the consumer (`env bash`, `sudo sh -s`,
+def _is_message_heredoc(header: str) -> bool:
+    """Whether a quoted heredoc on this header line is message text for git/gh."""
+    # The line around `<<` names the consumer (`env bash`, `sudo sh -s`,
     # `source /dev/stdin`, a trailing `| bash`).
-    line_start = match.string.rfind("\n", 0, match.start()) + 1
-    line = match.string[line_start : match.start()] + head
-    words = [
+    words = {
         w.strip("'\"").rsplit("/", 1)[-1]
-        for w in re.split(r"[\s;&|()]+", line.replace("<<", " "))
-    ]
-    if _HEREDOC_DATA_CONSUMERS & set(words) and not _HEREDOC_CODE_CONSUMERS & set(
-        words
-    ):
-        return head
-    return match.group(0)
+        for w in re.split(r"[\s;&|()]+", header.replace("<<", " "))
+    }
+    return bool(_HEREDOC_DATA_CONSUMERS & words) and not (
+        _HEREDOC_CODE_CONSUMERS & words
+    )
+
+
+def _drop_message_heredocs(text: str) -> str:
+    """Remove quoted heredoc bodies that are message text for git/gh.
+
+    The rest of the header line after ``<<'EOF'`` is live shell code and is
+    kept; only the body lines up to the delimiter are data. Walks the lines with
+    an index of the delimiters, so unterminated headers do not each rescan the
+    rest of the command.
+    """
+    lines = text.split("\n")
+    ends: dict[str, list[int]] = {}
+    for number, line in enumerate(lines):
+        ends.setdefault(line.strip(" \t"), []).append(number)
+    kept: list[str] = []
+    i = 0
+    while i < len(lines):
+        header = lines[i]
+        kept.append(header)
+        i += 1
+        for match in _QUOTED_HEREDOC_RE.finditer(header):
+            numbers = ends.get(match["d"], [])
+            at = bisect_left(numbers, i)
+            if at == len(numbers):
+                continue  # unterminated: keep what follows
+            if not _is_message_heredoc(header):
+                kept.extend(lines[i : numbers[at] + 1])
+            i = numbers[at] + 1
+            break
+    return "\n".join(kept)
+
+
+def _drop_message_options(text: str) -> str:
+    """Remove the message text of git's and gh's own data options."""
+    # Strip a span only where it starts outside any quote: inside one it could
+    # swallow live code (`echo " -m '"; (a | b) && git push; echo "'"`).
+    quote_at = _quote_state_at(text)
+    if any(not quote_at[m.start()] for m in _CASE_RE.finditer(text)):
+        return text  # the `)` of a case pattern closes nothing
+    # Where the command around each position starts. After `$(...)` the text
+    # belongs to the outer command again: `eval $(x) git -m '...'` is eval's.
+    changes, starts = [0], [0]
+    outer: list[tuple[str, int]] = []
+    escaped = False
+    for i, ch in enumerate(text):
+        if escaped:
+            escaped = False  # `\;` is an argument, not the end of a command
+        elif ch == "\\" and quote_at[i] != "'":
+            escaped = True
+        elif quote_at[i]:
+            continue
+        elif ch == ")" or (ch == "`" and outer and outer[-1][0] == "`"):
+            changes.append(i + 1)
+            starts.append(outer.pop()[1] if outer else i)
+        elif ch in _COMMAND_SEPARATORS or ch in "(`":
+            if ch in "(`":
+                outer.append((ch, starts[-1]))
+            changes.append(i + 1)
+            starts.append(i + 1)
+    is_message_command: dict[int, bool] = {}
+
+    def strip(match: re.Match[str]) -> str:
+        if quote_at[match.start()]:
+            return match.group(0)
+        start = starts[bisect_right(changes, match.start()) - 1]
+        if start not in is_message_command:
+            is_message_command[start] = (
+                _MESSAGE_COMMAND_RE.match(text, start, match.start()) is not None
+            )
+        return "" if is_message_command[start] else match.group(0)
+
+    return _DATA_OPTION_TEXT_RE.sub(strip, text)
 
 
 def _has_pipe(command: str) -> bool:
@@ -180,13 +276,7 @@ def _has_pipe(command: str) -> bool:
     Quoted heredoc bodies and message text given to a data option are not a
     pipeline: ``-m 'a | b'`` or a PR body table must not trip the guard.
     """
-    text = _QUOTED_HEREDOC_RE.sub(_heredoc_data_only, command)
-    # Strip a span only where it starts outside any quote: inside one it could
-    # swallow live code (`echo " -m '"; (a | b) && git push; echo "'"`).
-    quote_at = _quote_state_at(text)
-    text = _DATA_OPTION_TEXT_RE.sub(
-        lambda m: m.group(0) if quote_at[m.start()] else "", text
-    )
+    text = _drop_message_options(_drop_message_heredocs(command))
     return re.search(r"(?<!\|)\|(?!\|)", text) is not None
 
 
@@ -414,7 +504,16 @@ def evaluate(command: str) -> str | None:
     ):
         return UNSUPPORTED_REASON
 
-    pipefail = _pipefail_before(pipelines)
+    return MASKED_REASON if _masked(pipelines, _pipefail_before(pipelines)) else None
+
+
+def _masked(pipelines: Sequence[Pipeline], pipefail: Sequence[bool]) -> dict[int, bool]:
+    """Pipelines that hide a failure from a publication.
+
+    Maps the index to whether stopping at that failure is enough: not when the
+    publication runs in the same pipeline, next to the check.
+    """
+    found: dict[int, bool] = {}
     for idx, pipeline in enumerate(pipelines):
         if len(pipeline.stages) < 2:
             continue
@@ -426,7 +525,8 @@ def evaluate(command: str) -> str | None:
                 for g, stage in zip(gated, pipeline.stages, strict=True)
             )
         ):
-            return MASKED_REASON
+            found[idx] = False
+            continue
         producers = pipeline.stages[:-1]
         # Pipefail propagates failure, but only a pure && path makes the later
         # action depend on that status. Once a list boundary/|| is crossed,
@@ -440,5 +540,55 @@ def evaluate(command: str) -> str | None:
         if any(not _is_benign(stage) for stage in producers) and any(
             _is_gated(stage) for stage in later
         ):
-            return MASKED_REASON
-    return None
+            found[idx] = True
+    return found
+
+
+def _has_fallback(pipelines: Sequence[Pipeline], idx: int) -> bool:
+    """Whether the command itself handles a failure of pipeline *idx* with ``||``."""
+    while pipelines[idx].separator == "&&" and idx + 1 < len(pipelines):
+        idx += 1
+    return pipelines[idx].separator == "||"
+
+
+def rewrite(command: str) -> str | None:
+    """*command* with every masked check stopping the call when it fails.
+
+    Each such pipeline ``P`` becomes
+    ``{ ( set -o pipefail; P ); case $? in 0) ;; *) exit $? ;; esac; }``.
+    Unlike an ``||`` handler, this preserves errexit inside pipeline functions.
+    The braces run in the current shell,
+    so ``exit`` ends the whole call. The stages of ``P`` run in subshells anyway, so
+    the parentheses change nothing but keep ``pipefail`` from the rest, which runs as
+    written if every stage succeeds with ordinary Bash pipeline subshell behavior.
+    This opt-in API requires Bash without inherited lastpipe; the adapter cannot
+    infer a caller's shell from its input. It is not safe for zsh's parent-shell
+    final pipeline stage.
+    Calls mentioning ``lastpipe`` are not rewritten: its final stage can run in
+    the current shell, which the wrapper cannot preserve. A consumer can fail
+    after a check that passed
+    (``grep`` without a match, a check cut off by ``head``). The call then ends there,
+    with the check's output already shown: cheaper than a denial, after which the
+    check has to run again. None when more than that would change.
+    """
+    if evaluate(command) != MASKED_REASON:
+        return None
+    pipelines = split_pipelines(command, redirects=True, heredocs=True)
+    masked = _masked(pipelines, _pipefail_before(pipelines))
+    if (
+        not all(masked.values())
+        # The wrapper resets both statuses.
+        or "pipestatus" in command.lower()
+        or "lastpipe" in command.lower()
+        or any("$?" in command[slice(*pipelines[idx].span)] for idx in masked)
+        or any(_has_fallback(pipelines, idx) for idx in masked)
+        or any(any(pipelines[idx].heredoc_bodies) for idx in masked)
+    ):
+        return None
+    for idx in reversed(masked):
+        start, end = pipelines[idx].span
+        command = (
+            f"{command[:start]}{{ ( set -o pipefail; {command[start:end]} );"
+            f" case $? in 0) ;; *) exit $? ;; esac; }}{command[end:]}"
+        )
+    return command
