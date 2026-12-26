@@ -245,3 +245,19 @@ def test_unavailable_tools_leaves_out_globs_and_mcp_names():
 
     saved = ("works", "offline", "todoread", "server.tool", "dis*", "read-only")
     assert set(unavailable_tools(saved)) == {"offline", "todoread"}
+
+
+def test_the_server_step_check_skips_an_unrunnable_tool_a_selector_adds(tmp_path):
+    """A saved ``+offline`` resumes on a machine without it, as the CLI does."""
+    flask = pytest.importorskip("flask")
+    from gptme.server.api_v2_common import _step_config_error
+
+    logdir = tmp_path / "conversation"
+    ChatConfig(_logdir=logdir, workspace=tmp_path, tools=["+offline"]).save()
+    chat_config = ChatConfig.load_or_create(logdir)
+    assert chat_config.tools == ["+offline"]
+
+    with flask.Flask("test").app_context():
+        assert _step_config_error(chat_config) is None
+    # The conversation's own config keeps the selector.
+    assert chat_config.tools == ["+offline"]

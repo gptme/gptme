@@ -189,6 +189,11 @@ def _step_config_error(chat_config: ChatConfig) -> tuple[flask.Response, int] | 
                 chat_config.tools, _ = resolve_tool_allowlist_spec(
                     spec, interactive=chat_config.interactive, include_mcp=False
                 )
+                # init_tools() skips a tool the selector adds that cannot run
+                # here by the names after the sign, not the raw "+x" entry.
+                chat_config._saved_tools = (
+                    tuple(spec[1:].split(",")) if spec.startswith("+") else ()
+                )
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
         if error := _unknown_tool_error(chat_config):
