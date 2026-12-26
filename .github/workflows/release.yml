@@ -412,8 +412,9 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: latest-known
           # Release jobs never restore a cache (cache-poisoning hardening).
           enable-cache: false
 
@@ -534,8 +535,9 @@ jobs:
       with:
         ref: ${{ env.TAG }}
 
-    - uses: astral-sh/setup-uv@v7
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
+        version: latest-known
         # Release jobs never restore a cache (cache-poisoning hardening).
         enable-cache: false
         # A concrete version, not '3.x': setup-uv exports UV_PYTHON verbatim,

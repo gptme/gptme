@@ -15,9 +15,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..guards.denylist import (
-    _COMMAND_SEPARATORS as _COMMAND_SEPARATORS,
-)
-from ..guards.denylist import (
     _HINT_EXPANDED_PATH as _HINT_EXPANDED_PATH,
 )
 from ..guards.denylist import (
@@ -37,6 +34,9 @@ from ..guards.denylist import (
 )
 from ..guards.denylist import (
     _INTERPRETER_PIPE_RE as _INTERPRETER_PIPE_RE,
+)
+from ..guards.denylist import (
+    _OPERATOR_CHARS as _OPERATOR_CHARS,
 )
 from ..guards.denylist import (
     _PIPE_REASON as _PIPE_REASON,
@@ -62,6 +62,7 @@ from ..guards.denylist import (
 from ..guards.denylist import (
     is_denylisted as is_denylisted,
 )
+from ..guards.secret_path import _SECRET_HOME_DIRS
 from ..util.context import md_codeblock
 from .shell_flags import (
     PERMITTED_FLAGS,
@@ -72,6 +73,7 @@ from .shell_flags import (
 from .shell_heredoc import (
     _ANSI_C,
     _COMMENT,
+    _DOUBLE,
     _SINGLE,
     _UNQUOTED,
     _blank_heredoc_bodies,
@@ -81,6 +83,7 @@ from .shell_heredoc import (
     _has_multiple_heredoc_openers,
     _is_in_quoted_region,
     _shell_context,
+    _skip_line_continuations,
 )
 
 if TYPE_CHECKING:
@@ -99,28 +102,9 @@ _SENSITIVE_PATH_PREFIXES = (
     "/boot/",
 )
 
-# Home-relative directories that contain credentials/secrets.
-# Matched against tokens starting with "~/", e.g. "~/.ssh/id_rsa".
-_SENSITIVE_HOME_DIRS = (
-    "~/.ssh",
-    "~/.aws",
-    "~/.gnupg",
-    "~/.pgp",
-    "~/.kube",
-    "~/.docker",
-    "~/.config/gcloud",
-    "~/.azure",
-    "~/.netrc",
-    "~/.npmrc",
-    "~/.pypirc",
-    "~/.git-credentials",
-    "~/.config/gh",  # gh stores oauth_token in hosts.yml without a keyring
-    "~/.config/hub",
-    "~/.cargo/credentials.toml",
-    "~/.cargo/credentials",
-    "~/.config/gptme/config.toml",
-    "~/.config/gptme/config.local.toml",
-)
+# Home-relative credential files and directories, from the secret-path guard.
+# Listing ~/.config/gptme itself is fine here: only its config files are secret.
+_SENSITIVE_HOME_DIRS = tuple(d for d in _SECRET_HOME_DIRS if d != "~/.config/gptme")
 
 # Commands that are safe to auto-approve without user confirmation
 allowlist_commands = [
@@ -441,7 +425,7 @@ def _cd_destinations(
     if not operands:
         return [Path(home)]
     target = operands[0]
-    if target == "-" or any(char in target for char in "*?[{`"):
+    if target == "-" or any(char in target for char in "*?[{`" + _UNKNOWN_VALUE):
         return None
     if target == "~" or target.startswith("~/"):
         target = home + target[1:]
@@ -678,6 +662,68 @@ def _token_is_sensitive(token: str, cwd: Path | None) -> bool:
     return False
 
 
+# Stands in a word for a parameter that only the shell can fill in.
+_UNKNOWN_VALUE = "\ue000"
+
+_PARAMETER_RE = re.compile(
+    r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)|\{(?P<braced>[A-Za-z_][A-Za-z0-9_]*)\}"
+    r"|[0-9@*#?$!-]"
+)
+
+# Allowlisted commands that never open a file their arguments name.
+_ARGUMENTS_ARE_TEXT = frozenset({"echo", "pwd", "type", "which"})
+
+
+def _mark_parameters(cmd: str) -> str:
+    """Replace each parameter that bash will expand by ``_UNKNOWN_VALUE``.
+
+    Bash fills parameters in after validation, so nobody has seen yet what a word
+    with one in it says. ``/etc$UNSET/shadow`` and ``/home/$USER/.ssh/id_rsa``
+    look harmless as text, and ``echo etc/shadow; cat /$_`` plants the path
+    itself. ``$HOME`` at the start of a word stays as written: the path checks
+    know that spelling.
+    """
+    # Bash joins continued lines first: ``$HOME\\<newline>X`` is ``$HOMEX``.
+    ctx = _shell_context(cmd)
+    joined: list[str] = []
+    i = 0
+    while i < len(cmd):
+        step = 2 if cmd[i] == "\\" and ctx[i] not in (_SINGLE, _COMMENT) else 1
+        if cmd[i : i + step] != "\\\n":
+            joined.append(cmd[i : i + step])
+        i += step
+    cmd = "".join(joined)
+
+    ctx = _shell_context(cmd)
+    out: list[str] = []
+    i = 0
+    while i < len(cmd):
+        if cmd[i] == "\\" and ctx[i] not in (_SINGLE, _COMMENT):
+            out.append(cmd[i : i + 2])
+            i += 2
+            continue
+        match = (
+            _PARAMETER_RE.match(cmd, i + 1)
+            if cmd[i] == "$" and ctx[i] in (_UNQUOTED, _DOUBLE)
+            else None
+        )
+        if match is None:
+            out.append(cmd[i])
+            i += 1
+            continue
+        start = i
+        while start and cmd[start - 1] in "\"'":
+            start -= 1
+        starts_word = not start or cmd[start - 1].isspace() or cmd[start - 1] in "=<"
+        name = match["name"] or match["braced"]
+        if name == "HOME" and starts_word:
+            out.append(cmd[i : match.end()])
+        else:
+            out.append(_UNKNOWN_VALUE)
+        i = match.end()
+    return "".join(out)
+
+
 def _has_sensitive_args(cmd: str, cwd: Path | None = None) -> bool:
     """Check whether any argument in the command targets a sensitive system path.
 
@@ -706,6 +752,10 @@ def _has_sensitive_args(cmd: str, cwd: Path | None = None) -> bool:
       (``grep -r AWS_SECRET ~``) requires confirmation. With no directory
       operand it reads the current directory, which is checked the same way.
 
+    A word that the shell still has to fill in (``/etc$UNSET/shadow``, ``$FILE``)
+    may name any path or add an option, so it requires confirmation too, see
+    :func:`_mark_parameters`.
+
     Returns True if a sensitive argument is found (approval should be denied).
     """
     # Blank heredoc bodies (stdin data) *and* headers (the << / <<- opener and
@@ -717,7 +767,7 @@ def _has_sensitive_args(cmd: str, cwd: Path | None = None) -> bool:
     # whitespace), so ``cat << - /etc/shadow`` auto-approved a genuine read;
     # regex-based blanking keeps the real path visible, so it is scanned.
     cmd_blanked = _blank_heredoc_headers(_blank_heredoc_bodies(cmd))
-    segments = _command_segments(cmd_blanked)
+    segments = _command_segments(_mark_parameters(cmd_blanked))
 
     # Every directory the shell can be in when a given segment runs. A ``cd``
     # adds its destination rather than replacing the start directory: a
@@ -726,7 +776,9 @@ def _has_sensitive_args(cmd: str, cwd: Path | None = None) -> bool:
     cwds: list[Path | None] = [cwd]
     for index, (segment, targets) in enumerate(segments):
         if any(
-            _token_is_sensitive(target, base) for target in targets for base in cwds
+            _UNKNOWN_VALUE in target or _token_is_sensitive(target, base)
+            for target in targets
+            for base in cwds
         ):
             return True
         if not segment:
@@ -757,6 +809,12 @@ def _has_sensitive_args(cmd: str, cwd: Path | None = None) -> bool:
                 candidates.append(value)
         for token in candidates:
             if any(_token_is_sensitive(token, base) for base in cwds):
+                return True
+        # Any argument, not only the ones that name a path: an unquoted value is
+        # split into words, so ``echo 'x -exec id {} +'; find . -name $_`` adds
+        # an action. ``cd`` alone does no harm, what follows it is judged below.
+        if name != "cd" and name not in _ARGUMENTS_ARE_TEXT:
+            if any(_UNKNOWN_VALUE in arg for arg in args):
                 return True
 
         if name == "cd":
@@ -906,6 +964,26 @@ def _blank_shell_comments(cmd: str) -> str:
     return "".join(chars)
 
 
+def _has_ansi_c_or_locale_string(cmd: str) -> bool:
+    """Whether ``cmd`` contains an unquoted ``$'...'`` or ``$"..."`` string.
+
+    Bash decodes ANSI-C escapes (``$'\\x2fetc'`` is ``/etc``) and strips the
+    ``$`` of a locale string before running the command, but every check in
+    :func:`is_allowlisted` reads the text as written. Rather than re-implement
+    bash's decoding, refuse auto-approval: the command falls through to the
+    normal confirmation prompt.
+    """
+    ctx = _shell_context(cmd)
+    for i, char in enumerate(cmd):
+        if ctx[i] == _ANSI_C:
+            return True
+        if char == "$" and ctx[i] == _UNQUOTED:
+            nxt = _skip_line_continuations(cmd, i + 1)
+            if cmd[nxt : nxt + 1] == '"':
+                return True
+    return False
+
+
 def is_allowlisted(cmd: str, cwd: Path | None = None) -> bool:
     """Check if a shell command is safe to auto-approve.
 
@@ -951,6 +1029,11 @@ def is_allowlisted(cmd: str, cwd: Path | None = None) -> bool:
     # File redirections with allowlisted commands can be used to write malicious content
     # Example: echo "malicious_code" > /tmp/exploit.sh
     if _has_file_redirection(cmd):
+        return False
+
+    # Every check below reads the command as written. Bash decodes $'...' and
+    # $"..." first, so a path spelled with them hides from all of them.
+    if _has_ansi_c_or_locale_string(cmd_without_heredoc_data):
         return False
 
     # P1/P4: Check for sensitive path arguments (e.g. /etc/shadow, /root/, /)
@@ -1134,7 +1217,9 @@ def check_with_shellcheck(cmd: str) -> tuple[bool, bool, str]:
 
     # Write command to temp file
 
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".sh", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".sh", delete=False
+    ) as f:
         f.write("#!/bin/bash\n")
         f.write(cmd)
         temp_path = f.name

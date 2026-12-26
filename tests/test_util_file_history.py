@@ -1,0 +1,744 @@
+"""Keeping and taking back what gptme's own file tools changed in a turn."""
+
+import errno
+import os
+import sys
+import time
+
+import pytest
+
+from gptme.logmanager import LogManager, _current_log_var
+from gptme.message import Message
+from gptme.util import file_history
+from gptme.util.file_write import write_text_preserving_original
+
+
+@pytest.fixture
+def manager(tmp_path):
+    token = _current_log_var.set(None)
+    m = LogManager([Message("user", "first")], logdir=tmp_path / "log")
+    yield m
+    _current_log_var.reset(token)
+
+
+def write(path, text):
+    write_text_preserving_original(path, text, newline="\n")
+
+
+def current_turn(manager) -> str:
+    turn = file_history.turn_id(manager)
+    assert turn is not None
+    return turn
+
+
+def test_keeps_the_version_from_before_the_turn(manager, tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_text("before\n")
+    write(f, "one\n")
+    write(f, "two\n")  # a second write in the same turn keeps nothing new
+    new = tmp_path / "new.txt"
+    write(new, "created\n")
+
+    turn = current_turn(manager)
+    found = file_history.changes(manager.logdir, turn)
+    assert found is not None
+    assert found.changed == [f.resolve()]
+    assert found.created == [new.resolve()]
+
+    done = file_history.take_back(manager.logdir, turn)
+    assert f.read_text() == "before\n"
+    assert not new.exists()
+    assert done.changed == [f.resolve()] and done.created == [new.resolve()]
+    # Taken back once: nothing left to offer.
+    assert file_history.changes(manager.logdir, turn) is None
+
+
+def test_each_turn_is_kept_separately(manager, tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_text("v0\n")
+    write(f, "v1\n")
+    first = current_turn(manager)
+    time.sleep(0.001)
+    manager.append(Message("user", "second"))
+    write(f, "v2\n")
+    second = current_turn(manager)
+    assert first != second
+
+    file_history.take_back(manager.logdir, second)
+    assert f.read_text() == "v1\n"
+
+
+def test_a_file_changed_since_is_not_overwritten_without_force(manager, tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_text("before\n")
+    write(f, "gptme\n")
+    f.write_text("mine\n")
+    turn = current_turn(manager)
+
+    found = file_history.changes(manager.logdir, turn)
+    assert found is not None and found.changed_since == [f.resolve()]
+    done = file_history.take_back(manager.logdir, turn)
+    assert done.changed_since == [f.resolve()]
+    assert f.read_text() == "mine\n"
+
+    file_history.take_back(manager.logdir, turn, force=True)
+    assert f.read_text() == "before\n"
+
+
+def test_taking_back_can_be_taken_back(manager, tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_text("before\n")
+    write(f, "after\n")
+    turn = current_turn(manager)
+    file_history.take_back(manager.logdir, turn)
+    (back,) = [
+        p.name
+        for p in (manager.logdir / file_history.HISTORY_DIR).iterdir()
+        if "-back-" in p.name
+    ]
+    file_history.take_back(manager.logdir, back)
+    assert f.read_text() == "after\n"
+
+
+def test_append_is_kept(manager, tmp_path, monkeypatch):
+    from gptme.tools.save import execute_append_impl
+
+    f = tmp_path / "a.txt"
+    f.write_text("line\n")
+    monkeypatch.chdir(tmp_path)
+    list(execute_append_impl("more\n", f))
+    file_history.take_back(manager.logdir, current_turn(manager))
+    assert f.read_text() == "line\n"
+
+
+def test_nothing_is_kept_outside_a_conversation(tmp_path):
+    token = _current_log_var.set(None)
+    try:
+        f = tmp_path / "a.txt"
+        write(f, "x\n")
+        assert f.read_text() == "x\n"
+        assert not any(tmp_path.rglob(file_history.HISTORY_DIR))
+    finally:
+        _current_log_var.reset(token)
+
+
+def test_large_files_are_named_but_not_kept(manager, tmp_path, monkeypatch):
+    monkeypatch.setattr(file_history, "MAX_FILE_BYTES", 4)
+    f = tmp_path / "big.txt"
+    f.write_text("0123456789\n")
+    write(f, "small\n")
+    turn = current_turn(manager)
+    found = file_history.changes(manager.logdir, turn)
+    assert found is not None and found.not_kept == [f.resolve()]
+    file_history.take_back(manager.logdir, turn)
+    assert f.read_text() == "small\n"
+
+
+def test_prune_drops_old_turns_but_keeps_the_newest(tmp_path):
+    history = tmp_path / file_history.HISTORY_DIR
+    for name in ("20260101T000000000000", "20260102T000000000000"):
+        (history / name).mkdir(parents=True)
+        (history / name / "manifest.json").write_text("{}")
+    old = time.time() - file_history.MAX_AGE_SECONDS - 10
+    os.utime(history / "20260101T000000000000", (old, old))
+    file_history.prune(history)
+    assert sorted(p.name for p in history.iterdir()) == ["20260102T000000000000"]
+
+
+def test_put_back_leaves_a_file_written_again_since(manager, tmp_path):
+    files = [tmp_path / name for name in ("a.txt", "b.txt")]
+    for f in files:
+        f.write_text("before\n")
+        write(f, "after\n")
+    turn = current_turn(manager)
+    file_history.take_back(manager.logdir, turn)
+    write(files[0], "newer\n")  # still the same turn
+
+    done = file_history.put_back(manager.logdir, turn, force=True)
+    assert done.changed == [files[1].resolve()] and not done.changed_since
+    assert [f.read_text() for f in files] == ["newer\n", "after\n"]
+    found = file_history.changes(manager.logdir, turn)
+    assert found and len(found.changed) == 2 and not found.changed_since
+    history = manager.logdir / file_history.HISTORY_DIR
+    assert [p.name for p in history.iterdir()] == [turn]
+
+
+def test_what_a_take_back_replaced_goes_only_with_its_turn(
+    manager, tmp_path, monkeypatch
+):
+    files = [tmp_path / name for name in ("a.txt", "b.txt")]
+    for f in files:
+        f.write_text("before\n" * 100)
+        write(f, "after\n" * 100)
+    files[1].write_text("mine\n" * 100)
+    turn = current_turn(manager)
+    # A later turn, so that size alone could drop this one's directories.
+    later = tmp_path / "log" / file_history.HISTORY_DIR / "29990101T000000000000"
+    later.mkdir()
+    monkeypatch.setattr(file_history, "MAX_CONVERSATION_BYTES", 1000)
+
+    file_history.take_back(tmp_path / "log", turn)  # a.txt only: b.txt was changed
+    file_history.take_back(tmp_path / "log", turn, force=True)  # then b.txt
+    done = file_history.put_back(tmp_path / "log", turn)
+    assert len(done.changed) == 2
+    assert files[0].read_text() == "after\n" * 100
+    assert files[1].read_text() == "mine\n" * 100
+
+    file_history.prune(later.parent)
+    assert [p.name for p in later.parent.iterdir()] == [later.name]
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+@pytest.mark.timeout(20)
+def test_a_pipe_in_place_of_the_file_does_not_hang(manager, tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_text("before\n")
+    write(f, "after\n")
+    f.unlink()
+    os.mkfifo(f)
+    turn = current_turn(manager)
+    found = file_history.changes(tmp_path / "log", turn)
+    assert found and found.changed_since == [f.resolve()]
+    assert file_history.take_back(tmp_path / "log", turn, force=True).failed == [
+        f.resolve()
+    ]
+
+
+def test_undo_names_the_files_without_a_terminal(
+    manager, tmp_path, capsys, monkeypatch
+):
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    f = tmp_path / "a.txt"
+    f.write_text("before\n")
+    write(f, "after\n")
+    manager.append(Message("assistant", "Done."))
+    cmd_undo(CommandContext(args=["2"], full_args="2", manager=manager))
+    out = capsys.readouterr().out
+    assert str(f.resolve()) in out
+    assert "were not taken back" in out
+    assert "takes it back" not in out  # the whole turn went: no /undo N hint
+    assert f.read_text() == "after\n"
+
+
+def test_undo_names_commands_that_may_have_changed_files(manager, capsys, monkeypatch):
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    manager.append(Message("assistant", "```shell\nsed -i s/a/b/ notes.txt\n```"))
+    manager.append(Message("assistant", "```shell\nls\n```"))
+    cmd_undo(CommandContext(args=["3"], full_args="3", manager=manager))
+    out = capsys.readouterr().out
+    assert "sed -i s/a/b/ notes.txt" in out
+    assert out.count("may have changed files") == 1
+
+
+def test_undo_of_part_of_a_turn_leaves_its_files(
+    manager, tmp_path, capsys, monkeypatch
+):
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    asked: list[str] = []
+
+    def answer(question):
+        asked.append(question)
+        return "y"
+
+    monkeypatch.setattr("gptme.util.prompt.prompt_alert", answer)
+    f = tmp_path / "a.txt"
+    f.write_text("before\n")
+    manager.append(Message("assistant", "saving"))
+    write(f, "after\n")
+    manager.append(Message("system", "Saved"))
+    cmd_undo(CommandContext(args=[], full_args="", manager=manager))
+    assert f.read_text() == "after\n"
+    assert not asked
+    assert "/undo 2 takes it back" in capsys.readouterr().out
+
+
+def test_a_failed_write_leaves_no_record(manager, tmp_path, monkeypatch):
+    import gptme.util.file_write as fw
+
+    def fail(*args, **kwargs):
+        raise ValueError("refused")
+
+    monkeypatch.setattr(fw, "_write_text_preserving_original", fail)
+    f = tmp_path / "a.txt"
+    f.write_text("before\n")
+    with pytest.raises(ValueError, match="refused"):
+        write(f, "after\n")
+    turn = current_turn(manager)
+    assert turn is not None
+    assert file_history.changes(manager.logdir, turn) is None
+
+
+def test_a_failed_append_keeps_the_earlier_bytes(manager, tmp_path, monkeypatch):
+    from gptme.tools.save import execute_append_impl
+
+    f = tmp_path / "a.txt"
+    f.write_text("line\n")
+    real_open = open
+
+    class _FullDisk:
+        """A disk that fills up after the first bytes reach the file."""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def write(self, content):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    def open_and_fail(path, *args, **kwargs):
+        # Append is not staged like a whole-file write: the bytes stay behind.
+        with real_open(path, "ab") as fh:
+            fh.write(b"par")
+        return _FullDisk()
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("gptme.tools.save.open", open_and_fail, raising=False)
+    with pytest.raises(OSError, match="No space left"):
+        list(execute_append_impl("more\n", f))
+    monkeypatch.undo()
+
+    assert f.read_text() == "line\npar"
+    turn = current_turn(manager)
+    found = file_history.changes(manager.logdir, turn)
+    assert found is not None
+    # gptme wrote part of it, so taking it back asks before overwriting.
+    assert found.changed_since == [f.resolve()]
+    file_history.take_back(manager.logdir, turn, force=True)
+    assert f.read_text() == "line\n"
+
+
+def test_undo_names_commands_in_the_removed_part_of_a_turn(
+    manager, capsys, monkeypatch
+):
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    manager.append(Message("assistant", "```shell\nsed -i s/a/b/ kept.txt\n```"))
+    manager.append(Message("assistant", "```shell\ntouch removed.txt\n```"))
+    manager.append(Message("user", "next"))
+    manager.append(Message("assistant", "ok"))
+    # Removes the second command, the "next" message and its answer; the turn
+    # stays because its first command is still in the conversation.
+    cmd_undo(CommandContext(args=["3"], full_args="3", manager=manager))
+    out = capsys.readouterr().out
+    named = [line for line in out.splitlines() if "may have changed files" in line]
+    assert named == [
+        "Not taken back, this command may have changed files: touch removed.txt"
+    ]
+
+
+def test_undo_prints_no_escape_sequence_of_the_model(
+    manager, tmp_path, capsys, monkeypatch
+):
+    """Commands and file names in the notes are the model's: they must not drive the
+    terminal, nor add a line that looks like gptme's own."""
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    clipboard = "\x1b]52;c;cm0gLXJmIH4=\x07"
+    write(tmp_path / f"a{clipboard}\nTook back 9 file(s).", "x\n")
+    manager.append(Message("assistant", f"```shell\ntouch b{clipboard}\n```"))
+    manager.append(Message("system", f"[/b] {clipboard}"))
+    capsys.readouterr()
+    cmd_undo(CommandContext(args=["3"], full_args="3", manager=manager))
+    out = capsys.readouterr().out
+    assert "  system: [/b] " in out  # not read as markup either
+    assert "may have changed files: touch b\\x1b]52" in out
+    assert "a\\x1b]52;c;cm0gLXJmIH4=\\x07\\x0aTook back 9" in out
+    assert "\x1b" not in out and "\x07" not in out
+
+    def fail(logdir, turn):
+        raise ValueError(f"bad record {clipboard}")
+
+    monkeypatch.setattr(file_history, "changes", fail)
+    manager.append(Message("user", "again"))
+    capsys.readouterr()
+    cmd_undo(CommandContext(args=[], full_args="", manager=manager))
+    assert "bad record \\x1b]52" in capsys.readouterr().out
+
+
+def test_turns_of_tail_cuts_only_the_turn_it_enters():
+    u1, a1, u2, a2 = (
+        Message("user", "one"),
+        Message("assistant", "a"),
+        Message("user", "two"),
+        Message("assistant", "b"),
+    )
+    t1, t2 = (m.timestamp.strftime("%Y%m%dT%H%M%S%f") for m in (u1, u2))
+    msgs = [u1, a1, u2, a2]
+    assert file_history.turns_of_tail(msgs, 2) == ([t2], None)
+    assert file_history.turns_of_tail(msgs, 1) == ([], (t2, 2))
+    assert file_history.turns_of_tail(msgs, 3) == ([t2], (t1, 4))
+
+
+def test_take_back_restores_the_exact_bytes(manager, tmp_path):
+    f = tmp_path / "latin1.txt"
+    original = "Grüße\r\nzweite\r\n".encode("latin-1")
+    f.write_bytes(original)
+    write(f, "replaced\n")
+    file_history.take_back(manager.logdir, current_turn(manager))
+    assert f.read_bytes() == original
+
+
+def test_a_file_that_cannot_be_written_back_is_reported(manager, tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_text("before\n")
+    write(f, "after\n")
+    os.link(f, tmp_path / "alias.txt")  # hard links are refused on Linux
+    done = file_history.take_back(manager.logdir, current_turn(manager))
+    if os.name == "posix" and sys.platform != "darwin":
+        assert done.failed == [f.resolve()]
+        assert f.read_text() == "after\n"
+        history = manager.logdir / file_history.HISTORY_DIR
+        assert [p.name for p in history.iterdir()] == [current_turn(manager)]
+
+
+def test_a_fork_copies_no_file_history(manager, tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "gptme.logmanager.manager.get_logs_dir", lambda: tmp_path / "logs"
+    )
+    f = tmp_path / "a.txt"
+    write(f, "x\n")
+    assert (manager.logdir / file_history.HISTORY_DIR).exists()
+    manager.fork("forked")
+    assert not (tmp_path / "logs" / "forked" / file_history.HISTORY_DIR).exists()
+
+
+def test_the_turn_survives_a_restart(manager, tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_text("before\n")
+    write(f, "after\n")
+    manager.write()
+    reloaded = LogManager.load(manager.logdir, lock=False)
+    turn = file_history.turn_id(reloaded)
+    assert turn == current_turn(manager)
+    assert file_history.changes(reloaded.logdir, turn) is not None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_a_link_stays_a_link(manager, tmp_path):
+    target = tmp_path / "target.txt"
+    target.write_text("before\n")
+    link = tmp_path / "link.txt"
+    link.symlink_to(target)
+    write(link, "after\n")
+    file_history.take_back(manager.logdir, current_turn(manager))
+    assert link.is_symlink()
+    assert target.read_text() == "before\n"
+
+
+def test_a_native_tool_call_names_its_command(manager):
+    from gptme.tools.base import get_tool_format, set_tool_format
+
+    before = get_tool_format()
+    set_tool_format("tool")
+    try:
+        manager.append(
+            Message("assistant", '@shell(c1): {"command": "sed -i s/a/b/ notes.txt"}')
+        )
+        manager.append(Message("assistant", '@ipython(c2): {"code": "open(1)"}'))
+        turn = current_turn(manager)
+        assert file_history.commands_in_turn(manager.log.messages, turn) == [
+            "sed -i s/a/b/ notes.txt",
+            "open(1)",
+        ]
+    finally:
+        set_tool_format(before)
+
+
+def test_a_write_after_taking_back_is_kept_again(manager, tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_text("before\n")
+    write(f, "one\n")
+    turn = current_turn(manager)
+    file_history.take_back(manager.logdir, turn)
+    write(f, "two\n")  # the same turn goes on
+
+    found = file_history.changes(manager.logdir, turn)
+    assert found is not None and found.changed == [f.resolve()]
+    file_history.take_back(manager.logdir, turn)
+    assert f.read_text() == "before\n"
+
+
+def test_one_unreadable_file_loses_no_records(manager, tmp_path):
+    first, second, third = (tmp_path / n for n in ("a.txt", "b.txt", "c.txt"))
+    for f in (first, second, third):
+        f.write_text("before\n")
+        write(f, "after\n")
+    second.unlink()
+    second.mkdir()  # reading it now fails
+    turn = current_turn(manager)
+
+    done = file_history.take_back(manager.logdir, turn)
+    assert done.failed == [second.resolve()]
+    assert done.changed == [first.resolve(), third.resolve()]
+    history = manager.logdir / file_history.HISTORY_DIR
+    back = next(p.name for p in history.iterdir() if "-back-" in p.name)
+    assert file_history.take_back(manager.logdir, back).changed == done.changed
+    assert first.read_text() == "after\n"
+
+
+def test_the_size_limit_holds_within_a_turn(manager, tmp_path, monkeypatch):
+    monkeypatch.setattr(file_history, "MAX_CONVERSATION_BYTES", 3000)
+    old, big = tmp_path / "old.txt", tmp_path / "big.txt"
+    small = tmp_path / "small.txt"
+    old.write_text("o" * 2000)
+    write(old, "x")
+    first = current_turn(manager)
+    time.sleep(0.001)
+    manager.append(Message("user", "second"))
+    small.write_text("s")
+    big.write_text("b" * 2000)
+    write(small, "x")
+    write(big, "x")  # the second file of the turn goes over the limit
+
+    history = manager.logdir / file_history.HISTORY_DIR
+    assert [p.name for p in history.iterdir()] == [current_turn(manager)]
+    assert first != current_turn(manager)
+
+
+def test_taking_back_an_old_turn_keeps_what_it_left_alone(manager, tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_text("before\n")
+    write(f, "gptme\n")
+    f.write_text("mine\n")
+    turn = current_turn(manager)
+    old = time.time() - file_history.MAX_AGE_SECONDS - 10
+    os.utime(manager.logdir / file_history.HISTORY_DIR / turn, (old, old))
+
+    file_history.take_back(manager.logdir, turn)  # skips it, so asks
+    file_history.take_back(manager.logdir, turn, force=True)
+    assert f.read_text() == "before\n"
+
+
+@pytest.mark.parametrize("server", [False, True])
+def test_undo_asks_in_a_terminal_but_never_on_the_servers(
+    manager, tmp_path, monkeypatch, server
+):
+    from gptme.commands.session import _offer_take_back
+    from gptme.config import trust
+
+    file = tmp_path / "a.txt"
+    file.write_text("before\n")
+    write_text_preserving_original(file, "after\n", newline="\n")
+    asked: list[str] = []
+
+    def answer(question: str) -> str:
+        asked.append(question)
+        return "y"
+
+    monkeypatch.setattr("gptme.util.prompt.prompt_alert", answer)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(trust, "_prompts_disabled", False)
+    if server:
+        trust.disable_prompts()
+
+    _offer_take_back(manager.logdir, current_turn(manager))
+
+    assert len(asked) == (0 if server else 1)
+    assert file.read_text() == ("after\n" if server else "before\n")
+
+
+def test_undoing_several_turns_offers_each_despite_the_age_limit(
+    manager, tmp_path, monkeypatch
+):
+    # A conversation resumed after two weeks: taking back the newer turn made
+    # room by dropping the older one before it was offered.
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
+    from gptme.config import trust
+
+    a, b = tmp_path / "a.txt", tmp_path / "b.txt"
+    a.write_text("a0\n")
+    b.write_text("b0\n")
+    write(a, "a1\n")
+    manager.append(Message("user", "second"))
+    write(b, "b1\n")
+    history = manager.logdir / file_history.HISTORY_DIR
+    old = time.time() - file_history.MAX_AGE_SECONDS - 10
+    for turn_dir in history.iterdir():
+        os.utime(turn_dir, (old, old))
+    monkeypatch.setattr("gptme.util.prompt.prompt_alert", lambda _: "y")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(trust, "_prompts_disabled", False)
+
+    cmd_undo(CommandContext(args=["2"], full_args="2", manager=manager))
+
+    assert (a.read_text(), b.read_text()) == ("a0\n", "b0\n")
+
+
+def test_undo_with_equal_timestamps_names_only_the_removed_commands(
+    manager, capsys, monkeypatch
+):
+    # Old conversations have no timestamps: every message gets the file's.
+    from datetime import datetime, timezone
+
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    same = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    for name in ("one", "two", "three"):
+        manager.append(Message("user", name, timestamp=same))
+        manager.append(
+            Message("assistant", f"```shell\ntouch {name}.txt\n```", timestamp=same)
+        )
+    cmd_undo(CommandContext(args=["4"], full_args="4", manager=manager))
+    out = capsys.readouterr().out
+    named = [ln.split(": ")[1] for ln in out.splitlines() if "may have" in ln]
+    assert named == ["touch two.txt", "touch three.txt"]
+
+
+def test_ctrl_c_at_the_question_means_no_and_the_next_turn_is_still_offered(
+    manager, tmp_path, monkeypatch, capsys
+):
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
+    from gptme.config import trust
+
+    a, b = tmp_path / "a.txt", tmp_path / "b.txt"
+    write(a, "a1\n")
+    manager.append(Message("user", "second"))
+    write(b, "b1\n")
+    answers = iter([KeyboardInterrupt, "y"])
+
+    def answer(_question):
+        reply = next(answers)
+        if reply is KeyboardInterrupt:
+            raise KeyboardInterrupt
+        return reply
+
+    monkeypatch.setattr("gptme.util.prompt.prompt_alert", answer)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(trust, "_prompts_disabled", False)
+
+    cmd_undo(CommandContext(args=["2"], full_args="2", manager=manager))
+
+    assert b.exists()  # the newer turn: Ctrl-C keeps it
+    assert not a.exists()
+    assert "Took back 1 file(s)." in capsys.readouterr().out
+
+
+def test_an_edit_between_two_writes_is_not_overwritten_without_force(manager, tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_text("v0\n")
+    write(f, "v1\n")
+    f.write_text("v1 and mine\n")  # the person, in their editor
+    write(f, "v1 and mine, v2\n")
+    turn = current_turn(manager)
+    found = file_history.changes(manager.logdir, turn)
+    assert found is not None and found.changed_since == [f.resolve()]
+    assert file_history.take_back(manager.logdir, turn).changed_since == [f.resolve()]
+    assert f.read_text() == "v1 and mine, v2\n"
+    file_history.take_back(manager.logdir, turn, force=True)
+    assert f.read_text() == "v0\n"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
+def test_a_deleted_file_comes_back_with_its_permissions(manager, tmp_path):
+    private, script = tmp_path / "secret.txt", tmp_path / "run.sh"
+    for f, mode in ((private, 0o600), (script, 0o755)):
+        f.write_text("before\n")
+        f.chmod(mode)
+        write(f, "after\n")
+        f.unlink()
+    file_history.take_back(manager.logdir, current_turn(manager), force=True)
+    assert private.read_text() == script.read_text() == "before\n"
+    assert private.stat().st_mode & 0o777 == 0o600
+    assert script.stat().st_mode & 0o777 == 0o755
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+@pytest.mark.timeout(20)
+def test_a_file_replaced_by_a_pipe_does_not_hang(manager, tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_text("before\n")
+    write(f, "after\n")
+    f.unlink()
+    os.mkfifo(f)
+    turn = current_turn(manager)
+    found = file_history.changes(manager.logdir, turn)
+    assert found is not None and found.changed_since == [f.resolve()]
+    assert file_history.take_back(manager.logdir, turn, force=True).failed
+
+
+@pytest.mark.parametrize(
+    ("command", "named"),
+    [
+        ("find . -name '*.tmp' -delete", True),
+        ("python build.py", True),
+        ("ls -la", False),
+        ("git status", False),
+        ("git status; rm a.txt", True),
+        ("git diff --output=a.txt", True),
+        ("git checkout -- a.txt", True),
+        ("cat a.txt | grep x", False),
+    ],
+)
+def test_only_commands_known_to_read_go_unnamed(command, named):
+    messages = [
+        Message("user", "go"),
+        Message("assistant", f"```shell\n{command}\n```"),
+    ]
+    turn = messages[0].timestamp.strftime("%Y%m%dT%H%M%S%f")
+    assert bool(file_history.commands_in_turn(messages, turn)) is named
+
+
+def test_an_unreadable_record_does_not_hide_the_other_turns(
+    manager, tmp_path, monkeypatch, capsys
+):
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    write(tmp_path / "older.txt", "x\n")
+    manager.append(Message("user", "second"))
+    write(tmp_path / "newer.txt", "x\n")
+    record = manager.logdir / file_history.HISTORY_DIR / current_turn(manager)
+    (record / "manifest.json").write_text("{ broken")
+    cmd_undo(CommandContext(args=["2"], full_args="2", manager=manager))
+    out = capsys.readouterr().out
+    assert "Could not take back all files of that turn" in out
+    assert "older.txt" in out
+
+
+def test_take_back_that_cannot_save_its_record_leaves_the_file_alone(
+    manager, tmp_path, monkeypatch
+):
+    """A full disk for the records must not leave a changed file with no way back."""
+    f = tmp_path / "a.txt"
+    f.write_text("before\n")
+    write(f, "after\n")
+    turn = current_turn(manager)
+    real_save = file_history._save
+
+    def full_disk(turn_dir, manifest):
+        if "-back-" in turn_dir.name:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        real_save(turn_dir, manifest)
+
+    monkeypatch.setattr(file_history, "_save", full_disk)
+    done = file_history.take_back(manager.logdir, turn)
+    monkeypatch.setattr(file_history, "_save", real_save)
+
+    assert done.failed == [f.resolve()]
+    assert f.read_text() == "after\n"
+    found = file_history.changes(manager.logdir, turn)
+    assert found is not None and found.changed == [f.resolve()]  # still offered
+    history = manager.logdir / file_history.HISTORY_DIR
+    assert [p.name for p in history.iterdir()] == [turn]  # no stray copy
+    assert file_history.take_back(manager.logdir, turn).changed == [f.resolve()]
+    assert f.read_text() == "before\n"

@@ -26,7 +26,7 @@ syntax.
 ### Low-stakes answer
 
 ```bash
-gptme --tools "" \
+gptme --tools none \
   "Explain the difference between a process and a thread in five bullets."
 ```
 
@@ -37,7 +37,7 @@ production behavior, it is no longer low-stakes: ask for evidence and verify it.
 ### Research
 
 ```bash
-gptme --tools "browser,rag,chats,read" \
+gptme --tools "browser,chats,read" \
   "Compare three maintained Python task queues. Cite primary sources, state the tradeoffs, and save nothing. Use the browser only to read and search; do not interact with pages."
 ```
 

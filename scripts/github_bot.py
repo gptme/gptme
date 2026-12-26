@@ -42,6 +42,7 @@ Usage:
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -114,7 +115,7 @@ def run_command(
 
 def parse_event_from_file(event_path: str) -> GitHubEvent:
     """Parse GitHub event from webhook JSON file."""
-    with open(event_path) as f:
+    with open(event_path, encoding="utf-8") as f:
         event = json.load(f)
 
     issue = event.get("issue", {})
@@ -132,7 +133,7 @@ def parse_event_from_file(event_path: str) -> GitHubEvent:
 
 def parse_label_event_from_file(event_path: str) -> GitHubEvent:
     """Parse GitHub label event from webhook JSON file (for resolve mode)."""
-    with open(event_path) as f:
+    with open(event_path, encoding="utf-8") as f:
         event = json.load(f)
 
     issue = event.get("issue", {})
@@ -236,10 +237,62 @@ def post_resolve_failure_comment(
     set_github_env("GPTME_BOT_HANDLED_FAILURE", "1")
 
 
+def post_pr_create_failure(
+    repository: str, issue_number: int, branch_name: str, error: str
+) -> None:
+    """Tell the user where the pushed changes are when `gh pr create` fails."""
+    server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+    message = (
+        f"The changes are pushed to `{branch_name}`, but I could not open the pull "
+        f"request. Open it here: {server}/{repository}/compare/{branch_name}?expand=1"
+    )
+    if "not permitted to create" in error:
+        message += (
+            "\n\nTo let the bot open pull requests, turn on *Settings → Actions → "
+            "General → Allow GitHub Actions to create and approve pull requests*."
+        )
+    run_command(
+        [
+            "gh",
+            "issue",
+            "comment",
+            str(issue_number),
+            "--repo",
+            repository,
+            "--body",
+            message,
+        ]
+    )
+    set_github_env("GPTME_BOT_HANDLED_FAILURE", "1")
+
+
 def check_allowlist(author: str, allowlist: str) -> bool:
     """Check if the comment author is on the allowlist."""
     allowed_users = [u.strip() for u in allowlist.split(",")]
     return author in allowed_users
+
+
+def post_not_allowed_comment(
+    repository: str, issue_number: int, author: str, dry_run: bool = False
+) -> None:
+    """Say why nothing ran, instead of the action's generic apology."""
+    if dry_run:
+        print(f"[DRY RUN] Would post not-allowed comment on issue {issue_number}")
+        return
+    run_command(
+        [
+            "gh",
+            "issue",
+            "comment",
+            str(issue_number),
+            "--repo",
+            repository,
+            "--body",
+            f"`{author}` is not on this bot's `allowlist`, so nothing was run. "
+            "The list is set in the workflow file.",
+        ]
+    )
+    set_github_env("GPTME_BOT_HANDLED_FAILURE", "1")
 
 
 def react_to_comment(
@@ -341,28 +394,55 @@ def get_context(
     # Write context files
     for name, content in context.items():
         path = Path(ctx_dir) / f"gh-{name}.md"
-        path.write_text(content)
+        path.write_text(content, encoding="utf-8")
 
     return {"dir": ctx_dir, **context}
 
 
 def determine_action_type(command: str, model: str) -> str:
-    """Determine if the command requires changes or just a response."""
+    """Determine if the command requires changes or just a response.
+
+    Only the model's reply is read: gptme's normal output repeats the prompt,
+    which contains both answers.
+    """
     result = run_command(
         [
             "gptme",
             "--non-interactive",
             "--model",
             model,
+            "--tools",
+            "none",
+            "--stop-on-answer",
+            "--output-format",
+            "json",
             f"Determine if this command requires changes to be made or just a response. Respond with ONLY 'make_changes' or 'respond'. Command: {command}",
         ],
         capture=True,
     )
 
-    output = result.stdout.lower()
-    if "make_changes" in output:
-        return "make_changes"
-    return "respond"
+    # Thinking may name both, and so may a reason after the answer. The answer is
+    # the first one outside the thinking, as a whole word ("corresponding").
+    answer = re.sub(
+        r"<think[^>]*>.*?</think[^>]*>",
+        "",
+        first_assistant_message(result.stdout).lower(),
+        flags=re.DOTALL,
+    )
+    named = re.search(r"\b(?:make_changes|respond)\b", answer)
+    return named[0] if named else "respond"
+
+
+def first_assistant_message(output: str) -> str:
+    """Return the first assistant message of `gptme --output-format json`."""
+    for line in output.splitlines():
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(message, dict) and message.get("role") == "assistant":
+            return str(message.get("content", ""))
+    return ""
 
 
 def run_gptme(
@@ -376,7 +456,8 @@ def run_gptme(
     """Run gptme with the given command and context."""
     # Build the context file list
     context_files = list(Path(context_dir).glob("gh-*.md"))
-    context_args = [str(f) for f in context_files]
+    # `@` attaches a file. gptme ignores it inside tags such as <system>...</system>.
+    context_args = [f"@{f}" for f in context_files]
 
     cmd = [
         "gptme",
@@ -384,16 +465,16 @@ def run_gptme(
         "--model",
         model,
         command,
-        "<system>",
         "The project has been cloned to the current directory.",
         "Here is the context:",
         *context_args,
-        "</system>",
     ]
     if write_response:
+        # outside the workspace, so it is never committed and never stale
+        response_file = Path(context_dir) / "response.md"
         cmd += [
             "-",
-            "Write the response to 'response.md', it will be posted as a comment.",
+            f"Write the response to '{response_file}', it will be posted as a comment.",
         ]
 
     try:
@@ -410,16 +491,18 @@ def run_gptme(
 
 
 def post_response(
-    repository: str, issue_number: int, workspace: str, dry_run: bool = False
+    repository: str, issue_number: int, response_dir: str, dry_run: bool = False
 ) -> None:
     """Post the response.md as a comment."""
-    response_file = Path(workspace) / "response.md"
+    response_file = Path(response_dir) / "response.md"
     if not response_file.exists():
         print("No response.md generated")
         return
 
     if dry_run:
-        print(f"[DRY RUN] Would post response:\n{response_file.read_text()}")
+        print(
+            f"[DRY RUN] Would post response:\n{response_file.read_text(encoding='utf-8')}"
+        )
         return
 
     run_command(
@@ -436,6 +519,97 @@ def post_response(
     )
 
 
+def get_default_branch(repository: str) -> str | None:
+    """Return the repository's default branch name, or None if unavailable."""
+    result = run_command(
+        ["git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+        check=False,
+        capture=True,
+    )
+    if result.returncode == 0:
+        ref = str(result.stdout).strip()
+        if ref.startswith("origin/"):
+            return ref.removeprefix("origin/")
+        if ref:
+            return ref
+
+    result = run_command(
+        [
+            "gh",
+            "repo",
+            "view",
+            repository,
+            "--json",
+            "defaultBranchRef",
+            "-q",
+            ".defaultBranchRef.name",
+        ],
+        check=False,
+        capture=True,
+    )
+    if result.returncode == 0:
+        default_name = str(result.stdout).strip()
+        if default_name:
+            return default_name
+    return None
+
+
+def _is_protected_default_branch(branch_name: str, repository: str) -> bool:
+    default_branch = get_default_branch(repository)
+    if default_branch is not None:
+        return branch_name == default_branch
+    return branch_name in {"main", "master"}
+
+
+def prepare_pr_branch(repository: str, pr_number: int, action_type: str) -> str:
+    """Validate and check out the PR branch safely.
+
+    Refuses fork (cross-repository) PRs when making changes and leaves their files
+    out of the workspace otherwise, never targets the default or base branch, and
+    fails loudly if git fetch/checkout fails.
+    """
+    result = run_command(
+        [
+            "gh",
+            "pr",
+            "view",
+            str(pr_number),
+            "--repo",
+            repository,
+            "--json",
+            "headRefName,baseRefName,isCrossRepository",
+        ],
+        capture=True,
+    )
+    pr_info = json.loads(result.stdout)
+    head_ref = (pr_info.get("headRefName") or "").strip()
+    base_ref = (pr_info.get("baseRefName") or "").strip()
+    is_cross_repo = bool(pr_info.get("isCrossRepository"))
+
+    if is_cross_repo:
+        if action_type == "make_changes":
+            raise ValueError(
+                f"Refusing to push changes to fork PR #{pr_number}: "
+                "cross-repository PRs are not supported"
+            )
+        # Only fetched, so that git can show it. Checked out, the fork's AGENTS.md and
+        # gptme.toml would instruct a run that holds this repository's token.
+        run_command(["git", "fetch", "origin", f"pull/{pr_number}/head"], check=True)
+        return ""
+
+    if not head_ref:
+        raise ValueError(f"PR #{pr_number} has an empty headRefName")
+
+    if head_ref == base_ref or _is_protected_default_branch(head_ref, repository):
+        raise ValueError(
+            f"Refusing to target default or base branch {head_ref!r} for PR #{pr_number}"
+        )
+
+    run_command(["git", "fetch", "origin", f"refs/heads/{head_ref}"], check=True)
+    run_command(["git", "checkout", "-B", head_ref, "FETCH_HEAD"], check=True)
+    return head_ref
+
+
 def commit_and_push(
     repository: str,
     issue_number: int,
@@ -448,6 +622,11 @@ def commit_and_push(
     draft: bool = False,
 ) -> bool:
     """Commit changes and push to the branch. Returns True if changes were pushed, False if nothing to commit."""
+    if not branch_name or _is_protected_default_branch(branch_name, repository):
+        raise ValueError(
+            f"Refusing to push to default or empty branch: {branch_name!r}"
+        )
+
     # Stage all changes
     run_command(["git", "add", "-A"], check=False)
 
@@ -482,7 +661,7 @@ def commit_and_push(
 
     message_file = Path(workspace) / "message.txt"
     if message_file.exists():
-        commit_msg = message_file.read_text().strip()
+        commit_msg = message_file.read_text(encoding="utf-8").strip()
     else:
         commit_msg = f"feat: changes from gptme bot\n\n`gptme '{command}'`"
 
@@ -524,7 +703,10 @@ def commit_and_push(
         ]
         if draft:
             pr_cmd.append("--draft")
-        result = run_command(pr_cmd, capture=True)
+        result = run_command(pr_cmd, capture=True, check=False)
+        if result.returncode != 0:
+            post_pr_create_failure(repository, issue_number, branch_name, result.stderr)
+            sys.exit(1)
         pr_url = result.stdout.strip()
         run_command(
             [
@@ -738,6 +920,9 @@ Examples:
     # Check allowlist
     if not check_allowlist(event.comment_author, allowlist):
         print(f"User {event.comment_author} is not on the allowlist")
+        post_not_allowed_comment(
+            event.repository, event.issue_number, event.comment_author, dry_run
+        )
         return 1
 
     # React to comment
@@ -759,30 +944,22 @@ Examples:
         print("[ERROR] Cannot make changes without a valid git workspace")
         return 1
 
-    branch_name = f"gptme/bot-changes-{event.issue_number}"
+    branch_name = f"gptme/bot-changes-{event.issue_number}-{event.comment_id}"
 
     if event.is_pull_request:
-        # Get PR branch name
-        result = run_command(
-            [
-                "gh",
-                "pr",
-                "view",
-                str(event.issue_number),
-                "--repo",
-                event.repository,
-                "--json",
-                "headRefName",
-                "-q",
-                ".headRefName",
-            ],
-            capture=True,
-        )
-        branch_name = result.stdout.strip()
-        run_command(["git", "fetch", "origin", branch_name], check=False)
-        run_command(["git", "checkout", branch_name], check=False)
+        try:
+            branch_name = prepare_pr_branch(
+                event.repository, event.issue_number, action_type
+            )
+        except (ValueError, subprocess.CalledProcessError, json.JSONDecodeError) as exc:
+            print(f"[ERROR] {exc}")
+            return 1
     elif action_type == "make_changes":
-        run_command(["git", "checkout", "-b", branch_name], check=False)
+        try:
+            run_command(["git", "checkout", "-b", branch_name], check=True)
+        except subprocess.CalledProcessError as exc:
+            print(f"[ERROR] Failed to create branch {branch_name}: {exc}")
+            return 1
 
     # Run gptme
     success = run_gptme(command, context["dir"], workspace, model)
@@ -791,7 +968,7 @@ Examples:
         return 1
 
     # Post response
-    post_response(event.repository, event.issue_number, workspace, dry_run)
+    post_response(event.repository, event.issue_number, context["dir"], dry_run)
 
     # Commit and push if making changes
     if action_type == "make_changes":

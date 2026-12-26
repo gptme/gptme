@@ -14,8 +14,9 @@ What you get
   with the same tools as a local install.
 - **Model access through your account**, billed with usage-based credits, so you
   don't need keys from individual model providers.
-- **GitHub integration**, so your instance can clone and work in your
-  repositories.
+- **Public Git repositories** can be cloned as on any machine. Giving an instance
+  access to your private GitHub repositories is not available yet; until then,
+  pushing needs credentials you set up in the instance yourself.
 
 Ways to connect
 ---------------
@@ -42,7 +43,7 @@ gptme without managing installs, keys, or servers.
 A hosted instance runs in its own environment rather than on your laptop, which
 keeps an autonomous agent's blast radius away from your personal files and
 credentials (see :doc:`security`). In exchange, your conversations and the
-repositories you connect are processed by gptme.ai and its model providers.
+repositories you work in are processed by gptme.ai and its model providers.
 
 To run everything on your own machines, or with your own provider keys, self-host
 ``gptme-server`` and the :doc:`web UI <webui>` instead. See :doc:`server`.

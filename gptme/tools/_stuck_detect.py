@@ -152,21 +152,23 @@ _PERM_RE = re.compile(
     r"|[Nn]ot (?:allowed|authorized|permitted)"
     r"|[Uu]nauthorized",
 )
+# An error *line* ("ValueError: bad input", "Error: remote rejected"), not an
+# exception name quoted in a successful result: a `cat` of source with
+# `raise ValueError(...)` or a grep hit on `except KeyError:` is not a failure.
+# Neither is an indented `ValueError: If x is empty.` from a docstring's "Raises:".
+# The line may start with pytest's "E" marker, Java's "Caused by:", or the
+# backtick the shell tool puts around one-line output.
 _ERR_RE = re.compile(
     r"Traceback \(most recent call"
-    r"|(?:Error|Exception):"
+    r"|(?m:^(?:E[ \t]+|`|Caused by: )?[\w.]*(?:Error|Exception):(?:[ \t]|$))"
+    r"|(?m:^Exception in thread )"
+    r"|(?m:^FAILED \S+::)"
     r"|exit (?:code|status)[:\s]+[1-9]"
     r"|returncode[=\s]+[1-9]"
     r"|Error executing tool"
     r"|[Cc]ommand not found"
     r"|[Nn]o such file or directory"
-    r"|[Nn]o module named"
-    r"|SyntaxError"
-    r"|TypeError"
-    r"|ValueError"
-    r"|AttributeError"
-    r"|KeyError"
-    r"|ImportError",
+    r"|[Nn]o module named",
 )
 _EMPTY_RE = re.compile(
     r"[Nn]o (?:output|results?|matches?|files?) found"

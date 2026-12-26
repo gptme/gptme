@@ -29,7 +29,7 @@ def test_failed_create_can_be_retried(client, monkeypatch):
 
     monkeypatch.setattr(LogManager, "write", write)
     r = client.put(f"/api/v2/conversations/{conversation_id}", json={})
-    assert r.status_code == 500
+    assert r.status_code == 507
     state["fail"] = False  # disk recovers
 
     logdir = get_logs_dir() / conversation_id
@@ -54,7 +54,7 @@ def test_failure_before_the_log_write_is_cleaned_up(client, monkeypatch):
     monkeypatch.setattr(ChatConfig, "load_or_create", staticmethod(load_or_create))
     assert (
         client.put(f"/api/v2/conversations/{conversation_id}", json={}).status_code
-        == 500
+        == 507
     )
     state["fail"] = False
 
@@ -112,7 +112,7 @@ def test_failed_create_drops_a_cached_listing(client, monkeypatch):
     monkeypatch.setattr(ChatConfig, "save", save)
     assert (
         client.put(f"/api/v2/conversations/{conversation_id}", json={}).status_code
-        == 500
+        == 507
     )
     monkeypatch.setattr(ChatConfig, "save", real_save)
 
@@ -143,7 +143,7 @@ def test_failed_create_releases_the_log_file_lock(client, monkeypatch):
     monkeypatch.setattr(LogManager, "load", classmethod(load))
     monkeypatch.setattr(ChatConfig, "save", save)
     r = client.put(f"/api/v2/conversations/{conversation_id}", json={})
-    assert r.status_code == 500
+    assert r.status_code == 507
     assert len(created) == 1
     assert created[0]._lock_fd is None
     assert not (get_logs_dir() / conversation_id).exists()

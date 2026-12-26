@@ -50,7 +50,7 @@ class ContextConfig:
     """
 
     # Master switch - replaces GPTME_FRESH env var
-    enabled: bool = False  # Default: opt-in
+    enabled: bool | None = None  # Unset: GPTME_FRESH decides (default off)
 
     # Nested selector configuration
     selector: ContextSelectorConfig = field(default_factory=ContextSelectorConfig)
@@ -129,8 +129,15 @@ class ContextConfig:
                     f"context.{key} must be a string, got {type(value).__name__}"
                 )
 
+        # A quoted "false" is a non-empty string, so it would read as true.
+        enabled = config_dict.get("enabled")
+        if enabled is not None and not isinstance(enabled, bool):
+            raise ValueError(
+                f"context.enabled must be true or false, got {type(enabled).__name__}"
+            )
+
         return cls(
-            enabled=config_dict.get("enabled", False),
+            enabled=enabled,
             scout_model=config_dict.get("scout_model"),
             selector=selector,
             budget=budget,

@@ -3,10 +3,13 @@ Shared utilities for LLM implementations.
 """
 
 import base64
+import io
 import logging
 from collections.abc import Callable
+from functools import lru_cache
 from pathlib import Path
 
+from ..constants import IMAGE_EXTS
 from ..tools import ToolUse
 from ..tools.base import (
     Parameter,
@@ -172,6 +175,52 @@ def parameters2dict(parameters: list[Parameter]) -> dict[str, object]:
     }
 
 
+# No current model sees more detail than this: Anthropic scales larger images
+# down to it (or to less, for older models).
+_SHRUNK_IMAGE_EDGE = 2576
+
+
+@lru_cache(maxsize=8)
+def _shrink_image(
+    path: Path, mtime_ns: int, size: int, max_bytes: int
+) -> tuple[bytes, str]:
+    """Return the image as a JPEG of at most ``max_bytes``, and its dimensions.
+
+    Cached because every request of a conversation sends its images again;
+    ``mtime_ns`` and ``size`` are only there to notice that the file changed.
+    """
+    from PIL import Image, ImageOps  # deferred: slow to import
+
+    with Image.open(path) as img:
+        # Lets a JPEG decode at a reduced size, which is much faster.
+        img.draft("RGB", (_SHRUNK_IMAGE_EDGE, _SHRUNK_IMAGE_EDGE))
+        # JPEG output drops the orientation metadata, so apply it first.
+        out = ImageOps.exif_transpose(img)
+        if out.mode.startswith("I"):
+            # 16-bit greyscale (scans): convert() would clip it to plain white.
+            out = out.point(lambda value: value * (1 / 256)).convert("L")
+        transparent = "A" in out.getbands() or "transparency" in out.info
+        # Before scaling: Pillow scales palette images coarsely.
+        out = out.convert("RGBA" if transparent else "RGB")
+
+    edge = _SHRUNK_IMAGE_EDGE
+    out.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+    if transparent:
+        rgba = out
+        out = Image.new("RGB", rgba.size, "white")
+        out.paste(rgba, mask=rgba.getchannel("A"))
+    while True:
+        out.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+        buffer = io.BytesIO()
+        out.save(buffer, "JPEG", quality=85)
+        if buffer.tell() <= max_bytes:
+            break
+        edge = max(out.size) * 3 // 4
+        if not edge:
+            raise ValueError(f"cannot shrink the image to {max_bytes} bytes")
+    return buffer.getvalue(), f"{out.width}x{out.height}"
+
+
 def process_image_file(
     file_path,
     content_parts,
@@ -183,7 +232,7 @@ def process_image_file(
 
     This shared utility handles the common image processing logic used by both
     Anthropic and OpenAI LLM implementations, including file validation,
-    base64 encoding, and size checking.
+    base64 encoding, and scaling down images above the size limit.
 
     Args:
         file_path: Path to the image file (or URI - URIs are skipped)
@@ -203,14 +252,12 @@ def process_image_file(
 
     logger = logging.getLogger(__name__)
 
-    ALLOWED_FILE_EXTS = ["jpg", "jpeg", "png", "gif", "webp"]
-
     f = Path(file_path)
     if expand_user:
         f = f.expanduser()
 
     ext = f.suffix[1:].lower()
-    if ext not in ALLOWED_FILE_EXTS:
+    if ext not in IMAGE_EXTS:
         logger.warning("Unsupported file type: %s", ext)
         return None
 
@@ -245,13 +292,28 @@ def process_image_file(
     # check that the file is not too large (check raw bytes before encoding)
     max_size_bytes = max_size_mb * 1_024 * 1_024
     if len(data_bytes) > max_size_bytes:
+        try:
+            data_bytes, dimensions = _shrink_image(
+                f.absolute(), f.stat().st_mtime_ns, len(data_bytes), max_size_bytes
+            )
+        except Exception as e:
+            logger.warning(
+                "%s was not sent: it is larger than %sMB and could not be scaled down (%s)",
+                f.name,
+                max_size_mb,
+                e,
+            )
+            content_parts.append(
+                {
+                    "type": "text",
+                    "text": f"Image size exceeds {max_size_mb}MB. Please upload a smaller image.",
+                }
+            )
+            return None
+        media_type = "image/jpeg"
         content_parts.append(
-            {
-                "type": "text",
-                "text": f"Image size exceeds {max_size_mb}MB. Please upload a smaller image.",
-            }
+            {"type": "text", "text": f"(re-encoded as a {dimensions} JPEG to fit)"}
         )
-        return None
 
     data = base64.b64encode(data_bytes).decode("utf-8")
     return data, media_type

@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Literal
 
 from .dirs import get_state_dir
-from .util.git_cmd import GIT_CMD
+from .util.git_cmd import GIT_CMD, git_inspect_cmd, git_inspect_env
 
 BackendKind = Literal[
     "clean_git", "dirty_git", "non_git", "multi_root", "inspection_failed"
@@ -81,15 +81,16 @@ class CheckpointRecord:
 
 def _git(repo: Path, *args: str) -> str:
     """Inspect Git state; unsuccessful queries must never look like empty results."""
+    prefix = git_inspect_cmd(repo if args[0] == "status" else None)
     proc = subprocess.run(
-        [GIT_CMD, *args],
+        [*prefix, *args],
         cwd=str(repo),
         capture_output=True,
         text=True,
         check=False,
         timeout=30,
         # Stable discovery diagnostics; inspection must not refresh the index.
-        env={**os.environ, "LC_ALL": "C", "GIT_OPTIONAL_LOCKS": "0"},
+        env={**git_inspect_env(), "LC_ALL": "C", "GIT_OPTIONAL_LOCKS": "0"},
     )
     proc.check_returncode()
     return proc.stdout.rstrip("\n")
@@ -136,7 +137,8 @@ def _count_submodules(repo: Path) -> int:
 
 
 def _porcelain_counts(repo: Path) -> tuple[int, int]:
-    out = _git(repo, "status", "--porcelain")
+    # Submodules: classify() already counts them, so git need not look inside.
+    out = _git(repo, "status", "--porcelain", "--ignore-submodules=dirty")
     if not out:
         return (0, 0)
     dirty = 0
@@ -500,11 +502,19 @@ def diff_checkpoint(workspace: str | Path, identifier: str) -> str:
     record = _resolve_checkpoint(decision.repo_root, identifier)
 
     result = subprocess.run(
-        [GIT_CMD, "diff", record.head_sha],
+        [
+            *git_inspect_cmd(decision.repo_root),
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--ignore-submodules=dirty",
+            record.head_sha,
+        ],
         check=False,
         cwd=decision.repo_root,
         capture_output=True,
         text=True,
+        env=git_inspect_env(),
     )
     if result.returncode != 0:
         raise CheckpointError(

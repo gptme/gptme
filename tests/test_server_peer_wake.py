@@ -255,6 +255,8 @@ def test_step_resume_clears_stale_sibling_interrupt_for_peer_wake(
     logdir = get_logs_dir() / cid
     logdir.mkdir(parents=True, exist_ok=True)
     (logdir / "prompt-queue.jsonl").touch()
+    # The step route checks the transcript on disk, not through LogManager.
+    (logdir / "conversation.jsonl").touch()
     peer_msg = Message(
         "user",
         "hi from peer",

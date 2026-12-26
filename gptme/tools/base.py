@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import shlex
+import traceback
 import types
 import xml.etree.ElementTree as _ElementTree
 from collections.abc import Callable, Collection, Generator, Sequence
@@ -52,6 +53,7 @@ from ..util.workspace import (
 from ..util.workspace import (
     resolve_in_workspace as resolve_in_workspace,
 )
+from ._required_args import missing_required, missing_required_error
 
 if TYPE_CHECKING:
     from ..hooks import HookFunc
@@ -87,30 +89,35 @@ toolcall_re = re.compile(
 )
 
 
+# Outside a string only escapes, quotes and braces change the scan state.
+_json_scan_re = re.compile(r'\\.|["{}]', re.DOTALL)
+# The rest of a string after its opening quote, escapes included, through the
+# closing quote. Consuming it in one match keeps long string values at C speed.
+_json_string_re = re.compile(r'[^"\\]*(?:\\.[^"\\]*)*"', re.DOTALL)
+
+
 def find_json_end(s: str, start: int) -> int | None:
     """Find the end of a JSON object by counting braces"""
-    stack = []
-    in_string = False
-    escape = False
+    depth = 0
+    pos = start
 
-    for i, c in enumerate(s[start:], start):
-        if escape:
-            escape = False
+    while m := _json_scan_re.search(s, pos):
+        c = m.group()
+        pos = m.end()
+        if c == '"':
+            if not (m := _json_string_re.match(s, pos)):
+                return None  # still inside a string (or a dangling backslash)
+            pos = m.end()
+        elif len(c) == 2:
             continue
-
-        if c == "\\":
-            escape = True
-        elif c == '"' and not escape:
-            in_string = not in_string
-        elif not in_string:
-            if c == "{":
-                stack.append(c)
-            elif c == "}":
-                if not stack:
-                    return None
-                stack.pop()
-                if not stack:
-                    return i + 1
+        elif c == "{":
+            depth += 1
+        else:
+            if not depth:
+                return None
+            depth -= 1
+            if not depth:
+                return pos
     return None
 
 
@@ -1160,6 +1167,35 @@ class ToolUse:
                         yield denial
                         return
 
+                    missing = (
+                        missing_required(tool.parameters, self.kwargs)
+                        if self.kwargs is not None and self.content is None
+                        else []
+                    )
+                    if missing:
+                        error = own(
+                            Message(
+                                "system",
+                                missing_required_error(
+                                    self.tool, missing, self.kwargs or {}
+                                ),
+                                call_id=self.call_id,
+                                metadata={"tool": self.tool, "tool_status": "failed"},
+                            )
+                        )
+                        if on_result_message:
+                            on_result_message(error)
+                        record_tool_call(
+                            self.tool,
+                            duration=0.0,
+                            success=False,
+                            error_type="MissingArgument",
+                            error_message=f"missing {', '.join(p.name for p in missing)}",
+                            tool_format=self._format,
+                        )
+                        yield error
+                        return
+
                     # IPython resolves the owning tool of registered helpers
                     # when it parses the cell for confirmation.
                     if tool.name != "ipython":
@@ -1536,6 +1572,10 @@ class ToolUse:
           print("Hello, world!")
           ```
         """
+        # No codeblock without two fences, i.e. six backticks (reasoning
+        # stripping only deletes text): skip the fence scans for such replies.
+        if content.count("`") < 6:
+            return
         for codeblock in Codeblock.iter_from_markdown(content, streaming=streaming):
             if tool_use := cls._from_codeblock(codeblock):
                 yield tool_use
@@ -1861,7 +1901,19 @@ def load_from_file(path: Path) -> list[ToolSpec]:
     if spec is None or spec.loader is None:
         raise ValueError(f"Could not load spec for tool file: {path}")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    try:
+        spec.loader.exec_module(module)
+    except Exception as err:
+        # The user's own file is broken: say where, without gptme's stack.
+        lines = [
+            frame.lineno
+            for frame in traceback.extract_tb(err.__traceback__)
+            if frame.filename == str(resolved_path)
+        ]
+        where = f" (line {lines[-1]})" if lines else ""
+        raise ValueError(
+            f"Could not load tool file {path}: {type(err).__name__}: {err}{where}"
+        ) from err
 
     # Discover ToolSpec instances in the imported module
     tools = list(_iter_tool_specs(module))

@@ -63,4 +63,19 @@ describe('ErrorBoundary', () => {
     );
     expect(screen.getByTestId('custom-fallback')).toBeInTheDocument();
   });
+
+  it('catches a view that fails right after a resetKey change only once', () => {
+    const Bad = () => {
+      throw new Error('bad view');
+    };
+    const { rerender } = render(<ErrorBoundary resetKey="a">fine</ErrorBoundary>);
+    rerender(
+      <ErrorBoundary resetKey="b">
+        <Bad />
+      </ErrorBoundary>
+    );
+    const calls = (console.error as jest.Mock).mock.calls;
+    const caught = calls.filter(([m]) => m === 'ErrorBoundary caught:');
+    expect(caught).toHaveLength(1);
+  });
 });

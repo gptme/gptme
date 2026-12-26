@@ -5,6 +5,13 @@ Copyright 2024 Damian Tarnawski
 https://github.com/thetarnav/streaming-markdown
 */
 
+import {
+  block_marker_state,
+  equation_line_start,
+  is_digit,
+  underscore_flanking,
+} from './smdHelpers';
+
 export const DOCUMENT = 1,
   PARAGRAPH = 2,
   HEADING_1 = 3,
@@ -207,6 +214,8 @@ export function attr_to_html_attr(type) {
  *                                            copy it each time, so long URLs became quadratic.
  * @property {Uint32Array } tokens          - Current token and it's parents (a slice of a tree)
  * @property {number      } len             - Number of tokens in types without root
+ * @property {number      } mid_bold_len    - Depth of a `*` emphasis opened after text in a bold, or 0
+ * @property {number      } dollar_len      - Depth of the open `$` equation (ends with its line), or 0
  * @property {number      } token           - Last token in the tree
  * @property {Uint8Array  } spaces
  * @property {string      } indent
@@ -217,6 +226,8 @@ export function attr_to_html_attr(type) {
  * @property {string      } hr_char         - For horizontal rule parsing
  * @property {number      } hr_chars        - For horizontal rule parsing
  * @property {number      } table_state
+ * @property {boolean     } line_has_text   - Text was already flushed on the current line
+ * @property {string      } eq_literal      - Opener of the open equation, if it began after text
  * @property {number      } thinking_state  - For thinking block parsing
  * @property {boolean     } parsing_thinking_tag
  * @property {string      } thinking_tag_buffer
@@ -246,6 +257,8 @@ export function parser(renderer) {
     url: '',
     tokens: tokens,
     len: 0,
+    mid_bold_len: 0,
+    dollar_len: 0,
     token: DOCUMENT,
     code_fence_body: 0,
     blockquote_idx: 0,
@@ -256,6 +269,8 @@ export function parser(renderer) {
     indent: '',
     indent_len: 0,
     table_state: 0,
+    line_has_text: false,
+    eq_literal: '',
     thinking_state: 0,
     parsing_thinking_tag: false,
     thinking_tag_buffer: '',
@@ -271,8 +286,10 @@ export function parser_end(p) {
   if (p.pending.length > 0) {
     parser_write(p, '\n');
   }
+  // Still waiting for a URL: a second newline ends it.
+  if (p.pending.startsWith('](')) parser_write(p, '\n');
   for (let i = 1; i <= p.len; i += 1) {
-    if (underscore_literal(p.tokens[i])) {
+    if (opening_literal(p.tokens[i])) {
       end_tokens_to_len(p, i - 1);
       break;
     }
@@ -285,6 +302,7 @@ export function parser_end(p) {
 function add_text(p) {
   if (p.text.length === 0) return;
   console.assert(p.len > 0, 'Never adding text to root');
+  if (p.pending[0] !== '\n' && /\S/.test(p.text)) p.line_has_text = true;
   p.renderer.add_text(p.renderer.data, p.text);
   p.text = '';
 }
@@ -295,15 +313,21 @@ function add_text(p) {
 function end_token(p) {
   console.assert(p.len > 0, 'No nodes to end');
   p.len -= 1;
+  if (p.mid_bold_len > p.len) p.mid_bold_len = 0;
+  if (p.dollar_len > p.len) p.dollar_len = 0;
   p.token = /** @type {Token} */ (p.tokens[p.len]);
   p.renderer.end_token(p.renderer.data);
 }
 
 /**
- * @param   {Parser} p
- * @param   {Token } token
- * @returns {void  } */
-function add_token(p, token) {
+ * @param   {Parser } p
+ * @param   {Token  } token
+ * @param   {string } [literal] For an equation: its opening delimiter
+ * @returns {void   } */
+function add_token(p, token, literal) {
+  // A token opened inside an open equation (a code span) must not forget its opener.
+  if (literal !== undefined || (p.token !== EQUATION_BLOCK && p.token !== EQUATION_INLINE))
+    p.eq_literal = (p.line_has_text && literal) || '';
   /*
 	 If a list doesn't start with a list item
 	 it means that there was a newline after the list:
@@ -349,18 +373,52 @@ function underscore_literal(token) {
   return token === ITALIC_UND ? '_' : token === STRONG_UND ? '__' : '';
 }
 
+/** `17*23` is a multiplication, whether or not emphasis is open around it. */
+function is_multiplication(
+  /** @type {string} */ pending,
+  /** @type {string} */ before,
+  /** @type {string} */ char
+) {
+  return '*' === pending && /^\d$/.test(before) && /^\d$/.test(char);
+}
+
+/** @param {number} token */
+function ast_or_strike(token) {
+  return token === ITALIC_AST || token === STRONG_AST || token === STRIKE;
+}
+
+/** @param {number} token The opener of a token that is plain text until it closes, or ''. */
+function opening_literal(token) {
+  switch (token) {
+    case LINK:
+      return '[';
+    case IMAGE:
+      return '![';
+    case ITALIC_AST:
+      return '*';
+    case STRONG_AST:
+      return '**';
+    case STRIKE:
+      return '~~';
+    default:
+      return underscore_literal(token);
+  }
+}
+
 /**
- * End tokens until the parser has the given length. Only block boundaries and
- * the end of input come through here (closers call end_token), so underscore
- * emphasis ended this way was never closed and goes back to literal text.
+ * End tokens until the parser has the given length. Only block boundaries, the end of input
+ * and a `**` over an inner `*` come through here, so emphasis ended this way was never closed
+ * (closers call end_token) and goes back to literal text.
  * @param   {Parser} p
  * @param   {number} len
  * @returns {void  } */
 function end_tokens_to_len(p, len) {
   while (p.len > len) {
-    const literal = underscore_literal(p.tokens[p.len]);
+    const literal = opening_literal(p.tokens[p.len]);
     if (literal && p.renderer.unwrap_token) {
       p.len -= 1;
+      if (p.mid_bold_len > p.len) p.mid_bold_len = 0;
+      if (p.dollar_len > p.len) p.dollar_len = 0;
       p.token = /** @type {Token} */ (p.tokens[p.len]);
       p.renderer.unwrap_token(p.renderer.data, literal);
     } else {
@@ -445,47 +503,6 @@ function consume(p, char) {
 }
 
 /**
- * @param {number} charcode
- * @returns {boolean} */
-function is_digit(charcode) {
-  switch (charcode) {
-    case 48:
-    case 49:
-    case 50:
-    case 51:
-    case 52:
-    case 53:
-    case 54:
-    case 55:
-    case 56:
-    case 57:
-      return true;
-    default:
-      return false;
-  }
-}
-
-/**
- * CommonMark underscore delimiter rules. Unlike asterisks, underscores cannot
- * open or close emphasis inside a word. Symbols count as punctuation too.
- * @param {string} left
- * @param {string} right
- */
-function underscore_flanking(left, right) {
-  const leftWhitespace = !left || /\s/u.test(left);
-  const rightWhitespace = !right || /\s/u.test(right);
-  const leftPunctuation = /[\p{P}\p{S}]/u.test(left);
-  const rightPunctuation = /[\p{P}\p{S}]/u.test(right);
-  const leftFlanking = !rightWhitespace && (!rightPunctuation || leftWhitespace || leftPunctuation);
-  const rightFlanking =
-    !leftWhitespace && (!leftPunctuation || rightWhitespace || rightPunctuation);
-  return {
-    open: leftFlanking && (!rightFlanking || leftPunctuation),
-    close: rightFlanking && (!leftFlanking || rightPunctuation),
-  };
-}
-
-/**
  * Parse and render another chunk of markdown.
  * @param   {Parser} p
  * @param   {string} chunk
@@ -499,6 +516,7 @@ export function parser_write(p, chunk) {
     chunk = chunk.slice(0, -1);
   }
   for (const char of chunk) {
+    if (p.pending[0] === '\n') p.line_has_text = false;
     const pending_with_char = p.pending + char;
     // pending holds the lookahead character. Keep its left context even when
     // add_text flushes at a chunk boundary (p.text may then be empty).
@@ -513,14 +531,30 @@ export function parser_write(p, chunk) {
     }
     p.previous_char = last_char;
 
-    // Emphasis cannot cross the end of a table cell or of link text.
-    if ((p.pending === '|' || p.pending === ']') && underscore_literal(p.token)) {
+    // Emphasis, link text and alt text cannot cross a table cell or enclosing link text.
+    if (
+      ((p.pending === '|' || p.pending === ']') &&
+        (underscore_literal(p.token) || ast_or_strike(p.token))) ||
+      (p.pending === '|' &&
+        (p.token === EQUATION_INLINE || p.token === EQUATION_BLOCK) &&
+        before_pending !== '\\') ||
+      (p.pending === '|' && (p.token === LINK || p.token === IMAGE))
+    ) {
       const container = idx_of_token(p, p.pending === '|' ? TABLE_CELL : LINK, 1);
       if (container !== -1) {
         add_text(p);
         end_tokens_to_len(p, container);
       }
     }
+
+    // An equation that began after text on its line ends at a line that starts a block.
+    if (
+      p.eq_literal &&
+      p.pending[0] === '\n' &&
+      (p.token === EQUATION_BLOCK || p.token === EQUATION_INLINE) &&
+      equation_line_start(p, char, parser_write)
+    )
+      continue;
 
     /*
 		Token specific checks
@@ -1017,6 +1051,7 @@ export function parser_write(p, chunk) {
           italic = ITALIC_UND;
         }
 
+        if (is_multiplication(p.pending, before_pending, char)) break;
         if (
           symbol === '_' &&
           /^_+$/.test(p.pending) &&
@@ -1059,6 +1094,7 @@ export function parser_write(p, chunk) {
 				          ^
 				*/
           add_token(p, italic);
+          if (symbol === '*') p.mid_bold_len = p.len;
           p.pending = char;
           continue;
         }
@@ -1074,6 +1110,18 @@ export function parser_write(p, chunk) {
           strong = STRONG_UND;
         }
 
+        if (is_multiplication(p.pending, before_pending, char)) break;
+        // `match *.py` and `**f(*a, **kw)**`: a `*` or `**` after whitespace cannot close; stay literal.
+        if (pending_with_char === '**' && p.mid_bold_len === p.len && /\s/.test(before_pending)) {
+          p.text += pending_with_char;
+          consume(p, char);
+          continue;
+        }
+        if (symbol === '*' && p.pending === '*' && char !== '*' && /\s/.test(before_pending)) {
+          p.text += p.pending;
+          p.pending = char;
+          continue;
+        }
         if (symbol === '_' && /^_+$/.test(p.pending)) {
           if (char === '_' && p.pending.length < 3) {
             p.pending = pending_with_char;
@@ -1155,13 +1203,16 @@ export function parser_write(p, chunk) {
           case symbol + symbol:
             const italic = p.token;
             add_text(p);
-            end_token(p);
+            // `**f(*args)** here`: as in CommonMark, the bold closes and its inner `*` stays.
+            const mid_bold = symbol !== char && p.mid_bold_len === p.len;
+            if (mid_bold) end_tokens_to_len(p, p.len - 1);
+            else end_token(p);
             end_token(p);
             /* ***bold>em**em* or **bold*bold>em***
 				               ^                      ^
 				*/
             if (symbol !== char) {
-              add_token(p, italic);
+              if (!mid_bold) add_token(p, italic);
               p.pending = char;
             } else {
               consume(p, char);
@@ -1178,8 +1229,10 @@ export function parser_write(p, chunk) {
           continue;
         }
         break;
+      /* Nothing draws equations, so their delimiters stay in the text. */
       case EQUATION_BLOCK:
         if ('\\]' === pending_with_char || '$$' === pending_with_char) {
+          p.text += pending_with_char;
           add_text(p);
           end_token(p);
           consume(p, char);
@@ -1188,10 +1241,12 @@ export function parser_write(p, chunk) {
         break;
       case EQUATION_INLINE:
         if ('\\)' === pending_with_char || '$' === p.pending[0]) {
+          p.text += '$' === p.pending[0] ? '$' : pending_with_char;
           add_text(p);
           end_token(p);
 
-          if (char === ')') {
+          // Only `\)` owns its `)`; the char after a closing `$` is ordinary text.
+          if ('\\)' === pending_with_char) {
             consume(p, char);
           } else {
             p.pending = char;
@@ -1226,7 +1281,8 @@ export function parser_write(p, chunk) {
             p.pending = pending_with_char;
             p.url = '';
           } else {
-            end_token(p);
+            end_tokens_to_len(p, p.len - 1);
+            p.text = ']';
             p.pending = char;
           }
           continue;
@@ -1236,9 +1292,17 @@ export function parser_write(p, chunk) {
 				[Link](url)
 				          ^
 				*/
-          if (')' === char) {
+          // A URL may start on the next line, but it never spans lines after that.
+          if ('\n' === char && (p.url.trim() || p.url.includes('\n'))) {
+            const url = p.url.trimEnd();
+            p.url = '';
+            end_tokens_to_len(p, p.len - 1);
+            p.text = '](' + url;
+            p.pending = url ? char : '\n';
+            if (!url) parser_write(p, char); // a blank line: both newlines count
+          } else if (')' === char) {
             const type = p.token === LINK ? HREF : SRC;
-            p.renderer.set_attr(p.renderer.data, type, p.url);
+            p.renderer.set_attr(p.renderer.data, type, p.url.trim());
             p.url = '';
             end_token(p);
             consume(p, char);
@@ -1401,16 +1465,18 @@ export function parser_write(p, chunk) {
         } else {
           if (pending_with_char === '\\[\n') {
             add_text(p);
-            add_token(p, EQUATION_BLOCK);
+            add_token(p, EQUATION_BLOCK, '\\[');
+            p.text = '\\[';
             p.pending = char;
             continue;
           } else if (pending_with_char === '\\( ' || pending_with_char.startsWith('\\(')) {
             add_text(p);
             add_token(p, EQUATION_INLINE);
+            p.text = '\\(';
             p.pending = char;
             continue;
           } else {
-            p.text = pending_with_char.slice(-2);
+            p.text += pending_with_char.slice(-2);
             p.pending = '';
           }
           continue;
@@ -1432,9 +1498,16 @@ export function parser_write(p, chunk) {
         continue;
       /* Newline */
       case '\n':
-        if (p.token === IMAGE || p.token === EQUATION_BLOCK || p.token === EQUATION_INLINE) break;
+        // A `$` equation ends with its line; `\(` and `$$` blocks end at a blank line, as in TeX.
+        if (
+          (p.token === EQUATION_BLOCK || (p.token === EQUATION_INLINE && p.dollar_len !== p.len)) &&
+          char !== '\n'
+        )
+          break;
 
         add_text(p);
+        // An unclosed `$HOME` or `$$` must not take the paragraphs after it along.
+        if (p.token === EQUATION_INLINE || p.token === EQUATION_BLOCK) end_token(p);
         p.token = LINE_BREAK;
         p.blockquote_idx = 0;
         p.pending = char;
@@ -1490,6 +1563,7 @@ export function parser_write(p, chunk) {
           }
         }
 
+        if (is_multiplication(p.pending, before_pending, char)) break;
         if (p.pending.length === 1) {
           /* **Strong**
 				    ^
@@ -1566,7 +1640,8 @@ export function parser_write(p, chunk) {
 						^
 					*/
             add_text(p);
-            add_token(p, EQUATION_BLOCK);
+            add_token(p, EQUATION_BLOCK, '$$');
+            p.text = '$$';
             p.pending = '';
             continue;
           } else if (delimiters.includes(char) || /^\d$/.test(char)) {
@@ -1580,6 +1655,8 @@ export function parser_write(p, chunk) {
 					*/
             add_text(p);
             add_token(p, EQUATION_INLINE);
+            p.dollar_len = p.len;
+            p.text = '$';
             p.pending = char;
             continue;
           }
@@ -1689,7 +1766,7 @@ export function parser_write(p, chunk) {
         p.token === EQUATION_BLOCK ||
         p.token === EQUATION_INLINE
       )
-        break;
+        continue; // `break` would end the whole chunk loop
 
       p.token = MAYBE_URL;
       continue;
@@ -1766,23 +1843,6 @@ export function parser_write(p, chunk) {
  * @typedef {Renderer_Add_Text <Default_Renderer_Data>} Default_Renderer_Add_Text
  * @typedef {Renderer_Set_Attr <Default_Renderer_Data>} Default_Renderer_Set_Attr
  */
-
-/**
- * @param   {HTMLElement     } root
- * @returns {Default_Renderer} */
-export function default_renderer(root) {
-  return {
-    add_token: default_add_token,
-    end_token: default_end_token,
-    add_text: default_add_text,
-    set_attr: default_set_attr,
-    unwrap_token: default_unwrap_token,
-    data: {
-      nodes: /**@type {*}*/ ([root, , , , ,]),
-      index: 0,
-    },
-  };
-}
 
 /** @type {Default_Renderer_Add_Token} */
 export function default_add_token(data, type) {
@@ -1935,45 +1995,4 @@ export function default_add_text(data, text) {
 /** @type {Default_Renderer_Set_Attr} */
 export function default_set_attr(data, type, value) {
   data.nodes[data.index].setAttribute(attr_to_html_attr(type), value);
-}
-
-/**
- * @typedef {undefined} Logger_Renderer_Data
- *
- * @typedef {Renderer          <Logger_Renderer_Data>} Logger_Renderer
- * @typedef {Renderer_Add_Token<Logger_Renderer_Data>} Logger_Renderer_Add_Token
- * @typedef {Renderer_End_Token<Logger_Renderer_Data>} Logger_Renderer_End_Token
- * @typedef {Renderer_Add_Text <Logger_Renderer_Data>} Logger_Renderer_Add_Text
- * @typedef {Renderer_Set_Attr <Logger_Renderer_Data>} Logger_Renderer_Set_Attr
- */
-
-/** @returns {Logger_Renderer} */
-export function logger_renderer() {
-  return {
-    data: undefined,
-    add_token: logger_add_token,
-    end_token: logger_end_token,
-    add_text: logger_add_text,
-    set_attr: logger_set_attr,
-  };
-}
-
-/** @type {Logger_Renderer_Add_Token} */
-export function logger_add_token(data, type) {
-  console.log('add_token:', token_to_string(type));
-}
-
-/** @type {Logger_Renderer_End_Token} */
-export function logger_end_token(data) {
-  console.log('end_token');
-}
-
-/** @type {Logger_Renderer_Add_Text} */
-export function logger_add_text(data, text) {
-  console.log('add_text: "%s"', text);
-}
-
-/** @type {Logger_Renderer_Set_Attr} */
-export function logger_set_attr(data, type, value) {
-  console.log('set_attr: %s="%s"', attr_to_html_attr(type), value);
 }

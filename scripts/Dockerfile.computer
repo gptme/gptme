@@ -1,3 +1,16 @@
+# Build the web UI that the chat half of /computer shows.
+FROM node:20-slim AS webui-builder
+
+WORKDIR /app/webui
+COPY webui/package.json webui/package-lock.json ./
+RUN npm ci
+COPY webui/ ./
+# audio.ts bundles the canonical chime from the repo's media/ dir (../media from webui/).
+COPY media/chime.wav /app/media/chime.wav
+# Node sizes its heap from the machine's memory, a quarter of it. With less than
+# 4 GB that can be too little for this build ("heap out of memory"), so raise it.
+RUN NODE_OPTIONS="$(awk '/^MemTotal/ && $2 < 4194304 {print "--max-old-space-size=1024"}' /proc/meminfo)" npm run build
+
 FROM ubuntu:24.04
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -77,6 +90,7 @@ COPY pyproject.toml uv.lock README.md /app/
 RUN uv export --frozen --no-hashes --no-dev --no-emit-project --extra server --extra browser -o requirements.txt && \
     python -m pip install --no-cache-dir -r requirements.txt
 COPY --chown=$USERNAME:$USERNAME . /app
+COPY --from=webui-builder /app/webui/dist /app/gptme/server/webui-dist/
 RUN python -m pip install --no-cache-dir --no-deps .
 
 # Install Playwright system-level deps (needs root)

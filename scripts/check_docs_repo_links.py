@@ -37,7 +37,7 @@ def find_links() -> dict[str, dict[str, set[str]]]:
             if f.suffix not in SCAN_SUFFIXES or EXCLUDE.match(rel) or not f.is_file():
                 continue
             for lineno, line in enumerate(
-                f.read_text(errors="replace").splitlines(), 1
+                f.read_text(errors="replace", encoding="utf-8").splitlines(), 1
             ):
                 for repo, path in LINK.findall(line):
                     # Trailing slash and sentence punctuation after a bare URL
