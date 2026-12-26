@@ -286,6 +286,9 @@ def cmd_tools(ctx: CommandContext):
             return
 
         tool_name = args[1]
+        # A ``watch`` already loaded here came from the session, not from this
+        # load (a plugin tool may require it).
+        watch_before_load = any(t.name == "watch" for t in get_tools())
         try:
             new_tool = load_tool(tool_name, allow_required=True)
         except ValueError as e:
@@ -306,7 +309,7 @@ def cmd_tools(ctx: CommandContext):
             # Relative saves omit run-specific provenance. Recover it from the
             # loaded set, not the saved run mode (resume can override that).
             _, implicit_watch = resolve_tool_allowlist_spec(
-                spec, interactive="watch" in resolved_names
+                spec, interactive=watch_before_load
             )
             chat_config.implicit_watch = implicit_watch and "watch" in resolved_names
         elif chat_config.tools is None:
@@ -315,7 +318,7 @@ def cmd_tools(ctx: CommandContext):
             # watch`` saves a concrete list). Record that provenance before the
             # concrete list replaces ``None``, or a later non-interactive resume
             # treats the automatic tool as explicitly chosen.
-            chat_config.implicit_watch = "watch" in resolved_names
+            chat_config.implicit_watch = watch_before_load
         # Keep saved tools that cannot run here, so they return where they can.
         kept = unavailable_tools(
             tuple(

@@ -873,3 +873,36 @@ def test_early_plugin_discovery_loads_dotenv_and_saved_chat(tmp_path, monkeypatc
 
     assert calls == ["dotenv", "plugins"]
     assert seen_chat and list(seen_chat[0].tools or []) == ["+read"]
+
+
+def test_tools_load_of_a_tool_requiring_watch_saves_watch_as_explicit(tmp_path):
+    """A non-interactive default session has no ``watch``; a tool that requires it
+    brings it in, and a later non-interactive resume must keep it."""
+    logdir = tmp_path / "logs"
+    ChatConfig(_logdir=logdir).save()
+    assert ChatConfig.from_logdir(logdir).tools is None
+
+    manager = MagicMock()
+    manager.log.messages = [Message("user", "hello")]
+    manager.logdir = logdir
+    ctx = CommandContext(
+        args=["load", "observer"], full_args="load observer", manager=manager
+    )
+    loaded = [ToolSpec(name="shell", desc="shell")]
+    observer = ToolSpec(name="observer", desc="observer", requires_tools=["watch"])
+
+    def fake_load_tool(name, **kwargs):
+        loaded.extend([observer, ToolSpec(name="watch", desc="watch")])
+        return observer
+
+    with (
+        patch("gptme.llm.models.get_default_model", return_value=MagicMock(full="p/m")),
+        patch("gptme.commands.llm._replacement_prompt", return_value=[]),
+        patch("gptme.tools.load_tool", side_effect=fake_load_tool),
+        patch("gptme.tools.get_tools", side_effect=lambda: list(loaded)),
+    ):
+        list(cmd_tools(ctx) or [])
+
+    saved = ChatConfig.from_logdir(logdir)
+    assert saved.tools == ["shell", "observer", "watch"]
+    assert not saved.implicit_watch
