@@ -930,14 +930,14 @@ def test_subagent_wait_uses_monitor_outcome_after_process_exit(
             execution_mode="subprocess",
             timeout=1,
         )
-        join_monitor = monitor.join
+        is_alive = monitor.is_alive
 
-        def observe_join(timeout: float | None = None) -> None:
-            if timeout:
-                waiter_started.set()
-            join_monitor(timeout)
+        def observe_wait() -> bool:
+            if threading.current_thread() is not threading.main_thread():
+                waiter_started.set()  # the pool's subagent_wait
+            return is_alive()
 
-        monkeypatch.setattr(monitor, "join", observe_join)
+        monkeypatch.setattr(monitor, "is_alive", observe_wait)
         _subagents.append(sa)
         monitor.start()
         try:
@@ -960,7 +960,7 @@ def test_subagent_wait_uses_monitor_outcome_after_process_exit(
         finally:
             allow_completion.set()
             allow_notification.set()
-            join_monitor(timeout=10)
+            monitor.join(timeout=10)
             assert not monitor.is_alive()
 
 

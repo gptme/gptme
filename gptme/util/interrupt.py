@@ -17,6 +17,10 @@ class CliTermination(SystemExit):
     """External CLI termination that must escape tool error capture."""
 
 
+class UserInterrupt(KeyboardInterrupt):
+    """The user's Ctrl+C or Stop, unlike one that code in a cell raises itself."""
+
+
 # Use ContextVar for thread/session isolation
 # In server/multi-session scenarios, each session has its own interrupt state
 _interruptible_var: ContextVar[bool] = ContextVar("interruptible", default=False)
@@ -42,7 +46,7 @@ def handle_keyboard_interrupt(signum, frame):  # pragma: no cover
     testing = bool(os.getenv("PYTEST_CURRENT_TEST"))
 
     if _interruptible_var.get() or testing:
-        raise KeyboardInterrupt
+        raise UserInterrupt
 
     _last_interrupt_time_var.set(current_time)
     console.print()
@@ -87,6 +91,8 @@ def raise_in_thread(thread_id: int, exc: type[BaseException]) -> bool:
     """Raise ``exc`` in another thread at its next bytecode."""
     import ctypes
 
+    if exc is KeyboardInterrupt:
+        exc = UserInterrupt
     _raised_in.add(thread_id)
     return (
         ctypes.pythonapi.PyThreadState_SetAsyncExc(
@@ -205,6 +211,11 @@ class ToolInterrupt:
         with self._lock:
             self._thread_id = threading.get_ident()
 
+    @property
+    def active(self) -> bool:
+        with self._lock:
+            return self._thread_id is not None
+
     def end(self) -> None:
         # Set once this call has closed the window, so a retry after an
         # interrupt that landed below still stops the tracking.
@@ -224,14 +235,69 @@ class ToolInterrupt:
                 continue
         stop_tracking(self._processes)
 
-    def interrupt(self) -> None:
+    def interrupt(self, *, wait: bool = False) -> None:
         with self._lock:
             if self._thread_id is None:
                 return
             raise_in_thread(self._thread_id, KeyboardInterrupt)
             processes = set(self._processes)
-        # Unblocks a tool that waits for a process. Takes a moment, so not here.
-        threading.Thread(target=kill_processes, args=(processes,), daemon=True).start()
+        if os.name == "nt":  # kill_processes needs POSIX process groups
+            return
+        # A stopping headless parent must finish escalation before it exits.
+        if wait:
+            kill_processes(processes)
+        else:
+            threading.Thread(
+                target=kill_processes, args=(processes,), daemon=True
+            ).start()
+
+
+# Chat loops on worker threads whose running tool another thread may stop
+# (thread-mode sub-agents). Outside stoppable_worker(), tool_window() does nothing.
+_workers: dict[threading.Thread, tuple[ToolInterrupt, threading.Event]] = {}
+
+
+@contextmanager
+def stoppable_worker() -> Generator[None, None, None]:
+    """Let stop_worker_tool() reach the tools this thread runs in this block."""
+    thread = threading.current_thread()
+    tool = ToolInterrupt()
+    _workers[thread] = (tool, threading.Event())
+    try:
+        yield
+    finally:
+        tool.end()
+        _workers.pop(thread, None)
+
+
+def enter_tool_window() -> ToolInterrupt | None:
+    """Open the window in which stop_worker_tool() reaches this thread.
+
+    Returns what to call end() on, or None on a thread that isn't stoppable
+    or whose window is already open: a tool run by another tool shares its
+    caller's window, and closing that would put the caller out of reach.
+    """
+    worker = _workers.get(threading.current_thread())
+    if worker is None or worker[0].active:
+        return None
+    worker[0].start()
+    return worker[0]
+
+
+def raise_if_worker_stopped() -> None:
+    """Raise if this thread was stopped before its next tool started."""
+    worker = _workers.get(threading.current_thread())
+    if worker is not None and worker[1].is_set():
+        raise KeyboardInterrupt
+
+
+def stop_worker_tool(thread: threading.Thread) -> None:
+    """Stop the tool that a stoppable worker runs, and any it would start next."""
+    worker = _workers.get(thread)
+    if worker is None or worker[1].is_set():
+        return
+    worker[1].set()
+    worker[0].interrupt(wait=True)
 
 
 _real_sleep = time.sleep

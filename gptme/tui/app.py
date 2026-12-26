@@ -5096,6 +5096,7 @@ class GptmeApp(App):
 
     def _generation_body(self) -> None:
         """Runs the step loop until no more runnable tools."""
+        turn_started_at = time.time()
         manager = self.manager
         persister = StepPersister(manager)
         pending_reply: Message | None = None
@@ -5285,6 +5286,10 @@ class GptmeApp(App):
             reason = describe_provider_failure(e)
             self.call_from_thread(self._show_info, f"Error: {reason}", True)
         finally:
+            if self._interrupt_event.is_set():
+                from ..tools.subagent.stop import stop_turn_subagents
+
+                stop_turn_subagents(manager, turn_started_at)
             if self._interrupt_event.is_set() or self._quitting:
                 outcome = "abandoned"
             record_skill_phase(

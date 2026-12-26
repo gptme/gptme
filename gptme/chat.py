@@ -3,6 +3,7 @@ import logging
 import os
 import sys
 import threading
+import time
 from collections.abc import Callable, Generator, Iterable
 from contextlib import ExitStack
 from contextvars import ContextVar
@@ -1014,6 +1015,9 @@ def _process_message_conversation(
 
     Note: Confirmation is now handled within ToolUse.execute() using the hook system.
     """
+    from .tools.subagent.stop import stop_turn_subagents
+
+    turn_started_at = time.time()
     interrupted = False
     max_steps: int | None = None
     max_steps_str = os.environ.get("GPTME_MAX_STEPS")
@@ -1092,6 +1096,8 @@ def _process_message_conversation(
             save_partial_reply(manager, interrupt)
             if not _close_interrupted_tool_calls(manager):
                 manager.append(Message("system", INTERRUPT_CONTENT))
+            clear_interruptible()  # a second Ctrl-C must not cut the cleanup short
+            stop_turn_subagents(manager, turn_started_at)
             interrupted = True
             _idle_autowake_blocked.set(True)
             break
@@ -1120,17 +1126,21 @@ def _process_message_conversation(
 
         # Tool execution can consume Ctrl-C itself and yield paired results.
         # Stop before compaction or another generation, just as for a decline.
-        if any(
-            msg.content == DECLINED_CONTENT
-            or (
-                msg.role == "system"
-                and not msg.call_id
-                and (msg.metadata or {}).get("interrupt_marker") is True
-            )
+        ctrl_c_consumed = any(
+            msg.role == "system"
+            and not msg.call_id
+            and (msg.metadata or {}).get("interrupt_marker") is True
             for msg in response_msgs
+        )
+        if ctrl_c_consumed or any(
+            msg.content == DECLINED_CONTENT for msg in response_msgs
         ):
             if not is_output_json() and not is_output_quiet():
                 console.log("Execution stopped, returning to prompt.")
+            # Declining a call alone is not a stop: sub-agents keep working then.
+            # A Ctrl-C in the same step is, whatever else the step declined.
+            if ctrl_c_consumed:
+                stop_turn_subagents(manager, turn_started_at)
             interrupted = True
             _idle_autowake_blocked.set(True)
             break

@@ -37,6 +37,7 @@ from ...llm.retry_abort import bind_thread_generation, release_thread
 from ...message import Message
 from ...prompt_queue import drain_steer_prompts
 from ...util.env_flag import env_flag
+from ...util.interrupt import stoppable_worker
 from ...util.workspace import current_workspace
 from .. import (
     clear_tools,
@@ -1079,20 +1080,21 @@ def _create_subagent_thread(
     chat_context.run(shell._promoted_next_state.set, None)
 
     try:
-        chat_context.run(
-            chat,
-            prompt_msgs,
-            initial_msgs,
-            logdir=logdir,
-            workspace=workspace,
-            model=model,
-            stream=False,
-            no_confirm=True,
-            interactive=False,
-            show_hidden=False,
-            tool_format=tool_format,
-            output_format="quiet",
-        )
+        with stoppable_worker():
+            chat_context.run(
+                chat,
+                prompt_msgs,
+                initial_msgs,
+                logdir=logdir,
+                workspace=workspace,
+                model=model,
+                stream=False,
+                no_confirm=True,
+                interactive=False,
+                show_hidden=False,
+                tool_format=tool_format,
+                output_format="quiet",
+            )
     finally:
         # Clear the deadline so it does not leak to a later call on this thread.
         if max_time is not None and started_at is not None:
@@ -1869,6 +1871,16 @@ def _terminate_subprocess(
         _kill_recorded_shell_groups(shell_pgid_file, after_ticks=cli_start)
 
 
+def _wait_while_alive(thread: threading.Thread) -> None:
+    """Wait for ``thread``, leaving a Ctrl+C free to interrupt the wait.
+
+    Not Thread.join(): before Python 3.13 an interrupt landing there marks the
+    *waited-for* thread as finished while it still runs, so a stop skips it.
+    """
+    while thread.is_alive():
+        time.sleep(0.05)
+
+
 def _reap_pipeline_subprocess(sa: "Subagent", process: subprocess.Popen) -> None:
     try:
         _terminate_pipeline_subprocess(sa, process)
@@ -2327,6 +2339,16 @@ def _run_planner(
                             )
                             _cleanup_isolation(_sa)
                             return
+                    # Same handshake as api._launch_subprocess: a Stop that catches
+                    # this run before its process exists waits for it to be ended.
+                    launch_ready = threading.Event()
+                    with _sa._cancel_lock:
+                        cancelled_early = _sa.cancel_event.is_set()
+                        if not cancelled_early:
+                            object.__setattr__(_sa, "_launch_ready", launch_ready)
+                    if cancelled_early:
+                        _cleanup_isolation(_sa)
+                        return
                     try:
                         process = _run_subagent_subprocess(
                             require_confirmation=require_confirmation,
@@ -2344,7 +2366,12 @@ def _run_planner(
                             reasoning_effort=reasoning_effort,
                             context_window=_context_window,
                         )
-                    except Exception as e:
+                    except BaseException as e:
+                        # No handle will be published: release a waiting Stop.
+                        _sa._pipeline_reap_done.set()
+                        launch_ready.set()
+                        if not isinstance(e, Exception):
+                            raise
                         logger.error(
                             f"Executor {_sa.agent_id} subprocess failed: {e}",
                             exc_info=True,
@@ -2365,7 +2392,9 @@ def _run_planner(
                             )
                         _cleanup_isolation(_sa)
                         return
-                    object.__setattr__(_sa, "process", process)
+                    from .api import _publish_process  # api imports this module
+
+                    _publish_process(_sa, process, launch_ready)
                     _monitor_subprocess(_sa)
                 finally:
                     release_thread()
@@ -2383,7 +2412,7 @@ def _run_planner(
                 logger.info(
                     f"Waiting for {executor_id} subprocess to complete (sequential mode)"
                 )
-                monitor_t.join()
+                _wait_while_alive(monitor_t)
                 logger.info(f"Executor {executor_id} subprocess completed")
         else:
             # Thread mode: original behavior for explore/implement roles
@@ -2514,7 +2543,7 @@ def _run_planner(
             # Sequential mode: wait for each task to complete before starting next
             if execution_mode == "sequential":
                 logger.info(f"Waiting for {executor_id} to complete (sequential mode)")
-                t.join()
+                _wait_while_alive(t)
                 logger.info(f"Executor {executor_id} completed")
 
     # Parallel mode: all executors (threads/subprocesses) already started

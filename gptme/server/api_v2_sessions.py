@@ -26,6 +26,7 @@ from ..hooks.server_elicit import list_pending_events as list_pending_elicitatio
 from ..llm.models import get_default_model, get_model
 from ..logmanager import LogManager
 from ..message import Message
+from ..tools.subagent.stop import last_prompt_at, stop_turn_subagents
 from .api_v2_common import (
     EventType,
     _conversation_config_response,
@@ -763,6 +764,7 @@ def api_conversation_step(conversation_id: str):
         session.generating = True
         session.generating_branch = branch
         session.generating_since = datetime.now(tz=timezone.utc)
+        session.woken_at = session.generating_since.timestamp()
         # Claim a new generation epoch before dispatch. If later setup fails,
         # finally rolls it back so an existing worker retains its ownership.
         previous_interrupts = SessionManager.clear_interrupted(conversation_id)
@@ -1456,6 +1458,7 @@ def api_conversation_rerun(conversation_id: str):
             SessionManager.clear_interrupted(conversation_id)
             SessionManager.release_shell_wake_hold(conversation_id)
             session.step_seq += 1
+            session.woken_at = time.time()
             policy_auto = session_policy_allows(conversation_id)
             batch_auto = True
             _, _, cwd = start_cwd(conversation_id, branch, chat_config.workspace)
@@ -1813,6 +1816,8 @@ def api_conversation_interrupt(conversation_id: str):
     # between clearing one session and the next.
     interrupted = False
     revoked_branches: set[str] = set()
+    generating_branches: set[str] = set()
+    woken_at: dict[str, float] = {}  # per branch: sessions wake separately
     with SessionManager.conversation_lock(conversation_id):
         has_elicitation = bool(list_pending_elicitations(conversation_id))
         SessionManager.clear_pending_continuations(conversation_id)
@@ -1820,6 +1825,10 @@ def api_conversation_interrupt(conversation_id: str):
             with sess.step_lock:
                 # A stop holds shell wakes even when nothing is running (#5617).
                 sess.shell_wake_stopped = True
+                own_branches = (
+                    {sess.generating_branch or "main"} if sess.generating else set()
+                )
+                generating_branches |= own_branches
                 active = bool(
                     sess.generating
                     or sess.pending_tools
@@ -1844,13 +1853,13 @@ def api_conversation_interrupt(conversation_id: str):
                     # when a later explicit /step clears the boolean marker.
                     sess.step_seq += 1
                     sess.finish_skill_turn("abandoned")
+                    revoked = {t.branch for t in sess.pending_tools.values()}
                     if sess._unregistered_tool_branch is not None:
-                        revoked_branches.add(sess._unregistered_tool_branch)
-                    revoked_branches.update(
-                        t.branch for t in sess.pending_tools.values()
-                    )
-                    revoked_branches.update(sess._executing_tool_branches.values())
-                    revoked_branches.update(sess._failed_cleanup_branches)
+                        revoked.add(sess._unregistered_tool_branch)
+                    revoked.update(sess._executing_tool_branches.values())
+                    revoked.update(sess._failed_cleanup_branches)
+                    revoked_branches |= revoked
+                    own_branches |= revoked
                     for tool in sess.pending_tools.values():
                         if tool.tooluse.call_id and tool.assistant_msg_timestamp:
                             sess._tool_reply_timestamps[tool.branch] = (
@@ -1858,6 +1867,8 @@ def api_conversation_interrupt(conversation_id: str):
                             )
                     sess.pending_tools.clear()
                     sess.checkpoint_needs_continuation = False
+                for branch in own_branches:
+                    woken_at[branch] = max(woken_at.get(branch, 0.0), sess.woken_at)
         save_pending_approvals(conversation_id)
         for branch in revoked_branches:
             try:
@@ -1884,6 +1895,18 @@ def api_conversation_interrupt(conversation_id: str):
                             if tool_branch == branch
                         )
         stop_running_tools(conversation_id)
+        if interrupted:
+            for branch in revoked_branches | generating_branches or {"main"}:
+                try:
+                    log = LogManager.load(conversation_id, branch=branch, lock=False)
+                    since = max(
+                        woken_at.get(branch, 0.0), last_prompt_at(log.log.messages)
+                    )
+                    # Not awaited: ending a process can take seconds, and this
+                    # request holds the conversation lock.
+                    stop_turn_subagents(log, since, wait=False)
+                except Exception:
+                    logger.exception("Failed to stop sub-agents on interrupt")
         # Wake blocked hooks only after every session's continuation is revoked.
         # Do this even if the generation flag was already cleared while waiting.
         if cancel_pending_elicitations(conversation_id):
