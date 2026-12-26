@@ -168,7 +168,12 @@ it.each([
 });
 
 it('says what a task is and offers to create one, without gptodo', async () => {
-  mockStatus = { ...status, available: false, reason: 'gptodo not installed', workspaces: [] };
+  mockStatus = {
+    ...status,
+    available: false,
+    reason: "gptodo>=0.2.0 is not installed (No module named 'gptodo')",
+    workspaces: [],
+  };
   mount();
   await waitFor(() => expect(fetchMock).toHaveBeenCalled());
   await act(async () => {});
@@ -179,6 +184,31 @@ it('says what a task is and offers to create one, without gptodo', async () => {
   expect(screen.queryByRole('button', { name: 'Show your tasks' })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Create task' }));
   expect(onCreateTask).toHaveBeenCalledTimes(1);
+});
+
+it('has nothing to report on a server from before the gptodo source', async () => {
+  fetchMock.mockResolvedValue({
+    ok: false,
+    status: 404,
+    json: async () => ({ error: 'Not Found' }),
+  });
+  mount();
+  await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+  await act(async () => {});
+  expect(screen.getByRole('button', { name: 'Create task' })).toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(screen.queryByText(/gptodo/)).not.toBeInTheDocument();
+});
+
+it('says that an installed gptodo is too old', async () => {
+  mockStatus = {
+    ...status,
+    available: false,
+    reason: "gptodo>=0.2.0 is not installed (No module named 'gptodo.stores')",
+    workspaces: [],
+  };
+  mount();
+  expect(await screen.findByText(/gptodo>=0.2.0 is not installed/)).toBeInTheDocument();
 });
 
 it('leads to the list of tasks where it is out of sight', () => {
@@ -209,6 +239,7 @@ it('shows disconnected state without fetching', () => {
   mockApi.isConnected$.set(false);
   mount();
   expect(screen.getByText(/Connect to a gptme server/)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Create task' })).not.toBeInTheDocument();
   expect(fetchMock).not.toHaveBeenCalled();
   expect(mockApi.getSessionCatalog).not.toHaveBeenCalled();
 });

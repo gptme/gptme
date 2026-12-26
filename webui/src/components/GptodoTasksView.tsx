@@ -243,8 +243,12 @@ export function GptodoTasksView({ onCreateTask, onShowTasks }: Props) {
     staleTime: 60_000,
   });
   const available = !!status.data?.available;
-  // gptodo is optional. Only somebody who set it up needs to hear that it is missing.
-  const missing = !!status.data && !available && !!status.data.workspaces?.length;
+  // gptodo is optional. Only somebody who configured it, or has a version that is
+  // too old ("No module named 'gptodo.stores'"), needs to hear that it is unavailable.
+  const missing =
+    !!status.data &&
+    !available &&
+    (!!status.data.workspaces?.length || !!status.data.reason?.includes('gptodo.stores'));
   const inventory = useQuery({
     queryKey: ['gptodo-workspace-inventory', scope],
     queryFn: () => api.getSessionCatalog({ limit: 1, days: 30 }),

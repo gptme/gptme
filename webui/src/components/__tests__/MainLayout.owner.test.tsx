@@ -72,12 +72,18 @@ jest.mock('@/hooks/useMultiServerConversations', () => ({
 
 const mockCreateTask = jest.fn();
 let mockTasks: { id: string }[] = [];
+let mockTasksError: Error | null = null;
 jest.mock('@/stores/tasks', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { observable } = require('@legendapp/state');
   return {
     selectedTask$: observable(null),
-    useTasksQuery: () => ({ data: mockTasks, isLoading: false, error: null, refetch: jest.fn() }),
+    useTasksQuery: () => ({
+      data: mockTasks,
+      isLoading: false,
+      error: mockTasksError,
+      refetch: jest.fn(),
+    }),
     useTaskQuery: () => ({ data: undefined }),
     useCreateTaskMutation: () => ({ mutateAsync: mockCreateTask }),
   };
@@ -276,6 +282,7 @@ describe('MainLayout right sidebar owner threading', () => {
   // Here and not in the tests, so one that fails midway can't break the rest.
   afterEach(() => {
     mockTasks = [];
+    mockTasksError = null;
     mockTasksOverviewFails = false;
     mockExternalViewFails = false;
     mockSettingsPanelFails = false;
@@ -356,6 +363,13 @@ describe('MainLayout right sidebar owner threading', () => {
     expect(mockExpandPanel).toHaveBeenCalledTimes(1);
     // On a desktop the list is now beside the page
     expect(screen.queryByRole('button', { name: 'Show your tasks' })).not.toBeInTheDocument();
+  });
+
+  it('leads to the list when the tasks could not be loaded, where Retry is', async () => {
+    mockTasksError = new Error('offline');
+    leftSidebarVisible$.set(false);
+    renderLayout('/tasks', '');
+    expect(await screen.findByRole('button', { name: 'Show your tasks' })).toBeInTheDocument();
   });
 
   it('keeps a pane that fails to load from replacing the page', async () => {
