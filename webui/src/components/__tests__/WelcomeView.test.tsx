@@ -6,6 +6,7 @@ import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
 import { WelcomeView } from '../WelcomeView';
 import { setupWizard$ } from '@/stores/setupWizard';
 import { settingsModal$ } from '@/stores/settingsModal';
+import { serverRegistry$ } from '@/stores/servers';
 import { setLocation } from '@/test-utils/location';
 
 const mockNavigate = jest.fn();
@@ -191,6 +192,7 @@ describe('WelcomeView', () => {
     lastConnectionResult$.set(null);
     compatibilityWarning$.set(null);
     mockBaseUrl = 'http://localhost:5700';
+    serverRegistry$.servers.set([{ id: 'default', name: 'Default' }] as never);
     setupWizard$.step.set('welcome');
     setupWizard$.open.set(false);
     setupWizard$.providerStatusVersion.set(0);
@@ -699,8 +701,32 @@ describe('WelcomeView', () => {
     expect(screen.queryByText(/installing a local server/i)).not.toBeInTheDocument();
   });
 
+  it('does not say a key was refused when no key is stored', () => {
+    mockBaseUrl = 'http://my-server.example.com:5700';
+    isConnected$.set(false);
+    lastConnectionResult$.set({
+      ok: false,
+      url: 'http://my-server.example.com:5700/api/v2/conversations',
+      reason: 'http_error',
+      status: 401,
+      message: 'Server is running but requires a bearer token.',
+    });
+
+    render(
+      <SettingsProvider>
+        <WelcomeView />
+      </SettingsProvider>
+    );
+
+    expect(screen.queryByText(/no longer accepts this device/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Cannot reach/i)).toBeInTheDocument();
+  });
+
   it('says the server refused the key when it answered with 401', () => {
     mockBaseUrl = 'http://my-server.example.com:5700';
+    serverRegistry$.servers.set([
+      { id: 'default', name: 'Default', authToken: 'old-key' },
+    ] as never);
     isConnected$.set(false);
     lastConnectionResult$.set({
       ok: false,

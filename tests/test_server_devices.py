@@ -325,3 +325,25 @@ def test_failed_save_leaves_no_phantom_change(data_dir, monkeypatch):
     monkeypatch.setattr(devices.os, "replace", real_replace)
     device, removed = devices.find_device(key)
     assert device is not None and not removed
+
+
+def test_an_unreadable_file_is_set_aside_not_overwritten(data_dir):
+    code, _ = devices.create_pairing_code()
+    device_id, _key = devices.redeem_pairing_code(code) or ("", "")
+    path = devices.get_devices_file()
+    path.write_text("{ not json", encoding="utf-8")
+    devices._cache = None
+    devices.create_pairing_code()  # a write that would have erased the file
+    kept = list(path.parent.glob(f"{path.name}.unreadable-*"))
+    assert [p.read_text(encoding="utf-8") for p in kept] == ["{ not json"]
+    assert json.loads(path.read_text(encoding="utf-8"))["devices"] == []
+    assert device_id
+
+
+def test_a_readable_file_is_not_set_aside(data_dir):
+    code, _ = devices.create_pairing_code()
+    devices.redeem_pairing_code(code)
+    devices.create_pairing_code()
+    path = devices.get_devices_file()
+    assert not list(path.parent.glob(f"{path.name}.unreadable-*"))
+    assert len(devices.list_devices()) == 1

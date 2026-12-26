@@ -392,8 +392,10 @@ export const WelcomeView = () => {
     return reason; // 'network' | 'timeout' | 'http_error' | 'parse_error'
   })();
   // The server answered, so "Cannot reach" would be wrong: it refused the key.
+  // With no key stored there is none to refuse; the probe also answers 401 for that.
+  const hasKey = !!(activeServer ? activeServer.authToken : connectionConfig.authToken);
   const keyRefused =
-    errorBucket === 'http_error' && !!lastConnectionResult && !lastConnectionResult.ok
+    hasKey && errorBucket === 'http_error' && !!lastConnectionResult && !lastConnectionResult.ok
       ? lastConnectionResult.status === 401
       : false;
   const showHostedLoopbackCorsHint =

@@ -669,8 +669,13 @@ def _websocket_tunnel(
     *,
     query: str | None = None,
     extra_headers: dict[str, str] | None = None,
+    device_id: str | None = None,
 ) -> flask.Response:
     """Handle a WebSocket upgrade by opening a raw TCP tunnel to the target port.
+
+    The tunnel ends when the paired device ``device_id`` (default: the one that
+    authenticated this request) is removed. A route that authenticates some
+    other way, such as a ticket, names the device itself.
 
     The function connects to ``127.0.0.1:{port}``, forwards the upgrade
     request, then pumps bytes bidirectionally until both sides close.
@@ -719,7 +724,9 @@ def _websocket_tunnel(
             client_sock.sendall(handshake)
         except OSError:
             return flask.Response(status=101)  # the client is gone
-        _pump_bidirectional(client_sock, target_sock, flask.g.get("device_id"))
+        _pump_bidirectional(
+            client_sock, target_sock, device_id or flask.g.get("device_id")
+        )
 
     # The socket is already closed; the WSGI layer must not write any body.
     # Returning a minimal 101 response satisfies Flask's response contract even
