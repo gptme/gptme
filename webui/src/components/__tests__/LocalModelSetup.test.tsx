@@ -65,3 +65,19 @@ it.each([
   expect(await screen.findByRole('alert')).toHaveTextContent(text);
   expect(onReady).not.toHaveBeenCalled();
 });
+
+it('ignores a save that ends after the server was switched', async () => {
+  mockFetch.mockResolvedValueOnce(reply({ servers: [ollama] }));
+  const { onReady, rerender } = show();
+  await screen.findByLabelText('Model');
+  let finish: (value: unknown) => void = () => {};
+  mockFetch.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+  fireEvent.click(screen.getByRole('button', { name: 'Use this model' }));
+
+  mockFetch.mockResolvedValueOnce(reply({ servers: [ollama] }));
+  rerender(<LocalModelSetup baseUrl="http://127.0.0.1:5701" authHeader={null} onReady={onReady} />);
+  finish(reply({ status: 'ok', restart_required: false }));
+
+  expect(await screen.findByRole('button', { name: 'Use this model' })).toBeEnabled();
+  expect(onReady).not.toHaveBeenCalled();
+});

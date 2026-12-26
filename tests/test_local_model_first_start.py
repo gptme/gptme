@@ -133,9 +133,7 @@ def test_ask_for_api_key_dispatches_to_local_provider():
     cfg = Config(user=UserConfig())
     with (
         patch("gptme.cli.setup.get_config", return_value=cfg),
-        patch(
-            "gptme.cli.setup.discover_local_providers", return_value=[_ollama_result()]
-        ),
+        patch("gptme.cli.setup.running_local_servers", return_value=[_ollama_result()]),
         patch("gptme.cli.setup._choose_first_run_auth", return_value="1"),
         patch(
             "gptme.cli.setup._setup_local_provider",

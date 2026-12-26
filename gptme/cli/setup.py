@@ -21,7 +21,7 @@ from ..config.user import get_user_config_paths
 from ..llm import get_model_from_api_key, list_available_providers
 from ..llm.local_discovery import (
     DiscoveryResult,
-    discover_local_providers,
+    running_local_servers,
     save_discovered_provider,
 )
 from ..llm.models import PROVIDERS, get_default_model, get_recommended_model
@@ -884,11 +884,7 @@ def ask_for_api_key(require_default_model: bool = False):  # pragma: no cover
         )
     )
 
-    local_up = [
-        r
-        for r in discover_local_providers(configured=get_config().user.providers)
-        if r.is_up and r.models
-    ]
+    local_up = running_local_servers(get_config().user.providers)
     choice = _choose_first_run_auth(local_up)
     choice_idx = int(choice)
     if choice_idx <= len(local_up):

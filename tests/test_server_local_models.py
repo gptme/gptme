@@ -31,12 +31,12 @@ def _result(name: str, *models: str, status="up") -> DiscoveryResult:
 @pytest.fixture
 def running():
     found = [
-        _result("ollama", "qwen3.5:4b"),
-        _result("empty"),
+        _result("ollama", "nomic-embed-text:latest", "qwen3.5:4b"),
+        _result("empty", "text-embedding-bge-m3"),
         _result("lmstudio", "x", status="down"),
     ]
     with patch(
-        "gptme.server.local_models_api.discover_local_providers", return_value=found
+        "gptme.llm.local_discovery.discover_local_providers", return_value=found
     ):
         yield
 

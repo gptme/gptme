@@ -7,7 +7,7 @@ from flask import request
 from pydantic import BaseModel, Field
 
 from ..config import get_config
-from ..llm.local_discovery import discover_local_providers, save_discovered_provider
+from ..llm.local_discovery import running_local_servers, save_discovered_provider
 from .api_v2 import _persist_default_model
 from .auth import require_auth
 from .openapi_docs import ErrorResponse, UserDefaultModelSaveResponse, api_doc
@@ -38,11 +38,6 @@ class LocalModelSaveRequest(BaseModel):
     model: str = Field(..., description="One of its models")
 
 
-def _running_servers():
-    found = discover_local_providers(configured=get_config().user.providers)
-    return [server for server in found if server.is_up and server.models]
-
-
 @local_models_api.route("/api/v2/user/local-models", methods=["GET"])
 @require_auth
 @api_doc(
@@ -61,7 +56,7 @@ def api_local_models():
                     "display_name": server.candidate.display_name,
                     "models": list(server.models),
                 }
-                for server in _running_servers()
+                for server in running_local_servers(get_config().user.providers)
             ]
         }
     )
@@ -93,7 +88,8 @@ def api_use_local_model():
         return flask.jsonify({"error": "provider and model must be strings"}), 400
 
     # The address comes from our own list, never from the request.
-    server = next((s for s in _running_servers() if s.candidate.name == name), None)
+    servers = running_local_servers(get_config().user.providers)
+    server = next((s for s in servers if s.candidate.name == name), None)
     if server is None or model not in server.models:
         return flask.jsonify({"error": f"{model} is not running here any more"}), 404
 

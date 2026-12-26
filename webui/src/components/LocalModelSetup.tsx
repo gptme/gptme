@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { formatUnknownError, messageFromApiErrorBody } from '@/utils/errors';
@@ -20,10 +20,14 @@ export function LocalModelSetup({ baseUrl, authHeader, onReady }: Props) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Aborted once the connection changes: an answer for the old server must not count.
+  const connection = useRef(new AbortController());
+
   const url = `${baseUrl}/api/v2/user/local-models`;
 
   useEffect(() => {
     const controller = new AbortController();
+    connection.current = controller;
     setServers([]);
     void (async () => {
       try {
@@ -54,6 +58,7 @@ export function LocalModelSetup({ baseUrl, authHeader, onReady }: Props) {
   const current = choices.find((choice) => keyOf(choice) === selected) ?? choices[0];
 
   const save = async () => {
+    const { signal } = connection.current;
     setSaving(true);
     setError(null);
     try {
@@ -66,6 +71,7 @@ export function LocalModelSetup({ baseUrl, authHeader, onReady }: Props) {
         body: JSON.stringify({ provider: current.provider, model: current.model }),
       });
       const data: unknown = await resp.json().catch(() => null);
+      if (signal.aborted) return;
       if (!resp.ok) {
         throw new Error(messageFromApiErrorBody(data, `Failed to save (${resp.status})`));
       }
@@ -75,7 +81,7 @@ export function LocalModelSetup({ baseUrl, authHeader, onReady }: Props) {
       }
       onReady();
     } catch (err) {
-      setError(formatUnknownError(err, 'Failed to save the model'));
+      if (!signal.aborted) setError(formatUnknownError(err, 'Failed to save the model'));
     } finally {
       setSaving(false);
     }

@@ -27,10 +27,11 @@ import errno
 import json
 import logging
 import os
+import re
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from http.client import HTTPConnection, HTTPException
 from typing import Literal
 from urllib.parse import urlparse
@@ -159,6 +160,22 @@ def discover_local_providers(
         for fut, idx in futs.items():
             results[idx] = fut.result()
     return [r for r in results if r is not None]
+
+
+# /v1/models lists these too, but they can't chat.
+_EMBEDDING_MODEL = re.compile(
+    r"embed|minilm|(^|/)(bge|gte|e5|paraphrase)-", re.IGNORECASE
+)
+
+
+def running_local_servers(configured: Sequence[object]) -> list[DiscoveryResult]:
+    """Return the servers that run here, each with the models that can chat."""
+    servers = []
+    for result in discover_local_providers(configured=configured):
+        models = tuple(m for m in result.models if not _EMBEDDING_MODEL.search(m))
+        if result.is_up and models:
+            servers.append(replace(result, models=models))
+    return servers
 
 
 def save_discovered_provider(result: DiscoveryResult, model: str) -> str:
