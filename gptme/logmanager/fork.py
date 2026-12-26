@@ -88,8 +88,8 @@ def _copy_workspace_tree(source: Path, dest: Path) -> None:
     """Copy a workspace that other processes may be changing.
 
     Entries deleted during the copy are left out, and folders become writable
-    for their owner. Any other error propagates,
-    so the caller can discard the incomplete fork.
+    for their owner. Any other error propagates, so the caller can discard the
+    incomplete fork.
     """
     try:
         shutil.copytree(
@@ -152,6 +152,39 @@ def copy_workspace_for_fork(
         relative = source.relative_to(source_root)
         _retarget_links(dest, [source, source_logdir.absolute() / relative])
     return dest
+
+
+def point_messages_at_workspace_copy(
+    messages: list[Message], source: Path, dest: Path
+) -> list[Message]:
+    """Point message files in workspace ``source`` at their copies in ``dest``."""
+    if source == dest:
+        return messages
+    roots = [source, resolve_path(source)]
+
+    def move(file_ref: FilePath) -> FilePath:
+        if isinstance(file_ref, URI):
+            return file_ref
+        for root in roots:
+            if file_ref.is_relative_to(root):
+                copy = dest / file_ref.relative_to(root)
+                return copy if copy.exists() else file_ref
+        return file_ref
+
+    result = []
+    for msg in messages:
+        moved = {str(f): str(move(f)) for f in msg.files}
+        result.append(
+            replace(
+                msg,
+                files=[move(f) for f in msg.files],
+                file_hashes={
+                    moved.get(path, path): digest
+                    for path, digest in msg.file_hashes.items()
+                },
+            )
+        )
+    return result
 
 
 def _fork_message_file_reference(

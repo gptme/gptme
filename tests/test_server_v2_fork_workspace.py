@@ -11,6 +11,7 @@ pytest.importorskip("flask")
 
 from gptme.config import ChatConfig
 from gptme.dirs import get_logs_dir
+from gptme.logmanager import LogManager
 from gptme.logmanager import fork as fork_module
 from gptme.logmanager.fork import copy_workspace_for_fork
 
@@ -28,8 +29,8 @@ def _create(client, **chat):
     assert r.status_code == 200, r.get_json()
 
 
-def _fork(client) -> Path:
-    r = client.post(f"/api/v2/conversations/{_SRC}/fork?after_message=0")
+def _fork(client, after_message=0) -> Path:
+    r = client.post(f"/api/v2/conversations/{_SRC}/fork?after_message={after_message}")
     assert r.status_code == 200, r.get_json()
     return get_logs_dir() / r.get_json()["conversation_id"]
 
@@ -72,6 +73,27 @@ def test_fork_copies_any_workspace_in_the_log_folder(client, subdir):
 
     assert ChatConfig.from_logdir(fork).workspace == (fork / subdir).resolve()
     assert (fork / subdir / "report.txt").read_text() == "work"
+
+
+def test_forked_messages_point_at_the_copied_files(client):
+    _create(client)
+    workspace = get_logs_dir() / _SRC / "workspace"
+    (workspace / "report.txt").write_text("work")
+    r = client.post(
+        f"/api/v2/conversations/{_SRC}",
+        json={"role": "user", "content": "read this", "files": ["report.txt"]},
+    )
+    assert r.status_code == 200, r.get_json()
+
+    messages = LogManager.load(_SRC, lock=False).log.messages
+    fork = _fork(client, after_message=len(messages) - 1)
+    assert client.delete(f"/api/v2/conversations/{_SRC}").status_code == 200
+
+    message = LogManager.load(fork, lock=False).log.messages[-1]
+    copy = (fork / "workspace" / "report.txt").resolve()
+    assert message.files == [copy]
+    assert copy.read_text() == "work"
+    assert list(message.file_hashes) == [str(copy)]
 
 
 def test_fork_uses_its_own_log_folder_as_workspace(tmp_path):
