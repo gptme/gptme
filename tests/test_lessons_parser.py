@@ -1116,6 +1116,9 @@ def test_indented_unquoted_glob_after_blank_comment_keeps_metadata(tmp_path: Pat
         ("{src,tests}/**/*.py", ["{src,tests}/**/*.py"]),
         ("{*.py,*.sql} # python, don't skip sql", ["{*.py,*.sql}"]),
         ("**/*.py  # python", ["**/*.py"]),
+        ("{src,tests}/**/user's*.py", ["{src,tests}/**/user's*.py"]),
+        ('**/a"b.py', ['**/a"b.py']),
+        ("{a.py,b.py}", ["{a.py,b.py}"]),
         ("**/#*.py", ["**/#*.py"]),
         (r"{app,pages}/**/\[slug\].tsx", [r"{app,pages}/**/\[slug\].tsx"]),
         ("'{*.py,*.sql}'", ["{*.py,*.sql}"]),
@@ -1139,6 +1142,7 @@ def test_unquoted_glob_starting_with_brace_loads(
     ("value", "expected"),
     [
         ("{*.py,*.sql}", "{*.py,*.sql}"),
+        ("{a.py,b.py}", "{a.py,b.py}"),
         ("*", "*"),
         ("*Dockerfile", "*Dockerfile"),
         ("*rc # config", "*rc"),

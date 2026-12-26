@@ -210,10 +210,18 @@ def _translate_cursor_metadata(frontmatter: dict) -> LessonMetadata:
     # Note: YAML parses empty values (e.g., "globs:") as None, not missing
     # Validate: bare string "globs: *.py" must become ["*.py"], not char iteration
     globs = frontmatter.get("globs") or []
-    if isinstance(globs, str):
+    if isinstance(globs, (str, dict)):
         globs = [globs]
     elif not isinstance(globs, list):
         globs = []
+    # YAML reads an unquoted {a.py,b.py} as a mapping with only keys
+    globs = [
+        "{" + ",".join(map(str, glob)) + "}"
+        if isinstance(glob, dict) and not any(glob.values())
+        else glob
+        for glob in globs
+    ]
+    globs = [glob for glob in globs if not isinstance(glob, dict)]
     keywords = []
     for glob in globs:
         keywords.extend(_glob_to_keywords(glob))
@@ -268,13 +276,18 @@ def has_frontmatter_fence(content: str) -> bool:
     return _OPENING_FENCE_RE.match(content.removeprefix("\ufeff")) is not None
 
 
-def _fix_unquoted_globs(frontmatter_str: str) -> str:
-    """Fix unquoted glob patterns that would be interpreted as YAML aliases.
+# An unquoted glob YAML cannot read: `globs: *.py`, `- {src,tests}/**  # note`.
+# A trailing YAML comment is not part of the pattern.
+_UNQUOTED_GLOB_RE = re.compile(r"^(\s*(?:globs:|-)\s+)([*{].*?)(\s+#.*|\s*)$")
 
-    Cursor .mdc files often have globs like `globs: *,**/*` which YAML
-    interprets as an alias reference (starting with *), or `globs: {*.py,*.sql}`
-    which YAML reads as a flow mapping (starting with {). This function
-    quotes such values.
+
+def _fix_unquoted_globs(frontmatter_str: str) -> str:
+    """Quote glob patterns that YAML cannot read without quotes.
+
+    Cursor .mdc files often have globs like `globs: *,**/*` (YAML reads a leading
+    * as an alias) or `globs: {src,tests}/**` (a leading { opens a mapping).
+    Only a line the YAML parser rejects is changed, so quoted values, declared
+    aliases and examples inside a description stay as they are.
 
     Args:
         frontmatter_str: Raw YAML frontmatter string
@@ -283,86 +296,33 @@ def _fix_unquoted_globs(frontmatter_str: str) -> str:
         Fixed frontmatter string with problematic values quoted
     """
     lines = frontmatter_str.split("\n")
-    fixed_lines: list[str] = []
-    globs_indent: int | None = None
-    scalar_indent: int | None = None
+    while True:
+        try:
+            yaml.compose("\n".join(lines), Loader=_YamlSafeLoader)
+            break
+        except yaml.MarkedYAMLError as e:
+            mark = e.problem_mark
+            index = mark.line if mark else len(lines)
+        except yaml.YAMLError:
+            break
+        match = _UNQUOTED_GLOB_RE.match(lines[index]) if index < len(lines) else None
+        if match is None:
+            break
+        prefix, value, comment = match.groups()
+        if prefix.lstrip().startswith("-"):
+            # Only list items directly under `globs:` are globs.
+            above = (
+                line
+                for line in reversed(lines[:index])
+                if not re.match(r"\s*(?:-\s|#|$)", line)
+            )
+            if not next(above, "").lstrip().startswith("globs:"):
+                break
+        # Single quotes: YAML keeps a backslash in them as it is.
+        escaped = value.replace("'", "''")
+        lines[index] = f"{prefix}'{escaped}'{comment}"
 
-    for index, line in enumerate(lines):
-        # YAML's scanner recognizes multiline scalars even when later unquoted
-        # globs need repair. Never rewrite their literal contents.
-        if re.match(r"^\s*(?:globs:|-\s)", line):
-            quoted = False
-            try:
-                for token in yaml.scan("\n".join(fixed_lines + lines[index:])):
-                    if token.start_mark.line > index:
-                        break
-                    if isinstance(token, yaml.tokens.ScalarToken) and token.style in {
-                        "'",
-                        '"',
-                        "|",
-                        ">",
-                    }:
-                        quoted = token.start_mark.line < index and (
-                            index < token.end_mark.line
-                            or (
-                                index == token.end_mark.line
-                                and token.end_mark.column > 0
-                            )
-                        )
-                        if quoted:
-                            break
-            except yaml.YAMLError:
-                pass
-            if quoted:
-                fixed_lines.append(line)
-                continue
-        indent = len(line) - len(line.lstrip(" "))
-        if scalar_indent is not None:
-            if not line.strip() or indent > scalar_indent:
-                fixed_lines.append(line)
-                continue
-            scalar_indent = None
-        if re.match(r"^\s*[^#\s][^:]*:\s*[|>][+-]?[1-9]?\s*(?:#.*)?$", line):
-            scalar_indent = indent
-        header = re.match(r"^( *)globs:\s*(?:#.*)?$", line)
-        if header:
-            globs_indent = len(header.group(1))
-        item = re.match(r"^( *)(-\s+)", line) if globs_indent is not None else None
-        if (
-            globs_indent is not None
-            and line.strip()
-            and not line.lstrip().startswith("#")
-            and not header
-        ):
-            if item is None or len(item.group(1)) < globs_indent:
-                globs_indent = None
-                item = None
-        # Match lines like "globs: *,**/*" or "globs: **/*.py"
-        # where the value starts with * or { but isn't already quoted.
-        # A trailing YAML comment stays outside the quotes.
-        prefix_pattern = r"\s*-\s*" if item else r"\s*globs:\s*"
-        match = re.match(rf"^({prefix_pattern})([*{{][^\"']*?)(\s+#.*|\s*)$", line)
-        if match:
-            prefix, value, rest = match.groups()
-            # Preserve aliases only when YAML has declared the anchor already.
-            # Scanning repaired lines ignores anchor-like text in comments/prose.
-            if re.fullmatch(r"\*[\w-]+", value):
-                try:
-                    anchored = any(
-                        isinstance(token, yaml.tokens.AnchorToken)
-                        and token.value == value[1:]
-                        for token in yaml.scan("\n".join(fixed_lines))
-                    )
-                except yaml.YAMLError:
-                    anchored = False
-                if anchored:
-                    fixed_lines.append(line)
-                    continue
-            # Single quotes: YAML keeps a backslash in them as it is
-            line = f"{prefix}'{value}'{rest}"
-        fixed_lines.append(line)
-
-    return "\n".join(fixed_lines)
+    return "\n".join(lines)
 
 
 def _outside_code_fences(content: str) -> str:
