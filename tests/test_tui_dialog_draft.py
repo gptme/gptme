@@ -285,46 +285,6 @@ async def test_enter_opens_no_second_dialog(app):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("generating", [False, True])
-async def test_shell_command_is_kept_not_queued_as_prose_under_a_dialog(
-    app, generating
-):
-    """A queued line is prose when sent: `!cat notes.md` would attach notes.md."""
-    async with app.run_test(size=(110, 30)) as pilot:
-        await pilot.pause()
-        app.generating = generating
-        await pilot.press(*"!cat notes.md")
-        dialog = UrlConfirmScreen(["https://example.com"])
-        app.push_screen(dialog)
-        await pilot.pause()
-        await pilot.press("enter")
-        await pilot.pause()
-        assert app.screen is dialog
-        assert app.prompt_queue == []
-        assert app.query_one("#input", ChatInput).text == "!cat notes.md"
-        app.generating = False
-
-
-@pytest.mark.asyncio
-async def test_shell_command_typed_while_generating_stays_in_the_input(
-    app, monkeypatch
-):
-    """No dialog: `!git status` mid-turn used to be refused and the box emptied."""
-    ran: list[str] = []
-    monkeypatch.setattr(app, "_handle_command", lambda text, **_: ran.append(text))
-    async with app.run_test(size=(110, 30)) as pilot:
-        await pilot.pause()
-        app.generating = True
-        await pilot.press(*"!git status")
-        await pilot.press("enter")
-        await pilot.pause()
-        assert ran == []
-        assert app.prompt_queue == []
-        assert app.query_one("#input", ChatInput).text == "!git status"
-        app.generating = False
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("text", ["one more thing", "/undo", " "])
 async def test_enter_starts_nothing_under_the_url_dialog(app, monkeypatch, text):
     """That dialog opens before a turn, when a message would be sent at once."""

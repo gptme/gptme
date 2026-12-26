@@ -63,7 +63,7 @@ from .tools.complete import (
 )
 from .util import console, path_with_tilde
 from .util.auto_naming import MAX_ASSISTANT_MSGS_FOR_NAMING, try_auto_name
-from .util.content import is_message_command, is_shell_shortcut
+from .util.content import is_message_command
 from .util.context import include_paths
 from .util.context_measurement import anchor_context_usage, input_log_digest
 from .util.cost import log_costs
@@ -1575,9 +1575,6 @@ def _finalize_user_inquiry(
     hold: bool,
 ) -> Message | IdleNotificationWake | None:
     """Build a user message from submitted prompt text; None on EOF (exit)."""
-    if is_shell_shortcut(inquiry):
-        # For the shell: neither attach files it names nor run half a command.
-        return Message("user", inquiry, quiet=True)
     suffix = "\n\n[Message truncated due to length]"
     if len(inquiry) > MAX_MESSAGE_LENGTH:
         logger.warning(

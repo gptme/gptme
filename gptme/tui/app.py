@@ -119,7 +119,7 @@ from ..tools.restart import (
     parse_restart_target,
     prepare_web_switch,
 )
-from ..util.content import is_message_command, is_shell_shortcut
+from ..util.content import is_message_command
 from ..util.context import extract_urls, include_paths
 from ..util.context_measurement import format_context_status, last_provider_input_tokens
 from ..util.cost_display import inline_cost_text
@@ -1740,39 +1740,6 @@ TUI_COMMANDS: dict[str, list[list[str]]] = {
 }
 
 
-def _complete_shell_path(text: str) -> list[str]:
-    """`complete_path` for a ``!command`` line. Not inside quotes."""
-    match = re.search(r"(?:\\.|[^\s\\])*$", text.lstrip()[1:])
-    word = match.group() if match else ""
-    if not word:
-        return []
-    dir_part, slash, prefix = re.sub(r"\\(.)", r"\1", word).rpartition("/")
-    dir_part += slash
-    home = word.startswith("~") and bool(slash)
-    try:
-        entries = list(
-            os.scandir((os.path.expanduser(dir_part) if home else dir_part) or ".")
-        )
-    except OSError:
-        return []
-    candidates = []
-    for e in entries:
-        if not e.name.startswith(prefix) or not e.name.isprintable():
-            continue
-        if e.name.startswith(".") and not prefix.startswith("."):
-            continue
-        try:
-            is_dir = e.is_dir()
-        except OSError:  # e.g. a symlink loop
-            continue
-        path = dir_part + e.name + ("/" if is_dir else "")
-        escaped = re.sub(r"([^\w@%+=:,./-])", r"\\\1", path)
-        if home:
-            escaped = escaped.removeprefix("\\")  # the shell expands a bare ~
-        candidates.append(text[: len(text) - len(word)] + escaped)
-    return sorted(candidates)
-
-
 def complete_path(text: str) -> list[str]:
     """Full-text candidates completing the last word as a filesystem path.
 
@@ -1785,12 +1752,7 @@ def complete_path(text: str) -> list[str]:
     Names containing backticks are skipped: wrapping them would close the
     quote early and expose an inner ``@path`` as a separate attachment.
     Type those names instead of completing them.
-
-    In a ``!command`` line the shell reads the names, and backticks would run
-    them, so there special characters get a backslash instead.
     """
-    if is_shell_shortcut(text.lstrip()):  # submitting strips it too
-        return _complete_shell_path(text)
     quoted = text.count("`") % 2 == 1  # completing inside an open `...
     seg = text[text.rindex("`") + 1 :] if quoted else re.split(r"\s", text)[-1]
     if not seg:
@@ -2141,11 +2103,7 @@ class ChatInput(TextArea):
             before, after = self.text[:cursor], self.text[cursor:]
             # Complete inside a closed quoted reference without duplicating its
             # closing quote. Other input retains full-text completion behavior.
-            quoted = (
-                before.count("`") % 2
-                and after.startswith("`")
-                and not is_shell_shortcut(self.text.lstrip())
-            )
+            quoted = before.count("`") % 2 and after.startswith("`")
             self._tab_suffix = after[1:] if quoted else ""
             if quoted:
                 candidates = complete_input(before)
@@ -4765,10 +4723,7 @@ class GptmeApp(App):
         self._hold_input_height()
         chat_input.text = ""
         if text:
-            # A ! command is recalled exactly as it runs (an escaped space may end it).
-            chat_input._push_history(
-                event.value.lstrip().rstrip("\r\n") if is_shell_shortcut(text) else text
-            )
+            chat_input._push_history(text)
             if self._web_restart_pending is not None:
                 # new input wins over a /restart web still being checked
                 self._web_restart_pending = None
@@ -4788,24 +4743,6 @@ class GptmeApp(App):
                 self._start_generation()
             return
 
-        if is_shell_shortcut(text):
-            if in_dialog or self.generating:
-                # A queued line is prose when it is sent (it would reach the
-                # model and attach the files it names), and commands can't run
-                # while a turn is going. Keep what was typed, so it can be
-                # sent once the dialog is answered or the turn is over.
-                chat_input.text = event.value
-                self._show_info(
-                    "Answer the open dialog before running a ! command."
-                    if in_dialog
-                    else "A ! command can't run while the agent is working; "
-                    "it is kept in the input."
-                )
-                return
-            # The exact command, like in the CLI: an escaped space may end it.
-            typed = event.value.lstrip().rstrip("\r\n")
-            self._handle_command(typed, from_user=True)
-            return
         if is_message_command(text) and (self.generating or not in_dialog):
             # A real /command; paths like /tmp/foo.md fall through as prose.
             # Explicit @paths are attached by _submit via include_paths.
@@ -4911,7 +4848,7 @@ class GptmeApp(App):
         self.generating = True
         self._interrupt_event.clear()  # only a Ctrl+C during this command counts
         self._terminal_outcome = "done"
-        self._set_state(f"running {text.split()[0]}…")
+        self._set_state(f"running /{cmd}…")
         self.run_worker(
             functools.partial(
                 self._command_worker, msg, cmd, before, from_user=from_user

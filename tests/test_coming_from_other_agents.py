@@ -1,17 +1,12 @@
 """Tests for coming-from-other-agents UX and security boundaries."""
 
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 import pytest
 
-from gptme.chat import MAX_MESSAGE_LENGTH, _finalize_user_inquiry
-from gptme.commands.base import execute_cmd, handle_cmd
 from gptme.lessons.index import LessonIndex
 from gptme.mcp.imports import discover_servers
-from gptme.message import Message
 from gptme.prompts.workspace import format_other_agent_files_notice
-from gptme.util.content import is_message_command, is_shell_shortcut
 
 
 class TestOtherAgentFilesNotice:
@@ -264,95 +259,6 @@ class TestProjectSkillsDiscovery:
         monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
         monkeypatch.chdir(home)
         assert "mine" in {lesson.title for lesson in LessonIndex().lessons}
-
-
-class TestBangShellShortcut:
-    @pytest.mark.parametrize(
-        ("text", "expected"),
-        [
-            ("!ls", True),
-            ("! echo hi", True),
-            ("!", False),
-            ("!   ", False),
-            ("!!bang", False),
-            ("![shot](a.png) what is wrong here?", False),
-            ("hello!", False),
-            ("!ls\n", True),
-            ("!\necho hello", False),
-            ("! look at this log:\nERROR foo\nrm build/cache", False),
-        ],
-    )
-    def test_is_shell_shortcut(self, text: str, expected: bool):
-        assert is_shell_shortcut(text) is expected
-        assert not is_message_command(text)
-
-    def test_only_typed_text_is_a_shell_command(self):
-        """`gptme '!important: ...'` and queued or API prompts are prose."""
-        with patch("gptme.commands.base.handle_cmd", return_value=iter(())) as run:
-            msg = Message("user", "!important: keep the migrations")
-            assert execute_cmd(msg, MagicMock()) is False
-            run.assert_not_called()
-            assert execute_cmd(msg, MagicMock(), from_user=True) is True
-            run.assert_called_once()
-
-    def test_a_file_named_in_a_shell_command_is_not_attached(self, tmp_path: Path):
-        (tmp_path / "notes.md").write_text("private\n", encoding="utf-8")
-        with patch("gptme.chat.include_paths") as include:
-            msg = _finalize_user_inquiry(
-                "!cat notes.md", MagicMock(), tmp_path, None, False
-            )
-        include.assert_not_called()
-        assert isinstance(msg, Message)
-        assert msg.content == "!cat notes.md"
-
-    def test_a_long_shell_command_is_not_cut(self, tmp_path: Path):
-        command = "!echo " + "x" * MAX_MESSAGE_LENGTH + " end"
-        msg = _finalize_user_inquiry(command, MagicMock(), tmp_path, None, False)
-        assert isinstance(msg, Message)
-        assert msg.content == command
-
-    @pytest.mark.parametrize(
-        "command",
-        ["echo hi > made.txt", "printf '%s' hello\\ "],
-        ids=["plain", "space"],
-    )
-    def test_bang_runs_exact_shell_command(self, tmp_path: Path, command: str):
-        manager = MagicMock()
-        manager.log = []
-        manager.workspace = tmp_path
-
-        captured: list[tuple[str, str, bool]] = []
-
-        def fake_execute(self, log=None, workspace=None):
-            captured.append((self.tool, self.content, self._human_approved))
-            yield Message("system", "ok")
-
-        with (
-            patch("gptme.tools.ToolUse.execute", fake_execute),
-            patch(
-                "gptme.tools.ToolUse.is_runnable",
-                new_callable=lambda: property(lambda self: True),
-            ),
-        ):
-            msgs = list(handle_cmd(f"!{command}\n", manager, from_user=True))
-
-        assert len(msgs) == 1
-        # Kept for the model, but it must not answer before the user speaks.
-        assert (msgs[0].metadata or {}).get("command_output") is True
-        assert captured == [("shell", command, True)]
-
-    def test_bang_without_the_shell_tool_says_so(self, tmp_path: Path, capsys):
-        manager = MagicMock()
-        manager.log = []
-        manager.workspace = tmp_path
-        with patch(
-            "gptme.tools.ToolUse.is_runnable",
-            new_callable=lambda: property(lambda self: False),
-        ):
-            assert list(handle_cmd("!ls", manager, from_user=True)) == []
-        out = capsys.readouterr().out
-        assert "shell tool is not enabled" in out
-        assert "Unknown command" not in out
 
 
 class TestBudgetOrder:

@@ -267,22 +267,6 @@ def _write_skill(root, name: str, description: str, body: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_bang_keeps_the_end_of_the_command(tmp_path, monkeypatch):
-    """``!`` runs what was typed: an escaped space at the end is part of it."""
-    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
-    ran: list[str] = []
-    monkeypatch.setattr(app, "_handle_command", lambda text, **_: ran.append(text))
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.query_one("#input", ChatInput).text = "  !touch hello\\ \n"
-        await pilot.press("enter")
-        await pilot.pause()
-        # Up recalls it as it ran, so resubmitting targets the same file.
-        assert app.query_one("#input", ChatInput)._history[-1] == "!touch hello\\ "
-    assert ran == ["!touch hello\\ "]
-
-
-@pytest.mark.asyncio
 async def test_skill_command_drains_prompt_queue_and_starts_generation(
     tmp_path, monkeypatch
 ):
@@ -487,51 +471,6 @@ def test_complete_input_paths(tmp_path, monkeypatch):
     # a symlink loop is skipped, not raised
     (tmp_path / "loop").symlink_to(tmp_path / "loop")
     assert complete_input("see lo") == []
-
-
-@pytest.mark.skipif(os.name == "nt", reason="POSIX shell quoting")
-@pytest.mark.parametrize(
-    ("name", "typed"),
-    [
-        ("hello world.txt", "!cat hel"),
-        ("hello world.txt", "!cat hello\\ wo"),
-        ("hello world.txt", "  !cat hel"),
-        ("a`touch ran`.txt", "!cat a"),
-        ("a$(touch ran);b&'\".txt", "!cat a"),
-        ("~tilde", "!cat ~t"),
-        ("my dir/in side.txt", "!cat my\\ dir/in"),
-    ],
-)
-def test_completed_shell_shortcut_names_the_file(tmp_path, monkeypatch, name, typed):
-    """In a ! line a backtick-quoted name would run as a command."""
-    import subprocess
-
-    from gptme.tui.app import complete_input
-
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / name).parent.mkdir(exist_ok=True)
-    (tmp_path / name).write_text("content", encoding="utf-8")
-    [completed] = complete_input(typed)
-    result = subprocess.run(
-        ["bash", "-c", completed.lstrip()[1:]],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert (result.returncode, result.stdout) == (0, "content")
-    assert not (tmp_path / "ran").exists()
-
-
-def test_completed_shell_shortcut_keeps_home_and_marks_directories(
-    tmp_path, monkeypatch
-):
-    from gptme.tui.app import complete_input
-
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("USERPROFILE", str(tmp_path))
-    (tmp_path / "my dir").mkdir()
-    assert complete_input("!ls ~/my") == ["!ls ~/my\\ dir/"]
-    assert complete_input("!ls ") == []
 
 
 @pytest.mark.parametrize("legacy", [False, True])
