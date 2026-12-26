@@ -915,6 +915,7 @@ describe('the desktop app’s own server (sidecarManaged)', () => {
       });
       expect(serverRegistry$.peek().activeServerId).toBe(appId);
       expect(serverRegistry$.peek().connectedServerIds).toEqual([id, appId]);
+      expect(appId).not.toBe(serverIdForUrl('http://127.0.0.1:5700'));
       expect(new Set(serverRegistry$.peek().servers.map((s) => s.id)).size).toBe(2);
     }
   );

@@ -599,7 +599,9 @@ export function keepServerCopy(id: string): string | undefined {
   const registry = structuredClone(serverRegistry$.peek());
   const server = registry.servers.find((s) => s.id === id);
   if (!server) return;
-  const appId = newServerId(registry, server.baseUrl);
+  // Don't derive from server.baseUrl: the app entry is about to move to its own
+  // sidecar port, so it must not claim the URL-derived id for the user's server.
+  const appId = generateServerId();
   registry.servers.push({ ...server, id: appId });
   server.name = `${server.name} (previous)`;
   server.isPreset = false;
