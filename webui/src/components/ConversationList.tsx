@@ -17,7 +17,7 @@ import {
   reportDownloadOutcome,
 } from '@/utils/exportConversation';
 
-import { TextSearchResults } from './TextSearchResults';
+import { TextSearchResults, withoutTextHits } from './TextSearchResults';
 import { DeleteConversationConfirmationDialog } from './DeleteConversationConfirmationDialog';
 import {
   ConversationItem,
@@ -527,8 +527,9 @@ export const ConversationList: FC<Props> = ({
     !normalizedFilter || getConversationName(conv).toLowerCase().includes(normalizedFilter);
 
   // Filter by search query AND star state (when showStarredOnly is active)
-  const filteredRealConversations = realConversations.filter(
-    (c) => matchesFilter(c) && (!showStarredOnly || getIsStarred(c))
+  const filteredRealConversations = withoutTextHits(
+    realConversations.filter((c) => matchesFilter(c) && (!showStarredOnly || getIsStarred(c))),
+    textSearch
   );
   const filteredDemos = demos.filter(matchesFilter);
   const hasFilter = normalizedFilter.length > 0;

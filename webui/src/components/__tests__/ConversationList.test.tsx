@@ -377,6 +377,38 @@ describe('ConversationList', () => {
     search.mockRestore();
   });
 
+  it('lists a conversation once when its title and a message both match', () => {
+    const conv = createConversation({ id: 'boiler', name: 'Boiler manual' });
+    const search = jest.spyOn(textSearch, 'useTextSearch').mockReturnValue({
+      query: 'boiler',
+      hits: [
+        {
+          id: 'boiler',
+          name: 'Boiler manual',
+          modified: conv.modified,
+          message_index: 1,
+          role: 'user',
+          before: 'The ',
+          match: 'boiler',
+          after: ' is broken',
+        },
+      ],
+      isSearching: false,
+      hasOlder: false,
+      searchOlder: jest.fn(),
+    });
+    try {
+      renderWithProviders(<ConversationList {...defaultProps} conversations={[conv]} />, {
+        initialSearch: 'boiler',
+      });
+      expect(screen.queryAllByTestId('conversation-title')).toHaveLength(0);
+      expect(screen.getAllByText(/Boiler manual/)).toHaveLength(1);
+      expect(screen.getByText('boiler').tagName).toBe('MARK');
+    } finally {
+      search.mockRestore();
+    }
+  });
+
   it('hides end-of-list message while more pages exist', () => {
     const originalObserver = globalThis.IntersectionObserver;
     globalThis.IntersectionObserver = class {
