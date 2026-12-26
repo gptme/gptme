@@ -1342,9 +1342,11 @@ def main(
 
     # Split only when `-` is its own CLI argument. Splitting joined text on
     # "\n\n-" also matches Markdown list items and silently truncates turns.
-    prompts = _group_prompt_args(
-        prompts, Path(workspace) if workspace and workspace != "@log" else None
+    raw_prompt_args = tuple(prompts)
+    early_prompt_workspace = (
+        Path(workspace) if workspace and workspace != "@log" else None
     )
+    prompts = _group_prompt_args(prompts, early_prompt_workspace)
     # File paths in multiprompts are expanded at runtime by include_paths() in
     # _run_chat_loop (gptme/chat.py:194), not at parse time. Each prompt from the
     # queue goes through include_paths when popped, ensuring fresh content.
@@ -1540,6 +1542,16 @@ def main(
     except ValueError as e:
         raise click.UsageError(str(e)) from e
     assert config.chat and config.chat.tool_format
+    # The workspace attachments resolve against is only known now: a resumed
+    # conversation brings its saved one. Group again so a name with spaces is
+    # looked up there, not in the current folder.
+    if config.chat.workspace != (early_prompt_workspace or Path.cwd()):
+        regrouped = _group_prompt_args(raw_prompt_args, config.chat.workspace)
+        if regrouped != prompts:
+            prompts = regrouped
+            prompt_msgs = inject_stdin(
+                [Message("user", p) for p in prompts], piped_input
+            )
     # Only an explicit --system may override the conversation's own saved system
     # prompt on a resume; the defaults resolved below must not.
     explicit_system = prompt_system

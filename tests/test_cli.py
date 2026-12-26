@@ -1882,6 +1882,38 @@ def test_attached_name_with_spaces_is_looked_up_in_the_workspace(
     assert prompts == ["hi\n\n`@my notes.txt`\n\n@only here.txt"]
 
 
+def test_attached_name_with_spaces_uses_the_saved_workspace_on_resume(
+    tmp_path, monkeypatch, runner: CliRunner
+) -> None:
+    """Continuing a named conversation from another folder looks in its workspace.
+
+    The runner starts in its own directory, which is not the workspace.
+    """
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "my notes.txt").write_text("x")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.delenv("GPTME_LOGS_HOME", raising=False)
+    prompts: list[str] = []
+
+    def fake_chat(prompt_msgs, *args, **kwargs):
+        prompts.extend(msg.content for msg in prompt_msgs)
+
+    monkeypatch.setattr("gptme.prompts.get_prompt", lambda **kwargs: [])
+    monkeypatch.setattr(importlib.import_module("gptme.chat"), "chat", fake_chat)
+    monkeypatch.setattr("gptme.telemetry.init_telemetry", lambda **kwargs: None)
+    args = ["--non-interactive", "--name", "reop"]
+    first = runner.invoke(cli.main, [*args, "-w", str(workspace), "hi"])
+    assert first.exit_code == 0, first.output
+    prompts.clear()
+    result = runner.invoke(cli.main, [*args, "@my notes.txt"])
+
+    assert result.exit_code == 0, result.output
+    assert prompts == ["`@my notes.txt`"]
+
+
 def test_group_prompt_args_joins_non_separator_arguments() -> None:
     assert cli._group_prompt_args(("first", "second")) == ["first\n\nsecond"]
 
