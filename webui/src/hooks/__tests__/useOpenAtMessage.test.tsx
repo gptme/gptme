@@ -14,6 +14,7 @@ const frames = () => act(async () => void (await jest.advanceTimersByTimeAsync(5
 describe('useOpenAtMessage', () => {
   const open = jest.fn();
   const loadOlder = jest.fn().mockResolvedValue(undefined);
+  const loadNewer = jest.fn().mockResolvedValue(undefined);
   const showMain = jest.fn();
   const base = {
     conversationId: 'lisbon',
@@ -22,6 +23,7 @@ describe('useOpenAtMessage', () => {
     messageCount: 0,
     logOffset: 0,
     loadOlder,
+    loadNewer,
     open,
   };
 
@@ -66,16 +68,29 @@ describe('useOpenAtMessage', () => {
     expect(open).not.toHaveBeenCalled();
   });
 
-  it('waits for a message that the loaded transcript does not hold yet', async () => {
+  it('fetches a message that the loaded transcript does not hold yet', async () => {
     const { rerender } = renderHook((props) => useOpenAtMessage(props), {
       initialProps: { ...base, messageCount: 2 },
     });
     await frames();
+    // Another program wrote it: no live event brings it. Not asked for ever.
+    await frames();
+    expect(loadNewer).toHaveBeenCalledTimes(2);
+    expect(loadOlder).not.toHaveBeenCalled();
     expect(open).not.toHaveBeenCalled();
     expect(navigate).not.toHaveBeenCalled();
     rerender({ ...base, messageCount: 3 });
     await frames();
     expect(open).toHaveBeenCalledWith(openAt);
+  });
+
+  it('asks once more when fetching newer messages fails', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    loadNewer.mockRejectedValueOnce(new Error('offline'));
+    renderHook(() => useOpenAtMessage({ ...base, messageCount: 2 }));
+    await frames();
+    await frames();
+    expect(loadNewer).toHaveBeenCalledTimes(2);
   });
 
   it('shows main before it opens a place, which the search found in the log of main', async () => {

@@ -10,7 +10,7 @@ import { StrictMode } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { observable } from '@legendapp/state';
 import type { Message } from '@/types/conversation';
-import { makeConversationState } from './conversationContentState';
+import { makeConversationState } from '@/test-utils/conversationContentState';
 import {
   rightSidebarActiveTab$,
   rightSidebarVisible$,
@@ -237,6 +237,7 @@ jest.mock('@/hooks/useConversation', () => ({
     interruptGeneration: jest.fn(),
     isLoadingOlderMessages: false,
     loadOlderMessages: jest.fn(),
+    loadNewerMessages: jest.fn(),
   }),
 }));
 
