@@ -337,15 +337,19 @@ async def test_a_late_enter_does_not_answer_the_next_question(app, delay, kind):
 
 
 @pytest.mark.asyncio
-async def test_a_late_enter_on_a_busy_screen_approves_nothing(app, delay):
+@pytest.mark.parametrize("kind", ["tool", "text", "multi_choice"])
+async def test_a_late_enter_on_a_busy_screen_answers_nothing(app, delay, kind):
     """What counts is when it was pressed, not when the screen gets to it."""
     delay(1.5)
     async with app.run_test(size=(110, 30)) as pilot:
         await pilot.pause()
         second = Mock()
+        dialog = (
+            _question("text", default="prod") if kind == "text" else DIALOGS[kind]()
+        )
         app.push_screen(
             ConfirmScreen(None, "rm notes.txt"),
-            lambda _: app.push_screen(ConfirmScreen(None, "rm second.txt"), second),
+            lambda _: app.push_screen(dialog, second),
         )
         await pilot.pause()
         await pilot.press("y", "y")

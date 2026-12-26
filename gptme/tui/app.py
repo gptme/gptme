@@ -2331,11 +2331,11 @@ class DialogScreen(ModalScreen[_DialogResult]):
     def _is_pressed_again(self, event: events.Key | None = None) -> bool:
         """An impatient second press must not answer the next dialog.
 
-        Without an event it is an Enter, pressed now.
+        Without an event it is the Enter that was pressed last.
         """
         key, until = getattr(self.app, "answered_with", ("", 0.0))
         # when it was pressed, which can be long before a busy screen handles it
-        at = event.time if event else TextualMessage().time
+        at = event.time if event else getattr(self.app, "pressed_at", 0.0)
         if (event and event.key not in (key, "enter")) or at >= until:
             return False
         # a key held down goes on for as long as it repeats
@@ -3646,6 +3646,8 @@ class GptmeApp(App):
         self._child_view: Widget | None = None
         # the letter that answered a dialog, and until when it is ignored
         self.answered_with: tuple[str, float] = ("", 0.0)
+        # when the key or mouse button being handled was pressed
+        self.pressed_at = 0.0
         self._child_drafts: dict[str, tuple[str, Selection, dict[str, str]]] = {}
         self._child_sends: set[tuple[str, float]] = set()
         self._pending_parent_confirm: (
@@ -4181,6 +4183,8 @@ class GptmeApp(App):
         await self._deliver_notifications()
 
     async def on_event(self, event: events.Event) -> None:
+        if isinstance(event, (events.Key, events.MouseDown)):
+            self.pressed_at = event.time
         # A click can land on a widget removed since the last frame (e.g. the
         # "Generating…" placeholder on interrupt). Textual would start a text
         # selection in its parent, which is None, and crash: drop the click.
