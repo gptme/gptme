@@ -23,7 +23,9 @@ from pydantic import BaseModel, Field
 
 from ..config import ChatConfig
 from ..dirs import get_logs_dir
+from ..hooks.server_elicit import list_pending_events
 from ..logmanager import LogManager
+from ..logmanager.conversations import last_message_role
 from ..message import Message
 from ..prompts import get_prompt
 from ..tools import get_toolchain
@@ -31,6 +33,7 @@ from ..util.file_write import fsync_directory
 from ..util.git_cmd import GIT_CMD, git_inspect_cmd, git_inspect_env
 from .auth import require_auth
 from .openapi_docs import ErrorResponse, StatusResponse, api_doc_simple
+from .pending_approvals import _has_queued_execution, has_saved_approvals
 from .session_models import SessionManager
 
 logger = logging.getLogger(__name__)
@@ -40,6 +43,7 @@ tasks_api = flask.Blueprint("tasks_api", __name__)
 # Type definitions
 TaskStatus = Literal["pending", "active", "completed", "failed"]
 TargetType = Literal["stdout", "pr", "email", "tweet"]
+TaskActivity = Literal["working", "waiting", "answered", "unanswered"]
 
 
 @dataclass
@@ -134,6 +138,11 @@ class TaskResponse(BaseModel):
     content: str = Field(..., description="Task content")
     created_at: str = Field(..., description="Task creation timestamp")
     status: TaskStatus = Field(..., description="Task status")
+    activity: TaskActivity | None = Field(
+        None,
+        description="What the latest conversation is doing: working, waiting for "
+        "the user to approve or answer something, answered, or unanswered",
+    )
     target_type: TargetType = Field(..., description="Target type")
     target_repo: str | None = Field(None, description="Target repository")
     conversation_ids: list[str] = Field(
@@ -330,6 +339,38 @@ def derive_task_status(task: Task) -> TaskStatus:
         return "failed"
 
 
+def get_task_activity(task: Task) -> TaskActivity | None:
+    """What the task's latest conversation is doing right now.
+
+    Unlike the status, this is never saved: it is about this moment.
+    """
+    if not task.conversation_ids:
+        return None
+    conversation_id = task.conversation_ids[-1]
+    # A form is asked from inside a running tool, so it comes before "working"
+    if list_pending_events(conversation_id):
+        return "waiting"
+    if (
+        SessionManager.conversation_generating(conversation_id)
+        or SessionManager.conversation_executing_current_tools(conversation_id)
+        or _has_queued_execution(conversation_id)
+    ):
+        return "working"
+    try:
+        if has_saved_approvals(conversation_id) or any(
+            session.pending_tools
+            for session in SessionManager.get_sessions_for_conversation(conversation_id)
+        ):
+            return "waiting"
+        role = last_message_role(conversation_id)
+    except OSError as e:
+        logger.warning(f"Could not read conversation of task {task.id}: {e}")
+        return None
+    if role is None:
+        return None
+    return "answered" if role == "assistant" else "unanswered"
+
+
 def get_task_info(task: Task) -> dict[str, Any]:
     """Get comprehensive task information with derived data."""
     current_status = task.status
@@ -340,6 +381,7 @@ def get_task_info(task: Task) -> dict[str, Any]:
         task.status = derived_status
 
     result = asdict(task)
+    result["activity"] = get_task_activity(task)
 
     if task.conversation_ids:
         try:
@@ -824,7 +866,9 @@ def api_tasks_list():
             tasks = [t for t in tasks if t.status == status_filter]
 
         # Return with stored status (no side effects in GET)
-        tasks_info = [asdict(task) for task in tasks]
+        tasks_info = [
+            {**asdict(task), "activity": get_task_activity(task)} for task in tasks
+        ]
         return flask.jsonify({"tasks": tasks_info})
 
     except Exception as e:

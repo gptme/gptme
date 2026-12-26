@@ -807,6 +807,29 @@ def get_conversation_meta_direct(
     return _meta_from_file(conv_fn, detail=detail)
 
 
+def last_message_role(conv_id: str) -> str | None:
+    """The role of a conversation's last visible message, read from the log's end.
+
+    ``ConversationMeta.last_message_role`` skips system messages. This one does
+    not, so a tool result or an error after the last reply is not taken for it.
+    """
+    conv_dir = _conversation_dir(get_logs_dir(), conv_id)
+    if conv_dir is None:
+        return None
+    path = Path(conv_dir) / "conversation.jsonl"
+    if not path.is_file():
+        return None
+    with open(path, "rb") as f:
+        for line in _read_tail_lines(f, path.stat().st_size):
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and not row.get("hide"):
+                return row.get("role")
+    return None
+
+
 def get_conversations(
     *, detail: bool = True, include_test: bool = True
 ) -> Generator[ConversationMeta, None, None]:

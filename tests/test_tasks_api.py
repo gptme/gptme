@@ -9,7 +9,7 @@ import json
 import os
 from dataclasses import asdict
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -17,6 +17,7 @@ pytest.importorskip(
     "flask", reason="flask not installed, install server extras (-E server)"
 )
 
+from gptme.server.session_models import SessionManager
 from gptme.server.tasks_api import (
     Task,
     TaskStatus,
@@ -684,6 +685,90 @@ class TestTasksGetAPI:
         data = resp.json
         assert data["id"] == "sample-task"
         assert data["content"] == "Sample task for testing"
+
+
+class TestTaskActivity:
+    """The API says what a task's conversation is doing, next to its status."""
+
+    @pytest.fixture
+    def activity(self, client, sample_task: Task, tmp_path: Path, monkeypatch):
+        """Write the conversation's roles, return the activity both endpoints give."""
+        sample_task.conversation_ids = ["task-activity-0"]
+        save_task(sample_task)
+        monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
+        logdir = tmp_path / "logs" / "task-activity-0"
+
+        def get(*roles: str) -> str | None:
+            if roles:
+                logdir.mkdir(parents=True, exist_ok=True)
+                (logdir / "conversation.jsonl").write_text(
+                    "".join(
+                        json.dumps(
+                            {
+                                "role": role,
+                                "content": "text",
+                                "timestamp": "2026-12-26T06:00:00+00:00",
+                            }
+                        )
+                        + "\n"
+                        for role in roles
+                    )
+                )
+            (listed,) = client.get("/api/v2/tasks").get_json()["tasks"]
+            single = client.get(f"/api/v2/tasks/{sample_task.id}").get_json()
+            assert listed["activity"] == single["activity"]
+            return listed["activity"]
+
+        return get
+
+    @pytest.fixture
+    def session(self):
+        session = SessionManager.create_session("task-activity-0")
+        yield session
+        SessionManager.remove_session(session.id)
+
+    def test_from_the_last_message(self, activity):
+        assert activity("system", "user") == "unanswered"
+        assert activity("system", "user", "assistant") == "answered"
+        assert activity("system", "user", "assistant", "user") == "unanswered"
+        # A tool ran, then the model failed or somebody pressed Stop
+        assert activity("user", "assistant", "system") == "unanswered"
+
+    def test_unknown_without_a_conversation(self, activity):
+        assert activity() is None
+
+    def test_working_and_waiting(self, activity, session):
+        roles = ("system", "user", "assistant")
+        session.generating = True
+        assert activity(*roles) == "working"
+        session.generating = False
+        tool = session.pending_tools["tool"] = MagicMock(auto_confirm=False)
+        assert activity(*roles) == "waiting"
+        tool.auto_confirm = True  # approved, about to run
+        assert activity(*roles) == "working"
+        session.pending_tools.clear()
+        session._executing_tools.add("tool")
+        assert activity(*roles) == "working"
+        # A form is asked by the tool that runs
+        with patch("gptme.server.tasks_api.list_pending_events", return_value=[{}]):
+            assert activity(*roles) == "waiting"
+
+    def test_an_approval_waits_across_a_restart(self, activity, tmp_path, monkeypatch):
+        from gptme.server import pending_approvals
+
+        monkeypatch.setattr(
+            pending_approvals, "get_state_dir", lambda: tmp_path / "state"
+        )
+        roles = ("system", "user", "assistant")
+        assert activity(*roles) == "answered"
+        record = pending_approvals._record_path("task-activity-0")
+        record.parent.mkdir(parents=True)
+        record.write_text('{"calls": []}')
+        assert activity(*roles) == "waiting"
+
+    def test_is_not_saved(self, activity, sample_task: Task):
+        assert activity("user", "assistant") == "answered"
+        assert not hasattr(load_task(sample_task.id), "activity")
 
 
 class TestTasksUpdateAPI:

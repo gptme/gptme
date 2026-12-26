@@ -154,6 +154,11 @@ def _write(conversation_id: str, *, without: str | None = None) -> None:
         _sync_hold(conversation_id, False)
 
 
+def has_saved_approvals(conversation_id: str) -> bool:
+    """Whether calls wait for approval, also when no client has restored them yet."""
+    return _record_path(conversation_id).is_file()
+
+
 def save_pending_approvals(conversation_id: str) -> None:
     """Record the calls that are registered but have not started."""
     try:
