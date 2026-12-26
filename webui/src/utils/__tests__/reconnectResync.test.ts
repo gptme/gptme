@@ -863,6 +863,29 @@ describe('mergeReconnectSnapshot', () => {
       expect(log[1]._status).not.toBe('failed');
     });
 
+    it('tells replies with the same words apart by microseconds', () => {
+      const staleStep: Message = {
+        ...lostStep,
+        _retry: {
+          ...lostStep._retry!,
+          continuation: [
+            { role: 'assistant', content: 'Hi', timestamp: '2026-11-24T10:00:05.123001Z' },
+          ],
+        },
+      };
+      const { log } = mergeReconnectSnapshot(
+        [user, staleStep],
+        [
+          user,
+          savedPrompt,
+          { role: 'assistant', content: 'Hi', timestamp: '2026-11-24T10:00:05.123001Z' },
+          { role: 'assistant', content: 'Hi', timestamp: '2026-11-24T10:00:05.123999Z' },
+        ],
+        opts
+      );
+      expect(log[1]._status).not.toBe('failed');
+    });
+
     it('keeps a real mid-turn error even when an assistant reply follows', () => {
       const { log } = mergeReconnectSnapshot(
         [user, midTurnError],

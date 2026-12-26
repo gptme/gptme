@@ -504,9 +504,9 @@ export function useConversation(conversationId: string, serverId?: string) {
               setGenerationRetry(conversationId, null);
               const lastMessage$ = streamingMessage();
               if (lastMessage$?.role?.get() === 'assistant') {
-                if (token && !lastMessage$.content.peek())
-                  clearUnconfirmedStepFailure(conversationId);
+                const first = token && !lastMessage$.content.peek();
                 lastMessage$.content.set((prev) => prev + token);
+                if (first) clearUnconfirmedStepFailure(conversationId);
               } else {
                 console.warn(
                   '[useConversation] No assistant message to append token to. Last message role:',
