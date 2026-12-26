@@ -459,6 +459,46 @@ def test_cmd_tools_load_replaces_relative_selector(tmp_path):
     assert NEW_DEFAULT not in (resumed.chat.tools or [])
 
 
+def test_cmd_tools_load_tolerates_unloadable_default(tmp_path):
+    """The provenance lookup skips a default whose companion is missing, like init_tools."""
+    _setup(tmp_path, "+read", True)
+    logdir = tmp_path / "logs"
+    manager = MagicMock()
+    manager.log = MagicMock()
+    manager.log.messages = [Message("user", "hello")]
+    manager.logdir = logdir
+    ctx = CommandContext(
+        args=["load", "python"], full_args="load python", manager=manager
+    )
+    real = get_toolchain
+
+    def strict_blind(allowlist=None, **kwargs):
+        if allowlist is None and kwargs.get("strict", True):
+            raise UnknownToolError("companion unavailable")
+        return real(allowlist, **kwargs)
+
+    with (
+        patch("gptme.llm.models.get_default_model") as model,
+        patch(
+            "gptme.commands.llm._replacement_prompt",
+            return_value=[Message("system", "replacement")],
+        ),
+        patch("gptme.tools.load_tool") as load_tool,
+        patch("gptme.tools.get_tools") as get_tools_mock,
+        patch("gptme.tools.get_toolchain", strict_blind),
+    ):
+        model.return_value = MagicMock(full="provider/model")
+        load_tool.return_value = ToolSpec(name="python", desc="python")
+        get_tools_mock.return_value = [
+            ToolSpec(name="shell", desc="shell"),
+            ToolSpec(name="read", desc="read"),
+            ToolSpec(name="python", desc="python"),
+        ]
+        list(cmd_tools(ctx) or [])
+
+    assert ChatConfig.from_logdir(logdir).tools == ["shell", "read", "python"]
+
+
 def test_cmd_tools_load_keeps_implicit_watch_on_defaults(tmp_path):
     logdir = tmp_path / "logs"
     ChatConfig(

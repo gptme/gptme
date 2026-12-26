@@ -310,7 +310,7 @@ def cmd_tools(ctx: CommandContext):
             # Relative saves omit run-specific provenance. Recover it from the
             # loaded set, not the saved run mode (resume can override that).
             _, implicit_watch = resolve_tool_allowlist_spec(
-                spec, interactive=watch_before_load
+                spec, interactive=watch_before_load, strict=False
             )
             chat_config.implicit_watch = implicit_watch and "watch" in resolved_names
         elif chat_config.tools is None:

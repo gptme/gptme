@@ -187,7 +187,10 @@ def _step_config_error(chat_config: ChatConfig) -> tuple[flask.Response, int] | 
                 # conversation's own config keeps the selection.
                 chat_config = copy(chat_config)
                 chat_config.tools, _ = resolve_tool_allowlist_spec(
-                    spec, interactive=chat_config.interactive, include_mcp=False
+                    spec,
+                    interactive=chat_config.interactive,
+                    include_mcp=False,
+                    strict=False,
                 )
                 # init_tools() skips a tool the selector adds that cannot run
                 # here by the names after the sign, not the raw "+x" entry.
