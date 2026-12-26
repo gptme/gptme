@@ -745,6 +745,224 @@ describe('mergeReconnectSnapshot', () => {
     });
   });
 
+  describe('a /step whose answer was lost', () => {
+    const savedPrompt: Message = {
+      role: 'user',
+      content: 'hello',
+      timestamp: '2026-11-24T10:00:05.000Z',
+    };
+    const lostStep: Message = {
+      ...savedPrompt,
+      _status: 'failed',
+      _error: 'Failed to fetch',
+      _retry: { persistence: 'saved', stepUnconfirmed: true, options: {} },
+    };
+    const midTurnError: Message = {
+      ...savedPrompt,
+      _status: 'failed',
+      _error: 'Rate limit exceeded',
+      _retry: { persistence: 'saved', options: {} },
+    };
+    const laterReply: Message = {
+      role: 'assistant',
+      content: 'hi there',
+      timestamp: '2026-11-24T10:00:09Z',
+    };
+
+    it('clears the red row once a reply follows in the resync snapshot', () => {
+      const { log } = mergeReconnectSnapshot(
+        [user, lostStep],
+        [user, savedPrompt, laterReply],
+        opts
+      );
+      expect(log).toHaveLength(3);
+      expect(log[1]).toMatchObject({ _status: 'sent', _error: '' });
+      expect(log[1]._retry?.stepUnconfirmed).toBeUndefined();
+    });
+
+    it('clears the red row when generated context sits between the prompt and the reply', () => {
+      const context: Message = {
+        role: 'user',
+        content: 'context',
+        timestamp: '2026-11-24T10:00:07Z',
+        metadata: { context_only: true },
+      };
+      const { log } = mergeReconnectSnapshot(
+        [user, lostStep],
+        [user, savedPrompt, context, laterReply],
+        opts
+      );
+      expect(log[1]).toMatchObject({ _status: 'sent', _error: '' });
+    });
+
+    it('keeps the red row when no reply has arrived yet', () => {
+      const { log } = mergeReconnectSnapshot([user, lostStep], [user, savedPrompt], opts);
+      expect(log[1]).toMatchObject({
+        _status: 'failed',
+        _error: 'Failed to fetch',
+        _retry: { persistence: 'saved', stepUnconfirmed: true },
+      });
+    });
+
+    it('keeps the red row when the only reply answers a later prompt', () => {
+      const laterPrompt: Message = {
+        role: 'user',
+        content: 'second',
+        timestamp: '2026-11-24T10:00:07.000Z',
+      };
+      const { log } = mergeReconnectSnapshot(
+        [user, lostStep],
+        [user, savedPrompt, laterPrompt, laterReply],
+        opts
+      );
+      expect(log[1]).toMatchObject({
+        _status: 'failed',
+        _error: 'Failed to fetch',
+        _retry: { persistence: 'saved', stepUnconfirmed: true },
+      });
+    });
+
+    it('does not let a stale continuation skip past a later prompt', () => {
+      const staleStep: Message = {
+        ...lostStep,
+        _retry: {
+          ...lostStep._retry!,
+          continuation: [
+            { role: 'system', content: 'Error: gone', timestamp: '2026-11-24T10:00:06Z' },
+          ],
+        },
+      };
+      const laterPrompt: Message = {
+        role: 'user',
+        content: 'second',
+        timestamp: '2026-11-24T10:00:07.000Z',
+      };
+      const { log } = mergeReconnectSnapshot(
+        [user, staleStep],
+        [user, savedPrompt, laterPrompt, laterReply],
+        opts
+      );
+      expect(log[1]).toMatchObject({ _status: 'failed' });
+    });
+
+    it('a peer deleting a continuation row does not hide the new reply', () => {
+      const staleStep: Message = {
+        ...lostStep,
+        _retry: {
+          ...lostStep._retry!,
+          continuation: [
+            { role: 'assistant', content: 'old answer', timestamp: '2026-11-24T10:00:05Z' },
+            { role: 'system', content: 'Error: gone', timestamp: '2026-11-24T10:00:06Z' },
+          ],
+        },
+      };
+      const diagnostic: Message = {
+        role: 'system',
+        content: 'Error: gone',
+        timestamp: '2026-11-24T10:00:06Z',
+      };
+      const { log } = mergeReconnectSnapshot(
+        [user, staleStep],
+        [user, savedPrompt, diagnostic, laterReply],
+        opts
+      );
+      expect(log[1]._status).not.toBe('failed');
+    });
+
+    it('a deleted continuation row does not make a surviving old answer look new', () => {
+      const staleStep: Message = {
+        ...lostStep,
+        _retry: {
+          ...lostStep._retry!,
+          continuation: [
+            { role: 'system', content: 'notice', timestamp: '2026-11-24T10:00:05Z' },
+            { role: 'assistant', content: 'old answer', timestamp: '2026-11-24T10:00:06Z' },
+            { role: 'system', content: 'Error: gone', timestamp: '2026-11-24T10:00:07Z' },
+          ],
+        },
+      };
+      const { log } = mergeReconnectSnapshot(
+        [user, staleStep],
+        [
+          user,
+          savedPrompt,
+          { role: 'assistant', content: 'old answer', timestamp: '2026-11-24T10:00:06Z' },
+          { role: 'system', content: 'Error: gone', timestamp: '2026-11-24T10:00:07Z' },
+        ],
+        opts
+      );
+      expect(log[1]._status).toBe('failed');
+    });
+
+    it('an empty streaming placeholder is not an answer', () => {
+      const { log } = mergeReconnectSnapshot(
+        [user, lostStep],
+        [user, savedPrompt, { role: 'assistant', content: '', timestamp: '2026-11-24T10:00:06Z' }],
+        opts
+      );
+      expect(log[1]._status).toBe('failed');
+    });
+
+    it('a new reply with the same words as a recorded one still answers the step', () => {
+      const staleStep: Message = {
+        ...lostStep,
+        _retry: {
+          ...lostStep._retry!,
+          continuation: [
+            { role: 'assistant', content: 'Let me check.', timestamp: '2026-11-24T10:00:05Z' },
+          ],
+        },
+      };
+      const { log } = mergeReconnectSnapshot(
+        [user, staleStep],
+        [
+          user,
+          savedPrompt,
+          { role: 'assistant', content: 'Let me check.', timestamp: '2026-11-24T10:00:05Z' },
+          { role: 'assistant', content: 'Let me check.', timestamp: '2026-11-24T10:00:09Z' },
+        ],
+        opts
+      );
+      expect(log[1]._status).not.toBe('failed');
+    });
+
+    it('tells replies with the same words apart by microseconds', () => {
+      const staleStep: Message = {
+        ...lostStep,
+        _retry: {
+          ...lostStep._retry!,
+          continuation: [
+            { role: 'assistant', content: 'Hi', timestamp: '2026-11-24T10:00:05.123001Z' },
+          ],
+        },
+      };
+      const { log } = mergeReconnectSnapshot(
+        [user, staleStep],
+        [
+          user,
+          savedPrompt,
+          { role: 'assistant', content: 'Hi', timestamp: '2026-11-24T10:00:05.123001Z' },
+          { role: 'assistant', content: 'Hi', timestamp: '2026-11-24T10:00:05.123999Z' },
+        ],
+        opts
+      );
+      expect(log[1]._status).not.toBe('failed');
+    });
+
+    it('keeps a real mid-turn error even when an assistant reply follows', () => {
+      const { log } = mergeReconnectSnapshot(
+        [user, midTurnError],
+        [user, savedPrompt, laterReply],
+        opts
+      );
+      expect(log[1]).toMatchObject({
+        _status: 'failed',
+        _error: 'Rate limit exceeded',
+        _retry: { persistence: 'saved' },
+      });
+    });
+  });
+
   it('drops a row a peer deleted during the outage instead of resurrecting it', () => {
     const victim: Message = {
       role: 'assistant',

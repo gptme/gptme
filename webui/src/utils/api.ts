@@ -21,6 +21,7 @@ import type {
 } from '@/types/api';
 import type { ConversationSummary, GenerationRetry, Message, ToolUse } from '@/types/conversation';
 import type { PendingElicitation } from '@/stores/conversations';
+import { hasAssistantReplyAfter } from '@/utils/assistantReply';
 import { getApiBaseUrl } from '@/utils/connectionConfig';
 import { CLOUD_SIGN_IN_ENDED, cloudSignInExpired } from '@/utils/cloudSession';
 import { isTauriAndroid } from '@/utils/tauri';
@@ -159,21 +160,32 @@ export function sameLogMessage(a: Message, b: Message): boolean {
 function mergeAuthoritativeLogPrefix(conversationId: string, snapshot: Message[]): Message[] {
   const local = conversations$.get(conversationId)!.data.log.get();
   return [
-    ...snapshot.map((entry) => {
+    ...snapshot.map((entry, snapshotIndex) => {
       const previous = local.find((candidate) => sameLogMessage(candidate, entry));
       // Preserve the local identity spelling used by in-flight status updates.
       // The server may serialize the same instant with different precision/zone.
-      return previous
-        ? {
-            ...previous,
-            ...entry,
-            timestamp: previous.timestamp,
-            ...(previous._status ? { _status: previous._status } : {}),
-            ...('isComplete' in previous && previous.isComplete === false
-              ? { content: previous.content, isComplete: false }
-              : {}),
-          }
-        : entry;
+      if (!previous) return entry;
+      const stepAnswered =
+        previous._status === 'failed' &&
+        previous._retry?.stepUnconfirmed &&
+        hasAssistantReplyAfter(snapshot, snapshotIndex, previous._retry.continuation);
+      const retry =
+        stepAnswered && previous._retry
+          ? (({ stepUnconfirmed: _drop, ...rest }) => rest)(previous._retry)
+          : previous._retry;
+      return {
+        ...previous,
+        ...entry,
+        timestamp: previous.timestamp,
+        ...(stepAnswered
+          ? { _status: 'sent' as const, _error: '', _retry: retry }
+          : previous._status
+            ? { _status: previous._status }
+            : {}),
+        ...('isComplete' in previous && previous.isComplete === false
+          ? { content: previous.content, isComplete: false }
+          : {}),
+      };
     }),
     ...local.filter((entry) => !snapshot.some((saved) => sameLogMessage(entry, saved))),
   ];
@@ -237,7 +249,26 @@ function settleUnconfirmedPrompts(
     a.content === b.content &&
     JSON.stringify(a.files ?? []) === JSON.stringify(b.files ?? []);
   return local.map((entry, index) => {
-    if (entry._status !== 'failed' || entry._retry?.persistence !== 'unknown') return entry;
+    if (entry._status !== 'failed') return entry;
+    if (entry._retry?.stepUnconfirmed) {
+      const at = snapshot.findIndex(
+        (saved) =>
+          sameLogMessage(entry, saved) ||
+          (entry._savedAt !== undefined &&
+            sameLogMessage({ ...entry, timestamp: entry._savedAt }, saved))
+      );
+      if (at < 0) return entry;
+      const answered = hasAssistantReplyAfter(snapshot, at, entry._retry.continuation);
+      if (!answered) return entry;
+      const { stepUnconfirmed: _drop, ...retry } = entry._retry;
+      return {
+        ...entry,
+        _retry: retry,
+        _status: 'sent',
+        _error: '',
+      };
+    }
+    if (entry._retry?.persistence !== 'unknown') return entry;
     // Still being sent when the snapshot was requested: it may predate the save.
     if (options.pendingAtStart?.includes(entry)) return entry;
     let at = snapshot.findIndex(
