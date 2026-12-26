@@ -736,6 +736,18 @@ class VoiceSessionRequest(BaseModel):
     )
 
 
+class PreviewTicketResponse(BaseModel):
+    """Ticket for showing one preview port in a sandboxed iframe."""
+
+    ticket: str = Field(..., description="The ticket")
+    path: str = Field(
+        ..., description="Server path of the preview's root, with the ticket in it"
+    )
+    expires_in: float = Field(
+        ..., description="Seconds without use after which the ticket ends"
+    )
+
+
 class VoiceSessionResponse(BaseModel):
     """Single-use ticket for opening the voice WebSocket.
 

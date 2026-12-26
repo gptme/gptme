@@ -22,10 +22,13 @@ const DEFAULT_POLL_INTERVAL_MS = 2000;
  * noVNC 1.5.0 defaults its WebSocket path to root-relative ``/websockify``.
  * The ``path`` query param points it at the proxied websockify endpoint,
  * including any cloud instance prefix on ``baseUrl``.
+ *
+ * ``previewPath`` is the ticketed path from the server. The iframe is sandboxed, so
+ * without a ticket its scripts and WebSocket get no auth cookie and are refused.
  */
-export function buildVncUrl(baseUrl: string): string {
+export function buildVncUrl(baseUrl: string, previewPath = `/preview/${VNC_PORT}/`): string {
   const base = baseUrl.replace(/\/+$/, '');
-  const previewPrefix = `/preview/${VNC_PORT}`;
+  const previewPrefix = previewPath.replace(/\/+$/, '');
   const pageUrl = `${base}${previewPrefix}/vnc.html`;
   const wsPath = new URL(`${base}${previewPrefix}/websockify`).pathname.replace(/^\//, '');
   const params = new URLSearchParams({
@@ -34,6 +37,42 @@ export function buildVncUrl(baseUrl: string): string {
     resize: 'scale',
   });
   return `${pageUrl}?${params.toString()}`;
+}
+
+/** The noVNC iframe. Asks for a ticket first; an older server has none to give. */
+function VncFrame({ baseUrl, authHeader }: { baseUrl: string; authHeader?: string | null }) {
+  const [src, setSrc] = useState<string | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const open = async () => {
+      let path: string | undefined;
+      try {
+        const resp = await fetch(`${baseUrl}/api/v2/preview/${VNC_PORT}/ticket`, {
+          method: 'POST',
+          headers: authHeader ? { Authorization: authHeader } : undefined,
+          signal: controller.signal,
+        });
+        if (resp.ok) path = (await resp.json()).path;
+      } catch {
+        // Fall through to the address without a ticket.
+      }
+      if (!controller.signal.aborted) setSrc(buildVncUrl(baseUrl, path));
+    };
+    void open();
+    return () => controller.abort();
+  }, [baseUrl, authHeader]);
+
+  if (!src) return <p className="p-2 text-xs text-muted-foreground">Connecting to desktop…</p>;
+  return (
+    <iframe
+      src={src}
+      className="h-full w-full rounded-md border-0"
+      allow="clipboard-read; clipboard-write"
+      sandbox="allow-scripts allow-forms allow-pointer-lock allow-popups allow-popups-to-escape-sandbox"
+      title="VNC Viewer"
+    />
+  );
 }
 
 interface BackendStatus {
@@ -268,13 +307,7 @@ function ComputerPreviewPanel({
           </Button>
           <span className="text-xs text-muted-foreground">VNC mode (requires Docker)</span>
         </div>
-        <iframe
-          src={buildVncUrl(baseUrl)}
-          className="h-full w-full rounded-md border-0"
-          allow="clipboard-read; clipboard-write"
-          sandbox="allow-scripts allow-forms allow-pointer-lock allow-popups allow-popups-to-escape-sandbox"
-          title="VNC Viewer"
-        />
+        <VncFrame baseUrl={baseUrl} authHeader={authHeader} />
       </div>
     );
   }

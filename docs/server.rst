@@ -530,6 +530,16 @@ browsers apply no CORS to them: a handshake whose ``Origin`` is neither the
 server's own nor a named ``--cors-origin`` gets ``403``. This also applies when
 auth is disabled.
 
+A preview page in a sandboxed iframe has no origin, so the browser sends no auth
+cookie with the scripts, styles and WebSockets it asks for. To show one, a client
+with the token calls ``POST /api/v2/preview/{port}/ticket`` and opens the returned
+``path``, ``/preview/{port}/~ticket/{ticket}/``. The computer panel does this for
+noVNC. Only what the page loads through relative URLs, or through a path it was
+given, carries the ticket. Anyone who has that address can open that one port
+(``GET``, ``HEAD`` and WebSockets, never ``/api/``) until the ticket has gone unused
+for 10 minutes, 8 hours have passed, or the server restarts. The server's own request
+log leaves the ticket out; a reverse proxy in front of it logs the full path.
+
 **2. Clickjacking**
 
 The bundled UI is served with ``X-Frame-Options: SAMEORIGIN`` and

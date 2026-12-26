@@ -226,8 +226,7 @@ describe('ComputerPreview', () => {
     const vncButton = screen.getByTitle(/vnc viewer/i);
     await user.click(vncButton);
 
-    const iframe = screen.getByTitle('VNC Viewer');
-    expect(iframe).toBeInTheDocument();
+    const iframe = await screen.findByTitle('VNC Viewer');
     expect(iframe.tagName).toBe('IFRAME');
     const src = iframe.getAttribute('src') ?? '';
     expect(src).toContain('/preview/6080/vnc.html');
@@ -238,6 +237,29 @@ describe('ComputerPreview', () => {
     // preview JS cannot invoke cookie-authenticated /api/ routes.
     expect(iframe.getAttribute('sandbox')).toContain('allow-scripts');
     expect(iframe.getAttribute('sandbox')).not.toContain('allow-same-origin');
+  });
+
+  it('opens noVNC under the ticket that the server gave', async () => {
+    const user = userEvent.setup();
+    mockBaseUrl = 'https://fleet.gptme.ai/api/v1/instances/abc';
+    mockFetch(200);
+    const other = global.fetch;
+    global.fetch = jest.fn().mockImplementation((url: string, init?: RequestInit) =>
+      url === `${mockBaseUrl}/api/v2/preview/6080/ticket` && init?.method === 'POST'
+        ? Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ path: '/preview/6080/~ticket/T1/' }),
+          })
+        : other(url, init)
+    );
+    render(<ComputerPreview />);
+    await user.click(screen.getByTitle(/vnc viewer/i));
+
+    const src = new URL((await screen.findByTitle('VNC Viewer')).getAttribute('src') ?? '');
+    expect(src.pathname).toBe('/api/v1/instances/abc/preview/6080/~ticket/T1/vnc.html');
+    expect(src.searchParams.get('path')).toBe(
+      'api/v1/instances/abc/preview/6080/~ticket/T1/websockify'
+    );
   });
 
   it('buildVncUrl points noVNC WebSocket at the proxied prefix', () => {
@@ -257,7 +279,7 @@ describe('ComputerPreview', () => {
     render(<ComputerPreview />);
 
     await user.click(screen.getByTitle(/vnc viewer/i));
-    expect(screen.getByTitle('VNC Viewer').tagName).toBe('IFRAME');
+    expect((await screen.findByTitle('VNC Viewer')).tagName).toBe('IFRAME');
 
     await user.click(screen.getByTitle('Back to screenshot view'));
     await waitFor(() => {

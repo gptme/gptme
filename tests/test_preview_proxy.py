@@ -960,3 +960,187 @@ def test_refused_websocket_gets_a_502(preview_ws, monkeypatch):
 
     assert status == 502
     assert len(requests) == 1
+
+
+# ---------------------------------------------------------------------------
+# Tickets: a sandboxed page has no cookie and sends "Origin: null"
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def tickets(monkeypatch):
+    """An empty ticket store and a clock that the test moves."""
+    import time
+    from types import SimpleNamespace
+
+    from gptme.server import preview_proxy_api, preview_tickets
+
+    store = preview_tickets.PreviewTickets()
+    clock = SimpleNamespace(now=1000.0)
+    monkeypatch.setattr(preview_proxy_api, "preview_tickets", store)
+    monkeypatch.setattr(
+        preview_tickets,
+        "time",
+        SimpleNamespace(monotonic=lambda: clock.now, time=time.time),
+    )
+    store.clock = clock  # type: ignore[attr-defined]
+    return store
+
+
+@pytest.fixture
+def ticket_app(monkeypatch, tickets):
+    """Serve an app with auth on; returns its test client and its port."""
+    from werkzeug.serving import make_server
+
+    from gptme.server import auth
+    from gptme.server.app import create_app
+
+    monkeypatch.setattr(auth, "_server_token", _WS_TOKEN)
+    monkeypatch.setattr(auth, "_auth_enabled", True)
+    monkeypatch.delenv("GPTME_DISABLE_AUTH", raising=False)
+    app = create_app()
+    server = make_server("127.0.0.1", 0, app, threaded=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield app.test_client(), server.server_port
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _sandboxed_handshake(server_port: int, path: str) -> tuple[int, bytes]:
+    """What a sandboxed page sends: no cookie, no token, a null origin."""
+    lines = [
+        f"GET {path} HTTP/1.1",
+        f"Host: 127.0.0.1:{server_port}",
+        "Connection: Upgrade",
+        "Upgrade: websocket",
+        "Sec-WebSocket-Version: 13",
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+        "Origin: null",
+    ]
+    with socket.create_connection(("127.0.0.1", server_port), timeout=5) as sock:
+        sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
+        head = b""
+        while b"\r\n\r\n" not in head and (chunk := sock.recv(4096)):
+            head += chunk
+        status = int(head.split(b" ", 2)[1])
+        if status != 101:
+            return status, b""
+        sock.sendall(b"ping")
+        return status, sock.recv(4096)
+
+
+def _mint(client: FlaskClient, port: int) -> str:
+    resp = client.post(
+        f"/api/v2/preview/{port}/ticket",
+        headers={"Authorization": f"Bearer {_WS_TOKEN}"},
+    )
+    assert resp.status_code == 200
+    return resp.get_json()["path"]
+
+
+def test_ticket_opens_a_websocket_for_a_sandboxed_page(ticket_app):
+    client, server_port = ticket_app
+    with _upgrade_echo_server() as (port, requests):
+        path = _mint(client, port)
+        for _ in range(2):  # the page reconnects with the ticket it has
+            assert _sandboxed_handshake(server_port, f"{path}ws?a=1") == (
+                101,
+                b"echo:ping",
+            )
+
+    assert requests[0].startswith(b"GET /ws?a=1 HTTP/1.1\r\n")
+    assert path.split("/")[-2].encode() not in b"".join(requests)
+
+
+def test_foreign_page_without_a_valid_ticket_is_refused(ticket_app, tickets):
+    client, server_port = ticket_app
+    with _upgrade_echo_server() as (port, requests):
+        ticket = tickets.issue(port + 1 if port < 65535 else port - 1)
+        for path in (
+            f"/preview/{port}/ws",
+            f"/preview/{port}/~ticket/guess/ws",
+            f"/preview/{port}/~ticket//ws",
+            f"/preview/{port}/~ticket/{ticket}/ws",  # another port's ticket
+        ):
+            status, _ = _sandboxed_handshake(server_port, path)
+            assert status in (308, 401), path
+    assert requests == []
+
+
+def test_ticket_loads_the_page_but_nothing_else(ticket_app):
+    client, _ = ticket_app
+    with _loopback_http_server(b"code") as port:
+        path = _mint(client, port)
+        resp = client.get(f"{path}app/ui.js", headers={"Origin": "null"})
+        assert (resp.status_code, resp.data) == (200, b"code")
+        # Module scripts of a page without an origin are CORS requests.
+        assert resp.headers.getlist("Access-Control-Allow-Origin") == ["*"]
+        assert resp.headers["Referrer-Policy"] == "no-referrer"
+        assert client.get(path).status_code == 200
+
+        assert client.post(f"{path}form").status_code != 200
+        assert client.get(f"/preview/{port}/app/ui.js").status_code == 401
+
+    ticket = path.split("/")[-2]
+    for headers in ({"Authorization": f"Bearer {ticket}"}, {}):
+        resp = client.get(f"/api/v2/conversations?token={ticket}", headers=headers)
+        assert resp.status_code == 401
+
+
+def test_login_does_not_rescue_a_bad_ticket(ticket_app):
+    """Answers under a ticket are readable by every origin, so no cookie may count."""
+    client, _ = ticket_app
+    with _loopback_http_server() as port:
+        resp = client.get(
+            f"/preview/{port}/~ticket/guess/",
+            headers={"Authorization": f"Bearer {_WS_TOKEN}"},
+        )
+    assert resp.status_code == 401
+    assert "Access-Control-Allow-Origin" not in resp.headers
+
+
+def test_ticket_needs_a_login_and_an_allowed_port(ticket_app):
+    client, _ = ticket_app
+    assert client.post("/api/v2/preview/6080/ticket").status_code == 401
+    auth = {"Authorization": f"Bearer {_WS_TOKEN}"}
+    assert client.post("/api/v2/preview/5900/ticket", headers=auth).status_code == 400
+
+
+def test_ticket_ends_when_unused_or_old(tickets):
+    from gptme.server.preview_tickets import TICKET_IDLE_SECONDS, TICKET_MAX_SECONDS
+
+    def works(ticket: str) -> bool:
+        with tickets.use(ticket, 6080) as valid:
+            return valid
+
+    idle = tickets.issue(6080)
+    tickets.clock.now += TICKET_IDLE_SECONDS - 1
+    assert works(idle)
+    tickets.clock.now += TICKET_IDLE_SECONDS - 1
+    assert works(idle)
+    tickets.clock.now += TICKET_IDLE_SECONDS
+    assert not works(idle)
+
+    # A connection that stays open keeps the ticket for the next one, up to the limit.
+    held = tickets.issue(6080)
+    with tickets.use(held, 6080):
+        tickets.clock.now += TICKET_IDLE_SECONDS * 2
+        tickets.issue(6080)
+        assert works(held)
+        tickets.clock.now += TICKET_IDLE_SECONDS * 2
+    assert works(held)
+    with tickets.use(held, 6080):
+        tickets.clock.now += TICKET_MAX_SECONDS
+        assert not works(held)
+
+
+def test_oldest_ticket_makes_room(tickets, monkeypatch):
+    monkeypatch.setattr("gptme.server.preview_tickets.MAX_TICKETS", 2)
+    first, second, third = (tickets.issue(6080) for _ in range(3))
+    valid = []
+    for ticket in (first, second, third):
+        with tickets.use(ticket, 6080) as ok:
+            valid.append(ok)
+    assert valid == [False, True, True]
