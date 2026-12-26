@@ -1179,8 +1179,8 @@ def _iter_discovered_paths(
     # block content, not a fence — matching it as a closer would end the block
     # early and expose the ``@path`` lines that follow it.
     re_codeblock = (
-        r"(?m)^ {0,3}(`{3,})[^\n]*\n"
-        r"(?:[^\n]*\n)*? {0,3}\1`*[ \t]*\r?$"
+        r"(?m)^ {0,3}((`|~)\2{2,})[^\n]*\n"
+        r"(?:[^\n]*\n)*? {0,3}\1\2*[ \t]*\r?$"
     )
     assert re.match(re_codeblock, md_codeblock("test", "test")), (
         "Code block regex should match the md_codeblock format"
