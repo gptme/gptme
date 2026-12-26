@@ -892,7 +892,7 @@ def set_up_first_provider(config: Config, tool_format: str | None) -> None:
     chat = config.chat
     if chat is None or chat.model or list_available_providers():
         return
-    provider, _ = ask_for_api_key()
+    provider, _ = ask_for_api_key(require_default_model=True)
     try:
         model = get_model(provider)
     except ValueError:

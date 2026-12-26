@@ -395,7 +395,7 @@ def test_first_start_picks_the_format_of_the_chosen_model(tmp_path, explicit, ex
         set_up_first_provider(config, explicit)
         set_up_first_provider(config, explicit)  # has a model now: asks no more
 
-    ask.assert_called_once_with()
+    ask.assert_called_once_with(require_default_model=True)
     saved = ChatConfig.from_logdir(tmp_path)
     for c in (chat, saved):
         assert (c.model, c.tool_format) == ("ollama/m", expected)
