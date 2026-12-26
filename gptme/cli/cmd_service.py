@@ -132,6 +132,7 @@ SCHEDULES: dict[str, str] = {
     "daily": "*-*-* 00:00:00",
     "weekly": "Mon *-*-* 00:00:00",
 }
+_SCHEDULE_BY_CALENDAR: dict[str, str] = {v: k for k, v in SCHEDULES.items()}
 
 LAUNCHD_PLIST_TEMPLATE = """\
 <?xml version="1.0" encoding="UTF-8"?>
@@ -478,6 +479,50 @@ def _read_model_from_unit_file(unit_path: Path) -> str | None:
     return last or None
 
 
+def _read_work_dir_from_unit_file(unit_path: Path) -> str | None:
+    """Read WorkingDirectory from an existing systemd service unit file.
+
+    systemd uses the last assignment when a directive appears more than once,
+    and doubles literal '%' as '%%'.
+    """
+    last: str | None = None
+    try:
+        for raw in unit_path.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line.startswith("WorkingDirectory"):
+                continue
+            key, sep, value = line.partition("=")
+            if not sep or key.strip() != "WorkingDirectory":
+                continue
+            val = value.strip()
+            last = val.replace("%%", "%") if val else None
+    except OSError:
+        pass
+    return last
+
+
+def _read_on_calendar_from_timer_file(timer_path: Path) -> str | None:
+    """Read OnCalendar from an existing systemd timer unit file.
+
+    systemd uses the last non-empty assignment when OnCalendar= appears more
+    than once (an empty ``OnCalendar=`` resets the list).
+    """
+    last: str | None = None
+    try:
+        for raw in timer_path.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line.startswith("OnCalendar"):
+                continue
+            key, sep, value = line.partition("=")
+            if not sep or key.strip() != "OnCalendar":
+                continue
+            val = value.strip()
+            last = val or None
+    except OSError:
+        pass
+    return last
+
+
 def _detect_platform() -> str:
     """Detect the current platform: 'macos' or 'linux'.
 
@@ -715,6 +760,62 @@ def init(
         else:
             output_dir = "~/.config/systemd/user"
 
+    # Preserve existing work_dir and timer_schedule on Linux --force when not
+    # explicitly passed on the command line (matching --model preservation).
+    preserved_on_calendar: str | None = None
+    if force and platform_choice == "linux":
+        ctx = click.get_current_context(silent=True)
+        existing_dir = Path(output_dir).expanduser()
+        existing_service = existing_dir / f"{name}.service"
+        existing_timer = existing_dir / f"{name}.timer"
+
+        work_dir_is_default = (
+            ctx is not None
+            and ctx.get_parameter_source("work_dir")
+            == click.core.ParameterSource.DEFAULT
+        )
+        if work_dir_is_default and existing_service.exists():
+            preserved_work_dir = _read_work_dir_from_unit_file(existing_service)
+            if preserved_work_dir:
+                work_dir = preserved_work_dir
+                click.echo(
+                    f"  Preserved existing work directory {work_dir!r} "
+                    "(pass --work-dir to override)",
+                    err=True,
+                )
+
+        schedule_is_default = (
+            ctx is not None
+            and ctx.get_parameter_source("timer_schedule")
+            == click.core.ParameterSource.DEFAULT
+        )
+        if schedule_is_default:
+            if existing_timer.exists():
+                existing_cal = _read_on_calendar_from_timer_file(existing_timer)
+                if existing_cal:
+                    named_schedule = _SCHEDULE_BY_CALENDAR.get(existing_cal)
+                    if named_schedule:
+                        timer_schedule = named_schedule
+                        click.echo(
+                            f"  Preserved existing timer schedule {timer_schedule!r} "
+                            "(pass --timer-schedule to override)",
+                            err=True,
+                        )
+                    else:
+                        preserved_on_calendar = existing_cal
+                        click.echo(
+                            f"  Preserved existing timer schedule {existing_cal!r} "
+                            "(pass --timer-schedule to override)",
+                            err=True,
+                        )
+            elif existing_service.exists():
+                timer_schedule = "on-demand"
+                click.echo(
+                    "  Preserved existing timer schedule 'on-demand' "
+                    "(pass --timer-schedule to override)",
+                    err=True,
+                )
+
     # Validate model consistently across platforms BEFORE creating any directories.
     # systemd rejects newlines/quotes/backslashes; launchd must too (else the same
     # input is silently truncated on macOS but rejected on Linux, which is confusing
@@ -863,7 +964,9 @@ def init(
                     )
                     click.echo(f"    systemctl --user disable --now {name}.timer")
         else:
-            schedule = SCHEDULES.get(timer_schedule, SCHEDULES["daily"])
+            schedule = preserved_on_calendar or SCHEDULES.get(
+                timer_schedule, SCHEDULES["daily"]
+            )
             _write_file(
                 out_dir / f"{name}.timer",
                 SYSTEMD_TIMER_TEMPLATE.format(name=name, schedule=schedule),
