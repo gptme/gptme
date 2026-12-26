@@ -320,10 +320,15 @@ class TestClassifyTask:
         assert classification.primary_type == "refactor"
 
     def test_confidence_normalized(self):
-        """Primary type confidence should be exactly 1.0 after normalization."""
+        """Confidence is the winner's share of total score, not always 1.0.
+
+        Regression for #5175 item 14: dividing by the max score made the
+        primary type's confidence exactly 1.0 for every prompt.
+        """
         features = extract_features("fix the bug")
         classification = classify_task(features)
-        assert classification.confidence == pytest.approx(1.0)
+        assert classification.primary_type == "fix"
+        assert 0.0 < classification.confidence < 1.0
 
     def test_secondary_types(self):
         """Mixed prompts can produce secondary types."""
