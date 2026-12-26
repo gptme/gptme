@@ -380,9 +380,15 @@ def test_approval_the_terminal_dealt_with_while_the_server_was_down_is_not_offer
 
 
 def test_a_terminal_that_went_on_leaves_no_card_after_a_restart(client):
+    from gptme.server.pending_approvals import _record_path, has_saved_approvals
+
     conversation_id = _waiting(client)
     _restart(conversation_id)
+    assert has_saved_approvals(conversation_id)
     _terminal(conversation_id, Message("user", "forget it"))
+    # The task list asks before anybody opens the conversation: the record is still there
+    assert _record_path(conversation_id).is_file()
+    assert not has_saved_approvals(conversation_id)
     assert _connect(client, conversation_id)["pending_tools"] == []
 
 

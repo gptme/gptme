@@ -698,20 +698,20 @@ class TestTaskActivity:
         monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
         logdir = tmp_path / "logs" / "task-activity-0"
 
-        def get(*roles: str) -> str | None:
-            if roles:
+        def get(*rows: str | dict) -> str | None:
+            if rows:
                 logdir.mkdir(parents=True, exist_ok=True)
                 (logdir / "conversation.jsonl").write_text(
                     "".join(
                         json.dumps(
                             {
-                                "role": role,
                                 "content": "text",
                                 "timestamp": "2026-12-26T06:00:00+00:00",
+                                **(row if isinstance(row, dict) else {"role": row}),
                             }
                         )
                         + "\n"
-                        for role in roles
+                        for row in rows
                     )
                 )
             (listed,) = client.get("/api/v2/tasks").get_json()["tasks"]
@@ -731,8 +731,49 @@ class TestTaskActivity:
         assert activity("system", "user") == "unanswered"
         assert activity("system", "user", "assistant") == "answered"
         assert activity("system", "user", "assistant", "user") == "unanswered"
-        # A tool ran, then the model failed or somebody pressed Stop
-        assert activity("user", "assistant", "system") == "unanswered"
+        stopped = {"role": "assistant", "content": "I will [INTERRUPTED]"}
+        assert activity("user", stopped) == "unanswered"
+        assert activity("user", "assistant", "user", "system") == "unanswered"
+
+    @pytest.mark.parametrize(
+        ("content", "tool_format", "expected"),
+        [
+            # A tool ran, then the model failed or somebody pressed Stop
+            ("```shell\nls\n```", "markdown", "unanswered"),
+            ('@shell(call_1): {"command": "ls"}', "tool", "unanswered"),
+            ("<tool-use><shell>ls</shell></tool-use>", "xml", "unanswered"),
+            # The reply was the end, e.g. pre-commit failed after it
+            ("Done.", "markdown", "answered"),
+            ("Like this:\n```json\n{}\n```", "markdown", "answered"),
+            ("@complete(call_1): {}", "tool", "answered"),
+        ],
+    )
+    def test_a_system_message_after_the_reply(
+        self, activity, content, tool_format, expected
+    ):
+        reply = {
+            "role": "assistant",
+            "content": content,
+            "metadata": {"tool_format": tool_format},
+        }
+        assert activity("user", reply, "system") == expected
+        assert activity("user", reply, "system", "system") == expected
+
+    def test_the_conversation_decides_what_a_tool_is(self, activity, tmp_path):
+        reply = {"role": "assistant", "content": "```shell\nls\n```"}
+        assert activity("user", reply, "system") == "unanswered"
+        config = tmp_path / "logs" / "task-activity-0" / "config.toml"
+        config.write_text('[chat]\ntools = ["read"]\n')
+        assert activity("user", reply, "system") == "answered"
+        config.write_text('[chat]\ntools = ["complete"]\n')
+        reply["content"] = "```complete\n```"
+        assert activity("user", reply, "system") == "answered"
+
+    def test_a_conversation_that_fails_to_load_keeps_the_list(self, activity):
+        with patch(
+            "gptme.server.tasks_api.list_pending_events", side_effect=RuntimeError
+        ):
+            assert activity("user", "assistant") is None
 
     def test_unknown_without_a_conversation(self, activity):
         assert activity() is None
@@ -753,22 +794,16 @@ class TestTaskActivity:
         with patch("gptme.server.tasks_api.list_pending_events", return_value=[{}]):
             assert activity(*roles) == "waiting"
 
-    def test_an_approval_waits_across_a_restart(self, activity, tmp_path, monkeypatch):
-        from gptme.server import pending_approvals
+    def test_an_approval_waits_across_a_restart(self, activity):
+        # What counts as saved: test_server_pending_approvals_restart.py
+        with patch("gptme.server.tasks_api.has_saved_approvals", return_value=True):
+            assert activity("system", "user", "assistant") == "waiting"
 
-        monkeypatch.setattr(
-            pending_approvals, "get_state_dir", lambda: tmp_path / "state"
-        )
-        roles = ("system", "user", "assistant")
-        assert activity(*roles) == "answered"
-        record = pending_approvals._record_path("task-activity-0")
-        record.parent.mkdir(parents=True)
-        record.write_text('{"calls": []}')
-        assert activity(*roles) == "waiting"
-
-    def test_is_not_saved(self, activity, sample_task: Task):
+    def test_is_not_saved(self, activity, sample_task: Task, tmp_path: Path):
         assert activity("user", "assistant") == "answered"
-        assert not hasattr(load_task(sample_task.id), "activity")
+        saved = json.loads((tmp_path / f"{sample_task.id}.json").read_text())
+        assert saved["id"] == sample_task.id
+        assert "activity" not in saved
 
 
 class TestTasksUpdateAPI:

@@ -22,13 +22,14 @@ import flask
 from pydantic import BaseModel, Field
 
 from ..config import ChatConfig
+from ..constants import INTERRUPTED_SUFFIX
 from ..dirs import get_logs_dir
 from ..hooks.server_elicit import list_pending_events
 from ..logmanager import LogManager
-from ..logmanager.conversations import last_message_role
+from ..logmanager.conversations import iter_visible_rows_reversed
 from ..message import Message
 from ..prompts import get_prompt
-from ..tools import get_toolchain
+from ..tools import ToolUse, get_toolchain, tools_loaded_as
 from ..util.file_write import fsync_directory
 from ..util.git_cmd import GIT_CMD, git_inspect_cmd, git_inspect_env
 from .auth import require_auth
@@ -339,6 +340,38 @@ def derive_task_status(task: Task) -> TaskStatus:
         return "failed"
 
 
+def _last_tool_call(conversation_id: str, reply: dict[str, Any]) -> str | None:
+    """The tool that a logged reply called last, read with its conversation's tools."""
+    config = ChatConfig.from_logdir(
+        get_logs_dir() / conversation_id, create_workspace=False
+    )
+    tools = get_toolchain(config.tools, strict=False, include_mcp=False)
+    tool_format = (reply.get("metadata") or {}).get("tool_format") or config.tool_format
+    with tools_loaded_as(tools):
+        calls = list(ToolUse.iter_from_content(reply["content"], tool_format))
+    return calls[-1].tool if calls else None
+
+
+def _is_answered(conversation_id: str) -> bool | None:
+    """Whether gptme had the last word, or None without any message.
+
+    A system message after the reply is either the result of its tool, which
+    gptme still owes an answer to, or a remark on a finished reply, such as a
+    failed pre-commit check.
+    """
+    remark = False
+    for row in iter_visible_rows_reversed(conversation_id):
+        if row.get("role") == "system":
+            remark = True
+            continue
+        if row.get("role") != "assistant" or row["content"].endswith(
+            INTERRUPTED_SUFFIX
+        ):
+            return False
+        return not remark or _last_tool_call(conversation_id, row) in (None, "complete")
+    return False if remark else None
+
+
 def get_task_activity(task: Task) -> TaskActivity | None:
     """What the task's latest conversation is doing right now.
 
@@ -346,7 +379,15 @@ def get_task_activity(task: Task) -> TaskActivity | None:
     """
     if not task.conversation_ids:
         return None
-    conversation_id = task.conversation_ids[-1]
+    try:
+        return _get_conversation_activity(task.conversation_ids[-1])
+    except Exception:
+        # One unreadable conversation must not take the whole list down
+        logger.warning("Could not tell what task %s is doing", task.id, exc_info=True)
+        return None
+
+
+def _get_conversation_activity(conversation_id: str) -> TaskActivity | None:
     # A form is asked from inside a running tool, so it comes before "working"
     if list_pending_events(conversation_id):
         return "waiting"
@@ -356,19 +397,15 @@ def get_task_activity(task: Task) -> TaskActivity | None:
         or _has_queued_execution(conversation_id)
     ):
         return "working"
-    try:
-        if has_saved_approvals(conversation_id) or any(
-            session.pending_tools
-            for session in SessionManager.get_sessions_for_conversation(conversation_id)
-        ):
-            return "waiting"
-        role = last_message_role(conversation_id)
-    except OSError as e:
-        logger.warning(f"Could not read conversation of task {task.id}: {e}")
+    if any(
+        session.pending_tools
+        for session in SessionManager.get_sessions_for_conversation(conversation_id)
+    ) or has_saved_approvals(conversation_id):
+        return "waiting"
+    answered = _is_answered(conversation_id)
+    if answered is None:
         return None
-    if role is None:
-        return None
-    return "answered" if role == "assistant" else "unanswered"
+    return "answered" if answered else "unanswered"
 
 
 def get_task_info(task: Task) -> dict[str, Any]:
