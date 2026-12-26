@@ -482,7 +482,7 @@ export const ChatInput: FC<Props> = ({
   onEditCancel,
 }) => {
   const { api, isConnected$, connectionConfig } = useApi();
-  const { hideLocalConnectionHelp } = useEmbeddedContext();
+  const { hideLocalConnectionHelp, getSendBlockedReason } = useEmbeddedContext();
   // Avatars are fetched with the owning server's auth: an <img src> can't send
   // the bearer token, so it 401s on authenticated servers (gptme#5738).
   const agentAvatarClient = useCallback<AgentAvatarClientResolver>(
@@ -655,6 +655,7 @@ export const ChatInput: FC<Props> = ({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const inputHelpId = useId();
+  const blockedId = useId();
   // Stable string key derived from editFiles — prevents the useEffect below from
   // firing on every render due to new array references from the parent.
   const editFileKey = editFiles?.join('\0') ?? '';
@@ -833,6 +834,18 @@ export const ChatInput: FC<Props> = ({
   // Session will be established by the time they finish typing
   const isDisabled = isReadOnly || !isConnected || isUploading;
 
+  // The host knows the server would refuse the next message. Typing, files and
+  // the model menu stay usable; only what starts or steers a turn waits.
+  const hostBlockFor = (model: string | undefined) =>
+    getSendBlockedReason?.(draftOwner?.baseUrl ?? '', model);
+  const hostBlock = hostBlockFor(effectiveModel);
+  // A queued message goes to the model it was written for.
+  const queueBlocked = !!hostBlockFor(messageQueue[0]?.options.model ?? effectiveModel);
+  // Text for a live voice call does not go through the refused server request.
+  const shownBlock = voiceCallHere && attachedFiles.length === 0 ? undefined : hostBlock;
+  // Saving an edit sends nothing; only its re-run waits.
+  const sendBlocked = !!shownBlock && !editMode;
+
   // Focus the textarea when autoFocus is true and component is interactive
   useEffect(() => {
     if (autoFocus && textareaRef.current && !isReadOnly && isConnected) {
@@ -873,6 +886,8 @@ export const ChatInput: FC<Props> = ({
   // Send next queued message once the step is fully done (not just paused for a
   // tool confirmation, which would flush mid-step).
   useEffect(() => {
+    // Held, not dropped: wasBusy stays armed, so the queue goes on after the block.
+    if (queueBlocked && !isBusy) return;
     if (wasBusy.current && !isBusy && !editingQueuedMessage && messageQueue.length > 0) {
       const sendKey = storageKey ?? '';
       if (!onSend || queueSendInFlight.current.has(sendKey)) return;
@@ -978,7 +993,16 @@ export const ChatInput: FC<Props> = ({
       void send();
     }
     if (!editingQueuedMessage) wasBusy.current = isBusy;
-  }, [isBusy, messageQueue, onSend, toast, setMessageQueue, editingQueuedMessage, storageKey]);
+  }, [
+    isBusy,
+    messageQueue,
+    onSend,
+    toast,
+    setMessageQueue,
+    editingQueuedMessage,
+    storageKey,
+    queueBlocked,
+  ]);
 
   // Sync workspace from sidebar/agent selection (only for new conversations).
   // Sidebar workspace selections sync both ways. Agent default applies only when
@@ -1061,6 +1085,9 @@ export const ChatInput: FC<Props> = ({
       }
       return;
     }
+
+    // An empty composer may still stop the running turn below.
+    if (sendBlocked && (message.trim() || attachedFiles.length > 0)) return;
 
     // Files are always buffered locally — pass raw File objects for upload on send
     const pendingFiles =
@@ -1502,6 +1529,11 @@ export const ChatInput: FC<Props> = ({
             ))}
           </div>
         )}
+        {shownBlock && (
+          <p id={blockedId} className="px-3 text-xs text-muted-foreground">
+            {shownBlock}
+          </p>
+        )}
         <div className="flex">
           <Computed>
             {() => (
@@ -1541,7 +1573,7 @@ export const ChatInput: FC<Props> = ({
                   onPaste={handlePaste}
                   placeholder={editMode ? 'Edit message...' : placeholder}
                   aria-label={editMode ? 'Edit message' : 'Chat message'}
-                  aria-describedby={inputHelpId}
+                  aria-describedby={shownBlock ? `${inputHelpId} ${blockedId}` : inputHelpId}
                   className={
                     editMode
                       ? 'max-h-[min(42vh,300px)] min-h-[60px] resize-none overflow-y-auto pb-12 coarse:pb-14 sm:pb-8 coarse:sm:pb-14'
@@ -1583,7 +1615,11 @@ export const ChatInput: FC<Props> = ({
                         variant="secondary"
                         className="h-6 px-2 text-xs coarse:h-11"
                         onClick={() => void handleEditSave(true)}
-                        disabled={isDisabled || (!message.trim() && attachedFiles.length === 0)}
+                        disabled={
+                          isDisabled ||
+                          !!hostBlock ||
+                          (!message.trim() && attachedFiles.length === 0)
+                        }
                       >
                         Save & Re-run
                       </Button>
@@ -1766,7 +1802,7 @@ export const ChatInput: FC<Props> = ({
                           type="button"
                           variant="ghost"
                           className="h-7 shrink-0 rounded-full px-2 text-xs coarse:h-11"
-                          disabled={isDisabled || isSteering}
+                          disabled={isDisabled || isSteering || sendBlocked}
                           title="Queue until the turn is done (Alt+Enter)"
                           aria-label="Queue message"
                           onClick={() => void submitMessage('composer', 'queue')}
@@ -1777,7 +1813,11 @@ export const ChatInput: FC<Props> = ({
                       )}
                       <SubmitButton
                         isBusy={isBusy}
-                        isDisabled={isDisabled || isSteering}
+                        isDisabled={
+                          isDisabled ||
+                          isSteering ||
+                          (sendBlocked && (!!message.trim() || attachedFiles.length > 0))
+                        }
                         hasText={!!message.trim() || attachedFiles.length > 0}
                         steers={canSteer && !attachedFiles.length}
                       />
