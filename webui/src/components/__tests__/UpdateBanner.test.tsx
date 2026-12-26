@@ -26,7 +26,7 @@ describe('UpdateBanner', () => {
             current_version: '0.40.2',
             notes: 'Window size is now saved. Updates show progress.',
           },
-          installed_version: null,
+          ready_version: null,
         };
       }
       if (cmd === 'install_update') {
@@ -48,7 +48,9 @@ describe('UpdateBanner', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Update' }));
 
     await waitFor(() => {
-      expect(screen.getByText('gptme v0.41.0 is ready to install.')).toBeInTheDocument();
+      expect(
+        screen.getByText('gptme v0.41.0 is ready. It starts with the next restart.')
+      ).toBeInTheDocument();
     });
     expect(screen.getByRole('button', { name: 'Restart now' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: "When I'm done" })).toBeInTheDocument();

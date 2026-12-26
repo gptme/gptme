@@ -761,6 +761,8 @@ fn handle_deep_link_urls(app: &tauri::AppHandle, urls: Vec<url::Url>) {
 struct ActiveWorkState {
     running: Arc<AtomicBool>,
     force_close: Arc<AtomicBool>,
+    /// The question is open; another click on the close button must not ask again.
+    asking: Arc<AtomicBool>,
 }
 
 #[tauri::command]
@@ -969,8 +971,11 @@ pub fn run() {
 
             #[cfg(desktop)]
             {
-                std::thread::spawn(|| {
-                    let removed = mei_cleanup::cleanup_stale_mei_dirs();
+                // List them before the server below starts and unpacks its own.
+                let mei_dirs = mei_cleanup::find_mei_dirs();
+                std::thread::spawn(move || {
+                    let removed =
+                        mei_cleanup::remove_unused(mei_dirs, mei_cleanup::is_mei_dir_in_use);
                     if removed > 0 {
                         log::info!("Cleaned up {} stale gptme _MEI folder(s)", removed);
                     }
@@ -1040,6 +1045,10 @@ pub fn run() {
                     let forced = work.force_close.load(Ordering::Relaxed);
                     if is_running && !forced {
                         api.prevent_close();
+                        if work.asking.swap(true, Ordering::Relaxed) {
+                            return;
+                        }
+                        let asking_flag = work.asking.clone();
                         let win = window.clone();
                         let force_flag = work.force_close.clone();
                         let running_flag = work.running.clone();
@@ -1054,6 +1063,7 @@ pub fn run() {
                             "Keep running".to_string(),
                         ))
                         .show(move |stop_and_close| {
+                            asking_flag.store(false, Ordering::Relaxed);
                             if stop_and_close {
                                 force_flag.store(true, Ordering::Relaxed);
                                 running_flag.store(false, Ordering::Relaxed);

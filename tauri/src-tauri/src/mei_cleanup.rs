@@ -1,7 +1,11 @@
 //! Clean up stale PyInstaller `_MEI*` temporary directories left behind by
 //! previous `gptme-server` sidecar runs (e.g. after a crash or forced kill).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// A server that somebody else started a moment ago may still be unpacking.
+const MIN_AGE: Duration = Duration::from_secs(60);
 
 /// Returns true if `dir` looks like a PyInstaller extraction directory
 /// belonging to `gptme-server` rather than another PyInstaller application.
@@ -15,15 +19,14 @@ pub(crate) fn is_gptme_mei_dir(dir: &Path) -> bool {
     dir.join("gptme").exists() || dir.join("gptme_server").exists()
 }
 
-/// Best-effort check for whether any running process still references `dir`.
-/// On Linux we inspect `/proc/<pid>/exe` and `/proc/<pid>/maps`. On other
-/// platforms we return `false` (on Windows, open files in an active `_MEI*`
-/// directory prevent `remove_dir_all` from deleting it anyway).
+/// Whether any running process still uses `dir`. When this can't be told, the
+/// answer is yes: a leftover folder costs disk space, a deleted one in use
+/// breaks a running server.
 #[cfg(target_os = "linux")]
 pub(crate) fn is_mei_dir_in_use(dir: &Path) -> bool {
     let dir_str = dir.to_string_lossy();
     let Ok(entries) = std::fs::read_dir("/proc") else {
-        return false;
+        return true;
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
@@ -48,23 +51,64 @@ pub(crate) fn is_mei_dir_in_use(dir: &Path) -> bool {
     false
 }
 
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn is_mei_dir_in_use(_dir: &Path) -> bool {
-    false
+#[cfg(target_os = "macos")]
+pub(crate) fn is_mei_dir_in_use(dir: &Path) -> bool {
+    // lsof prints the ids of processes with a file below `dir` open or mapped.
+    // It exits with 1 both for "none" and for errors; only errors say so.
+    match std::process::Command::new("/usr/sbin/lsof")
+        .args(["-t", "+D"])
+        .arg(dir)
+        .output()
+    {
+        Ok(out) => !out.stdout.is_empty() || !out.stderr.is_empty(),
+        Err(_) => true,
+    }
 }
 
-/// Remove stale gptme `_MEI*` directories under `temp_dir`, skipping any
-/// directory for which `in_use` returns `true`. Returns the number removed.
-pub(crate) fn cleanup_stale_mei_dirs_in(temp_dir: &Path, in_use: impl Fn(&Path) -> bool) -> usize {
-    let Ok(entries) = std::fs::read_dir(temp_dir) else {
-        return 0;
+#[cfg(windows)]
+pub(crate) fn is_mei_dir_in_use(dir: &Path) -> bool {
+    // Windows refuses to open a loaded DLL for writing, and a running server
+    // has the Python DLL at the top of its folder loaded.
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return true;
     };
-    let mut removed = 0;
-    for entry in entries.flatten() {
+    entries.flatten().any(|entry| {
         let path = entry.path();
-        if !is_gptme_mei_dir(&path) {
-            continue;
-        }
+        path.extension().is_some_and(|ext| ext == "dll")
+            && std::fs::OpenOptions::new().write(true).open(&path).is_err()
+    })
+}
+
+/// The gptme `_MEI*` folders in the system temp directory. Call this before
+/// this app starts its own server, so that the new server's folder, which no
+/// process uses yet while it is being unpacked, is never in the list.
+pub(crate) fn find_mei_dirs() -> Vec<PathBuf> {
+    find_mei_dirs_in(&std::env::temp_dir(), MIN_AGE)
+}
+
+fn find_mei_dirs_in(temp_dir: &Path, min_age: Duration) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(temp_dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| is_gptme_mei_dir(path) && is_older_than(path, min_age))
+        .collect()
+}
+
+fn is_older_than(path: &Path, min_age: Duration) -> bool {
+    std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|age| age >= min_age)
+}
+
+/// Remove those of `dirs` that `in_use` doesn't claim. Returns the number removed.
+pub(crate) fn remove_unused(dirs: Vec<PathBuf>, in_use: impl Fn(&Path) -> bool) -> usize {
+    let mut removed = 0;
+    for path in dirs {
         if in_use(&path) {
             log::debug!("Skipping active gptme _MEI dir: {}", path.display());
             continue;
@@ -86,15 +130,27 @@ pub(crate) fn cleanup_stale_mei_dirs_in(temp_dir: &Path, in_use: impl Fn(&Path) 
     removed
 }
 
-/// Clean up stale gptme `_MEI*` directories in the system temp directory.
-pub(crate) fn cleanup_stale_mei_dirs() -> usize {
-    cleanup_stale_mei_dirs_in(&std::env::temp_dir(), is_mei_dir_in_use)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_with_a_mapped_file_is_in_use() {
+        let base = std::env::temp_dir().join(format!("gptme-mei-use-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let exe = base.join("sleep");
+        fs::copy("/bin/sleep", &exe).unwrap();
+        assert!(!is_mei_dir_in_use(&base));
+        let mut child = std::process::Command::new(&exe).arg("30").spawn().unwrap();
+        assert!(is_mei_dir_in_use(&base));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!is_mei_dir_in_use(&base));
+        let _ = fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn removes_only_stale_gptme_mei_dirs() {
@@ -115,7 +171,11 @@ mod tests {
         let unrelated = base.join("not_mei");
         fs::create_dir_all(unrelated.join("gptme")).unwrap();
 
-        let removed = cleanup_stale_mei_dirs_in(&base, |p| p == active_gptme);
+        assert!(find_mei_dirs_in(&base, MIN_AGE).is_empty());
+
+        let dirs = find_mei_dirs_in(&base, Duration::ZERO);
+        assert_eq!(dirs.len(), 2);
+        let removed = remove_unused(dirs, |p| p == active_gptme);
         assert_eq!(removed, 1);
         assert!(!stale_gptme.exists());
         assert!(active_gptme.exists());

@@ -14,7 +14,7 @@ export interface UpdateInfo {
 export interface UpdateStatusResponse {
   current_version: string;
   available: UpdateInfo | null;
-  installed_version: string | null;
+  ready_version: string | null;
 }
 
 interface UpdateProgressPayload {
@@ -29,7 +29,7 @@ export const UpdateBanner: FC = () => {
   const [available, setAvailable] = useState<UpdateInfo | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [progress, setProgress] = useState<UpdateProgressPayload | null>(null);
-  const [installedVersion, setInstalledVersion] = useState<string | null>(null);
+  const [readyVersion, setReadyVersion] = useState<string | null>(null);
   const [restartWhenDone, setRestartWhenDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState(false);
@@ -49,13 +49,22 @@ export const UpdateBanner: FC = () => {
     void invokeTauri('set_work_running', { running: anyWorkRunning }).catch(() => {});
   }, [isDesktopTauri, anyWorkRunning]);
 
+  const restart = async () => {
+    try {
+      await invokeTauri('restart_app');
+    } catch (err) {
+      setRestartWhenDone(false);
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   // If the user chose "When I'm done", restart automatically once work finishes.
   useEffect(() => {
-    if (!isDesktopTauri || !restartWhenDone || !installedVersion) return;
+    if (!isDesktopTauri || !restartWhenDone || !readyVersion) return;
     if (!anyWorkRunning) {
-      void invokeTauri('restart_app').catch(() => {});
+      void restart();
     }
-  }, [isDesktopTauri, restartWhenDone, installedVersion, anyWorkRunning]);
+  }, [isDesktopTauri, restartWhenDone, readyVersion, anyWorkRunning]);
 
   // Fetch initial update status and subscribe to Rust updater events.
   useEffect(() => {
@@ -66,8 +75,8 @@ export const UpdateBanner: FC = () => {
     void invokeTauri<UpdateStatusResponse>('get_update_status')
       .then((status) => {
         if (!active) return;
-        if (status.installed_version) {
-          setInstalledVersion(status.installed_version);
+        if (status.ready_version) {
+          setReadyVersion(status.ready_version);
         } else if (status.available) {
           setAvailable(status.available);
         }
@@ -88,7 +97,7 @@ export const UpdateBanner: FC = () => {
       listenTauri<string>('gptme-update-ready', (version) => {
         if (!active) return;
         setDownloading(false);
-        setInstalledVersion(version);
+        setReadyVersion(version);
       }),
     ]).then((fns) => {
       if (!active) {
@@ -105,7 +114,7 @@ export const UpdateBanner: FC = () => {
   }, [isDesktopTauri]);
 
   if (!isDesktopTauri || dismissed) return null;
-  if (!available && !downloading && !installedVersion && !error) return null;
+  if (!available && !downloading && !readyVersion && !error) return null;
 
   const handleInstall = async () => {
     setError(null);
@@ -117,10 +126,6 @@ export const UpdateBanner: FC = () => {
       setDownloading(false);
       setError(err instanceof Error ? err.message : String(err));
     }
-  };
-
-  const handleRestartNow = () => {
-    void invokeTauri('restart_app').catch(() => {});
   };
 
   const pct =
@@ -152,15 +157,20 @@ export const UpdateBanner: FC = () => {
             </Button>
           </div>
         </div>
-      ) : installedVersion ? (
+      ) : readyVersion ? (
         <div className="space-y-2">
           <p className="font-medium">
             {restartWhenDone
-              ? `gptme v${installedVersion} will restart when your current work finishes.`
-              : `gptme v${installedVersion} is ready to install.`}
+              ? `gptme v${readyVersion} will restart when your current work finishes.`
+              : `gptme v${readyVersion} is ready. It starts with the next restart.`}
           </p>
+          {anyWorkRunning && !restartWhenDone && (
+            <p className="text-xs text-muted-foreground">
+              Something is still running. Restarting now stops it.
+            </p>
+          )}
           <div className="flex items-center gap-2">
-            <Button size="sm" onClick={handleRestartNow}>
+            <Button size="sm" onClick={() => void restart()}>
               Restart now
             </Button>
             {!restartWhenDone && (
@@ -184,9 +194,16 @@ export const UpdateBanner: FC = () => {
         <div className="space-y-2">
           <p className="font-medium">
             Downloading gptme v{available?.version}
-            {pct !== null ? ` (${pct}%)` : '…'}
+            {pct === 100 ? ': installing…' : pct !== null ? ` (${pct}%)` : '…'}
           </p>
-          <div className="h-2 w-full overflow-hidden rounded bg-muted">
+          <div
+            role="progressbar"
+            aria-label="Download progress"
+            aria-valuenow={pct ?? undefined}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            className="h-2 w-full overflow-hidden rounded bg-muted"
+          >
             <div
               className="h-full bg-primary transition-all"
               style={{ width: pct !== null ? `${pct}%` : '40%' }}

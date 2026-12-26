@@ -37,7 +37,7 @@ pub(crate) struct UpdateCheckResponse {
 pub(crate) struct UpdateStatusResponse {
     pub current_version: String,
     pub available: Option<UpdateInfo>,
-    pub installed_version: Option<String>,
+    pub ready_version: Option<String>,
 }
 
 #[cfg(desktop)]
@@ -50,8 +50,11 @@ pub(crate) struct UpdateProgressPayload {
 #[cfg(desktop)]
 pub(crate) struct UpdaterState {
     pending: tokio::sync::Mutex<Option<tauri_plugin_updater::Update>>,
+    /// Windows only: a downloaded update that `restart_app` installs. The
+    /// installer ends the app there, so it may only run once the user agreed.
+    staged: tokio::sync::Mutex<Option<(tauri_plugin_updater::Update, Vec<u8>)>>,
     available_info: Mutex<Option<UpdateInfo>>,
-    installed_version: Mutex<Option<String>>,
+    ready_version: Mutex<Option<String>>,
 }
 
 #[cfg(desktop)]
@@ -59,8 +62,9 @@ impl UpdaterState {
     pub(crate) fn new() -> Self {
         Self {
             pending: tokio::sync::Mutex::new(None),
+            staged: tokio::sync::Mutex::new(None),
             available_info: Mutex::new(None),
-            installed_version: Mutex::new(None),
+            ready_version: Mutex::new(None),
         }
     }
 }
@@ -75,70 +79,22 @@ impl UpdaterState {
     }
 }
 
-/// Extract up to `max_sentences` clean sentences from release notes markdown.
-pub(crate) fn summarize_release_notes(body: &str, max_sentences: usize) -> String {
-    if max_sentences == 0 {
-        return String::new();
+/// The release workflow writes a short summary into `latest.json`; only guard
+/// against a manifest that carries the full release notes.
+fn short_notes(body: &str) -> String {
+    const MAX_CHARS: usize = 500;
+    let body = body.trim();
+    if body.chars().count() <= MAX_CHARS {
+        return body.to_string();
     }
-    let mut paragraphs = Vec::new();
-    for line in body.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty()
-            || trimmed.starts_with('#')
-            || trimmed.starts_with("```")
-            || trimmed.starts_with("---")
-        {
-            continue;
-        }
-        let cleaned = trimmed
-            .trim_start_matches(['-', '*', '•', ' '])
-            .replace("**", "")
-            .replace('`', "");
-        if !cleaned.is_empty() {
-            paragraphs.push(cleaned);
-        }
-        if paragraphs.len() >= 6 {
-            break;
-        }
-    }
-    let joined = paragraphs.join(" ");
-    if joined.is_empty() {
-        return String::new();
-    }
-
-    let mut sentences = Vec::new();
-    let mut start = 0;
-    let bytes = joined.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() && sentences.len() < max_sentences {
-        let b = bytes[i];
-        if (b == b'.' || b == b'!' || b == b'?')
-            && (i + 1 == bytes.len() || bytes[i + 1].is_ascii_whitespace())
-        {
-            let s = joined[start..=i].trim();
-            if !s.is_empty() {
-                sentences.push(s.to_string());
-            }
-            start = i + 1;
-        }
-        i += 1;
-    }
-    if sentences.is_empty() {
-        let truncated: String = joined.chars().take(240).collect();
-        return truncated.trim().to_string();
-    }
-    sentences.join(" ")
+    let cut: String = body.chars().take(MAX_CHARS).collect();
+    format!("{}…", cut.trim_end())
 }
 
 /// Format an update install error so the user gets a clear reason and a link
 /// to the download page instead of a raw OS error.
 pub(crate) fn format_install_error(version: &str, err: &str) -> String {
-    let lower = err.to_lowercase();
-    if lower.contains("no such file or directory")
-        || lower.contains("os error 2")
-        || lower.contains("pkexec")
-        || lower.contains("sudo")
-    {
+    if cfg!(target_os = "linux") && err.contains("(os error 2)") {
         return format!(
             "Could not install v{version} automatically because no privilege helper \
              (pkexec or sudo) was found. Download the installer from {RELEASES_URL} ({err})."
@@ -150,19 +106,22 @@ pub(crate) fn format_install_error(version: &str, err: &str) -> String {
 }
 
 #[tauri::command]
-pub(crate) fn get_app_version() -> String {
-    env!("CARGO_PKG_VERSION").to_string()
+pub(crate) fn get_app_version(app: tauri::AppHandle) -> String {
+    app.package_info().version.to_string()
 }
 
 #[cfg(desktop)]
 #[tauri::command]
-pub(crate) fn get_update_status(state: tauri::State<'_, UpdaterState>) -> UpdateStatusResponse {
+pub(crate) fn get_update_status(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, UpdaterState>,
+) -> UpdateStatusResponse {
     let available = state.available_info.lock().ok().and_then(|g| g.clone());
-    let installed_version = state.installed_version.lock().ok().and_then(|g| g.clone());
+    let ready_version = state.ready_version.lock().ok().and_then(|g| g.clone());
     UpdateStatusResponse {
-        current_version: env!("CARGO_PKG_VERSION").to_string(),
+        current_version: app.package_info().version.to_string(),
         available,
-        installed_version,
+        ready_version,
     }
 }
 
@@ -172,7 +131,7 @@ pub(crate) fn get_update_status() -> UpdateStatusResponse {
     UpdateStatusResponse {
         current_version: env!("CARGO_PKG_VERSION").to_string(),
         available: None,
-        installed_version: None,
+        ready_version: None,
     }
 }
 
@@ -194,17 +153,21 @@ async fn run_update_check(
     app: &tauri::AppHandle,
     state: &UpdaterState,
 ) -> Result<UpdateCheckResponse, String> {
-    let current_version = env!("CARGO_PKG_VERSION").to_string();
+    let current_version = app.package_info().version.to_string();
     if !updater_pubkey_configured(app) {
         return Err("Updater signing key is not configured in this build.".to_string());
     }
+    let app_before_exit = app.clone();
     let updater = app
-        .updater()
+        .updater_builder()
+        // Windows: runs right before the installer replaces and ends the app.
+        .on_before_exit(move || prepare_exit(&app_before_exit))
+        .build()
         .map_err(|e| format!("Updater is not available: {e}"))?;
     match updater.check().await {
         Ok(Some(update)) => {
             let version = update.version.clone();
-            let notes = summarize_release_notes(update.body.as_deref().unwrap_or(""), 3);
+            let notes = short_notes(update.body.as_deref().unwrap_or(""));
             let info = UpdateInfo {
                 version: version.clone(),
                 current_version: current_version.clone(),
@@ -258,58 +221,56 @@ pub(crate) async fn check_for_update() -> Result<UpdateCheckResponse, String> {
     })
 }
 
+/// Download the pending update and make it ready. Everywhere but on Windows it
+/// is installed here and only needs a restart.
 #[cfg(desktop)]
 #[tauri::command]
 pub(crate) async fn install_update(
     app: tauri::AppHandle,
     state: tauri::State<'_, UpdaterState>,
 ) -> Result<(), String> {
-    let update = {
-        let mut pending = state.pending.lock().await;
-        pending.take()
-    }
-    .ok_or_else(|| "No update is currently pending. Check for updates first.".to_string())?;
-
+    let update =
+        state.pending.lock().await.clone().ok_or_else(|| {
+            "No update is currently pending. Check for updates first.".to_string()
+        })?;
     let version = update.version.clone();
-    log::info!("Downloading and installing update v{}", version);
+    log::info!("Downloading update v{}", version);
 
-    let app_for_progress = app.clone();
-    let app_for_finish = app.clone();
-    let version_for_finish = version.clone();
+    let fail = |e: tauri_plugin_updater::Error| {
+        let msg = format_install_error(&version, &e.to_string());
+        log::error!("{}", msg);
+        msg
+    };
     let mut downloaded: u64 = 0;
-
-    let result = update
-        .download_and_install(
-            move |chunk_length, content_length| {
+    let bytes = update
+        .download(
+            |chunk_length, total| {
                 downloaded = downloaded.saturating_add(chunk_length as u64);
-                let _ = app_for_progress.emit(
+                let _ = app.emit(
                     UPDATE_PROGRESS_EVENT,
-                    UpdateProgressPayload {
-                        downloaded,
-                        total: content_length,
-                    },
+                    UpdateProgressPayload { downloaded, total },
                 );
             },
-            move || {
-                let _ = app_for_finish.emit(UPDATE_READY_EVENT, &version_for_finish);
-            },
+            || {},
         )
-        .await;
+        .await
+        .map_err(fail)?;
 
-    match result {
-        Ok(()) => {
-            log::info!("Update v{} installed; waiting for user restart", version);
-            if let Ok(mut guard) = state.installed_version.lock() {
-                *guard = Some(version);
-            }
-            Ok(())
-        }
-        Err(e) => {
-            let msg = format_install_error(&version, &e.to_string());
-            log::error!("{}", msg);
-            Err(msg)
-        }
+    if cfg!(windows) {
+        *state.staged.lock().await = Some((update, bytes));
+    } else {
+        // May wait for a password prompt, so keep it off the async workers.
+        tauri::async_runtime::spawn_blocking(move || update.install(bytes))
+            .await
+            .map_err(|e| format_install_error(&version, &e.to_string()))?
+            .map_err(fail)?;
     }
+    log::info!("Update v{} is ready; waiting for user restart", version);
+    if let Ok(mut guard) = state.ready_version.lock() {
+        *guard = Some(version.clone());
+    }
+    let _ = app.emit(UPDATE_READY_EVENT, &version);
+    Ok(())
 }
 
 #[cfg(not(desktop))]
@@ -320,10 +281,29 @@ pub(crate) async fn install_update() -> Result<(), String> {
 
 #[cfg(desktop)]
 #[tauri::command]
-pub(crate) fn restart_app(app: tauri::AppHandle) {
+pub(crate) async fn restart_app(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, UpdaterState>,
+) -> Result<(), String> {
     log::info!("Restarting app to apply update");
-    crate::cleanup_server_process(&app);
+    if let Some((update, bytes)) = state.staged.lock().await.as_ref() {
+        // Does not return on success: the installer starts the new version.
+        return update
+            .install(bytes)
+            .map_err(|e| format_install_error(&update.version, &e.to_string()));
+    }
+    prepare_exit(&app);
     app.restart();
+}
+
+/// Stop the server and keep the window's place before the process is replaced.
+#[cfg(desktop)]
+fn prepare_exit(app: &tauri::AppHandle) {
+    use tauri_plugin_window_state::{AppHandleExt, StateFlags};
+    if let Err(e) = app.save_window_state(StateFlags::all()) {
+        log::warn!("Could not save the window state: {}", e);
+    }
+    crate::cleanup_server_process(app);
 }
 
 #[cfg(not(desktop))]
@@ -360,14 +340,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn summarizes_up_to_three_sentences() {
-        let body = "# v0.41.0\n\nWindow size is now saved. Updates show progress! Closing asks while running? Fourth sentence is dropped.";
-        assert_eq!(
-            summarize_release_notes(body, 3),
-            "Window size is now saved. Updates show progress! Closing asks while running?"
-        );
+    fn keeps_a_summary_and_shortens_full_notes() {
+        assert_eq!(short_notes(" Fixes only.\n"), "Fixes only.");
+        let long = short_notes(&"ä".repeat(2000));
+        assert_eq!(long.chars().count(), 501);
+        assert!(long.ends_with('…'));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn formats_missing_privilege_helper_error() {
         let msg = format_install_error("0.41.0", "No such file or directory (os error 2)");
