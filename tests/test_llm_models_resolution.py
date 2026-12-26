@@ -27,7 +27,7 @@ from gptme.llm.models.resolution import (
     log_warn_once,
     set_default_model,
 )
-from gptme.llm.models.types import MODEL_ALIASES, PROVIDER_ALIASES
+from gptme.llm.models.types import MODEL_ALIASES, PROVIDER_ALIASES, Provider
 
 # ── Fixtures ─────────────────────────────────────────────────────────────
 
@@ -214,6 +214,21 @@ class TestAliasResolution:
         assert model.model == "gpt-5.6-sol"
         assert model.context == 1_000_000
         assert model.price_input > 0
+
+    def test_models_the_chatgpt_login_refuses_are_not_offered(self):
+        """OpenAI retired GPT-5.5 and older for ChatGPT logins, not for API keys."""
+        from gptme.llm.models import MODELS, get_recommended_model
+
+        provider: Provider = "openai-subscription"
+        offered = {n for n, m in MODELS[provider].items() if not m.get("deprecated")}
+        assert get_recommended_model(provider) in offered
+        assert "gpt-6-luna" in offered
+        old = ("gpt-5.1", "gpt-5.2", "gpt-5.3", "gpt-5.4", "gpt-5.5")
+        assert not [name for name in offered if name.startswith(old)]
+        # A bare name goes to the API, as for the other models that both have.
+        assert get_model("gpt-6.3-astra").provider == "openai"
+        # Still known, so that a saved one keeps its limits in the error path.
+        assert get_model(f"{provider}/gpt-5.4").context == 1_050_000
 
     def test_subscription_gpt56_bare_alias_resolves_via_model_aliases(self):
         """openai-subscription/gpt-5.6 resolves via MODEL_ALIASES to gpt-5.6-sol metadata.
@@ -1161,3 +1176,18 @@ def test_claude_haiku_5_5_has_first_class_metadata():
     assert meta.max_output == 128_000
     assert meta.price_input == 0.1
     assert meta.price_output == 0.5
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "gemini-1.5-flash-latest",
+        "gemini-2.0-flash-lite",
+        "gemini-2.0-flash-thinking-exp-01-21",
+        "gemini-2.5-flash-preview-04-17",
+        "gemini-2.5-pro-preview-05-06",
+        "gemini-3-pro-preview",
+    ],
+)
+def test_gemini_models_that_google_retired_are_deprecated(name):
+    assert get_model(f"gemini/{name}").deprecated

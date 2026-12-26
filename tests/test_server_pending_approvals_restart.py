@@ -152,6 +152,48 @@ def test_waiting_approvals_return_after_restart(client, reply, tool_format, coun
     assert [t["tool_id"] for t in again] == [t["tool_id"] for t in before]
 
 
+def test_the_warning_returns_with_the_approval(client, monkeypatch, tmp_path):
+    """Without it, a restored card for a secret looks like a harmless one."""
+    monkeypatch.delenv("GPTME_GUARDRAILS", raising=False)
+    monkeypatch.delenv("HOOK_ALLOWLIST", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    conversation_id = _waiting(client, NATIVE.replace("echo a", "cat ~/.ssh/id_rsa"))
+
+    def warnings() -> list[str | None]:
+        pending = _connect(client, conversation_id)["pending_tools"]
+        return [t["tooluse"].get("guardrail_warning") for t in pending]
+
+    before = warnings()
+    assert "id_rsa" in (before[0] or "")
+    assert before[1] is None
+    _restart(conversation_id)
+    assert warnings() == before
+
+
+@pytest.mark.parametrize("dropped", [False, True])
+def test_a_warning_found_later_returns_too(client, monkeypatch, dropped):
+    """The check runs again once the calls wait: after a ``cd``, or for tmux on rerun."""
+    from gptme.server import session_step
+
+    conversation_id = _waiting(client)
+    (session,) = SessionManager.get_sessions_for_conversation(conversation_id)
+
+    def check(tooluse):
+        if dropped and SessionManager.get_sessions_for_conversation(conversation_id):
+            _restart(conversation_id)  # the idle chat leaves memory during the check
+        return "Secret path"
+
+    monkeypatch.setattr(session_step, "guardrail_warning", check)
+    session_step.refresh_guardrail_warnings(conversation_id, session, "main")
+    if not dropped:
+        _restart(conversation_id)
+
+    pending = _connect(client, conversation_id)["pending_tools"]
+    warnings = [t["tooluse"].get("guardrail_warning") for t in pending]
+    # A dropped session no longer owns the record, so its calls stay as saved.
+    assert warnings == [None if dropped else "Secret path"] * 2
+
+
 def test_restored_approval_needs_a_click_each_even_under_session_policy(client):
     """Neither the reconnect nor a sibling's approval may start a restored call."""
     conversation_id = _waiting(client)
@@ -382,10 +424,31 @@ def test_approval_the_terminal_dealt_with_while_the_server_was_down_is_not_offer
 
 
 def test_a_terminal_that_went_on_leaves_no_card_after_a_restart(client):
+    from gptme.server.pending_approvals import _record_path, has_saved_approvals
+
     conversation_id = _waiting(client)
     _restart(conversation_id)
+    assert has_saved_approvals(conversation_id)
     _terminal(conversation_id, Message("user", "forget it"))
+    # The task list asks before anybody opens the conversation: the record is still there
+    assert _record_path(conversation_id).is_file()
+    assert not has_saved_approvals(conversation_id)
     assert _connect(client, conversation_id)["pending_tools"] == []
+
+
+@pytest.mark.parametrize("broken", ["{", '{"calls": [{}]}'])
+def test_looking_at_a_broken_record_does_not_warn(client, caplog, broken):
+    """The task list looks every few seconds; the restore warns, and only once."""
+    from gptme.server.pending_approvals import _record_path, has_saved_approvals
+
+    conversation_id = _waiting(client)
+    _restart(conversation_id)
+    _record_path(conversation_id).write_text(broken)
+    caplog.clear()
+    assert not has_saved_approvals(conversation_id)
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+    assert _connect(client, conversation_id)["pending_tools"] == []
+    assert "Could not restore" in caplog.text
 
 
 def test_a_terminal_that_only_looked_leaves_the_cards(client):

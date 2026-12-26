@@ -22,6 +22,7 @@ import type {
 import type { ConversationSummary, GenerationRetry, Message, ToolUse } from '@/types/conversation';
 import type { PendingElicitation } from '@/stores/conversations';
 import { getApiBaseUrl } from '@/utils/connectionConfig';
+import { CLOUD_SIGN_IN_ENDED, cloudSignInExpired } from '@/utils/cloudSession';
 import { isTauriAndroid } from '@/utils/tauri';
 import { getTargetAddressSpace, isLocalUrl, withLocalAddressSpace } from '@/utils/addressSpace';
 import {
@@ -959,6 +960,8 @@ export class ApiClient {
   /** Short-lived instance-scoped token used specifically for EventSource ?token= (gptme-cloud#1076). */
   public sseToken: string | null = null;
   public readonly isConnected$: Observable<boolean> = observable(false);
+  /** The gptme.ai sign-in ran out. Stays set: signing in again makes a new client. */
+  public readonly signInEnded$: Observable<boolean> = observable(false);
   public readonly lastConnectionResult$: Observable<ConnectionProbeResult | null> =
     observable<ConnectionProbeResult | null>(null);
   public readonly compatibilityWarning$: Observable<ApiCompatibilityWarning | null> =
@@ -1185,6 +1188,9 @@ export class ApiClient {
     conversationId: string,
     { timeoutMs = 15_000, signal }: { timeoutMs?: number; signal?: AbortSignal } = {}
   ): Promise<string> {
+    // Before the cached id: a chat that was connected keeps its session id, and a
+    // request with it would go out with the token that was refused.
+    if (this.signInEnded$.get()) throw new ApiClientError(CLOUD_SIGN_IN_ENDED, 401);
     const existing = this.sessions$.get(conversationId).get();
     if (existing) return existing;
 
@@ -1202,6 +1208,7 @@ export class ApiClient {
     while (Date.now() < deadline) {
       if (signal?.aborted)
         throw new DOMException('Aborted while waiting for session', 'AbortError');
+      if (this.signInEnded$.get()) throw new ApiClientError(CLOUD_SIGN_IN_ENDED, 401);
       const sessionId = this.sessions$.get(conversationId).get();
       if (sessionId) return sessionId;
       await new Promise((resolve) => setTimeout(resolve, 100));
@@ -1401,6 +1408,10 @@ export class ApiClient {
     );
 
     if (!response.ok) {
+      if ([401, 403].includes(response.status) && cloudSignInExpired(this)) {
+        this.signInEnded$.set(true);
+        throw new ApiClientError(CLOUD_SIGN_IN_ENDED, 401); // not the gateway's "invalid or expired token"
+      }
       // Try to extract error message from response body (may be non-JSON, e.g. proxy HTML)
       const errorData = await parseErrorJson(response);
       if (isApiErrorResponse(errorData)) {
@@ -1789,6 +1800,11 @@ export class ApiClient {
     // callbacks: this is a (re)subscription, not the app giving up on it).
     this.teardownEventStream(conversationId);
     this.eventCallbacks.set(conversationId, callbacks);
+    // Every retry, slow or on wake, comes through here: none can succeed any more.
+    if (this.signInEnded$.get()) {
+      callbacks.onConnectionState?.({ status: 'disconnected', message: CLOUD_SIGN_IN_ENDED });
+      return;
+    }
     callbacks.onConnectionState?.(
       reconnectAttempt > 0
         ? {
@@ -2179,6 +2195,12 @@ export class ApiClient {
       }
       eventSource.close();
       this.eventSources.delete(conversationId);
+
+      // The error carries no status. Ask with a normal request, whose refusal
+      // sets signInEnded$ (fetchJson) and so ends the retries scheduled below.
+      if (cloudSignInExpired(this)) {
+        this.fetchJson(`${this.baseUrl}/api/v2/user`).catch(() => {});
+      }
 
       // Decide whether to skip the sseToken on the next retry.
       // Never clear this.sseToken: the ApiClient is pooled and clearing it would

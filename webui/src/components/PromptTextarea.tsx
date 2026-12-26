@@ -95,6 +95,7 @@ export const PromptTextarea = forwardRef<HTMLTextAreaElement, PromptTextareaProp
     return (
       <Textarea
         ref={setRefs}
+        dir="auto"
         rows={1}
         value={value}
         onChange={handleChange}

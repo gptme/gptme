@@ -1881,6 +1881,8 @@ class ChatInput(TextArea):
         self._history_saved = ""  # text buffered when browsing started
         self._history_edits: dict[str, str] = {}
         self._history_filter: list[str] = []  # prefix-filtered view; empty = unfiltered
+        # text and selection when the user turned from this message to a dialog
+        self.left_at: tuple[str, Selection] | None = None
 
     @property
     def _draw_cursor(self) -> bool:
@@ -2000,6 +2002,7 @@ class ChatInput(TextArea):
         return super().edit(edit)
 
     async def _on_key(self, event: events.Key) -> None:
+        self.left_at = None  # the user is back at this message
         if event.key == "enter":
             event.stop()
             event.prevent_default()
@@ -2171,7 +2174,119 @@ class DialogScreen(ModalScreen[_DialogResult]):
     # then this screen is off the stack, so the chat can't be looked up)
     _padded: tuple[ChatScroll, Spacing] | None = None
 
+    # The user was writing a message when the dialog opened. Then the keyboard
+    # stays with that message until Esc (or a click on the answer) hands it to
+    # the dialog: the next letter of a sentence ("please a...") must never
+    # answer a question nobody has read.
+    drafting = False
+    # Set once the user has turned from that message to the dialog.
+    answering = False
+    # The next question of the same form: it keeps the keyboard if the user had
+    # turned to the one before. Anything else that opens has to be read first.
+    follow_up = False
+    DRAFT_HELP = "[esc] answer   (you are writing: other keys go to your message)"
+    # These keep their meaning while the user writes: scroll the question into
+    # view, and interrupt.
+    DIALOG_KEYS = ("pageup", "pagedown", "ctrl+c", "super+c")
+
+    def _sync_draft(self) -> ChatInput | None:
+        """The composer if its unsent message keeps the keyboard, else None."""
+        if self.answering:
+            return None
+        if (composer := self._composer()) is None:
+            return None
+        if composer.text and not self.drafting:
+            if self.follow_up and composer.left_at == (
+                composer.text,
+                composer.selection,
+            ):
+                # turned from this message to the form, and not back since
+                self.answering = True
+                return None
+            self.drafting = True
+            self._show_draft(composer)
+        return composer if self.drafting else None
+
+    def _composer(self) -> ChatInput | None:
+        try:
+            return self.app.screen_stack[0].query_one("#input", ChatInput)
+        except NoMatches:
+            return None
+
+    def _show_draft(self, composer: ChatInput) -> None:
+        """Say where the keys go. Inline, the dialog hides the message: show it."""
+        text = Text(self.DRAFT_HELP)
+        if getattr(self.app, "inline", False):
+            row, column = composer.cursor_location
+            line = composer.document.get_line(row) + " "
+            text.append("\n> " + line[:column])
+            text.append(line[column], style="reverse")
+            text.append(line[column + 1 :])
+        self._show_help(text)
+
+    def _hint(self) -> str:
+        """Name the keys that answer this dialog."""
+        raise NotImplementedError
+
+    def _show_help(self, text: Text) -> None:
+        self.query_one("#confirm-help", Static).update(text)
+
+    def _start_answering(self) -> None:
+        """Hand the keyboard from the message to the dialog."""
+        self.answering = True
+        if (composer := self._composer()) is not None:
+            composer.left_at = (composer.text, composer.selection)
+        self._show_help(Text(self._hint()))
+
+    async def _type_into_draft(self, event: events.Key) -> bool:
+        """Pass a key on to the message being written; True if it went there."""
+        composer = self._sync_draft()
+        if composer is None:
+            return False
+        # what the composer itself would do with the key: move, select, delete...
+        edits = composer._bindings.key_to_bindings.get(event.key, [])
+        if event.key == "escape":
+            self._start_answering()
+        elif event.key == "shift+tab":
+            pass  # would move the focus, and with it the keyboard, to the answer
+        elif event.key in self.DIALOG_KEYS:
+            return False
+        elif event.key == "ctrl+d":
+            composer.action_delete_right()  # never quits here, even without text
+        elif (
+            edits
+            or event.is_printable
+            or event.key in ("enter", "alt+enter", "shift+enter", "ctrl+j", "tab")
+            or event.key in ("alt+left", "alt+right")  # by word, as ctrl+left
+        ):
+            await composer._on_key(event)
+            # it handles some keys itself, like Up for the history
+            if edits and not event._no_default_action:
+                await composer.run_action(edits[0].action)
+        else:
+            return False
+        if not self.answering:
+            self._show_draft(composer)
+        event.stop()
+        event.prevent_default()
+        return True
+
+    async def on_paste(self, event: events.Paste) -> None:
+        """Pasted text joins the message being written."""
+        if (composer := self._sync_draft()) is None:
+            return
+        event.stop()
+        # handed over directly: a posted Paste bubbles to the app, which sends
+        # it back to this dialog
+        before = composer.text
+        await composer._on_paste(event)  # collapses a long paste
+        if composer.text == before:
+            result = composer.replace(event.text, *composer.selection)
+            composer.move_cursor(result.end_location)
+        self._show_draft(composer)
+
     def on_mount(self) -> None:
+        self._sync_draft()
         self._dock_above_input()
         self.call_after_refresh(self._reserve_chat_space)
         # the composer can move while the dialog is open without the screen
@@ -2269,11 +2384,7 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
             # key hints go above the preview: a tall preview can push the
             # dialog past the (height-capped) inline region and clip its end
             yield Static(
-                Text(
-                    "[y/enter] execute   [n] skip   [a] auto-confirm session"
-                    if self.confirmation_default
-                    else "[y] execute   [n/enter] skip"
-                ),
+                Text(self._hint()),
                 id="confirm-help",
             )
             if self.confirmation_header:
@@ -2287,6 +2398,14 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
                         background_color="default",
                     )
                 )
+
+    def _hint(self) -> str:
+        if self.confirmation_default:
+            return "[y/enter] execute   [n] skip   [a] auto-confirm session"
+        return "[y] execute   [n/enter] skip"
+
+    async def on_key(self, event: events.Key) -> None:
+        await self._type_into_draft(event)
 
     def action_confirm(self) -> None:
         self.dismiss(ConfirmationResult.confirm(human=True))
@@ -2328,12 +2447,15 @@ class UrlConfirmScreen(DialogScreen[list[str]]):
         )
         with Vertical(id="confirm-dialog"):
             yield Static(Text(title, style="bold"), id="confirm-title")
-            yield Static(
-                Text("[y/enter] fetch   [n/esc] skip"),
-                id="confirm-help",
-            )
+            yield Static(Text(self._hint()), id="confirm-help")
             with VerticalScroll(id="confirm-preview"):
                 yield Static(body)
+
+    def _hint(self) -> str:
+        return "[y/enter] fetch   [n/esc] skip"
+
+    async def on_key(self, event: events.Key) -> None:
+        await self._type_into_draft(event)
 
     def on_mount(self) -> None:
         cast("GptmeApp", self.app)._report_program_status("blocked", "permission")
@@ -2362,33 +2484,50 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
         # SelectionList toggles on enter; here enter submits the selection
         Binding("enter", "done_multi", "Done", priority=True),
     ]
+    # on_mount decides who gets the keyboard: the answer or an unsent message
+    AUTO_FOCUS = ""
 
-    def __init__(self, request: ElicitationRequest) -> None:
+    def __init__(
+        self,
+        request: ElicitationRequest,
+        follow_up: bool = False,
+        secret_form: bool = False,
+    ) -> None:
         super().__init__()
         self.request = request
+        self.follow_up = follow_up
+        # A login typed in one go starts at the user name, before the password.
+        self.hold_message = secret_form or request.type == "secret"
+        if self.hold_message:
+            self.DRAFT_HELP = (
+                "[esc] answer   (you are writing: keys go to your message, "
+                "[enter] doesn't send it now)"
+            )
 
     @property
     def _confirm_default(self) -> bool:
         return _confirmation_default(self.request)
+
+    def _hint(self) -> str:
+        """Name the keys that answer this type of question."""
+        req = self.request
+        if req.type == "confirmation":
+            hint = "[y] yes   [n] no   [enter] " + (
+                "yes" if self._confirm_default else "no"
+            )
+            return hint + "   [↑/↓] scroll" if req.description else hint
+        if req.type == "choice" and req.options:
+            return "[↑/↓ or 1-9] select   [enter] choose   [esc] cancel"
+        if req.type == "multi_choice" and req.options:
+            return "[↑/↓] move   [space] toggle   [enter] done   [esc] cancel"
+        return "[enter] submit   [esc] cancel"
 
     def compose(self) -> ComposeResult:
         req = self.request
         options = req.options or []
         with Vertical(id="confirm-dialog"):
             yield Static(Text(req.prompt, style="bold"), id="confirm-title")
-            if req.type == "confirmation":
-                hint = "[y] yes   [n] no   [enter] " + (
-                    "yes" if self._confirm_default else "no"
-                )
-                if req.description:
-                    hint += "   [↑/↓] scroll"
-            elif req.type == "choice" and options:
-                hint = "[↑/↓ or 1-9] select   [enter] choose   [esc] cancel"
-            elif req.type == "multi_choice" and options:
-                hint = "[↑/↓] move   [space] toggle   [enter] done   [esc] cancel"
-            else:
-                hint = "[enter] submit   [esc] cancel"
-            yield Static(Text(hint), id="confirm-help")
+            yield Static(Text(self._hint()), id="confirm-help")
             if req.description:
                 if req.type == "confirmation":
                     with VerticalScroll(id="elicit-preview"):
@@ -2420,14 +2559,8 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
     def on_mount(self) -> None:
         super().on_mount()
         cast("GptmeApp", self.app)._report_program_status("blocked", "question")
-        for widget_id in (
-            "#elicit-preview",
-            "#elicit-choice",
-            "#elicit-multi",
-            "#elicit-input",
-        ):
-            for widget in self.query(widget_id):
-                widget.focus()
+        if self.request.type == "confirmation" or not self.drafting:
+            self._focus_answer()
         for widget in self.query("#elicit-choice"):
             options = self.request.options or []
             if self.request.default in options:
@@ -2447,8 +2580,80 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
         app = cast("GptmeApp", self.app)
         app.call_later(app._sync_program_status)
 
-    def on_key(self, event: events.Key) -> None:
+    def _start_answering(self) -> None:
+        super()._start_answering()
+        self._focus_answer()
+
+    def _focus_answer(self) -> None:
+        for widget in self.query(
+            "#elicit-preview, #elicit-choice, #elicit-multi, #elicit-input"
+        ):
+            if isinstance(widget, Input):
+                # Select now: the focus arrives later, and selecting then would
+                # let the next key replace what was typed in between.
+                widget.select_on_focus = False
+                widget.select_all()
+            widget.focus()
+
+    async def on_paste(self, event: events.Paste) -> None:
+        """A paste answers a request for a secret, even while a message is written.
+
+        In the message, a pasted key would be readable, saved in the input
+        history and sent to the model.
+        """
+        if self.answering:
+            for answer in self.query("#elicit-input").results(Input):
+                # pasted right after Esc, before the field had the focus
+                event.stop()
+                event.prevent_default()
+                answer._on_paste(event)
+            return
+        if self.request.type != "secret" or self._sync_draft() is None:
+            return  # DialogScreen.on_paste handles the rest
+        event.stop()
+        self._paste_secret(event)
+
+    def _paste_secret(self, event: events.Paste) -> None:
+        self._start_answering()
+        answer = self.query_one("#elicit-input", Input)
+        answer.value = ""  # a paste replaces the default, as when it has the focus
+        answer._on_paste(event)
+
+    def on_descendant_focus(self) -> None:
+        """A click on the answer moves the keyboard there, like Esc."""
+        if self.drafting and not self.answering and self.request.type != "confirmation":
+            super()._start_answering()
+
+    async def on_key(self, event: events.Key) -> None:
         req = self.request
+        if (
+            req.type == "secret"
+            and event.key in ("ctrl+v", "super+v")
+            and self.app.clipboard
+            and self._sync_draft() is not None
+        ):
+            event.stop()
+            event.prevent_default()
+            self._paste_secret(events.Paste(self.app.clipboard))
+            return
+        if (
+            self.hold_message
+            and event.key == "enter"
+            and self._sync_draft() is not None
+        ):
+            # A password typed (by hand or by a password manager) without Esc is
+            # in the message now. Sending would save it in the input history and
+            # give it to the model.
+            event.stop()
+            event.prevent_default()
+            return
+        if await self._type_into_draft(event):
+            return
+        if self.answering and event.is_printable:
+            for answer in self.query("#elicit-input").results(Input):
+                # typed right after Esc, before the field had the focus
+                await answer._on_key(event)
+                return
         if req.type == "confirmation":
             if event.key == "y":
                 self._answer_yes_no(True)
@@ -2484,7 +2689,11 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action == "done_multi":
-            return self.request.type == "multi_choice" and bool(self.request.options)
+            return (
+                self.request.type == "multi_choice"
+                and bool(self.request.options)
+                and (self.answering or not self.drafting)
+            )
         return True
 
     def action_done_multi(self) -> None:
@@ -4525,18 +4734,23 @@ class GptmeApp(App):
             self.generating,
             len(self.prompt_queue),
         )
+        # Sent while a dialog waits for its answer (see DialogScreen): queue it,
+        # so that no turn starts under the dialog and none opens on top of it.
+        in_dialog = isinstance(self.screen, DialogScreen)
         if not text:
             # empty submit resumes generation (e.g. after interrupt/decline)
-            if not self.generating and self._can_resume():
+            if not self.generating and not in_dialog and self._can_resume():
                 self._start_generation()
             return
 
-        if is_message_command(text):
+        if is_message_command(text) and (self.generating or not in_dialog):
             # A real /command; paths like /tmp/foo.md fall through as prose.
             # Explicit @paths are attached by _submit via include_paths.
             self._handle_command(text, from_user=True)
             return
-        if self.generating and extract_urls(text):
+        if in_dialog:
+            self._enqueue_prompt(text)  # its URLs are asked about when it is sent
+        elif self.generating and extract_urls(text):
             # confirm URL fetching now, not when the queued prompt is sent
             self.push_screen(
                 UrlConfirmScreen(extract_urls(text)),
@@ -5719,14 +5933,27 @@ class GptmeApp(App):
     def _tui_elicit_hook(self, request: ElicitationRequest) -> ElicitationResponse:
         """ELICIT hook; called from the worker thread, blocks on the dialog."""
         if request.type == "form":
-            return _cli_form(request, ask=self._ask_elicit, say=self._elicit_notice)
+            asked = False
+            secret_form = any(f.type == "secret" for f in request.fields or [])
+
+            def ask(question: ElicitationRequest) -> ElicitationResponse:
+                nonlocal asked
+                follow_up, asked = asked, True
+                return self._ask_elicit(question, follow_up, secret_form)
+
+            return _cli_form(request, ask=ask, say=self._elicit_notice)
         return self._ask_elicit(request)
 
     def _elicit_notice(self, message: str) -> None:
         if message := message.strip():
             self.call_from_thread(self.notify, message, severity="warning")
 
-    def _ask_elicit(self, request: ElicitationRequest) -> ElicitationResponse:
+    def _ask_elicit(
+        self,
+        request: ElicitationRequest,
+        follow_up: bool = False,
+        secret_form: bool = False,
+    ) -> ElicitationResponse:
         if request.type == "confirmation":
             try:
                 _confirmation_default(request)
@@ -5754,7 +5981,7 @@ class GptmeApp(App):
                 result["r"] = r or ElicitationResponse.cancel()
                 done.set()
 
-            dialog = ElicitScreen(request)
+            dialog = ElicitScreen(request, follow_up, secret_form)
             if self._child_view is not None:
                 self._pending_parent_confirm = (dialog, on_result)
             else:

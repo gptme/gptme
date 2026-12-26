@@ -1,10 +1,11 @@
-"""Say which credential a provider rejected, where it came from and how to fix it.
+"""Say which credential or model a provider rejected and how to fix it.
 
 A mistyped or expired key is a common first-run failure. The SDKs report it as
 a bare 401 with a serialized body, which names neither the key nor its source.
 """
 
 import os
+import re
 import traceback
 from typing import TYPE_CHECKING
 
@@ -16,6 +17,7 @@ if TYPE_CHECKING:
 # Set by ``tag_provider()`` where the model is known. The SDK class does not tell:
 # most providers are reached through the OpenAI SDK.
 PROVIDER_ATTR = "_gptme_llm_provider"
+MODEL_ATTR = "_gptme_llm_model"
 
 # Providers whose key ``LLM_PROXY_API_KEY`` replaces (see ``llm_openai.init``
 # and ``llm_anthropic.init``).
@@ -152,7 +154,7 @@ def _key_advice(provider: str, reason: str, error: BaseException) -> str | None:
 
 
 def tag_provider(error: BaseException, model: str) -> None:
-    """Remember which provider a failed request to ``model`` went to.
+    """Remember which provider and model a failed request went to.
 
     Hooks and callbacks run during a request too; their errors stay untagged.
     """
@@ -164,6 +166,7 @@ def tag_provider(error: BaseException, model: str) -> None:
     )
     if unsendable or is_provider_error(error):
         setattr(error, PROVIDER_ATTR, model.split("/", 1)[0])
+        setattr(error, MODEL_ATTR, model)
 
 
 def _status_code(error: BaseException) -> int | None:
@@ -274,12 +277,73 @@ def describe_unsendable_request(error: BaseException) -> str | None:
     return f"{text}\n{advice or 'Fix the key where it is set and restart gptme.'}"
 
 
+def describe_missing_model(error: BaseException) -> str | None:
+    """Name a model that works when the provider doesn't have this one.
+
+    Providers retire models, and one that ``/account setup`` saved months ago
+    is not a choice the user remembers making.
+    """
+    from ..config import config_path, get_config, get_default_model_source
+    from .models import PROVIDERS, RECOMMENDED_MODELS
+
+    model = getattr(error, MODEL_ATTR, None)
+    if not model or "/" not in model:
+        return None
+    text = str(error)
+    # ChatGPT's backend answers 400 for a model that the login can't use.
+    if _status_code(error) != 404 and "not supported when using Codex" not in text:
+        return None
+    provider, name = model.split("/", 1)
+    if provider == "local" or provider not in PROVIDERS:
+        # The user's own server: its text says more ("try pulling it first").
+        return None
+    # The provider gets the name without a pinned host (``model@host``) or a
+    # reasoning level (``model:high``), gptme.ai's backends without their prefix.
+    name = name.split("@", 1)[0]
+    if provider == "openai-subscription":
+        name = name.split(":", 1)[0]
+    sent = name.rsplit("/", 1)[-1] if provider == "gptme" else name
+    # An error that doesn't name the model is about something else, like the URL
+    # or a longer name (gpt-4o-mini, not gpt-4o). A full stop may end a sentence.
+    if not re.search(rf"(?<![\w.-]){re.escape(sent)}(?![\w-]|[.:]\w)", text):
+        return None
+
+    recommended = RECOMMENDED_MODELS.get(provider)
+    if provider == "openai-subscription" and recommended == name:
+        # OpenAI names this one for the plans without the larger models.
+        recommended = "gpt-6-luna"
+    example = (
+        f"such as {provider}/{recommended}"
+        if recommended and recommended != name
+        else "written as <provider>/<model>"
+    )
+    # The model first: the web UI shows only the first line at the prompt.
+    advice = (
+        f"{provider} may have retired {name}, or your account can't use it. "
+        f"Choose another model, {example} (/model in a chat, -m at the start).\n"
+        f"{_describe_serialized_body(error) or text}"
+    )
+    config = get_config()
+    saved = config.user.models.default or config.get_env("MODEL")
+    if saved == model:
+        try:
+            source = get_default_model_source()
+        except (ValueError, OSError):
+            # Reads the files again, and they may have been broken since the
+            # start. That must not replace the error being reported here.
+            source = None
+        if source == "config.toml":
+            advice += f"\nIt is saved as your default model in {config_path}"
+    return advice
+
+
 def describe_provider_failure(error: BaseException) -> str:
     """The text to show a user for a failed LLM request."""
     return (
         describe_connection_failure(error)
         or describe_unsendable_request(error)
         or describe_rejected_credentials(error)
+        or describe_missing_model(error)
         or _describe_serialized_body(error)
         or str(error)
     )

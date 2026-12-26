@@ -54,6 +54,7 @@ Rules
      - ``gh`` commands whose text the shell would expand, and ``gh`` commands
        using redirections, substitutions or wrappers. Use single quotes or
        ``--body-file``.
+       Commands whose ``gh`` calls all only read are allowed in any syntax.
 
 Inside gptme
 ------------
