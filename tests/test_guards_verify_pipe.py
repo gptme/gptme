@@ -364,6 +364,10 @@ def test_allows(command: str) -> None:
         "set -o pipefail; /usr/bin/env sh -c 'pytest | tail && git push'",
         "set -o pipefail; (pytest | git commit -F -)",
         'git commit -m "$(cd repo; pytest | tail -1)"',
+        'set -o pipefail; git commit -m "$(pytest | tail -1)"',
+        'set -o pipefail; git commit -m "$(cd repo; pytest | tail -1)"',
+        "(pytest>logs/results.txt | tail) && git push",
+        "pytest>logs/results.txt | tail && git push",
         'cd repo; git commit -m "$(cd a; pytest | tail -1)"',
         "set -o pipefail; (pytest | tail) && (ruff check . | git commit -F -)",
         "./run-tests | cat && git push; echo bash",
@@ -434,6 +438,7 @@ def test_unsupported_syntax_without_a_masking_pipe_is_out_of_scope(
         "set -o pipefail; (pytest | tail -1) && (ruff check . | tail -1) && git push",
         "set -o pipefail; (pytest tests/bash/ | tail -1) && git push",
         'git push; echo "$(cd repo; pytest | tail -1)"',
+        "(cat </tmp/pytest | tail) && git push",
     ],
 )
 def test_unread_syntax_is_refused_only_for_a_known_check(command: str) -> None:
@@ -559,8 +564,20 @@ def test_unknown_git_global_options_remain_conservative(options: str) -> None:
     assert guard.evaluate(f"git {options} log | head; git push") is not None
 
 
-def test_many_masked_pipelines_take_linear_time() -> None:
-    # Quadratic before: 8,000 pipelines, each scanning all that follow.
+@pytest.mark.parametrize(
+    ("command", "refused"),
+    [
+        ("pytest | tail; " * 8000 + "git push", True),
+        ("set -o pipefail; " + "(pytest | tail) && " * 8000 + "git push", False),
+        (
+            "set -o pipefail; " + "echo $(pwd && ls) && (pytest | tail) && " * 4000,
+            False,
+        ),
+    ],
+    ids=["masked", "gated", "substitutions"],
+)
+def test_many_check_pipelines_take_linear_time(command: str, refused: bool) -> None:
+    # The first took over 80 s when each pipeline scanned all that follow.
     start = time.perf_counter()
-    assert guard.evaluate("pytest | tail; " * 8000 + "git push") == MASKED
+    assert (guard.evaluate(command + " git push") is not None) == refused
     assert time.perf_counter() - start < 10

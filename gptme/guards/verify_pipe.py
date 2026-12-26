@@ -8,6 +8,7 @@ pipeline exits with the status of its last stage, and shells run without
 
 from __future__ import annotations
 
+import bisect
 import re
 from typing import TYPE_CHECKING, Literal
 
@@ -247,7 +248,11 @@ _OPTION_CHANGE_RE = re.compile(
 def _runs_known_check(text: str) -> bool:
     """Whether a program in *text*, which holds no list operator, is a known check."""
     for part in re.split(r"[(`]", text):
-        words = [word.rsplit("/", 1)[-1] for word in part.split()]
+        # `pytest>logs/out.txt` runs pytest: drop a glued redirect, then the directory.
+        words = [
+            re.split(r"[<>]", word, maxsplit=1)[0].rsplit("/", 1)[-1]
+            for word in part.split()
+        ]
         head = next(
             (w for w in words if w not in _KEYWORDS and not _ASSIGNMENT_RE.match(w)),
             "",
@@ -257,29 +262,28 @@ def _runs_known_check(text: str) -> bool:
             continue
         runner = False
         for word in words:
-            name = re.split(r"[<>]", word.rstrip(")"), maxsplit=1)[0]
+            name = word.rstrip(")")
             if name in _KNOWN_CHECKS or (runner and _CHECK_TARGET_RE.fullmatch(name)):
                 return True
             runner = runner or name in _CHECK_RUNNERS
     return False
 
 
-def _command_start(text: str, start: int) -> int:
-    """*start*, or the command around the substitution that *start* is inside.
-
-    `git commit -m "$(cd repo; pytest | tail)"` publishes after its check.
-    """
-    opened: list[int | None] = []
-    for match in re.finditer(r"\$\(|\(|\)", text[:start]):
+def _substitution_spans(text: str) -> list[tuple[int, int]]:
+    """Start and end of each outermost `$(...)` in *text*, in order."""
+    spans: list[tuple[int, int]] = []
+    opened: list[bool] = []  # per open parenthesis: does it start such a span
+    begin = -1
+    for match in re.finditer(r"\$\(|\(|\)", text):
         if match[0] != ")":
-            opened.append(match.start() if match[0] == "$(" else None)
-        elif opened:
-            opened.pop()
-    outer = next((position for position in opened if position is not None), None)
-    if outer is None:
-        return start
-    before = [match.end() for match in _LIST_OPERATOR_RE.finditer(text[:outer])]
-    return before[-1] if before else 0
+            outermost = match[0] == "$(" and begin < 0
+            opened.append(outermost)
+            if outermost:
+                begin = match.start()
+        elif opened and opened.pop():
+            spans.append((begin, match.end()))
+            begin = -1
+    return spans if begin < 0 else [*spans, (begin, len(text))]
 
 
 def _may_mask_known_check(command: str) -> bool:
@@ -300,6 +304,8 @@ def _may_mask_known_check(command: str) -> bool:
         if nested_shell or _OPTION_CHANGE_RE.search(text)
         else _SET_PIPEFAIL_RE.search(text)
     )
+    spans = _substitution_spans(text)
+    gated_by_first = False  # nothing publishes past the first check's `&&` chain
     checked = False  # a known check ran earlier, maybe in a group that is piped
     start = 0
     for operator in [*_LIST_OPERATOR_RE.finditer(text), None]:
@@ -313,18 +319,29 @@ def _may_mask_known_check(command: str) -> bool:
                 for stage in producers
             )
         ):
-            if pipefail is None or start < pipefail.end():
+            # `git commit -m "$(pytest | tail)"`: the status of a substitution does
+            # not stop the command around it, so judge from where that one starts.
+            pipe = end - len(last)
+            span = bisect.bisect_right(spans, (pipe, len(text))) - 1
+            if span >= 0 and pipe < spans[span][1]:
+                before = _LIST_OPERATOR_RE.split(text[: spans[span][0]])[-1]
                 return _could_be_relevant(
-                    text if reordered else text[_command_start(text, start) :]
+                    text if reordered else text[spans[span][0] - len(before) :]
                 )
+            if pipefail is None or start < pipefail.end():
+                return _could_be_relevant(text if reordered else text[start:])
             # Publication in a sibling pipeline stage runs concurrently.
             if _could_be_relevant(last):
                 return True
             # With pipefail the check stops a pure `&&` chain. `set -e` is no proof
             # for more: bash ignores it in conditions and before `&&` or `||`.
-            chain = re.compile(r"[;\n]|\|\||(?<![&<>|])&(?![&>])").search(text, start)
-            if chain is not None and _could_be_relevant(text[chain.end() :]):
-                return True
+            if not gated_by_first:
+                chain = re.compile(r"[;\n]|\|\||(?<![&<>|])&(?![&>])").search(
+                    text, start
+                )
+                if chain is not None and _could_be_relevant(text[chain.end() :]):
+                    return True
+                gated_by_first = True
             # This check gates what follows; a later one may not.
         checked = checked or _runs_known_check(last)
         start = operator.end() if operator else end
