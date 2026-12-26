@@ -81,6 +81,10 @@ def test_opening_closes_the_ended_command_and_tells_the_client(client, ended):
 
     [result] = _results(conversation_id)
     assert "the gptme server restarted" in result
+    # The web UI keeps a result that starts like this visible (stepGrouping.ts).
+    assert result.startswith(
+        "Tool call interrupted before it returned a result: the process"
+    )
     # The client loaded the log before it connected, so it needs the event.
     edit = events[-1]
     assert edit["type"] == "conversation_edited"
