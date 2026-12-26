@@ -46,6 +46,40 @@ def test_legacy_converter_override_remains_usable(tmp_path, entry):
     assert set(tmp_path.iterdir()) == {source, destination}
 
 
+def test_legacy_converter_override_ignores_baseline_kwarg(tmp_path):
+    """A confirmed conversion must not inject ``baseline`` into a legacy override."""
+
+    class LegacyConverter(conversion.Converter):
+        name = "legacy"
+        supported = [("text/plain", "md")]
+
+        def is_available(self, avail):
+            return True
+
+        def convert(self, src, dest, quality="medium", **kwargs):
+            assert kwargs == {"custom_option": "retained"}
+            dest.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+            return conversion.ConversionResult(True, dest, self.name)
+
+    source, destination = tmp_path / "source.txt", tmp_path / "output.md"
+    source.write_text("legacy converter å", encoding="utf-8")
+    converter = LegacyConverter()
+    baseline = conversion._DestinationBaseline.capture(destination)
+    with (
+        patch.object(conversion, "_CONVERTERS", [converter]),
+        patch.object(conversion, "_detect_mime", return_value="text/plain"),
+    ):
+        result = conversion.convert_file(
+            source,
+            destination,
+            quality="high",
+            baseline=baseline,
+            custom_option="retained",
+        )
+    assert result.success, result.error
+    assert destination.read_bytes() == source.read_bytes()
+
+
 @pytest.mark.parametrize("existing", [False, True])
 @pytest.mark.parametrize("entry", ["router", "direct"])
 def test_real_docx_write_failure_preserves_destination(tmp_path, existing, entry):

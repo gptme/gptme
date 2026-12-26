@@ -17,6 +17,7 @@ from rich.text import Text
 
 from ..message import Message
 from .clipboard import set_copytext
+from .terminal import show_terminal_controls
 
 console = Console(log_path=False)
 
@@ -78,7 +79,8 @@ def print_preview(
 
     # NOTE: we can set background_color="default" to remove background
     # always wrapped: cropping would hide the end of what is being approved
-    print(Syntax(code.strip("\n"), lang, word_wrap=True))
+    # controls visible: they could move the cursor and rewrite what is shown
+    print(Syntax(show_terminal_controls(code.strip("\n")), lang, word_wrap=True))
     print()
 
 

@@ -242,6 +242,10 @@ plugin directory, or ``repo: local`` pre-commit entry still runs under the store
 approval until the config string itself changes. Review those files with the
 config.
 
+The same approval covers ``[lessons] dirs`` entries that lead outside the
+workspace, including through a symlink. Until then they are ignored; entries
+inside the workspace always load.
+
 To see which directories you approved, and to take an approval back:
 
 .. code-block:: bash

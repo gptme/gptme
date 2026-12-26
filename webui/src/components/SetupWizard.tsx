@@ -25,6 +25,7 @@ import { formatUnknownError, messageFromApiErrorBody } from '@/utils/errors';
 import { isLocalApiBaseUrl } from '@/utils/openConversationPath';
 import { fetchProviderConfigured } from '@/utils/providerStatus';
 import { isTauriEnvironment, invokeTauri } from '@/utils/tauri';
+import { clearCloudSignInStarted, markCloudSignInStarted } from '@/utils/cloudSignIn';
 import { isCloudApiBaseUrl, isDemoMode, processConnectionFromHash } from '@/utils/connectionConfig';
 import { getActiveServer, sameOriginServer$ } from '@/stores/servers';
 import {
@@ -798,6 +799,7 @@ export function SetupWizard() {
     // will handle the callback and connect automatically.
     setConnectError(null);
     setCloudLoginStarted(true);
+    markCloudSignInStarted();
     cloudLoginStartBaseUrlRef.current = connectionConfig.baseUrl;
 
     // In Tauri, hand the URL to the OS browser via the opener plugin instead of
@@ -1226,6 +1228,7 @@ export function SetupWizard() {
                 onClick={() => {
                   setStep('mode');
                   setCloudLoginStarted(false);
+                  clearCloudSignInStarted();
                   setConnectError(null);
                 }}
               >

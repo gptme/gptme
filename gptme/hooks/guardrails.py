@@ -237,6 +237,8 @@ _FILE_PATH_TOOLS: tuple[str, ...] = (
     "patch",
     "morph",
     "hashline_edit",
+    # convert reads input_path and writes output_path (see _file_tool_paths).
+    "convert",
 )
 
 # ipython helper confirmation rewrites a ``rag_index(...)`` cell as tool="rag"
@@ -248,11 +250,14 @@ _RAG_INDEX_TOOLS: tuple[str, ...] = (
 
 
 def _file_tool_paths(tool_use: "ToolUse") -> list[str]:
-    """Every spelling of the target a save/append/patch/morph call may write."""
+    """Every spelling of the paths a save/append/patch/morph/convert call touches."""
     candidates: list[str] = []
     kwargs = getattr(tool_use, "kwargs", None) or {}
     if kwargs.get("path"):
         candidates.append(str(kwargs["path"]))
+    candidates.extend(
+        str(kwargs[key]) for key in ("input_path", "output_path") if kwargs.get(key)
+    )
     args = getattr(tool_use, "args", None)
     if args:
         fn = " ".join(args)

@@ -4,6 +4,7 @@ Common types and utilities for the gptme server API.
 
 import logging
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypedDict
@@ -46,6 +47,29 @@ _REDACT_SENTINEL = "***"
 
 # env/header keys whose values are secrets in MCP server configs.
 _MCP_SECRET_KEY_RE = MCP_SECRET_KEY_RE
+
+# Line breaks inside a multi-line TOML string, while secrets are matched line by
+# line. TOML allows neither of these two control characters in a file.
+_FOLDED_BREAKS = {ord("\n"): "\x00", ord("\r"): "\x01"}
+_TOML_STRING_OR_COMMENT_RE = re.compile(
+    r'''"""(?:[^\\]|\\.)*?"""|\'{3}.*?\'{3}|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|#[^\n]*''',
+    re.DOTALL,
+)
+
+
+def fold_multiline_strings(content: str) -> str:
+    """Put every multi-line string of a TOML text on one line."""
+    return _TOML_STRING_OR_COMMENT_RE.sub(
+        lambda m: (
+            m[0].translate(_FOLDED_BREAKS) if m[0].startswith(('"""', "'''")) else m[0]
+        ),
+        content,
+    )
+
+
+def unfold_multiline_strings(content: str) -> str:
+    """Undo :func:`fold_multiline_strings`."""
+    return content.replace("\x00", "\n").replace("\x01", "\r")
 
 
 def _redact_mcp_secret_values(values: dict) -> dict:
@@ -214,6 +238,7 @@ def _init_request_tools(chat_config: ChatConfig) -> tuple[flask.Response, int] |
     error, reported as a 400 like the message route, not a 500.
     """
     from ..tools import clear_tools, init_tools
+    from .session_models import SessionManager
 
     try:
         config = Config.from_workspace(workspace=chat_config.workspace)
@@ -223,7 +248,14 @@ def _init_request_tools(chat_config: ChatConfig) -> tuple[flask.Response, int] |
     set_config(config)
     clear_tools()
     try:
-        init_tools(chat_config.tools)
+        if SessionManager.restricts_tools():
+            # Cut to --tools, the list no longer equals the saved one: name that.
+            init_tools(
+                SessionManager.clamp_to_server_tools(chat_config.tools),
+                saved_tools=chat_config._saved_tools,
+            )
+        else:
+            init_tools(chat_config.tools)
     except ValueError as exc:
         return flask.jsonify({"error": str(exc)}), 400
     except Exception as exc:

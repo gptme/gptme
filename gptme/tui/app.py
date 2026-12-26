@@ -40,15 +40,17 @@ from rich.markdown import Markdown as RichMarkdown
 from rich.markup import escape as markup_escape
 from rich.padding import Padding
 from rich.panel import Panel
+from rich.segment import Segment
 from rich.syntax import Syntax
 from rich.text import Text
 from textual import events
 from textual._arrange import DockArrangeResult
 from textual.app import App, ComposeResult
 from textual.binding import Binding
+from textual.color import Color
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
-from textual.filter import ANSIToTruecolor
+from textual.filter import ANSIToTruecolor, LineFilter
 from textual.geometry import Offset, Size, Spacing
 from textual.message import Message as TextualMessage
 from textual.screen import ModalScreen, Screen
@@ -133,7 +135,14 @@ from ..util.interrupt import (
 )
 from ..util.notification_ready import subscribe as subscribe_notifications
 from ..util.program_status import Kind, State, encode_report
-from ..util.terminal import POP_TITLE, PUSH_TITLE, app_title, title_sequence
+from ..util.rich_text import WithoutControls, clean_segments
+from ..util.terminal import (
+    POP_TITLE,
+    PUSH_TITLE,
+    app_title,
+    show_terminal_controls,
+    title_sequence,
+)
 from ..util.tokens import len_tokens
 from ..util.unrun_results import correction_after_step
 from .statusline import LogStats, build_payload, run_statusline
@@ -2263,7 +2272,7 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
             with VerticalScroll(id="confirm-preview"):
                 yield Static(
                     Syntax(
-                        self.preview_content,
+                        show_terminal_controls(self.preview_content),
                         self.lang,
                         word_wrap=True,
                         background_color="default",
@@ -3092,6 +3101,16 @@ class WorkOverviewScreen(ModalScreen):
         self._show_summary(scroll=True)
 
 
+class NoControlCharacters(LineFilter):
+    """Keep control characters in messages from reaching the terminal."""
+
+    def apply(self, segments: list[Segment], background: Color) -> list[Segment]:
+        return list(clean_segments(segments))
+
+
+NO_CONTROL_CHARACTERS = NoControlCharacters()
+
+
 class GptmeApp(App):
     """gptme TUI: streaming chat with live input, queueing and collapsible output."""
 
@@ -3654,6 +3673,9 @@ class GptmeApp(App):
             self.query_one("#input", ChatInput).focus(scroll_visible=False)
         self.post_message(self.NotificationReady())
 
+    def get_line_filters(self) -> Sequence[LineFilter]:
+        return [*super().get_line_filters(), NO_CONTROL_CHARACTERS]
+
     def compose(self) -> ComposeResult:
         if self.inline:
             # native-scrollback mode: no in-app chat view; completed messages
@@ -4155,7 +4177,7 @@ class GptmeApp(App):
             width=self.size.width or 80,
         )
         for renderable in renderables:
-            console.print(renderable)
+            console.print(WithoutControls(renderable))
         # Between frames the cursor is parked at the caret position, offset
         # from the region origin by App._previous_cursor_position (see
         # App._display's inline branch). Move back to the origin, clear the

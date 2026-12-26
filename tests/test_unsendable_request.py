@@ -110,6 +110,9 @@ def test_the_cli_prints_only_the_reason(
     with caplog.at_level("ERROR", logger="gptme.cli.fatal_error"):
         _log_fatal_error(error, verbose=False)
 
-    messages = [r.getMessage() for r in caplog.records]
+    # A retry warning of the provider lands here too when an earlier test lowered the level.
+    messages = [
+        r.getMessage() for r in caplog.records if r.name == "gptme.cli.fatal_error"
+    ]
     assert len(messages) == 1
     assert messages[0].startswith("openai: not sent")

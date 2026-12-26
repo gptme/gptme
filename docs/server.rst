@@ -590,6 +590,11 @@ header are allowed for non-browser clients. Requests with an
 browser request cannot set one; an empty or invalid bearer token is rejected
 rather than falling back to the cookie.
 
+WebSocket connections to ``/preview/{port}/`` follow a similar rule, because
+browsers apply no CORS to them: a handshake whose ``Origin`` is neither the
+server's own nor a named ``--cors-origin`` gets ``403``. This also applies when
+auth is disabled.
+
 **2. Clickjacking**
 
 The bundled UI is served with ``X-Frame-Options: SAMEORIGIN`` and
@@ -607,6 +612,19 @@ loads and thereby bypass CORS. Bearer authentication still blocks access to
 capability-bearing routes because the page does not possess the token. If an
 operator explicitly disables bearer auth, ``--allowed-hosts`` can add
 Host-header validation as defense in depth.
+
+**4. Other servers on the same host**
+
+Browsers send cookies to *every port* on a host, so another local server
+the user opens can receive the auth cookie. The cookie therefore never contains
+the server token. It holds a signed value that expires after 24 hours, cannot be
+renewed without the token, and is not accepted as a bearer or query token. The
+``/preview/`` cookie does not authenticate ``/api/`` requests. A server that
+captures the ``/api/`` cookie can still use it until it expires; changing
+``GPTME_SERVER_TOKEN`` and restarting revokes it. Do not open untrusted local
+servers under the same hostname as gptme-server; use a different hostname (for
+example ``localhost`` for one and ``127.0.0.1`` for the other) to keep their
+cookies apart.
 
 **What is NOT in scope:**
 

@@ -251,6 +251,7 @@ def execute_cmd(
                     log.append(resp)
                     responses.append(resp)
         except Exception as e:
+            from ..config.trust import sanitize_for_prompt  # fmt: skip
             from ..message import is_output_json  # fmt: skip
             from ..tools.complete import SessionCompleteException  # fmt: skip
 
@@ -263,7 +264,8 @@ def execute_cmd(
             if is_output_json():
                 _emit_json_command_output(notice)
             else:
-                print(notice)
+                # The reason can hold text that is not the user's own.
+                print(sanitize_for_prompt(notice, allow_newlines=True))
             # The model would otherwise answer what a failed command left at the
             # end of the log: its partial output, and its own line.
             left = [(m.role, m.content) for m in log.log]

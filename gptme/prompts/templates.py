@@ -403,9 +403,20 @@ def _get_project_dir() -> Path | None:
     own ``gptme.toml``, so ``prompt``/``base_prompt`` apply there just like the
     ``files`` option already does (#5179).
     """
-    if projectdir := get_project_git_dir():
-        return projectdir
     workspace = current_workspace()
+    if projectdir := get_project_git_dir():
+        # Do not take prompt options from a parent git root that another user
+        # owns, or that sits above home (the same boundary as agent files).
+        from .workspace import _has_foreign_config, _trusted_checkout
+
+        checkout = _trusted_checkout(workspace)
+        # No checkout boundary (ownership unreadable) is not trust.
+        if (
+            checkout is not None
+            and checkout[0] == projectdir.resolve()
+            and not _has_foreign_config(*checkout)
+        ):
+            return projectdir
     if get_project_config(workspace, quiet=True) is not None:
         return workspace
     return None

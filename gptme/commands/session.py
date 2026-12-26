@@ -211,6 +211,7 @@ def cmd_edit(ctx: CommandContext) -> None:
 @command("undo")
 def cmd_undo(ctx: CommandContext) -> None:
     """Undo the last action(s)."""
+    from ..config.trust import sanitize_for_prompt  # fmt: skip
     from ..message import turn_messages  # fmt: skip
 
     # auto_undo already removed the '/undo' command itself
@@ -232,13 +233,17 @@ def cmd_undo(ctx: CommandContext) -> None:
             messages, turn, from_index=cut
         ):
             print(
-                f"Not taken back, this command may have changed files: {command_line}"
+                "Not taken back, this command may have changed files: "
+                f"{sanitize_for_prompt(command_line)}"
             )
         # The messages are gone already: one unreadable record must not hide the rest.
         try:
             _offer_take_back(ctx.manager.logdir, turn, keep=tuple(turns))
         except (OSError, ValueError) as e:
-            print(f"Could not take back all files of that turn: {e}")
+            print(
+                "Could not take back all files of that turn: "
+                f"{sanitize_for_prompt(str(e))}"
+            )
     # Files go back only with the whole turn; a part would leave the
     # conversation saying a file was written that no longer is. Commands in the
     # removed part still ran, so they are named even though its files stay.
@@ -247,13 +252,17 @@ def cmd_undo(ctx: CommandContext) -> None:
             messages, partial[0], from_index=cut
         ):
             print(
-                f"Not taken back, this command may have changed files: {command_line}"
+                "Not taken back, this command may have changed files: "
+                f"{sanitize_for_prompt(command_line)}"
             )
         try:
             found = file_history.changes(ctx.manager.logdir, partial[0])
         except (OSError, ValueError) as e:
             found = None
-            print(f"Could not read which files that turn changed: {e}")
+            print(
+                "Could not read which files that turn changed: "
+                f"{sanitize_for_prompt(str(e))}"
+            )
         if found:
             print(
                 f"The rest of that turn changed {len(found.paths)} file(s); "
@@ -276,8 +285,12 @@ def _offer_take_back(logdir: Path, turn: str, keep: tuple[str, ...] = ()) -> Non
 
     ``keep`` are the turns this undo still offers; making room must not drop them.
     """
-    from ..config.trust import can_prompt
+    from ..config.trust import can_prompt, sanitize_for_prompt
     from ..util import file_history
+
+    def shown(path: Path) -> str:
+        # The model chose the name: no escape sequence or line break of its own.
+        return sanitize_for_prompt(str(path))
 
     found = file_history.changes(logdir, turn)
     if found is None:
@@ -286,9 +299,9 @@ def _offer_take_back(logdir: Path, turn: str, keep: tuple[str, ...] = ()) -> Non
     for path in found.changed + found.created:
         mark = " (changed since)" if path in found.changed_since else ""
         verb = "created" if path in found.created else "changed"
-        print(f"  {verb} {path}{mark}")
+        print(f"  {verb} {shown(path)}{mark}")
     for path in found.not_kept:
-        print(f"  changed {path} (too large, its earlier version was not kept)")
+        print(f"  changed {shown(path)} (too large, its earlier version was not kept)")
     # A server started from a terminal has a tty too, but nobody in the web UI
     # can answer there, and the command would hang.
     if not can_prompt():
@@ -299,14 +312,14 @@ def _offer_take_back(logdir: Path, turn: str, keep: tuple[str, ...] = ()) -> Non
     done = file_history.take_back(logdir, turn, keep=keep)
     print(f"Took back {len(done.changed) + len(done.created)} file(s).")
     for path in done.failed:
-        print(f"  could not write back {path}; it was left as it is")
+        print(f"  could not write back {shown(path)}; it was left as it is")
     if done.changed_since:
-        names = ", ".join(str(p) for p in done.changed_since)
+        names = ", ".join(shown(p) for p in done.changed_since)
         if _agrees(f"Changed since: {names}. Overwrite? [y/N]"):
             forced = file_history.take_back(logdir, turn, force=True, keep=keep)
             print(f"Took back {len(forced.changed) + len(forced.created)} more.")
             for path in forced.failed:
-                print(f"  could not write back {path}; it was left as it is")
+                print(f"  could not write back {shown(path)}; it was left as it is")
 
 
 @command("clear", aliases=["cls"])

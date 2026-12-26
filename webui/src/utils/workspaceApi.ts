@@ -83,8 +83,11 @@ export function useWorkspaceApi(serverId?: string) {
             ? 'pdf'
             : null;
       if (media) {
-        // The blob keeps the server's type, so it is never sniffed as a page.
-        return { type: media, content: URL.createObjectURL(await response.blob()) };
+        const blob = await response.blob();
+        // The header can name two types, and Firefox gives the blob the last one:
+        // an <object> with a text/html blob would run its script as this page.
+        const content = media === 'pdf' ? new Blob([blob], { type: 'application/pdf' }) : blob;
+        return { type: media, content: URL.createObjectURL(content) };
       }
       if (contentType.startsWith('model/')) {
         // GLB and USDZ are self-contained binary formats — no external relative

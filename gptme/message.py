@@ -938,7 +938,8 @@ def format_msgs(
     """
     # Import here to avoid circular import
     from .config import get_config
-    from .util.tool_display import ToolCallDisplay, ToolCodeDisplay
+    from .util.terminal import strip_terminal_controls
+    from .util.tool_display import ToolCallDisplay, ToolCodeDisplay, dump_arguments
 
     outputs = []
     for msg in msgs:
@@ -958,7 +959,9 @@ def format_msgs(
             if terminal_projection and msg.terminal_display_content is not None
             else msg.content
         )
-        stripped_content = _strip_think_sig(content)
+        raw_content = _strip_think_sig(content)
+        # Before highlighting, whose own colour codes must reach the terminal.
+        stripped_content = strip_terminal_controls(raw_content)
         output = ""
         if oneline:
             content = (
@@ -975,8 +978,16 @@ def format_msgs(
             output += "\n" + indent * " " if multiline else ""
             parts: list[str | Text | ToolCodeDisplay] = [stripped_content]
             if terminal_projection and msg.role == "assistant":
+                # Parse the raw text: stripping it first could change argument names.
                 display = ToolCallDisplay()
-                parts = [*display.feed(stripped_content), Text(display.finish())]
+                parts = [
+                    strip_terminal_controls(p)
+                    if isinstance(p, str)
+                    else Text(strip_terminal_controls(p.plain))
+                    if isinstance(p, Text)
+                    else p
+                    for p in [*display.feed(raw_content), Text(display.finish())]
+                ]
             budget = _ECHO_MAX_CHARS
             for part_index, part in enumerate(parts):
                 if echo_limits:
@@ -996,13 +1007,9 @@ def format_msgs(
                         # Fall back to bounded plain text only when a single rendered
                         # line exceeds _ECHO_MAX_LINE or the total exceeds part_budget.
                         if part.fallback is not None:
-                            arguments = json.dumps(
-                                part.fallback, indent=2, ensure_ascii=False
-                            )
+                            arguments = dump_arguments(part.fallback, indent=2)
                         elif part.arguments:
-                            arguments = "arguments: " + json.dumps(
-                                part.arguments, ensure_ascii=False
-                            )
+                            arguments = "arguments: " + dump_arguments(part.arguments)
                         else:
                             arguments = ""
                         if (

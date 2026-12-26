@@ -90,6 +90,7 @@ def _print_history(manager: LogManager, limit: int = 50) -> None:
     """Print past messages to the terminal before an inline session starts."""
     from rich.console import Console
 
+    from ..util.rich_text import WithoutControls
     from .app import (
         _highlight_default,
         _show_hidden_default,
@@ -109,7 +110,7 @@ def _print_history(manager: LogManager, limit: int = 50) -> None:
         for renderable in renderables_for_message(
             msg, show_thinking=show_thinking, highlight=highlight
         ):
-            console.print(renderable)
+            console.print(WithoutControls(renderable))
 
 
 # Ctrl+C presses this soon after the TUI quits are treated as reflexive and

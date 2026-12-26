@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, cast
 
 from ...message import Message
 from ...util import resolve_path
-from ...util.git_cmd import GIT_CMD
+from ...util.git_cmd import GIT_CMD, git_inspect_cmd, git_inspect_env
 from .base import check_cap
 from .file_config import FileSelectorConfig
 from .file_integration import FileItem
@@ -30,11 +30,12 @@ def get_workspace_files(workspace: Path) -> list[Path]:
         # -z outputs NUL-delimited paths without C-style quoting so filenames
         # with non-ASCII characters, quotes, or backslashes are returned verbatim.
         p = subprocess.run(
-            [GIT_CMD, "ls-files", "-z"],
+            [*git_inspect_cmd(), "ls-files", "-z"],
             cwd=workspace,
             capture_output=True,
             check=True,
             timeout=30,
+            env=git_inspect_env(),
         )
         names = os.fsdecode(p.stdout).split("\0")
         files = [workspace / f for f in names if f]
@@ -89,11 +90,18 @@ def get_git_status_files(workspace: Path) -> dict[Path, str]:
         )
         root = Path(os.fsdecode(root_result.stdout).removesuffix("\n"))
         result = subprocess.run(
-            [GIT_CMD, "status", "--porcelain=v1", "-z"],
+            [
+                *git_inspect_cmd(workspace),
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--ignore-submodules=dirty",
+            ],
             cwd=workspace,
             capture_output=True,
             check=True,
             timeout=30,
+            env=git_inspect_env(),
         )
 
         status_map = {}

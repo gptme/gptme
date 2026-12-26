@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { observable } from '@legendapp/state';
+import { takeCloudSignInStarted } from '@/utils/cloudSignIn';
 import { SetupWizard } from '../SetupWizard';
 import { SettingsProvider } from '@/contexts/SettingsContext';
 import { setupWizard$ } from '@/stores/setupWizard';
@@ -1269,6 +1270,12 @@ describe('SetupWizard', () => {
     );
     expect(mockOpen).not.toHaveBeenCalled();
     expect(screen.getByText(/waiting for sign-in to complete/i)).toBeInTheDocument();
+    // Lets the returning auth code connect without a confirmation prompt.
+    expect(takeCloudSignInStarted()).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: /sign in to gptme.ai/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^back$/i }));
+    expect(takeCloudSignInStarted()).toBe(false);
   });
 
   it('surfaces a recoverable error when the tauri opener plugin fails', async () => {

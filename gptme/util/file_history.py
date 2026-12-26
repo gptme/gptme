@@ -372,6 +372,8 @@ def take_back(
     is kept in a turn of its own (``<turn>-back``), so it can be taken back too.
     Turns in ``keep`` are not dropped to make room for that.
     """
+    from .workspace import check_not_conversation_config
+
     turn_dir = Path(logdir) / HISTORY_DIR / turn
     manifest = _load(turn_dir)
     back_dir = turn_dir.with_name(f"{turn}-back-{time.time_ns()}")
@@ -385,6 +387,8 @@ def take_back(
             done.not_kept.append(path)
             continue
         try:
+            # The record is a file too: it must not reach what the file tools may not.
+            check_not_conversation_config(path.resolve(), Path(logdir))
             current = _hash(path)
             if not force and (entry.get("edited") or current != entry.get("after")):
                 done.changed_since.append(path)

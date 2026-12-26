@@ -339,6 +339,37 @@ def test_undo_names_commands_in_the_removed_part_of_a_turn(
     ]
 
 
+def test_undo_prints_no_escape_sequence_of_the_model(
+    manager, tmp_path, capsys, monkeypatch
+):
+    """Commands and file names in the notes are the model's: they must not drive the
+    terminal, nor add a line that looks like gptme's own."""
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    clipboard = "\x1b]52;c;cm0gLXJmIH4=\x07"
+    write(tmp_path / f"a{clipboard}\nTook back 9 file(s).", "x\n")
+    manager.append(Message("assistant", f"```shell\ntouch b{clipboard}\n```"))
+    manager.append(Message("system", f"[/b] {clipboard}"))
+    capsys.readouterr()
+    cmd_undo(CommandContext(args=["3"], full_args="3", manager=manager))
+    out = capsys.readouterr().out
+    assert "  system: [/b] " in out  # not read as markup either
+    assert "may have changed files: touch b\\x1b]52" in out
+    assert "a\\x1b]52;c;cm0gLXJmIH4=\\x07\\x0aTook back 9" in out
+    assert "\x1b" not in out and "\x07" not in out
+
+    def fail(logdir, turn):
+        raise ValueError(f"bad record {clipboard}")
+
+    monkeypatch.setattr(file_history, "changes", fail)
+    manager.append(Message("user", "again"))
+    capsys.readouterr()
+    cmd_undo(CommandContext(args=[], full_args="", manager=manager))
+    assert "bad record \\x1b]52" in capsys.readouterr().out
+
+
 def test_turns_of_tail_cuts_only_the_turn_it_enters():
     u1, a1, u2, a2 = (
         Message("user", "one"),

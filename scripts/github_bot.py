@@ -519,6 +519,97 @@ def post_response(
     )
 
 
+def get_default_branch(repository: str) -> str | None:
+    """Return the repository's default branch name, or None if unavailable."""
+    result = run_command(
+        ["git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+        check=False,
+        capture=True,
+    )
+    if result.returncode == 0:
+        ref = str(result.stdout).strip()
+        if ref.startswith("origin/"):
+            return ref.removeprefix("origin/")
+        if ref:
+            return ref
+
+    result = run_command(
+        [
+            "gh",
+            "repo",
+            "view",
+            repository,
+            "--json",
+            "defaultBranchRef",
+            "-q",
+            ".defaultBranchRef.name",
+        ],
+        check=False,
+        capture=True,
+    )
+    if result.returncode == 0:
+        default_name = str(result.stdout).strip()
+        if default_name:
+            return default_name
+    return None
+
+
+def _is_protected_default_branch(branch_name: str, repository: str) -> bool:
+    default_branch = get_default_branch(repository)
+    if default_branch is not None:
+        return branch_name == default_branch
+    return branch_name in {"main", "master"}
+
+
+def prepare_pr_branch(repository: str, pr_number: int, action_type: str) -> str:
+    """Validate and check out the PR branch safely.
+
+    Refuses fork (cross-repository) PRs when making changes and leaves their files
+    out of the workspace otherwise, never targets the default or base branch, and
+    fails loudly if git fetch/checkout fails.
+    """
+    result = run_command(
+        [
+            "gh",
+            "pr",
+            "view",
+            str(pr_number),
+            "--repo",
+            repository,
+            "--json",
+            "headRefName,baseRefName,isCrossRepository",
+        ],
+        capture=True,
+    )
+    pr_info = json.loads(result.stdout)
+    head_ref = (pr_info.get("headRefName") or "").strip()
+    base_ref = (pr_info.get("baseRefName") or "").strip()
+    is_cross_repo = bool(pr_info.get("isCrossRepository"))
+
+    if is_cross_repo:
+        if action_type == "make_changes":
+            raise ValueError(
+                f"Refusing to push changes to fork PR #{pr_number}: "
+                "cross-repository PRs are not supported"
+            )
+        # Only fetched, so that git can show it. Checked out, the fork's AGENTS.md and
+        # gptme.toml would instruct a run that holds this repository's token.
+        run_command(["git", "fetch", "origin", f"pull/{pr_number}/head"], check=True)
+        return ""
+
+    if not head_ref:
+        raise ValueError(f"PR #{pr_number} has an empty headRefName")
+
+    if head_ref == base_ref or _is_protected_default_branch(head_ref, repository):
+        raise ValueError(
+            f"Refusing to target default or base branch {head_ref!r} for PR #{pr_number}"
+        )
+
+    run_command(["git", "fetch", "origin", f"refs/heads/{head_ref}"], check=True)
+    run_command(["git", "checkout", "-B", head_ref, "FETCH_HEAD"], check=True)
+    return head_ref
+
+
 def commit_and_push(
     repository: str,
     issue_number: int,
@@ -531,6 +622,11 @@ def commit_and_push(
     draft: bool = False,
 ) -> bool:
     """Commit changes and push to the branch. Returns True if changes were pushed, False if nothing to commit."""
+    if not branch_name or _is_protected_default_branch(branch_name, repository):
+        raise ValueError(
+            f"Refusing to push to default or empty branch: {branch_name!r}"
+        )
+
     # Stage all changes
     run_command(["git", "add", "-A"], check=False)
 
@@ -851,27 +947,19 @@ Examples:
     branch_name = f"gptme/bot-changes-{event.issue_number}-{event.comment_id}"
 
     if event.is_pull_request:
-        # Get PR branch name
-        result = run_command(
-            [
-                "gh",
-                "pr",
-                "view",
-                str(event.issue_number),
-                "--repo",
-                event.repository,
-                "--json",
-                "headRefName",
-                "-q",
-                ".headRefName",
-            ],
-            capture=True,
-        )
-        branch_name = result.stdout.strip()
-        run_command(["git", "fetch", "origin", branch_name], check=False)
-        run_command(["git", "checkout", branch_name], check=False)
+        try:
+            branch_name = prepare_pr_branch(
+                event.repository, event.issue_number, action_type
+            )
+        except (ValueError, subprocess.CalledProcessError, json.JSONDecodeError) as exc:
+            print(f"[ERROR] {exc}")
+            return 1
     elif action_type == "make_changes":
-        run_command(["git", "checkout", "-b", branch_name], check=False)
+        try:
+            run_command(["git", "checkout", "-b", branch_name], check=True)
+        except subprocess.CalledProcessError as exc:
+            print(f"[ERROR] Failed to create branch {branch_name}: {exc}")
+            return 1
 
     # Run gptme
     success = run_gptme(command, context["dir"], workspace, model)

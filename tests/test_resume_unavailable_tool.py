@@ -75,6 +75,35 @@ def test_the_server_step_check_accepts_the_saved_list(tmp_path):
         assert _unknown_tool_error(new) is not None
 
 
+def test_resume_on_a_server_that_cuts_the_saved_list(tmp_path, caplog):
+    """`gptme-server --tools` leaves fewer names than the conversation saved."""
+    pytest.importorskip("flask")
+    from gptme.server.api_v2_common import _init_request_tools
+    from gptme.server.session_models import SessionManager
+
+    logdir = tmp_path / "conversation"
+    ChatConfig(
+        _logdir=logdir, workspace=tmp_path, tools=["works", "offline", "shell"]
+    ).save()
+    chat_config = ChatConfig.load_or_create(logdir)
+    SessionManager.set_server_tool_allowlist(["works", "off*"])
+    try:
+        cut = SessionManager.clamp_to_server_tools(chat_config.tools)
+        assert cut == ["works", "offline"]
+        # A step, and a slash command.
+        _, tools = prepare_execution_environment(
+            workspace=tmp_path,
+            tools=cut,
+            chat_config=chat_config,
+            saved_tools=chat_config._saved_tools,
+        )
+        assert [t.name for t in tools] == ["works"]
+        assert _init_request_tools(chat_config) is None
+        assert get_session_allowlist() == cut
+    finally:
+        SessionManager.set_server_tool_allowlist(None)
+
+
 def test_unsaved_unavailable_tool_still_errors(tmp_path):
     chat_config = ChatConfig(workspace=tmp_path, tools=["works", "offline"])
 

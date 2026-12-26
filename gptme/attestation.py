@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .__version__ import __version__
-from .util.git_cmd import GIT_CMD
+from .util.git_cmd import git_inspect_cmd, git_inspect_env
 from .util.git_worktree import get_git_root
 
 _SESSION_ENV_VARS = (
@@ -63,12 +63,13 @@ def _base62_encode(data: bytes, *, min_length: int = 1) -> str:
 def _run_git(repo_root: Path, args: list[str]) -> str:
     try:
         result = subprocess.run(
-            [GIT_CMD, *args],
+            [*git_inspect_cmd(), *args],
             cwd=repo_root,
             check=False,
             capture_output=True,
             text=True,
             timeout=10,
+            env=git_inspect_env(),
         )
     except subprocess.TimeoutExpired:
         raise AttestationError(

@@ -20,7 +20,11 @@ from ..util import path_with_tilde
 from ..util.ask_execute import execute_with_confirmation
 from ..util.context import md_codeblock
 from ..util.file_write import write_text_preserving_original
-from ..util.workspace import current_workspace, resolve_in_workspace
+from ..util.workspace import (
+    check_not_conversation_config,
+    current_workspace,
+    resolve_in_workspace,
+)
 from .base import (
     Parameter,
     ToolSpec,
@@ -521,6 +525,7 @@ def execute_patch_impl(
     # Print full path to give agent feedback about exactly which file is being patched
     path_display = path
     path = resolve_in_workspace(path)
+    check_not_conversation_config(path)
 
     # Path traversal protection: validate relative paths stay within cwd
     # Absolute paths are intentional and allowed, relative paths should not escape cwd

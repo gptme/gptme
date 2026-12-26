@@ -3752,6 +3752,13 @@ def _get_openai_compatible_models(
         return []
 
 
+def _positive_int(value: object) -> int | None:
+    """Listings are untrusted: accept only a positive int (bool is an int subclass)."""
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
 def _openai_compatible_model_to_modelmeta(
     model_data: dict, provider_name: str
 ) -> ModelMeta:
@@ -3759,7 +3766,7 @@ def _openai_compatible_model_to_modelmeta(
 
     model_id = model_data.get("id") or model_data.get("name") or "unknown"
 
-    context = model_data.get("context_length") or 128_000
+    context = _positive_int(model_data.get("context_length")) or 128_000
 
     # Use CustomProvider for non-builtin providers, "local" for local provider
     provider: Provider
@@ -3779,7 +3786,7 @@ def _openai_compatible_model_to_modelmeta(
         input_side = modality.split("->")[0] if "->" in modality else ""
         supports_vision = "image" in input_side
 
-    max_output = model_data.get("max_completion_tokens")
+    max_output = _positive_int(model_data.get("max_completion_tokens"))
 
     return ModelMeta(
         provider=provider,
@@ -3855,9 +3862,11 @@ def openrouter_model_to_modelmeta(
     return ModelMeta(
         provider="openrouter",
         model=model_id,
-        context=model_data.get("context_length") or 128_000,
-        max_output=model_data.get("max_completion_tokens")
-        or (model_data.get("top_provider") or {}).get("max_completion_tokens"),
+        context=_positive_int(model_data.get("context_length")) or 128_000,
+        max_output=_positive_int(model_data.get("max_completion_tokens"))
+        or _positive_int(
+            (model_data.get("top_provider") or {}).get("max_completion_tokens")
+        ),
         supports_streaming=True,  # Most OpenRouter models support streaming
         supports_vision=vision,
         supports_reasoning="reasoning" in parameters

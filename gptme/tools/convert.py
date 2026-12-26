@@ -18,6 +18,7 @@ from __future__ import annotations
 import glob as _glob
 import html
 import importlib.util
+import inspect
 import logging
 import mimetypes
 import os
@@ -294,6 +295,48 @@ def _check_destination(dest: Path, converter_used: str = "") -> ConversionResult
     )
 
 
+@dataclass(frozen=True)
+class _DestinationBaseline:
+    """Bind the destination approved at the prompt to the path actually written.
+
+    The destination is resolved once, before the confirmation prompt, and the
+    resolved path is what the conversion publishes to. Re-resolving after the
+    prompt would let a concurrent swap (for example, ``out.md`` replaced by a
+    symlink to ``~/.bashrc`` while the prompt is open) redirect the write the
+    user approved. ``validate`` re-resolves immediately before publishing and
+    aborts if the target moved, mirroring ``save._SaveBaseline``.
+    """
+
+    requested: Path
+    resolved: Path
+    identity: tuple[int, int] | None
+
+    @classmethod
+    def capture(cls, dest: Path) -> _DestinationBaseline:
+        try:
+            resolved = dest.resolve()
+        except RuntimeError as exc:
+            # Python <3.13 reports symlink loops as RuntimeError, not OSError.
+            raise ValueError(f"Cannot resolve destination {dest}: {exc}") from exc
+        try:
+            stat_result = resolved.stat()
+        except FileNotFoundError:
+            return cls(dest, resolved, None)
+        except OSError as exc:
+            raise ValueError(f"Cannot inspect destination {dest}: {exc}") from exc
+        if not stat.S_ISREG(stat_result.st_mode):
+            raise ValueError(f"Destination is not a regular file: {dest}")
+        return cls(dest, resolved, (stat_result.st_dev, stat_result.st_ino))
+
+    def validate(self) -> None:
+        current = self.capture(self.requested)
+        if current.resolved != self.resolved or current.identity != self.identity:
+            raise ValueError(
+                f"Conversion aborted: {self.requested} changed since confirmation; "
+                "re-run the conversion."
+            )
+
+
 # ---------------------------------------------------------------------------
 # Abstract converter base
 # ---------------------------------------------------------------------------
@@ -330,6 +373,8 @@ class Converter(ABC):
         src: Path,
         dest: Path,
         quality: str = "medium",
+        *,
+        baseline: _DestinationBaseline | None = None,
         **kwargs,
     ) -> ConversionResult:
         """Publish a completed single output, never a backend's partial writes.
@@ -337,18 +382,22 @@ class Converter(ABC):
         Resolve the destination separately from its staging filename: existing
         symlinks keep pointing to their target, while the requested extension
         still selects the output format. Replacement is on the same filesystem.
-        This is not a durability or concurrent-path-mutation guarantee.
+        When a ``baseline`` was captured before the confirmation prompt, its
+        resolved path is the target and it is re-validated before publishing.
         """
         result = ConversionResult(
             success=False, output_path=None, converter_used=self.name
         )
         published = False
         try:
-            try:
-                target = dest.resolve()
-            except RuntimeError as exc:
-                # Python <3.13 reports symlink loops as RuntimeError, not OSError.
-                raise OSError(str(exc)) from exc
+            if baseline is not None:
+                target = baseline.resolved
+            else:
+                try:
+                    target = dest.resolve()
+                except RuntimeError as exc:
+                    # Python <3.13 reports symlink loops as RuntimeError, not OSError.
+                    raise OSError(str(exc)) from exc
             # Non-strict resolve on Python >=3.13 can leave a loop unresolved.
             if target.is_symlink():
                 target.stat()
@@ -371,12 +420,20 @@ class Converter(ABC):
                     else:
                         if target.exists():
                             shutil.copymode(target, staged)
+                        if baseline is not None:
+                            baseline.validate()
                         staged.replace(target)
                         published = True
                         result.output_path = dest
                 if not result.success:
                     result.output_path = None
                 return result
+        except ValueError as exc:
+            # A destination that moved since confirmation, or a symlink loop.
+            result.success = False
+            result.output_path = None
+            result.error = str(exc)
+            return result
         except OSError as exc:
             if published:
                 result.warnings.append(
@@ -1210,6 +1267,8 @@ def convert_file(
     dest: Path,
     quality: str = "medium",
     dry_run: bool = False,
+    *,
+    baseline: _DestinationBaseline | None = None,
     **kwargs,
 ) -> ConversionResult:
     """Main entry point for file conversion.
@@ -1219,6 +1278,8 @@ def convert_file(
         dest: Destination file path (extension determines target format).
         quality: One of 'low', 'medium', 'high'.
         dry_run: If True, return converter plan without executing.
+        baseline: Destination captured before the confirmation prompt; its
+            resolved path is written and it is re-validated before publishing.
     """
     if error := _source_error(src):
         return ConversionResult(False, None, "none", error=error)
@@ -1257,15 +1318,24 @@ def convert_file(
             metadata={"dry_run": True, "src_mime": src_mime, "dest_ext": dest_ext},
         )
 
+    output = baseline.resolved if baseline is not None else dest
     try:
-        dest.parent.mkdir(parents=True, exist_ok=True)
+        output.parent.mkdir(parents=True, exist_ok=True)
     except OSError as e:
         return ConversionResult(
             success=False,
             output_path=None,
             converter_used="none",
-            error=f"Could not create output directory {dest.parent}: {e}",
+            error=f"Could not create output directory {output.parent}: {e}",
         )
+    # A legacy converter overrides ``convert`` with its own publication path and
+    # must keep receiving exactly the caller's kwargs; only pass the baseline
+    # when that signature accepts it.
+    if (
+        baseline is not None
+        and "baseline" in inspect.signature(conv.convert).parameters
+    ):
+        return conv.convert(src, dest, quality=quality, baseline=baseline, **kwargs)
     return conv.convert(src, dest, quality=quality, **kwargs)
 
 
@@ -1344,6 +1414,15 @@ def _execute_convert(
         return _show_document(src)
     dest = Path(dest_raw).expanduser()
     if not dest.is_absolute():
+        # Relative paths must not traverse out of the workspace; absolute ones
+        # are intentional (same intent as the save tool). Lexical, not
+        # resolved, so a symlinked directory inside the workspace keeps working.
+        relative = os.path.normpath(dest_raw)
+        if relative == ".." or relative.startswith(f"..{os.sep}"):
+            return Message(
+                "system",
+                f"Error: output path escapes the workspace: {dest_raw}",
+            )
         dest = current_workspace() / dest
 
     quality = kwargs.get("quality", "medium")
@@ -1354,21 +1433,22 @@ def _execute_convert(
         "yes",
     )
 
+    baseline = None
     if not dry_run:
         # convert writes `dest`, so ask first, like `save` does. A dry run
         # writes nothing and needs no confirmation.
         from ..hooks import ConfirmAction, get_confirmation
 
-        # The write lands on the resolved target (Converter.convert resolves
-        # `dest`), so name that, not a symlink that points elsewhere.
+        # Resolve before the prompt and write to this exact path afterwards, so
+        # a destination swapped for a symlink while the prompt is open cannot
+        # redirect the approved write.
         try:
-            target = dest.resolve()
-            exists = target.exists()
-        except (OSError, RuntimeError):
-            # Symlink loop or an unreadable parent: let convert_file report it
-            # as a normal tool message rather than crashing here.
-            target, exists = dest, False
-        action = "Overwrite" if exists else "Write"
+            baseline = _DestinationBaseline.capture(dest)
+        except ValueError as exc:
+            return Message("system", f"Conversion error: {exc}")
+        # Name the path that is written, not a symlink that points elsewhere.
+        target = baseline.resolved
+        action = "Overwrite" if baseline.identity else "Write"
         where = f"{dest} -> {target}" if target != dest else f"{dest}"
         confirm = get_confirmation(
             preview=f"Convert {src}\n{action} {where}",
@@ -1383,7 +1463,9 @@ def _execute_convert(
             )
 
     try:
-        result = convert_file(src, dest, quality=quality, dry_run=dry_run)
+        result = convert_file(
+            src, dest, quality=quality, dry_run=dry_run, baseline=baseline
+        )
     except OSError as exc:
         return Message("system", f"Conversion error: {exc}")
     return Message("system", result.summary())

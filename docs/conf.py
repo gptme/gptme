@@ -373,6 +373,7 @@ nitpick_ignore = [
     ("py:class", "threading.Thread"),
     ("py:class", "gptme.tools.computer.ScalingSource"),
     ("py:class", "gptme.tools.computer.ScreenRecording"),
+    ("py:class", "gptme.tools.convert._DestinationBaseline"),
     ("py:class", "gptme.config.RagConfig"),
     ("py:class", "ToolFormat"),
     ("py:class", "ConfirmFunc"),
