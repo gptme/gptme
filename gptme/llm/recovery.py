@@ -215,6 +215,13 @@ def generation_gate_aborted() -> bool:
     return False
 
 
+def retry_wait_aborted() -> bool:
+    """Whether a retry backoff should end: Stop, or a cancelled provider request."""
+    from .request_cancel import request_aborted
+
+    return request_aborted() or generation_gate_aborted()
+
+
 @contextmanager
 def recovery_disabled() -> Iterator[None]:
     """Keep request accounting, but forbid replay for non-resettable consumers.
