@@ -9,6 +9,7 @@ pytest.importorskip("flask")
 
 from gptme.config import ChatConfig
 from gptme.dirs import get_logs_dir
+from gptme.logmanager.fork import copy_workspace_for_fork
 
 _SRC = "fork-workspace-src"
 
@@ -49,6 +50,35 @@ def test_fork_survives_deleting_its_source(client):
     r = client.get(f"/api/v2/conversations/{fork.name}/workspace")
     assert r.status_code == 200
     assert [f["name"] for f in r.get_json()] == ["sub"]
+
+
+@pytest.mark.parametrize("subdir", ["proj", "projects/sub"])
+def test_fork_copies_any_workspace_in_the_log_folder(client, subdir):
+    _create(client)
+    workspace = get_logs_dir() / _SRC / subdir
+    workspace.mkdir(parents=True)
+    (workspace / "report.txt").write_text("work")
+    r = client.patch(
+        f"/api/v2/conversations/{_SRC}/config",
+        json={"chat": {"workspace": str(workspace)}},
+    )
+    assert r.status_code == 200, r.get_json()
+
+    fork = _fork(client)
+    assert client.delete(f"/api/v2/conversations/{_SRC}").status_code == 200
+
+    assert ChatConfig.from_logdir(fork).workspace == (fork / subdir).resolve()
+    assert (fork / subdir / "report.txt").read_text() == "work"
+
+
+def test_fork_uses_its_own_log_folder_as_workspace(tmp_path):
+    source, dest = tmp_path / "source", tmp_path / "dest"
+    for logdir in (source, dest):
+        logdir.mkdir()
+        (logdir / "conversation.jsonl").write_text(logdir.name)
+
+    assert copy_workspace_for_fork(source, source, dest) == dest.resolve()
+    assert (dest / "conversation.jsonl").read_text() == "dest"
 
 
 def test_fork_shares_an_external_workspace(client, tmp_path):

@@ -81,16 +81,23 @@ def copy_workspace_for_fork(
     """Return the fork's workspace, copying one that belongs to the source.
 
     A workspace inside the source's log folder is deleted together with the
-    source, so the fork needs its own copy. Any other workspace is shared.
-    Symlinks are copied as links.
+    source, so the fork gets its own copy at the same relative path. Any other
+    workspace is shared. Symlinks are copied as links.
+
+    If the workspace is the log folder itself (the fallback without a
+    ``workspace`` entry), the fork uses its own log folder and nothing is
+    copied: the source's records there must not overwrite the fork's.
     """
-    own = resolve_path(source_logdir) / "workspace"
-    if resolve_path(workspace) != own:
+    source = resolve_path(workspace)
+    source_root = resolve_path(source_logdir)
+    if not source.is_relative_to(source_root):
         return workspace
-    dest = resolve_path(dest_logdir) / "workspace"
-    if own.is_dir():
+    dest = resolve_path(dest_logdir) / source.relative_to(source_root)
+    if source == source_root:
+        logger.warning("Fork does not copy workspace files stored in %s", source)
+    elif source.is_dir():
         shutil.copytree(
-            own,
+            source,
             dest,
             symlinks=True,
             ignore=_ignore_unreadable_kinds,
