@@ -5,7 +5,8 @@ import { serverRegistry$ } from '@/stores/servers';
 import { openHit } from '@/utils/openAtMessage';
 
 const searchMessages = jest.fn();
-const api = { isConnected$: observable(true), searchMessages };
+const makeApi = () => ({ isConnected$: observable(true), searchMessages });
+let api = makeApi();
 jest.mock('@/contexts/ApiContext', () => ({ useApi: () => ({ api }) }));
 
 const hit = (id: string) => ({ id });
@@ -15,6 +16,7 @@ describe('useTextSearch', () => {
   beforeEach(() => {
     jest.useFakeTimers();
     searchMessages.mockReset();
+    api = makeApi();
     jest.spyOn(console, 'warn').mockImplementation(() => {});
   });
   afterEach(() => {
@@ -91,6 +93,40 @@ describe('useTextSearch', () => {
     await settle();
     expect(searchMessages).toHaveBeenCalledTimes(2);
     expect(result.current).toMatchObject({ hits: [hit('new')], isSearching: false });
+  });
+
+  it('keeps what is on screen when the client of the same server is replaced', async () => {
+    searchMessages.mockResolvedValueOnce({ hits: [hit('new')], next_cursor: 'c1' });
+    searchMessages.mockResolvedValueOnce({ hits: [hit('old')], next_cursor: null });
+    const { result, rerender } = renderHook(() => useTextSearch('boiler'));
+    await settle();
+    await act(async () => result.current.searchOlder());
+    expect(result.current.hits).toHaveLength(2);
+    // The pooled client is swapped on a credential refresh (hourly on gptme.ai).
+    api = makeApi();
+    rerender();
+    await settle();
+    expect(searchMessages).toHaveBeenCalledTimes(2);
+    expect(result.current.hits).toHaveLength(2);
+  });
+
+  it('clears what is on screen when another server becomes active', async () => {
+    const previous = serverRegistry$.activeServerId.peek();
+    serverRegistry$.activeServerId.set('server-a');
+    try {
+      searchMessages.mockResolvedValueOnce({ hits: [hit('a')], next_cursor: null });
+      const { result } = renderHook(() => useTextSearch('boiler'));
+      await settle();
+      expect(result.current.hits).toHaveLength(1);
+      searchMessages.mockResolvedValueOnce({ hits: [hit('b')], next_cursor: null });
+      api = makeApi();
+      act(() => serverRegistry$.activeServerId.set('server-b'));
+      expect(result.current.hits).toEqual([]);
+      await settle();
+      expect(result.current.hits).toEqual([{ ...hit('b'), serverId: 'server-b' }]);
+    } finally {
+      serverRegistry$.activeServerId.set(previous);
+    }
   });
 
   it('gives no hits from a server without this search', async () => {
