@@ -47,3 +47,56 @@ export function adoptOwnPrompt(conversationId: string, message: Message, sendId:
   }
   return true;
 }
+
+/** Whether `log` already has an assistant reply after `index` (past any prior continuation). */
+export function hasAssistantReplyAfter(
+  log: Message[],
+  index: number,
+  continuationLen = 0
+): boolean {
+  return index >= 0 && log.slice(index + 1 + continuationLen).some((m) => m.role === 'assistant');
+}
+
+export function isStepAlreadyAnswered(conversationId: string, prompt: Message): boolean {
+  const log = (conversations$.get(conversationId)?.data.log.peek() ?? []) as Message[];
+  const idx = log.findIndex((m) => m.timestamp === prompt.timestamp);
+  return hasAssistantReplyAfter(log, idx, prompt._retry?.continuation?.length ?? 0);
+}
+
+/**
+ * Clear a red "failed" mark left by a lost `/step` answer once an assistant
+ * reply for that turn is present. Real mid-turn errors do not set
+ * `stepUnconfirmed` and stay visible.
+ */
+export function clearUnconfirmedStepFailure(conversationId: string): void {
+  const log$ = conversations$.get(conversationId)?.data.log;
+  const log = (log$?.peek() ?? []) as Message[];
+  for (let i = 0; i < log.length; i++) {
+    const entry = log[i];
+    if (entry._status !== 'failed' || !entry._retry?.stepUnconfirmed) continue;
+    if (hasAssistantReplyAfter(log, i, entry._retry.continuation?.length ?? 0)) {
+      const { stepUnconfirmed: _drop, ...retry } = entry._retry;
+      log$![i].set({ ...entry, _status: 'sent', _error: '', _retry: retry });
+    }
+  }
+}
+
+export function setPromptRetryState(
+  conversationId: string,
+  timestamp: string | undefined,
+  persistence: 'saved' | 'rejected' | 'unknown',
+  options: NonNullable<Message['_retry']>['options'],
+  stepUnconfirmed?: true
+): void {
+  const log = conversations$.get(conversationId)?.data.log;
+  const index = log?.get().findIndex((m) => m.timestamp === timestamp);
+  if (log && index !== undefined && index >= 0) {
+    const { stepUnconfirmed: _drop, ...prev } = log[index]._retry.get() ?? {};
+    log[index]._retry.set({
+      ...prev,
+      persistence,
+      options,
+      ...(stepUnconfirmed ? { stepUnconfirmed } : {}),
+    });
+  }
+}

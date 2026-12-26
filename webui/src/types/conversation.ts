@@ -69,6 +69,8 @@ export interface Message {
     continuation?: Pick<Message, 'role' | 'content' | 'timestamp'>[];
     /** `uncreated`: the first message of a chat whose creation failed. */
     persistence: 'saved' | 'rejected' | 'unknown' | 'uncreated';
+    /** `/step` failed ambiguously after the prompt was saved; clear once a reply follows. */
+    stepUnconfirmed?: true;
     options: {
       model?: string;
       reasoningEffort?: string;

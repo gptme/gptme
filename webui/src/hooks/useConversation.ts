@@ -59,9 +59,12 @@ import {
 } from '@/utils/api';
 import {
   adoptOwnPrompt,
+  clearUnconfirmedStepFailure,
   CONFIRM_SAVE_DELAY_MS,
   isKnownSaved,
   isRejectedSend,
+  isStepAlreadyAnswered,
+  setPromptRetryState,
 } from '@/utils/unconfirmedSend';
 import { STEP_409_BACKOFF_MS, toastStepStartError } from '@/utils/stepErrorHandling';
 import { deletedElsewhere } from '@/utils/deletedElsewhere';
@@ -493,6 +496,7 @@ export function useConversation(conversationId: string, serverId?: string) {
               } else {
                 streamingTimestamp = lastMessage$.timestamp.get();
               }
+              clearUnconfirmedStepFailure(conversationId);
             },
             onGenerationRetry: (info) =>
               stopRequestedRef.current || setGenerationRetry(conversationId, info),
@@ -531,6 +535,7 @@ export function useConversation(conversationId: string, serverId?: string) {
                 if ('isComplete' in lastMessage$.get()) {
                   lastMessage$.set({ ...lastMessage$.get(), isComplete: true } as StreamingMessage);
                 }
+                clearUnconfirmedStepFailure(conversationId);
               }
 
               // Fallback: clear generating state after 100ms to allow onToolPending to
@@ -672,6 +677,9 @@ export function useConversation(conversationId: string, serverId?: string) {
                 return;
               }
               addMessage(conversationId, message);
+              if (message.role === 'assistant') {
+                clearUnconfirmedStepFailure(conversationId);
+              }
             },
             onToolPending: (toolId, tooluse, auto_confirm) => {
               stopUnsettledRef.current = false;
@@ -1299,13 +1307,8 @@ export function useConversation(conversationId: string, serverId?: string) {
       temperature: options?.temperature,
       topP: options?.topP,
     };
-    const setRetryState = (persistence: 'saved' | 'rejected' | 'unknown') => {
-      const log = conversation$?.data.log;
-      const index = log?.get().findIndex((m) => m.timestamp === userMessage.timestamp);
-      if (log && index !== undefined && index >= 0) {
-        log[index]._retry.set({ ...log[index]._retry.get(), persistence, options: retryOptions });
-      }
-    };
+    const setRetryState = (p: 'saved' | 'rejected' | 'unknown', stepUnconfirmed?: true) =>
+      setPromptRetryState(conversationId, userMessage.timestamp, p, retryOptions, stepUnconfirmed);
     const takeStep = () =>
       stepForPrompt(
         userMessage.timestamp,
@@ -1427,6 +1430,10 @@ export function useConversation(conversationId: string, serverId?: string) {
         throw error;
       }
       if (!messageSent) setRetryState(rejected ? 'rejected' : 'unknown');
+      else if (!rejected) {
+        if (isStepAlreadyAnswered(conversationId, userMessage)) return;
+        setRetryState('saved', true);
+      }
       const { title, description } = getApiErrorPresentation(error, {
         fallbackTitle: 'Failed to send',
         fallbackDescription: 'Failed to send message',

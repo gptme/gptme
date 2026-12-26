@@ -697,6 +697,64 @@ describe('mergeReconnectSnapshot', () => {
     });
   });
 
+  describe('a /step whose answer was lost', () => {
+    const savedPrompt: Message = {
+      role: 'user',
+      content: 'hello',
+      timestamp: '2026-11-24T10:00:05.000Z',
+    };
+    const lostStep: Message = {
+      ...savedPrompt,
+      _status: 'failed',
+      _error: 'Failed to fetch',
+      _retry: { persistence: 'saved', stepUnconfirmed: true, options: {} },
+    };
+    const midTurnError: Message = {
+      ...savedPrompt,
+      _status: 'failed',
+      _error: 'Rate limit exceeded',
+      _retry: { persistence: 'saved', options: {} },
+    };
+    const laterReply: Message = {
+      role: 'assistant',
+      content: 'hi there',
+      timestamp: '2026-11-24T10:00:09Z',
+    };
+
+    it('clears the red row once a reply follows in the resync snapshot', () => {
+      const { log } = mergeReconnectSnapshot(
+        [user, lostStep],
+        [user, savedPrompt, laterReply],
+        opts
+      );
+      expect(log).toHaveLength(3);
+      expect(log[1]).toMatchObject({ _status: 'sent', _error: '' });
+      expect(log[1]._retry?.stepUnconfirmed).toBeUndefined();
+    });
+
+    it('keeps the red row when no reply has arrived yet', () => {
+      const { log } = mergeReconnectSnapshot([user, lostStep], [user, savedPrompt], opts);
+      expect(log[1]).toMatchObject({
+        _status: 'failed',
+        _error: 'Failed to fetch',
+        _retry: { persistence: 'saved', stepUnconfirmed: true },
+      });
+    });
+
+    it('keeps a real mid-turn error even when an assistant reply follows', () => {
+      const { log } = mergeReconnectSnapshot(
+        [user, midTurnError],
+        [user, savedPrompt, laterReply],
+        opts
+      );
+      expect(log[1]).toMatchObject({
+        _status: 'failed',
+        _error: 'Rate limit exceeded',
+        _retry: { persistence: 'saved' },
+      });
+    });
+  });
+
   it('drops a row a peer deleted during the outage instead of resurrecting it', () => {
     const victim: Message = {
       role: 'assistant',
