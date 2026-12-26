@@ -5,12 +5,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from gptme.commands.base import handle_cmd
+from gptme.chat import _finalize_user_inquiry
+from gptme.commands.base import execute_cmd, handle_cmd
 from gptme.lessons.index import LessonIndex
 from gptme.mcp.imports import discover_servers
 from gptme.message import Message
 from gptme.prompts.workspace import format_other_agent_files_notice
-from gptme.util.content import is_message_command
+from gptme.util.content import is_message_command, is_shell_shortcut
 
 
 class TestOtherAgentFilesNotice:
@@ -119,6 +120,19 @@ class TestOtherAgentFilesNotice:
             "Agent files: using AGENTS.md (not loaded: .cursor/rules, .claude/skills)"
         )
 
+    def test_links_out_of_the_project_are_not_used(self, tmp_path: Path):
+        (tmp_path / "shared" / "s").mkdir(parents=True)
+        (tmp_path / "shared" / "CLAUDE.md").write_text("x", encoding="utf-8")
+        proj = tmp_path / "proj"
+        (proj / ".claude").mkdir(parents=True)
+        (proj / "CLAUDE.md").symlink_to(tmp_path / "shared" / "CLAUDE.md")
+        (proj / ".claude" / "skills").symlink_to(
+            tmp_path / "shared", target_is_directory=True
+        )
+        assert format_other_agent_files_notice(proj) == (
+            "Agent files: not loaded: CLAUDE.md, .claude/skills"
+        )
+
 
 class TestProjectSkillsDiscovery:
     def test_discovers_project_claude_and_agents_skills(
@@ -165,17 +179,60 @@ class TestProjectSkillsDiscovery:
 
         assert "private" not in {lesson.title for lesson in LessonIndex().lessons}
 
+    def test_own_skills_may_link_anywhere_with_home_as_workspace(
+        self, tmp_path: Path, monkeypatch
+    ):
+        dotfiles = tmp_path / "dotfiles" / "mine"
+        dotfiles.mkdir(parents=True)
+        (dotfiles / "SKILL.md").write_text(
+            "---\nname: mine\ndescription: my skill\n---\n# mine\n", encoding="utf-8"
+        )
+        home = tmp_path / "home"
+        (home / ".claude").mkdir(parents=True)
+        (home / ".claude" / "skills").symlink_to(
+            dotfiles.parent, target_is_directory=True
+        )
+        monkeypatch.setattr(Path, "home", lambda: home)
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        monkeypatch.chdir(home)
+        assert "mine" in {lesson.title for lesson in LessonIndex().lessons}
+
 
 class TestBangShellShortcut:
-    def test_is_message_command_recognizes_bang(self):
-        assert is_message_command("!ls") is True
-        assert is_message_command("!git status") is True
-        assert is_message_command("! echo hi") is True
-        assert is_message_command("!") is False
-        assert is_message_command("!   ") is False
-        assert is_message_command("!!") is False
-        assert is_message_command("!!bang") is False
-        assert is_message_command("![shot](a.png) what is wrong here?") is False
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("!ls", True),
+            ("! echo hi", True),
+            ("!", False),
+            ("!   ", False),
+            ("!!bang", False),
+            ("![shot](a.png) what is wrong here?", False),
+            ("hello!", False),
+        ],
+    )
+    def test_is_shell_shortcut(self, text: str, expected: bool):
+        assert is_shell_shortcut(text) is expected
+        assert not is_message_command(text)
+
+    def test_only_typed_text_is_a_shell_command(self):
+        """`gptme '!important: ...'` and queued or API prompts are prose."""
+        with patch("gptme.commands.base.handle_cmd", return_value=iter(())) as run:
+            msg = Message("user", "!important: keep the migrations")
+            assert execute_cmd(msg, MagicMock()) is False
+            run.assert_not_called()
+            assert execute_cmd(msg, MagicMock(), from_user=True) is True
+            run.assert_called_once()
+
+    def test_a_file_named_in_a_shell_command_is_not_attached(self, tmp_path: Path):
+        (tmp_path / "notes.md").write_text("private\n", encoding="utf-8")
+        with patch("gptme.chat.include_paths") as include:
+            msg = _finalize_user_inquiry(
+                "!cat notes.md", MagicMock(), tmp_path, None, False
+            )
+        include.assert_not_called()
+        assert isinstance(msg, Message)
+        assert msg.content == "!cat notes.md"
 
     def test_bang_runs_exact_shell_command(self, tmp_path: Path):
         manager = MagicMock()

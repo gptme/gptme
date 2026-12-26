@@ -63,7 +63,7 @@ from .tools.complete import (
 )
 from .util import console, path_with_tilde
 from .util.auto_naming import MAX_ASSISTANT_MSGS_FOR_NAMING, try_auto_name
-from .util.content import is_message_command
+from .util.content import is_message_command, is_shell_shortcut
 from .util.context import include_paths
 from .util.context_measurement import anchor_context_usage, input_log_digest
 from .util.cost import log_costs
@@ -1582,6 +1582,8 @@ def _finalize_user_inquiry(
         )
         inquiry = inquiry[: MAX_MESSAGE_LENGTH - len(suffix)] + suffix
     msg = Message("user", inquiry, quiet=True)
+    if is_shell_shortcut(inquiry):
+        return msg  # `!cat notes.md` names a file for the shell, not for us
     # Path inclusion walks the filesystem: Ctrl-C cancels this message, not the session
     set_interruptible()
     try:

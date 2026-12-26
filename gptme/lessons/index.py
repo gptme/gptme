@@ -218,13 +218,16 @@ def _repository_dirs() -> tuple[str, set[Path], set[Path]]:
     symlinks, so what these directories contain must stay inside the workspace.
     """
     from ..config import get_config
+    from ..dirs import _claude_config_dir
     from ..util.workspace import current_workspace
 
     workspace = current_workspace()
     project = get_config().project
+    # With the home directory as workspace these are the user's own.
+    own = {Path.home() / ".agents" / "skills", _claude_config_dir() / "skills"}
     return (
         os.path.realpath(workspace),
-        {workspace / name for name in _WORKSPACE_DIRS},
+        {workspace / name for name in _WORKSPACE_DIRS} - own,
         {workspace / name for name in (project.lessons.dirs if project else [])},
     )
 

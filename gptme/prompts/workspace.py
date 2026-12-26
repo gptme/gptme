@@ -1390,27 +1390,31 @@ def format_other_agent_files_notice(
     Cursor rules and skills reach the model through the lessons tool, so without
     it (``lessons_loaded=False``) they count as skipped.
     """
-    used: list[str] = [
-        filename for filename in AGENT_FILES if (workspace / filename).is_file()
-    ]
+    root = os.path.realpath(workspace)
 
+    def inside(name: str) -> bool:
+        """Links out of the workspace are not followed, so they are not used."""
+        return Path(os.path.realpath(workspace / name)).is_relative_to(root)
+
+    used: list[str] = []
     skipped: list[str] = []
+    for filename in AGENT_FILES:
+        if (workspace / filename).is_file():
+            (used if inside(filename) else skipped).append(filename)
     via_lessons = used if lessons_loaded else skipped
 
     cursor_rules = workspace / ".cursor" / "rules"
     try:
         if cursor_rules.is_dir() and (rules := list(cursor_rules.glob("*.mdc"))):
             # Manual rules (neither alwaysApply nor globs) are only listed by path.
-            loaded = any(_loads_by_itself(rule) for rule in rules)
+            loaded = inside(".cursor") and any(map(_loads_by_itself, rules))
             (via_lessons if loaded else skipped).append(".cursor/rules")
     except OSError:
         pass
 
-    via_lessons.extend(
-        skills_rel
-        for skills_rel in (".claude/skills", ".agents/skills")
-        if _dir_has_entries(workspace / skills_rel)
-    )
+    for skills_rel in (".claude/skills", ".agents/skills"):
+        if _dir_has_entries(workspace / skills_rel):
+            (via_lessons if inside(skills_rel) else skipped).append(skills_rel)
 
     skipped.extend(
         rel_file

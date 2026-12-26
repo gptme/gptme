@@ -120,7 +120,7 @@ from ..tools.restart import (
     parse_restart_target,
     prepare_web_switch,
 )
-from ..util.content import is_message_command
+from ..util.content import is_message_command, is_shell_shortcut
 from ..util.context import extract_urls, include_paths
 from ..util.context_measurement import format_context_status, last_provider_input_tokens
 from ..util.cost_display import inline_cost_text
@@ -4708,7 +4708,7 @@ class GptmeApp(App):
                 self._start_generation()
             return
 
-        if is_message_command(text):
+        if is_message_command(text) or is_shell_shortcut(text):
             # A real /command; paths like /tmp/foo.md fall through as prose.
             # Explicit @paths are attached by _submit via include_paths.
             self._handle_command(text, from_user=True)

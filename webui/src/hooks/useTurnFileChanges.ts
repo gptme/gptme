@@ -2,9 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Message } from '@/types/conversation';
 import { useFileChangesApi, type TurnFileChanges } from '@/utils/fileChangesApi';
 
-/** Like the server's `is_message_command`: `/help` and `!ls` are, `/home/me/a.py` and `![image](a.png)` are not. */
+/** Like the server's `is_message_command`: `/help` is one, `/home/me/a.py` is not. */
 export function isCommandMessage(content: string): boolean {
-  if (content.startsWith('!')) return /^!(?![![])\s*\S/.test(content);
   if (!content.startsWith('/')) return false;
   return content.split(/\s/)[0].split('/').length === 2;
 }

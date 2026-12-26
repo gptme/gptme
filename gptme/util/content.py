@@ -1,11 +1,24 @@
+def is_shell_shortcut(content: str) -> bool:
+    """Whether a line somebody typed means "run this in the shell", like ``!ls``.
+
+    Only for text typed at a prompt: anywhere else (a queued prompt, an API
+    request, a command-line argument) a leading ``!`` is prose. ``!!`` and a
+    Markdown image (``![alt](url)``) are never a shell command.
+    """
+    return (
+        content.startswith("!")
+        and not content.startswith(("!!", "!["))
+        and bool(content[1:].strip())
+    )
+
+
 def is_message_command(content: str) -> bool:
     """
-    Check if message content is a command (starts with / and first word has
-    exactly one slash, or starts with ! followed by a shell command).
+    Check if message content is a command (starts with / and first word has exactly one slash).
 
     Examples:
-        /shell, /log, /python, !ls, !git status - these are commands (returns True)
-        /path/to/file.md, !, !!, ![image](a.png) - these are not commands (returns False)
+        /shell, /log, /python - these are commands (returns True)
+        /path/to/file.md - this is a file path (returns False)
 
     Args:
         content: Message content to check
@@ -13,14 +26,7 @@ def is_message_command(content: str) -> bool:
     Returns:
         True if content is a command, False otherwise
     """
-    if not content:
-        return False
-
-    if content.startswith("!"):
-        # `![alt](url)` is a Markdown image, not a shell command.
-        return not content.startswith(("!!", "![")) and bool(content[1:].strip())
-
-    if not content.startswith("/"):
+    if not content or not content.startswith("/"):
         return False
 
     words = content.split()

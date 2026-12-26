@@ -234,14 +234,16 @@ def execute_cmd(
     ``report_errors``: print a failure instead of raising it, so that a failed
     command (e.g. ``/export`` while offline) does not end an interactive chat.
     """
-    from ..util.content import is_message_command  # fmt: skip
+    from ..util.content import is_message_command, is_shell_shortcut  # fmt: skip
     from ..util.interrupt import interruptible  # fmt: skip
 
     assert msg.role == "user"
 
     # if message starts with / treat as command
     # absolute paths dont trigger false positives by checking for single /
-    if is_message_command(msg.content):
+    if is_message_command(msg.content) or (
+        from_user and is_shell_shortcut(msg.content)
+    ):
         responses: list[Message] = []
         try:
             # The prompt that read this command turned Ctrl-C off. Without turning it
@@ -353,7 +355,9 @@ def handle_cmd(
     directly counts as approved by them. A user-role message is not enough:
     subagent prompts and queued prompts can be written by a model.
     """
-    if cmd.startswith("!"):
+    from ..util.content import is_shell_shortcut  # fmt: skip
+
+    if from_user and is_shell_shortcut(cmd):
         shell_cmd = cmd[1:].strip()
         logger.debug(f"Executing shell shortcut: {shell_cmd}")
         # Unlike /shell, the model sees the output but waits for the user to speak.
