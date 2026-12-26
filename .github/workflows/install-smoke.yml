@@ -27,6 +27,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         method: [pipx, uv]
+        include:
+          # Linux runs the one-line installer in the clean container below.
+          - os: macos-latest
+            method: install.sh
     env:
       # A first-time user has no provider configured. PYTHONUTF8 is deliberately
       # not set: a new Windows user does not have UTF-8 mode, and forcing it
@@ -61,6 +65,15 @@ jobs:
           uv tool install gptme
           uv tool update-shell || true
           echo "$(uv tool dir --bin)" >> "$GITHUB_PATH"
+
+      - name: Install (one-line installer)
+        if: matrix.method == 'install.sh'
+        # --yes: a job has no terminal to confirm on.
+        run: |
+          curl -sSf https://gptme.ai/install.sh | sh -s -- --yes
+          # It uses uv or pipx, whichever it finds.
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "${PIPX_BIN_DIR:-$HOME/.local/bin}" >> "$GITHUB_PATH"
 
       - name: gptme on PATH
         # Gates on every OS, including Windows PR runs: it is the first command
@@ -119,23 +132,32 @@ jobs:
   clean-machine:
     # The hosted images above come with Python and a compiler. This container has
     # neither, so uv downloads its own Python and every dependency needs a wheel.
-    name: uv in a clean ubuntu:24.04
+    name: ${{ matrix.method }} in a clean ubuntu:24.04
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - method: uv
+            install: curl -LsSf https://astral.sh/uv/install.sh | sh && ~/.local/bin/uv tool install gptme
+          - method: install.sh
+            install: curl -sSf https://gptme.ai/install.sh | sh -s -- --yes
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
           sparse-checkout: scripts
 
-      - name: Install uv and gptme, then run the first tool call
+      - name: Install gptme, then run the first tool call
+        env:
+          INSTALL: ${{ matrix.install }}
         run: |
-          docker run --rm -v "$PWD/scripts/smoke_first_tool_call.sh:/smoke.sh:ro" ubuntu:24.04 bash -c '
+          docker run --rm -e INSTALL -v "$PWD/scripts/smoke_first_tool_call.sh:/smoke.sh:ro" ubuntu:24.04 bash -c '
             set -euo pipefail
             apt-get update -qq
             apt-get install -y -qq curl ca-certificates >/dev/null
-            curl -LsSf https://astral.sh/uv/install.sh | sh
+            bash -o pipefail -c "$INSTALL"
             export PATH="$HOME/.local/bin:$PATH"
-            uv tool install gptme
             bash /smoke.sh
           '
