@@ -162,6 +162,26 @@ def test_fork_skips_unreadable_files(client):
     assert [p.name for p in copy.iterdir()] == ["readable"]
 
 
+def test_fork_of_a_read_only_folder_can_be_relinked_and_deleted(client):
+    _create(client)
+    workspace = get_logs_dir() / _SRC / "workspace"
+    folder = workspace / "read-only"
+    folder.mkdir()
+    (workspace / "a.txt").write_text("work")
+    (folder / "link").symlink_to(workspace / "a.txt")
+    folder.chmod(0o555)
+    try:
+        fork = _fork(client)
+    finally:
+        folder.chmod(0o755)
+
+    assert os.readlink(fork / "workspace" / "read-only" / "link") == str(
+        (fork / "workspace" / "a.txt").resolve()
+    )
+    assert client.delete(f"/api/v2/conversations/{fork.name}").status_code == 200
+    assert not fork.exists()
+
+
 @pytest.mark.parametrize("kind", ["file", "folder", "link"])
 def test_fork_skips_what_is_deleted_during_the_copy(client, monkeypatch, kind):
     _create(client)

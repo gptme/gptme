@@ -87,7 +87,8 @@ def _ignore_uncopyable(directory: str, names: list[str]) -> list[str]:
 def _copy_workspace_tree(source: Path, dest: Path) -> None:
     """Copy a workspace that other processes may be changing.
 
-    Entries deleted during the copy are left out. Any other error propagates,
+    Entries deleted during the copy are left out, and folders become writable
+    for their owner. Any other error propagates,
     so the caller can discard the incomplete fork.
     """
     try:
@@ -99,6 +100,11 @@ def _copy_workspace_tree(source: Path, dest: Path) -> None:
         if any(os.path.lexists(path) for path in failed):
             raise
         logger.warning("Fork skips files deleted during the copy: %s", failed)
+    finally:
+        # A copied read-only folder could not be relinked, or removed again.
+        for directory, _, _ in os.walk(dest):
+            folder = Path(directory)
+            folder.chmod(folder.stat().st_mode | stat.S_IWUSR)
 
 
 def _retarget_links(dest: Path, roots: list[Path]) -> None:
