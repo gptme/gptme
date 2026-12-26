@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import sqlite3
 from threading import Lock
 
@@ -19,6 +20,11 @@ from .session_models import ConversationSession, SessionManager
 
 logger = logging.getLogger(__name__)
 MARKER = "a2a_origin.json"
+# Explicit identity for instance-owner requests when peer headers are trusted.
+# A missing identity must never be treated as owner access.
+OWNER_HEADER = "X-A2A-Owner"
+OWNER_MARKER = "1"
+OWNER_TOKEN_ENV = "GPTME_A2A_OWNER_TOKEN"
 # Process-local provenance is deliberately not reconstructed from arbitrary UI
 # sessions after restart. Durable active rows without a known worker stay held.
 _workers: dict[str, ConversationSession] = {}
@@ -54,17 +60,32 @@ def awaiting_approval(session: ConversationSession) -> bool:
 
 
 def request_peer() -> str | None:
-    """Ignore caller identity headers unless the ingress is explicitly trusted."""
+    """Return verified peer identity, or None only for a marked owner request.
+
+    Caller identity headers are ignored unless the ingress is explicitly trusted.
+    When trust is enabled, an unmarked request is rejected rather than treated as
+    the instance owner: a peer whose proxy fails to set its grant header must not
+    fall back to owner access.
+    """
     if not has_request_context() or os.environ.get(
         "GPTME_A2A_TRUST_PEER_HEADERS", ""
     ).lower() not in ("1", "true", "yes"):
         return None
     grant = request.headers.get("X-A2A-Peer-Grant-Id")
-    if grant is None:
-        return None  # The authenticated instance owner, not a peer.
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", grant):
-        raise ValueError("Invalid verified peer grant ID")
-    return grant
+    owner = request.headers.get(OWNER_HEADER)
+    if grant is not None and owner is not None:
+        raise ValueError("Conflicting A2A peer and owner identities")
+    if grant is not None:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", grant):
+            raise ValueError("Invalid verified peer grant ID")
+        return grant
+    if owner is None:
+        raise ValueError("Missing verified A2A identity")
+    token = os.environ.get(OWNER_TOKEN_ENV, "")
+    expected = token or OWNER_MARKER
+    if not secrets.compare_digest(owner.encode("utf-8"), expected.encode("utf-8")):
+        raise ValueError("Invalid A2A owner marker")
+    return None
 
 
 def task_owner(task_id: str) -> str | None:

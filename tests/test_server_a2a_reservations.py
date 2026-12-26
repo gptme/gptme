@@ -169,6 +169,8 @@ def test_concurrent_ownership_claim_has_one_winner(tmp_path: Path) -> None:
 
 def test_persistence_failure_is_not_a_reservation(tmp_path: Path) -> None:
     store = PeerTaskStore(tmp_path)
+    # Reads never initialize the ledger; a real write creates its schema first.
+    assert store.reserve("seed", "seed-grant", 1)
     # A real SQLite trigger makes the write fail after the cap check.
     database = next(tmp_path.glob("*.sqlite3"))
     connection = sqlite3.connect(database)
@@ -244,3 +246,120 @@ def test_older_ledger_adds_acquisition_generation(tmp_path: Path) -> None:
     store.release("task", "grant", generation=0)
     assert store.reserve("task", "grant", 1, reuse_active=False)
     assert store.generation("task") == 1
+
+
+def test_reads_do_not_create_ledger_or_take_write_lock(tmp_path: Path) -> None:
+    import time
+
+    from gptme.server import a2a_reservations
+
+    store = PeerTaskStore(tmp_path)
+    assert store.owner("task") is None
+    assert not store.is_active("task")
+    assert not (tmp_path / "a2a-reservations.sqlite3").exists()
+    with pytest.raises(ValueError, match="no reservation"):
+        store.generation("task")
+
+    assert store.reserve("task", "grant", 1)
+    connect = sqlite3.connect
+
+    def quick_connect(*args: object, **kwargs: object) -> sqlite3.Connection:
+        kwargs["timeout"] = 0.01
+        return connect(*args, **kwargs)
+
+    db_path = tmp_path / "a2a-reservations.sqlite3"
+    with connect(db_path) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(a2a_reservations.sqlite3, "connect", quick_connect)
+            assert store.owner("task") == "grant"
+            assert store.is_active("task")
+            assert store.generation("task") == 1
+    # Sanity: the held write transaction is still usable afterward.
+    with connect(db_path) as connection:
+        connection.execute("UPDATE peer_tasks SET updated_at = ?", (int(time.time()),))
+
+
+def test_repair_releases_stuck_reservation(tmp_path: Path) -> None:
+    store = PeerTaskStore(tmp_path)
+    assert store.reserve("task", "grant-a", 1)
+    assert not store.reserve("other", "grant-a", 1)
+    with pytest.raises(ValueError, match="owner|grant"):
+        store.repair("task", grant_id="grant-b")
+    assert store.is_active("task")
+    assert store.repair("task", grant_id="grant-a") == ("grant-a", True)
+    assert store.owner("task") == "grant-a"
+    assert not store.is_active("task")
+    assert store.generation("task") == 1
+    assert store.repair("task") == ("grant-a", False)
+    assert store.repair("missing") is None
+    assert store.owner("missing") is None
+    # The freed slot can be acquired again, and repairing does not forget owner.
+    assert store.reserve("other", "grant-a", 1)
+    store.release("other", "grant-a")
+    assert store.reserve("task", "grant-a", 1)
+    assert store.owner("task") == "grant-a"
+    assert store.generation("task") == 2
+
+
+def test_repair_cli_releases_stuck_reservation(tmp_path: Path, monkeypatch) -> None:
+    from click.testing import CliRunner
+
+    from gptme.server.cli import main
+
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path))
+    store = PeerTaskStore(tmp_path)
+    assert store.reserve("task", "grant-a", 1)
+    result = CliRunner().invoke(main, ["a2a-repair", "task"])
+    assert result.exit_code == 0, result.output
+    assert "Released A2A reservation" in result.output
+    assert not store.is_active("task")
+    again = CliRunner().invoke(main, ["a2a-repair", "task", "--grant-id", "grant-a"])
+    assert again.exit_code == 0, again.output
+    assert "already inactive" in again.output
+    wrong = CliRunner().invoke(main, ["a2a-repair", "task", "--grant-id", "grant-b"])
+    assert wrong.exit_code != 0
+    assert "owned by another grant" in wrong.output
+    missing = CliRunner().invoke(main, ["a2a-repair", "missing"])
+    assert missing.exit_code != 0
+    assert "No A2A reservation" in missing.output
+
+
+def test_released_rows_have_age_and_count_retention_bound(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from gptme.server import a2a_reservations
+
+    monkeypatch.setattr(a2a_reservations.time, "time", lambda: 1_000_000.0)
+    store = PeerTaskStore(tmp_path, retention_seconds=60, max_released_rows=100)
+    assert store.reserve("active", "grant-active", 1)
+    assert store.reserve("released", "grant-old", 1)
+    store.release("released", "grant-old")
+    # Active reservation also has an old timestamp and must survive pruning.
+    db_path = tmp_path / "a2a-reservations.sqlite3"
+    with sqlite3.connect(db_path) as connection:
+        connection.execute("UPDATE peer_tasks SET updated_at = ?", (1,))
+    assert store.reserve("new", "grant-new", 1)
+    assert store.owner("released") is None
+    assert store.owner("active") == "grant-active"
+    assert store.is_active("active")
+    assert store.owner("new") == "grant-new"
+
+    # A small count bound keeps only the newest released rows.
+    monkeypatch.setattr(a2a_reservations.time, "time", lambda: 1_000_100.0)
+    bounded = PeerTaskStore(
+        tmp_path / "count", retention_seconds=10_000, max_released_rows=2
+    )
+    assert bounded.reserve("active", "grant-active", 1)
+    for index in range(4):
+        monkeypatch.setattr(
+            a2a_reservations.time, "time", lambda value=1_000_100 + index: float(value)
+        )
+        assert bounded.reserve(f"r{index}", f"grant-{index}", 1)
+        bounded.release(f"r{index}", f"grant-{index}")
+    assert bounded.owner("r0") is None
+    assert bounded.owner("r1") is None
+    assert bounded.owner("r2") == "grant-2"
+    assert bounded.owner("r3") == "grant-3"
+    assert bounded.owner("active") == "grant-active"
+    assert bounded.is_active("active")

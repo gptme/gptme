@@ -41,6 +41,10 @@ def headers(grant):
     return {"X-A2A-Peer-Grant-Id": grant, "X-A2A-Peer-Label": "test peer"}
 
 
+def owner_headers():
+    return {"X-A2A-Owner": "1"}
+
+
 def complete(session):
     from gptme.hooks import current_session_id
 
@@ -94,7 +98,12 @@ def test_peer_ownership_and_resume_denial(peers):
             "/api/a2a", json=get(task["id"]), headers=headers("grant-a")
         ).get_json()
     )
-    assert "result" in client.post("/api/a2a", json=get(task["id"])).get_json()  # owner
+    assert (
+        "result"
+        in client.post(
+            "/api/a2a", json=get(task["id"]), headers=owner_headers()
+        ).get_json()
+    )  # owner
 
 
 def test_timeout_keeps_slot_and_other_grant_is_independent(peers):
@@ -235,7 +244,9 @@ def test_active_followup_reuses_slot_without_second_worker(peers):
 
 def test_owner_task_is_not_reachable_by_peer(peers):
     client, _, _ = peers
-    task = client.post("/api/a2a", json=send()).get_json()["result"]["task"]
+    task = client.post("/api/a2a", json=send(), headers=owner_headers()).get_json()[
+        "result"
+    ]["task"]
     assert (
         "error"
         in client.post(
@@ -579,7 +590,7 @@ def test_owner_retains_normal_api_access_when_a2a_ownership_is_invalid(peers, da
     else:
         (root / task_id / api.A2A_ORIGIN_MARKER).write_text("{}")
     identities: tuple[dict[str, str], ...] = (
-        {},
+        owner_headers(),
         headers("grant-a"),
         headers("grant-b"),
     )
@@ -641,7 +652,9 @@ def test_owner_marker_cannot_contradict_peer_ledger(peers):
     ).get_json()["result"]["task"]["id"]
     (root / task_id / api.A2A_ORIGIN_MARKER).write_text('{"a2a_origin": true}')
     for payload in (get(task_id), send("resume", task_id)):
-        response = client.post("/api/a2a", json=payload).get_json()
+        response = client.post(
+            "/api/a2a", json=payload, headers=owner_headers()
+        ).get_json()
         assert response["error"]["code"] == api.A2A_TASK_NOT_FOUND
     assert len(starts) == 1
 
@@ -659,9 +672,64 @@ def test_rejected_new_tasks_do_not_allocate_conversation_locks(peers):
     assert len(starts) == 1
 
 
+@pytest.mark.parametrize("operation", ["new", "get", "resume"])
+def test_missing_identity_is_not_an_owner_fallback(peers, operation):
+    client, starts, root = peers
+    task_id = client.post(
+        "/api/a2a", json=send(), headers=headers("grant-a")
+    ).get_json()["result"]["task"]["id"]
+    log_path = root / task_id / "conversation.jsonl"
+    before = log_path.read_bytes()
+    payload = {
+        "new": send(),
+        "get": get(task_id),
+        "resume": send("forbidden", task_id),
+    }[operation]
+    response = client.post("/api/a2a", json=payload).get_json()
+    assert response["error"]["code"] == api.JSONRPC_INVALID_PARAMS
+    assert response["id"] == payload["id"]
+    assert log_path.read_bytes() == before
+    assert len(starts) == 1
+    assert len(list(root.glob("*/a2a_origin.json"))) == 1
+
+
+@pytest.mark.parametrize(
+    "identity",
+    [
+        {"X-A2A-Owner": "wrong"},
+        {"X-A2A-Owner": ""},
+        {"X-A2A-Peer-Grant-Id": "grant-a", "X-A2A-Owner": "1"},
+    ],
+)
+def test_invalid_or_conflicting_a2a_identity_is_rejected(peers, identity):
+    client, starts, root = peers
+    response = client.post("/api/a2a", json=send(), headers=identity).get_json()
+    assert response["error"]["code"] == api.JSONRPC_INVALID_PARAMS
+    assert starts == []
+    assert not list(root.glob("*/a2a_origin.json"))
+
+
+def test_owner_token_credential_replaces_default_marker(peers, monkeypatch):
+    client, starts, root = peers
+    monkeypatch.setenv("GPTME_A2A_OWNER_TOKEN", "opaque-owner-secret")
+    refused = client.post("/api/a2a", json=send(), headers=owner_headers()).get_json()
+    assert refused["error"]["code"] == api.JSONRPC_INVALID_PARAMS
+    assert starts == []
+    response = client.post(
+        "/api/a2a",
+        json=send(),
+        headers={"X-A2A-Owner": "opaque-owner-secret"},
+    ).get_json()
+    assert "result" in response
+    task_id = response["result"]["task"]["id"]
+    marker = json.loads((root / task_id / api.A2A_ORIGIN_MARKER).read_text())
+    assert marker.get("peer_grant_id") is None
+    assert len(starts) == 1
+
+
 @pytest.mark.parametrize("trust_peers", [False, True])
 @pytest.mark.parametrize("operation", ["get", "resume"])
-def test_locked_ledger_is_internal_error_not_task_not_found(
+def test_locked_ledger_does_not_block_get_task(
     peers, monkeypatch, trust_peers, operation
 ):
     import sqlite3
@@ -675,6 +743,7 @@ def test_locked_ledger_is_internal_error_not_task_not_found(
     before = (root / task_id / "conversation.jsonl").read_bytes()
     if not trust_peers:
         monkeypatch.delenv("GPTME_A2A_TRUST_PEER_HEADERS")
+    identity = owner_headers() if trust_peers else {}
     # Exercise real SQLite contention without waiting the production 5 seconds.
     connect = sqlite3.connect
 
@@ -687,12 +756,37 @@ def test_locked_ledger_is_internal_error_not_task_not_found(
         with monkeypatch.context() as patch:
             patch.setattr(a2a_reservations.sqlite3, "connect", quick_connect)
             payload = get(task_id) if operation == "get" else send("resume", task_id)
-            response = client.post("/api/a2a", json=payload).get_json()
-        assert response["error"]["code"] == api.JSONRPC_INTERNAL_ERROR
-        assert response["id"] == payload["id"]
+            response = client.post(
+                "/api/a2a", json=payload, headers=identity
+            ).get_json()
+        if operation == "get":
+            # Read-only GetTask must not contend for SQLite's write lock.
+            assert response["id"] == payload["id"]
+            assert response["result"]["task"]["id"] == task_id
+        else:
+            # Resuming still needs a write transaction and fails closed.
+            assert response["error"]["code"] == api.JSONRPC_INTERNAL_ERROR
+            assert response["id"] == payload["id"]
         assert (root / task_id / "conversation.jsonl").read_bytes() == before
         assert len(starts) == 1
-    assert "result" in client.post("/api/a2a", json=get(task_id)).get_json()
+    assert (
+        "result"
+        in client.post("/api/a2a", json=get(task_id), headers=identity).get_json()
+    )
+
+
+def test_docs_require_route_restriction_and_owner_marker():
+    from pathlib import Path
+
+    docs = (Path(__file__).resolve().parents[1] / "docs" / "server.rst").read_text(
+        encoding="utf-8"
+    )
+    text = " ".join(docs.split())
+    assert "route peer traffic only to ``/api/a2a`` and ``/.well-known/*``" in text
+    assert "``/api/v2/*``" in text
+    assert "approving its own tools" in text
+    assert "X-A2A-Owner" in text
+    assert "gptme-server a2a-repair" in text
 
 
 def test_owner_a2a_resume_preserves_peer_task_accounting(peers):
@@ -715,7 +809,9 @@ def test_owner_a2a_resume_preserves_peer_task_accounting(peers):
         "/api/a2a", json=send(), headers=headers("grant-a")
     ).get_json()["result"]["task"]["id"]
     before = (root / task_id / "conversation.jsonl").read_bytes()
-    response = client.post("/api/a2a", json=send("owner resume", task_id)).get_json()
+    response = client.post(
+        "/api/a2a", json=send("owner resume", task_id), headers=owner_headers()
+    ).get_json()
     assert response["error"]["data"][0]["reason"] == "PEER_TASK_LIMIT"
     assert not store.is_active(task_id)
     assert (root / task_id / "conversation.jsonl").read_bytes() == before
@@ -725,7 +821,9 @@ def test_owner_a2a_resume_preserves_peer_task_accounting(peers):
     complete(other)
     assert (
         "result"
-        in client.post("/api/a2a", json=send("owner resume", task_id)).get_json()
+        in client.post(
+            "/api/a2a", json=send("owner resume", task_id), headers=owner_headers()
+        ).get_json()
     )
     assert store.owner(task_id) == "grant-a"
     assert store.is_active(task_id)
@@ -767,16 +865,21 @@ def test_werkzeug_drops_underscore_peer_headers(monkeypatch):
     thread.start()
     try:
 
-        def peer(header: str) -> str:
+        def peer(headers: dict[str, str]) -> str:
             conn = http.client.HTTPConnection("127.0.0.1", server.server_port)
-            conn.request("GET", "/peer", headers={header: "spoofed-grant"})
+            conn.request("GET", "/peer", headers=headers)
             body = conn.getresponse().read().decode()
             conn.close()
             return body
 
-        assert peer("X-A2A-Peer-Grant-Id") == "'spoofed-grant'"
-        assert peer("X_A2A_Peer_Grant_Id") == "None"
-        assert peer("x_a2a_peer_grant_id") == "None"
+        assert peer({"X-A2A-Peer-Grant-Id": "spoofed-grant"}) == "'spoofed-grant'"
+        assert peer({"X-A2A-Owner": "1"}) == "None"
+        assert (
+            peer({"X_A2A_Peer_Grant_Id": "spoofed-grant", "X-A2A-Owner": "1"}) == "None"
+        )
+        assert (
+            peer({"x_a2a_peer_grant_id": "spoofed-grant", "X-A2A-Owner": "1"}) == "None"
+        )
     finally:
         server.shutdown()
         thread.join(timeout=5)
