@@ -265,8 +265,7 @@ def _may_mask_known_check(command: str) -> bool:
     True if a known check stands before a pipe and a publication follows. Order
     and nesting are only guessed at.
     """
-    if "PIPESTATUS" in command:
-        return False  # reads the status that the pipe hides
+
     text = _live_text(_QUOTED_HEREDOC_RE.sub(_heredoc_unless_code, command))
     text = text.replace("\\\n", "").translate(str.maketrans("", "", "'\"\\"))
     reordered = _REORDERING_RE.search(text) is not None

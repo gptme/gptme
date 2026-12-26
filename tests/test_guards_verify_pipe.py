@@ -352,6 +352,10 @@ def test_allows(command: str) -> None:
         "time ls; ./run-tests | tail -1; git push",
         "set -euo pipefail; if pytest | tail; then echo ok; fi; git push",
         "trap 'set +o pipefail' DEBUG; set -o pipefail; pytest | cat && git push",
+        "D=$(pwd); pytest | tail && git commit -m 'Document PIPESTATUS'",
+        "D=$(pwd); pytest | tail; echo PIPESTATUS; git push",
+        # Reading the status alone is not proof that publication depends on it.
+        "pytest | tail -1; [ ${PIPESTATUS[0]} = 0 ] && git push",
         "set -o pipefail; time set +o pipefail; pytest | cat && git push",
     ],
 )
@@ -394,7 +398,6 @@ def test_unsupported_syntax_without_a_masking_pipe_is_out_of_scope(
         # Nothing is published after the check.
         "git push; (pytest | tail -1)",
         # The command handles the hidden status itself.
-        "pytest | tail -1; [ ${PIPESTATUS[0]} = 0 ] && git push",
         "set -euo pipefail; (pytest | tail -1) && git push",
         "set -o pipefail; (pytest | tail -1) && git push",
     ],
