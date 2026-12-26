@@ -1184,6 +1184,8 @@ def test_openai_models_that_still_work_have_their_own_limits(
     assert (model.context, model.price_input) == (context, price_input)
     assert model.pricing_type == "per_token"
     assert model.supports_responses_api
+    # Whatever the ChatGPT list says about it; OpenAI switches off only this one.
+    assert model.deprecated == (name == "gpt-5.4-nano")
 
 
 @pytest.mark.parametrize("name", ["gpt-5.4", "gpt-5.2", "gpt-5.1", "gpt-5.3-codex"])

@@ -180,6 +180,8 @@ def _find_subscription_properties(model_name: str) -> "_ModelDictMeta | None":
         return None
     return {
         **props,
+        # Retired for the ChatGPT login doesn't mean retired for the API.
+        "deprecated": False,
         "pricing_type": "per_token",
         "supports_responses_api": True,
         "supports_parallel_tool_calls": True,
