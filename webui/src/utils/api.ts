@@ -1188,6 +1188,9 @@ export class ApiClient {
     conversationId: string,
     { timeoutMs = 15_000, signal }: { timeoutMs?: number; signal?: AbortSignal } = {}
   ): Promise<string> {
+    // Before the cached id: a chat that was connected keeps its session id, and a
+    // request with it would go out with the token that was refused.
+    if (this.signInEnded$.get()) throw new ApiClientError(CLOUD_SIGN_IN_ENDED, 401);
     const existing = this.sessions$.get(conversationId).get();
     if (existing) return existing;
 

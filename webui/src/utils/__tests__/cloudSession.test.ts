@@ -93,6 +93,18 @@ describe('a gptme.ai sign-in that ran out', () => {
     );
   });
 
+  it('fails a send with the reason when the chat had connected before the sign-in ended', async () => {
+    answer(401);
+    const client = new ApiClient(CLOUD, `Bearer ${jwt(-60)}`, sse(3600));
+    client.isConnected$.set(true);
+    await failStream(client);
+    client.sessions$.get('c').set('s1'); // the id the server gave while the stream was up
+    const post = jest.fn();
+    global.fetch = post;
+    await expect(client.step('c')).rejects.toThrow('Your gptme.ai sign-in has ended.');
+    expect(post).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['the sign-in is still good', CLOUD, 3600, true],
     ['the server is the own one', 'http://192.168.1.5:5700', -60, true],
