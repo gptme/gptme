@@ -633,6 +633,12 @@ describe('a request error that ends the turn', () => {
     const mixed = build([msg('user', 'go'), call, result, fenced, failed]);
     expect(mixed.has(4)).toBe(true);
 
+    // An earlier reply's mark says nothing about the last reply's results.
+    const stamped: Message = { ...msg('system', 'Ran command'), metadata: { tool_call: 0 } };
+    const single = msg('assistant', '```shell\nmake\n```');
+    const upgraded = build([msg('user', 'go'), call, stamped, single, failed]);
+    expect(upgraded.get(4)).toMatchObject({ type: 'tool-result', groupId: 1 });
+
     const refused = build([msg('user', 'go'), fenced, failed, failed, refusal]);
     expect(refused.get(3)).toMatchObject({ type: 'tool-result', groupId: 1 });
     expect(refused.has(4)).toBe(false);

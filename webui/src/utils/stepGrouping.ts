@@ -193,7 +193,11 @@ export function buildStepRoles(
     const lastReply = visibleIndices.map((idx) => messages[idx].role).lastIndexOf('assistant');
     if (lastReply >= 0) {
       const replyIdx = visibleIndices[lastReply];
-      const marked = visibleIndices.some((idx) => messages[idx].metadata?.tool_call != null);
+      // Only the last reply's own results say whether it was marked: an earlier reply's
+      // mark (a conversation that went on after a server upgrade) says nothing about it.
+      const marked = visibleIndices
+        .slice(lastReply + 1)
+        .some((idx) => messages[idx].metadata?.tool_call != null);
       const calls = marked
         ? 0
         : extractToolSteps(messages[replyIdx].content, followingToolCallIds(messages, replyIdx + 1))
