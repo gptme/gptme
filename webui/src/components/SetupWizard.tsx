@@ -11,6 +11,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { useSettings } from '@/contexts/SettingsContext';
+import { ProfileQuestions } from '@/components/settings/YouSettings';
 import { useApi } from '@/contexts/ApiContext';
 import { useTauriServerStatus } from '@/hooks/useTauriServerStatus';
 import {
@@ -1504,6 +1505,7 @@ export function SetupWizard() {
                 <Check className="h-8 w-8 text-primary" />
               </div>
             </div>
+            {isConnected && <ProfileQuestions />}
             <DialogFooter className="sm:justify-center">
               <Button onClick={closeWizard} className="gap-2">
                 Start using gptme

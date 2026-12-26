@@ -387,27 +387,8 @@ def _doc_without_keys(path: str, keys: set[str]) -> TOMLDocument | None:
     return doc
 
 
-ABOUT_ACTIVITYWATCH = """ActivityWatch is a free and open-source automated time-tracker that helps you track how you spend your time on your devices."""
-ABOUT_GPTME = "gptme is a CLI to interact with large language models in a Chat-style interface, enabling the assistant to execute commands and code on the local machine, letting them assist in all kinds of development and terminal-based work."
-
-
-default_config = UserConfig(
-    user=UserIdentityConfig(
-        name="User",
-        about="I am a curious human programmer.",
-        response_preference="Basic concepts don't need to be explained.",
-    ),
-    prompt=UserPromptConfig(
-        project={
-            "activitywatch": ABOUT_ACTIVITYWATCH,
-            "gptme": ABOUT_GPTME,
-        },
-    ),
-    env={
-        # toml doesn't support None
-        # "OPENAI_API_KEY": None
-    },
-)
+# Says nothing about the person: gptme doesn't know who they are until they say so.
+default_config = UserConfig()
 
 
 # Track whether we've already logged the user config message
@@ -1499,44 +1480,19 @@ def _write_config_doc(path: str | Path, doc: "TOMLDocument | Container") -> None
     _write_config_text(path, tomlkit.dumps(doc))
 
 
-def _diff_non_default_config(
-    data: dict[str, Any], baseline: dict[str, Any]
-) -> dict[str, Any]:
-    """Return only keys whose values differ from dataclass defaults."""
-    out: dict[str, Any] = {}
-    for key, value in data.items():
-        base = baseline.get(key)
-        if isinstance(value, dict) and isinstance(base, dict):
-            sub = _diff_non_default_config(value, base)
-            if sub:
-                out[key] = sub
-        elif value != base:
-            out[key] = copy.deepcopy(value)
-    return out
-
-
 def _initial_config_data(path: str) -> dict[str, Any]:
     """The content a config layer starts with when it has no content yet.
 
-    The main config writes only the starter values that differ from
-    UserConfig() dataclass defaults (plus [user].name when [user] is
-    populated). Writing every dataclass default (empty lists like
-    [plugins].enabled = [] / [hooks].scripts = [] or [context] tuning)
-    would shadow an operator-supplied config.runtime.toml added later and
-    freeze users on old code defaults. The local override layer and a main
-    config beneath a pre-existing runtime layer always start empty.
+    Writing the defaults would shadow an operator-supplied config.runtime.toml
+    added later and freeze users on old code defaults, so the main config gets
+    only [user].name. The local override layer and a main config beneath a
+    pre-existing runtime layer always start empty.
     """
     if _is_private_config(Path(path)) or _is_private_config(resolve_path(path)):
         return {}
     if get_user_config_runtime_path(path).exists():
         return {}
-    starter = _diff_non_default_config(
-        _serialize_user_config(default_config),
-        _serialize_user_config(UserConfig()),
-    )
-    if "user" in starter and "name" not in starter["user"] and default_config.user.name:
-        starter["user"] = {"name": default_config.user.name, **starter["user"]}
-    return starter
+    return {"user": {"name": default_config.user.name}}
 
 
 def _load_config_doc(path: str | None = None) -> tomlkit.TOMLDocument:

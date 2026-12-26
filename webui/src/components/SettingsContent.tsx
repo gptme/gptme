@@ -11,13 +11,24 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { Volume2, Palette, Info, FileText, ExternalLink, Server, Rocket, Wifi } from 'lucide-react';
+import {
+  Volume2,
+  Palette,
+  Info,
+  FileText,
+  ExternalLink,
+  Server,
+  Rocket,
+  User,
+  Wifi,
+} from 'lucide-react';
 import { useSettings } from '@/contexts/SettingsContext';
 import { useTheme } from 'next-themes';
 import { cn } from '@/lib/utils';
 import { ServerConfiguration } from '@/components/settings/ServerConfiguration';
 import { DeveloperDeploy } from '@/components/settings/DeveloperDeploy';
 import { LanAccessPanel } from '@/components/settings/LanAccessPanel';
+import { YouSettings } from '@/components/settings/YouSettings';
 import { type SettingsCategory } from '@/stores/settingsModal';
 import { setupWizard$ } from '@/stores/setupWizard';
 import { getPrimaryClient } from '@/stores/serverClients';
@@ -33,6 +44,12 @@ export interface SettingsContentProps {
 }
 
 const categories = [
+  {
+    id: 'you' as const,
+    label: 'You',
+    icon: User,
+    description: 'What gptme knows about you',
+  },
   {
     id: 'servers' as const,
     label: 'Servers',
@@ -107,6 +124,9 @@ export function SettingsContent({
 
   const renderCategoryContent = () => {
     switch (activeCategory) {
+      case 'you':
+        return <YouSettings />;
+
       case 'servers':
         return <ServerConfiguration />;
 

@@ -26,8 +26,8 @@ Here is an example:
 
     [user]
     name = "Erik"
-    about = "I am a curious human programmer."
-    response_preference = "Basic concepts don't need to be explained."
+    about = "I run a small bakery."
+    response_preference = "Explain technical terms."
     avatar = "~/Pictures/avatar.jpg"  # Path to avatar image (or URL)
     color = "magenta"  # Color for your name in the CLI and TUI
 
@@ -78,12 +78,14 @@ Here is an example:
 The ``user`` section configures user identity:
 
 - ``name``: Your display name, shown at the CLI input prompt and as a tooltip on avatar in the web UI (default: ``"User"``).
-- ``about``: A description of yourself that the CLI can add to the default system prompt only in interactive sessions (default: ``"I am a curious human programmer."``).
-- ``response_preference``: Preferences for how the assistant should respond, added alongside ``about`` (e.g. level of detail, default: ``"Basic concepts don't need to be explained."``).
+- ``about``: A description of yourself that the CLI can add to the default system prompt only in interactive sessions (default: not set; the assistant is told to go by how you write).
+- ``response_preference``: Preferences for how the assistant should respond, added alongside ``about`` (e.g. level of detail; default: not set).
 - ``avatar``: Path to your avatar image (supports ``~`` expansion) or URL. Displayed in the web UI next to your messages.
 - ``color``: Color for your name in the CLI and TUI: hex (``"#e5a50a"``), ``"rgb(229,165,10)"``, or a color name (Rich names like ``"hot_pink"``; CSS names like ``"pink"`` with the TUI installed). An invalid value is ignored with a warning (default: green).
 
 The CLI does not add ``about`` and ``response_preference`` when building a new prompt in ``-n``/``--non-interactive`` mode, when using custom prompt text with ``--system`` (even interactively), or when combining ``--tools none`` with ``--no-workspace``. Resuming a conversation keeps its saved system prompt, including any values added when it was created.
+
+The web UI and the desktop app edit ``name``, ``about`` and ``response_preference`` under *Settings → You*, which also lists what gptme remembers and lets you change or forget it. New conversations use the change.
 
 .. note::
 
@@ -92,7 +94,7 @@ The CLI does not add ``about`` and ``response_preference`` when building a new p
 The ``prompt`` section contains options included in both interactive and non-interactive runs:
 
 - ``files``: A list of additional files to always include in context. Supports absolute paths, ``~`` expansion, and paths relative to the config directory.
-- ``project``: A table of project descriptions, keyed by project name, included when working in the matching Git repository. The default config includes descriptions for ``activitywatch`` and ``gptme`` — when the git root directory name matches one of these keys, the description is automatically injected into the system prompt.
+- ``project``: A table of project descriptions, keyed by project name, included when working in the matching Git repository. When the name of the git root directory matches a key, its description is added to the system prompt.
 - ``fragments``: A table of named, additive system-prompt text, described in
   :ref:`global-config-runtime`. These sections do not replace user preferences,
   workspace files, profiles, or a conversation's custom system prompt.
