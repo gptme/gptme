@@ -452,5 +452,6 @@ def test_xml_calls_to_the_same_tool_keep_their_place(monkeypatch, parser, reply)
         ("save", "print(1)"),
         ("shell", "python3 a.py"),
     ]
-    starts = [c.start for c in calls]
+    starts = [c.start for c in calls if c.start is not None]
+    assert len(starts) == 3
     assert starts == sorted(set(starts))

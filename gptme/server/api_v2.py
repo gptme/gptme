@@ -5047,17 +5047,18 @@ def api_conversation_config_patch(conversation_id: str):
         manager.write()
 
         _invalidate_conversations_cache()
+        config_response = _conversation_config_response(chat_config, conversation_id)
         response_payload = {
             "status": "ok",
             "message": "Chat config updated",
-            "config": _conversation_config_response(chat_config, conversation_id),
+            "config": config_response,
             "tools": [t.name for t in tools],
         }
         # Other tabs and devices with this conversation open keep the old name
         # and settings until they hear about the change.
         changed_event: ConfigChangedEvent = {
             "type": "config_changed",
-            "config": response_payload["config"],
+            "config": config_response,
             "changed_fields": (
                 sorted(chat_patch) if isinstance(chat_patch, dict) else []
             ),
