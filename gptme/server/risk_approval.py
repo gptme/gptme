@@ -52,6 +52,8 @@ MODES = (MODE_OFF, MODE_READ_ONLY, MODE_WORKSPACE_WRITE)
 
 RISK_READ_ONLY = "read-only"
 RISK_WORKSPACE_WRITE = "workspace-write"
+# The user said "don't ask again" for this in the project, or it is a git read.
+RISK_PROJECT = "project"
 
 _WRITE_TOOLS = ("save", "append", "patch")
 # Files that configure gptme or instruct later sessions. Hidden files and
@@ -143,10 +145,17 @@ def assess_tool_risk(
         if tool.read_only:
             return RiskAssessment(RISK_READ_ONLY, f"{tool.name} cannot modify state")
         if tool.name == "shell":
-            return _assess_shell(tool_use, root, cwd)
-        if tool.name in _WRITE_TOOLS and mode == MODE_WORKSPACE_WRITE:
-            return _assess_write(tool_use, root, cwd)
-        return None
+            risk = _assess_shell(tool_use, root, cwd)
+        elif tool.name in _WRITE_TOOLS and mode == MODE_WORKSPACE_WRITE:
+            risk = _assess_write(tool_use, root, cwd)
+        else:
+            risk = None
+        if risk is not None:
+            return risk
+        from ..hooks.project_permissions import assess
+
+        reason = assess(tool_use, root, cwd).reason
+        return RiskAssessment(RISK_PROJECT, reason) if reason else None
     except Exception:
         logger.warning("Could not assess tool risk; asking", exc_info=True)
         return None
@@ -264,7 +273,9 @@ def _assess_shell(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | 
         _shell_tokens(cmd, posix=False)
     ):
         return None
-    unconfined = "RL" + "".join(
+    # ``ls -R`` lists links without following them; ``grep -R`` follows them.
+    recursive = "" if tokens[:1] == ["ls"] and not _separators(tokens) else "R"
+    unconfined = f"L{recursive}" + "".join(
         flags for name, flags in _UNCONFINED_SHORT_FLAGS.items() if name in tokens
     )
     for token in tokens:

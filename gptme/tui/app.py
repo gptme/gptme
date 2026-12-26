@@ -92,6 +92,7 @@ from ..hooks.elicitation import (
     _confirmation_default,
 )
 from ..hooks.guardrails import guardrail_warning
+from ..hooks.project_permissions import Offer, assess, remember, session_root
 from ..hooks.types import ToolExecutePreData, emit_turn_blocked
 from ..lessons.skill_events import (
     SkillPhase,
@@ -146,6 +147,7 @@ from ..util.terminal import (
 )
 from ..util.tokens import len_tokens
 from ..util.unrun_results import correction_after_step
+from ..util.workspace import current_workspace
 from .statusline import LogStats, build_payload, run_statusline
 from .work import (
     _build_work_sections,
@@ -2704,6 +2706,7 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
         Binding("enter", "default", "Default answer"),
         Binding("n,escape", "skip", "Skip"),
         Binding("a", "auto", "Auto-confirm session"),
+        Binding("p", "remember", "Don't ask again in this project"),
     ]
 
     def __init__(
@@ -2711,8 +2714,10 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
         tool_use: ToolUseType | None,
         preview: str | None,
         warning: str | None = None,
+        offer: Offer | None = None,
     ):
         super().__init__()
+        self.offer = offer
         self.tool_name = tool_use.tool if tool_use else "tool"
         self.warning = warning
         self.confirmation_header = tool_use.confirmation_header if tool_use else None
@@ -2756,7 +2761,10 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
 
     def _hint(self) -> str:
         if self.confirmation_default:
-            return "[y/enter] execute   [n] skip   [a] auto-confirm session"
+            hint = "[y/enter] execute   [n] skip   [a] auto-confirm session"
+            if self.offer:
+                hint += f"\n[p] execute, don't ask again for {self.offer.label} here"
+            return hint
         return "[y] execute   [n/enter] skip"
 
     def _letter_answers(self) -> dict[str, Callable[[], None]]:
@@ -2784,6 +2792,15 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
         if not self.confirmation_default:
             return
         cast("GptmeApp", self.app).auto_confirm = True
+        self.dismiss(ConfirmationResult.confirm(human=True))
+
+    def action_remember(self) -> None:
+        if self.offer is None:
+            return
+        try:
+            remember(session_root(), self.offer)
+        except OSError as e:
+            self.app.notify(f"Could not keep this answer: {e}", severity="error")
         self.dismiss(ConfirmationResult.confirm(human=True))
 
 
@@ -6363,6 +6380,9 @@ class GptmeApp(App):
         set_confirmation_waived(self.auto_confirm)
         if self.auto_confirm:
             return ConfirmationResult.confirm()
+        verdict = assess(tool_use, session_root(), current_workspace(), command=preview)
+        if verdict.reason:
+            return ConfirmationResult.confirm()
 
         # Notify out-of-band sinks that the agent is about to block on the human.
         emit_turn_blocked(
@@ -6389,7 +6409,7 @@ class GptmeApp(App):
                 result["r"] = r or ConfirmationResult.skip("Dialog dismissed")
                 done.set()
 
-            dialog = ConfirmScreen(tool_use, preview, warning)
+            dialog = ConfirmScreen(tool_use, preview, warning=warning, offer=verdict.offer)
             if self._child_view is not None:
                 self._pending_parent_confirm = (dialog, on_result)
             else:

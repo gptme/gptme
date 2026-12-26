@@ -1,0 +1,525 @@
+"""What the user no longer wants to be asked about in one project.
+
+Two answers can be remembered: "don't ask again for ``pytest`` in this project"
+and "don't ask again for changes to files in this folder". Plain ``git status``,
+``git diff`` and ``git log`` need no answer, as long as no repository setting can
+make them run something else.
+
+Rules are kept per project in gptme's state directory, never in the project: a
+repository must not bring its own permissions. A rule names one program with the
+word or file that says what it does (``ruff``, ``npm run build``,
+``python3 test_pages.py``). A chain passes only if each part alone does, and
+whatever this module does not understand is asked as before.
+
+This reduces prompts; it is not a sandbox. A remembered program runs the code in
+the project, and that includes code the agent has just written.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from ..dirs import get_state_dir
+
+if TYPE_CHECKING:
+    from ..tools.base import ToolUse
+
+logger = logging.getLogger(__name__)
+
+Rule = tuple[str, ...]
+
+_WRITE_TOOLS = ("save", "append", "patch", "patch_many")
+
+# Programs with one job. Their first word is the whole rule, whatever follows.
+_CHECKERS = frozenset(
+    """pytest ruff mypy black isort flake8 pylint pyright eslint prettier biome tsc
+    jest vitest mocha shellcheck shfmt clang-format rspec rubocop phpunit""".split()
+)
+# Interpreters: the rule names the file (or Python module) that is run.
+_INTERPRETER = re.compile(r"(?:python|python\d(?:\.\d+)?|node|ruby|perl|bash|sh)")
+# Modules that run code or install packages given as arguments.
+_NEVER_MODULES = frozenset(
+    "pip ensurepip venv http code pdb runpy timeit trace profile cProfile".split()
+)
+# ``uv run pytest``: the rule goes on with the program behind it.
+_RUNNERS = {
+    ("uv", "run"),
+    ("poetry", "run"),
+    ("pdm", "run"),
+    ("hatch", "run"),
+    ("pipenv", "run"),
+    ("bundle", "exec"),
+}
+_SCRIPT_RUNNERS = frozenset({"npm", "pnpm", "yarn", "bun"})
+# Programs that run other programs, delete, change rights, or reach other
+# machines, and words of the shell itself.
+_NEVER = frozenset(
+    """sudo doas su env xargs parallel eval exec source command builtin nohup time
+    timeout nice ionice setsid stdbuf watch strace gdb script tmux screen at crontab
+    zsh fish dash ksh csh tcsh pwsh powershell cmd busybox php lua osascript awk gawk
+    mawk sed tee vim vi nvim emacs nano less more man expect
+    rm rmdir unlink shred mv cp ln dd install truncate chmod chown chgrp mount umount
+    mkfs kill pkill killall reboot shutdown systemctl service launchctl find
+    curl wget nc ncat netcat socat telnet ftp sftp ssh scp rsync tar zip unzip
+    git gh glab hg svn docker podman kubectl helm terraform tofu ansible aws gcloud az
+    npx bunx uvx pipx pip pip3 apt apt-get dnf yum pacman brew snap conda
+    bg cd alias unalias export set unset declare typeset local readonly trap hash
+    enable shopt function if then else elif fi for while until do done case esac
+    select coproc read printf test start call""".split()
+)
+# Never remembered as a second word: they install, publish or destroy.
+_NEVER_SUBCOMMANDS = frozenset(
+    """install i ci add remove rm uninstall update upgrade publish deploy release push
+    upload login logout exec x dlx create init link destroy apply delete purge drop
+    shell run eval repl""".split()
+)
+# Options with which an allowed program runs another one or empties a folder.
+_NEVER_OPTIONS = re.compile(
+    r"--?(?:exec|toolexec|vettool|basetemp|script-shell|config=.*[('\"])", re.IGNORECASE
+)
+
+_PROGRAM = re.compile(r"[A-Za-z][\w.+-]*")
+_WORD = re.compile(r"[a-z][\w-]*")
+_SCRIPT = re.compile(r"[A-Za-z][\w:.-]*")
+# Expansions, globs, redirections, subshells, comments and history: any of them
+# can turn the text into something other than what it says, so ask. ``~`` only
+# expands at the start of a word (``HEAD~1`` is fine).
+_UNREADABLE = re.compile(r"[$`\\<>(){}\[\]*?#!^%\x00-\x1f\x7f]|(?<!\w)~")
+
+
+@dataclass(frozen=True)
+class Offer:
+    """What could be remembered so that this call is not asked about again."""
+
+    label: str
+    rules: tuple[Rule, ...] = ()
+    edits: bool = False
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """``reason`` is set if the call needs no question, else maybe ``offer``."""
+
+    reason: str | None = None
+    offer: Offer | None = None
+
+
+@dataclass(frozen=True)
+class Permissions:
+    rules: frozenset[Rule] = frozenset()
+    edits: bool = False
+
+
+# ------------------------------------------------------------------- storage
+
+
+def _store_path(root: Path) -> Path:
+    key = hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:32]
+    return get_state_dir() / "project-permissions" / f"{key}.json"
+
+
+def _identity(root: Path) -> dict:
+    """Another folder that later appears at the same path starts from nothing."""
+    return {"path": str(root.resolve()), "inode": root.stat().st_ino}
+
+
+def load(root: Path) -> Permissions:
+    """Return what is allowed in ``root``; nothing if that cannot be told."""
+    try:
+        record = json.loads(_store_path(root).read_text(encoding="utf-8"))
+        if record["project"] != _identity(root):
+            return Permissions()
+        rules = record["programs"]
+        if not all(
+            rule and isinstance(rule, list) and all(isinstance(w, str) for w in rule)
+            for rule in rules
+        ):
+            raise ValueError("malformed rule")
+        return Permissions(
+            frozenset(tuple(rule) for rule in rules), record["edits"] is True
+        )
+    except FileNotFoundError:
+        return Permissions()
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        logger.warning("Unreadable permissions for %s; asking", root)
+        return Permissions()
+
+
+def _save(root: Path, permissions: Permissions) -> None:
+    path = _store_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "project": _identity(root),
+                    "programs": sorted(permissions.rules),
+                    "edits": permissions.edits,
+                },
+                f,
+            )
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def remember(root: Path, offer: Offer) -> None:
+    """Keep what the user agreed to for this project."""
+    old = load(root)
+    _save(root, Permissions(old.rules | set(offer.rules), old.edits or offer.edits))
+
+
+def describe(permissions: Permissions) -> list[tuple[Rule | None, str]]:
+    """The list to show, in a stable order. ``None`` stands for file changes."""
+    entries: list[tuple[Rule | None, str]] = [
+        (rule, f"run `{shlex.join(rule)}`") for rule in sorted(permissions.rules)
+    ]
+    if permissions.edits:
+        entries.append((None, "change files in this folder"))
+    return entries
+
+
+def forget(root: Path, entry: Rule | None) -> None:
+    """Remove one line of :func:`describe`."""
+    old = load(root)
+    if entry is None:
+        _save(root, Permissions(old.rules, False))
+    else:
+        _save(root, Permissions(old.rules - {entry}, old.edits))
+
+
+# ------------------------------------------------------------------ decision
+
+
+def session_root() -> Path:
+    """The folder the session was started in, wherever the shell is now."""
+    from ..util.workspace import get_sandbox_root
+
+    return get_sandbox_root()
+
+
+def assess(
+    tool_use: ToolUse, root: Path, cwd: Path, command: str | None = None
+) -> Verdict:
+    """Decide whether ``tool_use`` needs a question in the project ``root``.
+
+    ``command`` is the full shell text where ``tool_use`` holds only a part.
+    """
+    try:
+        return _assess(tool_use, root.resolve(), cwd.resolve(), command)
+    except Exception:
+        logger.warning("Could not check project permissions; asking", exc_info=True)
+        return Verdict()
+
+
+def _assess(tool_use: ToolUse, root: Path, cwd: Path, command: str | None) -> Verdict:
+    from ..server.risk_approval import MODE_OFF, auto_approve_mode
+    from .guardrails import _tool_block_reason
+
+    # A confirmation without a default asks for more than running the tool.
+    if not tool_use.confirmation_default or auto_approve_mode() == MODE_OFF:
+        return Verdict()
+    # A folder that holds the home directory or the rules is no project.
+    if (
+        Path.home().resolve().is_relative_to(root)
+        or _store_path(root).resolve().is_relative_to(root)
+        or not cwd.is_relative_to(root)
+    ):
+        return Verdict()
+    if tool_use.tool == "shell":
+        from ..tools.shell import get_shell_command
+
+        text = command or get_shell_command(
+            tool_use.content, tool_use.args, tool_use.kwargs
+        )
+        if _tool_block_reason(tool_use, None, cwd) is not None:
+            return Verdict()
+        return _assess_command(text, root, cwd)
+    if tool_use.tool in _WRITE_TOOLS:
+        if _tool_block_reason(tool_use, None, cwd) is not None:
+            return Verdict()
+        if not _writes_ordinary_files(tool_use, root, cwd):
+            return Verdict()
+        if load(root).edits:
+            return Verdict(reason="you allowed changes to files in this folder")
+        return Verdict(offer=Offer("changes to files in this folder", edits=True))
+    return Verdict()
+
+
+def _writes_ordinary_files(tool_use: ToolUse, root: Path, cwd: Path) -> bool:
+    from ..server.risk_approval import _assess_write
+    from ..tools.base import ToolUse
+
+    if tool_use.tool != "patch_many":
+        return _assess_write(tool_use, root, cwd) is not None
+    from ..tools.patch_many import _entries_from_call
+
+    def paths(resolve_symlinks: bool) -> list[Path]:
+        entries = _entries_from_call(
+            tool_use.content,
+            tool_use.args,
+            tool_use.kwargs,
+            resolve_symlinks=resolve_symlinks,
+        )
+        return [path for path, _ in entries]
+
+    # The files it will write, and the names it was given: a link called
+    # AGENTS.md is refused for its name. Relative names come back anchored at the
+    # process's folder, which on a server is not the project.
+    process_cwd = Path.cwd()
+    names = [
+        path.relative_to(process_cwd) if path.is_relative_to(process_cwd) else path
+        for path in paths(resolve_symlinks=False)
+    ]
+    targets = paths(resolve_symlinks=True) + names
+    return bool(names) and all(
+        _assess_write(ToolUse("save", [str(path)], ""), root, cwd) is not None
+        for path in targets
+    )
+
+
+def _split(command: str) -> list[tuple[str, list[str]]] | None:
+    """``(separator before it, words)`` for each part, or None if unsure."""
+    from ..server.risk_approval import _SEPARATORS, _separators, _shell_tokens
+    from ..util.file_history import _NO_FILE_REDIRECT
+
+    text = _NO_FILE_REDIRECT.sub("", command.strip())
+    if _UNREADABLE.search(text):
+        return None
+    if os.name == "nt" and ("'" in text or '"' in text):
+        return None  # cmd.exe does not know single quotes
+    try:
+        tokens = _shell_tokens(text, posix=True)
+        # A quoted ``"|"`` looks like a separator once the quotes are gone.
+        if _separators(tokens) != _separators(_shell_tokens(text, posix=False)):
+            return None
+    except ValueError:
+        return None
+    parts: list[tuple[str, list[str]]] = [("", [])]
+    for token in tokens:
+        if token in _SEPARATORS:
+            if token in ("&", "|&"):
+                return None
+            parts.append((token, []))
+        elif not token or not token.strip("();<>|&"):
+            return None
+        else:
+            parts[-1][1].append(token)
+    return parts if all(words for _, words in parts) else None
+
+
+def _assess_command(command: str, root: Path, cwd: Path) -> Verdict:
+    from ..server.risk_approval import _assess_shell
+    from ..tools.base import ToolUse
+
+    parts = _split(command)
+    if parts is None:
+        return Verdict()
+    # ``cd sub && pytest``: only in front, where it surely happens.
+    if len(parts) > 1 and parts[0][1][0] == "cd" and parts[1][0] == "&&":
+        words = parts[0][1]
+        if len(words) != 2 or words[1].startswith("-"):
+            return Verdict()
+        target = (cwd / words[1]).resolve()
+        if not target.is_relative_to(root) or not target.is_dir():
+            return Verdict()
+        cwd, parts = target, parts[1:]
+
+    allowed = load(root).rules
+    used: list[Rule] = []
+    missing: list[Rule] = []
+    for _, words in parts:
+        if words[0] == "git":
+            if not _git_only_reads(words, root, cwd):
+                return Verdict()
+            continue
+        if _assess_shell(ToolUse("shell", [], shlex.join(words)), root, cwd):
+            continue
+        rule = rule_for(words, root, cwd)
+        if rule is None or not _stays_inside(words[1:], root, cwd):
+            return Verdict()
+        (used if rule in allowed else missing).append(rule)
+    if missing:
+        rules = tuple(dict.fromkeys(missing))
+        label = " and ".join(f"`{shlex.join(rule)}`" for rule in rules)
+        return Verdict(offer=Offer(label, rules=rules))
+    if used:
+        names = " and ".join(f"`{shlex.join(rule)}`" for rule in dict.fromkeys(used))
+        return Verdict(reason=f"you allowed {names} in this project")
+    return Verdict(reason="only reads the project")
+
+
+def rule_for(words: list[str], root: Path, cwd: Path) -> Rule | None:
+    """The rule that would cover this call, or None if it is asked every time."""
+    name, args = words[0], words[1:]
+    if not _PROGRAM.fullmatch(name) or name.lower() in _NEVER:
+        return None
+    if name.lower().endswith((".exe", ".bat", ".cmd", ".com", ".ps1")):
+        return None
+    if any(_NEVER_OPTIONS.match(arg) for arg in args):
+        return None
+    if name in _CHECKERS:
+        return (name,)
+    if _INTERPRETER.fullmatch(name):
+        if args[:1] == ["-m"] and name.startswith("python") and len(args) > 1:
+            module = args[1]
+            if not re.fullmatch(r"\w+(?:\.\w+)*", module):
+                return None
+            if module.split(".")[0] in _NEVER_MODULES:
+                return None
+            return (name, "-m", module)
+        if not args or args[0].startswith("-"):
+            return None
+        script = (cwd / args[0]).resolve()
+        if not script.is_file() or not script.is_relative_to(root):
+            return None
+        return (name, script.relative_to(root).as_posix())
+    if (name, *args[:1]) in _RUNNERS:
+        inner = rule_for(args[1:], root, cwd) if len(args) > 1 else None
+        return (name, args[0], *inner) if inner else None
+    if name in _SCRIPT_RUNNERS and args[:1] == ["run"]:
+        if len(args) < 2 or not _SCRIPT.fullmatch(args[1]):
+            return None
+        return (name, "run", args[1])
+    if name in ("make", "just"):
+        # Everything behind the target is another target or a variable.
+        if len(args) > 1 or (args and not _WORD.fullmatch(args[0])):
+            return None
+        return (name, *args)
+    if not args or all(arg.startswith("-") for arg in args):
+        return (name,)
+    # A plain word says what the program does (``cargo test``), so it is part of
+    # the rule. Behind an option it can't be told from the option's value.
+    if args[0].startswith("-"):
+        return None
+    if _WORD.fullmatch(args[0]) and not (cwd / args[0]).exists():
+        return None if args[0] in _NEVER_SUBCOMMANDS else (name, args[0])
+    return (name,)
+
+
+def _stays_inside(args: list[str], root: Path, cwd: Path) -> bool:
+    """Whether no argument names something outside the project or a secret."""
+    from ..server.risk_approval import _may_hold_credentials, _resolve_in_root
+
+    for arg in args:
+        # ``a:/etc``, ``x,/etc``, URLs, and paths inside a longer text.
+        if re.search(r"[:,\s]/", arg) or (re.search(r"\s", arg) and ".." in arg):
+            return False
+        option = arg.startswith("-")
+        if option and "=" not in arg and ("/" in arg or ".." in arg):
+            return False  # an attached value: ``-f/etc/x``
+        values = [arg.partition("=")[2]] if "=" in arg else []
+        if not option:
+            values.append(arg)
+        for value in values:
+            # ``tests/test_a.py::test_b`` and ``file.py:12`` open the file.
+            for name in {value, value.split(":")[0]} - {""}:
+                resolved = _resolve_in_root(Path(name), root, cwd)
+                if resolved is None or _may_hold_credentials(resolved, root):
+                    return False
+    return True
+
+
+# ----------------------------------------------------------------- git reads
+
+_GIT_FLAGS = re.compile(
+    r"""-[sbpwz] | -sb | -\d+ | -n\d* | -U\d+ | --
+    | --(?:short|branch|porcelain(?:=v?[12])?|stat|shortstat|numstat|oneline|cached
+    | staged|name-only|name-status|graph|decorate|all|patch|no-color|no-ext-diff
+    | no-textconv|summary|reverse|merges|no-merges|word-diff|ignore-all-space
+    | max-count=\d+|unified=\d+|abbrev-commit)""",
+    re.VERBOSE,
+)
+# Repository settings that cannot start a program or lead elsewhere. Everything
+# else (core.fsmonitor, core.pager, diff.*.textconv, filter.*, include.path,
+# core.worktree, alias.*, gpg.*, a promisor remote, …) means asking.
+_GIT_HARMLESS = re.compile(
+    r"""core\.(?:repositoryformatversion|filemode|bare|logallrefupdates|ignorecase
+    | precomposeunicode|symlinks|autocrlf|eol|quotepath|abbrev)
+    | user\.(?:name|email) | init\.defaultbranch | pull\.(?:rebase|ff)
+    | push\.(?:default|autosetupremote) | gc\.\w+
+    | remote\..+\.(?:url|fetch|pushurl|gh-resolved|tagopt|prune)
+    | branch\..+\.(?:remote|merge|rebase|vscode-merge-base|gh-merge-base)""",
+    re.VERBOSE | re.IGNORECASE,
+)
+
+
+def _git_only_reads(words: list[str], root: Path, cwd: Path) -> bool:
+    args = words[1:]
+    if args[:1] == ["--no-pager"]:
+        args = args[1:]
+    if not args or args[0] not in ("status", "diff", "log"):
+        return False
+    operands = []
+    for arg in args[1:]:
+        if arg.startswith("-"):
+            if not _GIT_FLAGS.fullmatch(arg):
+                return False
+        elif ":" in arg:  # ``HEAD:.env``
+            return False
+        else:
+            operands.append(arg)
+    return _stays_inside(operands, root, cwd) and _git_runs_nothing_else(cwd)
+
+
+def _git_runs_nothing_else(cwd: Path) -> bool:
+    """Whether no setting of this repository can make a read run a program."""
+    git = shutil.which("git")
+    if git is None or not Path(git).is_absolute():
+        return False
+    # cmd.exe looks in the current folder first.
+    if os.name == "nt" and any(p.stem.lower() == "git" for p in cwd.iterdir()):
+        return False
+
+    def ask(*args: str) -> str | None:
+        done = subprocess.run(
+            [git, *args],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            stdin=subprocess.DEVNULL,
+            timeout=2,
+            check=False,
+        )
+        return done.stdout if done.returncode == 0 else None
+
+    # Neither command runs hooks, pagers or filters.
+    dirs = ask("rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir")
+    config = ask("config", "--list", "--show-scope", "--name-only", "-z")
+    if dirs is None or config is None:
+        return False
+    fields = config.split("\0")[:-1]
+    if len(fields) % 2:
+        return False
+    for scope, key in zip(fields[::2], fields[1::2], strict=True):
+        # The user's own settings are theirs; the project can't write them.
+        if scope in ("system", "global"):
+            continue
+        if not _GIT_HARMLESS.fullmatch(key):
+            return False
+    for line in dirs.splitlines():
+        git_dir = Path(line)
+        # Reading refreshes the index, which runs this hook. Submodules have
+        # settings of their own.
+        if (git_dir / "hooks" / "post-index-change").exists():
+            return False
+        if (git_dir / "modules").exists():
+            return False
+    # The same for a repository inside this one that is recorded as a submodule.
+    index = ask("ls-files", "--stage", "--full-name", ":/")
+    return index is not None and not re.search(r"^160000 ", index, re.MULTILINE)
