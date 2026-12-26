@@ -303,6 +303,44 @@ def test_server_stop_while_generating_on_another_branch(client, tmp_path, woken)
         release.set()
 
 
+def test_server_stop_dates_each_branch_by_its_own_session(client, tmp_path):
+    """A session that woke later on another branch does not move this cutoff."""
+    from gptme.server.session_models import SessionManager
+
+    url = f"/api/v2/conversations/test-stop-two-sessions-{time.time_ns()}"
+    response = client.put(
+        url,
+        json={
+            "prompt": "none",
+            "config": {"chat": {"model": "mock/echo"}},
+            "messages": [{"role": "user", "content": "delegate it"}],
+        },
+    )
+    body = {"session_id": response.get_json()["session_id"]}
+    session = SessionManager.get_session(body["session_id"])
+    assert session is not None
+    conversation_id = url.rsplit("/", 1)[1]
+    logdir = LogManager.load(conversation_id, lock=False).logdir
+    (logdir / "branches").mkdir(exist_ok=True)
+    (logdir / "branches" / "other.jsonl").write_bytes(
+        (logdir / "conversation.jsonl").read_bytes()
+    )
+    release = threading.Event()
+    child = _add_child(tmp_path, "b", release, logdir, parent_branch="other")
+    session.generating = True
+    session.generating_branch = "other"
+    session.woken_at = child.started_at - 1  # before the child started
+    sibling = SessionManager.create_session(conversation_id)
+    sibling.generating = True
+    sibling.generating_branch = "main"
+    sibling.woken_at = child.started_at + 60  # a later wake on another branch
+    try:
+        assert client.post(f"{url}/interrupt", json=body).status_code == 200
+        assert _wait_for(lambda: child.status().status == "cancelled", 5)
+    finally:
+        release.set()
+
+
 def test_cancel_reaches_a_subprocess_that_is_just_starting(tmp_path):
     """The launcher reads the event under the lock when it publishes the process."""
     release = threading.Event()
