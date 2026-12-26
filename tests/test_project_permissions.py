@@ -32,6 +32,8 @@ def ws(tmp_path, monkeypatch) -> Path:
     (tmp_path / "outside.py").write_text("private\n")
     (root / "link").symlink_to(tmp_path)
     (root / "alias.py").symlink_to(tmp_path / "outside.py")
+    (root / "sub" / "deep").mkdir(parents=True)
+    (root / "inner").symlink_to(root / "sub" / "deep")
     # As on a server: the project is not the folder of the process.
     monkeypatch.setattr("gptme.util.workspace.get_workspace_cwd", lambda: str(root))
     return root
@@ -71,6 +73,10 @@ def test_asked_once_then_never_again(ws, command, rule):
 
 
 EVERYTHING = (
+    ("mypy",),
+    ("pylint",),
+    ("go", "build"),
+    ("npm", "run", "build"),
     ("pytest",),
     ("ruff",),
     ("make", "lint"),
@@ -131,8 +137,31 @@ EVERYTHING = (
         "go test -toolexec=./run.sh",
         "pytest --basetemp=tests",
         "npm test --script-shell=./run.sh",
+        "pylint --init-hook 'import os' a.py",
+        "mypy --python-executable=./run.sh a.py",
+        "cargo test --config 'build.rustc-wrapper=1'",
+        "go build '-ldflags=-extld=./run.sh'",
+        "npm run build --script-she=./run.sh",
+        "npm run-script deploy",
+        "pytest @a.py",
+        "pytest --pastebin=all",
+        "pytest -o addopts=--basetemp=/tmp/x test_a.py",
+        "pytest --override-ini=log_file=/tmp/x",
+        "ruff check --config 'cache-dir=1' a.py",
+        "python3 test_a.py --a=b=/etc/x",
+        "python3 test_a.py 'x=\"/etc/x\"'",
+        # a line break or an odd blank around a redirection
+        "pytest\n2>&1 bash run.sh",
+        "git status\n2>&1 bash run.sh",
+        "git log\n2>/dev/null rm a.py",
+        "pytest 2>\u00a0/dev/null",
+        "pytest\u00a02>/dev/null",
+        "pytest 2>&1\u00a0x",
         # out of the folder
         "cd .. && pytest",
+        "cd inner/.. && pytest",
+        "cd link/.. && pytest",
+        "pytest inner/../../outside.py",
         "cd link && pytest",
         "pytest && cd ..",
         "pytest ../outside.py",
@@ -172,20 +201,24 @@ def test_still_asks_although_much_is_allowed(ws, command):
         "python3 -c 1",
         "bash -c ls",
         "pytest && rm a.py",
-        "mytool --flag destroy",
+        "mytool",
+        "mytool plan",
+        "npm --version",
+        "npm run-script deploy",
+        "uv pip install x",
+        "cargo publish",
+        "perl5.38-x86_64-linux-gnu a.py",
+        "nodejs --eval=1",
+        "flock a.py touch m",
+        "taskset 1 touch m",
+        "sqlite3 d.db '.shell touch m'",
+        "python3 -m coverage run a.py",
+        "pushd tests",
     ],
 )
 def test_never_offered(ws, command):
     verdict = shell(ws, command)
     assert verdict == pp.Verdict()
-
-
-def test_a_subcommand_is_part_of_the_rule(ws):
-    allow(ws, ("mytool", "plan"))
-    assert shell(ws, "mytool plan").reason
-    assert shell(ws, "mytool destroy").reason is None
-    offer = shell(ws, "mytool wipe").offer
-    assert offer is not None and offer.rules == (("mytool", "wipe"),)
 
 
 # ------------------------------------------------------------------- files
@@ -260,6 +293,7 @@ def repo(ws) -> Path:
     git(ws, "remote", "add", "origin", "https://example.com/x.git")
     git(ws, "add", "a.py")
     git(ws, "commit", "-qm", "x")
+    git(ws, "commit", "-qm", "y", "--allow-empty")
     return ws
 
 
@@ -294,6 +328,11 @@ def test_git_reads_do_not_ask(repo, command):
         "git diff HEAD:.env HEAD:a.py",
         "git log --show-signature",
         "git log > a.py",
+        "git log -p",
+        "git log -U3",
+        "git status\n2>&1 bash run.sh",
+        "git status 2>\u00a0/dev/null",
+        "cd inner/.. && git status",
     ],
 )
 def test_other_git_calls_ask(repo, command):
@@ -331,13 +370,48 @@ def test_git_asks_with_an_index_hook_or_a_repository_inside(repo):
     assert shell(repo, "git status") == pp.Verdict()
     hook.unlink()
     assert shell(repo, "git status").reason
-    inner = repo / "inner"
+    inner = repo / "nested"
     inner.mkdir()
     git(inner, "init", "-q")
     git(inner, "-c", "user.name=a", "-c", "user.email=a@example.com", "commit",
         "-qm", "x", "--allow-empty")  # fmt: skip
-    git(repo, "add", "inner")
+    git(repo, "add", "nested")
     assert shell(repo, "git status") == pp.Verdict()
+
+
+def test_git_asks_if_the_repository_is_somebody_elses(repo, tmp_path):
+    private = tmp_path / "private"
+    private.mkdir()
+    git(private, "init", "-q")
+    (repo / ".git").rename(tmp_path / "own")
+    (repo / ".git").write_text(f"gitdir: {private / '.git'}\n")
+    assert shell(repo, "git log") == pp.Verdict()
+    (repo / ".git").unlink()
+    (repo / ".git").symlink_to(private / ".git")
+    assert shell(repo, "git log") == pp.Verdict()
+    (repo / ".git").unlink()
+    (tmp_path / "own").rename(repo / ".git")
+    assert shell(repo, "git log").reason
+    (repo / ".git" / "refs").rename(tmp_path / "refs")
+    (repo / ".git" / "refs").symlink_to(tmp_path / "refs")
+    assert shell(repo, "git log") == pp.Verdict()
+
+
+def test_git_reads_in_a_linked_worktree_and_a_subfolder(repo, tmp_path):
+    tree = tmp_path / "tree"
+    git(repo, "worktree", "add", "-q", str(tree))
+    assert shell(tree, "git status").reason
+    assert pp.assess(
+        ToolUse("shell", [], "git status"), repo / "tests", repo / "tests"
+    ).reason
+
+
+def test_git_diff_asks_before_it_shows_a_secret(repo):
+    (repo / ".env").write_text("KEY=1\n")
+    git(repo, "add", "-f", ".env")
+    assert shell(repo, "git status").reason
+    assert shell(repo, "git diff --cached --stat").reason is None
+    assert shell(repo, "git diff").reason
 
 
 # ----------------------------------------------------------------- storage

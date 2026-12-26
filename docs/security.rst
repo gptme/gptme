@@ -121,9 +121,11 @@ what you allowed and removes it. The server follows the same list.
 
 A rule names one program and what it does: ``pytest``, ``npm run build``,
 ``python3 test_pages.py``. Each part of a chain has to be allowed by itself.
-Commands that reach outside the folder, delete, install, publish or go to the
-network are asked every time. Plain ``git status``, ``git diff`` and ``git log``
-don't ask unless the repository's own settings could start another program.
+Only test runners, linters, formatters and build tools gptme knows can be
+remembered, with options it knows to be harmless; everything else is asked about
+every time, as is whatever names a path outside the folder. Plain ``git status``,
+``git diff`` and ``git log`` don't ask unless the repository's own settings could
+start another program or a file with secrets would be shown.
 
 The list is kept in gptme's state directory, never in the project, so a repository
 cannot bring its own. An allowed program runs the project's code, including code
