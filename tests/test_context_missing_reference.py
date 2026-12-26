@@ -1,5 +1,6 @@
 """An ``@file`` that matches no file must not pass in silence."""
 
+import errno
 import logging
 from pathlib import Path
 from unittest.mock import Mock
@@ -65,6 +66,18 @@ def test_an_unreadable_file_is_not_called_missing(
 
 
 def test_a_wildcard_says_what_to_do(caplog: pytest.LogCaptureFixture):
+    _, warnings = _warnings("what do I pay? @*.pdf", caplog)
+
+    assert warnings.startswith("Not attached, no such file: @*.pdf (wildcards")
+
+
+def test_a_wildcard_says_what_to_do_on_windows(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    # What stat() raises there for a name with "*" in it (WinError 123)
+    invalid_name = OSError(errno.EINVAL, "The filename syntax is incorrect")
+    monkeypatch.setattr(Path, "stat", Mock(side_effect=invalid_name))
+
     _, warnings = _warnings("what do I pay? @*.pdf", caplog)
 
     assert warnings.startswith("Not attached, no such file: @*.pdf (wildcards")

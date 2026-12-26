@@ -1344,10 +1344,13 @@ def _iter_discovered_paths(
             return
         try:
             _prompt_file_path(name).stat()
-        except (FileNotFoundError, NotADirectoryError):
-            missing.append(name)
-        except (OSError, RuntimeError, ValueError):
-            pass  # may well exist: not readable from here
+        except OSError as e:
+            # EINVAL: Windows allows no file name with "*" or "?" in it.
+            # Anything else may well exist and is only unreadable from here.
+            if e.errno in (errno.ENOENT, errno.ENOTDIR, errno.EINVAL):
+                missing.append(name)
+        except (RuntimeError, ValueError):
+            pass
 
     # First find backtick-wrapped content
     for match in re.finditer(r"`([^`]+)`", content_no_xml):
