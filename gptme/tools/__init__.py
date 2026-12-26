@@ -676,16 +676,22 @@ def resolve_tool_allowlist_spec(
             )
         resolved = [tool for tool in default_tools if tool not in excluded_tools]
         # A saved ``-a,+b`` also adds ``b``, as ``+b`` does to the defaults.
-        resolved += [
-            tool for tool in relative_spec_additions(spec) if tool not in resolved
-        ]
+        additional_tools = list(relative_spec_additions(spec))
+        resolved += [tool for tool in additional_tools if tool not in resolved]
         if interactive:
             extra = [
                 tool
                 for tool in interactive_default_tools(resolved, include_mcp=include_mcp)
                 if tool not in excluded_tools
             ]
-            implicit_watch = "watch" in extra
+            # As in the ``+`` branch: a glob or hint added next to the
+            # exclusions can select watch without spelling its name.
+            explicit_watch = any(
+                tool.name == "watch"
+                and tool_matches_allowlist(tool.name, additional_tools, tool.hints)
+                for tool in get_available_tools(include_mcp=include_mcp)
+            )
+            implicit_watch = "watch" in extra and not explicit_watch
             resolved += extra
         return resolved, implicit_watch
     if spec == "":
