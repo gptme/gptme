@@ -1,5 +1,6 @@
 """Tests for the unseen_overwrite hook."""
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -71,12 +72,16 @@ def git(*args: str) -> None:
 
 
 @pytest.mark.parametrize("state", ["untracked", "modified", "committed"])
-def test_gptmes_own_list_of_changes_is_not_a_mention(existing, state):
+def test_gptmes_own_list_of_changes_is_not_a_mention(existing, state, monkeypatch):
     """Without git's help an untracked file is gone for good."""
+    for name in [name for name in os.environ if name.startswith("GIT_")]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     git("init", "-q")
     if state != "untracked":
         git("add", "test_pages.py")
-        git("-c", "core.hooksPath=/dev/null", "commit", "-qm", "x")
+        git("commit", "-qm", "x")
     if state == "modified":
         existing.write_text("changed\n")
     (existing.parent / "other.py").write_text("1\n")
