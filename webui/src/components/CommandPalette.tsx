@@ -60,7 +60,10 @@ interface CopyTrajectoryOptions {
 export function CommandPalette() {
   const [open, setOpenState] = useState(false);
   const [search, setSearch] = useState('');
-  const [conversationResults, setConversationResults] = useState<ConversationSummary[]>([]);
+  const [conversationSearch, setConversationSearch] = useState<{
+    query: string;
+    results: ConversationSummary[];
+  }>({ query: '', results: [] });
   const [isSearching, setIsSearching] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
@@ -121,13 +124,15 @@ export function CommandPalette() {
   }, [navigate, setOpen]);
 
   const textSearch = useTextSearch(open ? search : '');
-  const titleResults = withoutTextHits(conversationResults, textSearch);
+  const currentConversationResults =
+    conversationSearch.query === search ? conversationSearch.results : [];
+  const titleResults = withoutTextHits(currentConversationResults, textSearch);
 
   // Reset search when closing
   useEffect(() => {
     if (!open) {
       setSearch('');
-      setConversationResults([]);
+      setConversationSearch({ query: '', results: [] });
       setIsSearching(false);
     }
   }, [open]);
@@ -139,7 +144,7 @@ export function CommandPalette() {
     }
 
     if (!search || search.length < 2) {
-      setConversationResults([]);
+      setConversationSearch({ query: '', results: [] });
       setIsSearching(false);
       return;
     }
@@ -151,11 +156,11 @@ export function CommandPalette() {
       try {
         const results = await api.searchConversations(currentSearch, 10);
         if (!cancelled) {
-          setConversationResults(results);
+          setConversationSearch({ query: currentSearch, results });
         }
       } catch {
         if (!cancelled) {
-          setConversationResults([]);
+          setConversationSearch({ query: currentSearch, results: [] });
         }
       } finally {
         if (!cancelled) {

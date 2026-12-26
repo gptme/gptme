@@ -14,8 +14,21 @@ export function withoutTextHits(
   conversations: ConversationSummary[],
   { hits }: Pick<TextSearch, 'hits'>
 ): ConversationSummary[] {
-  const found = new Set(hits.map((hit) => hit.id));
-  return conversations.filter(({ id }) => !found.has(id));
+  if (!hits.length) return conversations;
+  const foundById = new Map<string, Set<string | undefined>>();
+  for (const hit of hits) {
+    let servers = foundById.get(hit.id);
+    if (!servers) {
+      servers = new Set();
+      foundById.set(hit.id, servers);
+    }
+    servers.add(hit.serverId);
+  }
+  return conversations.filter((conv) => {
+    const servers = foundById.get(conv.id);
+    if (!servers) return true;
+    return conv.serverId !== undefined && !servers.has(undefined) && !servers.has(conv.serverId);
+  });
 }
 
 /** The conversation, and the line around the word. */
