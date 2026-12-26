@@ -500,6 +500,30 @@ class TestSystemdManager:
         assert status is not None
         assert status.running is running
 
+    @pytest.mark.parametrize(
+        ("service_end", "expected"),
+        [("Sat 15:42", "Sat 15:42"), ("", "Fri 06:00")],
+        ids=["run by hand", "after a reboot"],
+    )
+    def test_status_last_run(self, manager, service_end, expected):
+        known = {
+            "service": {"ExecMainExitTimestamp": service_end},
+            "timer": {"LastTriggerUSec": "Fri 06:00"},
+        }
+
+        def show(command, unit, *args):
+            """Like systemctl: says nothing about a property it doesn't know."""
+            asked = args[0].removeprefix("--property=").split(",") if args else []
+            props = known[unit.rsplit(".", 1)[1]]
+            lines = [f"{key}={props[key]}" for key in asked if key in props]
+            return MagicMock(returncode=0, stdout="\n".join(lines))
+
+        with patch.object(manager, "_run_systemctl", side_effect=show):
+            status = manager.status("test")
+
+        assert status is not None
+        assert status.last_run == expected
+
     def test_uninstall_removes_files(self, manager, tmp_path):
         """Test that uninstall removes service and timer files."""
         # Create fake files
