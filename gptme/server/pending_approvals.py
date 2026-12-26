@@ -220,13 +220,14 @@ def _waiting_reply(
     return messages[index]
 
 
-def drop_if_answered_elsewhere(
+def refused_after_terminal(
     conversation_id: str, session: ConversationSession, tool: ToolExecution
-) -> bool:
-    """Drop a waiting call that a terminal has answered; return whether it did.
+) -> str | None:
+    """Why a click must not answer a call that a terminal had open, if so.
 
-    Only a terminal that got in before the server's hold can do that. Without
-    this, a click after it closed would run the same command a second time.
+    Only a terminal that got in before the server's hold can have answered it.
+    Without this, a click after it closed would run the same command a second
+    time. An answered call is dropped.
     """
     source = tool.tooluse._source_content
     if (
@@ -234,7 +235,12 @@ def drop_if_answered_elsewhere(
         or tool.assistant_msg_timestamp is None
         or source is None
     ):
-        return False
+        return None
+    # Own the conversation before reading the log: a terminal that still has it
+    # could write the result just after.
+    _sync_hold(conversation_id, True)
+    if conversation_id not in _holds:
+        return "This conversation is open in another gptme process. Close it there and try again."
     messages = LogManager.load(
         conversation_id, branch=tool.branch, lock=False
     ).log.messages
@@ -252,10 +258,10 @@ def drop_if_answered_elsewhere(
     if reply and (
         call_id or all(m.timestamp.astimezone() <= tool.registered_at for m in messages)
     ):
-        return False
+        return None
     session.pending_tools.pop(tool.tool_id, None)
     save_pending_approvals(conversation_id)
-    return True
+    return "This call was already answered in another gptme process."
 
 
 def _restore_call(

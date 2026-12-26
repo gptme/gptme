@@ -489,6 +489,37 @@ def test_a_call_answered_in_a_terminal_is_not_run_again(
         assert conversation_id not in pending_approvals._opened_elsewhere
 
 
+def test_the_log_is_read_only_once_the_terminal_is_gone(client, monkeypatch):
+    """A terminal that is still open could write its result after the check."""
+    from gptme.dirs import get_logs_dir
+    from gptme.server import pending_approvals
+
+    conversation_id = _waiting(client)
+    connected = _connect(client, conversation_id)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")  # it turns the log lock off
+    pending_approvals._holds.pop(conversation_id).close()
+    held = []
+    load = LogManager.load
+
+    def spy(*args, **kwargs):
+        held.append(conversation_id in pending_approvals._holds)
+        return load(*args, **kwargs)
+
+    tool_id = connected["pending_tools"][0]["tool_id"]
+    with patch("gptme.server.pending_approvals.LogManager.load", side_effect=spy):
+        with other_process(get_logs_dir() / conversation_id):
+            with SessionManager.conversation_lock(conversation_id):
+                pending_approvals.save_pending_approvals(conversation_id)
+            response, ran = _run(client, conversation_id, connected, tool_id)
+            assert response.status_code == 409
+            assert "Close it there" in response.json["error"]
+            assert not ran
+            assert not held
+        response, ran = _run(client, conversation_id, connected, tool_id)
+    assert response.status_code == 200, response.json
+    assert held[0]
+
+
 @pytest.mark.parametrize("answered", [True, False])
 def test_a_markdown_call_run_in_a_terminal_is_not_run_again(
     client, monkeypatch, answered
