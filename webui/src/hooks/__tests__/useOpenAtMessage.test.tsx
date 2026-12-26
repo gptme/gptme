@@ -14,7 +14,16 @@ const frames = () => act(async () => void (await jest.advanceTimersByTimeAsync(5
 describe('useOpenAtMessage', () => {
   const open = jest.fn();
   const loadOlder = jest.fn().mockResolvedValue(undefined);
-  const base = { conversationId: 'lisbon', messageCount: 0, logOffset: 0, loadOlder, open };
+  const showMain = jest.fn();
+  const base = {
+    conversationId: 'lisbon',
+    branch: 'main',
+    showMain,
+    messageCount: 0,
+    logOffset: 0,
+    loadOlder,
+    open,
+  };
 
   beforeEach(() => {
     jest.useFakeTimers();
@@ -55,6 +64,18 @@ describe('useOpenAtMessage', () => {
     await frames();
     expect(loadOlder).toHaveBeenCalledTimes(2);
     expect(open).not.toHaveBeenCalled();
+  });
+
+  it('shows main before it opens a place, which the search found in the log of main', async () => {
+    const { rerender } = renderHook((props) => useOpenAtMessage(props), {
+      initialProps: { ...base, branch: 'backup-1', messageCount: 5 },
+    });
+    await frames();
+    expect(showMain).toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+    rerender({ ...base, branch: 'main', messageCount: 5 });
+    await frames();
+    expect(open).toHaveBeenCalledWith(openAt);
   });
 
   it('ignores a place in another conversation', async () => {

@@ -9,6 +9,9 @@ const MAX_LOADS = 2;
 
 interface Args {
   conversationId: string;
+  /** The branch on show: a hit's position is in the log of main. */
+  branch: string;
+  showMain: () => void;
   /** Messages in the loaded window; 0 while the conversation loads. */
   messageCount: number;
   /** Absolute index of the first loaded message. */
@@ -21,6 +24,8 @@ interface Args {
 /** Stand at the message that a text search found, once per navigation. */
 export function useOpenAtMessage({
   conversationId,
+  branch,
+  showMain,
   messageCount,
   logOffset,
   loadOlder,
@@ -39,11 +44,16 @@ export function useOpenAtMessage({
     const { pathname, search, hash, state } = location;
     navigate({ pathname, search, hash }, { replace: true, state: { ...state, openAt: undefined } });
   };
-  const callbacksRef = useRef({ loadOlder, open, forget });
-  callbacksRef.current = { loadOlder, open, forget };
+  const callbacksRef = useRef({ loadOlder, open, forget, showMain });
+  callbacksRef.current = { loadOlder, open, forget, showMain };
 
   useEffect(() => {
     if (!openAt || messageCount === 0 || openedRef.current === openAt.id) return;
+    // The search read the log of main; on a backup branch the index is another message.
+    if (branch !== 'main') {
+      callbacksRef.current.showMain();
+      return;
+    }
     if (openAt.messageIndex < logOffset) {
       const key = `${openAt.id}:${logOffset}`;
       if (loadsRef.current.key !== key) loadsRef.current = { key, count: 0 };
@@ -65,7 +75,7 @@ export function useOpenAtMessage({
     });
     // Not cancelled when a message arrives in between: only leaving ends it.
     cancelRef.current = () => cancelAnimationFrame(frame);
-  }, [openAt, messageCount, logOffset, loadsEnded]);
+  }, [openAt, branch, messageCount, logOffset, loadsEnded]);
 
   useEffect(
     () => () => {

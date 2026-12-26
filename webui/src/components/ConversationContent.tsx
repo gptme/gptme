@@ -430,6 +430,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // a React re-render and the virtualizer map gets fresh values.
   const expandedGroups = use$(expandedGroups$);
   const logOffsetValue = use$(() => conversation$?.logOffset?.get() ?? 0);
+  const currentBranchValue = use$(() => conversation$?.currentBranch?.get() ?? 'main');
   const stepRolesValue = use$(stepRoles$);
   const selectedStepValue = use$(selectedStep$);
   const stepPanelVisible = use$(
@@ -1151,6 +1152,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
 
   useOpenAtMessage({
     conversationId,
+    branch: currentBranchValue,
+    showMain: () => switchBranch('main'),
     messageCount,
     logOffset: logOffsetValue,
     loadOlder: loadOlderMessages,
