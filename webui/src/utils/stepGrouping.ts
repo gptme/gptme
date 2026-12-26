@@ -129,6 +129,18 @@ function extractToolSteps(content: string, knownCallIds?: ReadonlySet<string>): 
     .map(({ position: _position, ...step }) => step);
 }
 
+/** A failed model request the server saved (e.g. 402), as opposed to a tool's own error. */
+function isRequestError(message: Message): boolean {
+  return (
+    message.role === 'system' &&
+    message.content.startsWith('Error') &&
+    !message.call_id &&
+    message.metadata?.tool_call == null &&
+    !message.metadata?.tool &&
+    !message.metadata?.tool_status
+  );
+}
+
 /**
  * Build a per-index lookup of step roles from a flat message array.
  *
@@ -169,6 +181,15 @@ export function buildStepRoles(
     for (let k = i + 1; k < j; k++) {
       if (!isHidden(k)) {
         visibleIndices.push(k);
+      }
+    }
+
+    // A request error that ends the turn is its outcome, not a step: leave it out of
+    // the group, or a reloaded job that failed looks like one that finished. An error
+    // right after the prompt has no work before it; the prompt shows that one itself.
+    if (visibleIndices.some((idx) => messages[idx].role === 'assistant')) {
+      while (isRequestError(messages[visibleIndices[visibleIndices.length - 1]])) {
+        visibleIndices.pop();
       }
     }
 

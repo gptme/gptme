@@ -586,3 +586,44 @@ describe('groupMemberIndices', () => {
     expect(groupMemberIndices(roles.entries())).toEqual({ 1: [1, 2] });
   });
 });
+
+describe('a request error that ends the turn', () => {
+  const refusal = msg('system', 'Error: Payment required — no credits left.');
+  const call: Message = { ...msg('assistant', '@shell(c1): {"command":"make"}') };
+  const result: Message = { ...msg('system', 'Ran command: `make`'), call_id: 'c1' };
+  const build = (messages: Message[]) => buildStepRoles(messages, () => false);
+
+  it('stays visible below the steps that ran before it', () => {
+    const roles = build([msg('user', 'go'), call, result, call, result, refusal]);
+    expect(roles.get(1)).toMatchObject({ type: 'group-start', count: 2 });
+    expect(roles.get(4)).toMatchObject({ type: 'tool-result' });
+    expect(roles.has(5)).toBe(false);
+  });
+
+  it('keeps every error of retries that failed too', () => {
+    const roles = build([msg('user', 'go'), call, result, refusal, refusal]);
+    expect(roles.has(3)).toBe(false);
+    expect(roles.has(4)).toBe(false);
+  });
+
+  it('is a step again once a retry went on', () => {
+    const roles = build([msg('user', 'go'), call, result, refusal, msg('assistant', 'done')]);
+    expect(roles.get(3)).toMatchObject({ groupId: 1 });
+    expect(roles.get(4)).toEqual({ type: 'response' });
+  });
+
+  it("does not take a tool's own error for it", () => {
+    for (const toolError of [
+      { ...msg('system', 'Error: no such file'), call_id: 'c1' },
+      { ...msg('system', 'Error: no such file'), metadata: { tool_call: 0 } },
+    ] as Message[]) {
+      const roles = build([msg('user', 'go'), call, toolError]);
+      expect(roles.get(2)).toMatchObject({ type: 'tool-result', groupId: 1 });
+    }
+  });
+
+  it('leaves an error right after the prompt to the prompt', () => {
+    const roles = build([msg('user', 'go'), refusal]);
+    expect(roles.get(1)).toMatchObject({ type: 'group-start', count: 1 });
+  });
+});
