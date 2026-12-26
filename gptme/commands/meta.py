@@ -40,6 +40,7 @@ Actions = Literal[
     "plugin",
     "setup",
     "doctor",
+    "permissions",
     "restart",
     "help",
     "exit",
@@ -70,6 +71,7 @@ action_descriptions: dict[Actions, str] = {
     "clear": "Clear the terminal screen",
     "setup": "Setup gptme with completions and configuration",
     "doctor": "Run system diagnostics",
+    "permissions": "List or remove what this project may do without asking",
     "restart": "Restart gptme, or switch interface: /restart [cli|tui|web]",
     "help": "Show this help message",
     "exit": "Exit the program",
@@ -107,6 +109,35 @@ def cmd_doctor(ctx: CommandContext) -> None:
     # gptme's options, and its sys.exit() would end the chat. The returned
     # exit code is the health result; Ctrl+C reaches the chat loop as usual.
     doctor()
+
+
+@command("permissions")
+def cmd_permissions(ctx: CommandContext) -> None:
+    """List what this project may do without asking, or remove some of it."""
+    from ..hooks.project_permissions import describe, forget, load, session_root
+
+    root = session_root()
+    entries = describe(load(root))
+    if not entries:
+        print(f"Nothing is allowed without asking in {root}.")
+        return
+    if ctx.args and ctx.args[0] == "remove":
+        choice = ctx.args[1] if len(ctx.args) == 2 else ""
+        if choice == "all":
+            chosen = entries
+        elif choice.isdecimal() and 0 < int(choice) <= len(entries):
+            chosen = [entries[int(choice) - 1]]
+        else:
+            print("Usage: /permissions remove <number>|all")
+            return
+        for entry, label in chosen:
+            forget(root, entry)
+            print(f"gptme asks again before it may {label}.")
+        return
+    print(f"Allowed without asking in {root}:")
+    for number, (_, label) in enumerate(entries, 1):
+        print(f"  {number}. {label}")
+    print("Remove one with /permissions remove <number>, or all of them with all.")
 
 
 @command("help")

@@ -28,6 +28,7 @@ from .confirm import (
 from .confirm import (
     set_auto_confirm as _set_auto_confirm,
 )
+from .project_permissions import Offer, assess, remember, session_root
 
 if TYPE_CHECKING:
     from ..tools.base import ToolUse
@@ -101,6 +102,15 @@ def cli_confirm_hook(
             console.log(message)
         return ConfirmationResult.confirm()
 
+    # What the user no longer wants to be asked about in this project
+    from ..util.workspace import current_workspace
+
+    root = session_root()
+    verdict = assess(tool_use, root, current_workspace(), command=preview)
+    if verdict.reason:
+        return ConfirmationResult.confirm()
+    offer = verdict.offer
+
     # Build the confirmation prompt
     # Notify out-of-band sinks that the agent is about to block on the human.
     from .types import emit_turn_blocked
@@ -119,6 +129,13 @@ def cli_confirm_hook(
         choicestr += "/c"
     if editable:
         choicestr += "/e"
+    if offer:
+        choicestr += "/p"
+        Console().print(
+            f"p = yes, and don't ask again for {offer.label} in this project",
+            markup=False,
+            highlight=False,
+        )
     choicestr += "/a/?]" if tool_use.confirmation_default else "/?]"
 
     question = tool_use.confirmation_question or f"Execute {tool_use.tool}?"
@@ -131,7 +148,9 @@ def cli_confirm_hook(
         while True:
             answer = prompt_alert(prompt)
             # Editing still waits on the user; keep the permission scope active.
-            result = _handle_response(answer, content, editable, copiable, tool_use)
+            result = _handle_response(
+                answer, content, editable, copiable, tool_use, offer, root
+            )
             if result is not None:
                 return result
             flush_stdin()
@@ -143,6 +162,8 @@ def _handle_response(
     editable: bool,
     copiable: bool,
     tool_use: "ToolUse",
+    offer: Offer | None = None,
+    root: Path | None = None,
 ) -> ConfirmationResult | None:
     """Handle user response to confirmation prompt.
 
@@ -177,10 +198,23 @@ def _handle_response(
             _set_auto_confirm(None)  # Infinite auto-confirm
         return ConfirmationResult.confirm(human=True)
 
+    # Remember the answer for this project
+    if offer and root and answer == "p":
+        try:
+            remember(root, offer)
+        except OSError as e:
+            print(f"Could not keep this answer ({e}); running it this once.")
+        else:
+            print("Kept for this project. /permissions shows and removes it.")
+        return ConfirmationResult.confirm(human=True)
+
     # Help option
     if answer in ["help", "h", "?"]:
         print_confirmation_help(
-            copiable, editable, default=tool_use.confirmation_default
+            copiable,
+            editable,
+            default=tool_use.confirmation_default,
+            remember=offer.label if offer else None,
         )
         return None
 
