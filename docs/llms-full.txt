@@ -3819,7 +3819,7 @@ This file currently supports a few options:
 
 - ``env``, a dictionary of environment variables to set for this project. These take precedence over global config but are overridden by shell environment variables.
 - ``mcp``, MCP server configuration for this project. See :ref:`mcp` for more information.
-- ``lessons``, extra lesson directories for this project. Relative paths are resolved against the active workspace. The CLI takes the workspace from ``--workspace`` or ``GPTME_WORKSPACE``, defaulting to the directory gptme is started from. The special value ``@log`` uses the chat log's ``workspace`` entry, which may be a symlink to an existing project workspace rather than a separate directory. A new chat uses the resulting path. A resumed chat keeps its saved workspace if the resulting path is the launch directory, including when you pass ``--workspace .``; otherwise it uses the resulting path. ``~`` is not expanded here, and missing directories are skipped silently. A directory outside the workspace is ignored until you approve the project (see :doc:`security`). See :doc:`lessons` for the lesson format. Example:
+- ``lessons``, extra lesson directories for this project. Relative paths are resolved against the active workspace. The CLI takes the workspace from ``--workspace`` or ``GPTME_WORKSPACE``, defaulting to the directory gptme is started from. The special value ``@log`` uses the chat log's ``workspace`` entry, which may be a symlink to an existing project workspace rather than a separate directory. A new chat uses the resulting path. A resumed chat keeps its saved workspace unless you pass ``--workspace`` (``--workspace .`` moves it to the launch directory) or ``GPTME_WORKSPACE`` names another directory. ``~`` is not expanded here, and missing directories are skipped silently. A directory outside the workspace is ignored until you approve the project (see :doc:`security`). See :doc:`lessons` for the lesson format. Example:
 
   .. code-block:: toml
 
@@ -9987,7 +9987,9 @@ a specific one by name::
 
 Conversations are stored in the same format and location as CLI conversations,
 so they can be opened interchangeably: start in the TUI, resume in the CLI
-(``gptme --resume``), or vice versa (``gptme-tui -n <name>``).
+(``gptme --resume``), or vice versa (``gptme-tui -n <name>``). A resumed
+conversation continues in its saved workspace, wherever you start the TUI from;
+pass ``-w .`` to move it to the current directory.
 
 To switch without leaving the conversation, use ``/restart cli`` in the TUI or
 ``/restart tui`` in the CLI. ``/restart web`` opens the conversation in the
@@ -23412,7 +23414,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 389,908 source lines · 598,960 test lines · generated 2026-12-26T13:01:20+00:00
+Profile: **monorepo** · 389,931 source lines · 599,088 test lines · generated 2026-12-26T13:22:37+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23465,8 +23467,8 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 147,123 | 11,786 | 7% | 2026-12-26 |
-| Tools | 69,135 | 0 | 0% | 2026-12-26 |
+| Core | 147,143 | 11,786 | 7% | 2026-12-26 |
+| Tools | 69,138 | 0 | 0% | 2026-12-26 |
 | Web UI | 67,185 | 75,740 | 53% | 2026-12-26 |
 | Eval | 33,468 | 153 | 0% | 2026-12-26 |
 | Server | 33,094 | 0 | 0% | 2026-12-26 |
@@ -23476,7 +23478,7 @@ Counts exclude prose and configuration files.
 | site | 3,437 | 353 | 9% | 2026-12-26 |
 | docs | 731 | 0 | 0% | 2026-12-26 |
 | .github | 88 | 0 | 0% | 2026-12-26 |
-| Tests | 0 | 510,661 | 100% | 2026-12-26 |
+| Tests | 0 | 510,789 | 100% | 2026-12-26 |
 
 # Trend (weekly git samples)
 
@@ -23489,7 +23491,7 @@ Counts exclude prose and configuration files.
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
-| 2026-W52 | c195f52104 | 389,908 | 598,960 | `gptme/server/api_v2.py` (6,722) |
+| 2026-W52 | 752c62375e | 389,931 | 599,088 | `gptme/server/api_v2.py` (6,722) |
 
 
    :parser: myst_parser.parsers.docutils_

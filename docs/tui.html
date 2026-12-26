@@ -721,7 +721,9 @@ a specific one by name:</p>
 </div>
 <p>Conversations are stored in the same format and location as CLI conversations,
 so they can be opened interchangeably: start in the TUI, resume in the CLI
-(<code class="docutils literal notranslate"><span class="pre">gptme</span> <span class="pre">--resume</span></code>), or vice versa (<code class="docutils literal notranslate"><span class="pre">gptme-tui</span> <span class="pre">-n</span> <span class="pre">&lt;name&gt;</span></code>).</p>
+(<code class="docutils literal notranslate"><span class="pre">gptme</span> <span class="pre">--resume</span></code>), or vice versa (<code class="docutils literal notranslate"><span class="pre">gptme-tui</span> <span class="pre">-n</span> <span class="pre">&lt;name&gt;</span></code>). A resumed
+conversation continues in its saved workspace, wherever you start the TUI from;
+pass <code class="docutils literal notranslate"><span class="pre">-w</span> <span class="pre">.</span></code> to move it to the current directory.</p>
 <p>To switch without leaving the conversation, use <code class="docutils literal notranslate"><span class="pre">/restart</span> <span class="pre">cli</span></code> in the TUI or
 <code class="docutils literal notranslate"><span class="pre">/restart</span> <span class="pre">tui</span></code> in the CLI. <code class="docutils literal notranslate"><span class="pre">/restart</span> <span class="pre">web</span></code> opens the conversation in the
 <a class="reference internal" href="webui.html"><span class="doc">web UI</span></a> of a running <code class="docutils literal notranslate"><span class="pre">gptme-server</span></code>
