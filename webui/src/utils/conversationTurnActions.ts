@@ -49,8 +49,9 @@ export class SteerUnconfirmedError extends Error {
   }
 }
 
-/** The last unconfirmed steer of each conversation: the same text sent again is that message. */
-const unconfirmedSteers = new Map<string, { text: string; id: string; forget: () => void }>();
+/** Steers whose answer was lost, by conversation and text: the same text sent again is that message. */
+const unconfirmedSteers = new Map<string, { id: string; forget: () => void }>();
+const steerKey = (conversationId: string, text: string) => `${conversationId}\0${text}`;
 
 /** After this, a message with the same text is taken for a new one. */
 const UNCONFIRMED_STEER_MS = 30 * 60_000;
@@ -62,27 +63,27 @@ function watchUnconfirmedSteer(
   arrived: () => boolean,
   slotAtStart?: { forget: () => void }
 ): Promise<void> {
-  const current = unconfirmedSteers.get(conversationId);
-  // A request that fails late does not displace a message that failed after it started.
+  const key = steerKey(conversationId, text);
+  const current = unconfirmedSteers.get(key);
+  // A request that fails late does not displace a retry that failed after it started.
   const yields = !!current && current !== slotAtStart;
   if (!yields) current?.forget();
   return new Promise((resolve) => {
     let dispose = () => {};
     const entry = {
-      text,
       id,
       forget: () => {
         clearTimeout(timer);
         dispose();
-        // A newer steer may hold the slot by now; leave it alone.
-        if (unconfirmedSteers.get(conversationId) === entry) {
-          unconfirmedSteers.delete(conversationId);
+        // A newer send of this text may hold the slot by now; leave it alone.
+        if (unconfirmedSteers.get(key) === entry) {
+          unconfirmedSteers.delete(key);
         }
       },
     };
     const forget = entry.forget;
     const timer = setTimeout(forget, UNCONFIRMED_STEER_MS);
-    if (!yields) unconfirmedSteers.set(conversationId, entry);
+    if (!yields) unconfirmedSteers.set(key, entry);
     dispose = observe((event) => {
       if (!arrived()) return;
       event.cancel = true; // It may have arrived before the request failed.
@@ -100,9 +101,8 @@ export function conversationTurnActions(api: IApiClient, conversationId: string)
   const steerMessage = async (message: string): Promise<boolean> => {
     // Added first: message_added can arrive before the POST response.
     addPendingSteer(conversationId, message);
-    const earlier = unconfirmedSteers.get(conversationId);
-    const again = earlier?.text === message ? earlier : undefined;
-    const id = again?.id ?? crypto.randomUUID();
+    const earlier = unconfirmedSteers.get(steerKey(conversationId, message));
+    const id = earlier?.id ?? crypto.randomUUID();
     // The server stores the message trimmed. A deleted conversation has no log.
     // Older history loaded later is not this message arriving.
     const start = conversation$?.logOffset.peek() ?? 0;
@@ -116,7 +116,7 @@ export function conversationTurnActions(api: IApiClient, conversationId: string)
     const before = copies();
     try {
       await api.steerConversation(conversationId, message, id);
-      again?.forget();
+      earlier?.forget();
       return true;
     } catch (error) {
       removePendingSteer(conversationId, message);
@@ -125,7 +125,7 @@ export function conversationTurnActions(api: IApiClient, conversationId: string)
         ApiClientError.isApiError(error) &&
         [400, 401, 403, 404, 405, 409].includes(error.status ?? 0)
       ) {
-        again?.forget();
+        earlier?.forget();
         return false;
       }
       const delivered = watchUnconfirmedSteer(
