@@ -179,18 +179,20 @@ _MESSAGE_HEREDOC_RE = re.compile(
     r"(?<=[ \t])(?:-[A-Za-z]*m|--message|--body|-b|--title|-t|--notes|-n)(?:=|[ \t]+)"
     r"(?P<open>\"\$\(cat[ \t]+<<(?P<dash>-?)[ \t]*(?P<q>['\"])(?P<d>\w+)(?P=q)[ \t]*\n)"
 )
+_MESSAGE_CLOSE_RE = re.compile(r"\s*\)\"")
 
 
 # A backslash at the end of a line joins it to the next one, except in a comment
-# (`# note \\`), whose next line is a command of its own.
+# (`# note \`), whose next line is a command of its own.
 _CONTINUATION_RE = re.compile(r"^([^#\n]*(?<!\\))\\\n", re.MULTILINE)
 
 
 def _join_continuations(command: str) -> str:
-    previous = None
-    while previous != command:
-        previous, command = command, _CONTINUATION_RE.sub(r"\1 ", command)
-    return command
+    # In a quoted heredoc body a backslash is literal, so joining `msg \` with
+    # the delimiter line would move the end of the body and hide live code.
+    if "<<" in command:
+        return command
+    return _CONTINUATION_RE.sub(r"\1 ", command)
 
 
 def _inline_message_heredocs(command: str) -> str:
@@ -198,28 +200,34 @@ def _inline_message_heredocs(command: str) -> str:
 
     The usual way to pass a multi-line message is plain data, but the grammar
     has no substitutions, so any pipe elsewhere in the command was refused.
+    Stops at the first one that is not plainly a message; the rest is kept.
     """
-    done, rest = "", command
-    while match := _MESSAGE_HEREDOC_RE.search(rest):
-        start, body = match.start("open"), match.end()
+    done: list[str] = []
+    pos = 0  # always outside quotes: the start, or just after a replaced word
+    owner: set[str] = set()  # words so far of the simple command at ``pos``
+    while match := _MESSAGE_HEREDOC_RE.search(command, pos):
+        before = command[pos : match.start("open")]
+        # Only the simple command that owns the option decides: git/gh, no shell.
+        parts = re.split(r"[\n;&|()]", before.replace("\\\n", " "))
+        words = {w.strip("'\"").rsplit("/", 1)[-1] for w in parts[-1].split()}
+        owner = words if len(parts) > 1 else owner | words
+        if (
+            not _HEREDOC_DATA_CONSUMERS & owner
+            or _HEREDOC_CODE_CONSUMERS & owner
+            or _quote_state_at(before + '"')[-1]
+        ):
+            break
         indent = r"\t*" if match["dash"] else ""
         # The first line that is exactly the delimiter ends the body.
-        end = re.compile(rf"^{indent}{match['d']}$", re.MULTILINE).search(rest, body)
-        close = re.compile(r"\s*\)\"").match(rest, end.end()) if end else None
-        before = done + rest[:start]
-        # Only the simple command that owns the option decides: git/gh, no shell.
-        owner = re.split(r"[\n;&|()]", before.replace("\\\n", " "))[-1]
-        words = {w.strip("'\"").rsplit("/", 1)[-1] for w in owner.split()}
-        if (
-            close
-            and _HEREDOC_DATA_CONSUMERS & words
-            and not _HEREDOC_CODE_CONSUMERS & words
-            and not _quote_state_at(before + '"')[-1]
-        ):
-            done, rest = before + '"message"', rest[close.end() :]
-        else:
-            done, rest = done + rest[:body], rest[body:]
-    return done + rest
+        end = re.compile(rf"^{indent}{match['d']}$", re.MULTILINE).search(
+            command, match.end()
+        )
+        close = _MESSAGE_CLOSE_RE.match(command, end.end()) if end else None
+        if close is None:
+            break
+        done += [before, '"message"']
+        pos = close.end()
+    return "".join(done) + command[pos:]
 
 
 def _without_message_data(command: str) -> str:

@@ -502,6 +502,15 @@ def test_message_heredoc_does_not_make_a_harmless_pipe_unsupported(
         ("pytest \\\n  -q | tail -1 && \\\n  git push", MASKED),
         # A comment does not continue on the next line.
         ("git status # note \\\npytest | tail -1; git push", MASKED),
+        # A backslash in a quoted heredoc body does not join the delimiter line.
+        (
+            "git commit -F - <<'EOF'\nmsg \\\nEOF\npytest | tail && git push\nEOF\n",
+            MASKED,
+        ),
+        (
+            "git commit -m \"$(cat <<'EOF'\nmsg \\\nEOF\n)\"; pytest | tail; git push",
+            MASKED,
+        ),
         # Not message text: a shell runs it, or the shell expands it.
         ("bash -c \"$(cat <<'EOF'\npytest | tail; git push\nEOF\n)\"", UNSUPPORTED),
         ("bash -m \"$(cat <<'EOF'\npytest | tail; git push\nEOF\n)\"", UNSUPPORTED),
@@ -525,11 +534,19 @@ def test_message_heredoc_does_not_hide_a_masked_check(
     assert guard.evaluate(command) == reason
 
 
-def test_many_message_heredocs_stay_fast() -> None:
-    command = "; ".join([f'git commit -m "{_BODY}"'] * 200) + "; git log | head"
+@pytest.mark.parametrize(
+    "command",
+    [
+        "; ".join([f'git commit -m "{_BODY}"'] * 4000) + "; git log | head",
+        "git commit" + f' -m "{_BODY}"' * 4000 + " | head",
+        "git commit -m \"$(cat <<'EOF'\n" * 8000 + "| x",
+    ],
+    ids=["commands", "options", "unterminated"],
+)
+def test_many_message_heredocs_are_inlined_in_linear_time(command: str) -> None:
     start = time.perf_counter()
-    assert guard.evaluate(command) is None
-    assert time.perf_counter() - start < 5
+    guard._inline_message_heredocs(command)
+    assert time.perf_counter() - start < 2
 
 
 # --- Unsupported syntax, but every pipe comes after the last publication ------
