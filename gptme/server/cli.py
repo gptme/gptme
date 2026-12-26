@@ -581,6 +581,35 @@ def show_token():
         click.echo("=" * 60)
 
 
+@main.command("a2a-repair")
+@click.argument("task_id")
+@click.option(
+    "--grant-id",
+    default=None,
+    help="Require this owning grant ID before releasing the reservation.",
+)
+def repair_a2a_reservation(task_id: str, grant_id: str | None):
+    """Release a stuck A2A peer reservation after verifying the task stopped."""
+    from .a2a_reservations import PeerTaskStore
+
+    if not task_id.strip():
+        raise click.ClickException("task_id must not be empty")
+    store = PeerTaskStore(get_logs_dir())
+    try:
+        result = store.repair(task_id, grant_id=grant_id)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if result is None:
+        raise click.ClickException(f"No A2A reservation found for task {task_id}")
+    owner, was_active = result
+    if was_active:
+        click.echo(f"Released A2A reservation for task {task_id} (grant {owner})")
+    else:
+        click.echo(
+            f"A2A reservation for task {task_id} (grant {owner}) is already inactive"
+        )
+
+
 @main.command("openapi")
 @click.option("-o", "--output", default="openapi.json", help="Output file path")
 def generate_openapi(output: str):
