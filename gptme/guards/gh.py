@@ -228,26 +228,33 @@ def _may_compute_gh(text: str) -> bool:
     return False
 
 
-def _may_hide_api_flags(text: str, start: int) -> bool:
-    """Whether an argument of the ``gh api`` call at *start* is only an expansion.
+def _may_hide_api_flags(command: str) -> bool:
+    """Whether an argument of a ``gh api`` call is only an expansion.
 
     ``gh api URL $ARGS`` posts if ``$ARGS`` holds ``-f body=...``. The endpoint and
     the value of an option may be computed: they are not read as flags.
     """
-    end = re.compile(r"[\n;|)]|(?<![<>])&(?!>)").search(text, start)
-    value = False
-    endpoint = False
-    for word in text[start : end.start() if end else len(text)].split():
-        if value:
-            value = False
-        elif redirect := re.match(r"(?:\d*|&)[<>]+&?", word):
-            value = redirect.end() == len(word)  # its target is the next word
-        elif word.startswith("-"):
-            value = word in _API_READ_VALUE_OPTIONS
-        elif word[0] in "$`" and (endpoint or "@" in word):
-            return True
-        else:
-            endpoint = True
+    tokens = tokenize(command)
+    if tokens is None:
+        return True
+    for argv in simple_commands(tokens):
+        value = endpoint = api = False
+        for i, word in enumerate(argv):
+            if not api:
+                api = word == "api" and "gh" in [w.rsplit("/", 1)[-1] for w in argv[:i]]
+                # A quoted script: `bash -c 'gh api ...'`. A substitution reads
+                # as itself, and its command is already in the list.
+                if re.search(r"gh\s+api", word) and word not in (tokenize(word) or []):
+                    if _may_hide_api_flags(word):
+                        return True
+            elif value:
+                value = False
+            elif word.startswith("-"):
+                value = word in _API_READ_VALUE_OPTIONS
+            elif word[:1] in ("$", "`") and (endpoint or "@" in word):
+                return True
+            else:
+                endpoint = True
     return False
 
 
@@ -272,7 +279,7 @@ def _only_reads(command: str) -> bool:
             continue
         if _API_METHOD.search(text) or _API_INPUT.search(text):
             return False
-        if _may_hide_api_flags(text, read.end()):
+        if _may_hide_api_flags(command):
             return False
         # Fields turn a REST call into a POST. A GraphQL call always has them,
         # and only writes when it says "mutation".

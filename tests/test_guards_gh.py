@@ -181,6 +181,9 @@ NOT_ONLY_READS = [
     "gh api repos/o/r/issues/1/comments $(cat args)",
     'gh api "$@"',
     "gh api repos/o/r/issues/1/comments 2>&1 $ARGS",
+    "gh api repos/o/r/issues/1/comments --jq '.[] | .id' $ARGS",
+    "x=$(gh api repos/o/r/issues/1/comments --jq 'map(.id)' $ARGS)",
+    "bash -c 'gh api repos/o/r/issues/1/comments --jq \".[] | .id\" $ARGS'",
 ]
 
 
