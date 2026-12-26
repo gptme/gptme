@@ -1558,6 +1558,41 @@ describe('useConversation', () => {
     expect(step).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['history', 'config'])(
+    'does not connect to a new chat that is deleted after its page was left, while its %s loads',
+    async (loading) => {
+      const id = `left-deleted-${loading}`;
+      initConversation(id, undefined, { needsInitialStep: true });
+      conversations$.get(id)!.isWindowHydrated.set(loading === 'config');
+      let fail!: (error: Error) => void;
+      const load = jest.fn(() => new Promise<never>((_, reject) => (fail = reject)));
+      if (loading === 'config') getChatConfig.mockImplementationOnce(load);
+      else primaryClient.getConversation = load;
+      const { unmount } = renderHook(() => useConversation(id));
+      await waitFor(() => expect(load).toHaveBeenCalled());
+      unmount();
+      conversations$.delete(id);
+
+      await act(async () => fail(new Error('404')));
+
+      expect(subscribeToEvents).not.toHaveBeenCalled();
+      expect(conversations$.get().has(id)).toBe(false);
+    }
+  );
+
+  it('does not connect to a chat that could not be created after its page was left', async () => {
+    let fail!: (error: Error) => void;
+    getChatConfig.mockImplementationOnce(() => new Promise<never>((_, reject) => (fail = reject)));
+    const { unmount } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(getChatConfig).toHaveBeenCalled());
+    unmount();
+    conversations$.get('chat-placeholder')!.needsInitialStep.set(false);
+
+    await act(async () => fail(new Error('404')));
+
+    expect(subscribeToEvents).not.toHaveBeenCalled();
+  });
+
   it('does not show a new task as running when its history fails to load', async () => {
     initConversation('task-2-0', undefined, { needsInitialStep: true });
     conversations$.get('task-2-0')!.isGenerating.set(true);
