@@ -451,12 +451,18 @@ def _get_prompt_config(projectdir: Path | None) -> ProjectConfig | None:
         # cmd.exe does not know single quotes, and would split at a bare "&"
         windows = platform.system() == "Windows"
         quoted = f'"{path}"' if windows else shlex.quote(path)
-        logger.info(
-            "The workspace is a subfolder of %s: the lessons, skills and most "
-            "gptme.toml settings there are not loaded. To load them: gptme -w %s",
-            path_with_tilde(projectdir),
-            quoted,
-        )
+        if get_project_config(workspace, quiet=True) is not None:
+            message = (
+                "The workspace is a subfolder of %s and has its own gptme.toml, "
+                "which is used, but prompt and base_prompt come from the parent's. "
+                "To use the parent's settings: gptme -w %s"
+            )
+        else:
+            message = (
+                "The workspace is a subfolder of %s: the lessons, skills and most "
+                "gptme.toml settings there are not loaded. To load them: gptme -w %s"
+            )
+        logger.info(message, path_with_tilde(projectdir), quoted)
     return config
 
 

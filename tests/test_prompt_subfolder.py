@@ -73,12 +73,15 @@ def test_repository_without_config_says_nothing(repo, caplog):
 
 
 def test_subfolder_with_its_own_config(repo, caplog):
-    """The root's prompt is still in use, but its other settings are not."""
+    """Its own config is used, except for the prompt, which is still the root's."""
     (repo / "invoices" / "gptme.toml").write_text('prompt = "only invoices"\n')
     prompt, log = _start(repo / "invoices", caplog)
     assert "a small bakery" in prompt
     assert f"Using project configuration at {repo}/gptme.toml" not in log
-    assert "subfolder of" in log
+    assert "only invoices" not in prompt
+    assert "has its own gptme.toml" in log
+    # Its config may well name the root's lessons
+    assert "not loaded" not in log
 
 
 def test_agent_path_loads_the_root(repo, caplog, monkeypatch):
