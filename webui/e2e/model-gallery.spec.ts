@@ -98,7 +98,7 @@ for (const { theme, layout, device } of appearances) {
 
       await page.goto(`/chat/${conversationId}`);
       const selector = page.getByTestId('model-selector');
-      await expect(selector).toHaveAccessibleName('Model: kimi-k3');
+      await expect(selector).toHaveAccessibleName('Model: moonshot/ kimi-k3');
       await selector.click();
       await expect(page.getByRole('option', { name: /gpt-4o/ })).toBeVisible();
       const browse = page.getByRole('button', { name: 'Browse all models', exact: true });
@@ -126,7 +126,7 @@ for (const { theme, layout, device } of appearances) {
       await page.keyboard.press('Escape');
       await expect(gallery).toBeHidden();
       await expect(selector).toBeFocused();
-      await expect(selector).toHaveAccessibleName('Model: kimi-k3');
+      await expect(selector).toHaveAccessibleName('Model: moonshot/ kimi-k3');
 
       await selector.click();
       await browse.click();
@@ -156,7 +156,7 @@ for (const { theme, layout, device } of appearances) {
 
       await gpt.click();
       await expect(gallery).toBeHidden();
-      await expect(selector).toHaveAccessibleName('Model: gpt-4o');
+      await expect(selector).toHaveAccessibleName('Model: OpenAI gpt-4o');
       await expect(selector).toBeFocused();
       await selector.click();
       await expect(page.getByRole('group', { name: 'Favorites' })).toContainText('gpt-4o');

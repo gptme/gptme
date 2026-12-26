@@ -82,7 +82,7 @@ function getSettings(): {
  *   - tool:     @name: {json} or @name(id): {json} (ToolUse._to_toolcall)
  * All three are non-spoken implementation details.
  */
-function toSpokenText(markdown: string): string {
+export function toSpokenText(markdown: string): string {
   return (
     markdown
       // Remove complete thinking blocks entirely (model reasoning, not output).

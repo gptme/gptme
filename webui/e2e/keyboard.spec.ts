@@ -38,7 +38,7 @@ test.describe('Keyboard Navigation', () => {
   test('conversation rows: Tab-focusable and Enter selects', async ({ page }) => {
     const firstRow = page
       .getByTestId('conversation-list')
-      .locator('[role="button"][tabindex="0"]')
+      .locator('[data-conversation-open]')
       .first();
     await expect(firstRow).toBeVisible({ timeout: 5000 });
 

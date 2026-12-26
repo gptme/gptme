@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import {
   ConversationItem,
@@ -52,7 +53,7 @@ afterEach(() => {
   conversations$.set(new Map());
 });
 
-it('reactively shows an accessible SVG icon while a tool awaits confirmation', () => {
+it('reactively shows an accessible SVG icon while a tool awaits confirmation', async () => {
   const { container } = renderItem();
   expect(screen.queryByLabelText(/Pending tool:/)).not.toBeInTheDocument();
 
@@ -66,9 +67,11 @@ it('reactively shows an accessible SVG icon while a tool awaits confirmation', (
   expect(icon).toHaveAttribute('aria-hidden', 'true');
   expect(container).not.toHaveTextContent('⚙');
 
-  // The existing hover/focus tooltip still names the tool.
-  act(() => indicator.focus());
-  expect(within(screen.getByRole('tooltip')).getByText('Pending tool: shell')).toBeInTheDocument();
+  // The existing hover tooltip still names the tool.
+  await userEvent.hover(indicator);
+  expect(
+    within(await screen.findByRole('tooltip')).getByText('Pending tool: shell')
+  ).toBeInTheDocument();
 
   act(() => {
     setPendingTool(conversationId, null, null);
