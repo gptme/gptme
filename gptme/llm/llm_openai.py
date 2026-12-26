@@ -489,12 +489,15 @@ def _warn_if_prompt_was_cut(
         return
     _cut_prompt_reported.add(model)
     sent = instructions + len_tokens(messages[len(leading) :], model)
+    # A window of that size looks the same: Ollama reads 2050 tokens at 4096.
     if tools and 0.8 <= read / (sent - tools) <= 1.2:
         logger.warning(
-            "The model server read only %s of about %s tokens, as if gptme had sent no "
-            "tool descriptions. The model's chat template probably has no place for "
-            "them, so the model doesn't know its tools. Start gptme with "
-            "--tool-format markdown.",
+            "The model server read only %s of about %s tokens, so expect odd answers. "
+            "Either its context window is too small and it cut off the start, where "
+            "gptme's instructions are: give the model 32768 tokens or more (Ollama's "
+            "default is 4096, see https://docs.ollama.com/context-length). Or the "
+            "model's chat template has no place for tools: if a larger window changes "
+            "nothing, start gptme with --tool-format markdown.",
             f"{read:,}",
             f"{round(sent, -2):,}",
         )
