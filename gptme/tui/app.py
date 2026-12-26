@@ -2319,19 +2319,22 @@ class DialogScreen(ModalScreen[_DialogResult]):
         answers = self._letter_answers()
         # not if the dialog was closed, or covered by another, in the meantime
         if event is not None and answers and self.is_active:
-            self._ignore_again(event.key)
+            until = TextualMessage().time + self.ANSWER_DELAY
+            cast("GptmeApp", self.app).answered_with = (event.key, until)
             answers[event.key]()
 
-    def _ignore_again(self, key: str) -> None:
-        """An impatient second press must not answer the next dialog."""
-        until = time.monotonic() + self.ANSWER_DELAY
-        cast("GptmeApp", self.app).answered_with = (key, until)
+    def _is_pressed_again(self, event: events.Key | None = None) -> bool:
+        """An impatient second press must not answer the next dialog.
 
-    def _is_pressed_again(self, event: events.Key) -> bool:
+        Without an event it is an Enter, pressed now.
+        """
         key, until = getattr(self.app, "answered_with", ("", 0.0))
-        if event.key not in (key, "enter") or time.monotonic() >= until:
+        # when it was pressed, which can be long before a busy screen handles it
+        at = event.time if event else TextualMessage().time
+        if (event and event.key not in (key, "enter")) or at >= until:
             return False
-        self._ignore_again(key)  # a key held down goes on
+        # a key held down goes on for as long as it repeats
+        cast("GptmeApp", self.app).answered_with = (key, max(until, at + 0.15))
         return True
 
     async def _begin_message(self, event: events.Key) -> bool:
@@ -2342,7 +2345,11 @@ class DialogScreen(ModalScreen[_DialogResult]):
         if self._held is not None:
             if event.key in ("enter", self._held[0].key):
                 self._answer_held()
-            elif event.is_printable or event.key in ("ctrl+j", "alt+enter"):
+            elif event.is_printable or event.key in (
+                "ctrl+j",
+                "alt+enter",
+                "shift+enter",
+            ):
                 await self._write(event)
             else:  # Backspace, Ctrl+U, Esc...: no longer an answer
                 self._release_held()
@@ -2404,6 +2411,8 @@ class DialogScreen(ModalScreen[_DialogResult]):
 
     async def on_paste(self, event: events.Paste) -> None:
         """Pasted text joins the message being written, or begins one."""
+        if not event.text:
+            return
         composer = self._sync_draft()
         if composer is None and not self.answering:
             if self._letter_answers() is not None:
@@ -2850,6 +2859,10 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         event.stop()
+        default = self.request.default
+        untouched = event.value == ("" if default is None else str(default))
+        if untouched and self._is_pressed_again():
+            return
         value = event.value if self.request.type == "secret" else event.value.strip()
         if not value and self.request.default is not None:
             value = str(self.request.default)
@@ -2869,6 +2882,8 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
     def action_done_multi(self) -> None:
         options = self.request.options or []
         selected = self.query_one("#elicit-multi", SelectionList).selected
+        if not selected and self._is_pressed_again():
+            return
         self.dismiss(ElicitationResponse.multi([options[i] for i in sorted(selected)]))
 
     def action_cancel(self) -> None:

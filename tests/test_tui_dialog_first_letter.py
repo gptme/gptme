@@ -269,7 +269,7 @@ async def test_letters_typed_while_the_screen_is_busy_count(app, delay, kind):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("again", ["enter", "y"])
 async def test_a_late_second_press_does_not_answer_the_next_dialog(app, delay, again):
-    delay(0.4)
+    delay(1.5)
     async with app.run_test(size=(110, 30)) as pilot:
         await pilot.pause()
         second = Mock()
@@ -281,13 +281,13 @@ async def test_a_late_second_press_does_not_answer_the_next_dialog(app, delay, a
         app.push_screen(ConfirmScreen(None, "rm notes.txt"), first)
         await pilot.pause()
         await pilot.press("y")
-        for _ in range(200):
+        for _ in range(500):
             if first.called:
                 break
             await asyncio.sleep(0.01)
         first.assert_called_once()
         await pilot.press(again)
-        await asyncio.sleep(0.6)
+        await asyncio.sleep(1.8)
         second.assert_not_called()
 
         await pilot.press("enter")  # a while later it answers
@@ -309,3 +309,89 @@ async def test_a_message_begun_as_the_question_opens(app, kind):
         await pilot.pause()
         assert app.prompt_queue == ["ok"]
         answered.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["multi_choice", "text"])
+async def test_a_late_enter_does_not_answer_the_next_question(app, delay, kind):
+    options = OPTIONS if kind == "multi_choice" else None
+    default = "prod" if kind == "text" else None
+    delay(1.5)
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        second = Mock()
+        app.push_screen(
+            ConfirmScreen(None, "rm notes.txt"),
+            lambda _: app.push_screen(
+                _question(kind, options=options, default=default), second
+            ),
+        )
+        await pilot.pause()
+        await pilot.press("y", "y", "enter")
+        await pilot.pause()
+        second.assert_not_called()
+        await asyncio.sleep(1.8)
+        await pilot.press("enter")
+        await pilot.pause()
+        second.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_a_late_enter_on_a_busy_screen_approves_nothing(app, delay):
+    """What counts is when it was pressed, not when the screen gets to it."""
+    delay(1.5)
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        second = Mock()
+        app.push_screen(
+            ConfirmScreen(None, "rm notes.txt"),
+            lambda _: app.push_screen(ConfirmScreen(None, "rm second.txt"), second),
+        )
+        await pilot.pause()
+        await pilot.press("y", "y")
+        await pilot.pause()
+        enter = events.Key("enter", None)
+        assert enter.time < app.answered_with[1]
+        time.sleep(1.7)  # blocks the event loop
+        assert time.monotonic() > app.answered_with[1]
+        app.post_message(enter)
+        await pilot.pause()
+        second.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_the_next_dialog_can_be_answered_soon(app, delay):
+    """Only the impatient press is ignored, not every one after it."""
+    delay(5)
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        second = Mock()
+        app.push_screen(
+            ConfirmScreen(None, "rm notes.txt"),
+            lambda _: app.push_screen(ConfirmScreen(None, "rm second.txt"), second),
+        )
+        await pilot.pause()
+        await pilot.press("y", "y")
+        until = app.answered_with[1]
+        await pilot.press("y")  # ignored
+        await pilot.pause()
+        second.assert_not_called()
+        assert app.answered_with == ("y", until)  # and the wait is no longer for it
+        app.answered_with = ("y", 0.0)  # it is over
+        await pilot.press("y", "y")
+        await pilot.pause()
+        second.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_an_empty_paste_leaves_the_question_alone(app):
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        answered = Mock()
+        app.push_screen(DIALOGS["choice"](), answered)
+        await pilot.pause()
+        app.post_message(events.Paste(""))
+        await pilot.pause()
+        await pilot.press("down", "enter")
+        await pilot.pause()
+        assert answered.call_args.args[0].value == "two"
