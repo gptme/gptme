@@ -6,6 +6,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
+from typing import Any
 
 import pytest
 
@@ -299,7 +300,7 @@ def test_reads_do_not_create_ledger_or_take_write_lock(tmp_path: Path) -> None:
     assert store.reserve("task", "grant", 1)
     connect = sqlite3.connect
 
-    def quick_connect(*args: object, **kwargs: object) -> sqlite3.Connection:
+    def quick_connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
         kwargs["timeout"] = 0.01
         return connect(*args, **kwargs)
 
