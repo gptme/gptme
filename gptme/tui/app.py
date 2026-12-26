@@ -956,7 +956,7 @@ def _keep_line_breaks(tokens: list[Token]) -> list[Token]:
 
 
 _LIST_ITEM = re.compile(r" {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+\S")
-_FENCE = re.compile(r"\s*(`{3,}|~{3,})")
+_FENCE = re.compile(r"\s*(`{3,}|~{3,})(.*)")
 
 
 def _end_lists(src: str) -> str:
@@ -972,7 +972,7 @@ def _end_lists(src: str) -> str:
             mark = match.group(1)
             if not fence:
                 fence = mark
-            elif mark.startswith(fence):
+            elif mark.startswith(fence) and not match.group(2).strip():
                 fence = ""
             in_list = False
         elif not fence:

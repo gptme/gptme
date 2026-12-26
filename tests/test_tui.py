@@ -4932,8 +4932,15 @@ def test_line_typed_after_a_list_is_its_own_paragraph(typed, paragraphs):
         assert "then" in tokens[end + 2].content
 
 
-def test_code_that_looks_like_a_list_is_left_alone():
+@pytest.mark.parametrize(
+    "code",
+    [
+        "```yaml\n- a\nkey: b\n```\n~~~\n- a\n```\nb\n~~~",
+        # A fence that names a language opens a block, it does not close one.
+        "```\n```bash\n- a\nkey: b\n```",
+    ],
+)
+def test_code_that_looks_like_a_list_is_left_alone(code):
     from gptme.tui.app import _end_lists
 
-    code = "```yaml\n- a\nkey: b\n```\n~~~\n- a\n```\nb\n~~~"
     assert _end_lists(code) == code

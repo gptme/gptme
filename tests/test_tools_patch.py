@@ -707,12 +707,13 @@ def test_execute_patch_single_line_typo_shows_closest_lines(tmp_path: Path) -> N
     assert any("def compute_total(items):" in msg.content for msg in messages)
 
 
-def test_no_similar_line_search_in_a_huge_file() -> None:
-    """The hint must not make a failed patch wait for minutes."""
+@pytest.mark.parametrize(("lines", "wanted", "width"), [(30_000, 40, 1), (500, 40, 60)])
+def test_similar_line_search_does_not_make_a_failed_patch_wait(lines, wanted, width):
     from gptme.tools.patch import _closest_lines
 
-    content = "\n".join(f"value_{i} = compute({i})" for i in range(30_000))
-    original = "\n".join(f"valve_{i} := compute[{i}]" for i in range(40))
+    pad = "x" * width
+    content = "\n".join(f"value_{i} = compute({i}, {pad})" for i in range(lines))
+    original = "\n".join(f"valve_{i} := compute[{i}, {pad}]" for i in range(wanted))
     start = time.monotonic()
     assert _closest_lines(content, original) == ""
     assert time.monotonic() - start < 5

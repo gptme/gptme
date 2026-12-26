@@ -108,7 +108,8 @@ if __name__ == "__main__":
 # Above this size the hint names the line numbers only.
 _MAX_HINT_CHARS = 2000
 # Bounds for looking for similar lines when none is the same.
-_MAX_FUZZY_COMPARISONS = 20_000
+# The cost of a comparison grows with the length of both lines.
+_MAX_FUZZY_COST = 10_000_000
 _MAX_FUZZY_LINE = 300
 
 
@@ -128,7 +129,7 @@ def _closest_lines(content: str, original: str) -> str:
         # Fall back to fuzzy line matching so even a 1-line patch with a typo
         # gets the closest lines instead of no hint at all.
         # A hint is not worth a wait: nothing for big inputs, no overlong lines.
-        if len(lines) * len(wanted) > _MAX_FUZZY_COMPARISONS:
+        if len(content) * sum(map(len, wanted)) > _MAX_FUZZY_COST:
             return ""
         ratios: dict[int, float] = {}
         for w in wanted:
