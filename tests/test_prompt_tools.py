@@ -170,8 +170,8 @@ def test_prompt_tools_no_model_skips_examples_native_format():
 def test_prompt_tools_renders_the_same_without_loaded_tools(monkeypatch):
     """A server request thread builds the prompt with no tools loaded.
 
-    Native examples used to lose their arguments there (`@shell: {}`), and
-    `{% if tools: X %}` sections were kept whether or not X was described.
+    `{% if tools: X %}` sections were kept there whether or not X was described.
+    Native examples, which lost their arguments (`@shell: {}`), are left out now.
     """
     monkeypatch.setattr("gptme.tools.python.registered_functions", {})
     clear_tools()
@@ -183,7 +183,6 @@ def test_prompt_tools_renders_the_same_without_loaded_tools(monkeypatch):
     assert get_tools() == []
 
     assert unloaded == loaded
-    assert '"command": "ls"' in unloaded
     assert "@shell: {}" not in unloaded
     assert "@save: {}" not in unloaded
 
