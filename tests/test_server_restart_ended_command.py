@@ -19,6 +19,7 @@ from gptme.logmanager import LogManager
 from gptme.message import Message
 from gptme.server import session_step
 from gptme.server.session_models import SessionManager
+from gptme.tools import shell_background, shell_job_marker
 
 CALL = '@shell(call_a): {"command": "sleep 600"}'
 
@@ -139,3 +140,80 @@ def test_a_failed_repair_does_not_break_the_stream(client, ended, monkeypatch):
     # The next connection tries again.
     _open(client, conversation_id)
     assert len(_results(conversation_id)) == 1
+
+
+@pytest.fixture
+def job(client, monkeypatch):
+    """A background job that a server conversation started."""
+    conversation_id = f"lost-job-{uuid.uuid4().hex[:8]}"
+    response = client.put(
+        f"/api/v2/conversations/{conversation_id}", json={"prompt": "Test"}
+    )
+    assert response.status_code == 200
+    logdir = LogManager.load(conversation_id, lock=False).logdir
+    for name, value in {
+        "_current_conversation_id": conversation_id,
+        "_current_log_dir": logdir,
+        "_current_server_session_id": response.get_json()["session_id"],
+    }.items():
+        monkeypatch.setattr(shell_background, name, lambda *_, value=value: value)
+    # A finished job would start a step of its own.
+    monkeypatch.setattr(
+        shell_background, "wake_server_for_completed_jobs", lambda *_: False
+    )
+    yield shell_background.start_background_job("sleep 600")
+    shell_background.reset_background_jobs(conversation_id, all_conversations=False)
+
+
+def _notes(conversation_id: str) -> list[str]:
+    log = LogManager.load(conversation_id, lock=False).log.messages
+    return [m.content for m in log if "background shell job" in m.content]
+
+
+def _new_process(conversation_id: str) -> None:
+    _restart(conversation_id)
+    session_step._opened_conversations.discard(conversation_id)
+    shell_job_marker._markers.clear()
+
+
+def test_opening_names_the_background_job_a_restart_ended(client, job):
+    """Its call is answered, so nothing else in the log shows that it is gone."""
+    conversation_id = job.conversation_id
+    assert _open(client, conversation_id)[-1]["type"] == "connected"  # it still runs
+
+    # As a server that is told to stop does; one that is killed doesn't get here.
+    shell_background.reset_background_jobs()
+    _new_process(conversation_id)
+    event = _open(client, conversation_id)[-1]
+
+    [note] = _notes(conversation_id)
+    assert note.startswith(
+        "The gptme server restarted while background shell job #1 was running: `sleep 600`"
+    )
+    assert (event["type"], event["message"]["content"]) == ("message_added", note)
+
+    _new_process(conversation_id)
+    assert _open(client, conversation_id)[-1]["type"] == "connected"
+    assert len(_notes(conversation_id)) == 1
+
+
+@pytest.mark.parametrize("ending", ["finished", "session closed"])
+def test_a_job_that_ended_before_the_restart_is_not_named(client, job, ending):
+    if ending == "finished":
+        job.kill()
+        job._capture_finished.wait(10)
+        job._reader_thread.join(10)
+    else:
+        shell_background.reset_background_jobs(
+            job.conversation_id, all_conversations=False
+        )
+    _new_process(job.conversation_id)
+    assert _open(client, job.conversation_id)[-1]["type"] == "connected"
+    assert _notes(job.conversation_id) == []
+
+
+def test_an_unreadable_mark_does_not_break_the_stream(client, job):
+    [mark] = shell_job_marker._markers.values()
+    _new_process(job.conversation_id)
+    mark.write_text("[]")
+    assert _open(client, job.conversation_id)[-1]["type"] == "connected"

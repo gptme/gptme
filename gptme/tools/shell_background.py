@@ -49,6 +49,7 @@ from ..util.win_pipe import (
     track_process_tree,
 )
 from ..util.workspace import get_workspace_cwd
+from .shell_job_marker import mark_ended, mark_running
 
 _is_windows = os.name == "nt"
 
@@ -1666,6 +1667,7 @@ def _notify_completion(job: BackgroundJob) -> None:
         ):
             return
         job._completion_notified = True
+        mark_ended(job.log_dir, job.id)
         _completion_queue.put(job)
         if condition := _job_conditions.get(job.conversation_id):
             condition.notify_all()
@@ -1844,6 +1846,12 @@ def _get_background_job(
         return _background_jobs.get(conversation_id, {}).get(job_id)
 
 
+def _mark_running(job: BackgroundJob) -> None:
+    # Only a server opens the conversation again later and can report the loss.
+    if job.server_session_id is not None:
+        mark_running(job.log_dir, job.id, job.command, job.branch)
+
+
 def register_background_job(
     command: str,
     process: Any,
@@ -1887,6 +1895,7 @@ def register_background_job(
                 job = capture
         job.server_session_id = _current_server_session_id(conversation_id)
         _jobs_for(conversation_id)[job.id] = job
+    _mark_running(job)
     return job
 
 
@@ -2056,6 +2065,7 @@ def start_background_job(
             server_session_id=_current_server_session_id(conversation_id),
         )
         _jobs_for(conversation_id)[job_id] = job
+    _mark_running(job)
     if not _is_windows:
         from .shell_memory import Target, group_alive, kill_group, watch
 
@@ -2150,6 +2160,9 @@ def reset_background_jobs(
             condition.notify_all()
     for jobs in groups:
         for job in jobs.values():
+            # The process ends: keep the marks, so the next one reports the jobs.
+            if not all_conversations:
+                mark_ended(job.log_dir, job.id)
             if job.is_running():
                 job.kill()
 
