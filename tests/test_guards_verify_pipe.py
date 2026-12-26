@@ -608,6 +608,8 @@ def test_pipe_after_the_last_publication_is_allowed(command: str) -> None:
         "bash -c 'git push' <(pytest | tail -1)",
         # Process substitution does not wait: the push can land after the check.
         "(git push) | pytest -q",
+        "git push | pytest; H=$(date)",
+        "H=$(date); pytest | git push",
         "pytest | tail -1; (git push) | cat",
         ": <(sleep 1; git push); pytest -q | tail -1",
         "echo hi > >(sleep 2; git push); pytest -q | tail -1",

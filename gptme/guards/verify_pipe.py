@@ -298,6 +298,14 @@ def _pipes_only_after_publishing(command: str) -> bool:
     # Message heredocs are gone by now; the body of any other may be code.
     if "`" in command or "<<" in command:
         return False
+    # `git push | pytest; H=$(date)`: a stage beside a publication must be benign.
+    for segment in re.split(r"[;\n]|&&|\|\|", command):
+        stages = _PIPE_RE.split(segment)
+        if len(stages) > 1 and _could_be_relevant(segment):
+            for stage in stages[1:]:
+                words = stage.split()
+                if not words or words[0].rsplit("/", 1)[-1] not in _BENIGN_PRODUCERS:
+                    return False
     # `(git push) | pytest`: a group on the left runs beside the check.
     if re.search(r"\)[ \t]*\|(?!\|)", command) and re.search(r"(?<!\$)\(", command):
         return False
