@@ -78,8 +78,8 @@ Here is an example:
 The ``user`` section configures user identity:
 
 - ``name``: Your display name, shown at the CLI input prompt and as a tooltip on avatar in the web UI (default: ``"User"``).
-- ``about``: A description of yourself that the CLI can add to the default system prompt only in interactive sessions (default: ``"I am a curious human programmer."``).
-- ``response_preference``: Preferences for how the assistant should respond, added alongside ``about`` (e.g. level of detail, default: ``"Basic concepts don't need to be explained."``).
+- ``about``: A description of yourself that the CLI can add to the default system prompt only in interactive sessions (default: ``""``).
+- ``response_preference``: Preferences for how the assistant should respond, added alongside ``about`` (e.g. level of detail, default: ``"Adapt to how I write."``).
 - ``avatar``: Path to your avatar image (supports ``~`` expansion) or URL. Displayed in the web UI next to your messages.
 - ``color``: Color for your name in the CLI and TUI: hex (``"#e5a50a"``), ``"rgb(229,165,10)"``, or a color name (Rich names like ``"hot_pink"``; CSS names like ``"pink"`` with the TUI installed). An invalid value is ignored with a warning (default: green).
 
@@ -92,7 +92,7 @@ The CLI does not add ``about`` and ``response_preference`` when building a new p
 The ``prompt`` section contains options included in both interactive and non-interactive runs:
 
 - ``files``: A list of additional files to always include in context. Supports absolute paths, ``~`` expansion, and paths relative to the config directory.
-- ``project``: A table of project descriptions, keyed by project name, included when working in the matching Git repository. The default config includes descriptions for ``activitywatch`` and ``gptme`` — when the git root directory name matches one of these keys, the description is automatically injected into the system prompt.
+- ``project``: A table of project descriptions, keyed by project name, included when working in the matching Git repository. When the git root directory name matches a key in this table, the description is automatically injected into the system prompt.
 - ``fragments``: A table of named, additive system-prompt text, described in
   :ref:`global-config-runtime`. These sections do not replace user preferences,
   workspace files, profiles, or a conversation's custom system prompt.

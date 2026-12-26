@@ -2774,13 +2774,11 @@ def test_runtime_config_preserves_builtin_defaults(
 
     config = load_user_config(str(main))
 
-    assert config.user.about == "I am a curious human programmer."
-    assert (
-        config.user.response_preference == "Basic concepts don't need to be explained."
-    )
+    assert config.user.about == ""
+    assert config.user.response_preference == "Adapt to how I write."
     assert asdict(config.user) == defaults_before["user"]
     assert config.prompt.project == defaults_before["prompt"]["project"]
-    assert set(config.prompt.project) == {"activitywatch", "gptme"}
+    assert set(config.prompt.project) == set()
     assert config.prompt.files == (["runtime.md"] if runtime_content else [])
     assert config.prompt.fragments == (
         {"preview": "Runtime only"} if runtime_content else {}

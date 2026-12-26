@@ -886,6 +886,40 @@ export function SetupWizard() {
     }
   };
 
+  const [setupAbout, setSetupAbout] = useState('');
+  const [setupResponsePref, setSetupResponsePref] = useState('');
+  const [savingSetupProfile, setSavingSetupProfile] = useState(false);
+
+  const handleSaveSetupProfile = async () => {
+    if (!setupAbout.trim() && !setupResponsePref.trim()) {
+      closeWizard();
+      return;
+    }
+    setSavingSetupProfile(true);
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (api.authHeader) {
+        headers.Authorization = api.authHeader;
+      }
+      const res = await fetch(`${api.baseUrl}/api/v2/user/profile`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          ...(setupAbout.trim() ? { about: setupAbout.trim() } : {}),
+          ...(setupResponsePref.trim() ? { response_preference: setupResponsePref.trim() } : {}),
+        }),
+      });
+      if (!res.ok) {
+        toast.error('Could not save your preferences (you can update them in Settings → You)');
+      }
+    } catch {
+      toast.error('Could not save your preferences (you can update them in Settings → You)');
+    } finally {
+      setSavingSetupProfile(false);
+      closeWizard();
+    }
+  };
+
   return (
     <Dialog
       open={isOpen || needsServerToken}
@@ -1495,20 +1529,67 @@ export function SetupWizard() {
               <DialogTitle className="text-center">You&apos;re all set!</DialogTitle>
               <DialogDescription className="text-center">
                 {isConnected
-                  ? 'Connected and ready to go. Start a conversation to begin.'
+                  ? 'Optionally tell gptme a little about yourself, or skip to start chatting.'
                   : 'You can connect to a server anytime from the connection button.'}
               </DialogDescription>
             </DialogHeader>
-            <div className="flex justify-center py-4">
-              <div className="flex h-16 w-16 items-center justify-center rounded-full bg-primary/10">
-                <Check className="h-8 w-8 text-primary" />
+            {isConnected ? (
+              <div className="space-y-3 py-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="setup-user-about">What do you do? (optional)</Label>
+                  <Input
+                    id="setup-user-about"
+                    value={setupAbout}
+                    onChange={(e) => setSetupAbout(e.target.value)}
+                    placeholder="e.g. Baker, student, software developer"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="setup-user-preference">
+                    How do you like your answers? (optional)
+                  </Label>
+                  <Input
+                    id="setup-user-preference"
+                    value={setupResponsePref}
+                    onChange={(e) => setSetupResponsePref(e.target.value)}
+                    placeholder="e.g. Explain things simply, or keep them short"
+                  />
+                </div>
               </div>
-            </div>
-            <DialogFooter className="sm:justify-center">
-              <Button onClick={closeWizard} className="gap-2">
-                Start using gptme
-                <ArrowRight className="h-4 w-4" />
-              </Button>
+            ) : (
+              <div className="flex justify-center py-4">
+                <div className="flex h-16 w-16 items-center justify-center rounded-full bg-primary/10">
+                  <Check className="h-8 w-8 text-primary" />
+                </div>
+              </div>
+            )}
+            <DialogFooter className="gap-2 sm:justify-center">
+              {isConnected ? (
+                <>
+                  <Button variant="ghost" onClick={closeWizard} disabled={savingSetupProfile}>
+                    Skip
+                  </Button>
+                  <Button
+                    onClick={() => void handleSaveSetupProfile()}
+                    disabled={savingSetupProfile}
+                    className="gap-2"
+                  >
+                    {savingSetupProfile ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <>
+                        Start using gptme
+                        <ArrowRight className="h-4 w-4" />
+                      </>
+                    )}
+                  </Button>
+                </>
+              ) : (
+                <Button onClick={closeWizard} className="gap-2">
+                  Start using gptme
+                  <ArrowRight className="h-4 w-4" />
+                </Button>
+              )}
             </DialogFooter>
           </>
         )}

@@ -745,8 +745,8 @@ class TestPromptUser:
         content = msgs[0].content
         # Default fallbacks from prompt_user when no config is set
         assert "# About User" in content
-        assert "You are interacting with a human programmer." in content
-        assert "No specific preferences set." in content
+        assert "You are interacting with a human user." in content
+        assert "Adapt to how I write." in content
 
     def test_user_name_in_prompt(self):
         """User name from config appears in prompt."""

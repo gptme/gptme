@@ -387,21 +387,14 @@ def _doc_without_keys(path: str, keys: set[str]) -> TOMLDocument | None:
     return doc
 
 
-ABOUT_ACTIVITYWATCH = """ActivityWatch is a free and open-source automated time-tracker that helps you track how you spend your time on your devices."""
-ABOUT_GPTME = "gptme is a CLI to interact with large language models in a Chat-style interface, enabling the assistant to execute commands and code on the local machine, letting them assist in all kinds of development and terminal-based work."
-
-
 default_config = UserConfig(
     user=UserIdentityConfig(
         name="User",
-        about="I am a curious human programmer.",
-        response_preference="Basic concepts don't need to be explained.",
+        about="",
+        response_preference="Adapt to how I write.",
     ),
     prompt=UserPromptConfig(
-        project={
-            "activitywatch": ABOUT_ACTIVITYWATCH,
-            "gptme": ABOUT_GPTME,
-        },
+        project={},
     ),
     env={
         # toml doesn't support None

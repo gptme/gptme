@@ -369,12 +369,12 @@ def prompt_user(
     about_user = (
         user_identity.about
         or config_prompt.about_user
-        or "You are interacting with a human programmer."
+        or "You are interacting with a human user."
     )
     response_prefs = (
         user_identity.response_preference
         or config_prompt.response_preference
-        or "No specific preferences set."
+        or "Adapt to how I write."
     ).strip()
 
     user_name = user_identity.name or "User"
