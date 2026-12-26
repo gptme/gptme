@@ -100,12 +100,20 @@ def _excerpt(content: str, query: str) -> tuple[str, str, str] | None:
         before = ("…" if left else "") + line[left:start]
         after = line[end:right] + ("…" if right < len(line) else "")
         return before.lstrip(), line[start:end], after.rstrip()
-    lowered = content.lower()
-    if len(lowered) == len(content) and (found := lowered.find(needle)) >= 0:
-        # A query that runs over a line break: show the line it starts on, unmarked.
-        begin = max(content.rfind("\n", 0, found), content.rfind("\r", 0, found)) + 1
-        return content[begin:].splitlines()[0].strip()[:_EXCERPT_CHARS], "", ""
-    return None
+    found = content.lower().find(needle)
+    if found < 0:
+        return None
+    # A query that runs over a line break: show the line it starts on, unmarked.
+    # Lowercasing can change a character's length (Turkish dotted I), so walk to
+    # the match in lowercase offsets rather than indexing the original.
+    offset = line_start = 0
+    for i, char in enumerate(content):
+        if offset >= found:
+            break
+        if char in "\r\n":
+            line_start = i + 1
+        offset += len(char.lower())
+    return content[line_start:].splitlines()[0].strip()[:_EXCERPT_CHARS], "", ""
 
 
 def _first_hit(conv: ConversationMeta, query: str) -> TextHit | None:

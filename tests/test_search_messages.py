@@ -71,6 +71,16 @@ def test_a_passage_over_a_line_break_shows_the_line_it_starts_on(logs):
     assert (hit.before, hit.match, hit.after) == ("Dear landlord,", "", "")
 
 
+def test_a_passage_over_a_line_break_is_found_after_a_dotted_capital_i(logs):
+    _conv(
+        logs,
+        "istanbul",
+        ("user", "\u0130stanbul\nDear landlord,\nthe boiler is broken"),
+    )
+    (hit,) = _search("landlord,\nthe boiler").hits
+    assert (hit.before, hit.match, hit.after) == ("Dear landlord,", "", "")
+
+
 @pytest.mark.parametrize("ascii_only", [True, False])
 @pytest.mark.parametrize(
     ("content", "query"),
