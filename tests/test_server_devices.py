@@ -1,5 +1,6 @@
 """Paired devices: a phone is connected once and keeps working after a restart."""
 
+import json
 import os
 import stat
 
@@ -31,6 +32,12 @@ def client(data_dir, monkeypatch):
     monkeypatch.setattr(auth, "_auth_enabled", True)
     app = Flask(__name__)
     app.register_blueprint(auth.auth_api)
+
+    @app.route("/api/ping")
+    @auth.require_auth
+    def ping():
+        return {"ok": True}
+
     return app.test_client()
 
 
@@ -55,9 +62,11 @@ def test_paired_key_works_and_survives_a_restart(client, monkeypatch):
     monkeypatch.setattr(auth, "_server_token", None)
     monkeypatch.setattr(devices, "_cache", None)
 
-    ok = client.get("/api/v2/auth/devices", headers={"Authorization": f"Bearer {key}"})
-    assert ok.status_code == 200
-    assert [d["name"] for d in ok.get_json()["devices"]] == ["Phone"]
+    assert (
+        client.get("/api/ping", headers={"Authorization": f"Bearer {key}"}).status_code
+        == 200
+    )
+    assert [d["name"] for d in devices.list_devices()] == ["Phone"]
 
 
 def test_removed_device_is_refused_with_a_sentence_that_says_so(client):
@@ -137,29 +146,72 @@ def test_cookie_of_a_device_ends_when_the_device_is_removed(client):
 
     assert client.post("/api/v2/auth/cookie", headers=key).status_code == 200
     # The test client now carries the cookie and no header.
-    assert client.get("/api/v2/auth/devices").status_code == 200
+    assert client.get("/api/ping").status_code == 200
 
     devices.remove_device(paired["device_id"])
-    assert client.get("/api/v2/auth/devices").status_code == 401
+    assert client.get("/api/ping").status_code == 401
 
 
-def test_a_device_cannot_make_a_pairing_code_from_its_cookie(client):
+def test_a_device_cannot_manage_devices_with_its_key_or_its_cookie(client):
     _, response = _pair(client)
-    key = {"Authorization": f"Bearer {response.get_json()['key']}"}
-    client.post("/api/v2/auth/cookie", headers=key)
-    assert client.post("/api/v2/auth/pairing-code").status_code == 403
+    paired = response.get_json()
+    key = {"Authorization": f"Bearer {paired['key']}"}
+    other = devices.redeem_pairing_code(devices.create_pairing_code()[0], "Laptop")
+    assert other is not None
+
+    for headers in (key, None):
+        if headers is None:  # the cookie that the key just bought
+            client.post("/api/v2/auth/cookie", headers=key)
+        kw = {"headers": headers} if headers else {}
+        assert client.post("/api/v2/auth/pairing-code", **kw).status_code == 403
+        assert client.get("/api/v2/auth/devices", **kw).status_code == 403
+        assert (
+            client.delete(f"/api/v2/auth/devices/{other[0]}", **kw).status_code == 403
+        )
+    assert len(devices.list_devices()) == 2
+
+
+def test_cookie_cannot_be_forged_from_the_stored_hash(client):
+    import hmac
+
+    _, response = _pair(client)
+    device = devices.get_device(response.get_json()["device_id"])
+    assert device is not None
+    expires = "99999999999"
+    message = f"gptme-auth-cookie:/api/:{expires}".encode()
+    sig = hmac.new(device["key_hash"].encode(), message, "sha256").hexdigest()
+    forged = f"{device['id']}:{expires}.{sig}"
+
+    client.set_cookie("gptme_auth", forged, path="/api/")
+    assert client.get("/api/ping").status_code == 401
+
+
+def test_a_stale_copy_does_not_undo_a_removal(client):
+    _, response = _pair(client)
+    device_id = response.get_json()["device_id"]
+    stale = json.loads(json.dumps(devices._load()))  # what a long-running server holds
+    for d in stale["devices"]:
+        d["last_seen"] = 0  # so that touching it writes the file
+    devices.remove_device(device_id)
+    # Another process removed it; this one still holds the old picture.
+    devices._cache = (
+        (
+            devices.get_devices_file().stat().st_mtime_ns,
+            devices.get_devices_file().stat().st_size,
+        ),
+        stale,
+    )
+    devices.touch_device(device_id)
+    assert devices.get_device(device_id) is None
 
 
 def test_environment_token_still_works(client):
-    ok = client.get(
-        "/api/v2/auth/devices", headers={"Authorization": "Bearer the-server-token"}
-    )
-    assert ok.status_code == 200
+    server = {"Authorization": "Bearer the-server-token"}
+    assert client.get("/api/ping", headers=server).status_code == 200
+    assert client.get("/api/v2/auth/devices", headers=server).status_code == 200
 
 
 def test_removed_device_loses_the_stream_it_holds_open(monkeypatch, server_state_home):
-    import json
-
     import gptme.server.auth as auth
     from gptme.server.app import create_app
     from gptme.server.session_models import SessionManager
@@ -180,7 +232,7 @@ def test_removed_device_loses_the_stream_it_holds_open(monkeypatch, server_state
     assert created.status_code == 200, created.get_json()
 
     response = client.get(
-        f"/api/v2/conversations/paired-stream/events?session_id={created.json['session_id']}",
+        f"/api/v2/conversations/paired-stream/events?session_id={(created.get_json() or {})['session_id']}",
         headers=headers,
         buffered=False,
     )

@@ -9,6 +9,7 @@ Everything is kept in ``<data dir>/devices.json`` (mode 0600, like
 command line can use it without starting a server.
 """
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -17,8 +18,14 @@ import secrets
 import threading
 import time
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+
+try:
+    import fcntl
+except ImportError:  # Windows: only the threads of one process are serialized
+    fcntl = None  # type: ignore[assignment]
 
 from ..dirs import get_data_dir
 
@@ -42,6 +49,32 @@ _cache: tuple[tuple[int, int], dict[str, Any]] | None = None
 
 def get_devices_file() -> Path:
     return get_data_dir() / "devices.json"
+
+
+@contextlib.contextmanager
+def _locked() -> Iterator[None]:
+    """Serialize read-modify-write across threads and processes.
+
+    The server and ``gptme-server pair|devices remove`` both write the file, and
+    a stale copy written back would undo a removal.
+    """
+    global _cache
+    with _lock:
+        lock_path = get_devices_file().with_name("devices.lock")
+        handle = None
+        try:
+            if fcntl is not None:
+                lock_path.parent.mkdir(parents=True, exist_ok=True)
+                handle = open(lock_path, "a", encoding="utf-8")
+                fcntl.flock(handle, fcntl.LOCK_EX)
+        except OSError as e:
+            logger.warning(f"Could not lock {lock_path}: {e}")
+        _cache = None  # another process may have written since we last looked
+        try:
+            yield
+        finally:
+            if handle is not None:
+                handle.close()  # releases the lock
 
 
 def _empty() -> dict[str, Any]:
@@ -117,7 +150,7 @@ def create_pairing_code() -> tuple[str, int]:
     """
     code = "".join(secrets.choice(_CODE_ALPHABET) for _ in range(_CODE_LENGTH))
     now = time.time()
-    with _lock:
+    with _locked():
         data = _load()
         _drop_expired(data, now)
         data["codes"].append({"hash": _hash(code), "expires": now + PAIRING_CODE_TTL})
@@ -135,7 +168,7 @@ def redeem_pairing_code(code: str, name: str = "") -> tuple[str, str] | None:
     """
     wanted = _hash(_normalize_code(code))
     now = time.time()
-    with _lock:
+    with _locked():
         data = _load()
         _drop_expired(data, now)
         match = next(
@@ -192,7 +225,7 @@ def get_device(device_id: str) -> dict[str, Any] | None:
 def touch_device(device_id: str) -> None:
     """Note that the device was just here (written at most once a minute)."""
     now = time.time()
-    with _lock:
+    with _locked():
         data = _load()
         for device in data["devices"]:
             if device["id"] == device_id and not device["removed_at"]:
@@ -213,7 +246,7 @@ def list_devices() -> list[dict[str, Any]]:
 
 def remove_device(device_id: str) -> bool:
     """End a device. Its key is kept as a stub so its next request can say why."""
-    with _lock:
+    with _locked():
         data = _load()
         for device in data["devices"]:
             if device["id"] == device_id and not device["removed_at"]:

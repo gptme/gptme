@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 
 import flask
 from flask import jsonify, request
+from flask.typing import ResponseReturnValue
 
 from . import devices
 from .openapi_docs import OkMessageResponse, api_doc
@@ -423,13 +424,20 @@ def _make_auth_cookie(server_token: str, scope: str) -> str:
     return f"{expires}.{_sign_auth_cookie(server_token, scope, expires)}"
 
 
-def _make_device_cookie(device: dict, scope: str) -> str:
-    """Like :func:`_make_auth_cookie`, signed with the device's own key.
+def _device_cookie_secret(server_token: str, device: dict) -> str:
+    """Signing secret of a device cookie.
 
-    Removing the device therefore ends the cookie at its next request.
+    Not the stored hash alone: whoever reads ``devices.json`` must not be able to
+    forge a cookie. Removing the device still ends its cookies at the next request.
     """
+    return f"{server_token}:{device['key_hash']}"
+
+
+def _make_device_cookie(server_token: str, device: dict, scope: str) -> str:
+    """Like :func:`_make_auth_cookie`, bound to one device."""
     expires = str(int(time.time()) + AUTH_COOKIE_MAX_AGE)
-    return f"{device['id']}:{expires}.{_sign_auth_cookie(device['key_hash'], scope, expires)}"
+    secret = _device_cookie_secret(server_token, device)
+    return f"{device['id']}:{expires}.{_sign_auth_cookie(secret, scope, expires)}"
 
 
 def _is_valid_auth_cookie(value: str, server_token: str) -> bool:
@@ -440,7 +448,7 @@ def _is_valid_auth_cookie(value: str, server_token: str) -> bool:
         device = devices.get_device(device_id)
         if device is None:
             return False
-        secret = device["key_hash"]
+        secret = _device_cookie_secret(server_token, device)
     expires, _, signature = value.partition(".")
     if not (expires.isascii() and expires.isdigit() and signature.isascii()):
         return False
@@ -709,7 +717,7 @@ def set_auth_cookie():
     for cookie_path in AUTH_COOKIE_PATHS:
         response.set_cookie(
             AUTH_COOKIE_NAME,
-            _make_device_cookie(device, cookie_path)
+            _make_device_cookie(server_token, device, cookie_path)
             if device
             else _make_auth_cookie(server_token, cookie_path),
             max_age=AUTH_COOKIE_MAX_AGE,
@@ -747,8 +755,34 @@ def clear_auth_cookie():
     return response
 
 
+def _only_with_server_token(f):
+    """Pairing and removing devices need the server token itself.
+
+    A device key (or a cookie made from one) must not be able to mint a spare
+    device that outlives its own removal.
+    """
+
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        if _auth_enabled and (
+            flask.g.get("device_id") or flask.g.get("authenticated_by_cookie")
+        ):
+            return (
+                jsonify(
+                    {
+                        "error": "Managing devices requires the server token, not a device key"
+                    }
+                ),
+                403,
+            )
+        return f(*args, **kwargs)
+
+    return decorated
+
+
 @auth_api.route("/api/v2/auth/pairing-code", methods=["POST"])
 @require_auth
+@_only_with_server_token
 @api_doc(
     summary="Make a pairing code",
     description=(
@@ -757,9 +791,7 @@ def clear_auth_cookie():
     ),
     tags=["auth"],
 )
-def make_pairing_code():
-    if flask.g.get("authenticated_by_cookie"):
-        return jsonify({"error": "Making a pairing code requires the token"}), 403
+def make_pairing_code() -> ResponseReturnValue:
     try:
         code, ttl = devices.create_pairing_code()
     except OSError as e:
@@ -776,7 +808,7 @@ def make_pairing_code():
     ),
     tags=["auth"],
 )
-def pair_device():
+def pair_device() -> ResponseReturnValue:
     body = request.get_json(silent=True)
     if not isinstance(body, dict) or not isinstance(body.get("code"), str):
         return jsonify({"error": "Send a JSON body with the pairing code"}), 400
@@ -803,23 +835,25 @@ def pair_device():
 
 @auth_api.route("/api/v2/auth/devices", methods=["GET"])
 @require_auth
+@_only_with_server_token
 @api_doc(
     summary="List paired devices",
     description="The devices paired with this server and when each was last here.",
     tags=["auth"],
 )
-def list_paired_devices():
+def list_paired_devices() -> ResponseReturnValue:
     return jsonify({"devices": devices.list_devices()})
 
 
 @auth_api.route("/api/v2/auth/devices/<device_id>", methods=["DELETE"])
 @require_auth
+@_only_with_server_token
 @api_doc(
     summary="Remove a paired device",
     description="End a device: its next request is refused.",
     tags=["auth"],
 )
-def remove_paired_device(device_id: str):
+def remove_paired_device(device_id: str) -> ResponseReturnValue:
     if not devices.remove_device(device_id):
         return jsonify({"error": "No such device"}), 404
     logger.info("Device removed: %s", device_id)
