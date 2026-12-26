@@ -1262,9 +1262,10 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   const disconnectedDesc = (() => {
     if (!lastConnectionResult || lastConnectionResult.ok) return null;
     const { reason, url, blocker, message } = lastConnectionResult;
-    if (blocker === 'insecure_content') return message;
+    // Both carry a message that names what the probe could and could not tell.
+    if (blocker === 'insecure_content' || blocker === 'cross_origin') return message;
     if (reason === 'cors') {
-      return blocker !== 'cross_origin' && isLikelyChromeCorsPna(url)
+      return isLikelyChromeCorsPna(url)
         ? 'Chrome blocked this connection (Local Network Access). Allow the permission prompt, then retry.'
         : `The server rejected cross-origin requests from this page. Restart it with --cors-origin='${window.location.origin}' to allow this page.`;
     }

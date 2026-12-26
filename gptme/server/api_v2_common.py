@@ -2,9 +2,11 @@
 Common types and utilities for the gptme server API.
 """
 
+import json
 import logging
 import os
 import re
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypedDict
@@ -25,6 +27,7 @@ from ..config import (
 from ..config.chat import require_workspace_exists
 from ..config.models import MCP_SECRET_KEY_RE
 from ..config.user import InvalidConfigError
+from ..dirs import get_logs_dir
 from ..logmanager import LogManager
 from ..logmanager.locking import held_by_another_process
 from ..message import Message
@@ -704,6 +707,7 @@ class BaseEvent(TypedDict):
         "error",
         "config_changed",
         "conversation_edited",
+        "conversation_deleted",
         "watch_event",
     ]
 
@@ -883,6 +887,10 @@ class ConversationEditedEvent(BaseEvent):
     branches: dict
 
 
+class ConversationDeletedEvent(BaseEvent):
+    """Last event of a stream whose conversation was deleted."""
+
+
 # Union type for all possible events
 EventType = (
     ConnectedEvent
@@ -904,7 +912,19 @@ EventType = (
     | ErrorEvent
     | ConfigChangedEvent
     | ConversationEditedEvent
+    | ConversationDeletedEvent
 )
+
+
+def _deleted_notice(conversation_id: str) -> Iterator[str]:
+    """Tell a stream that lost its session if the conversation was deleted.
+
+    Deleting removes the sessions, so the news cannot travel as a session event.
+    Without it the client reconnects to a 404 and never learns why.
+    """
+    if not (get_logs_dir() / conversation_id).exists():
+        event: ConversationDeletedEvent = {"type": "conversation_deleted"}
+        yield f"data: {json.dumps(event)}\n\n"
 
 
 def client_file_hashes(

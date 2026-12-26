@@ -41,6 +41,7 @@ const lastConnectionResult$ = observable<null | {
   url: string;
   reason: 'network' | 'http_error' | 'parse_error' | 'timeout' | 'cors';
   message: string;
+  blocker?: 'insecure_content' | 'cross_origin';
 }>(null);
 let mockBaseUrl = 'http://localhost:5700';
 // Controls whether isLikelyChromeCorsPna() classifies the last probe URL as PNA.
@@ -1007,6 +1008,30 @@ describe('WelcomeView', () => {
 
     expect(screen.getByText(/rejected cross-origin requests/i)).toBeInTheDocument();
     // The serverCommand code block contains the full gptme-server invocation
+    expect(screen.getByText(/gptme-server --cors-origin/i)).toBeInTheDocument();
+  });
+
+  it('says a proxy may answer for a stopped server when something refused cross-origin', () => {
+    mockBaseUrl = 'https://gptme.example.com';
+    isConnected$.set(false);
+    lastConnectionResult$.set({
+      ok: false,
+      url: 'https://gptme.example.com/api/v2',
+      reason: 'cors',
+      blocker: 'cross_origin',
+      message:
+        'Something answers at https://gptme.example.com; if it is a proxy, check gptme-server.',
+    });
+
+    render(
+      <SettingsProvider>
+        <WelcomeView />
+      </SettingsProvider>
+    );
+
+    expect(screen.getByText(/if it is a proxy, check gptme-server/i)).toBeInTheDocument();
+    expect(screen.queryByText(/rejected cross-origin requests/i)).not.toBeInTheDocument();
+    // The command stays: it is the fix when gptme-server itself answered.
     expect(screen.getByText(/gptme-server --cors-origin/i)).toBeInTheDocument();
   });
 

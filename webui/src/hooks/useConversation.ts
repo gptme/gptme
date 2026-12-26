@@ -64,6 +64,7 @@ import {
   isRejectedSend,
 } from '@/utils/unconfirmedSend';
 import { STEP_409_BACKOFF_MS, toastStepStartError } from '@/utils/stepErrorHandling';
+import { deletedElsewhere } from '@/utils/deletedElsewhere';
 import { positionalMutationBlockReason } from '@/utils/positionalMutationGuard';
 import * as hostAnalytics from '@/lib/hostAnalytics';
 import { markLastReplyInterrupted } from '@/lib/interruptedReply';
@@ -912,14 +913,12 @@ export function useConversation(conversationId: string, serverId?: string) {
               });
             },
             onConfigChanged: (config, changedFields) => {
-              // Update the full chat config in the conversation state
               updateConversation(conversationId, { chatConfig: config });
-
-              // Check if the name was changed
               if (changedFields.includes('name') && config.chat.name) {
                 updateConversationName(conversationId, config.chat.name);
               }
             },
+            onConversationDeleted: () => toast(deletedElsewhere(conversationId)),
             onConnected: () => {
               // Check if this conversation needs initial step (was created from WelcomeView)
               // This fixes the race condition where step() was called before subscription.

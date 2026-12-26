@@ -98,6 +98,102 @@ def turns_of_tail(messages, n: int) -> tuple[list[str], tuple[str, int] | None]:
 _GIT_READ = re.compile(
     r"git (?:status|log|show|diff|blame|ls-files|rev-parse)\b(?!.*--output)[^;&|<>$`\n]*"
 )
+_CD = re.compile(r"cd [\w./~-]+")
+# Output that goes to no file: `2>/dev/null`, `2>&1`.
+_NO_FILE_REDIRECT = re.compile(r"\s2>(?:\s?/dev/null|&1)(?=\s|$)")
+
+
+def _only_reads(command: str) -> bool:
+    """Whether every part of a shell command is known to only read."""
+    from ..tools.shell_validation import is_allowlisted
+
+    text = _NO_FILE_REDIRECT.sub("", command.strip())
+    return is_allowlisted(text) or all(
+        _CD.fullmatch(part) or _GIT_READ.fullmatch(part) or is_allowlisted(part)
+        for part in map(str.strip, text.split("&&"))
+    )
+
+
+# gptme's own file tools, whose earlier versions are kept.
+_FILE_TOOLS = ("save", "append", "patch", "patch_many", "morph", "hashline_edit")
+
+
+def _call_status(messages, i: int, index: int, use) -> str | None:
+    """``tool_status`` of the ``index``-th call in message ``i``; None if it has none."""
+    for m in messages[i + 1 :]:
+        if m.role == "assistant":
+            break  # ids can repeat in later replies
+        meta = m.metadata or {}
+        # Only the last message of a native call carries its id.
+        own = meta.get("tool_call") == index or (
+            use.call_id and m.call_id == use.call_id
+        )
+        if own and (status := meta.get("tool_status")):
+            return status
+    return None
+
+
+def _tool_uses_in_turn(
+    messages, turn: str, from_index: int, skip: tuple[str, ...] = ("denied",)
+):
+    """Tool calls the assistant made in ``turn``, at or after ``from_index``.
+
+    Calls whose result has a status in ``skip`` are left out; a denied one
+    never ran.
+    """
+    from ..tools.base import ToolUse
+    from .content import is_message_command
+
+    current = None
+    for i, m in enumerate(messages):
+        if m.role == "user" and not is_message_command(m.content):
+            current = m.timestamp.strftime("%Y%m%dT%H%M%S%f")
+        elif m.role == "assistant" and current == turn and i >= from_index:
+            # `/model` or `/tools` may have switched the format since.
+            made_in = (m.metadata or {}).get("tool_format")
+            for index, use in enumerate(ToolUse.iter_from_content(m.content, made_in)):
+                if _call_status(messages, i, index, use) not in skip:
+                    yield use
+
+
+def _target_of(use) -> str:
+    """The file or files a call of one of gptme's file tools names."""
+    kwargs = use.kwargs or {}
+    if path := kwargs.get("path"):
+        return str(path)
+    patches = kwargs.get("patches")
+    if isinstance(patches, str):
+        try:
+            patches = json.loads(patches)
+        except ValueError:
+            patches = None
+    if isinstance(patches, list):
+        return " ".join(
+            str(p["path"]) for p in patches if isinstance(p, dict) and "path" in p
+        )
+    # A code block's arguments start with the tool's own name.
+    return " ".join(use.args or []).removeprefix(f"{use.tool} ")
+
+
+def edits_without_history(
+    logdir: Path, messages, turn: str, *, from_index: int = 0
+) -> list[str]:
+    """File edits of ``turn`` when nothing at all was kept for it.
+
+    That is a turn from before a fork, from an older gptme, or one that was
+    dropped for its age or size. ``/undo`` must not stay silent about its files.
+    A declined or failed edit changed nothing, and nothing is kept for it either.
+    """
+    if (Path(logdir) / HISTORY_DIR / turn).exists():
+        return []
+    found = [
+        f"{use.tool} {_target_of(use)}".strip()
+        for use in _tool_uses_in_turn(
+            messages, turn, from_index, skip=("denied", "failed")
+        )
+        if use.tool in _FILE_TOOLS
+    ]
+    return list(dict.fromkeys(found))
 
 
 def commands_in_turn(messages, turn: str, *, from_index: int = 0) -> list[str]:
@@ -107,27 +203,34 @@ def commands_in_turn(messages, turn: str, *, from_index: int = 0) -> list[str]:
     the commands in the part that was removed, and earlier turns that share the
     id (old messages without a timestamp) stay out.
     """
-    from ..tools.base import ToolUse
-    from ..tools.shell_validation import is_allowlisted
-    from .content import is_message_command
+    from ..tools import get_tool
+    from ..tools._allowlist import is_mcp_allowlist_entry
 
     found: list[str] = []
-    current = None
-    for i, m in enumerate(messages):
-        if m.role == "user" and not is_message_command(m.content):
-            current = m.timestamp.strftime("%Y%m%dT%H%M%S%f")
-        elif m.role == "assistant" and current == turn and i >= from_index:
-            for use in ToolUse.iter_from_content(m.content):
-                if use.tool not in ("shell", "tmux", "ipython"):
-                    continue
-                # Native tool calls carry their input in kwargs, not content.
-                arg = "code" if use.tool == "ipython" else "command"
-                text = use.content or str((use.kwargs or {}).get(arg, ""))
-                # Everything but commands known to only read: a missed one would
-                # look as if /undo had taken it back.
-                reads = is_allowlisted(text) or _GIT_READ.fullmatch(text.strip())
-                if use.tool != "shell" or not reads:
-                    found.append((text.strip().splitlines() or [""])[0][:80])
+    for use in _tool_uses_in_turn(messages, turn, from_index):
+        if use.tool in ("shell", "tmux", "ipython"):
+            # Native tool calls carry their input in kwargs, not content.
+            arg = "code" if use.tool == "ipython" else "command"
+            text = use.content or str((use.kwargs or {}).get(arg, ""))
+            # Everything but commands known to only read: a missed one would
+            # look as if /undo had taken it back.
+            if use.tool != "shell" or not _only_reads(text):
+                lines = text.strip().splitlines() or [""]
+                # Name the line that may write, not a harmless one before it.
+                line = lines[0]
+                if use.tool == "shell":
+                    line = next((ln for ln in lines if not _only_reads(ln)), line)
+                found.append(line.strip()[:80])
+        elif use.tool == "convert":
+            kwargs = use.kwargs or {}
+            if str(kwargs.get("dry_run", "")).lower() != "true":
+                found.append(f"convert {kwargs.get('output_path', '')}".strip())
+        elif spec := get_tool(use.tool):
+            if spec.is_mcp and "read-only" not in spec.hints:
+                found.append(use.tool)
+        elif is_mcp_allowlist_entry(use.tool):
+            # Its server was unloaded since, and what the tool may do with it.
+            found.append(use.tool)
     return found
 
 
@@ -393,6 +496,9 @@ def take_back(
             if not force and (entry.get("edited") or current != entry.get("after")):
                 done.changed_since.append(path)
                 continue
+            # A command may have grown it since. Without a copy, replacing it is final.
+            if current is not None and path.stat().st_size > MAX_FILE_BYTES:
+                raise ValueError("it is now too large to keep a copy of")
             undo: dict = {"existed": current is not None, "kept": True}
             back_dir.mkdir(mode=0o700, exist_ok=True)  # only when needed
             if current is not None:

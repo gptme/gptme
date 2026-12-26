@@ -1573,6 +1573,8 @@ class SessionManager:
             acp_rt = session.acp_runtime
             cls._drop_session_pending_continuations_locked(conversation_id, session)
             del cls._sessions[session_id]
+        # An open stream ends when its session is gone; don't let it sleep first.
+        session.event_flag.set()
 
         # Phase 2: outside lock — long-running side-effects
         with session.step_lock:

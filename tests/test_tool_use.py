@@ -427,3 +427,49 @@ def test_markdown_parse_of_fence_free_reply_with_reasoning():
         for streaming in (False, True):
             assert not list(ToolUse.iter_from_content(reply, streaming=streaming))
     scan.assert_not_called()
+
+
+@pytest.mark.parametrize("parser", ["_iter_from_xml_lxml", "_iter_from_xml_etree"])
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "<tool-use>\n<shell>\nls\n</shell>\n</tool-use><tool-use>\n"
+        '<save args="a.py">\nprint(1)\n</save>\n</tool-use><tool-use>\n'
+        "<shell>\npython3 a.py\n</shell>\n</tool-use>",
+        '<function_calls>\n<invoke name="shell">\nls\n</invoke>\n'
+        '<invoke name="save" args="a.py">\nprint(1)\n</invoke>\n'
+        '<invoke name="shell">\npython3 a.py\n</invoke>\n</function_calls>',
+    ],
+)
+def test_xml_calls_to_the_same_tool_keep_their_place(monkeypatch, parser, reply):
+    """A script must be saved before the call that runs it."""
+    if parser.endswith("lxml"):
+        pytest.importorskip("lxml")
+    monkeypatch.setattr(ToolUse, "_iter_from_xml", getattr(ToolUse, parser))
+    calls = list(ToolUse.iter_from_content(reply, tool_format_override="xml"))
+    assert [(c.tool, c.content) for c in calls] == [
+        ("shell", "ls"),
+        ("save", "print(1)"),
+        ("shell", "python3 a.py"),
+    ]
+    starts = [c.start for c in calls if c.start is not None]
+    assert len(starts) == 3
+    assert starts == sorted(set(starts))
+
+
+@pytest.mark.parametrize("parser", ["_iter_from_xml_lxml", "_iter_from_xml_etree"])
+def test_xml_call_after_an_invoke_without_a_name_keeps_its_place(monkeypatch, parser):
+    """The skipped invoke must not lend its position to the next call."""
+    if parser.endswith("lxml"):
+        pytest.importorskip("lxml")
+    monkeypatch.setattr(ToolUse, "_iter_from_xml", getattr(ToolUse, parser))
+    first, second = (
+        '<invoke name="shell">ls</invoke>',
+        '<invoke name="shell">pwd</invoke>',
+    )
+    reply = f"<function_calls><invoke>x</invoke>{first}{second}</function_calls>"
+    calls = list(ToolUse.iter_from_content(reply, tool_format_override="xml"))
+    assert [(c.content, c.start) for c in calls] == [
+        ("ls", reply.index(first)),
+        ("pwd", reply.index(second)),
+    ]

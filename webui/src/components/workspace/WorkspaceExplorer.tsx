@@ -40,7 +40,8 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [activeRoot, setActiveRoot] = useState<WorkspaceRoot>('workspace');
-  const [zipError, setZipError] = useState<string | null>(null);
+  // The folder a ZIP download failed for, so the error stays with it.
+  const [zipError, setZipError] = useState<{ folder: string; message: string } | null>(null);
   const [zipping, setZipping] = useState(false);
 
   const [workspaceRoot, setWorkspaceRoot] = useState<string>('');
@@ -188,13 +189,15 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
     return () => window.clearInterval(timer);
   }, [loadFiles, loading]);
 
+  const folder = JSON.stringify([serverId, conversationId, activeRoot, currentPath]);
+
   const handleZip = async () => {
     setZipError(null);
     setZipping(true);
     try {
       await downloadFolderZip(conversationId, currentPath, showHidden, activeRoot);
     } catch (err) {
-      setZipError(err instanceof Error ? err.message : 'Download failed');
+      setZipError({ folder, message: err instanceof Error ? err.message : 'Download failed' });
     } finally {
       setZipping(false);
     }
@@ -278,9 +281,9 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
           <Label htmlFor="show-hidden">Show hidden files</Label>
         </div>
       </div>
-      {zipError && (
+      {zipError?.folder === folder && (
         <div role="alert" className="border-b px-4 py-2 text-sm text-destructive">
-          {zipError}
+          {zipError.message}
         </div>
       )}
 

@@ -1,5 +1,6 @@
 """The CLIs report a logs directory they cannot create as one error line."""
 
+import errno
 import os
 import subprocess
 import sys
@@ -7,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from gptme.dirs import LogsDirError, get_logs_dir
+from gptme.dirs import LogsDirError, create_logs_dir, get_logs_dir
 
 MAIN = ["-m", "gptme", "-n", "-m", "mock/echo", "hi"]
 UTIL = ["-m", "gptme.cli.util", "chats", "list"]
@@ -127,3 +128,20 @@ def test_file_in_place_of_a_conversation(tmp_path: Path):
     assert "Traceback" not in output
     assert f"File exists ({tmp_path / 'x'})" in "".join(output.splitlines())
     assert "GPTME_LOGS_HOME" not in output
+
+
+def test_full_disk_says_to_free_space_not_to_move_the_logs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    def full(self, *args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(Path, "mkdir", full)
+    with pytest.raises(LogsDirError) as exc:
+        create_logs_dir(tmp_path / "logs")
+    message = str(exc.value)
+    assert message.endswith(
+        "No space left on device. Free some disk space and try again."
+    )
+    assert "(None)" not in message
+    assert "GPTME_LOGS_HOME" not in message

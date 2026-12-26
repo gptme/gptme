@@ -1613,6 +1613,15 @@ class ToolUse:
         else:
             yield from cls._iter_from_xml_etree(content)
 
+    @staticmethod
+    def _find_tag(content: str, tag: str, after: int) -> int | None:
+        """Where the next ``<tag`` begins, so that repeated calls keep their order.
+
+        HTMLParser lowercases tag names, so the case is ignored.
+        """
+        found = re.compile(re.escape(f"<{tag}"), re.IGNORECASE).search(content, after)
+        return found.start() if found else None
+
     @classmethod
     def _iter_from_xml_lxml(cls, content: str) -> Generator[ToolUse, None, None]:
         """lxml-based XML parser: lenient HTML parsing + XPath."""
@@ -1628,7 +1637,9 @@ class ToolUse:
                 return fc.xpath(".//invoke")
 
             # Handle gptme format: <tool-use><toolname>...</toolname></tool-use>
+            after = 0
             for tooluse in tool_use_nodes:
+                after = cls._find_tag(content, "tool-use", after) or after
                 for child in tooluse:
                     tool_name = child.tag
                     args = list(child.attrib.values())
@@ -1636,23 +1647,26 @@ class ToolUse:
                     # (handles <, > in code and angle-bracket tokens like <filename>)
                     tool_content = "".join(child.itertext()).strip()
 
-                    # Find the start position of the tool in the original content
-                    # HTMLParser lowercases tag names, so try case-insensitive
-                    start_pos = content.find(f"<{tool_name}")
-                    if start_pos == -1:
-                        start_pos = content.lower().find(f"<{tool_name.lower()}")
+                    start_pos = cls._find_tag(content, tool_name, after)
+                    if start_pos is not None:
+                        after = start_pos + 1
 
                     yield ToolUse(
                         tool_name,
                         args,
                         tool_content,
-                        start=start_pos if start_pos >= 0 else None,
+                        start=start_pos,
                         _format="xml",
                     )
 
             # Handle Haiku format: <function_calls><invoke name="toolname">...</invoke></function_calls>
+            after = 0
             for function_calls in function_call_nodes:
                 for invoke in _invoke_nodes(function_calls):
+                    # Before the name check: a skipped invoke has a tag too.
+                    start_pos = cls._find_tag(content, "invoke", after)
+                    if start_pos is not None:
+                        after = start_pos + 1
                     # Get tool name from 'name' attribute
                     tool_name = invoke.get("name")
                     if not tool_name:
@@ -1664,14 +1678,11 @@ class ToolUse:
                     # (handles <, > in code and angle-bracket tokens like <filename>)
                     tool_content = "".join(invoke.itertext()).strip()
 
-                    # Find the start position of the invoke in the original content
-                    start_pos = content.find(f'<invoke name="{tool_name}"')
-
                     yield ToolUse(
                         tool_name,
                         args,
                         tool_content,
-                        start=start_pos if start_pos >= 0 else None,
+                        start=start_pos,
                         _format="xml",
                     )
         except _XML_PARSE_ERRORS as e:
@@ -1689,35 +1700,42 @@ class ToolUse:
             tree = _ElementTree.fromstring(f"<root>{content}</root>")
 
             # Handle gptme format: <tool-use><toolname>...</toolname></tool-use>
+            after = 0
             for tooluse in tree.findall(".//tool-use"):
+                after = cls._find_tag(content, "tool-use", after) or after
                 for child in tooluse:
                     tool_name = child.tag
                     args = list(child.attrib.values())
                     tool_content = "".join(child.itertext()).strip()
-                    start_pos = content.find(f"<{tool_name}")
+                    start_pos = cls._find_tag(content, tool_name, after)
+                    if start_pos is not None:
+                        after = start_pos + 1
                     yield ToolUse(
                         tool_name,
                         args,
                         tool_content,
-                        start=start_pos if start_pos >= 0 else None,
+                        start=start_pos,
                         _format="xml",
                     )
 
             # Handle Haiku format: <function_calls><invoke name="toolname">...</invoke></function_calls>
+            after = 0
             for function_calls in tree.findall(".//function_calls"):
                 for invoke in function_calls.findall(".//invoke"):
+                    start_pos = cls._find_tag(content, "invoke", after)
+                    if start_pos is not None:
+                        after = start_pos + 1
                     invoke_name = invoke.get("name")
                     if not invoke_name:
                         continue
                     tool_name = invoke_name
                     args = [v for k, v in invoke.attrib.items() if k != "name"]
                     tool_content = "".join(invoke.itertext()).strip()
-                    start_pos = content.find(f'<invoke name="{tool_name}"')
                     yield ToolUse(
                         tool_name,
                         args,
                         tool_content,
-                        start=start_pos if start_pos >= 0 else None,
+                        start=start_pos,
                         _format="xml",
                     )
         except _ElementTree.ParseError as e:
