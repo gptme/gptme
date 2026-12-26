@@ -62,6 +62,7 @@ from .approval_policy import (
 )
 from .auth import require_auth
 from .constants import DEFAULT_FALLBACK_MODEL
+from .devices import get_device
 from .metrics import sse_connection_close, sse_connection_open
 from .openapi_docs import (
     CONVERSATION_ID_PARAM,
@@ -291,6 +292,7 @@ def api_conversation_events(conversation_id: str):
         session = session_obj
 
     cursor = request.args.get("cursor")
+    device_id = flask.g.get("device_id")  # set when a paired device asked
 
     # Generate event stream
     def generate_events() -> Generator[str, None, None]:
@@ -364,6 +366,9 @@ def api_conversation_events(conversation_id: str):
             yield f"data: {flask.json.dumps({'type': 'ping'})}\n\n"
 
             while True:
+                # A removed device loses the stream it holds open too.
+                if device_id and get_device(device_id) is None:
+                    break
                 # End the stream if the session was evicted (idle sweep or stuck
                 # generation). Its events no longer arrive, so keeping the
                 # stream open would strand the client on an ID `/step` rejects;

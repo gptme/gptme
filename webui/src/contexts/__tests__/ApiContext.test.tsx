@@ -1782,6 +1782,47 @@ describe('ApiProvider auth code exchange', () => {
     };
   }
 
+  it('connects the server the exchange selected, not the one this render still holds', async () => {
+    // A link names server B while server A is the active one in this render.
+    const { serverRegistry$ } = jest.requireMock('@/stores/servers');
+    serverRegistry$.servers.push({
+      id: 'server-2',
+      name: 'Paired',
+      baseUrl: 'https://paired.example.com',
+      authToken: 'device-key',
+      useAuthToken: true,
+      createdAt: 0,
+      lastUsedAt: 0,
+    });
+    mockGetActiveServer.mockReturnValue({ id: 'server-2' });
+    mockCheckConnection.mockResolvedValue(true);
+    window.history.replaceState(null, '', '/#pair=ABCD-EFGH');
+    mockProcessConnectionFromHash.mockImplementation(async () => {
+      window.history.replaceState(null, '', '/');
+      return {
+        baseUrl: 'https://paired.example.com',
+        authToken: 'device-key',
+        useAuthToken: true,
+      };
+    });
+
+    try {
+      renderProvider();
+      await waitFor(() => expect(mockSetConnected).toHaveBeenCalledWith(true), { timeout: 5000 });
+
+      expect(mockGetClientForServerConfig).toHaveBeenCalledWith(
+        'server-2',
+        expect.objectContaining({ authToken: 'device-key' })
+      );
+      // Server A keeps its own URL and credentials.
+      expect(mockUpdateServer).not.toHaveBeenCalledWith('server-1', expect.anything());
+    } finally {
+      serverRegistry$.servers.set(
+        serverRegistry$.servers.peek().filter((server: { id: string }) => server.id !== 'server-2')
+      );
+    }
+  });
+
   it('keeps retrying when the first probes after the exchange time out', async () => {
     // A cloud instance that just woke. The probes are: auto-connect on mount,
     // connect(), the handover, and then the scheduled retry that succeeds.

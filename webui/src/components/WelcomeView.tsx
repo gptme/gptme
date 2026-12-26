@@ -391,6 +391,13 @@ export const WelcomeView = () => {
     if (reason === 'cors') return isLikelyChromeCorsPna(url) ? 'pna' : 'cors';
     return reason; // 'network' | 'timeout' | 'http_error' | 'parse_error'
   })();
+  // The server answered, so "Cannot reach" would be wrong: it refused the key.
+  // With no key stored there is none to refuse; the probe also answers 401 for that.
+  const hasKey = !!(activeServer ? activeServer.authToken : connectionConfig.authToken);
+  const keyRefused =
+    hasKey && errorBucket === 'http_error' && !!lastConnectionResult && !lastConnectionResult.ok
+      ? lastConnectionResult.status === 401
+      : false;
   const showHostedLoopbackCorsHint =
     errorBucket === 'unknown' && isDefaultLocalServer && isHostedOrigin && hostedLoopbackReachable;
 
@@ -496,6 +503,9 @@ export const WelcomeView = () => {
     if (showHostedLoopbackCorsHint) {
       return `The local gptme server appears to be running, but it is not allowing requests from ${window.location.origin} yet. Restart it with --cors-origin to allow this page.`;
     }
+    if (keyRefused) {
+      return 'The server answered but no longer accepts this key: it restarted with a new one, or this device was removed. On the computer running the server, run "gptme-server pair" and open the link it prints (from another device, add --host ADDRESS: the address that device reaches the server on).';
+    }
     return isDefaultLocalServer
       ? 'Start a local gptme server or point the app at another server before starting a chat.'
       : 'Check the server URL and auth token, then retry the connection.';
@@ -585,7 +595,9 @@ export const WelcomeView = () => {
                     ? 'Local gptme server needs browser access'
                     : isDefaultLocalServer
                       ? 'No gptme server connected'
-                      : `Cannot reach ${activeServer?.name || 'the configured server'}`}
+                      : keyRefused
+                        ? `${activeServer?.name || 'The server'} no longer accepts this device`
+                        : `Cannot reach ${activeServer?.name || 'the configured server'}`}
                 </AlertTitle>
                 <AlertDescription className="space-y-3">
                   <p>{disconnectedDesc}</p>

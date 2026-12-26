@@ -79,7 +79,7 @@ const ApiContext = createContext<ApiContextType | null>(null);
 // Check if hash contains auth code (sync check)
 function hasAuthCodeInHash(hash: string): boolean {
   const params = new URLSearchParams(hash);
-  return Boolean(params.get('code'));
+  return Boolean(params.get('code') || params.get('pair'));
 }
 
 // Process initial hash (legacy direct token flow — registers into server registry)
@@ -703,6 +703,9 @@ export function ApiProvider({
             ? error.message
             : 'Failed to authenticate. The link may have expired.';
         toast.error(message);
+        // A stale or used link must not leave a connection that worked disconnected:
+        // the connect effect skipped its run because of the hash.
+        void restartAutoConnect();
         return;
       } finally {
         // The exchange is the only step the UI must block on: once the token is
@@ -718,7 +721,9 @@ export function ApiProvider({
       try {
         // A cloud instance that just woke can take longer than the probe timeout,
         // and connect() cancelled the auto-connect loop, so nothing would retry.
-        await connect(config, undefined, {
+        // The exchange made its server the active one in the same tick, but this
+        // render still holds the previous one: name the server connect() must use.
+        await connect(config, getActiveServer()?.id, {
           onTransientFailure: () => void restartAutoConnect(),
         });
       } catch {

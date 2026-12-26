@@ -95,6 +95,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 from .auth import require_auth, validate_websocket_origin
+from .devices import get_device
 
 logger = logging.getLogger(__name__)
 
@@ -614,17 +615,24 @@ def _read_handshake_response(target_sock: socket.socket) -> bytes | None:
     return b"\r\n".join(kept) + b"\r\n\r\n" + data[end.end() :]
 
 
-def _pump_bidirectional(client_sock: socket.socket, target_sock: socket.socket) -> None:
+def _pump_bidirectional(
+    client_sock: socket.socket,
+    target_sock: socket.socket,
+    device_id: str | None = None,
+) -> None:
     """Forward bytes between *client_sock* and *target_sock* until both close.
 
     Spawns two daemon threads (one per direction) and blocks until both
     finish.  Each thread shuts down the write half of the opposite socket
-    when the source side closes, which propagates EOF correctly.
+    when the source side closes, which propagates EOF correctly. A tunnel opened
+    by a paired device ends within a second of that device being removed.
     """
 
     def _pump(src: socket.socket, dst: socket.socket, label: str) -> None:
         try:
             while True:
+                if device_id and get_device(device_id) is None:
+                    break
                 # Use select with a short timeout so we can notice if the
                 # other thread already closed dst.
                 ready, _, _ = select.select([src], [], [src], 1.0)
@@ -661,8 +669,13 @@ def _websocket_tunnel(
     *,
     query: str | None = None,
     extra_headers: dict[str, str] | None = None,
+    device_id: str | None = None,
 ) -> flask.Response:
     """Handle a WebSocket upgrade by opening a raw TCP tunnel to the target port.
+
+    The tunnel ends when the paired device ``device_id`` (default: the one that
+    authenticated this request) is removed. A route that authenticates some
+    other way, such as a ticket, names the device itself.
 
     The function connects to ``127.0.0.1:{port}``, forwards the upgrade
     request, then pumps bytes bidirectionally until both sides close.
@@ -711,7 +724,9 @@ def _websocket_tunnel(
             client_sock.sendall(handshake)
         except OSError:
             return flask.Response(status=101)  # the client is gone
-        _pump_bidirectional(client_sock, target_sock)
+        _pump_bidirectional(
+            client_sock, target_sock, device_id or flask.g.get("device_id")
+        )
 
     # The socket is already closed; the WSGI layer must not write any body.
     # Returning a minimal 101 response satisfies Flask's response contract even
@@ -759,9 +774,13 @@ def _http_stream_proxy(port: int, subpath: str) -> flask.Response:
     response_headers.extend(_isolation_headers(content_type))
     response_headers.append(("Cache-Control", PREVIEW_CACHE_CONTROL))
 
+    device_id = flask.g.get("device_id")  # not readable once the response streams
+
     def _generate() -> Iterator[bytes]:
         try:
             for chunk in upstream.iter_content(chunk_size=65536):
+                if device_id and get_device(device_id) is None:
+                    break  # the device was removed: no more of the response
                 if chunk:
                     yield chunk
         finally:

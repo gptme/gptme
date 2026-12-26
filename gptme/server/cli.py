@@ -581,6 +581,75 @@ def show_token():
         click.echo("=" * 60)
 
 
+@main.command("pair")
+@click.option(
+    "--host",
+    default="127.0.0.1",
+    show_default=True,
+    help="Address the device reaches the server on (the machine's LAN address for another device)",
+)
+@click.option("--port", default=5700, show_default=True, help="Port of the server")
+def pair_device(host: str, port: int) -> None:
+    """Show a code that pairs one more device (valid five minutes, used once).
+
+    The device keeps working after the server restarts, until you remove it
+    with ``gptme-server devices remove``. Not written to any log.
+    """
+    from . import devices
+
+    try:
+        code, ttl = devices.create_pairing_code()
+    except OSError as e:
+        raise click.ClickException(str(e)) from e
+    if ":" in host:
+        host = f"[{host}]"
+    shown = devices.format_code(code)
+    click.echo(f"Pairing code: {shown}")
+    # A wildcard bind address is not an address anyone can open. A loopback one
+    # works for a browser on this machine, which is where a refused key shows up.
+    if host.strip("[]") not in ("0.0.0.0", "::"):
+        click.echo(f"Or open:      http://{host}:{port}/#pair={shown}")
+    click.echo(f"Valid for {ttl // 60} minutes and for one device.")
+
+
+@main.group("devices", invoke_without_command=True)
+@click.pass_context
+def devices_group(ctx: click.Context) -> None:
+    """List the devices paired with this server, or remove one."""
+    if ctx.invoked_subcommand is not None:
+        return
+    import datetime
+
+    from . import devices
+
+    listed = devices.list_devices()
+    if not listed:
+        click.echo("No devices paired. Make a code with: gptme-server pair")
+        return
+    for d in listed:
+        seen = (
+            datetime.datetime.fromtimestamp(d["last_seen"])
+            .astimezone()
+            .strftime("%Y-%m-%d %H:%M")
+        )
+        click.echo(f"{d['id']}  {d['name']}  (last here {seen})")
+
+
+@devices_group.command("remove")
+@click.argument("device_id")
+def remove_device(device_id: str) -> None:
+    """End a device: its next request is refused."""
+    from . import devices
+
+    try:
+        found = devices.remove_device(device_id)
+    except OSError as e:
+        raise click.ClickException(f"{e}. The device is still paired.") from e
+    if not found:
+        raise click.ClickException(f"No paired device {device_id}")
+    click.echo(f"Removed {device_id}")
+
+
 @main.command("openapi")
 @click.option("-o", "--output", default="openapi.json", help="Output file path")
 def generate_openapi(output: str):

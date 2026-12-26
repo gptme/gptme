@@ -6,6 +6,7 @@ import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
 import { WelcomeView } from '../WelcomeView';
 import { setupWizard$ } from '@/stores/setupWizard';
 import { settingsModal$ } from '@/stores/settingsModal';
+import { serverRegistry$ } from '@/stores/servers';
 import { setLocation } from '@/test-utils/location';
 
 const mockNavigate = jest.fn();
@@ -41,6 +42,7 @@ const lastConnectionResult$ = observable<null | {
   url: string;
   reason: 'network' | 'http_error' | 'parse_error' | 'timeout' | 'cors';
   message: string;
+  status?: number;
 }>(null);
 let mockBaseUrl = 'http://localhost:5700';
 // Controls whether isLikelyChromeCorsPna() classifies the last probe URL as PNA.
@@ -190,6 +192,7 @@ describe('WelcomeView', () => {
     lastConnectionResult$.set(null);
     compatibilityWarning$.set(null);
     mockBaseUrl = 'http://localhost:5700';
+    serverRegistry$.servers.set([{ id: 'default', name: 'Default' }] as never);
     setupWizard$.step.set('welcome');
     setupWizard$.open.set(false);
     setupWizard$.providerStatusVersion.set(0);
@@ -696,6 +699,53 @@ describe('WelcomeView', () => {
     expect(screen.queryByText(/No gptme server connected/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/start a local gptme server/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/installing a local server/i)).not.toBeInTheDocument();
+  });
+
+  it('does not say a key was refused when no key is stored', () => {
+    mockBaseUrl = 'http://my-server.example.com:5700';
+    isConnected$.set(false);
+    lastConnectionResult$.set({
+      ok: false,
+      url: 'http://my-server.example.com:5700/api/v2/conversations',
+      reason: 'http_error',
+      status: 401,
+      message: 'Server is running but requires a bearer token.',
+    });
+
+    render(
+      <SettingsProvider>
+        <WelcomeView />
+      </SettingsProvider>
+    );
+
+    expect(screen.queryByText(/no longer accepts this device/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Cannot reach/i)).toBeInTheDocument();
+  });
+
+  it('says the server refused the key when it answered with 401', () => {
+    mockBaseUrl = 'http://my-server.example.com:5700';
+    serverRegistry$.servers.set([
+      { id: 'default', name: 'Default', authToken: 'old-key' },
+    ] as never);
+    isConnected$.set(false);
+    lastConnectionResult$.set({
+      ok: false,
+      url: 'http://my-server.example.com:5700/api/v2/conversations',
+      reason: 'http_error',
+      status: 401,
+      message: 'Server is running but requires a bearer token.',
+    });
+
+    render(
+      <SettingsProvider>
+        <WelcomeView />
+      </SettingsProvider>
+    );
+
+    expect(screen.queryByText(/Cannot reach/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/no longer accepts this device/i)).toBeInTheDocument();
+    // The page has no code field, so the advice must lead to the link the command prints.
+    expect(screen.getByText(/gptme-server pair" and open the link/i)).toBeInTheDocument();
   });
 
   it('shows docs link (but not install step) when a non-default server is disconnected', () => {
