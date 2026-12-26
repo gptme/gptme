@@ -556,6 +556,19 @@ def test_server_loaded_in_another_project_does_not_replace_our_own(two_workspace
     clients[0].close.assert_not_called()
 
 
+def test_server_loaded_in_another_project_does_not_start_our_disabled_one(
+    two_workspaces,
+):
+    """Both projects define ``revokable_dyn_mcp`` as disabled; only ws_a loads it."""
+    ws_a, ws_b, clients = two_workspaces
+    set_config(Config.from_workspace(ws_a))
+    set_discovery_workspace(ws_a)
+    assert "Successfully loaded" in load_mcp_server("revokable_dyn_mcp")
+    names = {spec.name for spec in _enter(ws_b)}
+    assert names == {"revokable_proj_mcp.ping"}
+    assert len(clients) == 2  # ws_a's loaded server and ws_b's enabled one
+
+
 def test_session_lookup_does_not_return_a_client_published_during_the_owner_check(
     isolated_env: Path, monkeypatch: pytest.MonkeyPatch
 ):

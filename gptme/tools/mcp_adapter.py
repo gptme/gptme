@@ -515,32 +515,29 @@ def create_mcp_tools(
 
     # Initialize connections to all servers
     for server_config in server_configs:
-        # A disabled server stays configured (so `/mcp load` can start it on
-        # demand) but must not connect at startup. Explicitly supplied servers
-        # come from a protocol host that already chose them.
-        if (
-            servers is None
-            and not server_config.enabled
-            and server_config.name not in _dynamic_servers
-        ):
-            continue
-        client: MCPClient | None = None
-        connected = False
         if clients is None:
             layer, _ = _mcp_layer_for_server(config, server_config.name)
             client_registry = config_registry(config, layer, _mcp_clients)
         else:
             client_registry = clients
+        # Another project's loaded server is not ours to use.
+        loaded = (
+            clients is None
+            and server_config.name in _dynamic_servers
+            and (
+                client_registry is _mcp_clients
+                or project_server_visible(server_config.name)
+            )
+        )
+        # A disabled server stays configured (so `/mcp load` can start it on
+        # demand) but must not connect at startup. Explicitly supplied servers
+        # come from a protocol host that already chose them.
+        if servers is None and not server_config.enabled and not loaded:
+            continue
+        client: MCPClient | None = None
+        connected = False
         try:
-            # Another project's loaded server is no use here: start our own.
-            if (
-                clients is None
-                and server_config.name in _dynamic_servers
-                and (
-                    client_registry is _mcp_clients
-                    or project_server_visible(server_config.name)
-                )
-            ):
+            if loaded:
                 # Borrow the connection, but share per-server error handling.
                 # Do not mark it owned: discovery must not close a client
                 # previously published by load_mcp_server() on setup failure.
