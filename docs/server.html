@@ -1102,6 +1102,10 @@ header are allowed for non-browser clients. Requests with an
 <code class="docutils literal notranslate"><span class="pre">Authorization</span></code> header are also exempt from this check, since a forged
 browser request cannot set one; an empty or invalid bearer token is rejected
 rather than falling back to the cookie.</p>
+<p>WebSocket connections to <code class="docutils literal notranslate"><span class="pre">/preview/{port}/</span></code> follow a similar rule, because
+browsers apply no CORS to them: a handshake whose <code class="docutils literal notranslate"><span class="pre">Origin</span></code> is neither the
+server’s own nor a named <code class="docutils literal notranslate"><span class="pre">--cors-origin</span></code> gets <code class="docutils literal notranslate"><span class="pre">403</span></code>. This also applies when
+auth is disabled.</p>
 <p><strong>2. Clickjacking</strong></p>
 <p>The bundled UI is served with <code class="docutils literal notranslate"><span class="pre">X-Frame-Options:</span> <span class="pre">SAMEORIGIN</span></code> and
 <code class="docutils literal notranslate"><span class="pre">Content-Security-Policy:</span> <span class="pre">frame-ancestors</span> <span class="pre">'self'</span></code> (plus any named
@@ -1115,6 +1119,17 @@ loads and thereby bypass CORS. Bearer authentication still blocks access to
 capability-bearing routes because the page does not possess the token. If an
 operator explicitly disables bearer auth, <code class="docutils literal notranslate"><span class="pre">--allowed-hosts</span></code> can add
 Host-header validation as defense in depth.</p>
+<p><strong>4. Other servers on the same host</strong></p>
+<p>Browsers send cookies to <em>every port</em> on a host, so another local server
+the user opens can receive the auth cookie. The cookie therefore never contains
+the server token. It holds a signed value that expires after 24 hours, cannot be
+renewed without the token, and is not accepted as a bearer or query token. The
+<code class="docutils literal notranslate"><span class="pre">/preview/</span></code> cookie does not authenticate <code class="docutils literal notranslate"><span class="pre">/api/</span></code> requests. A server that
+captures the <code class="docutils literal notranslate"><span class="pre">/api/</span></code> cookie can still use it until it expires; changing
+<code class="docutils literal notranslate"><span class="pre">GPTME_SERVER_TOKEN</span></code> and restarting revokes it. Do not open untrusted local
+servers under the same hostname as gptme-server; use a different hostname (for
+example <code class="docutils literal notranslate"><span class="pre">localhost</span></code> for one and <code class="docutils literal notranslate"><span class="pre">127.0.0.1</span></code> for the other) to keep their
+cookies apart.</p>
 <p><strong>What is NOT in scope:</strong></p>
 <ul class="simple">
 <li><p><em>An authorized client redirecting the agent to sensitive files:</em> An

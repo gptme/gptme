@@ -845,6 +845,9 @@ Clear commit history, automated changelog generation.
 <li><p>Directories configured in <code class="docutils literal notranslate"><span class="pre">gptme.toml</span></code></p></li>
 <li><p>Plugin lessons (auto-discovered from plugin paths)</p></li>
 </ol>
+<p>Workspace directories and files that link outside the workspace are ignored with a
+warning, since a cloned repository can contain such links. To share a directory
+between projects, add it to <code class="docutils literal notranslate"><span class="pre">[lessons]</span> <span class="pre">dirs</span></code> in your user config.</p>
 <p>The <code class="docutils literal notranslate"><span class="pre">~/.agents/</span></code> paths provide cross-platform compatibility with other AI tools.</p>
 <div class="admonition note">
 <p class="admonition-title">Note</p>

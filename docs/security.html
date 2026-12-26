@@ -877,6 +877,9 @@ text points at: a later edit of a <code class="docutils literal notranslate"><sp
 plugin directory, or <code class="docutils literal notranslate"><span class="pre">repo:</span> <span class="pre">local</span></code> pre-commit entry still runs under the stored
 approval until the config string itself changes. Review those files with the
 config.</p>
+<p>The same approval covers <code class="docutils literal notranslate"><span class="pre">[lessons]</span> <span class="pre">dirs</span></code> entries that lead outside the
+workspace, including through a symlink. Until then they are ignored; entries
+inside the workspace always load.</p>
 <p><code class="docutils literal notranslate"><span class="pre">[plugin.*]</span></code> tables, <code class="docutils literal notranslate"><span class="pre">base_prompt</span></code> / <code class="docutils literal notranslate"><span class="pre">prompt</span></code>, and
 <code class="docutils literal notranslate"><span class="pre">context.scout_model</span></code> shape the model prompt rather than executing code, so
 they are not gated as shell commands. Review them with the rest of

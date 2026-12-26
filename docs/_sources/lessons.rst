@@ -175,6 +175,10 @@ Lessons are loaded from the following directories (if they exist):
 6. Directories configured in ``gptme.toml``
 7. Plugin lessons (auto-discovered from plugin paths)
 
+Workspace directories and files that link outside the workspace are ignored with a
+warning, since a cloned repository can contain such links. To share a directory
+between projects, add it to ``[lessons] dirs`` in your user config.
+
 The ``~/.agents/`` paths provide cross-platform compatibility with other AI tools.
 
 .. note::
