@@ -660,7 +660,8 @@ jobs:
 
       # Resolve the existing GitHub release (created by release.yml with a
       # proper changelog) and pass its ID to tauri-action. With releaseId,
-      # tauri-action only uploads assets; with tagName/releaseName/releaseBody,
+      # tauri-action only uploads assets, and releaseBody only becomes the notes
+      # in latest.json (what the app says is new); with tagName/releaseName,
       # tauri-action@v1 PATCHes existing published releases and overwrites the
       # changelog with the placeholder body (regression vs @v0, which left
       # existing releases untouched).
@@ -677,6 +678,10 @@ jobs:
             exit 1
           fi
           echo "id=${RELEASE_ID}" >> "$GITHUB_OUTPUT"
+          # An update without notes is better than no release.
+          NOTES=$(gh api "repos/${{ github.repository }}/releases/tags/${TAG}" --jq '.body // ""' \
+            | python3 .workflow-actions/tauri/scripts/update-notes.py) || NOTES=""
+          echo "notes=${NOTES}" >> "$GITHUB_OUTPUT"
 
       - name: Require signing for macOS recovery
         if: inputs.macos_only
@@ -715,6 +720,7 @@ jobs:
         with:
           projectPath: tauri
           releaseId: ${{ steps.release.outputs.id }}
+          releaseBody: ${{ steps.release.outputs.notes }}
           args: ${{ matrix.args }} ${{ steps.updater.outputs.extra }}
 
       - name: Write Windows signing --config override
@@ -740,6 +746,7 @@ jobs:
         with:
           projectPath: tauri
           releaseId: ${{ steps.release.outputs.id }}
+          releaseBody: ${{ steps.release.outputs.notes }}
           args: ${{ matrix.args }} ${{ steps.updater.outputs.extra }} --config "${{ steps.winsign.outputs.path }}"
 
       - name: Build and publish release (unsigned/fallback)
@@ -752,6 +759,7 @@ jobs:
         with:
           projectPath: tauri
           releaseId: ${{ steps.release.outputs.id }}
+          releaseBody: ${{ steps.release.outputs.notes }}
           # Finish Linux patching/signing before the action uploads artifacts
           # and merges latest.json. Never delete a manifest-referenced asset.
           tauriScript: ${{ matrix.platform == 'ubuntu-24.04' && 'bash scripts/release-appimage.sh' || '' }}

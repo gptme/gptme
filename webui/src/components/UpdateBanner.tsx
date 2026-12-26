@@ -1,0 +1,238 @@
+import { useEffect, useState, type FC } from 'react';
+import { use$ } from '@legendapp/state/react';
+import { Button } from '@/components/ui/button';
+import { conversations$ } from '@/stores/conversations';
+import { isTurnRunning } from '@/utils/turnState';
+import { invokeTauri, isTauriAndroid, isTauriEnvironment, listenTauri } from '@/utils/tauri';
+
+export interface UpdateInfo {
+  version: string;
+  current_version: string;
+  notes: string;
+}
+
+export interface UpdateStatusResponse {
+  current_version: string;
+  available: UpdateInfo | null;
+  ready_version: string | null;
+}
+
+interface UpdateProgressPayload {
+  downloaded: number;
+  total: number | null;
+}
+
+const RELEASES_URL = 'https://github.com/gptme/gptme/releases/latest';
+
+export const UpdateBanner: FC = () => {
+  const isDesktopTauri = isTauriEnvironment() && !isTauriAndroid();
+  const [available, setAvailable] = useState<UpdateInfo | null>(null);
+  const [downloading, setDownloading] = useState(false);
+  const [progress, setProgress] = useState<UpdateProgressPayload | null>(null);
+  const [readyVersion, setReadyVersion] = useState<string | null>(null);
+  const [restartWhenDone, setRestartWhenDone] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [dismissed, setDismissed] = useState(false);
+
+  // Track whether any conversation currently has a running turn/command.
+  const anyWorkRunning = use$(() => {
+    const all = conversations$.get();
+    for (const conv of all.values()) {
+      if (isTurnRunning(conv)) return true;
+    }
+    return false;
+  });
+
+  // Sync active-work state to Rust so closing the window can ask before stopping it.
+  useEffect(() => {
+    if (!isDesktopTauri) return;
+    void invokeTauri('set_work_running', { running: anyWorkRunning }).catch(() => {});
+  }, [isDesktopTauri, anyWorkRunning]);
+
+  const restart = async () => {
+    try {
+      await invokeTauri('restart_app');
+    } catch (err) {
+      setRestartWhenDone(false);
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  // If the user chose "When I'm done", restart automatically once work finishes.
+  useEffect(() => {
+    if (!isDesktopTauri || !restartWhenDone || !readyVersion) return;
+    if (!anyWorkRunning) {
+      void restart();
+    }
+  }, [isDesktopTauri, restartWhenDone, readyVersion, anyWorkRunning]);
+
+  // Fetch initial update status and subscribe to Rust updater events.
+  useEffect(() => {
+    if (!isDesktopTauri) return;
+    let active = true;
+    const unlisteners: Array<() => void> = [];
+
+    void Promise.all([
+      listenTauri<UpdateInfo>('gptme-update-available', (info) => {
+        if (!active) return;
+        setAvailable(info);
+        setDismissed(false);
+        setError(null);
+      }),
+      listenTauri<UpdateProgressPayload>('gptme-update-progress', (p) => {
+        if (!active) return;
+        setProgress(p);
+      }),
+      listenTauri<string>('gptme-update-ready', (version) => {
+        if (!active) return;
+        setDownloading(false);
+        setReadyVersion(version);
+      }),
+    ]).then((fns) => {
+      if (!active) {
+        fns.forEach((fn) => fn());
+        return;
+      }
+      unlisteners.push(...fns);
+      // Read the status only now: an event sent before the listeners were
+      // there is lost, and the check at the start runs only once.
+      return invokeTauri<UpdateStatusResponse>('get_update_status')
+        .then((status) => {
+          if (!active) return;
+          if (status.ready_version) {
+            setReadyVersion(status.ready_version);
+          } else if (status.available) {
+            setAvailable(status.available);
+          }
+        })
+        .catch(() => {});
+    });
+
+    return () => {
+      active = false;
+      unlisteners.forEach((fn) => fn());
+    };
+  }, [isDesktopTauri]);
+
+  if (!isDesktopTauri || dismissed) return null;
+  if (!available && !downloading && !readyVersion && !error) return null;
+
+  const handleInstall = async () => {
+    setError(null);
+    setDownloading(true);
+    setProgress({ downloaded: 0, total: null });
+    try {
+      await invokeTauri('install_update');
+    } catch (err) {
+      setDownloading(false);
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const pct =
+    progress && progress.total && progress.total > 0
+      ? Math.min(100, Math.round((progress.downloaded / progress.total) * 100))
+      : null;
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="fixed right-3 top-14 z-40 max-w-md rounded-md border bg-background p-3 text-sm shadow-md"
+    >
+      {error ? (
+        <div className="space-y-2">
+          <p className="font-medium text-destructive">Update failed</p>
+          <p className="text-xs text-muted-foreground">{error}</p>
+          <div className="flex items-center gap-2">
+            <a
+              href={RELEASES_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-xs underline"
+            >
+              Download page
+            </a>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                // After a failed restart the update is still there to be installed.
+                setError(null);
+                if (!readyVersion) setDismissed(true);
+              }}
+            >
+              Dismiss
+            </Button>
+          </div>
+        </div>
+      ) : readyVersion ? (
+        <div className="space-y-2">
+          <p className="font-medium">
+            {restartWhenDone
+              ? `gptme v${readyVersion} will restart when your current work finishes.`
+              : `gptme v${readyVersion} is ready. It starts with the next restart.`}
+          </p>
+          {anyWorkRunning && !restartWhenDone && (
+            <p className="text-xs text-muted-foreground">
+              Something is still running. Restarting now stops it.
+            </p>
+          )}
+          <div className="flex items-center gap-2">
+            <Button size="sm" onClick={() => void restart()}>
+              Restart now
+            </Button>
+            {!restartWhenDone && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  if (anyWorkRunning) {
+                    setRestartWhenDone(true);
+                  } else {
+                    setDismissed(true);
+                  }
+                }}
+              >
+                When I&apos;m done
+              </Button>
+            )}
+          </div>
+        </div>
+      ) : downloading ? (
+        <div className="space-y-2">
+          <p className="font-medium">
+            Downloading gptme v{available?.version}
+            {pct === 100 ? ': installing…' : pct !== null ? ` (${pct}%)` : '…'}
+          </p>
+          <div
+            role="progressbar"
+            aria-label="Download progress"
+            aria-valuenow={pct ?? undefined}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            className="h-2 w-full overflow-hidden rounded bg-muted"
+          >
+            <div
+              className="h-full bg-primary transition-all"
+              style={{ width: pct !== null ? `${pct}%` : '40%' }}
+            />
+          </div>
+        </div>
+      ) : available ? (
+        <div className="space-y-2">
+          <p className="font-medium">gptme v{available.version} is available</p>
+          {available.notes && <p className="text-xs text-muted-foreground">{available.notes}</p>}
+          <div className="flex items-center gap-2">
+            <Button size="sm" onClick={() => void handleInstall()}>
+              Update
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setDismissed(true)}>
+              Later
+            </Button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+};

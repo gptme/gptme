@@ -27,10 +27,38 @@
       content="A fancy web UI for gptme, a local-first AI chat interface"
     />
     <meta name="twitter:image" content="https://gptme.org/media/logo.png" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        background: #ffffff;
+        color: #18181b;
+        font-family:
+          -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell,
+          sans-serif;
+      }
+      @media (prefers-color-scheme: dark) {
+        html,
+        body {
+          background: #121212;
+          color: #e4e4e7;
+        }
+      }
+      .gptme-boot {
+        display: flex;
+        min-height: 100vh;
+        align-items: center;
+        justify-content: center;
+        font-size: 14px;
+        opacity: 0.75;
+      }
+    </style>
   </head>
 
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="gptme-boot">Starting gptme…</div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

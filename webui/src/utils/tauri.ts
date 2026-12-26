@@ -47,3 +47,23 @@ export async function invokeTauri<T = unknown>(
   }
   return (invoke as (cmd: string, args?: Record<string, unknown>) => Promise<T>)(command, args);
 }
+
+// Listen to a Tauri event emitted from Rust via `window.__TAURI__.event.listen`.
+// Returns an unlisten function (no-op outside Tauri).
+export async function listenTauri<T = unknown>(
+  event: string,
+  handler: (payload: T) => void
+): Promise<() => void> {
+  if (typeof window === 'undefined') return () => {};
+  const globalEvent = (
+    window.__TAURI__ as
+      | {
+          event?: { listen?: (e: string, cb: (ev: { payload: T }) => void) => Promise<() => void> };
+        }
+      | undefined
+  )?.event;
+  if (typeof globalEvent?.listen !== 'function') {
+    return () => {};
+  }
+  return globalEvent.listen(event, (ev) => handler(ev.payload));
+}
