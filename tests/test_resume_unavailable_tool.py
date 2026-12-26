@@ -243,10 +243,20 @@ def test_typed_tool_that_does_not_exist_still_errors(tmp_path):
 def test_unavailable_tools_leaves_out_globs_and_undiscovered_mcp_names():
     from gptme.tools import unavailable_tools
 
-    saved = ("works", "offline", "todoread", "server.tool", "ser*.t", "read-only")
+    saved = ("works", "offline", "todoread", "server.tool", "work*", "read-only")
     assert set(unavailable_tools(saved)) == {"offline", "todoread", "server.tool"}
     # Nobody asked the MCP servers: the name may still be right.
     assert set(unavailable_tools(saved, include_mcp=False)) == {"offline", "todoread"}
+
+
+def test_unavailable_tools_sets_aside_a_glob_that_matches_nothing():
+    from gptme.tools import unavailable_tools
+
+    saved = ("works", "work*", "ser*.t", "gone*", "server.*")
+    # Once the MCP servers were asked, an MCP-form glob matching nothing is gone.
+    assert set(unavailable_tools(saved)) == {"ser*.t", "gone*", "server.*"}
+    # Before that it may still match; a plain glob matching nothing never will.
+    assert set(unavailable_tools(saved, include_mcp=False)) == {"gone*"}
 
 
 @pytest.mark.parametrize(

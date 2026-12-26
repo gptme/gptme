@@ -989,7 +989,13 @@ def unavailable_tools(
             matches[name] = matched
         elif _PLAIN_TOOL_NAME.fullmatch(name):
             unavailable[name] = f"Tool '{name}' is not known here."
-        elif include_mcp and "." in name and not any(c in name for c in "*?["):
+        elif any(c in name for c in "*?["):
+            # A glob that matches nothing (``github.*`` with the server down)
+            # would make the strict lookup raise. An MCP-form glob stays when
+            # MCP servers were not asked: they may still provide a match.
+            if include_mcp or "." not in name:
+                unavailable[name] = f"No tool here matches '{name}'."
+        elif include_mcp and "." in name:
             unavailable[name] = f"No MCP server here has the tool '{name}'."
 
     skipped: set[str] = set()

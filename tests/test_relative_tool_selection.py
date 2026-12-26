@@ -164,6 +164,24 @@ def test_saved_unknown_tool_is_skipped_with_a_warning(tmp_path, saved, caplog):
     assert ChatConfig.from_logdir(tmp_path / "logs").tools == [saved]
 
 
+@pytest.mark.parametrize("glob", ["resume_down_server.*", "resume_none_*"])
+def test_saved_glob_matching_no_tool_is_skipped_with_a_warning(tmp_path, glob, caplog):
+    """``+github.*`` saved while an MCP server was up must resume with it down."""
+    ChatConfig(_logdir=tmp_path / "logs", tools=[f"+{glob}"]).save()
+    resumed = _setup(tmp_path, None, True)
+    assert resumed.chat
+    loaded = [t.name for t in init_tools(resumed.chat.tools, interactive=True)]
+    assert loaded
+    assert f"No tool here matches '{glob}'" in caplog.text
+    # The saved choice stays on disk, so the glob matches again with the server up.
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == [f"+{glob}"]
+
+
+def test_typed_glob_matching_no_tool_still_errors(tmp_path):
+    with pytest.raises(UnknownToolError, match="resume_down_server"):
+        _setup(tmp_path, "+resume_down_server.*", True)
+
+
 @pytest.mark.parametrize("selection", ["+typo_tool", "+./missing.py"])
 def test_invalid_relative_override_preserves_saved_selection(tmp_path, selection):
     logdir = tmp_path / "logs"
