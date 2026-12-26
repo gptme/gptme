@@ -123,7 +123,7 @@ def _drain_toolbreak_stream(stream: "_StreamWithMetadata") -> None:
 # Imported by gptme.cli.util and gptme.server.constants to avoid duplication.
 PROVIDER_DEFAULT_MODELS: dict[str, str] = {
     "anthropic": "anthropic/claude-haiku-4-5",
-    "openai": "openai/gpt-4o-mini",
+    "openai": "openai/gpt-6-luna",
     "openrouter": "openrouter/anthropic/claude-haiku-5.5",
     "requesty": "requesty/openai/gpt-4o-mini",
     "opencode-go": "opencode-go/deepseek-v4.1-flash",

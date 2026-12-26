@@ -775,7 +775,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - model: 'openai/gpt-4o-mini'
+          - model: 'openai/gpt-6-luna'
           - model: 'openrouter/anthropic/claude-haiku-4-5'
           # - model: 'openrouter/minimax/minimax-m2.5'  # disabled: too brittle (SSL errors, inconsistent stop reasons)
           #   experimental: true

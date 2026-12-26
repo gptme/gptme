@@ -139,7 +139,7 @@ class TestContextSelectorConfig:
 
         assert config.enabled is True
         assert config.strategy == "hybrid"
-        assert config.llm_model == "openai/gpt-4o-mini"
+        assert config.llm_model == "openai/gpt-6-luna"
         assert config.max_candidates == 20
         assert config.max_selected == 5
 
@@ -244,7 +244,7 @@ class TestLLMSelector:
 
     @pytest.mark.parametrize(
         ("config_kwargs", "expected_max_tokens"),
-        [({}, 256), ({"max_tokens": 64}, 64), ({"max_tokens": None}, None)],
+        [({}, 2048), ({"max_tokens": 64}, 64), ({"max_tokens": None}, None)],
         ids=["default", "custom", "uncapped"],
     )
     def test_forwards_max_tokens(
