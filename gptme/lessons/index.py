@@ -199,7 +199,16 @@ def _is_within(real_path: str, real_root: str) -> bool:
 
 
 # Directories searched in every workspace, without any configuration.
-_WORKSPACE_DIRS = ("lessons", ".gptme/lessons", "skills", ".gptme/skills", ".cursor")
+# Listing one here also confines it: links in it must not leave the workspace.
+_WORKSPACE_DIRS = (
+    "lessons",
+    ".gptme/lessons",
+    "skills",
+    ".gptme/skills",
+    ".claude/skills",
+    ".agents/skills",
+    ".cursor",
+)
 
 
 def _repository_dirs() -> tuple[str, set[Path], set[Path]]:
@@ -213,9 +222,12 @@ def _repository_dirs() -> tuple[str, set[Path], set[Path]]:
 
     workspace = current_workspace()
     project = get_config().project
+    # With the home directory as workspace these are the user's own. Fixed paths,
+    # not CLAUDE_CONFIG_DIR: no variable may lift the confinement of a project.
+    own = {Path.home() / name / "skills" for name in (".agents", ".claude")}
     return (
         os.path.realpath(workspace),
-        {workspace / name for name in _WORKSPACE_DIRS},
+        {workspace / name for name in _WORKSPACE_DIRS} - own,
         {workspace / name for name in (project.lessons.dirs if project else [])},
     )
 
@@ -365,6 +377,8 @@ class LessonIndex:
         Workspace-level (skills):
         - ./skills
         - ./.gptme/skills
+        - ./.claude/skills
+        - ./.agents/skills
 
         Also:
         - Configured directories from gptme.toml
@@ -452,6 +466,16 @@ class LessonIndex:
         gptme_project_skills_dir = workspace / ".gptme" / "skills"
         if gptme_project_skills_dir.exists():
             dirs.append(gptme_project_skills_dir)
+
+        # Project-local Claude Code and cross-platform skills (.claude/skills/, .agents/skills/)
+        # Pure Markdown instructions (same trust model as CLAUDE.md and .cursor/rules);
+        # no scripts or commands are executed on load.
+        for project_skills_dir in (
+            workspace / ".claude" / "skills",
+            workspace / ".agents" / "skills",
+        ):
+            if project_skills_dir.exists() and project_skills_dir not in dirs:
+                dirs.append(project_skills_dir)
 
         # Cursor rules directory (.cursor/)
         cursor_dir = workspace / ".cursor"

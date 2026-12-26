@@ -179,6 +179,12 @@ class LessonMatcher:
             score = 0.0
             matched_by = []
 
+            # Cursor `alwaysApply: true` means always in context, whatever the
+            # message says, so the rule is there before the first reply.
+            if lesson.metadata.always_apply:
+                score += 1.0
+                matched_by.append("always_apply")
+
             # Keyword matching (lesson format) - supports wildcards (*)
             for keyword in lesson.metadata.keywords:
                 if keyword_matches(keyword):

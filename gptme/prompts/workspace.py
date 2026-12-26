@@ -28,6 +28,7 @@ _LARGE_INSTRUCTION_FILE_BYTES = 256 * 1024
 _MEMORY_PROMPT_BUDGET_ENV = "GPTME_MEMORY_PROMPT_BUDGET"
 
 if TYPE_CHECKING:
+    from ..lessons.parser import Lesson
     from ..message import MessageMetadata
     from ..util.uri import FilePath
 
@@ -1362,3 +1363,90 @@ def prompt_workspace(
             cmd_output := get_project_context_cmd_output(project.context_cmd, workspace)
         ):
             yield Message("system", "## Computed context\n\n" + cmd_output)
+
+
+def _dir_has_entries(path: Path) -> bool:
+    try:
+        return path.is_dir() and any(path.iterdir())
+    except OSError:
+        return False
+
+
+def _loaded_lessons(workspace: Path) -> "dict[Path, Lesson]":
+    """The lessons and skills a session in *workspace* loads, by relative path."""
+    from ..lessons.index import LessonIndex
+    from ..util.workspace import current_workspace, workspace_scope
+
+    with workspace_scope(workspace):
+        root = current_workspace()
+        return {
+            lesson.path.relative_to(root): lesson
+            for lesson in LessonIndex().lessons
+            if lesson.path.is_relative_to(root)
+        }
+
+
+def format_other_agent_files_notice(
+    workspace: Path, *, lessons_loaded: bool = True
+) -> str | None:
+    """Summarize in one line which other-agent files in *workspace* gptme uses or skips.
+
+    Cursor rules and skills reach the model through the lessons tool, so without
+    it (``lessons_loaded=False``) they count as skipped.
+    """
+    root = os.path.realpath(workspace)
+
+    def inside(name: str) -> bool:
+        """Links out of the workspace are not followed, so they are not used."""
+        return Path(os.path.realpath(workspace / name)).is_relative_to(root)
+
+    used: list[str] = []
+    skipped: list[str] = []
+    for filename in AGENT_FILES:
+        if (workspace / filename).is_file():
+            (used if inside(filename) else skipped).append(filename)
+    via_lessons = used if lessons_loaded else skipped
+
+    # Ask the index: it leaves out templates, hidden directories, links out of
+    # the workspace and skills the user has under the same name. The line must
+    # not claim a file that never loads.
+    lesson_dirs = [
+        name
+        for name in (".cursor/rules", ".claude/skills", ".agents/skills")
+        if _dir_has_entries(workspace / name)
+    ]
+    lessons = _loaded_lessons(workspace) if lesson_dirs else {}
+    for name in lesson_dirs:
+        loaded = any(
+            path.is_relative_to(name)
+            # Manual Cursor rules (neither alwaysApply nor globs) are only
+            # listed by path.
+            and (
+                name != ".cursor/rules"
+                or lesson.metadata.always_apply
+                or lesson.metadata.globs
+            )
+            for path, lesson in lessons.items()
+        )
+        (via_lessons if loaded else skipped).append(name)
+
+    skipped.extend(
+        rel_file
+        for rel_file in (".mcp.json", ".cursor/mcp.json", ".codex/config.toml")
+        if (workspace / rel_file).is_file()
+    )
+    skipped.extend(
+        rel_dir
+        for rel_dir in (".claude/agents", ".codex/rules", ".codex/skills")
+        if _dir_has_entries(workspace / rel_dir)
+    )
+
+    if not used and not skipped:
+        return None
+    if used and skipped:
+        return (
+            f"Agent files: using {', '.join(used)} (not loaded: {', '.join(skipped)})"
+        )
+    if used:
+        return f"Agent files: using {', '.join(used)}"
+    return f"Agent files: not loaded: {', '.join(skipped)}"

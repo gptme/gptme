@@ -9,7 +9,7 @@ from gptme.lessons.matcher import (
     MatchContext,
     MatchResult,
 )
-from gptme.lessons.parser import Lesson, LessonMetadata
+from gptme.lessons.parser import Lesson, LessonMetadata, parse_lesson
 
 
 @pytest.fixture
@@ -727,3 +727,37 @@ def test_skill_name_mentioned_literals_cover_every_form():
                 name.lower().replace("-", ""),
             }
     assert _skill_name_pattern("python-repl").search("python repl")
+
+
+class TestAlwaysApply:
+    """Cursor `alwaysApply: true` rules match whatever the message says."""
+
+    def _rule(self) -> Lesson:
+        return Lesson(
+            title="Reply in Chinese",
+            category="rules",
+            description="",
+            body="# Reply in Chinese\n\nAlways reply in Simplified Chinese.",
+            metadata=LessonMetadata(
+                keywords=["code", "development", "project"], always_apply=True
+            ),
+            path=Path("/proj/.cursor/rules/index.mdc"),
+        )
+
+    def test_matches_a_message_without_its_keywords(self):
+        results = LessonMatcher().match(
+            [self._rule()],
+            MatchContext(message="Hello. What can you help me with here?"),
+        )
+        assert [r.lesson.title for r in results] == ["Reply in Chinese"]
+        assert results[0].matched_by == ["always_apply"]
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [("true", True), ('"true"', True), ("false", False), ('"false"', False)]
+        + [("", False), ("[1]", False)],
+    )
+    def test_the_value_is_read_as_a_bool(self, tmp_path, value, expected):
+        rule = tmp_path / "rule.mdc"
+        rule.write_text(f"---\nalwaysApply: {value}\n---\n# Rule\n", encoding="utf-8")
+        assert parse_lesson(rule).metadata.always_apply is expected

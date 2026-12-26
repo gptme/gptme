@@ -267,6 +267,20 @@ def _write_skill(root, name: str, description: str, body: str) -> None:
 
 
 @pytest.mark.asyncio
+async def test_bang_keeps_the_end_of_the_command(tmp_path, monkeypatch):
+    """``!`` runs what was typed: an escaped space at the end is part of it."""
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    ran: list[str] = []
+    monkeypatch.setattr(app, "_handle_command", lambda text, **_: ran.append(text))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.query_one("#input", ChatInput).text = "  !touch hello\\ \n"
+        await pilot.press("enter")
+        await pilot.pause()
+    assert ran == ["!touch hello\\ "]
+
+
+@pytest.mark.asyncio
 async def test_skill_command_drains_prompt_queue_and_starts_generation(
     tmp_path, monkeypatch
 ):

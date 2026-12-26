@@ -234,14 +234,16 @@ def execute_cmd(
     ``report_errors``: print a failure instead of raising it, so that a failed
     command (e.g. ``/export`` while offline) does not end an interactive chat.
     """
-    from ..util.content import is_message_command  # fmt: skip
+    from ..util.content import is_message_command, is_shell_shortcut  # fmt: skip
     from ..util.interrupt import interruptible  # fmt: skip
 
     assert msg.role == "user"
 
     # if message starts with / treat as command
     # absolute paths dont trigger false positives by checking for single /
-    if is_message_command(msg.content):
+    if is_message_command(msg.content) or (
+        from_user and is_shell_shortcut(msg.content)
+    ):
         responses: list[Message] = []
         try:
             # The prompt that read this command turned Ctrl-C off. Without turning it
@@ -353,6 +355,23 @@ def handle_cmd(
     directly counts as approved by them. A user-role message is not enough:
     subagent prompts and queued prompts can be written by a model.
     """
+    from ..util.content import is_shell_shortcut  # fmt: skip
+
+    if from_user and is_shell_shortcut(cmd):
+        # A trailing space can be escaped, so only line ends are dropped there
+        shell_cmd = cmd[1:].lstrip().rstrip("\r\n")
+        logger.debug(f"Executing shell shortcut: {shell_cmd}")
+        # Unlike /shell, the model sees the output but waits for the user to speak.
+        for msg in _run_cmd(
+            "shell",
+            shell_cmd.split(),
+            f"shell {shell_cmd}",
+            manager,
+            from_user=from_user,
+        ):
+            yield as_command_output(msg)
+        return
+
     cmd = cmd.lstrip("/")
     logger.debug(f"Executing command: {cmd}")
     # Slash-only input (e.g. "/") classifies as a command via
@@ -413,12 +432,22 @@ def _run_cmd(
         yield from tooluse.execute(log=manager.log, workspace=manager.workspace)
     else:
         manager.undo(1, quiet=True)
+        msg = "Unknown command. Use /help to see available commands."
+        if name in _OTHER_AGENT_COMMANDS:
+            msg = f"Unknown command. {_OTHER_AGENT_COMMANDS[name]}"
         if is_output_json():
-            _emit_json_command_output(
-                "Unknown command. Use /help to see available commands."
-            )
+            _emit_json_command_output(msg)
         else:
-            print("Unknown command. Use /help to see available commands.")
+            print(msg)
+
+
+# Commands people type by habit from other agents, and what gptme does instead.
+_OTHER_AGENT_COMMANDS = {
+    "init": "gptme reads AGENTS.md, CLAUDE.md and Cursor rules at start; "
+    "run `gptme-init` in a shell to create an AGENTS.md.",
+    "resume": "Start gptme with `gptme --resume` for the last conversation "
+    "here, or `gptme --name NAME` for another one.",
+}
 
 
 def get_commands_with_descriptions() -> list[tuple[str, str]]:

@@ -1103,13 +1103,14 @@ def test_execute_mcp_unknown_command():
 
 
 def test_execute_mcp_no_command():
-    """Test handling when no command is provided."""
+    """Bare /mcp lists the servers, as in other agents."""
 
-    messages = list(execute_mcp(None, None, None))
+    with patch("gptme.tools.mcp.list_loaded_servers", return_value="servers"):
+        messages = list(execute_mcp(None, None, None))
 
     assert len(messages) == 1
     assert messages[0].role == "system"
-    assert "No command provided" in messages[0].content
+    assert messages[0].content == "servers"
 
 
 @pytest.mark.parametrize("query", ["database", "browser automation"])

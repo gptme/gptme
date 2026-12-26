@@ -119,7 +119,7 @@ from ..tools.restart import (
     parse_restart_target,
     prepare_web_switch,
 )
-from ..util.content import is_message_command
+from ..util.content import is_message_command, is_shell_shortcut
 from ..util.context import extract_urls, include_paths
 from ..util.context_measurement import format_context_status, last_provider_input_tokens
 from ..util.cost_display import inline_cost_text
@@ -4743,6 +4743,11 @@ class GptmeApp(App):
                 self._start_generation()
             return
 
+        if is_shell_shortcut(text) and (self.generating or not in_dialog):
+            # The exact command, like in the CLI: an escaped space may end it.
+            typed = event.value.lstrip().rstrip("\r\n")
+            self._handle_command(typed, from_user=True)
+            return
         if is_message_command(text) and (self.generating or not in_dialog):
             # A real /command; paths like /tmp/foo.md fall through as prose.
             # Explicit @paths are attached by _submit via include_paths.
@@ -4848,7 +4853,7 @@ class GptmeApp(App):
         self.generating = True
         self._interrupt_event.clear()  # only a Ctrl+C during this command counts
         self._terminal_outcome = "done"
-        self._set_state(f"running /{cmd}…")
+        self._set_state(f"running {text.split()[0]}…")
         self.run_worker(
             functools.partial(
                 self._command_worker, msg, cmd, before, from_user=from_user

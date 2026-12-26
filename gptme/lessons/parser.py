@@ -219,7 +219,8 @@ def _translate_cursor_metadata(frontmatter: dict) -> LessonMetadata:
         keywords.extend(_glob_to_keywords(glob))
 
     # If alwaysApply is true, add high-frequency keywords
-    always_apply = frontmatter.get("alwaysApply", False)
+    # Quoted in YAML it is a string, and "false" must not count as true.
+    always_apply = str(frontmatter.get("alwaysApply")).strip().lower() == "true"
     if always_apply:
         # Add generic keywords that are likely to match frequently
         keywords.extend(["code", "development", "project"])
