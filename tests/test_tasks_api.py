@@ -756,6 +756,7 @@ class TestTaskActivity:
             "content": content,
             "metadata": {"tool_format": tool_format},
         }
+        assert activity("user", reply) == expected
         assert activity("user", reply, "system") == expected
         assert activity("user", reply, "system", "system") == expected
 

@@ -355,9 +355,9 @@ def _last_tool_call(conversation_id: str, reply: dict[str, Any]) -> str | None:
 def _is_answered(conversation_id: str) -> bool | None:
     """Whether gptme had the last word, or None without any message.
 
-    A system message after the reply is either the result of its tool, which
-    gptme still owes an answer to, or a remark on a finished reply, such as a
-    failed pre-commit check.
+    A reply that calls a tool is not the last word, with or without the result
+    after it: the server may have stopped while the tool ran. A system message
+    after any other reply is a remark, such as a failed pre-commit check.
     """
     remark = False
     for row in iter_visible_rows_reversed(conversation_id):
@@ -368,7 +368,7 @@ def _is_answered(conversation_id: str) -> bool | None:
             INTERRUPTED_SUFFIX
         ):
             return False
-        return not remark or _last_tool_call(conversation_id, row) in (None, "complete")
+        return _last_tool_call(conversation_id, row) in (None, "complete")
     return False if remark else None
 
 
