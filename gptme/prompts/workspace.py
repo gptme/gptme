@@ -1371,10 +1371,22 @@ def _dir_has_entries(path: Path) -> bool:
         return False
 
 
-def _loads_by_itself(rule: Path) -> bool:
-    """Whether a Cursor rule can reach the model without being asked for."""
+def _loads_by_itself(rule: Path, root: str) -> bool:
+    """Whether a Cursor rule can reach the model without being asked for.
+
+    Leaves out what the lesson index leaves out: templates, hidden directories
+    and links out of the workspace (*root*, resolved).
+    """
+    from ..lessons.index import LessonIndex
     from ..lessons.parser import parse_lesson
 
+    cursor_dir = Path(root) / ".cursor"
+    if (
+        "template" in rule.name.lower()
+        or LessonIndex._is_in_hidden_subdir(cursor_dir, rule)
+        or not Path(os.path.realpath(rule)).is_relative_to(root)
+    ):
+        return False
     try:
         metadata = parse_lesson(rule).metadata
     except Exception:  # an unreadable rule is not loaded either
@@ -1403,11 +1415,13 @@ def format_other_agent_files_notice(
             (used if inside(filename) else skipped).append(filename)
     via_lessons = used if lessons_loaded else skipped
 
-    cursor_rules = workspace / ".cursor" / "rules"
+    cursor_rules = Path(root) / ".cursor" / "rules"
     try:
         if cursor_rules.is_dir() and (rules := list(cursor_rules.rglob("*.mdc"))):
             # Manual rules (neither alwaysApply nor globs) are only listed by path.
-            loaded = inside(".cursor") and any(map(_loads_by_itself, rules))
+            loaded = inside(".cursor") and any(
+                _loads_by_itself(rule, root) for rule in rules
+            )
             (via_lessons if loaded else skipped).append(".cursor/rules")
     except OSError:
         pass

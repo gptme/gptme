@@ -134,6 +134,22 @@ class TestOtherAgentFilesNotice:
             "Agent files: not loaded: CLAUDE.md, .claude/skills"
         )
 
+    @pytest.mark.parametrize("name", ["link.mdc", "template.mdc", ".hidden/a.mdc"])
+    def test_rules_the_index_leaves_out_are_not_used(self, tmp_path: Path, name: str):
+        """The start line must not claim a rule that never reaches the model."""
+        proj = tmp_path / "proj"
+        rule = proj / ".cursor" / "rules" / name
+        rule.parent.mkdir(parents=True)
+        text = "---\nalwaysApply: true\n---\nrule\n"
+        if name == "link.mdc":
+            (tmp_path / "shared.mdc").write_text(text, encoding="utf-8")
+            rule.symlink_to(tmp_path / "shared.mdc")
+        else:
+            rule.write_text(text, encoding="utf-8")
+        assert format_other_agent_files_notice(proj) == (
+            "Agent files: not loaded: .cursor/rules"
+        )
+
 
 class TestProjectSkillsDiscovery:
     def test_discovers_project_claude_and_agents_skills(
@@ -178,6 +194,10 @@ class TestProjectSkillsDiscovery:
             (skills / "private" / "SKILL.md").symlink_to(outside / "SKILL.md")
         monkeypatch.chdir(proj)
 
+        assert "private" not in {lesson.title for lesson in LessonIndex().lessons}
+
+        # Pointing Claude Code's own directory at the project changes nothing.
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(proj / ".claude"))
         assert "private" not in {lesson.title for lesson in LessonIndex().lessons}
 
     def test_own_skills_may_link_anywhere_with_home_as_workspace(
