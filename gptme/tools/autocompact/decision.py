@@ -195,6 +195,7 @@ def should_auto_compact(
     log: list[Message],
     limit: int | None = None,
     keep_head: int = 0,
+    measured_tokens: int | None = None,
 ) -> CompactAction:
     """
     Check if a log should be auto-compacted.
@@ -219,7 +220,11 @@ def should_auto_compact(
             model_context_budget=model.context_budget,
         )
 
-    total_tokens = measure_context_tokens(log, model.full)
+    total_tokens = (
+        measured_tokens
+        if measured_tokens is not None
+        else measure_context_tokens(log, model.full)
+    )
 
     # One budget means one trigger: no separate provider-window fraction.
     would_trigger = total_tokens >= limit

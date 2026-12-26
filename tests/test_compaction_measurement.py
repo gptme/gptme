@@ -545,3 +545,106 @@ def test_overhead_alone_over_budget_engine_leaves_stored_text_alone():
 
     out = [m for m in auto_compact_log(log, limit=budget) if isinstance(m, Message)]
     assert [m.content for m in out] == [m.content for m in log]
+
+
+def test_to_dict_keys_matches_full_dict_and_skips_unused_fields(tmp_path):
+    """Message.to_dict(keys=...) returns the same subset without computing excluded fields."""
+    from pathlib import Path
+    from unittest.mock import patch
+
+    sample_file = tmp_path / "note.txt"
+    sample_file.write_text("hello")
+    msg = Message(
+        "user",
+        "check this",
+        files=[sample_file],
+        file_hashes={str(sample_file): "abc123"},
+        pinned=True,
+        hide=True,
+        ui_only=False,
+        ephemeral_ttl=2,
+        call_id="call-1",
+        metadata={"model": "openai/gpt-4", "usage": {"input_tokens": 10}},
+    )
+    full = msg.to_dict()
+    for subset in (
+        ("role", "content"),
+        ("role", "content", "files", "file_hashes", "ephemeral_ttl", "call_id"),
+        ("metadata", "pinned", "hide", "timestamp"),
+    ):
+        assert msg.to_dict(keys=subset) == {k: full[k] for k in subset if k in full}
+
+    with patch.object(
+        Path, "resolve", side_effect=AssertionError("should not resolve")
+    ):
+        assert msg.to_dict(keys=("role", "content")) == {
+            "role": "user",
+            "content": "check this",
+        }
+
+
+def test_digest_cache_invalidates_on_prompt_generation_mutation():
+    """Cached per-message digest bytes reflect in-place prompt_generation updates."""
+    from gptme.util.context_measurement import input_log_digest, prefix_digests
+
+    msg = Message("system", "prompt", metadata={"prompt_generation": "1"})
+    d1 = input_log_digest([msg])
+    assert d1 == prefix_digests([msg])[-1]
+
+    msg.metadata["prompt_generation"] = "2"  # type: ignore[index]
+    d2 = input_log_digest([msg])
+    assert d2 != d1
+    assert d2 == prefix_digests([msg])[-1]
+
+
+def test_digest_cache_not_shared_between_equal_messages_with_different_fields():
+    """Message.__eq__ covers only role/content; digest fields beyond that must not collide."""
+    from gptme.util.context_measurement import input_log_digest
+
+    base = Message("system", "ok", call_id="c1")
+    variants = [
+        base.replace(call_id="c2"),
+        base.replace(ui_only=True),
+        base.replace(ephemeral_ttl="5m"),
+    ]
+    d_base = input_log_digest([base])  # populate the cache while `base` is alive
+    for variant in variants:
+        assert variant == base  # same cache slot under __eq__/__hash__
+        assert input_log_digest([variant]) != d_base
+    assert input_log_digest([base]) == d_base
+
+
+def test_autocompact_hook_measures_context_tokens_once_when_none(monkeypatch, tmp_path):
+    """autocompact_hook should not call measure_context_tokens twice when action == 'none'."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    import gptme.tools.autocompact.decision as decision_mod
+    import gptme.tools.autocompact.hook as hook_mod
+    from gptme.util.context_measurement import measure_context_tokens
+
+    calls = 0
+
+    def counting_measure(messages, model):
+        nonlocal calls
+        calls += 1
+        return measure_context_tokens(messages, model)
+
+    fake_model = SimpleNamespace(
+        full="openai/gpt-4", context=200_000, max_output=8192, context_budget=None
+    )
+    monkeypatch.setattr(hook_mod, "get_default_model", lambda: fake_model)
+    monkeypatch.setattr(decision_mod, "get_default_model", lambda: fake_model)
+    monkeypatch.setattr(hook_mod, "measure_context_tokens", counting_measure)
+    monkeypatch.setattr(decision_mod, "measure_context_tokens", counting_measure)
+
+    mock_manager = MagicMock()
+    mock_manager.logdir = str(tmp_path / "conv")
+    mock_manager.current_branch = "main"
+    mock_manager.current_view = ""
+    mock_manager.workspace = tmp_path
+    mock_manager.log.messages = [Message("user", "hello"), Message("assistant", "hi")]
+
+    hook_mod._last_autocompact_attempt.pop((mock_manager.logdir, "main"), None)
+    list(hook_mod.autocompact_hook(mock_manager))
+    assert calls == 1

@@ -28,6 +28,8 @@ from .decision import (
     TRIM_TARGET_RATIO,
     should_auto_compact,
 )
+
+_default_should_auto_compact = should_auto_compact
 from .events import append_compaction_event
 from .handlers import cmd_compact_handler
 from .resume import (
@@ -325,14 +327,29 @@ def autocompact_hook(
         # tool loop. Do not start a second checkpoint or trim away its context.
         return
 
-    action = (
-        "summarize"
-        if checkpoint_turn is not None
-        else should_auto_compact(messages, limit=budget, keep_head=_get_keep_head())
+    measured_tokens = (
+        measure_context_tokens(messages, model.full)
+        if checkpoint_turn is None and model is not None
+        else None
     )
+    if checkpoint_turn is not None:
+        action = "summarize"
+    elif should_auto_compact is _default_should_auto_compact:
+        action = should_auto_compact(
+            messages,
+            limit=budget,
+            keep_head=_get_keep_head(),
+            measured_tokens=measured_tokens,
+        )
+    else:
+        action = should_auto_compact(messages, limit=budget, keep_head=_get_keep_head())
     if action == "none":
         if model is not None and budget is not None:
-            tokens = measure_context_tokens(messages, model.full)
+            tokens = (
+                measured_tokens
+                if measured_tokens is not None
+                else measure_context_tokens(messages, model.full)
+            )
             already_warned = any(
                 msg.metadata is not None
                 and msg.metadata.get("compaction_reminder_view") == view

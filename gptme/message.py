@@ -681,32 +681,37 @@ class Message:
 
     def to_dict(self, keys=None) -> dict:
         """Return a dict representation of the message, serializable to JSON."""
+        key_set = set(keys) if keys else None
 
-        d: dict = {
-            "role": self.role,
-            "content": self.content,
-            "timestamp": self.timestamp.isoformat(),
-        }
-        if self.files:
+        d: dict = {}
+        if key_set is None or "role" in key_set:
+            d["role"] = self.role
+        if key_set is None or "content" in key_set:
+            d["content"] = self.content
+        if key_set is None or "timestamp" in key_set:
+            d["timestamp"] = self.timestamp.isoformat()
+        if self.files and (key_set is None or "files" in key_set):
             # Resolve Paths to absolute paths, keep URIs as-is
             d["files"] = [
                 str(f) if isinstance(f, URI) else attachment_hash_key(f)
                 for f in self.files
             ]
-        if self.file_hashes:
+        if self.file_hashes and (key_set is None or "file_hashes" in key_set):
             d["file_hashes"] = self.file_hashes
-        if self.pinned:
+        if self.pinned and (key_set is None or "pinned" in key_set):
             d["pinned"] = True
-        if self.hide:
+        if self.hide and (key_set is None or "hide" in key_set):
             d["hide"] = True
-        if self.ui_only:
+        if self.ui_only and (key_set is None or "ui_only" in key_set):
             d["ui_only"] = True
-        if self.ephemeral_ttl is not None:
+        if self.ephemeral_ttl is not None and (
+            key_set is None or "ephemeral_ttl" in key_set
+        ):
             d["ephemeral_ttl"] = self.ephemeral_ttl
-        if self.call_id:
+        if self.call_id and (key_set is None or "call_id" in key_set):
             d["call_id"] = self.call_id
         # Only serialize metadata if it has content (compact storage)
-        if self.metadata:
+        if self.metadata and (key_set is None or "metadata" in key_set):
             meta_dict = _plain_metadata_dict(self.metadata)
             # Ensure nested usage dict is also a plain dict (not tomlkit types)
             usage = meta_dict.get("usage")
@@ -715,7 +720,8 @@ class Message:
             d["metadata"] = meta_dict
         if self.unknown_fields and self._unknown_fields_content == self.content:
             for key, value in self.unknown_fields.items():
-                d.setdefault(key, value)
+                if key_set is None or key in key_set:
+                    d.setdefault(key, value)
         if keys:
             return {k: d[k] for k in keys if k in d}
         return d
