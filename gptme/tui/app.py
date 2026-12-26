@@ -2163,24 +2163,38 @@ class DialogScreen(ModalScreen[_DialogResult]):
     _padded: tuple[ChatScroll, Spacing] | None = None
 
     # The user was writing a message when the dialog opened. Then the keyboard
-    # stays with that message until the dialog closes: the next letter of a
-    # sentence ("please a...") must never answer a question nobody has read.
+    # stays with that message until Esc (or a click on the answer) hands it to
+    # the dialog: the next letter of a sentence ("please a...") must never
+    # answer a question nobody has read.
     drafting = False
-    DRAFT_HELP = "   (you are writing: other keys go to your message)"
+    # Set once the user has turned from that message to the dialog.
+    answering = False
+    DRAFT_HELP = "[esc] answer   (you are writing: other keys go to your message)"
 
     def _sync_draft(self) -> ChatInput | None:
         """The composer if its unsent message keeps the keyboard, else None."""
+        if self.answering:
+            return None
         try:
             composer = self.app.screen_stack[0].query_one("#input", ChatInput)
         except NoMatches:
             return None
         if composer.text and not self.drafting:
             self.drafting = True
-            self._show_draft_help()
+            self._show_help(self.DRAFT_HELP)
         return composer if self.drafting else None
 
-    def _show_draft_help(self) -> None:
-        """Name the keys that answer the dialog while a message is written."""
+    def _hint(self) -> str:
+        """Name the keys that answer this dialog."""
+        raise NotImplementedError
+
+    def _show_help(self, text: str) -> None:
+        self.query_one("#confirm-help", Static).update(Text(text))
+
+    def _start_answering(self) -> None:
+        """Hand the keyboard from the message to the dialog."""
+        self.answering = True
+        self._show_help(self._hint())
 
     async def _type_into_draft(self, event: events.Key) -> bool:
         """Pass a key on to the message being written; True if it went there."""
@@ -2191,16 +2205,23 @@ class DialogScreen(ModalScreen[_DialogResult]):
             "backspace": composer.action_delete_left,
             "ctrl+w": composer.action_delete_word_left,
             "ctrl+u": composer.action_delete_to_start_of_line,
+            "ctrl+z": composer.action_undo,
+            "ctrl+y": composer.action_redo,
         }
-        if edit := edits.get(event.key):
+        if event.key == "escape":
+            self._start_answering()
+        elif edit := edits.get(event.key):
             edit()
         elif event.is_printable or event.key in (
             "enter",
             "alt+enter",
             "shift+enter",
             "ctrl+j",
+            "tab",
         ):
             await composer._on_key(event)
+        elif event.key == "shift+tab":
+            pass  # would move the focus, and with it the keyboard, to the answer
         else:
             return False
         event.stop()
@@ -2292,7 +2313,7 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
     """Modal asking the user to confirm a tool execution."""
 
     BINDINGS = [
-        Binding("y,ctrl+y", "confirm", "Execute"),
+        Binding("y", "confirm", "Execute"),
         Binding("enter", "default", "Default answer"),
         Binding("n,escape", "skip", "Skip"),
         Binding("a", "auto", "Auto-confirm session"),
@@ -2318,11 +2339,7 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
             # key hints go above the preview: a tall preview can push the
             # dialog past the (height-capped) inline region and clip its end
             yield Static(
-                Text(
-                    "[y/enter] execute   [n] skip   [a] auto-confirm session"
-                    if self.confirmation_default
-                    else "[y] execute   [n/enter] skip"
-                ),
+                Text(self._hint()),
                 id="confirm-help",
             )
             if self.confirmation_header:
@@ -2337,10 +2354,10 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
                     )
                 )
 
-    def _show_draft_help(self) -> None:
-        self.query_one("#confirm-help", Static).update(
-            Text("[ctrl+y] execute   [esc] skip" + self.DRAFT_HELP)
-        )
+    def _hint(self) -> str:
+        if self.confirmation_default:
+            return "[y/enter] execute   [n] skip   [a] auto-confirm session"
+        return "[y] execute   [n/enter] skip"
 
     async def on_key(self, event: events.Key) -> None:
         await self._type_into_draft(event)
@@ -2368,7 +2385,7 @@ class UrlConfirmScreen(DialogScreen[list[str]]):
     """Modal asking the user to confirm fetching URLs found in their message."""
 
     BINDINGS = [
-        Binding("y,ctrl+y,enter", "confirm", "Fetch URL(s)"),
+        Binding("y,enter", "confirm", "Fetch URL(s)"),
         Binding("n,escape", "skip", "Skip"),
     ]
 
@@ -2385,17 +2402,12 @@ class UrlConfirmScreen(DialogScreen[list[str]]):
         )
         with Vertical(id="confirm-dialog"):
             yield Static(Text(title, style="bold"), id="confirm-title")
-            yield Static(
-                Text("[y/enter] fetch   [n/esc] skip"),
-                id="confirm-help",
-            )
+            yield Static(Text(self._hint()), id="confirm-help")
             with VerticalScroll(id="confirm-preview"):
                 yield Static(body)
 
-    def _show_draft_help(self) -> None:
-        self.query_one("#confirm-help", Static).update(
-            Text("[ctrl+y] fetch   [esc] skip" + self.DRAFT_HELP)
-        )
+    def _hint(self) -> str:
+        return "[y/enter] fetch   [n/esc] skip"
 
     async def on_key(self, event: events.Key) -> None:
         await self._type_into_draft(event)
@@ -2429,8 +2441,6 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
     ]
     # on_mount decides who gets the keyboard: the answer or an unsent message
     AUTO_FOCUS = ""
-    # Set once the user has turned from an unsent message to this question.
-    answering = False
 
     def __init__(self, request: ElicitationRequest) -> None:
         super().__init__()
@@ -2512,15 +2522,9 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
         app = cast("GptmeApp", self.app)
         app.call_later(app._sync_program_status)
 
-    def _show_draft_help(self) -> None:
-        if self.request.type == "confirmation":
-            hint = "[ctrl+y] yes   [esc] cancel"
-        else:
-            hint = "[ctrl+y] answer   [esc] cancel"
-        self.query_one("#confirm-help", Static).update(Text(hint + self.DRAFT_HELP))
-
-    def _sync_draft(self) -> ChatInput | None:
-        return None if self.answering else super()._sync_draft()
+    def _start_answering(self) -> None:
+        super()._start_answering()
+        self._focus_answer()
 
     def _focus_answer(self) -> None:
         for widget in self.query(
@@ -2529,17 +2533,16 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
             widget.focus()
 
     def on_descendant_focus(self) -> None:
-        """Ctrl+Y or a click moved the keyboard from the message to the answer."""
-        if self.drafting and self.request.type != "confirmation":
-            self.answering = True
-            self.query_one("#confirm-help", Static).update(Text(self._hint()))
+        """A click on the answer moves the keyboard there, like Esc."""
+        if self.drafting and not self.answering and self.request.type != "confirmation":
+            super()._start_answering()
 
     async def on_key(self, event: events.Key) -> None:
         req = self.request
         if await self._type_into_draft(event):
             return
         if req.type == "confirmation":
-            if event.key in ("y", "ctrl+y"):
+            if event.key == "y":
                 self._answer_yes_no(True)
             elif event.key == "n":
                 self._answer_yes_no(False)
@@ -2547,9 +2550,6 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
                 self._answer_yes_no(self._confirm_default)
             else:
                 return
-            event.stop()
-        elif event.key == "ctrl+y" and self.drafting and not self.answering:
-            self._focus_answer()
             event.stop()
         elif req.type == "choice" and event.character and event.character.isdigit():
             idx = int(event.character) - 1

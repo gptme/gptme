@@ -46,7 +46,7 @@ def _help(app: GptmeApp) -> str:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", DIALOGS)
-@pytest.mark.parametrize("answer", ["ctrl+y", "escape"])
+@pytest.mark.parametrize("answer", ["y", "escape"])
 async def test_sentence_goes_on_and_answers_nothing(app, kind, answer):
     async with app.run_test(size=(110, 30)) as pilot:
         await pilot.pause()
@@ -56,7 +56,7 @@ async def test_sentence_goes_on_and_answers_nothing(app, kind, answer):
         dialog = DIALOGS[kind]()
         app.push_screen(dialog, answered)
         await pilot.pause()
-        assert "[ctrl+y]" in _help(app)
+        assert "[esc] answer" in _help(app)
         assert "[y" not in _help(app)
 
         await pilot.press("a", "n", "y", "x", "backspace", "space", "1", "ctrl+j", "a")
@@ -66,11 +66,17 @@ async def test_sentence_goes_on_and_answers_nothing(app, kind, answer):
         answered.assert_not_called()
         assert app.auto_confirm is False
 
+        await pilot.press("escape")  # to the dialog; answers nothing itself
+        await pilot.pause()
+        assert app.screen is dialog
+        answered.assert_not_called()
+        assert "[y" in _help(app)
+
         await pilot.press(answer)
         await pilot.pause()
         answered.assert_called_once()
         result = answered.call_args.args[0]
-        yes = answer == "ctrl+y"
+        yes = answer == "y"
         if kind == "tool":
             assert (result.action.value == "confirm") is yes
         elif kind == "url":
@@ -108,7 +114,7 @@ async def test_question_gets_the_keyboard_only_when_asked(app, kind):
         )
         app.push_screen(dialog, answered)
         await pilot.pause()
-        assert "[ctrl+y] answer" in _help(app)
+        assert "[esc] answer" in _help(app)
 
         await pilot.press("2", "space", "x", "enter", "b")
         await pilot.pause()
@@ -119,8 +125,9 @@ async def test_question_gets_the_keyboard_only_when_asked(app, kind):
         assert app.screen is dialog
         answered.assert_not_called()
 
-        await pilot.press("ctrl+y")
+        await pilot.press("escape")
         await pilot.pause()
+        assert app.screen is dialog
         assert "you are writing" not in _help(app)
         await pilot.press(*keys)
         await pilot.pause()
@@ -129,6 +136,42 @@ async def test_question_gets_the_keyboard_only_when_asked(app, kind):
         assert (result.values if kind == "multi_choice" else result.value) == expected
         assert composer.text == "bc"
         app.generating = False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", [*DIALOGS, *QUESTIONS])
+async def test_editing_keys_stay_with_the_message(app, kind):
+    """Redo approved the command, and Tab moved the keyboard to the answer."""
+    options = ["one", "two", "three"] if "choice" in kind else None
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        composer = app.query_one("#input", ChatInput)
+        await pilot.press(*"/mode")
+        answered = Mock()
+        dialog = (
+            DIALOGS[kind]()
+            if kind in DIALOGS
+            else ElicitScreen(
+                ElicitationRequest(type=kind, prompt="Which?", options=options)
+            )
+        )
+        app.push_screen(dialog, answered)
+        await pilot.pause()
+
+        await pilot.press("ctrl+z")
+        assert composer.text != "/mode"
+        await pilot.press("ctrl+y")
+        assert composer.text == "/mode"
+        await pilot.press("shift+tab", "tab")
+        await pilot.pause()
+        completed = composer.text
+        assert completed.startswith("/model")
+        await pilot.press("x", "ctrl+y")
+        await pilot.pause()
+        assert composer.text == completed + "x"
+        assert app.screen is dialog
+        assert "[esc] answer" in _help(app)
+        answered.assert_not_called()
 
 
 @pytest.mark.asyncio

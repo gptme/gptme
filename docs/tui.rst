@@ -263,10 +263,10 @@ When a tool is about to execute, a confirmation dialog shows a preview;
 press :kbd:`y` to execute, :kbd:`n` to skip, or :kbd:`a` to auto-confirm for
 the rest of the session.
 
-If you are writing a message when the dialog opens, the letters you type and
-:kbd:`Enter` still go to that message. Press :kbd:`Ctrl+Y` to execute or
-:kbd:`Esc` to skip. When the agent asks you to choose or to type something,
-:kbd:`Ctrl+Y` moves the keyboard to that question.
+If you are writing a message when a dialog opens, the keys you type still go to
+that message, :kbd:`Enter` and :kbd:`Tab` included. Press :kbd:`Esc` to move the
+keyboard to the dialog; then its own keys answer it, and a second :kbd:`Esc`
+skips it. Your message is kept.
 
 Commands
 --------
