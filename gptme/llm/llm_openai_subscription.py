@@ -935,7 +935,12 @@ def stream(
     """
     auth = get_auth()
 
-    instructions, api_messages = _messages_to_responses_input(messages)
+    from .models import get_model  # fmt: skip
+
+    base_model, _ = _codex_model_and_effort(model)
+    instructions, api_messages = _messages_to_responses_input(
+        messages, get_model(f"openai-subscription/{base_model}")
+    )
 
     request_body = _transform_to_codex_request(
         input_items=api_messages,

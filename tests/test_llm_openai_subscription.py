@@ -1,15 +1,18 @@
+import base64
 import json
 import logging
 import socket
 import threading
 import time
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, call, patch
 from uuid import UUID
 
 import pytest
 import requests
+from PIL import Image
 
 from gptme.hooks.server_confirm import current_conversation_id
 from gptme.llm import llm_openai_subscription, mark_llm_reply_origin
@@ -1721,3 +1724,99 @@ def test_pasted_callback_reader_stops_when_login_ends_elsewhere():
     llm_openai_subscription._read_pasted_callback(idle, "s", stop)
     assert calls["n"] == 3
     assert llm_openai_subscription._OAuthCallbackHandler.authorization_code is None
+
+
+def _sent_input(messages: list[Message], model: str) -> list[dict[str, Any]]:
+    """The conversation as it goes out to the ChatGPT backend."""
+    response = _FakeSSEStreamResponse([{"type": "response.done"}])
+    with (
+        patch("gptme.llm.llm_openai_subscription.get_auth", return_value=_make_auth()),
+        patch(
+            "gptme.llm.llm_openai_subscription._http_session.post",
+            return_value=response,
+        ) as post,
+    ):
+        list(llm_openai_subscription.stream(messages, model))
+    return post.call_args.kwargs["json"]["input"]
+
+
+@pytest.fixture
+def picture(tmp_path: Path) -> Path:
+    path = tmp_path / "receipt.png"
+    Image.new("RGB", (3, 2), "red").save(path)
+    return path
+
+
+def _picture_parts(path: Path) -> list[dict[str, Any]]:
+    data = base64.b64encode(path.read_bytes()).decode()
+    return [
+        {"type": "input_text", "text": f"![{path.name}]({path.name}):"},
+        {
+            "type": "input_image",
+            "image_url": f"data:image/png;base64,{data}",
+            "detail": "auto",
+        },
+    ]
+
+
+@pytest.mark.parametrize("model", ["gpt-5.5", "gpt-5.5:high"])
+def test_stream_sends_an_attached_picture(picture: Path, model: str):
+    sent = _sent_input([Message("user", "what do you see?", files=[picture])], model)
+
+    assert sent == [
+        {
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": "what do you see?"},
+                *_picture_parts(picture),
+            ],
+        }
+    ]
+
+
+def test_stream_sends_the_pictures_of_tools_as_user_messages(picture: Path):
+    init_tools(allowlist=["shell"])
+    calls = (
+        '@shell(call_A): {"command": "echo A"}\n@shell(call_B): {"command": "echo B"}'
+    )
+    sent = _sent_input(
+        [
+            Message("user", "look at both"),
+            Message("assistant", calls),
+            Message("system", "Viewing A", call_id="call_A", files=[picture]),
+            Message("system", "Viewing B", call_id="call_B", files=[picture]),
+            # Tool formats without call IDs
+            Message("system", "Viewing C", files=[picture]),
+        ],
+        "gpt-5.5",
+    )
+
+    parts = _picture_parts(picture)
+    assert sent[-5:] == [
+        {"type": "function_call_output", "call_id": "call_A", "output": "Viewing A"},
+        {"role": "user", "content": parts},
+        {"type": "function_call_output", "call_id": "call_B", "output": "Viewing B"},
+        {"role": "user", "content": parts},
+        {
+            "role": "user",
+            "content": [{"type": "input_text", "text": "Viewing C"}, *parts],
+        },
+    ]
+
+
+def test_stream_says_why_a_file_is_not_shown(tmp_path: Path):
+    photo = tmp_path / "IMG_2042.HEIC"
+    photo.write_bytes(b"\x00\x01")
+    init_tools(allowlist=["shell"])
+    sent = _sent_input(
+        [
+            Message("user", "what do you see?", files=[photo]),
+            Message("assistant", '@shell(call_A): {"command": "echo A"}'),
+            Message("system", "Viewing", call_id="call_A", files=[photo]),
+        ],
+        "gpt-5.5",
+    )
+
+    assert sent[0]["content"].startswith("what do you see?\n\n[WARNING: Can't show")
+    assert photo.name in sent[0]["content"]
+    assert sent[-1]["output"].startswith("Viewing\n\n[WARNING: Can't show")

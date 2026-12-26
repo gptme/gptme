@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
     from ..message import Message
     from ..tools import ToolSpec
+    from .models import ModelMeta
 
 logger = logging.getLogger(__name__)
 
@@ -434,27 +435,57 @@ def _messages_dicts_to_responses_input(
     return instructions, _pair_missing_tool_results(items, call_turns)
 
 
+def _files_to_responses_input(
+    msg: Message, model: ModelMeta | None
+) -> str | list[dict[str, Any]]:
+    """The attached files of a message: pictures as input parts, or why one is missing.
+
+    Text files are already embedded in the content (embed_attached_file_content).
+    """
+    if model is None or not msg.files:
+        return ""
+    from .llm_openai import _process_file  # fmt: skip
+
+    files = {"role": "user", "content": "", "files": [str(f) for f in msg.files]}
+    return _content_to_responses_input(_process_file(files, model)["content"])
+
+
 def _messages_to_responses_input(
-    messages: list[Message],
+    messages: list[Message], model: ModelMeta | None = None
 ) -> tuple[str | None, list[dict[str, Any]]]:
-    """Convert gptme messages to Responses API instructions and input items."""
+    """Convert gptme messages to Responses API instructions and input items.
+
+    With ``model``, attached pictures are sent too. The API takes them from the
+    user only, so a tool's or system message's pictures become a user message.
+    """
     instructions_parts: list[str] = []
     items: list[dict[str, Any]] = []
     call_turns: dict[int, int] = {}
 
     for turn, msg in enumerate(messages):
+        attached = (
+            "" if msg.role == "assistant" else _files_to_responses_input(msg, model)
+        )
+        pictures = attached if isinstance(attached, list) else []
+        # No picture among the files: only the reasons why
+        content = (
+            f"{msg.content}\n\n{attached}" if attached and not pictures else msg.content
+        )
+
         if msg.role == "system" and msg.call_id:
             items.append(
                 {
                     "type": "function_call_output",
                     "call_id": msg.call_id,
-                    "output": msg.content,
+                    "output": content,
                 }
             )
+            if pictures:
+                items.append({"role": "user", "content": pictures})
             continue
 
-        if msg.role == "system":
-            text = _content_to_text(msg.content).strip()
+        if msg.role == "system" and not pictures:
+            text = _content_to_text(content).strip()
             if text:
                 _route_system_text(text, instructions_parts, items)
             continue
@@ -463,8 +494,8 @@ def _messages_to_responses_input(
             from .responses_phase import replay_responses_output
 
             captured = (msg.metadata or {}).get("responses_output")
-            # Text-only capture cannot validate attachments. Preserve this path's
-            # existing conversion (which does not yet process Message.files).
+            # Text-only capture cannot validate attachments, which are not sent
+            # for the assistant: use the ordinary conversion.
             replay = (
                 replay_responses_output(msg.content, captured)
                 if captured and not (msg.files or msg.file_hashes)
@@ -499,11 +530,13 @@ def _messages_to_responses_input(
             _mark_call_turn(call_turns, items, start, turn)
             continue
 
+        if pictures:
+            text_parts = [{"type": "input_text", "text": content}] if content else []
+            items.append({"role": "user", "content": [*text_parts, *pictures]})
+            continue
+
         items.append(
-            {
-                "role": msg.role,
-                "content": _content_to_responses_input(msg.content),
-            }
+            {"role": msg.role, "content": _content_to_responses_input(content)}
         )
 
     instructions = (
