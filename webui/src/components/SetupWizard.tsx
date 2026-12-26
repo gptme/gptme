@@ -126,6 +126,11 @@ function withAuthHeaders(
   return authHeader ? { ...headers, Authorization: authHeader } : headers;
 }
 
+// The provider step is longer than a small window, and this message is at its end.
+// Kept outside the component, so that it runs once per message and not per render.
+const scrollIntoViewOnMount = (element: HTMLElement | null) =>
+  element?.scrollIntoView?.({ block: 'nearest' });
+
 export function SetupWizard() {
   const { settings, updateSettings } = useSettings();
   const { api, isConnected$, isExchangingAuthCode, connect, connectionConfig } = useApi();
@@ -447,6 +452,7 @@ export function SetupWizard() {
     setConnectError(null);
     setCloudLoginStarted(false);
     setApiKeyError(null);
+    setProviderCheckError(null);
     lastAutoAdvanceBaseUrlRef.current = null;
     setStep(externalStep);
     setIsOpen(true);
@@ -617,6 +623,7 @@ export function SetupWizard() {
     }
     setApiKeySaving(true);
     setApiKeyError(null);
+    setProviderCheckError(null);
     try {
       const { warning, restart_required } = await saveApiKeyToServer(
         apiKeyProvider,
@@ -687,9 +694,11 @@ export function SetupWizard() {
       setProviderCheckError(
         restarted
           ? 'Restarted the server, but it still finds no provider. Check your gptme config file.'
-          : canManageApiKeyInApp
-            ? 'The server still finds no provider. If you changed its config, quit gptme, start it again and try once more.'
-            : 'The server still finds no provider. If you changed its config, restart it and try again.'
+          : subscriptionConnecting
+            ? 'The server still finds no provider. If you changed its config, finish the sign-in first or wait for it to end, then check again.'
+            : canManageApiKeyInApp
+              ? 'The server still finds no provider. If you changed its config, quit gptme, start it again and try once more.'
+              : 'The server still finds no provider. If you changed its config, restart it and try again.'
       );
     } catch (err) {
       setProviderCheckError(
@@ -741,6 +750,7 @@ export function SetupWizard() {
   const handleSubscriptionConnect = async () => {
     setSubscriptionConnecting(true);
     setSubscriptionError(null);
+    setProviderCheckError(null);
     setSubscriptionTaskId(null);
     setSubscriptionOauthUrl(null);
     try {
@@ -1515,6 +1525,7 @@ export function SetupWizard() {
             )}
             {providerCheckError && (
               <div
+                ref={scrollIntoViewOnMount}
                 role="alert"
                 className="rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive dark:text-red-400"
               >
@@ -1522,7 +1533,11 @@ export function SetupWizard() {
               </div>
             )}
             <DialogFooter className="flex-wrap gap-2 sm:gap-x-0">
-              <Button variant="outline" onClick={() => setStep('cloud')}>
+              <Button
+                variant="outline"
+                onClick={() => setStep('cloud')}
+                disabled={providerChecking}
+              >
                 Use gptme.ai instead
               </Button>
               <Button

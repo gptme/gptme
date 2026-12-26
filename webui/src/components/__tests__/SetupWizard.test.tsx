@@ -2044,6 +2044,7 @@ describe('SetupWizard', () => {
 
     await waitFor(() => expect(mockInvokeTauri).toHaveBeenCalledWith('stop_server'));
     expect(save).toBeDisabled();
+    expect(screen.getByRole('button', { name: /use gptme.ai instead/i })).toBeDisabled();
     await act(async () => finishStop());
     expect(await screen.findByRole('alert')).toBeInTheDocument();
     expect(save).toBeEnabled();
@@ -2061,7 +2062,7 @@ describe('SetupWizard', () => {
     isConnected$.set(true);
     setupWizard$.step.set('provider');
     setupWizard$.open.set(true);
-    render(
+    const { rerender } = render(
       <SettingsProvider>
         <SetupWizard />
       </SettingsProvider>
@@ -2070,6 +2071,20 @@ describe('SetupWizard', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent(/restart it and try again/i);
     expect(mockInvokeTauri).not.toHaveBeenCalled();
+
+    // Opened again later, the old answer is gone.
+    fireEvent.click(screen.getByRole('button', { name: /skip for now/i }));
+    act(() => {
+      setupWizard$.step.set('provider');
+      setupWizard$.open.set(true);
+    });
+    rerender(
+      <SettingsProvider>
+        <SetupWizard />
+      </SettingsProvider>
+    );
+    await screen.findByRole('button', { name: /i configured a provider/i });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('does not restart the server while a subscription sign-in is waiting', async () => {
@@ -2088,7 +2103,7 @@ describe('SetupWizard', () => {
     mockInvokeTauri.mockClear();
     fireEvent.click(screen.getByRole('button', { name: /i configured a provider/i }));
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(/still finds no provider/i);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/finish the sign-in first/i);
     expect(mockInvokeTauri).not.toHaveBeenCalledWith('stop_server');
   });
 
