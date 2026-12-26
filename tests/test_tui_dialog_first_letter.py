@@ -5,12 +5,15 @@ and every later one.
 """
 
 import asyncio
+import threading
+import time
 from unittest.mock import Mock
 
 import pytest
 
 pytest.importorskip("textual")
 
+from textual import events
 from textual.widgets import Static
 
 from gptme.hooks.elicitation import ElicitationRequest
@@ -199,3 +202,110 @@ async def test_no_message_is_begun_in_a_form_with_a_secret(app):
         await pilot.pause()
         assert app.query_one("#input", ChatInput).text == ""
         assert app.screen is dialog
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("typed", ["", "a"])
+@pytest.mark.parametrize("kind", ["tool", "choice"])
+async def test_a_paste_begins_or_continues_the_message(app, kind, typed):
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        answered = Mock()
+        app.push_screen(DIALOGS[kind](), answered)
+        await pilot.pause()
+        await pilot.press(*typed)
+        app.post_message(events.Paste("dd tests"))
+        await pilot.pause()
+        await pilot.press("y")
+        await pilot.pause()
+        assert app.query_one("#input", ChatInput).text == f"{typed}dd testsy"
+        answered.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["ctrl+u", "ctrl+w", "delete", "left", "tab"])
+async def test_an_editing_key_takes_the_letter_back(app, delay, key):
+    delay(0.3)
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        answered = Mock()
+        app.push_screen(ConfirmScreen(None, "rm notes.txt"), answered)
+        await pilot.pause()
+        await pilot.press("a", key)
+        await asyncio.sleep(0.6)
+        answered.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["tool", "question"])
+async def test_letters_typed_while_the_screen_is_busy_count(app, delay, kind):
+    """The wait can end while the next letters are typed but not handled yet."""
+    delay(0.2)
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        answered = Mock()
+        app.push_screen(DIALOGS[kind](), answered)
+        await pilot.pause()
+        letter = "y" if kind == "question" else "a"
+        await pilot.press(letter)
+
+        loop = asyncio.get_running_loop()
+
+        def type_on() -> None:  # as the terminal's input thread does
+            for char in "bc":
+                time.sleep(0.1)
+                key = events.Key(char, char)
+                asyncio.run_coroutine_threadsafe(app._post_message(key), loop)
+
+        typist = threading.Thread(target=type_on)
+        typist.start()
+        time.sleep(0.5)  # blocks the event loop
+        typist.join()
+        await asyncio.sleep(0.3)
+        answered.assert_not_called()
+        assert app.query_one("#input", ChatInput).text == f"{letter}bc"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("again", ["enter", "y"])
+async def test_a_late_second_press_does_not_answer_the_next_dialog(app, delay, again):
+    delay(0.4)
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        second = Mock()
+        first = Mock(
+            side_effect=lambda _: app.push_screen(
+                ConfirmScreen(None, "rm second.txt"), second
+            )
+        )
+        app.push_screen(ConfirmScreen(None, "rm notes.txt"), first)
+        await pilot.pause()
+        await pilot.press("y")
+        for _ in range(200):
+            if first.called:
+                break
+            await asyncio.sleep(0.01)
+        first.assert_called_once()
+        await pilot.press(again)
+        await asyncio.sleep(0.6)
+        second.assert_not_called()
+
+        await pilot.press("enter")  # a while later it answers
+        await pilot.pause()
+        second.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["choice", "multi_choice"])
+async def test_a_message_begun_as_the_question_opens(app, kind):
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        app.generating = True  # submissions queue
+        answered = Mock()
+        app.push_screen(DIALOGS[kind](), answered)
+        app.post_message(events.Key("o", "o"))
+        await pilot.pause()
+        await pilot.press("k", "enter")
+        await pilot.pause()
+        assert app.prompt_queue == ["ok"]
+        answered.assert_not_called()
