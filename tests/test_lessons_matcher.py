@@ -9,7 +9,7 @@ from gptme.lessons.matcher import (
     MatchContext,
     MatchResult,
 )
-from gptme.lessons.parser import Lesson, LessonMetadata
+from gptme.lessons.parser import Lesson, LessonMetadata, parse_lesson
 
 
 @pytest.fixture
@@ -761,11 +761,12 @@ class TestAlwaysApply:
         assert results[1].lesson.title == "Patch Lesson"
         assert results[1].score > results[0].score
 
-    def test_a_value_that_is_not_a_bool_does_not_break_matching(self, sample_lessons):
-        """`alwaysApply` comes from the project's YAML as it is written there."""
-        rule = self._rule()
-        rule.metadata.always_apply = "true"  # type: ignore[assignment]
-        results = LessonMatcher().match(
-            [*sample_lessons, rule], MatchContext(message="patch the file, edit it")
-        )
-        assert results[0].lesson.title == "Reply in Chinese"
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [("true", True), ('"true"', True), ("false", False), ('"false"', False)]
+        + [("", False), ("[1]", False)],
+    )
+    def test_the_value_is_read_as_a_bool(self, tmp_path, value, expected):
+        rule = tmp_path / "rule.mdc"
+        rule.write_text(f"---\nalwaysApply: {value}\n---\n# Rule\n", encoding="utf-8")
+        assert parse_lesson(rule).metadata.always_apply is expected

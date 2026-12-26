@@ -57,7 +57,9 @@ Files in your project
        See :ref:`mcp`.
      - ``/mcp list``, then ``/mcp load NAME``.
    * - Project ``.mcp.json``
-     - Found only if you enabled its servers in your own Claude Code settings.
+     - Offered only if you enabled its servers in your own Claude Code settings.
+       The start line says "not loaded" either way, because a server starts only
+       after ``/mcp load``.
      - Enable them there, or use ``[mcp]`` in ``gptme.toml``.
    * - Project ``.cursor/mcp.json``
      - Not used.

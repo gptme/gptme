@@ -226,8 +226,7 @@ class LessonMatcher:
         # Sort by score, descending; always-apply rules first, so that a
         # lesson budget never cuts them
         results.sort(
-            key=lambda r: (bool(r.lesson.metadata.always_apply), r.score),
-            reverse=True,
+            key=lambda r: (r.lesson.metadata.always_apply, r.score), reverse=True
         )
         return results
 
