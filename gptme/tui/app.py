@@ -2427,6 +2427,10 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
         # SelectionList toggles on enter; here enter submits the selection
         Binding("enter", "done_multi", "Done", priority=True),
     ]
+    # on_mount decides who gets the keyboard: the answer or an unsent message
+    AUTO_FOCUS = ""
+    # Set once the user has turned from an unsent message to this question.
+    answering = False
 
     def __init__(self, request: ElicitationRequest) -> None:
         super().__init__()
@@ -2436,24 +2440,26 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
     def _confirm_default(self) -> bool:
         return _confirmation_default(self.request)
 
+    def _hint(self) -> str:
+        """Name the keys that answer this type of question."""
+        req = self.request
+        if req.type == "confirmation":
+            hint = "[y] yes   [n] no   [enter] " + (
+                "yes" if self._confirm_default else "no"
+            )
+            return hint + "   [↑/↓] scroll" if req.description else hint
+        if req.type == "choice" and req.options:
+            return "[↑/↓ or 1-9] select   [enter] choose   [esc] cancel"
+        if req.type == "multi_choice" and req.options:
+            return "[↑/↓] move   [space] toggle   [enter] done   [esc] cancel"
+        return "[enter] submit   [esc] cancel"
+
     def compose(self) -> ComposeResult:
         req = self.request
         options = req.options or []
         with Vertical(id="confirm-dialog"):
             yield Static(Text(req.prompt, style="bold"), id="confirm-title")
-            if req.type == "confirmation":
-                hint = "[y] yes   [n] no   [enter] " + (
-                    "yes" if self._confirm_default else "no"
-                )
-                if req.description:
-                    hint += "   [↑/↓] scroll"
-            elif req.type == "choice" and options:
-                hint = "[↑/↓ or 1-9] select   [enter] choose   [esc] cancel"
-            elif req.type == "multi_choice" and options:
-                hint = "[↑/↓] move   [space] toggle   [enter] done   [esc] cancel"
-            else:
-                hint = "[enter] submit   [esc] cancel"
-            yield Static(Text(hint), id="confirm-help")
+            yield Static(Text(self._hint()), id="confirm-help")
             if req.description:
                 if req.type == "confirmation":
                     with VerticalScroll(id="elicit-preview"):
@@ -2485,14 +2491,8 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
     def on_mount(self) -> None:
         super().on_mount()
         cast("GptmeApp", self.app)._report_program_status("blocked", "question")
-        for widget_id in (
-            "#elicit-preview",
-            "#elicit-choice",
-            "#elicit-multi",
-            "#elicit-input",
-        ):
-            for widget in self.query(widget_id):
-                widget.focus()
+        if self.request.type == "confirmation" or not self.drafting:
+            self._focus_answer()
         for widget in self.query("#elicit-choice"):
             options = self.request.options or []
             if self.request.default in options:
@@ -2514,14 +2514,31 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
 
     def _show_draft_help(self) -> None:
         if self.request.type == "confirmation":
-            hint = "[ctrl+y] yes   [esc] cancel" + self.DRAFT_HELP
-            self.query_one("#confirm-help", Static).update(Text(hint))
+            hint = "[ctrl+y] yes   [esc] cancel"
+        else:
+            hint = "[ctrl+y] answer   [esc] cancel"
+        self.query_one("#confirm-help", Static).update(Text(hint + self.DRAFT_HELP))
+
+    def _sync_draft(self) -> ChatInput | None:
+        return None if self.answering else super()._sync_draft()
+
+    def _focus_answer(self) -> None:
+        for widget in self.query(
+            "#elicit-preview, #elicit-choice, #elicit-multi, #elicit-input"
+        ):
+            widget.focus()
+
+    def on_descendant_focus(self) -> None:
+        """Ctrl+Y or a click moved the keyboard from the message to the answer."""
+        if self.drafting and self.request.type != "confirmation":
+            self.answering = True
+            self.query_one("#confirm-help", Static).update(Text(self._hint()))
 
     async def on_key(self, event: events.Key) -> None:
         req = self.request
+        if await self._type_into_draft(event):
+            return
         if req.type == "confirmation":
-            if await self._type_into_draft(event):
-                return
             if event.key in ("y", "ctrl+y"):
                 self._answer_yes_no(True)
             elif event.key == "n":
@@ -2530,6 +2547,9 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
                 self._answer_yes_no(self._confirm_default)
             else:
                 return
+            event.stop()
+        elif event.key == "ctrl+y" and self.drafting and not self.answering:
+            self._focus_answer()
             event.stop()
         elif req.type == "choice" and event.character and event.character.isdigit():
             idx = int(event.character) - 1
@@ -2556,7 +2576,11 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action == "done_multi":
-            return self.request.type == "multi_choice" and bool(self.request.options)
+            return (
+                self.request.type == "multi_choice"
+                and bool(self.request.options)
+                and (self.answering or not self.drafting)
+            )
         return True
 
     def action_done_multi(self) -> None:

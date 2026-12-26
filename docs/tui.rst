@@ -265,7 +265,8 @@ the rest of the session.
 
 If you are writing a message when the dialog opens, the letters you type and
 :kbd:`Enter` still go to that message. Press :kbd:`Ctrl+Y` to execute or
-:kbd:`Esc` to skip.
+:kbd:`Esc` to skip. When the agent asks you to choose or to type something,
+:kbd:`Ctrl+Y` moves the keyboard to that question.
 
 Commands
 --------

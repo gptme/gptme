@@ -82,6 +82,76 @@ async def test_sentence_goes_on_and_answers_nothing(app, kind, answer):
         assert composer.text == "please any 1\nab"
 
 
+QUESTIONS = {
+    # type: (keys that answer it once it has the keyboard, the answer)
+    "choice": (["2"], "two"),
+    "multi_choice": (["space", "enter"], ["one"]),
+    "text": (["h", "i", "enter"], "hi"),
+    "secret": (["h", "i", "enter"], "hi"),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", QUESTIONS)
+async def test_question_gets_the_keyboard_only_when_asked(app, kind):
+    """ "please add 2 files" used to pick option 2, or to end up in the field."""
+    options = ["one", "two", "three"] if "choice" in kind else None
+    keys, expected = QUESTIONS[kind]
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        app.generating = True  # submissions queue
+        composer = app.query_one("#input", ChatInput)
+        await pilot.press(*"add ")
+        answered = Mock()
+        dialog = ElicitScreen(
+            ElicitationRequest(type=kind, prompt="Which?", options=options)
+        )
+        app.push_screen(dialog, answered)
+        await pilot.pause()
+        assert "[ctrl+y] answer" in _help(app)
+
+        await pilot.press("2", "space", "x", "enter", "b")
+        await pilot.pause()
+        app.post_message(events.Paste("c"))
+        await pilot.pause()
+        assert app.prompt_queue == ["add 2 x"]
+        assert composer.text == "bc"
+        assert app.screen is dialog
+        answered.assert_not_called()
+
+        await pilot.press("ctrl+y")
+        await pilot.pause()
+        assert "you are writing" not in _help(app)
+        await pilot.press(*keys)
+        await pilot.pause()
+        answered.assert_called_once()
+        result = answered.call_args.args[0]
+        assert (result.values if kind == "multi_choice" else result.value) == expected
+        assert composer.text == "bc"
+        app.generating = False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", QUESTIONS)
+async def test_question_has_the_keyboard_when_no_message_is_written(app, kind):
+    options = ["one", "two", "three"] if "choice" in kind else None
+    keys, expected = QUESTIONS[kind]
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        answered = Mock()
+        app.push_screen(
+            ElicitScreen(
+                ElicitationRequest(type=kind, prompt="Which?", options=options)
+            ),
+            answered,
+        )
+        await pilot.pause()
+        await pilot.press(*keys)
+        await pilot.pause()
+        result = answered.call_args.args[0]
+        assert (result.values if kind == "multi_choice" else result.value) == expected
+
+
 @pytest.mark.asyncio
 async def test_enter_queues_the_message_and_letters_still_answer_nothing(app):
     async with app.run_test(size=(110, 30)) as pilot:
