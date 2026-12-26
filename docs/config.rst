@@ -152,7 +152,8 @@ When you start gptme, the model is resolved in this priority order. The layers
 run from most specific (this one command) to most general (your global config):
 
 1. ``--model`` / ``-m`` CLI flag (highest priority, per-session)
-2. Per-chat model saved with ``/model`` — persists across session resumes
+2. Model saved with the chat: the one it started with, or the last one set with
+   ``/model`` or ``-m``. A resumed chat keeps it when the settings below change
 3. ``MODEL`` / ``GPTME_MODEL`` env var set in your shell
 4. ``[env].MODEL`` in the chat's own config
 5. ``[env].MODEL`` in the project's ``gptme.toml``
@@ -192,7 +193,7 @@ Alternatively, set ``MODEL`` once in the ``[env]`` section — but do **not** ad
 
 **Auto-detection when no model is set:**
 
-If no model is configured, gptme will scan your API keys and pick the first available provider in this order:
+If no model is configured, gptme will scan your API keys and pick the first available provider in the order below. The model it picks is saved with the conversation, so a resumed conversation stays on it when you add another key. Use ``/model`` or ``-m`` to change it.
 
 .. list-table::
    :header-rows: 1
@@ -226,6 +227,7 @@ If no model is configured, gptme will scan your API keys and pick the first avai
 
 So if you have both ``ANTHROPIC_API_KEY`` and ``GROQ_API_KEY`` set, gptme will
 use Anthropic (earlier in the list) unless you override with ``MODEL`` or ``--model``.
+A resumed conversation keeps the model it started with, so use ``-m`` or ``/model`` there.
 ``requesty``, ``nvidia`` and ``azure`` have no recommended model:
 if one of them is picked, startup stops with "Provider 'X' requires specifying a
 model", so set ``MODEL`` or ``--model`` to a full ``provider/model`` ID as well.
@@ -390,6 +392,8 @@ The project configuration file is intended to let the user configure how gptme w
     The project configuration file is a very early feature and is likely to change/break in the future.
 
 gptme will look for a ``gptme.toml`` file in the workspace root (this is the working directory if not overridden by the ``--workspace`` option). This file contains project-specific configuration options.
+
+Start gptme in that directory, not in a subfolder of it. In a subfolder of a git repository, only ``prompt`` and ``base_prompt`` are taken from the ``gptme.toml`` at the repository root. Its other settings and the root's ``lessons/`` and ``skills/`` are not loaded. To load them from anywhere, run ``gptme -w path/to/project``. If the root enables :ref:`rag`, its search functions are available in the subfolder, but context is not added automatically.
 
 Example ``gptme.toml``:
 

@@ -133,6 +133,18 @@ function extractToolSteps(content: string, knownCallIds?: ReadonlySet<string>): 
     .map(({ position: _position, ...step }) => step);
 }
 
+/** A failed model request the server saved (e.g. 402), as opposed to a tool's own error. */
+function isRequestError(message: Message): boolean {
+  return (
+    message.role === 'system' &&
+    message.content.startsWith('Error') &&
+    !message.call_id &&
+    message.metadata?.tool_call == null &&
+    !message.metadata?.tool &&
+    !message.metadata?.tool_status
+  );
+}
+
 /**
  * Build a per-index lookup of step roles from a flat message array.
  *
@@ -181,6 +193,20 @@ export function buildStepRoles(
       if (!isHidden(k)) {
         visibleIndices.push(k);
       }
+    }
+
+    // A request error that ends the turn is its outcome, not a step: leave it out of
+    // the group, or a reloaded job that failed looks like one that finished. An error
+    // right after the prompt has no work before it; the prompt shows that one itself.
+    // The server marks each tool result with metadata.tool_call, so next to a marked result an
+    // unmarked error is the request's. Without a mark on the last reply's own results (older
+    // conversations) the two cannot be told apart, and the error stays a step as before.
+    const lastReply = visibleIndices.map((idx) => messages[idx].role).lastIndexOf('assistant');
+    const marked =
+      lastReply >= 0 &&
+      visibleIndices.slice(lastReply + 1).some((idx) => messages[idx].metadata?.tool_call != null);
+    while (marked && isRequestError(messages[visibleIndices[visibleIndices.length - 1]])) {
+      visibleIndices.pop();
     }
 
     // Find the last assistant message that is NOT immediately followed by a tool result.

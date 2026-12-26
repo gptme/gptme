@@ -1,4 +1,4 @@
-"""Regressions for gptme/gptme#5182 rows 1-3 (config/CLI setup).
+"""Regressions for gptme/gptme#5182 rows 1-4 (config/CLI setup).
 
 1. ``gptme init --template X --force`` failed on a non-empty directory because
    the template was cloned straight into it.
@@ -7,6 +7,8 @@
 3. ``tool_format`` was picked before ``init_model()`` auto-detected the
    provider, so key-only users got ``markdown`` while ``-m openai`` got
    ``tool`` for the same model.
+4. The auto-detected model was not saved, so adding another provider's API key
+   moved an existing conversation to that provider on resume.
 """
 
 import importlib
@@ -20,7 +22,8 @@ import pytest
 from click.testing import CliRunner
 
 import gptme.cli.cmd_init as cmd_init
-from gptme.config import setup_config_from_cli
+from gptme.config import ChatConfig, setup_config_from_cli
+from gptme.init import init_model
 
 
 @pytest.fixture(autouse=True)
@@ -512,6 +515,50 @@ def test_autodetected_provider_gets_its_default_tool_format(tmp_path, monkeypatc
     assert auto.chat is not None
     assert auto.chat.model is None  # still left for init_model() to choose
     assert auto.chat.tool_format == explicit.chat.tool_format
+
+
+def test_autodetected_model_is_kept_on_resume(tmp_path, monkeypatch):
+    monkeypatch.setattr("gptme.init.init_llm", lambda provider: None)
+    monkeypatch.setattr("gptme.init.set_default_model", lambda model: None)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    logdir = tmp_path / "logs" / "conv"
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-not-real")
+    first = setup_config_from_cli(workspace=ws, logdir=logdir, interactive=False)
+    assert first.chat is not None
+    init_model(first.chat.model)
+    assert first.chat.model is not None
+    assert first.chat.model.startswith("anthropic/")
+
+    # openai comes before anthropic in the detection order.
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
+    resumed = setup_config_from_cli(workspace=ws, logdir=logdir, interactive=True)
+    assert resumed.chat is not None
+    assert resumed.chat.model == first.chat.model
+
+
+def test_saving_autodetected_model_keeps_saved_run_modes(tmp_path, monkeypatch):
+    """A conversation from before the model was saved, resumed in another mode."""
+    monkeypatch.setattr("gptme.init.init_llm", lambda provider: None)
+    monkeypatch.setattr("gptme.init.set_default_model", lambda model: None)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    logdir = tmp_path / "logs" / "conv"
+
+    setup_config_from_cli(workspace=ws, logdir=logdir, interactive=True)
+    resumed = setup_config_from_cli(
+        workspace=ws, logdir=logdir, interactive=False, no_confirm=True
+    )
+    assert resumed.chat is not None
+    init_model(resumed.chat.model)
+
+    saved = ChatConfig.from_logdir(logdir)
+    assert saved.model == resumed.chat.model
+    assert saved.model is not None
+    assert saved.interactive
+    assert not saved.no_confirm
 
 
 def test_no_credentials_falls_back_to_markdown(tmp_path):
