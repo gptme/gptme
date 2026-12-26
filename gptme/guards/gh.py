@@ -123,12 +123,17 @@ _VALUE_LONG = frozenset(
 # -m`` is --milestone (value), while ``gh pr merge -m`` is --merge (boolean), so
 # a blanket short-option set would swallow the word after a boolean flag.
 _VALUE_SHORT: dict[tuple[str, str], frozenset[str]] = {
-    ("pr", "create"): frozenset({"-a", "-B", "-H", "-l", "-m", "-p", "-r", "-T"}),
-    ("pr", "edit"): frozenset({"-a", "-B", "-H", "-l", "-m", "-p", "-r", "-T"}),
+    ("pr", "create"): frozenset({"-F", "-a", "-B", "-H", "-l", "-m", "-p", "-r", "-T"}),
+    ("pr", "edit"): frozenset({"-F", "-a", "-B", "-H", "-l", "-m", "-p", "-r", "-T"}),
     ("pr", "list"): frozenset({"-A", "-B", "-H", "-L", "-S", "-a", "-l", "-m", "-p", "-r", "-s"}),
-    ("issue", "create"): frozenset({"-a", "-l", "-m", "-p", "-T"}),
-    ("issue", "edit"): frozenset({"-a", "-l", "-m", "-p", "-T"}),
+    ("pr", "comment"): frozenset({"-F"}),
+    ("pr", "review"): frozenset({"-F"}),
+    ("issue", "create"): frozenset({"-F", "-a", "-l", "-m", "-p", "-T"}),
+    ("issue", "edit"): frozenset({"-F", "-a", "-l", "-m", "-p", "-T"}),
+    ("issue", "comment"): frozenset({"-F"}),
     ("issue", "list"): frozenset({"-A", "-L", "-S", "-a", "-l", "-m", "-p", "-s"}),
+    ("release", "create"): frozenset({"-F", "-n", "-T"}),
+    ("release", "edit"): frozenset({"-F", "-n", "-T"}),
 }  # fmt: skip
 
 # Programs and shell keywords that run their arguments as a command: every

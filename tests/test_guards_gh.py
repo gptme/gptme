@@ -430,6 +430,12 @@ def test_quoted_heredoc_bodies_keep_pipeline_stage_order() -> None:
         "gh pr edit 1 -l '--body'",
         "gh pr create -B '--body'",
         "gh issue edit 1 -m '--title'",
+        "gh pr edit 1 -F '--title'",
+        "gh issue create -F '--body'",
+        "gh pr comment 1 -F '--title'",
+        "gh release create v1 -n '--title'",
+        # -b is --body, already a text flag: its literal value is consumed too.
+        "gh pr edit 1 -b '--title'",
         # `gh pr merge` reads --body-file from stdin too.
         "gh pr merge 1 --squash --body-file - <<'EOF'\nUpdate gh docs\nEOF",
     ],
