@@ -31,7 +31,7 @@ it('shows the line with the word marked, opens the hit and searches further back
   expect(search.searchOlder).toHaveBeenCalled();
 });
 
-it('keeps title hits and drops rows that the text hits show better', () => {
+it('lists a conversation once: a text hit replaces its title row, even when the title matches too', () => {
   const rows = [
     { id: 'letter', name: 'Letter to the landlord' },
     { id: 'b', name: 'Boiler manual' },
@@ -39,5 +39,5 @@ it('keeps title hits and drops rows that the text hits show better', () => {
   ] as ConversationSummary[];
   expect(
     withoutTextHits(rows, { ...search, hits: [hit, { ...hit, id: 'b' }] }).map((c) => c.id)
-  ).toEqual(['b', 'c']);
+  ).toEqual(['c']);
 });
