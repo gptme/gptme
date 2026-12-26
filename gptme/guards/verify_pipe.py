@@ -463,6 +463,13 @@ def _masked(pipelines: Sequence[Pipeline], pipefail: Sequence[bool]) -> dict[int
     return found
 
 
+def _has_fallback(pipelines: Sequence[Pipeline], idx: int) -> bool:
+    """Whether the command itself handles a failure of pipeline *idx* with ``||``."""
+    while pipelines[idx].separator == "&&" and idx + 1 < len(pipelines):
+        idx += 1
+    return pipelines[idx].separator == "||"
+
+
 def rewrite(command: str) -> str | None:
     """*command* with every masked check stopping the call when it fails.
 
@@ -481,8 +488,7 @@ def rewrite(command: str) -> str | None:
         # The wrapper resets both statuses.
         or "pipestatus" in command.lower()
         or any("$?" in command[slice(*pipelines[idx].span)] for idx in masked)
-        # `check | tail || fallback` handles the failure itself.
-        or any(pipeline.separator == "||" for pipeline in pipelines)
+        or any(_has_fallback(pipelines, idx) for idx in masked)
         or any(any(pipelines[idx].heredoc_bodies) for idx in masked)
     ):
         return None
