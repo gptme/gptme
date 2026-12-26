@@ -10,6 +10,7 @@ import {
 import type { ChatOptions } from '@/components/ChatInput';
 import { type useMessageQueue } from '@/hooks/useMessageQueue';
 import { useToast } from '@/components/ui/use-toast';
+import { SteerUnconfirmedError } from '@/utils/conversationTurnActions';
 
 /** Track parent updates and edit events, including batched identical retypes. */
 export function useControlledDraftRevision(
@@ -83,6 +84,16 @@ export function useSteerSubmission(
       }
     } catch (error) {
       console.error('[ChatInput] Steering failed:', error);
+      if (error instanceof SteerUnconfirmedError) {
+        // It arrived after all: don't leave it in the composer to be sent twice.
+        void error.delivered.then(() => {
+          if (owner.current === epoch && editRevision.current !== submittedRevision) return;
+          const cleared = clearSubmittedDraft(text);
+          if (cleared && owner.current === epoch) {
+            setMessage((current) => (current === text ? '' : current));
+          }
+        });
+      }
       if (owner.current === epoch) {
         toast({
           variant: 'destructive',

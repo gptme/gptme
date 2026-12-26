@@ -1,3 +1,4 @@
+import { when } from '@legendapp/state';
 import { ApiClientError, type IApiClient, type ElicitationResponse } from '@/utils/api';
 import {
   addPendingSteer,
@@ -34,6 +35,23 @@ export function ownDeliveredSteer(
   conversation$?.pendingGenerationPrompt.set(undefined);
 }
 
+/**
+ * The answer to a steering message was lost, so the server may have it.
+ * `delivered` settles once the message shows up in the conversation.
+ */
+export class SteerUnconfirmedError extends Error {
+  constructor(
+    cause: unknown,
+    readonly delivered: Promise<unknown>
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = 'SteerUnconfirmedError';
+  }
+}
+
+/** Ids of unconfirmed steers: the same text sent again is the same message. */
+const unconfirmedSteers = new Map<string, string>();
+
 /** Mid-turn actions capture the client and conversation that own the request. */
 export function conversationTurnActions(api: IApiClient, conversationId: string) {
   const conversation$ = conversations$.get(conversationId);
@@ -42,8 +60,17 @@ export function conversationTurnActions(api: IApiClient, conversationId: string)
   const steerMessage = async (message: string): Promise<boolean> => {
     // Added first: message_added can arrive before the POST response.
     addPendingSteer(conversationId, message);
+    const key = JSON.stringify([conversationId, message]);
+    const id = unconfirmedSteers.get(key) ?? crypto.randomUUID();
+    // The server stores the message trimmed. A deleted conversation has no log.
+    const copies = () =>
+      conversation$?.data.log
+        .get()
+        ?.filter((row) => row.role === 'user' && row.content.trim() === message.trim()).length ?? 0;
+    const before = copies();
     try {
-      await api.steerConversation(conversationId, message);
+      await api.steerConversation(conversationId, message, id);
+      unconfirmedSteers.delete(key);
       return true;
     } catch (error) {
       removePendingSteer(conversationId, message);
@@ -52,9 +79,14 @@ export function conversationTurnActions(api: IApiClient, conversationId: string)
         ApiClientError.isApiError(error) &&
         [400, 401, 403, 404, 405, 409].includes(error.status ?? 0)
       ) {
+        unconfirmedSteers.delete(key);
         return false;
       }
-      throw error;
+      unconfirmedSteers.set(key, id);
+      const delivered = when(() => copies() > before).then(() => {
+        if (unconfirmedSteers.get(key) === id) unconfirmedSteers.delete(key);
+      });
+      throw new SteerUnconfirmedError(error, delivered);
     }
   };
 

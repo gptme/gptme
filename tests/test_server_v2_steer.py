@@ -121,11 +121,11 @@ def _busy(conversation_id: str) -> bool:
     )
 
 
-def _steer(setup_conversation, auth_headers, content):
+def _steer(setup_conversation, auth_headers, content, **extra):
     port, conversation_id, _ = setup_conversation
     return requests.post(
         _url(port, conversation_id, "/steer"),
-        json={"content": content},
+        json={"content": content, **extra},
         headers=auth_headers,
         timeout=5,
     )
@@ -183,6 +183,31 @@ def test_steer_during_final_reply_is_answered(setup_conversation, auth_headers):
         ("user", "one more thing"),
         ("assistant", "Second answer."),
     ]
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(30)
+def test_steer_sent_again_with_its_id_is_queued_once(setup_conversation, auth_headers):
+    """The answer to the first one was lost, so the client asks again."""
+
+    def send(**extra) -> int:
+        return _steer(
+            setup_conversation, auth_headers, "one more thing", **extra
+        ).status_code
+
+    statuses: list[int] = []
+    _run_turn(
+        setup_conversation,
+        auth_headers,
+        ["First answer.", "Second answer."],
+        lambda: statuses.extend(send(client_id="a") for _ in range(2)),
+    )
+    # Also once the turn is over, when a new one has nothing to steer.
+    statuses += [send(client_id="a"), send(client_id="b"), send()]
+
+    assert statuses == [200, 200, 200, 409, 409]
+    log = _log(setup_conversation, auth_headers)
+    assert log.count(("user", "one more thing")) == 1
 
 
 @pytest.mark.slow

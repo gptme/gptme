@@ -20,6 +20,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from base64 import b64encode
+from collections import deque
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait as futures_wait
@@ -3918,6 +3919,10 @@ def api_conversation_delete_message(conversation_id: str, index: int):
         return flask.jsonify(log_dict)
 
 
+# The (conversation, `client_id`) of the last steering messages queued.
+_accepted_steers: deque[tuple[str, str | None]] = deque(maxlen=1000)
+
+
 @v2_api.route("/api/v2/conversations/<string:conversation_id>/steer", methods=["POST"])
 @require_auth
 @api_doc(
@@ -3949,6 +3954,9 @@ def api_conversation_steer(conversation_id: str):
         return flask.jsonify({"error": "content must be a non-empty string"}), 400
     if is_message_command(content):
         return flask.jsonify({"error": "Commands cannot steer a running turn"}), 400
+    client_id = req_json.get("client_id")
+    if not isinstance(client_id, str) or not 0 < len(client_id) <= 100:
+        client_id = None
 
     logdir = get_logs_dir() / conversation_id
     with SessionManager.conversation_lock(conversation_id):
@@ -3957,6 +3965,10 @@ def api_conversation_steer(conversation_id: str):
                 flask.jsonify({"error": f"Conversation not found: {conversation_id}"}),
                 404,
             )
+        # Queued before, but the client never got the answer.
+        steer_key = (conversation_id, client_id)
+        if client_id is not None and steer_key in _accepted_steers:
+            return flask.jsonify({"status": "ok"})
         sessions = SessionManager.get_sessions_for_conversation(conversation_id)
         # The WebUI steers main only. Conversation-wide busy state can belong
         # to a different branch, which will never drain main's steer queue.
@@ -3979,6 +3991,8 @@ def api_conversation_steer(conversation_id: str):
             queue_prompt(logdir, content, steer=True)
         except PromptQueueError as error:
             return flask.jsonify({"error": str(error)}), 400
+        if client_id is not None:
+            _accepted_steers.append(steer_key)
     return flask.jsonify({"status": "ok"})
 
 

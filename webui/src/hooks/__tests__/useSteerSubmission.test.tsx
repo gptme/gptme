@@ -1,0 +1,94 @@
+import { act, renderHook } from '@testing-library/react';
+import { useState } from 'react';
+import { useSteerSubmission } from '@/hooks/useSteerSubmission';
+import { conversations$, initConversation } from '@/stores/conversations';
+import { conversationTurnActions } from '@/utils/conversationTurnActions';
+import { ApiClientError, type IApiClient } from '@/utils/api';
+
+jest.mock('@/components/ui/use-toast', () => ({ useToast: () => ({ toast: jest.fn() }) }));
+
+const lost = new TypeError('Failed to fetch');
+const options = {} as never;
+
+function arrive(content: string) {
+  conversations$
+    .get('steer-chat')!
+    .data.log.push({ role: 'user', content, timestamp: '2026-12-26T08:00:00Z' });
+}
+
+describe('a steer whose answer was lost', () => {
+  const steerConversation = jest.fn();
+  let steer: (message: string) => Promise<boolean>;
+
+  beforeEach(() => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    steerConversation.mockReset();
+    conversations$.delete('steer-chat');
+    initConversation('steer-chat');
+    steer = conversationTurnActions(
+      { steerConversation } as unknown as IApiClient,
+      'steer-chat'
+    ).steerMessage;
+  });
+
+  const ids = () => steerConversation.mock.calls.map((call) => call[2]);
+
+  const renderComposer = () =>
+    renderHook(() => {
+      const [text, setText] = useState('be brief');
+      const [revision] = useState({ current: 0 });
+      const { submitSteer } = useSteerSubmission(
+        'key',
+        setText,
+        jest.fn(() => true) as never,
+        () => true,
+        revision
+      );
+      return { text, setText, revision, submitSteer };
+    });
+
+  it('keeps its id when the same text is sent again', async () => {
+    steerConversation.mockRejectedValueOnce(lost).mockResolvedValue(undefined);
+    await expect(steer('be brief')).rejects.toThrow('Failed to fetch');
+    await expect(steer('be brief')).resolves.toBe(true);
+    // Asking for the same thing later is a new message.
+    await expect(steer('be brief')).resolves.toBe(true);
+    expect(ids()[0]).toBeTruthy();
+    expect(ids()[1]).toBe(ids()[0]);
+    expect(ids()[2]).not.toBe(ids()[0]);
+  });
+
+  it('forgets the id when the server says it has not queued it', async () => {
+    steerConversation
+      .mockRejectedValueOnce(lost)
+      .mockRejectedValueOnce(new ApiClientError('no turn', 409))
+      .mockResolvedValue(undefined);
+    await expect(steer('be brief')).rejects.toThrow();
+    await expect(steer('be brief')).resolves.toBe(false);
+    await steer('be brief');
+    expect(ids()[2]).not.toBe(ids()[0]);
+  });
+
+  it('leaves the composer once the message shows up in the conversation', async () => {
+    steerConversation.mockRejectedValue(lost);
+    const { result } = renderComposer();
+    await act(() => result.current.submitSteer('be brief', options, steer));
+    expect(result.current.text).toBe('be brief');
+    await act(async () => arrive('something else'));
+    expect(result.current.text).toBe('be brief');
+    await act(async () => arrive('be brief'));
+    expect(result.current.text).toBe('');
+  });
+
+  it('does not erase what was typed since', async () => {
+    steerConversation.mockRejectedValue(lost);
+    const { result } = renderComposer();
+    await act(() => result.current.submitSteer('be brief', options, steer));
+    act(() => {
+      result.current.revision.current++;
+      result.current.setText('be brief, and kind');
+    });
+    await act(async () => arrive('be brief'));
+    expect(result.current.text).toBe('be brief, and kind');
+  });
+});
