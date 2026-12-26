@@ -8,12 +8,14 @@ must survive a drain cycle rather than being silently deleted.
 import json
 from pathlib import Path
 from typing import cast
+from unittest.mock import patch
 
 import pytest
 
 from gptme.message import Message, MessageMetadata
 from gptme.prompt_queue import (
     PromptQueueError,
+    client_id_is_queued,
     drain_prompt_queue,
     drain_steer_prompts,
     get_prompt_queue_path,
@@ -291,3 +293,33 @@ def test_park_prompts_counts_only_what_it_parked(tmp_path):
     batch = [Message("user", "ok-1"), Message("user", bad), Message("user", "/ok-2")]
     assert park_prompts(tmp_path, batch) == 2
     assert [m.content for m in drain_prompt_queue(tmp_path)] == ["ok-1", "/ok-2"]
+
+
+def test_client_id_is_queued_until_drained(tmp_path: Path) -> None:
+    """The queue file is what survives a restart, so it is what remembers the id."""
+    assert not client_id_is_queued(tmp_path, "a")
+    queue_prompt(tmp_path, "one more thing", steer=True, client_id="a")
+    queue_prompt(tmp_path, "other", steer=True, client_id="b", branch="side")
+    assert client_id_is_queued(tmp_path, "a")
+    assert not client_id_is_queued(tmp_path, "b")
+    assert client_id_is_queued(tmp_path, "b", branch="side")
+    assert not client_id_is_queued(tmp_path, "a" * 5)
+    drain_steer_prompts(tmp_path)
+    assert not client_id_is_queued(tmp_path, "a")
+
+
+def test_client_id_in_transcript_reads_the_full_history(tmp_path: Path) -> None:
+    """A steer compacted out of the active view was still delivered."""
+    from gptme.logmanager import Log, LogManager
+    from gptme.prompt_queue import client_id_in_transcript
+
+    delivered = Message("user", "be brief", metadata={"client_id": "gone"})
+    manager = LogManager([delivered], logdir=tmp_path)
+    manager.write()
+    manager._views["compacted-001"] = Log([Message("system", "summary")])
+    manager.current_view = "compacted-001"
+
+    assert [m.content for m in manager.log.messages] == ["summary"]
+    with patch.object(LogManager, "load", return_value=manager):
+        assert client_id_in_transcript(tmp_path, "gone")
+        assert not client_id_in_transcript(tmp_path, "other")

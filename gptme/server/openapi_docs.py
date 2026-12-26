@@ -136,6 +136,11 @@ class SteerRequest(BaseModel):
     """Request to steer a running turn."""
 
     content: str = Field(..., description="User message to add to the running turn")
+    client_id: str | None = Field(
+        None,
+        description="Up to 100 characters. A message sent again with the same id "
+        "is accepted but not queued twice, even if the turn has ended.",
+    )
 
 
 class GenerateRequest(BaseModel):

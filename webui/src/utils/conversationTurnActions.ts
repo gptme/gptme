@@ -1,3 +1,4 @@
+import { observe } from '@legendapp/state';
 import { ApiClientError, type IApiClient, type ElicitationResponse } from '@/utils/api';
 import {
   addPendingSteer,
@@ -34,6 +35,66 @@ export function ownDeliveredSteer(
   conversation$?.pendingGenerationPrompt.set(undefined);
 }
 
+/**
+ * The answer to a steering message was lost, so the server may have it.
+ * `delivered` settles once the message shows up in the conversation, if it does.
+ */
+export class SteerUnconfirmedError extends Error {
+  constructor(
+    cause: unknown,
+    readonly delivered: Promise<void>
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = 'SteerUnconfirmedError';
+  }
+}
+
+/** Steers whose answer was lost, by conversation and text: the same text sent again is that message. */
+const unconfirmedSteers = new Map<string, { id: string; forget: (delivered?: boolean) => void }>();
+const steerKey = (conversationId: string, text: string) => `${conversationId}\0${text}`;
+
+/** After this, a message with the same text is taken for a new one. */
+const UNCONFIRMED_STEER_MS = 30 * 60_000;
+
+function watchUnconfirmedSteer(
+  conversationId: string,
+  text: string,
+  id: string,
+  arrived: () => boolean,
+  slotAtStart?: { forget: (delivered?: boolean) => void }
+): Promise<void> {
+  const key = steerKey(conversationId, text);
+  const current = unconfirmedSteers.get(key);
+  // A request that fails late does not displace a retry that failed after it started.
+  const yields = !!current && current !== slotAtStart;
+  if (!yields) current?.forget();
+  return new Promise((resolve) => {
+    let dispose = () => {};
+    const entry = {
+      id,
+      // `delivered`: the server answered a retry, so the original send is settled too.
+      forget: (delivered = false) => {
+        clearTimeout(timer);
+        dispose();
+        if (delivered) resolve();
+        // A newer send of this text may hold the slot by now; leave it alone.
+        if (unconfirmedSteers.get(key) === entry) {
+          unconfirmedSteers.delete(key);
+        }
+      },
+    };
+    const forget = entry.forget;
+    const timer = setTimeout(forget, UNCONFIRMED_STEER_MS);
+    if (!yields) unconfirmedSteers.set(key, entry);
+    dispose = observe((event) => {
+      if (!arrived()) return;
+      event.cancel = true; // It may have arrived before the request failed.
+      forget();
+      resolve();
+    });
+  });
+}
+
 /** Mid-turn actions capture the client and conversation that own the request. */
 export function conversationTurnActions(api: IApiClient, conversationId: string) {
   const conversation$ = conversations$.get(conversationId);
@@ -42,8 +103,22 @@ export function conversationTurnActions(api: IApiClient, conversationId: string)
   const steerMessage = async (message: string): Promise<boolean> => {
     // Added first: message_added can arrive before the POST response.
     addPendingSteer(conversationId, message);
+    const earlier = unconfirmedSteers.get(steerKey(conversationId, message));
+    const id = earlier?.id ?? crypto.randomUUID();
+    // The server stores the message trimmed. A deleted conversation has no log.
+    // Older history loaded later is not this message arriving.
+    const start = conversation$?.logOffset.peek() ?? 0;
+    const copies = () => {
+      const older = Math.max(0, start - (conversation$?.logOffset.get() ?? 0));
+      const log = conversation$?.data.log.get() ?? [];
+      return log
+        .slice(older)
+        .filter((row) => row.role === 'user' && row.content.trim() === message.trim()).length;
+    };
+    const before = copies();
     try {
-      await api.steerConversation(conversationId, message);
+      await api.steerConversation(conversationId, message, id);
+      earlier?.forget(true);
       return true;
     } catch (error) {
       removePendingSteer(conversationId, message);
@@ -52,9 +127,17 @@ export function conversationTurnActions(api: IApiClient, conversationId: string)
         ApiClientError.isApiError(error) &&
         [400, 401, 403, 404, 405, 409].includes(error.status ?? 0)
       ) {
+        earlier?.forget();
         return false;
       }
-      throw error;
+      const delivered = watchUnconfirmedSteer(
+        conversationId,
+        message,
+        id,
+        () => copies() > before,
+        earlier
+      );
+      throw new SteerUnconfirmedError(error, delivered);
     }
   };
 

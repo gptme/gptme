@@ -3113,7 +3113,7 @@ export class ApiClient {
   }
 
   /** Add a user message to the running turn; 409 when there is none to steer. */
-  async steerConversation(logfile: string, content: string): Promise<void> {
+  async steerConversation(logfile: string, content: string, clientId?: string): Promise<void> {
     // Not fetchJson: an older server answers with HTML, and the status must
     // survive so the message can be queued instead.
     const url = `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}/steer`;
@@ -3127,7 +3127,7 @@ export class ApiClient {
             'Content-Type': 'application/json',
             ...(this.authHeader ? { Authorization: this.authHeader } : {}),
           },
-          body: JSON.stringify({ content }),
+          body: JSON.stringify({ content, client_id: clientId }),
           signal: controller.signal,
         })
       )

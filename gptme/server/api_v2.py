@@ -20,6 +20,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from base64 import b64encode
+from collections import deque
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait as futures_wait
@@ -112,9 +113,12 @@ from ..message import Message
 from ..prompt_queue import (
     PromptQueueError,
     append_steer_prompts,
+    client_id_in_transcript,
+    client_id_is_queued,
     discard_stranded_steers,
     drain_prompt_queue,
     queue_prompt,
+    withdraw_queued_client_id,
 )
 from ..tools import clear_tools, get_toolchain, get_tools, init_tools
 from ..tools.base import ToolFormat
@@ -3918,6 +3922,10 @@ def api_conversation_delete_message(conversation_id: str, index: int):
         return flask.jsonify(log_dict)
 
 
+# The (conversation, `client_id`) of the last steering messages queued.
+_accepted_steers: deque[tuple[str, str | None]] = deque(maxlen=1000)
+
+
 @v2_api.route("/api/v2/conversations/<string:conversation_id>/steer", methods=["POST"])
 @require_auth
 @api_doc(
@@ -3949,6 +3957,14 @@ def api_conversation_steer(conversation_id: str):
         return flask.jsonify({"error": "content must be a non-empty string"}), 400
     if is_message_command(content):
         return flask.jsonify({"error": "Commands cannot steer a running turn"}), 400
+    client_id = req_json.get("client_id")
+    # A blank id would not survive the queue-to-transcript conversion.
+    if (
+        not isinstance(client_id, str)
+        or not 0 < len(client_id) <= 100
+        or not client_id.strip()
+    ):
+        client_id = None
 
     logdir = get_logs_dir() / conversation_id
     with SessionManager.conversation_lock(conversation_id):
@@ -3973,12 +3989,33 @@ def api_conversation_steer(conversation_id: str):
             # ACP sessions run their own loop, which never reads the queue.
             if not session.use_acp
         )
+        # The client sends an id again when it never got the answer. The queue and
+        # the log remember across a restart; the cache covers the time between.
+        steer_key = (conversation_id, client_id)
         if not busy:
+            # No turn will read a steer that still waits (the server restarted).
+            # Take it back: on 409 the client sends it as a normal message.
+            if client_id is not None and withdraw_queued_client_id(logdir, client_id):
+                if steer_key in _accepted_steers:
+                    _accepted_steers.remove(steer_key)
+            elif client_id is not None and (
+                steer_key in _accepted_steers
+                or client_id_in_transcript(logdir, client_id)
+            ):
+                return flask.jsonify({"status": "ok"})
             return flask.jsonify({"error": "No turn that can be steered"}), 409
+        if client_id is not None and (
+            steer_key in _accepted_steers
+            or client_id_is_queued(logdir, client_id)
+            or client_id_in_transcript(logdir, client_id)
+        ):
+            return flask.jsonify({"status": "ok"})
         try:
-            queue_prompt(logdir, content, steer=True)
+            queue_prompt(logdir, content, steer=True, client_id=client_id)
         except PromptQueueError as error:
             return flask.jsonify({"error": str(error)}), 400
+        if client_id is not None:
+            _accepted_steers.append(steer_key)
     return flask.jsonify({"status": "ok"})
 
 

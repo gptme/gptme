@@ -121,11 +121,11 @@ def _busy(conversation_id: str) -> bool:
     )
 
 
-def _steer(setup_conversation, auth_headers, content):
+def _steer(setup_conversation, auth_headers, content, **extra):
     port, conversation_id, _ = setup_conversation
     return requests.post(
         _url(port, conversation_id, "/steer"),
-        json={"content": content},
+        json={"content": content, **extra},
         headers=auth_headers,
         timeout=5,
     )
@@ -183,6 +183,36 @@ def test_steer_during_final_reply_is_answered(setup_conversation, auth_headers):
         ("user", "one more thing"),
         ("assistant", "Second answer."),
     ]
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(30)
+def test_steer_sent_again_with_its_id_is_queued_once(setup_conversation, auth_headers):
+    """The answer to the first one was lost, so the client asks again."""
+    from gptme.server import api_v2
+
+    def send(**extra) -> int:
+        return _steer(
+            setup_conversation, auth_headers, "one more thing", **extra
+        ).status_code
+
+    statuses: list[int] = []
+    _run_turn(
+        setup_conversation,
+        auth_headers,
+        ["First answer.", "Second answer."],
+        lambda: statuses.extend(send(client_id="a") for _ in range(2)),
+    )
+    # Also once the turn is over, when a new one has nothing to steer.
+    statuses += [send(client_id="a"), send(client_id="b"), send()]
+
+    # And after a restart: the log remembers what was delivered.
+    api_v2._accepted_steers.clear()
+    statuses.append(send(client_id="a"))
+
+    assert statuses == [200, 200, 200, 409, 409, 200]
+    log = _log(setup_conversation, auth_headers)
+    assert log.count(("user", "one more thing")) == 1
 
 
 @pytest.mark.slow
@@ -327,3 +357,83 @@ def test_early_stop_before_the_drain_keeps_steer(setup_conversation, auth_header
             time.sleep(0.05)
 
     assert ("user", "keep me") in _log(setup_conversation, auth_headers)
+
+
+def test_steer_queued_before_a_restart_is_not_queued_again(
+    setup_conversation, auth_headers
+):
+    """A restart empties the process's cache, but the queue on disk remembers."""
+    from gptme.server import api_v2
+
+    sent: list[int] = []
+
+    def steer_twice_around_a_restart():
+        for _ in range(2):
+            api_v2._accepted_steers.clear()
+            sent.append(
+                _steer(
+                    setup_conversation, auth_headers, "again", client_id="r"
+                ).status_code
+            )
+
+    _run_turn(
+        setup_conversation,
+        auth_headers,
+        ["First answer.", "Second answer."],
+        steer_twice_around_a_restart,
+    )
+    assert sent == [200, 200]
+    assert _log(setup_conversation, auth_headers).count(("user", "again")) == 1
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_queued_steer_without_a_turn_is_handed_back(
+    setup_conversation, auth_headers, cached
+):
+    """After a restart no turn reads the queue, so the client must send it normally.
+
+    The queued copy goes away, or the next turn would add the message twice.
+    """
+    from gptme.dirs import get_logs_dir
+    from gptme.prompt_queue import client_id_is_queued, queue_prompt
+    from gptme.server import api_v2
+
+    _, conversation_id, _ = setup_conversation
+    logdir = get_logs_dir() / conversation_id
+    lost = 'é"lost'  # Escaped in the queue file.
+    queue_prompt(logdir, "lost answer", steer=True, client_id=lost)
+    queue_prompt(logdir, "another", steer=True, client_id="other")
+    if cached:
+        api_v2._accepted_steers.append((conversation_id, lost))
+
+    for _ in range(2):  # The 409 can be lost as well.
+        response = _steer(
+            setup_conversation, auth_headers, "lost answer", client_id=lost
+        )
+        assert response.status_code == 409
+
+    assert not client_id_is_queued(logdir, lost)
+    assert [m.content for m in drain_steer_prompts(logdir)] == ["another"]
+
+
+def test_blank_client_id_is_not_kept(setup_conversation, auth_headers):
+    """A blank id would be dropped on delivery, so no copy could ever recognise it."""
+    from gptme.server import api_v2
+
+    real = api_v2.queue_prompt
+    queued: list[str | None] = []
+
+    def spy(*args, **kwargs):
+        queued.append(kwargs.get("client_id"))
+        return real(*args, **kwargs)
+
+    with unittest.mock.patch.object(api_v2, "queue_prompt", spy):
+        _run_turn(
+            setup_conversation,
+            auth_headers,
+            ["First answer.", "Second answer."],
+            lambda: _steer(
+                setup_conversation, auth_headers, "again", client_id="  "
+            ).raise_for_status(),
+        )
+    assert queued == [None]

@@ -107,6 +107,7 @@ from .session_step import (  # noqa: F401
     _start_acp_step_thread,
     _start_step_thread,
     close_acp_runtime_bg,
+    close_calls_of_ended_process,
     refresh_guardrail_warnings,
     resolve_hook_confirmation,
     resolve_hook_elicitation,
@@ -354,6 +355,8 @@ def api_conversation_events(conversation_id: str):
                     # elicit_pending is emitted once; replay unanswered ones.
                     "pending_elicitations": list_pending_elicitations(conversation_id),
                 }
+                # After the cursor: a client that has loaded the log gets the edit.
+                close_calls_of_ended_process(conversation_id)
             # Replay before the authoritative tool/generation snapshot so
             # older state transitions cannot overwrite the current state.
             for index, event in enumerate(replay, last_event_index - len(replay) + 1):
