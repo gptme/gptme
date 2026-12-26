@@ -92,13 +92,19 @@ async function get<T>(api: GptodoApi, endpoint: string, params?: URLSearchParams
     } catch {
       // HTML/proxy errors still retain a useful HTTP status.
     }
-    throw new Error(message);
+    throw Object.assign(new Error(message), { status: response.status });
   }
   return response.json() as Promise<T>;
 }
 
-export function getGptodoStatus(api: GptodoApi): Promise<GptodoStatus> {
-  return get(api, 'status');
+export async function getGptodoStatus(api: GptodoApi): Promise<GptodoStatus> {
+  try {
+    return await get<GptodoStatus>(api, 'status');
+  } catch (error) {
+    // Servers before 0.40.0 have no gptodo source. That is not a failure to report.
+    if ((error as { status?: number }).status !== 404) throw error;
+    return { available: false, reason: null, read_only: true, workspaces: [] };
+  }
 }
 export function getGptodoTasks(
   api: GptodoApi,

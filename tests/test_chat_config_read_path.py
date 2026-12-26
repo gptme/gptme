@@ -32,10 +32,6 @@ BAD_SAVED_VALUES = [
     'temperature = "0.7"',
     'top_p = "x"',
     "temperature = true",
-    "temperature = nan",
-    "top_p = inf",
-    "top_p = -inf",
-    "temperature = 1" + "0" * 400,
     'max_tokens = "1000"',
     "max_tokens = 1.5",
     "max_tokens = -1",
@@ -58,6 +54,35 @@ def test_from_logdir_drops_only_the_bad_value(logs, bad):
     assert cfg.model == "openai/gpt-4o"  # valid sibling value survives
     assert cfg._logdir == d  # still saveable: not treated as unreadable
     assert cfg._degraded  # the bad value was dropped, not silently loaded
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "temperature = 3.0",
+        "temperature = -1",
+        "temperature = nan",
+        "temperature = 1" + "0" * 400,
+        "top_p = 1.5",
+        "top_p = -inf",
+    ],
+)
+def test_out_of_range_sampling_value_can_be_repaired(client, logs, bad):
+    """Older versions saved these; the settings must be able to replace them."""
+    key = bad.split()[0]
+    d = _mkconv(logs, "c", f'[chat]\nmodel = "openai/gpt-4o"\n{bad}\n'.encode())
+    url = "/api/v2/conversations/c/config"
+    config = client.get(url).json
+    assert config.get("degraded", False) is False
+    assert config["chat"].get(key) is None
+
+    # Changing something else keeps the saved line.
+    assert client.patch(url, json={"chat": {"name": "x"}}).status_code == 200
+    assert bad in (d / "config.toml").read_text()
+
+    assert client.patch(url, json={"chat": {key: 0.5}}).status_code == 200
+    assert bad not in (d / "config.toml").read_text()
+    assert getattr(ChatConfig.from_logdir(d), key) == 0.5
 
 
 @pytest.mark.parametrize(

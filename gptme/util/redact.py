@@ -126,7 +126,7 @@ _SECRET_VALUE_PREFIX_RE = re.compile(
     r"(?i)^("
     r"gh[pousr]_|github_pat_|"
     r"sk-(?:ant-|or-|proj-)?|xox[baprs]-|"
-    r"AKIA|ASIA|glpat-|AIza|ya29\.|npm_|dckr_pat_|"
+    r"AKIA|ASIA|glpat-|AIza|gsk_|ya29\.|npm_|dckr_pat_|"
     r"rk_live_|sk_live_|pk_live_|rk_test_|sk_test_|pk_test_|"
     r"pplx-"
     r")"
@@ -391,6 +391,7 @@ _EMBEDDED_VENDOR_LITERAL_RE = re.compile(
     r"|(?:AKIA|ASIA)[0-9A-Z]{16}"
     r"|glpat-[A-Za-z0-9_-]{16,}"
     r"|AIza[0-9A-Za-z_-]{30,}"
+    r"|gsk_[A-Za-z0-9]{20,}"
     r"|ya29\.[A-Za-z0-9_-]{20,}"
     r"|npm_[A-Za-z0-9]{30,}"
     r"|dckr_pat_[A-Za-z0-9_-]{16,}"
@@ -566,6 +567,67 @@ def _redact_live_literals(
     return "".join(parts), True
 
 
+# Lowercase substrings, at least one of which any line the output redactor can
+# change must contain: the secret keywords (``_EMBEDDED_SECRET_NAME_RE``, which
+# the line-leading and mid-line assignment rules also require in the name),
+# every vendor prefix in ``_EMBEDDED_VENDOR_LITERAL_RE``, and the ``://`` of a
+# URL userinfo password. An ASCII line containing none of them is returned
+# unchanged without running the per-line regexes, which dominate the cost on
+# long build and test logs. Only ASCII lines take this shortcut: under
+# IGNORECASE, non-ASCII characters such as U+017F match ``s``.
+# Keep this in sync with those patterns when adding a rule.
+_OUTPUT_LINE_MARKERS = (
+    # _EMBEDDED_SECRET_NAME_RE
+    "api-key",
+    "api_key",
+    "apikey",
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "private-key",
+    "private_key",
+    "privkey",
+    "authkey",
+    "auth-key",
+    "auth_key",
+    "access-key",
+    "access_key",
+    "credential",
+    # _EMBEDDED_VENDOR_LITERAL_RE
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+    "sk-",
+    "xox",
+    "akia",
+    "asia",
+    "glpat-",
+    "aiza",
+    "gsk_",
+    "ya29.",
+    "npm_",
+    "dckr_pat_",
+    "k_live_",
+    "k_test_",
+    "pplx-",
+    "eyj",
+    # _iter_url_password_spans
+    "://",
+)
+
+
+def _output_line_may_change(body: str) -> bool:
+    """False only when the output redactor cannot change *body*."""
+    if not body.isascii():
+        return True
+    lowered = body.lower()
+    return any(marker in lowered for marker in _OUTPUT_LINE_MARKERS)
+
+
 def redact_secret_values_from_output(
     content: str, *, live_literals: list[str] | None = None
 ) -> tuple[str, int]:
@@ -596,7 +658,10 @@ def redact_secret_values_from_output(
     redacted = 0
     out: list[str] = []
     for line in content.splitlines(keepends=True):
-        body = line.rstrip("\r\n")
+        body = line.splitlines()[0] if line else ""
+        if not literals and not _output_line_may_change(body):
+            out.append(line)
+            continue
         ending = line[len(body) :]
         match = _ENV_ASSIGN_RE.search(body) or _COLON_ASSIGN_RE.search(body)
         opening = match.group(4) if match else ""

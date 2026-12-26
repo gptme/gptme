@@ -16,6 +16,7 @@ from pathlib import Path
 from ..message import Message
 from ..util.context import md_codeblock
 from ..util.context_savings import record_context_savings
+from ..util.documents import DocumentError, document_to_text, is_document
 from ..util.output_storage import save_large_output
 from ..util.tokens import len_tokens
 from ..util.workspace import current_workspace, resolve_in_workspace
@@ -30,6 +31,7 @@ instructions = """
 Read the content of one or more files, or list the contents of a directory.
 Paths can be relative or absolute.
 For files, output includes line numbers for easy reference.
+PDF, Word, Excel and PowerPoint files are read as their extracted text (by page, sheet or slide).
 For directories, output shows a flat listing of immediate files and subdirectories.
 
 ### When to use read
@@ -125,7 +127,7 @@ def _configured_read_root() -> tuple[Path | None, str | None]:
         return None, f"{_READ_ROOT_ENV} must be an absolute path: {value!r}"
     try:
         root = configured.resolve(strict=True)
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:
         return None, f"Invalid {_READ_ROOT_ENV} {value!r}: {exc}"
     if not root.is_dir():
         return None, f"{_READ_ROOT_ENV} is not a directory: {root}"
@@ -170,6 +172,18 @@ def _read_text_bounded(path: Path) -> str | None:
     # with hashline_edit's later read. A lone "\r" is kept: it is still a line
     # boundary for numbering (str.splitlines), but must survive an edit.
     return data.decode("utf-8").replace("\r\n", "\n")
+
+
+def _cap_lines(lines: list[str], start_idx: int) -> tuple[list[str], bool]:
+    """Keep the leading lines that fit the read limit with their line numbers."""
+    content_bytes = 0
+    for i, line in enumerate(lines):
+        content_bytes += len(line.encode())
+        # All numbers are padded to the last one; tab and newline are the other two.
+        width = len(str(start_idx + i + 1))
+        if content_bytes + (i + 1) * (width + 2) - 1 > _MAX_READ_BYTES:
+            return lines[:i], True
+    return lines, False
 
 
 def _read_line_range(
@@ -351,6 +365,38 @@ def _read_one(
         yield Message("system", f"Not a file: {path}")
         return
 
+    document_note = ""
+    document_text: str | None = None
+    if is_document(path):
+        try:
+            doc = document_to_text(path)
+        except DocumentError as e:
+            yield Message("system", f"Cannot read {path}: {e}")
+            return
+        document_text = doc.text
+        if doc.scanned:
+            # Attached, its pages reach a model that can see as pictures.
+            yield Message("system", doc.text.strip(), files=[path.absolute()])
+            return
+        if (
+            start_line == 1
+            and end_line is None
+            and len(document_text.encode()) > _MAX_READ_BYTES
+        ):
+            yield Message(
+                "system",
+                f"The text of {path} is too large to read whole "
+                f"({len(document_text.splitlines())} lines, {doc.summary}). "
+                f"Pass start_line/end_line to read a range.",
+            )
+            return
+        document_note = (
+            f"Text extracted from {path.name} ({doc.summary}"
+            + (", truncated" if doc.truncated else "")
+            + "). Line numbers refer to this text; save and patch cannot edit "
+            "the original file."
+        )
+
     start_idx = max(0, start_line - 1)
     content: str | None = None
     range_truncated = False
@@ -358,7 +404,9 @@ def _read_one(
     has_invalid_utf8 = False
     try:
         try:
-            content = _read_text_bounded(path)
+            content = (
+                document_text if document_text is not None else _read_text_bounded(path)
+            )
         except UnicodeDecodeError:
             if start_line == 1 and end_line is None:
                 raise
@@ -378,18 +426,21 @@ def _read_one(
             selected, total_lines, range_truncated, total_exact, has_invalid_utf8 = (
                 _read_line_range(path, start_idx, end_line)
             )
-            if range_truncated and not selected:
-                yield Message(
-                    "system",
-                    f"The first line in the requested range exceeds the "
-                    f"{_MAX_READ_BYTES} byte read limit including line numbers "
-                    f"(the file may be minified or binary). Use a text editor "
-                    f"or binary tool to inspect it.",
-                )
-                return
         else:
             lines = content.splitlines()
             total_lines = len(lines)
+            selected = lines[start_idx:end_line]
+            if document_text is not None:
+                selected, range_truncated = _cap_lines(selected, start_idx)
+        if range_truncated and not selected:
+            yield Message(
+                "system",
+                f"The first line in the requested range exceeds the "
+                f"{_MAX_READ_BYTES} byte read limit including line numbers "
+                f"(the file may be minified or binary). Use a text editor "
+                f"or binary tool to inspect it.",
+            )
+            return
     except UnicodeDecodeError:
         yield Message("system", f"Cannot read binary file: {path}")
         return
@@ -402,9 +453,7 @@ def _read_one(
 
     # Apply line range
     end_idx = min(total_lines, end_line) if end_line is not None else total_lines
-    if content is not None:
-        selected = lines[start_idx:end_idx]
-    elif range_truncated:
+    if range_truncated:
         end_idx = start_idx + len(selected)
 
     # A range that selects nothing has to say why. An empty code block headed
@@ -495,12 +544,18 @@ def _read_one(
     # A streamed range of a large file is not the whole content, so it must not
     # become a hashline snapshot. Such a snapshot could not safely support
     # hashline_edit, whose stale-write check compares against the full file.
-    tag = notify_file_read(str(path), content) if content is not None else None
+    tag = (
+        notify_file_read(str(path), content)
+        if content is not None and document_text is None
+        else None
+    )
 
     if tag is not None:
         body = md_codeblock(f"{path}{range_info}", f"[{path}#{tag}]\n" + numbered)
     else:
         body = md_codeblock(f"{path}{range_info}", numbered)
+    if document_note:
+        body = document_note + "\n\n" + body
     if pruned_message_prefix:
         body = pruned_message_prefix + "\n\n" + body
     if range_truncated:

@@ -9,7 +9,7 @@ import os
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from typing_extensions import Self
 
@@ -20,6 +20,7 @@ from .models import (
     ProjectConfig,
     ScriptHookConfig,
     UserConfig,
+    mcp_server_destination,
     mcp_servers_by_name,
     overlay_mcp_secrets,
 )
@@ -30,7 +31,25 @@ from .project import (
 )
 from .user import load_user_config
 
+if TYPE_CHECKING:
+    from ..commands.resume_prompt import ResumePromptArgs
+
 logger = logging.getLogger(__name__)
+
+# False on a server with a ``--tools`` allowlist, see ``allow_conversation_mcp_servers``.
+_conversation_mcp_servers_allowed = True
+
+
+def allow_conversation_mcp_servers(allowed: bool) -> None:
+    """Set process-wide whether a conversation may bring its own MCP servers.
+
+    Starting a server runs its command, whatever the tool allowlist says. When not
+    allowed, a conversation can only switch servers of the user and project config
+    on and off.
+    """
+    global _conversation_mcp_servers_allowed
+    _conversation_mcp_servers_allowed = allowed
+
 
 ModelSourceKind = Literal[
     "cli",
@@ -60,6 +79,15 @@ class Config:
     # Runtime-only provenance for a model already resolved into chat.model.
     # The value guard prevents a later explicit model from inheriting stale provenance.
     _model_source: tuple[ModelSourceKind, str] | None = field(default=None, repr=False)
+    # Runtime-only, set by setup_config_from_cli() when an existing conversation
+    # is resumed with -m: True if it names a different model than the saved one,
+    # False if it names the same one, None when -m was not passed or the
+    # conversation is new. See gptme.commands.resume_prompt.
+    _cli_resume_model_changed: bool | None = field(default=None, repr=False)
+    # Runtime-only, set with it: the tool format saved before this resume.
+    _cli_resume_saved_format: str | None = field(default=None, repr=False)
+    # Runtime-only, set by the CLI/TUI on a resume: the prompt choices of this run.
+    _cli_resume_prompt: "ResumePromptArgs | None" = field(default=None, repr=False)
 
     @classmethod
     def from_workspace(cls, workspace: Path) -> Self:
@@ -110,10 +138,15 @@ class Config:
         # merge mcp servers
         if self.chat and self.chat.mcp:
             for server in self.chat.mcp.servers:
+                configured = global_by_name.get(server.name)
+                if not _conversation_mcp_servers_allowed and (
+                    configured is None
+                    or mcp_server_destination(server)
+                    != mcp_server_destination(configured)
+                ):
+                    continue
                 if server.name not in [s.name for s in servers]:
-                    servers.append(
-                        overlay_mcp_secrets(server, global_by_name.get(server.name))
-                    )
+                    servers.append(overlay_mcp_secrets(server, configured))
 
         if self.project and self.project.mcp:
             for server in self.project.mcp.servers:

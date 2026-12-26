@@ -19,17 +19,19 @@ Playwright backend:
 
    .. code-block:: bash
 
-       pipx install 'gptme[browser]'
-       # We need to use the same version of Playwright as the one installed by gptme
-       # when downloading the browser binaries. gptme will attempt this automatically
-       PW_VERSION=$(pipx runpip gptme show playwright | grep Version | cut -d' ' -f2)
-       pipx run playwright==$PW_VERSION install chromium-headless-shell
+       pipx install --force "gptme[browser]"
+       # or
+       uv tool install "gptme[browser]"
+
+   Then download the browser (about 110 MB). It has to match the Playwright version in
+   gptme's own environment: ``gptme-doctor`` prints the command, and so does gptme when
+   it first needs the browser.
 
  - To use Firefox instead of Chromium (useful for pages that block headless Chromium):
 
    .. code-block:: bash
 
-       pipx run playwright==$PW_VERSION install firefox
+       # the command from gptme-doctor, with firefox instead of chromium-headless-shell
        export GPTME_BROWSER_ENGINE=firefox
 
  - To use a custom browser executable (e.g. a fingerprint-patched Firefox build
@@ -113,6 +115,7 @@ from ..util.gh import (
     parse_github_url,
     transform_github_url,
 )
+from ..util.install import get_extras_install_command
 from ..util.terminal import strip_terminal_controls
 from ..util.workspace import current_workspace
 from ._url_safety import _validate_url_scheme
@@ -242,7 +245,7 @@ def _get_pdf_to_image_hints() -> str:
         "**No PDF-to-image tools detected.** Install one of:\n"
         "- `pdftoppm` (recommended): `sudo apt install poppler-utils` or `brew install poppler`\n"
         "- `convert` (ImageMagick): `sudo apt install imagemagick` or `brew install imagemagick`\n"
-        "- `vips`: `sudo apt install libvips-tools` or `brew install vips`\n\n"
+        "- `vips`: https://www.libvips.org/install.html (Debian/Ubuntu: `libvips-tools`, macOS: `brew install vips`)\n\n"
         "After installing, use `pdf_to_images()` to convert, then vision to analyze."
     )
 
@@ -328,7 +331,7 @@ def pdf_to_images(
             "No PDF-to-image tools available. Install one of:\n"
             "- pdftoppm: sudo apt install poppler-utils (or brew install poppler)\n"
             "- convert: sudo apt install imagemagick (or brew install imagemagick)\n"
-            "- vips: sudo apt install libvips-tools (or brew install vips)"
+            "- vips: https://www.libvips.org/install.html (Debian/Ubuntu: libvips-tools, macOS: brew install vips)"
         )
 
     # Isolate the CLI glob from files left by earlier runs. Staging under
@@ -890,7 +893,10 @@ def _read_pdf_url(url: str, max_pages: int | None = None) -> str:
     _validate_url_scheme(url)
 
     if not has_pypdf:
-        return "Error: PDF support requires pypdf. Install with: pip install pypdf"
+        return (
+            "Error: PDF support requires pypdf. Install with: "
+            + get_extras_install_command("docs")
+        )
 
     import pypdf
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import threading
 import time
+from dataclasses import dataclass, field
 
 import pytest
 
@@ -29,7 +30,58 @@ def _send(text: str, task_id: str | None = None, request_id: int = 1) -> dict:
     }
 
 
-def test_followup_during_generation_gets_answered(client, monkeypatch, tmp_path):
+@dataclass
+class BlockedModel:
+    """State of a model call that stays in flight until ``release`` is set."""
+
+    started: threading.Event = field(default_factory=threading.Event)
+    release: threading.Event = field(default_factory=threading.Event)
+    prompts: list[str] = field(default_factory=list)
+    threads: set[threading.Thread] = field(default_factory=set)
+
+
+@pytest.fixture
+def blocked_model(client, monkeypatch):
+    """Replace the model call with one whose first call blocks until released.
+
+    Teardown releases it and joins the step thread, so a failed assertion cannot
+    leave a worker running while ``client`` and ``monkeypatch`` are torn down.
+    """
+    import gptme.server.session_step as step_mod
+    from gptme.server.session_models import SessionManager
+
+    model = BlockedModel()
+
+    def fake_chat_complete(messages, *args, **kwargs):
+        model.threads.add(threading.current_thread())
+        last_user = [m for m in messages if m.role == "user"][-1].content
+        model.prompts.append(last_user)
+        model.started.set()
+        if len(model.prompts) == 1:
+            model.release.wait(timeout=10)
+        return f"answer to: {last_user}", None
+
+    monkeypatch.setattr(step_mod, "_chat_complete", fake_chat_complete)
+    yield model
+    model.release.set()
+    # A test can fail before the step thread reaches the model call.
+    model.started.wait(timeout=5)
+    # A step starts the follow-up's thread before it exits, so wait for
+    # generation to end before collecting the threads to join.
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and any(
+        SessionManager.conversation_generating(conversation_id)
+        for conversation_id in SessionManager.active_conversation_ids()
+    ):
+        time.sleep(0.05)
+    for thread in list(model.threads):
+        thread.join(timeout=10)
+        assert not thread.is_alive(), "step thread outlived the test"
+
+
+def test_followup_during_generation_gets_answered(
+    client, monkeypatch, tmp_path, blocked_model
+):
     import gptme.server.session_step as step_mod
     from gptme.message import Message
     from gptme.server import a2a_api
@@ -41,23 +93,17 @@ def test_followup_during_generation_gets_answered(client, monkeypatch, tmp_path)
     monkeypatch.setattr(a2a_api, "_resolve_model", lambda cfg: "openai/mock-model")
     monkeypatch.setattr(step_mod, "_try_auto_name_and_notify", lambda *a, **k: None)
 
-    release = threading.Event()
-    prompts: list[str] = []
-
-    def fake_chat_complete(messages, *args, **kwargs):
-        last_user = [m for m in messages if m.role == "user"][-1].content
-        prompts.append(last_user)
-        if len(prompts) == 1:
-            release.wait(timeout=10)
-        return f"answer to: {last_user}", None
-
-    monkeypatch.setattr(step_mod, "_chat_complete", fake_chat_complete)
+    prompts = blocked_model.prompts
 
     # 1. First request times out client-side while the model is still working.
     first = client.post("/api/a2a", json=_send("first question")).get_json()
     task = first["result"]["task"]
     assert task["status"]["state"] == "TASK_STATE_WORKING"
     task_id = task["id"]
+    # The client timeout does not prove the step has taken its snapshot. Without
+    # this wait both messages can land in it, and the bug is never exercised.
+    assert blocked_model.started.wait(timeout=10)
+    assert prompts == ["first question"]
 
     # 2. A2A multi-turn: the client sends a follow-up on the same task.
     second = client.post(
@@ -67,7 +113,7 @@ def test_followup_during_generation_gets_answered(client, monkeypatch, tmp_path)
     assert second["result"]["task"]["status"]["state"] == "TASK_STATE_WORKING"
 
     # 3. The first generation finishes.
-    release.set()
+    blocked_model.release.set()
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         sessions = SessionManager.get_sessions_for_conversation(task_id)
@@ -100,7 +146,7 @@ def test_followup_during_generation_gets_answered(client, monkeypatch, tmp_path)
 
 @pytest.mark.parametrize("failure", ["slash_command", "queue_error"])
 def test_unqueueable_followup_during_generation_is_refused(
-    client, monkeypatch, tmp_path, failure
+    client, monkeypatch, tmp_path, blocked_model, failure
 ):
     """A follow-up the steer queue cannot take is refused, not appended.
 
@@ -119,14 +165,6 @@ def test_unqueueable_followup_during_generation_is_refused(
     monkeypatch.setattr(a2a_api, "_resolve_model", lambda cfg: "openai/mock-model")
     monkeypatch.setattr(step_mod, "_try_auto_name_and_notify", lambda *a, **k: None)
 
-    release = threading.Event()
-
-    def fake_chat_complete(messages, *args, **kwargs):
-        release.wait(timeout=10)
-        return "the reply", None
-
-    monkeypatch.setattr(step_mod, "_chat_complete", fake_chat_complete)
-
     first = client.post("/api/a2a", json=_send("first question")).get_json()
     task_id = first["result"]["task"]["id"]
     assert SessionManager.conversation_generating(task_id)
@@ -144,7 +182,7 @@ def test_unqueueable_followup_during_generation_is_refused(
     second = client.post("/api/a2a", json=_send(text, task_id, 2)).get_json()
     assert second["error"]["data"][0]["reason"] == "TASK_BUSY", second
 
-    release.set()
+    blocked_model.release.set()
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline and SessionManager.conversation_generating(
         task_id
@@ -163,5 +201,5 @@ def test_unqueueable_followup_during_generation_is_refused(
     history = [(m["role"], m["parts"][0]["text"]) for m in got["history"]]
     assert history == [
         ("ROLE_USER", "first question"),
-        ("ROLE_AGENT", "the reply"),
+        ("ROLE_AGENT", "answer to: first question"),
     ], history

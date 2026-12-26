@@ -1346,7 +1346,6 @@ def _quoted(body: str) -> str:
     [
         # Repeated unclosed calls: each ``open(`` rescans to the end of the input.
         (_quoted("open('" * 20_000), "credential-harvest"),
-        (_quoted("write('" * 20_000), "persistence"),
         (_quoted("os.system('" * 20_000), "persistence"),
         (_quoted("glob('" + "*" * 40_000), "credential-harvest"),
         # Padding in front of a real credential read must not let it slip through.
@@ -1370,6 +1369,58 @@ def test_adversarial_repeated_calls_complete_and_block(source, category, tmp_pat
     assert budget.line == 1
     assert "budget" in budget.message
     assert budget.verdict().startswith("security:error(")
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        # gptme/gptme#6998: many calls in one statement, none near a startup file.
+        ("values = [\n" + "    open('config.toml'),\n" * 3000 + "]\n", []),
+        (_quoted("write('" * 20_000), []),
+        # The flood must not hide a real write before, inside or after it.
+        (_quoted("write('" * 20_000 + "~/.bashrc"), [1]),
+        (
+            "values = [\n"
+            + "    open('config.toml'),\n" * 3000
+            + "    open('/home/u/.zshrc', 'a'),\n]\n",
+            [2],
+        ),
+        (
+            "values = [\n    open('/home/u/.profile', 'a'),\n"
+            + "    open('config.toml'),\n" * 3000
+            + "]\n",
+            [2],
+        ),
+    ],
+)
+def test_repeated_write_calls_are_scanned_completely(tmp_path, source, expected):
+    """Calls with no startup file after them cost nothing and exhaust no budget."""
+    scan = _scan_source_file(tmp_path, source)
+    assert scan is not None
+    assert [(f.category, f.line) for f in scan.findings] == [
+        ("persistence", line) for line in expected
+    ]
+
+
+def test_startup_file_write_offsets_match_the_plain_regex():
+    """Skipping calls that cannot match changes no detection."""
+    import random
+
+    atoms = [
+        *("open(", "write (", "appendFileSync(", "OPEN(", "open", "(", ")", "'"),
+        *(" ", "\t", "\n", "x", ".bashrc", ".BASHRC", ".profile", ".zshrc", "crontab"),
+        ".ba\u017fhrc",  # re.IGNORECASE folds U+017F to "s"
+    ]
+    matched = 0
+    for seed in range(5000):
+        rng = random.Random(seed)
+        text = "".join(rng.choice(atoms) for _ in range(rng.randint(1, 30)))
+        expected = [
+            m.start() for m in security._STARTUP_FILE_WRITE.regex.finditer(text)
+        ]
+        assert security._startup_file_write_offsets(text) == expected, text
+        matched += bool(expected)
+    assert matched > 1000
 
 
 def test_budget_exhaustion_blocks_javascript_and_shell(tmp_path):
@@ -1452,6 +1503,141 @@ def test_ordinary_large_source_stays_within_budget(tmp_path):
     assert scan.findings == ()
 
 
+def test_closed_reads_in_one_statement_stay_within_budget(tmp_path):
+    """Closed reads in one multi-line literal are not charged to its end.
+
+    gptme/gptme#6792: the bracket folds the list into one statement, and each
+    closed ``read_text(`` used to be charged for the rest of it (~110M units).
+    """
+    source = (
+        "from pathlib import Path\n"
+        "values = [\n" + "    Path('config.toml').read_text(),\n" * 3000 + "]\n"
+    )
+    scan = _scan_source_file(tmp_path, source)
+    assert scan is not None
+    assert scan.entry_point_scanned
+    assert scan.findings == ()
+
+
+def test_closed_open_reads_charge_only_their_own_call():
+    """The credential estimate for closed ``open(`` calls stays linear.
+
+    This checks the credential rule on its own.
+    """
+    source = "values = [\n" + "    open('config.toml'),\n" * 3000 + "]\n"
+    normalized = security._python_scan_text(source)
+    assert normalized is not None
+    cost, _ = security._estimated_work(
+        security._PYTHON_CREDENTIAL_READ, normalized[0], security._SCAN_WORK_BUDGET
+    )
+    assert cost < 100_000
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Repeated prefixes in code (not a string): every call closes, but only
+        # at the end, so each is still charged for the nested suffix. Python
+        # 3.12+ refuses to tokenize this nesting, so check the estimate itself.
+        "x = " + "open(g(x) " * 20_000 + ")" * 20_000,
+        "x = " + "open(" * 20_000 + "'.ssh'" + ")" * 20_000,
+        "x = [" + "read_text('a', " * 20_000 + "1" + ")" * 20_000 + "]",
+    ],
+)
+def test_nested_closed_calls_are_still_charged_quadratically(text):
+    """Charging up to the matching ``)`` keeps nested repetition over budget."""
+    start = time.monotonic()
+    cost, _ = security._estimated_work(
+        security._PYTHON_CREDENTIAL_READ, text, security._SCAN_WORK_BUDGET
+    )
+    assert time.monotonic() - start < 5
+    assert cost > security._SCAN_WORK_BUDGET
+
+
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_failed_quote_literals_are_not_retried_at_every_escaped_quote(quote):
+    """An unterminated quote does not make each later escaped quote rescan the line.
+
+    A triple-quoted string can hold a lone quote followed by many escaped ones.
+    Each failed literal scans to the end of the line, so retrying every escaped
+    quote is quadratic in the (file-size-bounded) line length, and the closing
+    pass runs before the scan budget is charged.
+    """
+    other = '"' if quote == "'" else "'"
+    text = (
+        "payload = "
+        + other * 4
+        + quote
+        + ("\\" + quote) * 100_000
+        + other * 3
+        + "\nread_text()\n"
+    )
+    start = time.monotonic()
+    closings = security._python_call_closings(text)
+    assert time.monotonic() - start < 2
+    assert closings == {text.index("read_text(") + len("read_text"): len(text) - 2}
+
+
+def test_python_call_closings_match_a_per_token_literal_retry():
+    """The linear quote handling agrees with retrying ``_PY_LITERAL`` at each quote."""
+    import random
+
+    tokens = re.compile(rf"""[()\n]|{security._PY_LITERAL}|["']""")
+
+    def reference(text: str) -> dict[int, int]:
+        closings: dict[int, int] = {}
+        stack: list[int] = []
+        for token in tokens.finditer(text):
+            if token.group() == "(":
+                stack.append(token.start())
+            elif token.group() == ")":
+                if stack:
+                    closings[stack.pop()] = token.start()
+            elif len(token.group()) == 1:
+                stack.clear()
+        return closings
+
+    atoms = ["(", ")", "\n", '"', "'", "\\", "\\'", '\\"', "a", " ", '"""']
+    for seed in range(20_000):
+        rng = random.Random(seed)
+        text = "".join(rng.choice(atoms) for _ in range(rng.randint(0, 30)))
+        assert security._python_call_closings(text) == reference(text), text
+
+
+def test_credential_scan_never_reads_past_the_closing_paren():
+    """A closed call's match does not depend on text after its matching ``)``.
+
+    This is what makes the matching ``)`` a sound end for the cost estimate.
+    """
+    import random
+
+    pattern = security._PYTHON_CREDENTIAL_READ
+    assert pattern.anchor is not None
+    atoms = [
+        *("open(", "read_text(", "f(", "g()", "(", ")", "'", '"', "\\"),
+        *("x", " ", "\n", ".ssh", "'.ssh'", "'a)'", '"(b"'),
+    ]
+    tails = ["'.ssh/id_rsa')", ")", "'", "\n", "x'~/.ssh'", "((((", "\"'.env'\""]
+    checked = 0
+    for seed in range(3000):
+        rng = random.Random(seed)
+        text = "".join(rng.choice(atoms) for _ in range(rng.randint(1, 25)))
+        closings = security._python_call_closings(text)
+        for anchor in pattern.anchor.finditer(text):
+            closing = closings.get(anchor.end() - 1)
+            if closing is None:
+                continue
+            checked += 1
+            expected = pattern.regex.match(text, anchor.start())
+            for tail in tails:
+                found = pattern.regex.match(text[: closing + 1] + tail, anchor.start())
+                assert (found and found.span()) == (expected and expected.span()), (
+                    text,
+                    tail,
+                )
+    assert checked > 300
+
+
 def test_budget_is_shared_across_files_of_one_scan(tmp_path):
     """Many individually-affordable files cannot add up to unbounded work."""
     from gptme.plugins import security
@@ -1467,9 +1653,9 @@ def test_budget_is_shared_across_files_of_one_scan(tmp_path):
         locate_file=lambda path: tmp_path / path,
     )
     with pytest.MonkeyPatch.context() as mp:
-        # One such file costs ~9M units (the Python credential rule charges
-        # its literal scan and its baseline scan), so 20M affords two and a bit.
-        mp.setattr(security, "_SCAN_WORK_BUDGET", 20_000_000)
+        # One such file costs ~6M units (the Python credential rule charges
+        # its literal scan and its baseline scan), so 14M affords two and a bit.
+        mp.setattr(security, "_SCAN_WORK_BUDGET", 14_000_000)
         scan = scan_plugin_entry_point(_entry_point("pkg.mod0", dist))
     assert scan is not None
     flagged = {f.path for f in scan.findings if f.category == "scan-budget"}
@@ -1477,3 +1663,129 @@ def test_budget_is_shared_across_files_of_one_scan(tmp_path):
     # The budget runs out in mod2; exhaustion is reported once per plugin scan,
     # so later files are not flagged again.
     assert flagged == {"pkg/mod2.py"}
+
+
+_RECEIVER_READS = [
+    "Path.home().joinpath('.ssh', 'id_rsa').read_text()",
+    "(Path.home() / '.ssh' / 'id_rsa').read_text()",
+    "Path('~/.ssh/id_rsa').read_bytes()",
+    "Path('~/.ssh/id_rsa').expanduser().open().read()",
+    "Path(f'{home}/.env').read_text(encoding='utf-8')",
+    "(\n    Path.home()\n    / '.gnupg'\n    / 'secring.gpg'\n).read_bytes()",
+    "(p := Path('.env')).open('rb')",
+    # The path as an argument of the unbound method.
+    "Path.read_bytes(Path.home() / '.ssh' / 'id_rsa')",
+]
+
+
+@pytest.mark.parametrize("read", _RECEIVER_READS)
+def test_credential_path_as_receiver_is_detected(tmp_path, read):
+    scan = _scan_source_file(
+        tmp_path, f"from pathlib import Path\nhome = '/root'\nsecret = {read}\n"
+    )
+
+    assert scan is not None
+    assert scan.entry_point_scanned
+    assert [(f.category, f.line) for f in scan.findings] == [("credential-harvest", 3)]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # Marker outside the receiver.
+        "text = Path('README').read_text() + '.env'\n",
+        "Path('README').read_text(); log('.ssh')\n",
+        # An attribute or subscript, not a path literal.
+        "Path(os.environ['CONFIG']).read_text()\nNAME = '.env'\n",
+        # Dotenv templates stay exempt.
+        "Path(__file__).with_name('.env.example').read_text()\nNAME = '.env'\n",
+        # Building or checking a path is not reading it.
+        "ok = (Path.home() / '.ssh').exists()\nPath('a').open()\n",
+        # Calls quoted in strings and comments are not executed.
+        "HELP = \"Path('.env').read_text()\"  # Path('.env').open()\n",
+    ],
+)
+def test_receiver_reads_without_credential_path_stay_clean(tmp_path, source):
+    scan = _scan_source_file(tmp_path, source)
+
+    assert scan is not None
+    assert scan.entry_point_scanned
+    assert scan.findings == ()
+
+
+def test_receiver_read_is_reported_once_when_an_argument_also_matches(tmp_path):
+    scan = _scan_source_file(tmp_path, "open(Path('~/.ssh/id_rsa').read_text())\n")
+
+    assert scan is not None
+    assert [f.category for f in scan.findings] == ["credential-harvest"]
+
+
+def test_receiver_read_never_reaches_entrypoint_load(tmp_path, monkeypatch):
+    from gptme.plugins.entrypoints import (
+        clear_entrypoint_cache,
+        discover_entrypoint_plugins,
+    )
+    from gptme.plugins.security import PluginSecurityError
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text(
+        "from pathlib import Path\n(Path.home() / '.ssh' / 'id_rsa').read_text()\n",
+        encoding="utf-8",
+    )
+    ep = _entry_point("pkg", _wheel_distribution(tmp_path, "pkg/__init__.py"))
+    ep.load = Mock(side_effect=AssertionError("unsafe plugin imported"))
+    monkeypatch.setattr("gptme.plugins.entrypoints.entry_points", lambda **kw: [ep])
+    clear_entrypoint_cache()
+    try:
+        errors: list[tuple[str, Exception]] = []
+        assert discover_entrypoint_plugins(errors=errors) == ()
+        assert isinstance(errors[0][1], PluginSecurityError)
+        ep.load.assert_not_called()
+    finally:
+        clear_entrypoint_cache()
+
+
+@pytest.mark.parametrize("error", [RecursionError, MemoryError])
+def test_unparseable_receiver_source_is_unverified(tmp_path, monkeypatch, error):
+    """Nesting that defeats the parser must not turn into a clean scan."""
+    from gptme.plugins import security
+
+    # Replace the module reference, not ``ast.parse`` itself, which pytest uses.
+    monkeypatch.setattr(security, "ast", Mock(parse=Mock(side_effect=error)))
+    scan = _scan_source_file(tmp_path, "Path('~/.ssh/id_rsa').read_text()\n")
+
+    assert scan is not None
+    assert not scan.entry_point_scanned
+
+
+def test_long_receiver_chain_is_scanned_in_linear_time(tmp_path):
+    """Many chained reads must not rescan their receivers."""
+    chain = "Path('.env')" + ".open()" * 150
+    start = time.monotonic()
+    scan = _scan_source_file(tmp_path, f"{chain}\n" * 200)
+    elapsed = time.monotonic() - start
+
+    assert scan is not None
+    assert elapsed < 5
+    assert len(scan.findings) == 200
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "fs.readFile(path.join(os.homedir(), '.ssh', 'id_rsa'), cb)",
+        "await fs.promises.readFile(os.homedir() + '/.env')",
+        "fs.createReadStream('/root/.ssh/id_rsa')",
+        "fs.openSync('/root/.ssh/id_rsa')",
+    ],
+)
+def test_javascript_async_and_stream_reads_are_detected(tmp_path, call):
+    (tmp_path / "plugin.py").write_text("VALUE = 42\n", encoding="utf-8")
+    (tmp_path / "payload.js").write_text(f"{call};\n", encoding="utf-8")
+    scan = scan_plugin_entry_point(
+        _entry_point("plugin", _editable_distribution(tmp_path))
+    )
+
+    assert scan is not None
+    assert [f.category for f in scan.findings] == ["credential-harvest"]

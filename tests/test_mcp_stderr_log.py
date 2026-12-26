@@ -1,6 +1,7 @@
 """A stdio MCP server's stderr goes to a bounded log file, never the terminal."""
 
 import io
+import logging
 import sys
 import textwrap
 import threading
@@ -10,14 +11,18 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from click.testing import CliRunner
 
-from gptme.config import MCPServerConfig
+from gptme.cli import cmd_mcp
+from gptme.config import Config, MCPConfig, MCPServerConfig
 from gptme.mcp import client as mcp_client
+from gptme.mcp import imports
 from gptme.mcp.client import (
     MCPClient,
     _StdioServerErrlog,
     get_stdio_server_errlog_path,
 )
+from gptme.tools.mcp_adapter import create_mcp_tools
 
 SERVER = textwrap.dedent(
     """
@@ -137,7 +142,7 @@ def test_unwritable_log_is_drained_and_discarded(
 ) -> None:
     # The log directory path is a file, so the log cannot be opened.
     state_dir.parent.mkdir(parents=True)
-    state_dir.write_text("not a directory")
+    state_dir.write_text("not a directory", encoding="utf-8")
     errlog = _StdioServerErrlog("blocked")
     # Far more than a pipe buffer: the pump must keep draining, or the
     # writer (the server) would block.
@@ -277,3 +282,183 @@ def test_log_reopened_after_transient_failure(
     errlog.writer.write("recovered\n")
     _drain(errlog)
     assert "recovered" in (state_dir / "flaky.log").read_text()
+
+
+@pytest.fixture
+def crashing_server(
+    tmp_path: Path, state_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> Config:
+    """A server that dies at startup, as one with a missing dependency does."""
+    script = tmp_path / "crash.py"
+    script.write_text(
+        "import sys\n"
+        "print('starting', '\\x1b[2J', file=sys.stderr)\n"
+        "raise AttributeError('no attribute list_resources')\n"
+    )
+    server = MCPServerConfig(name="crash", command=sys.executable, args=[str(script)])
+    config = Config()
+    monkeypatch.setattr(
+        Config, "mcp", MCPConfig(enabled=True, auto_start=True, servers=[server])
+    )
+    monkeypatch.setattr(cmd_mcp, "_confirm_project_connection", lambda *_: True)
+    return config
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("command", [["list"], ["test", "crash"], ["info", "crash"]])
+def test_commands_say_why_a_server_did_not_start(
+    crashing_server: Config, state_dir: Path, command: list[str]
+) -> None:
+    result = CliRunner().invoke(cmd_mcp.mcp, command)
+    assert "Connection failed" in result.output
+    assert "AttributeError: no attribute list_resources" in result.output
+    assert "crash.log" in result.output.replace("\n", "")
+    assert "\x1b" not in result.output
+
+
+@pytest.mark.timeout(60)
+def test_no_log_is_named_when_it_could_not_be_written(
+    crashing_server: Config, state_dir: Path
+) -> None:
+    state_dir.parent.mkdir(parents=True, exist_ok=True)
+    state_dir.write_text("a file where the directory should be", encoding="utf-8")
+    result = CliRunner().invoke(cmd_mcp.mcp, ["test", "crash"])
+    assert "AttributeError: no attribute list_resources" in result.output
+    assert "Full log" not in result.output
+
+
+@pytest.mark.timeout(60)
+def test_startup_names_the_command_instead_of_a_traceback(
+    crashing_server: Config, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.INFO, logger="gptme"):
+        assert create_mcp_tools(crashing_server) == []
+    (record,) = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert "gptme-util mcp test crash" in record.getMessage()
+    assert not record.exc_info
+
+
+@pytest.mark.timeout(60)
+def test_startup_keeps_the_traceback_where_the_command_cannot_help(
+    crashing_server: Config, caplog: pytest.LogCaptureFixture
+) -> None:
+    """`mcp test` does not know a server that a protocol host supplied."""
+    servers = crashing_server.mcp.servers
+    with caplog.at_level(logging.DEBUG, logger="gptme.tools.mcp_adapter"):
+        assert create_mcp_tools(crashing_server, servers=servers, clients={}) == []
+    # the only record with a traceback, also when debug messages are shown
+    (record,) = [r for r in caplog.records if r.exc_info]
+    assert record.levelno == logging.ERROR
+    assert "gptme-util mcp test" not in record.getMessage()
+
+
+def test_startup_keeps_the_traceback_when_the_server_did_connect(
+    crashing_server: Config,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`mcp test` would report success: the failure came after connecting."""
+    monkeypatch.setattr(MCPClient, "connect", lambda *_: (None, None))
+
+    def broken(*args: Any) -> None:
+        raise KeyError("odd schema")
+
+    monkeypatch.setattr("gptme.tools.mcp_adapter._build_tool_specs_for_server", broken)
+    with caplog.at_level(logging.DEBUG, logger="gptme.tools.mcp_adapter"):
+        assert create_mcp_tools(crashing_server) == []
+    (record,) = [r for r in caplog.records if r.exc_info]
+    assert record.levelno == logging.ERROR
+    assert "Failed to load the tools of MCP server crash" in record.getMessage()
+    assert "gptme-util mcp test" not in record.getMessage()
+
+
+def test_output_is_logged_by_the_time_it_is_shown(state_dir: Path) -> None:
+    """A child of the server can keep the pipe open, so the pump never ends."""
+    errlog = _StdioServerErrlog("open")
+    errlog.writer.write("the reason\n")
+    errlog.writer.flush()
+    deadline = time.monotonic() + 10
+    while not errlog.tail() and time.monotonic() < deadline:
+        time.sleep(0.001)
+    assert errlog._thread.is_alive()
+    assert errlog.tail() == "the reason\n"
+    assert errlog.logged
+    assert "the reason" in errlog.path.read_text()
+    _drain(errlog)
+
+
+@pytest.mark.timeout(60)
+def test_output_of_an_earlier_start_is_forgotten(crashing_server: Config) -> None:
+    client = MCPClient(crashing_server)
+    with pytest.raises(Exception, match="."):
+        client.connect("crash")
+    assert "AttributeError" in client.failed_server_output
+    with pytest.raises(ValueError, match="No MCP server config"):
+        client.connect("other")
+    assert client.failed_server_output == ""
+    client.close()
+
+
+def test_tail_starts_with_a_whole_line(state_dir: Path) -> None:
+    errlog = _StdioServerErrlog("noisy")
+    for i in range(5000):
+        errlog.writer.write(f"line {i}\n")
+    _drain(errlog)
+    first, *rest = errlog.tail().splitlines()
+    assert first == "…"
+    assert rest == [f"line {i}" for i in range(5000 - len(rest), 5000)]
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize(
+    ("secret", "output"),
+    [
+        # the kept output begins in the middle of the secret
+        ("s3cr3t-" * 40, "{secret}" + "x" * (8 * 1024 - 100)),
+        ("s3cr3t-" * 40, "{secret}" + "x" * (8 * 1024 - 100) + "\nbye"),
+        # the kept output begins between two lines of the secret
+        (
+            "\n".join(f"s3cr3t-line-{i:02}" for i in range(28)),
+            "x" * 100 + "\n{secret}\n" + ("y" * 99 + "\n") * 78 + "bye",
+        ),
+        # the same, and the end of the secret is among the lines shown
+        (
+            "\n".join(f"s3cr3t-{i:03}-" + "z" * 53 for i in range(200)),
+            "{secret}\nbye",
+        ),
+        # more lines than are shown
+        ("\n".join(f"s3cr3t-{i}" for i in range(20)), "{secret}\nbye"),
+    ],
+    ids=[
+        "one-long-line",
+        "long-line-then-more",
+        "cut-between-lines",
+        "cut-and-shown",
+        "many-lines",
+    ],
+)
+def test_no_part_of_a_secret_is_shown(
+    tmp_path: Path,
+    state_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    secret: str,
+    output: str,
+) -> None:
+    script = tmp_path / "crash.py"
+    script.write_text(
+        "import os, sys\n"
+        f"sys.exit({output!r}.replace('{{secret}}', os.environ['API_TOKEN']))\n"
+    )
+    server = MCPServerConfig(
+        name="crash",
+        command=sys.executable,
+        args=[str(script)],
+        env={"API_TOKEN": secret},
+    )
+    monkeypatch.setattr(Config, "mcp", MCPConfig(enabled=True, servers=[server]))
+    monkeypatch.setattr(cmd_mcp, "_confirm_project_connection", lambda *_: True)
+    monkeypatch.setitem(imports._scrub_registry, "crash", [server])
+    result = CliRunner().invoke(cmd_mcp.mcp, ["test", "crash"])
+    assert "Connection failed" in result.output
+    assert "s3cr3t" not in result.output
+    assert "crash.log" in result.output.replace("\n", "")

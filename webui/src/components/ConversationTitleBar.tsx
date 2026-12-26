@@ -12,7 +12,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { getConversationName } from '@/components/ConversationItem';
+import { useConversationName } from '@/components/ConversationItem';
 import { DeleteConversationConfirmationDialog } from '@/components/DeleteConversationConfirmationDialog';
 import { useApi } from '@/contexts/ApiContext';
 import { useConversationMetadata } from '@/hooks/useConversationMetadata';
@@ -23,6 +23,7 @@ import { useMenuBarTitleSlot } from '@/stores/menuBarTitleSlot';
 import { serverRegistry$ } from '@/stores/servers';
 import { chatRoute } from '@/utils/routes';
 import type { ConversationSummary } from '@/types/conversation';
+import { isImeKey } from '@/utils/ime';
 
 interface Props {
   conversation: ConversationSummary;
@@ -42,7 +43,7 @@ export const ConversationTitleBar: FC<Props> = ({ conversation, serverId, onOpen
   const navigate = useNavigate();
   const { toggleStar } = useConversationMetadata();
   const owned = { ...conversation, serverId: serverId ?? conversation.serverId };
-  const name = getConversationName(owned);
+  const name = useConversationName(owned) ?? '';
   const readOnly = Boolean(conversation.readonly);
   const titleSlot = useMenuBarTitleSlot();
 
@@ -165,16 +166,13 @@ export const ConversationTitleBar: FC<Props> = ({ conversation, serverId, onOpen
         <input
           ref={inputRef}
           aria-label="Conversation name"
-          className="h-7 min-w-0 max-w-md flex-1 rounded border bg-background px-2 text-[13px] font-medium focus:outline-none focus:ring-2 focus:ring-ring"
+          className="h-7 min-w-0 max-w-md flex-1 rounded border bg-background px-2 text-[13px] font-medium focus:outline-none focus:ring-2 focus:ring-ring coarse:h-9"
           value={renameValue}
           onChange={(e) => setRenameValue(e.target.value)}
           onBlur={() => void submitRename()}
           onKeyDown={(e) => {
-            // Enter that accepts an IME candidate is not a submit. WebKit
-            // dispatches that Enter after compositionend with isComposing
-            // false and keyCode 229, so the flag alone is not enough.
-            if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229)
-              void submitRename();
+            if (isImeKey(e)) return;
+            if (e.key === 'Enter') void submitRename();
             if (e.key === 'Escape') {
               committedRef.current = true;
               setRenaming(false);
@@ -187,7 +185,7 @@ export const ConversationTitleBar: FC<Props> = ({ conversation, serverId, onOpen
             <Button
               variant="ghost"
               size="sm"
-              className="h-7 min-w-0 max-w-full gap-1 px-2 text-[13px] font-medium"
+              className="h-7 min-w-0 max-w-full gap-1 px-2 text-[13px] font-medium coarse:h-11"
               aria-label={`Conversation actions for ${name}`}
             >
               <span className="truncate" data-testid="conversation-title-bar-name">

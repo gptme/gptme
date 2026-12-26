@@ -14,7 +14,7 @@ import {
 import { useConversation } from '../useConversation';
 import { HOST_ANALYTICS_EVENT, type HostAnalyticsDetail } from '@/lib/hostAnalytics';
 import { ApiClient, ApiClientError, type ToolConfirmResult } from '@/utils/api';
-import type { Message } from '@/types/conversation';
+import type { Message, GenerationRetry } from '@/types/conversation';
 import { request } from 'node:http';
 import { readFileSync, writeFileSync } from 'node:fs';
 
@@ -88,9 +88,10 @@ describe('useConversation', () => {
           pendingElicitations?: { id: string; type: string; prompt: string; options?: string[] }[];
         }) => void;
         onMessageStart?: () => void;
+        onGenerationRetry?: (info: GenerationRetry) => void;
         onToken?: (token: string) => void;
         onMessageComplete?: (message: Message) => void;
-        onMessageAdded?: (message: Message) => void;
+        onMessageAdded?: (message: Message, sendId?: string) => void;
         onStepComplete?: () => void;
         onToolPending?: (
           id: string,
@@ -126,6 +127,7 @@ describe('useConversation', () => {
     reconcileLateUploadOrder: jest.fn().mockResolvedValue(undefined),
     resyncLogAfterReconnect: jest.fn().mockResolvedValue(undefined),
     getChatConfig,
+    retryConversationCreation: jest.fn(() => false),
     waitForConversationCreation: jest.fn().mockResolvedValue(undefined),
   });
 
@@ -472,6 +474,23 @@ describe('useConversation', () => {
       await waitFor(() => expect(screen.queryByTestId('inline-elicitation')).toBeNull());
     }
   );
+
+  it('ignores a retry notice that arrives after Stop', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const retry = { attempt: 1, maxAttempts: 11, delay: 4, reason: 'Error code: 500' };
+    const notice = () => conversations$.get('chat-placeholder')!.generationRetry.get();
+    act(() => eventHandlers!.onMessageStart!());
+    act(() => eventHandlers!.onGenerationRetry!(retry));
+    expect(notice()).toEqual(retry);
+
+    await act(async () => {
+      await result.current.interruptGeneration();
+    });
+    act(() => eventHandlers!.onGenerationRetry!(retry));
+
+    expect(notice()).toBeFalsy();
+  });
 
   it('clears a pending elicit request on interrupt', async () => {
     renderHook(() => useConversation('chat-placeholder'));
@@ -1067,7 +1086,7 @@ describe('useConversation', () => {
     warn.mockRestore();
   });
 
-  it('records a sibling completion without clearing the running tool', async () => {
+  it('leaves the shown tool alone when a sibling completes', async () => {
     renderHook(() => useConversation('chat-placeholder'));
     await waitFor(() => expect(eventHandlers).toBeDefined());
     const conv$ = conversations$.get('chat-placeholder')!;
@@ -1081,7 +1100,7 @@ describe('useConversation', () => {
     // auto-1 holds the execution slot; auto-2 finishes first.
     act(() => eventHandlers!.onToolComplete!('auto-2', 700, true));
     expect(conv$.executingTool.get()?.id).toBe('auto-1');
-    expect(conv$.lastCompletedTool.get()?.toolName).toBe('read');
+    expect(conv$.lastCompletedTool.get()).toBeNull();
     act(() => eventHandlers!.onToolComplete!('auto-1', 900, true));
     expect(conv$.executingTool.get()).toBeNull();
     expect(conv$.lastCompletedTool.get()?.toolName).toBe('shell');
@@ -1090,7 +1109,7 @@ describe('useConversation', () => {
   });
 
   it.each(['running', 'sibling'])(
-    'preserves both completions after replayed reconnect when %s finishes first',
+    'keeps the result of the shown tool after replayed reconnect when %s finishes first',
     async (first) => {
       renderHook(() => useConversation('chat-placeholder'));
       await waitFor(() => expect(eventHandlers).toBeDefined());
@@ -1116,10 +1135,10 @@ describe('useConversation', () => {
       const second = first === 'running' ? 'sibling' : 'running';
       for (const id of [first, second]) {
         act(() => eventHandlers!.onToolComplete!(id, 700, true));
-        expect(conv$.lastCompletedTool.get()?.toolName).toBe(id === 'running' ? 'shell' : 'read');
-        expect(conv$.executingTool.get()?.id ?? null).toBe(
-          id === 'sibling' && first === 'sibling' ? 'running' : null
-        );
+        const siblingFirst = id === 'sibling' && first === 'sibling';
+        expect(conv$.executingTool.get()?.id ?? null).toBe(siblingFirst ? 'running' : null);
+        // The card looks its result up by tool id: the sibling must not replace it.
+        expect(conv$.lastCompletedTool.get()?.toolId).toBe(siblingFirst ? undefined : 'running');
       }
     }
   );
@@ -1373,6 +1392,46 @@ describe('useConversation', () => {
     expect(conv$.pendingTool.get()?.id).toBe('b');
   });
 
+  it('shows a tool another tab started while Skip is in flight', async () => {
+    primaryClient.getSessions = jest.fn().mockResolvedValue([]);
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    act(() => eventHandlers!.onToolPending!('tool', { tool: 'shell', content: 'pwd' }, false));
+    confirmToolApi.mockImplementationOnce(async () => {
+      eventHandlers!.onToolExecuting!('tool');
+      return duplicate;
+    });
+    await act(async () => {
+      await result.current.confirmTool('skip');
+    });
+    const conv$ = conversations$.get('chat-placeholder')!;
+    expect(conv$.executingTool.get()).toMatchObject({ id: 'tool', tooluse: { content: 'pwd' } });
+    expect(conv$.pendingTool.get()).toBeNull();
+  });
+
+  it.each(['confirm', 'skip'] as const)(
+    'shows a tool another tab started, after %s here',
+    async (action) => {
+      primaryClient.getSessions = jest.fn().mockResolvedValue([]);
+      const { result } = renderHook(() => useConversation('chat-placeholder'));
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      const conv$ = conversations$.get('chat-placeholder')!;
+      act(() => eventHandlers!.onToolPending!('tool', { tool: 'shell', content: 'pwd' }, false));
+      // The "already handled" answer can arrive before the tool's start event.
+      confirmToolApi.mockResolvedValueOnce(duplicate);
+      await act(async () => {
+        await result.current.confirmTool(action);
+      });
+      expect(conv$.pendingTool.get()).toBeNull();
+      // Nothing is left to wait for if the other tab chose Skip and no start follows.
+      expect(conv$.announcedTools!.get()).toEqual([]);
+      act(() => eventHandlers!.onToolExecuting!('tool'));
+      expect(conv$.executingTool.get()).toMatchObject({ id: 'tool', tooluse: { content: 'pwd' } });
+      expect(conv$.pendingTool.get()).toBeNull();
+      expect(conv$.announcedTools!.get()).toEqual([]);
+    }
+  );
+
   it('clears a duplicate approval without clearing a newer pending tool', async () => {
     const { result } = renderHook(() => useConversation('chat-placeholder'));
     await waitFor(() => expect(eventHandlers).toBeDefined());
@@ -1497,6 +1556,132 @@ describe('useConversation', () => {
     expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('approval');
   });
 
+  it('does not start a new task that was stopped while its history loads', async () => {
+    initConversation('task-1-0', undefined, { needsInitialStep: true });
+    conversations$.get('task-1-0')!.isGenerating.set(true);
+    let load!: (data: unknown) => void;
+    primaryClient.getConversation = jest.fn(() => new Promise((resolve) => (load = resolve)));
+    const { result } = renderHook(() => useConversation('task-1-0'));
+    await waitFor(() => expect(primaryClient.getConversation).toHaveBeenCalled());
+
+    await act(async () => result.current.interruptGeneration());
+    expect(conversations$.get('task-1-0')!.isGenerating.get()).toBe(false);
+    await act(async () =>
+      load({
+        id: 'task-1-0',
+        name: 'Task',
+        log: [{ role: 'user', content: 'ship it', timestamp: '2026-12-25T12:00:00Z' }],
+        logfile: 'task-1-0',
+        branches: {},
+        workspace: '.',
+      })
+    );
+    await waitFor(() => expect(subscribeToEvents).toHaveBeenCalled());
+    act(() => eventHandlers!.onConnected!());
+
+    expect(step).not.toHaveBeenCalled();
+    expect(conversations$.get('task-1-0')!.isGenerating.get()).toBe(false);
+  });
+
+  it.each([
+    ['is left', 1, 1],
+    ['is left and opened again', 1, 2],
+    ['is left in both panes and opened again', 2, 3],
+  ])(
+    'starts a new task once when its page %s while its history loads',
+    async (_, panes, opened) => {
+      const id = `task-left-${opened}`;
+      initConversation(id, undefined, { needsInitialStep: true });
+      const loads: ((data: unknown) => void)[] = [];
+      primaryClient.getConversation = jest.fn(() => new Promise((resolve) => loads.push(resolve)));
+      const first = Array.from({ length: panes }, () => renderHook(() => useConversation(id)));
+      await waitFor(() => expect(loads).toHaveLength(panes));
+      first.forEach((pane) => pane.unmount());
+      if (opened > panes) {
+        renderHook(() => useConversation(id));
+        await waitFor(() => expect(loads).toHaveLength(opened));
+      }
+
+      await act(async () =>
+        loads.forEach((load) =>
+          load({
+            id,
+            name: 'Task',
+            log: [{ role: 'user', content: 'ship it', timestamp: '2026-12-25T12:00:00Z' }],
+            logfile: id,
+            branches: {},
+            workspace: '.',
+          })
+        )
+      );
+      await waitFor(() => expect(subscribeToEvents).toHaveBeenCalledTimes(1));
+      act(() => eventHandlers!.onConnected!());
+
+      expect(step).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each(['history', 'config'])(
+    'does not connect to a new chat that is deleted after its page was left, while its %s loads',
+    async (loading) => {
+      const id = `left-deleted-${loading}`;
+      initConversation(id, undefined, { needsInitialStep: true });
+      conversations$.get(id)!.isWindowHydrated.set(loading === 'config');
+      let fail!: (error: Error) => void;
+      const load = jest.fn(() => new Promise<never>((_, reject) => (fail = reject)));
+      if (loading === 'config') getChatConfig.mockImplementationOnce(load);
+      else primaryClient.getConversation = load;
+      const { unmount } = renderHook(() => useConversation(id));
+      await waitFor(() => expect(load).toHaveBeenCalled());
+      unmount();
+      conversations$.delete(id);
+
+      await act(async () => fail(new Error('404')));
+
+      expect(subscribeToEvents).not.toHaveBeenCalled();
+      expect(conversations$.get().has(id)).toBe(false);
+    }
+  );
+
+  it('does not connect to a chat that could not be created after its page was left', async () => {
+    let fail!: (error: Error) => void;
+    getChatConfig.mockImplementationOnce(() => new Promise<never>((_, reject) => (fail = reject)));
+    const { unmount } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(getChatConfig).toHaveBeenCalled());
+    unmount();
+    conversations$.get('chat-placeholder')!.needsInitialStep.set(false);
+
+    await act(async () => fail(new Error('404')));
+
+    expect(subscribeToEvents).not.toHaveBeenCalled();
+  });
+
+  it('does not show a new task as running when its history fails to load', async () => {
+    initConversation('task-2-0', undefined, { needsInitialStep: true });
+    conversations$.get('task-2-0')!.isGenerating.set(true);
+    primaryClient.getConversation = jest.fn().mockRejectedValue(new Error('offline'));
+    renderHook(() => useConversation('task-2-0'));
+
+    await waitFor(() => expect(conversations$.get('task-2-0')!.loadError.get()).toBe('offline'));
+    expect(conversations$.get('task-2-0')!.isGenerating.get()).toBe(false);
+    // Retry still starts it
+    expect(conversations$.get('task-2-0')!.needsInitialStep.get()).toBe(true);
+  });
+
+  it.each([
+    ['/skills list', { awaiting_reply: false }, 0],
+    ['/skill:demo', { awaiting_reply: true }, 1],
+    ['/skills list', { status: 'ok' }, 1], // older server
+  ])('steps after %s only when a reply is awaited (%j)', async (message, response, steps) => {
+    sendMessageApi.mockResolvedValueOnce(response);
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await act(async () => {
+      await result.current.sendMessage({ message });
+    });
+    expect(sendMessageApi).toHaveBeenCalledTimes(1);
+    expect(step).toHaveBeenCalledTimes(steps);
+  });
+
   it('retries generation without reposting a saved user message', async () => {
     conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
     step.mockRejectedValueOnce(new Error('generation unavailable'));
@@ -1607,6 +1792,35 @@ describe('useConversation', () => {
       }
     }
   );
+
+  it('keeps a message that waits for its turn when another one is retried', async () => {
+    conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+    sendMessageApi.mockRejectedValueOnce(new ApiClientError('Invalid request', 400));
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await act(async () => {
+      await result.current.sendMessage({ message: 'Rejected' });
+    });
+    const failed = conversations$.get('chat-placeholder')!.data.log.get().at(-1)!;
+    // The time names a message. Nobody sends two within a millisecond, but a test can.
+    await waitFor(() => expect(new Date().toISOString()).not.toBe(failed.timestamp));
+    let release: () => void = () => {};
+    sendMessageApi.mockReturnValueOnce(new Promise<void>((resolve) => (release = resolve)));
+    await act(async () => {
+      const actions = [
+        result.current.sendMessage({ message: 'Slow' }),
+        result.current.sendMessage({ message: 'Waiting' }),
+        result.current.retryMessage(failed),
+      ];
+      release();
+      await Promise.all(actions);
+    });
+    expect(sendMessageApi.mock.calls.map(([, message]) => message.content)).toEqual([
+      'Rejected',
+      'Slow',
+      'Waiting',
+      'Rejected',
+    ]);
+  });
 
   it('resends a definitely rejected save with the original settings and files', async () => {
     conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
@@ -1992,6 +2206,8 @@ describe('useConversation', () => {
   );
 
   it('does not apply chat config after switching conversations', async () => {
+    // Already started: one that still waits for its first step goes on loading.
+    conversations$.get('chat-placeholder')!.needsInitialStep.set(false);
     let resolveChatConfig: (value: null) => void = () => {};
     getChatConfig.mockReturnValueOnce(
       new Promise<null>((resolve) => {
@@ -2618,6 +2834,95 @@ describe('useConversation', () => {
     expect(oldOwnerClose).toHaveBeenCalledWith('shared-id');
   });
 
+  it('shows a retried message once, though a failed one is below it', async () => {
+    conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    jest.useFakeTimers({ now: new Date('2026-11-18T15:59:00Z') });
+    await act(async () => {
+      await result.current.sendMessage({ message: 'First' });
+    });
+    for (const [second, message] of ['A', 'B'].entries()) {
+      jest.setSystemTime(new Date(`2026-11-18T15:59:1${second}Z`));
+      sendMessageApi.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      await act(async () => {
+        await result.current.sendMessage({ message });
+      });
+    }
+    // A arrived after all, with the server's own time.
+    act(() =>
+      eventHandlers!.onMessageAdded!(
+        {
+          role: 'user',
+          content: 'A',
+          timestamp: '2026-11-18T16:00:00Z',
+        },
+        sendMessageApi.mock.calls.at(-2)![1]._sendId
+      )
+    );
+    const log = conversations$.get('chat-placeholder')!.data.log.get();
+    expect(log.slice(-2).map((m) => [m.content, m._retry?.persistence])).toEqual([
+      ['B', 'unknown'],
+      ['A', 'saved'],
+    ]);
+    expect(log.filter((m) => m.content === 'A')).toHaveLength(1);
+  });
+
+  it('looks on the server whether an unconfirmed message was saved', async () => {
+    conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    jest.useFakeTimers();
+    sendMessageApi.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await act(async () => {
+      await result.current.sendMessage({ message: 'Hello' });
+    });
+    const resync = primaryClient.resyncLogAfterReconnect as jest.Mock;
+    resync.mockClear();
+    act(() => void jest.advanceTimersByTime(3000));
+    expect(resync).toHaveBeenCalledWith('chat-placeholder');
+  });
+
+  it.each(['before', 'after'])(
+    'knows a message is saved when only the answer to its POST got lost (event %s the error)',
+    async (order) => {
+      conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+      const { result } = renderHook(() => useConversation('chat-placeholder'));
+      // The first send subscribes to the event stream.
+      jest.useFakeTimers({ now: new Date('2026-11-18T15:59:00Z') });
+      await act(async () => {
+        await result.current.sendMessage({ message: 'First' });
+      });
+      jest.setSystemTime(new Date('2026-11-18T15:59:01Z'));
+      const saved = () =>
+        eventHandlers!.onMessageAdded!(
+          {
+            role: 'user',
+            content: 'Hello',
+            timestamp: '2026-11-18T16:00:00Z', // The server's own time
+          },
+          sendMessageApi.mock.calls.at(-1)![1]._sendId
+        );
+      sendMessageApi.mockImplementationOnce(async () => {
+        if (order === 'before') saved();
+        throw new TypeError('Failed to fetch');
+      });
+      await act(async () => {
+        await result.current.sendMessage({ message: 'Hello' });
+      });
+      if (order === 'after') act(saved);
+
+      const rows = conversations$
+        .get('chat-placeholder')!
+        .data.log.get()
+        .filter((message) => message.content === 'Hello');
+      expect(rows).toHaveLength(1);
+      expect(rows[0]._retry?.persistence).toBe('saved');
+      expect(rows[0]._status).toBe(order === 'before' ? 'sent' : 'failed');
+      if (order === 'after') await act(async () => result.current.retryMessage(rows[0]));
+      expect(sendMessageApi).toHaveBeenCalledTimes(2); // First, Hello
+      expect(step).toHaveBeenCalledTimes(2);
+    }
+  );
+
   it.each([false, true])(
     'keeps a refusal retryable after a system error event (%s)',
     async (systemError) => {
@@ -3121,6 +3426,49 @@ describe('useConversation', () => {
     }
   );
 
+  it('does not reopen a stopped turn from a snapshot taken before the Stop', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const conv$ = conversations$.get('chat-placeholder')!;
+    act(() => eventHandlers!.onMessageStart!());
+    expect(conv$.toolTurnOpen.get()).toBe(true);
+    await act(async () => {
+      await result.current.interruptGeneration();
+    });
+    const running = { generating: true, pendingTools: [] };
+    act(() => eventHandlers!.onToolState!(running));
+    expect(conv$.toolTurnOpen.get()).toBe(false);
+    act(() => eventHandlers!.onReconnectState!({ ...running, resumed: true, reconnectAttempt: 1 }));
+    expect(conv$.toolTurnOpen.get()).toBe(false);
+
+    // Another viewer's turn whose end was missed: a snapshot can still close it.
+    act(() => eventHandlers!.onMessageStart!());
+    act(() => eventHandlers!.onToolExecuting!('theirs'));
+    expect(conv$.toolTurnOpen.get()).toBe(true);
+    act(() => eventHandlers!.onToolState!({ generating: false, pendingTools: [] }));
+    expect(conv$.toolTurnOpen.get()).toBe(false);
+
+    // Once the server has settled the Stop, its snapshots decide again.
+    act(() => eventHandlers!.onInterrupted!());
+    act(() => eventHandlers!.onToolState!(running));
+    expect(conv$.toolTurnOpen.get()).toBe(true);
+  });
+
+  it('asks for a snapshot after silence even if the client returns no promise', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    jest.useFakeTimers();
+    try {
+      act(() => eventHandlers!.onMessageStart!());
+      act(() => eventHandlers!.onMessageComplete!({ role: 'assistant', content: 'Reply' }));
+      // The stub's refreshEventState returns undefined.
+      act(() => jest.advanceTimersByTime(5000));
+      expect(primaryClient.refreshEventState).toHaveBeenCalledWith('chat-placeholder');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('ignores a late Skip failure after a new approval arrives', async () => {
     const { result } = renderHook(() => useConversation('chat-placeholder'));
     await waitFor(() => expect(eventHandlers).toBeDefined());
@@ -3332,29 +3680,37 @@ describe('useConversation', () => {
     expect(conv$.data.log.get()).toEqual([prompt, reply, output]);
   });
 
-  it('keeps Retry when initial HTTP refusal precedes its SSE diagnostic', async () => {
-    const log$ = conversations$.get('chat-placeholder')!.data.log;
-    log$[0]._retry.set({ persistence: 'saved', options: { stream: false } });
-    step.mockRejectedValueOnce(new ApiClientError('Error code: 402 - Payment required', 500));
-    const { result } = renderHook(() => useConversation('chat-placeholder'));
-    await waitFor(() => expect(eventHandlers).toBeDefined());
-    await act(async () => {
-      eventHandlers!.onConnected!();
-    });
-    act(() => {
-      eventHandlers!.onMessageAdded!({
-        role: 'system',
-        content: 'Error: Error code: 402 - Payment required',
-        timestamp: 'delayed-error',
+  // The last two are shown in friendlier words than the row the server saves.
+  it.each([
+    ['Error code: 402 - Payment required', 500],
+    ['No model specified and no default model set', 400],
+    ["Error code: 402 - {'error': {'message': 'requires more credits', 'code': 402}}", 500],
+  ])(
+    'keeps Retry when initial HTTP refusal precedes its SSE diagnostic: %s',
+    async (text, code) => {
+      const log$ = conversations$.get('chat-placeholder')!.data.log;
+      log$[0]._retry.set({ persistence: 'saved', options: { stream: false } });
+      step.mockRejectedValueOnce(new ApiClientError(text, code));
+      const { result } = renderHook(() => useConversation('chat-placeholder'));
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      await act(async () => {
+        eventHandlers!.onConnected!();
       });
-      eventHandlers!.onError!('Error code: 402 - Payment required');
-    });
-    await act(async () => {
-      await result.current.retryMessage(log$[0].get());
-    });
-    expect(step).toHaveBeenCalledTimes(2);
-    expect(sendMessageApi).not.toHaveBeenCalled();
-  });
+      act(() => {
+        eventHandlers!.onMessageAdded!({
+          role: 'system',
+          content: `Error: ${text}`,
+          timestamp: 'delayed-error',
+        });
+        eventHandlers!.onError!(text);
+      });
+      await act(async () => {
+        await result.current.retryMessage(log$[0].get());
+      });
+      expect(step).toHaveBeenCalledTimes(2);
+      expect(sendMessageApi).not.toHaveBeenCalled();
+    }
+  );
 
   it.each(['edit', 'rerun', 'regenerate'])('owns refusals from %s generation', async (action) => {
     const conv$ = conversations$.get('chat-placeholder')!;

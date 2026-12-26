@@ -512,7 +512,7 @@ See the [getting started guide in the documentation](https://docs.activitywatch.
     # failure in Lint on master (2026-09-18, v0.34.0).
     output = output.rstrip("\n") + "\n"
 
-    with open(output_path, "w") as f:
+    with open(output_path, "w", encoding="utf-8") as f:
         f.write(output)
     print(f"Wrote {len(output.splitlines())} lines to {output_path}")
 
@@ -613,7 +613,7 @@ def get_all_contributors() -> set[str]:
 
     # read existing contributors, to avoid extra calls to the GitHub API
     if os.path.exists(filename):
-        with open(filename) as f:
+        with open(filename, encoding="utf-8") as f:
             s = f.read()
         for line in s.split("\n"):
             if not line:
@@ -644,7 +644,7 @@ def get_all_contributors() -> set[str]:
         if username_opt:
             usernames[username_opt].add(email)
 
-    with open(filename, "w") as f:
+    with open(filename, "w", encoding="utf-8") as f:
         for username, email_set in sorted(usernames.items()):
             emails_str = "\t".join(sorted(email_set))
             f.write(f"{username}\t{emails_str}")
@@ -673,7 +673,7 @@ def get_twitter_of_ghusers(ghusers: Collection[str]):
 
     # read existing contributors, to avoid extra calls to the GitHub API
     if os.path.exists(filename):
-        with open(filename) as f:
+        with open(filename, encoding="utf-8") as f:
             s = f.read()
         for line in s.split("\n"):
             if not line:
@@ -697,7 +697,7 @@ def get_twitter_of_ghusers(ghusers: Collection[str]):
         if twitter_username:
             twitter[username] = twitter_username
 
-    with open(filename, "w") as f:
+    with open(filename, "w", encoding="utf-8") as f:
         for username, twitter_username in sorted(twitter.items()):
             f.write(f"{username}\t{twitter_username}")
             f.write("\n")

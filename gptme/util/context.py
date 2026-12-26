@@ -6,6 +6,7 @@ import mimetypes
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -22,10 +23,12 @@ from ..config import get_config
 from ..constants import (
     CONTENT_SIZE_INFO_THRESHOLD,
     CONTENT_SIZE_WARN_THRESHOLD,
+    IMAGE_EXTS,
     INCLUDE_PATHS_MAX_CONTENT,
 )
 from ..message import Message, attachment_hash_key
 from ..tools import has_tool
+from ..util import resolve_path
 from ..util.workspace import current_workspace
 from .gh import (
     get_github_issue_content,
@@ -33,7 +36,7 @@ from .gh import (
     parse_github_url,
     transform_github_url,
 )
-from .git_cmd import git_inspect_cmd
+from .git_cmd import git_inspect_cmd, git_inspect_env
 from .uri import URI
 
 logger = logging.getLogger(__name__)
@@ -189,21 +192,21 @@ def _check_content_size(content: str, source: str) -> str:
     return content
 
 
-def _read_head(f: Path, encoding: str) -> tuple[str, int]:
+def _read_head(f: Path, encoding: str, max_chars: int) -> tuple[str, int]:
     with f.open(encoding=encoding) as fh:
-        head = fh.read(CONTENT_SIZE_WARN_THRESHOLD + 1)
+        head = fh.read(max_chars + 1)
         # fstat the open handle: the path may be rotated/deleted after the read
         size = os.fstat(fh.fileno()).st_size
     return head, size
 
 
-def _read_text_capped(f: Path) -> str:
-    """Read a text file, reading at most ``CONTENT_SIZE_WARN_THRESHOLD`` characters.
+def read_text_prefix(f: Path, max_chars: int) -> tuple[str, int, bool]:
+    """Read at most ``max_chars`` characters from a text file.
 
-    ``Path.read_text()`` loads the whole file before ``_check_content_size``
-    truncates it, so a multi-GB log named in a prompt costs GBs of memory to
-    produce ~100KB of context. Read one char past the cap instead, to tell
-    "exactly at the cap" from "truncated".
+    Returns ``(head, size_bytes, truncated)`` where ``truncated`` is True when
+    the file exceeds ``max_chars`` characters. Raises ``UnicodeDecodeError``
+    for definitively binary MIME types, undecodable files, or prefixes
+    containing a NUL byte.
     """
     mime, _ = mimetypes.guess_type(str(f))
     # Block only MIME types that are definitively non-text and whose prefix may
@@ -222,19 +225,31 @@ def _read_text_capped(f: Path) -> str:
     # file really may be in the locale encoding — hence the fallback rather
     # than a hard-coded UTF-8.
     try:
-        head, size = _read_head(f, "utf-8")
+        head, size = _read_head(f, "utf-8", max_chars)
     except UnicodeDecodeError:
-        head, size = _read_head(f, locale.getpreferredencoding(False))
-        if "\x00" in head:
-            # cp1252 and friends decode nearly any byte, so the codec stops
-            # telling text from binary; a NUL still does.
-            raise UnicodeDecodeError("utf-8", b"", 0, 1, "NUL byte") from None
-    if len(head) <= CONTENT_SIZE_WARN_THRESHOLD:
-        return head
+        head, size = _read_head(f, locale.getpreferredencoding(False), max_chars)
     if "\x00" in head:
-        # The prefix decodes, but a NUL byte means binary; whole-file reads
-        # would usually have hit invalid UTF-8 further in.
-        raise UnicodeDecodeError("utf-8", b"", 0, 1, "NUL byte in truncated prefix")
+        # cp1252 and friends decode nearly any byte, and ASCII-with-NUL
+        # prefixes decode as UTF-8; a NUL byte still marks binary content.
+        raise UnicodeDecodeError("utf-8", b"", 0, 1, "NUL byte")
+    return head, size, len(head) > max_chars
+
+
+def _read_text_capped(f: Path) -> str:
+    """Read a text file, reading at most ``CONTENT_SIZE_WARN_THRESHOLD`` characters.
+
+    ``Path.read_text()`` loads the whole file before ``_check_content_size``
+    truncates it, so a multi-GB log named in a prompt costs GBs of memory to
+    produce ~100KB of context. Read one char past the cap instead, to tell
+    "exactly at the cap" from "truncated".
+
+    Raises ``UnicodeDecodeError`` for binary content (definitively binary MIME
+    types or a NUL byte), including files under the cap, so every caller leaves
+    such content to provider binary handling rather than embedding it as text.
+    """
+    head, size, truncated = read_text_prefix(f, CONTENT_SIZE_WARN_THRESHOLD)
+    if not truncated:
+        return head
     logger.warning(
         f"Content from {f} is very large ({size:,} bytes), "
         f"truncating to {CONTENT_SIZE_WARN_THRESHOLD:,} chars"
@@ -247,7 +262,7 @@ def _read_text_capped(f: Path) -> str:
 
 
 def _read_stored_content_capped(
-    logdir: Path, file_hash: str, suffix: str
+    logdir: Path, file_hash: str, suffix: str, name: str
 ) -> str | None:
     """Like ``read_stored_content``, but reads at most the content cap."""
     from .file_storage import get_stored_path
@@ -255,6 +270,11 @@ def _read_stored_content_capped(
     stored_path = get_stored_path(logdir, file_hash, suffix)
     if stored_path is None:
         return None
+    from .documents import DOCUMENT_SUFFIXES  # fmt: skip
+
+    if suffix.lower() in DOCUMENT_SUFFIXES:
+        # The snapshot taken when the message was written, not the live file.
+        return _document_text(stored_path, name)
     try:
         return _read_text_capped(stored_path)
     except (UnicodeDecodeError, OSError):
@@ -275,23 +295,42 @@ def use_fresh_context() -> bool:
         [context]
         enabled = true  # Opt-in (default: false)
 
-    Backward compatibility:
-        - Checks GPTME_FRESH env var if [context] config not available
-        - Defaults to False (opt-in) if neither is set
+    Resolution order, first one set wins:
+        1. ``[context] enabled`` in the project config (gptme.toml)
+        2. The ``GPTME_FRESH`` env var, so one run can override the user default
+        3. ``[context] enabled`` in the user config
+        4. False (opt-in)
     """
     config = get_config()
 
-    # Check new unified config first
-    if config.project and config.project.context:
+    if config.project and config.project.context.enabled is not None:
         return config.project.context.enabled
 
-    # Backward compatibility: check GPTME_FRESH env var
     flag: str | None = config.get_env("GPTME_FRESH")
     if flag is not None:
         return flag.lower() in ("1", "true", "yes")
 
-    # Default: opt-in (false)
+    if config.user.context.enabled is not None:
+        return config.user.context.enabled
+
     return False
+
+
+def _relative_in_workspace(f: Path, workspace: Path, cwd: Path) -> Path | None:
+    if workspace not in f.parents or workspace not in (cwd, *cwd.parents):
+        return None
+    # NOTE: walk_up only available in Python 3.12+
+    try:
+        return f.relative_to(cwd)
+    except ValueError:
+        # If relative_to fails, try to find a common parent
+        for parent in cwd.parents:
+            try:
+                if workspace in parent.parents or workspace == parent:
+                    return f.relative_to(parent)
+            except ValueError:
+                continue
+        return f.absolute()
 
 
 def file_to_display_path(f: Path, workspace: Path | None = None) -> Path:
@@ -306,20 +345,23 @@ def file_to_display_path(f: Path, workspace: Path | None = None) -> Path:
     except OSError:
         # CWD was deleted mid-session; f.absolute() would need it too, so return as-is
         return f
-    if workspace and workspace in f.parents and workspace in [cwd, *cwd.parents]:
-        # NOTE: walk_up only available in Python 3.12+
-        try:
-            return f.relative_to(cwd)
-        except ValueError:
-            # If relative_to fails, try to find a common parent
-            for parent in cwd.parents:
-                try:
-                    if workspace in parent.parents or workspace == parent:
-                        return f.relative_to(parent)
-                except ValueError:
-                    continue
-            return f.absolute()
-    elif Path.home() in f.parents:
+    if workspace:
+        rel = _relative_in_workspace(f, workspace, cwd)
+        if rel is not None:
+            return rel
+        if f.is_absolute():
+            try:
+                resolved_ws = resolve_path(workspace)
+                resolved_cwd = resolve_path(cwd)
+                resolved_parent = resolve_path(f.parent)
+                f_resolved = resolved_parent / f.name if f.name else resolved_parent
+            except OSError:
+                f_resolved = None
+            if f_resolved is not None:
+                rel = _relative_in_workspace(f_resolved, resolved_ws, resolved_cwd)
+                if rel is not None:
+                    return rel
+    if Path.home() in f.parents:
         return Path("~") / f.relative_to(os.path.expanduser("~"))
     return f
 
@@ -342,12 +384,50 @@ def md_codeblock(lang: str | Path, content: str) -> str:
     return f"{fence}{lang}\n{content}\n{fence}"
 
 
+def document_as_codeblock(path: Path, display_path: Path | str | None = None) -> str:
+    """The text of a PDF, Word, Excel or PowerPoint file as a codeblock.
+
+    The first line says what was extracted ("3 pages"), or why nothing could be.
+    """
+    label = display_path if display_path is not None else path
+    return md_codeblock(label, _document_text(path, path.name))
+
+
+def _scan_images(path: Path) -> list[Path]:
+    """Pictures of the pages of a scanned PDF, if the model can see pictures."""
+    from ..llm.models import get_default_model  # fmt: skip
+    from .documents import is_scanned_pdf, pdf_page_images  # fmt: skip
+
+    model = get_default_model()
+    if model is None or not model.supports_vision or not is_scanned_pdf(path):
+        return []
+    return pdf_page_images(path)
+
+
+def _document_text(path: Path, name: str) -> str:
+    from .documents import DocumentError, document_to_text  # fmt: skip
+
+    try:
+        doc = document_to_text(path)
+    except DocumentError as e:
+        # A saved copy is named after its hash, which means nothing to the user.
+        return f"Cannot read {name}: {str(e).replace(path.name, name)}"
+    header = f"Text extracted from {name} ({doc.summary}"
+    header += ", truncated)" if doc.truncated else ")"
+    text = doc.text.replace(path.name, name) if doc.scanned else doc.text
+    return header + "\n\n" + _check_content_size(text, name)
+
+
 def textfile_as_codeblock(
     path: Path, *, display_path: Path | None = None
 ) -> str | None:
     """Include file content as a codeblock."""
+    from .documents import is_document  # fmt: skip
+
     try:
         if path.exists() and path.is_file():
+            if is_document(path):
+                return document_as_codeblock(path, display_path)
             try:
                 return md_codeblock(
                     display_path if display_path is not None else path,
@@ -369,7 +449,8 @@ def embed_attached_file_content(
     content. It runs in prepare_messages() before messages reach LLM providers.
     Text files are embedded as codeblocks and removed from msg.files.
     Non-text files (images, binaries) remain in msg.files for provider-specific
-    handling in _process_file().
+    handling in _process_file(). Non-regular files (FIFOs, devices, directories)
+    are replaced by a placeholder codeblock and never stay in msg.files.
 
     If the message has file_hashes, attempts to read from content-addressed
     storage first (preserving the file version at message creation time).
@@ -393,6 +474,7 @@ def embed_attached_file_content(
     logdir = manager.logdir if manager else None
 
     read_paths: dict[Path, Path] = {}
+    scan_images: list[Path] = []
     for orig_f, f in files_with_originals:
         read_path = orig_f.expanduser()
         if not read_path.is_absolute():
@@ -402,6 +484,8 @@ def embed_attached_file_content(
         read_paths[orig_f] = read_path
         # Try to read from content-addressed storage first (if available)
         stored_content = None
+        stored_path = None
+        images: list[Path] = []
         if logdir and msg.file_hashes:
             # Hashes are keyed by the resolved path (as persisted); fall back
             # to the path as typed for messages snapshotted before #5991.
@@ -419,28 +503,42 @@ def embed_attached_file_content(
             )
             if file_hash:
                 stored_content = _read_stored_content_capped(
-                    logdir, file_hash, f.suffix
+                    logdir, file_hash, f.suffix, f.name
                 )
+                from .file_storage import get_stored_path  # fmt: skip
+
+                stored_path = get_stored_path(logdir, file_hash, f.suffix)
 
         if stored_content is not None:
             # Use stored content (preserves original version)
             files_text[orig_f] = md_codeblock(f, stored_content)
+            if stored_path:
+                images = _scan_images(stored_path)
         else:
             # Fall back to reading from original path
             try:
-                stat = read_path.stat()
+                file_stat = read_path.stat()
             except OSError:  # missing, or a symlink loop
-                stat = None
+                file_stat = None
+            if file_stat is not None and not stat.S_ISREG(file_stat.st_mode):
+                # Non-regular file (FIFO, socket, device, directory): never leave
+                # it in msg.files (a provider reader would block on it), but say
+                # so, so the model knows the attachment was referenced.
+                files_text[orig_f] = md_codeblock(
+                    f, "<not a regular file, contents not read>"
+                )
+                continue
             if not check_modified or (
-                stat and stat.st_mtime <= datetime.timestamp(msg.timestamp)
+                file_stat and file_stat.st_mtime <= datetime.timestamp(msg.timestamp)
             ):
                 content = textfile_as_codeblock(read_path, display_path=f)
                 if not content:
                     # Non-text file, skip
                     continue
                 files_text[orig_f] = content
+                images = _scan_images(read_path)
             else:
-                if not stat:
+                if not file_stat:
                     files_text[orig_f] = md_codeblock(
                         f, "<file not found, may have been moved>"
                     )
@@ -448,15 +546,24 @@ def embed_attached_file_content(
                     files_text[orig_f] = md_codeblock(
                         f, "<file was modified after message>"
                     )
+        if images:
+            files_text[orig_f] += (
+                f"\n\n{len(images)} page picture(s) of {f.name} are attached: read them, "
+                "and say so if some pages or parts are missing."
+            )
+            scan_images += images
     # Provider handlers still need readable paths for unembedded attachments.
     file_content = "\n\n".join(files_text.values())
     return replace(
         msg,
         content=msg.content + ("\n\n" + file_content if file_content else ""),
         files=[
-            read_paths[orig_f]
-            for orig_f, _ in files_with_originals
-            if orig_f not in files_text
+            *(
+                read_paths[orig_f]
+                for orig_f, _ in files_with_originals
+                if orig_f not in files_text
+            ),
+            *scan_images,
         ],
     )
 
@@ -471,6 +578,7 @@ def git_branch() -> str | None:
                 text=True,
                 check=True,
                 timeout=10,
+                env=git_inspect_env(),
             )
             return branch.stdout.strip()
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
@@ -527,22 +635,19 @@ def git_status() -> str | None:
     """Get git status if in a repository."""
     try:
         git_status = subprocess.run(
-            [*git_inspect_cmd(), "status"],
+            [*git_inspect_cmd("."), "status", "--ignore-submodules=dirty"],
             capture_output=True,
             text=True,
             check=True,
             timeout=10,
+            env=git_inspect_env(),
         )
         logger.debug("Including git status in context")
         output = git_status.stdout
         if len(output) > 10000:
             output = output[:10000] + "\n... (truncated)"
         return md_codeblock("git status", output)
-    except (
-        subprocess.CalledProcessError,
-        subprocess.TimeoutExpired,
-        FileNotFoundError,
-    ):
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
         logger.debug("Not in a git repository or git not available")
     return None
 
@@ -554,7 +659,12 @@ def get_mentioned_files(msgs: list[Message], workspace: Path | None) -> dict[Pat
         Dict mapping file paths to mention counts,
         ordered by (mention_count, mtime) descending.
     """
-    workspace_abs = workspace.resolve() if workspace else None
+    workspace_abs: Path | None = None
+    if workspace:
+        try:
+            workspace_abs = resolve_path(workspace)
+        except (OSError, ValueError, RuntimeError):
+            workspace_abs = None
     files: Counter[Path] = Counter()
     for msg in msgs:
         for f in msg.files:
@@ -562,11 +672,29 @@ def get_mentioned_files(msgs: list[Message], workspace: Path | None) -> dict[Pat
             if isinstance(f, URI):
                 continue
             # If path is relative and we have a workspace, make it absolute relative to workspace
-            if workspace_abs and not f.is_absolute():
-                f = (workspace_abs / f).resolve()
+            if f.is_absolute():
+                candidate = f
+            elif workspace_abs is not None:
+                candidate = workspace_abs / f
+            elif workspace is not None:
+                # The workspace exists but could not be resolved (e.g. a looping
+                # symlink). Resolving a relative mention against the process cwd
+                # would pick a different, unrelated file, so skip it instead.
+                continue
             else:
-                f = f.resolve()
-            files[f] += 1
+                candidate = f
+            try:
+                resolved = resolve_path(candidate)
+            except (OSError, ValueError, RuntimeError):
+                continue
+            # Python >= 3.13 resolves a symlink loop without raising; stat reports
+            # it. A missing file or other stat failure keeps the entry.
+            try:
+                resolved.stat()
+            except OSError as e:
+                if e.errno == errno.ELOOP:
+                    continue
+            files[resolved] += 1
 
     if files:
         logger.info(f"Files mentioned: {dict(files)}")
@@ -576,7 +704,7 @@ def get_mentioned_files(msgs: list[Message], workspace: Path | None) -> dict[Pat
         try:
             mtime = f.stat().st_mtime
             return (files[f], mtime)
-        except FileNotFoundError:
+        except OSError:
             return (files[f], 0)
 
     return {f: files[f] for f in sorted(files.keys(), key=file_score, reverse=True)}
@@ -589,14 +717,21 @@ def get_changed_files() -> list[Path]:
     """Returns a list of changed files based on git diff."""
     try:
         p = subprocess.run(
-            [*git_inspect_cmd(), "diff", "--name-only", "HEAD"],
+            [
+                *git_inspect_cmd("."),
+                "diff",
+                "--name-only",
+                "--ignore-submodules=dirty",
+                "HEAD",
+            ],
             capture_output=True,
             text=True,
             check=True,
             timeout=10,
+            env=git_inspect_env(),
         )
         return [Path(f) for f in p.stdout.splitlines()]
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
         logger.debug(f"Error getting git diff files: {e}")
         return []
 
@@ -766,7 +901,7 @@ def _include_paths(
                 # An explicit @ reference with spaces names one resource.
                 # Compatibility-mode implicit commands such as `./main.py --help`
                 # still scan words; quoted URL prose stays on the consent path.
-                if not f.exists():
+                if not _path_exists_or_toolong(f):
                     if (
                         auto_include
                         and word not in explicit_paths
@@ -787,8 +922,13 @@ def _include_paths(
                                 total_content_size += content_size
                                 append_msg += "\n\n" + stripped
                     continue
+                from .documents import is_document  # fmt: skip
+
+                # A document is counted by its extracted text below, not by its
+                # file size: a large PDF can hold little text and vice versa.
                 over_budget = (
                     f.is_file()
+                    and not is_document(f)
                     and min(f.stat().st_size, CONTENT_SIZE_WARN_THRESHOLD)
                     + total_content_size
                     > INCLUDE_PATHS_MAX_CONTENT
@@ -1211,9 +1351,23 @@ def _human_readable_size(size_bytes: int) -> str:
     return f"{size:.1f} TB"
 
 
+def _path_exists_or_toolong(path: Path) -> bool:
+    """``path.exists()``, except an overlong name counts as missing.
+
+    CPython 3.11-3.13 ``Path.exists`` raises ``OSError(ENAMETOOLONG)``; a phrase
+    containing one overlong word must still reach the per-word scan.
+    """
+    try:
+        return path.exists()
+    except OSError as oserr:
+        if oserr.errno == errno.ENAMETOOLONG:
+            return False
+        raise
+
+
 def _resolved_or_none(path: Path) -> Path | None:
     try:
-        return path.expanduser().resolve()
+        return resolve_path(path.expanduser())
     except OSError:
         return None
 
@@ -1354,6 +1508,7 @@ def _dir_to_listing(
             errors="replace",
             timeout=5,
             check=False,
+            env=git_inspect_env(),
         )
         if result.returncode == 0:
             git_entries = sorted(line for line in result.stdout.split("\n") if line)
@@ -1386,6 +1541,14 @@ def _dir_to_listing(
     return md_codeblock(prompt, listing)
 
 
+def _looks_like_url(word: str) -> bool:
+    try:
+        p = urllib.parse.urlparse(word)
+    except ValueError:
+        return False
+    return bool(p.scheme and p.netloc)
+
+
 def _resource_to_codeblock(
     prompt: str, confirmed_urls: list[str] | None = None, *, literal_path: bool = False
 ) -> str | None:
@@ -1405,6 +1568,12 @@ def _resource_to_codeblock(
         # check if prompt is a path, if so, replace it with the contents of that file
         f = _prompt_file_path(prompt)
         if f.exists() and f.is_file():
+            from .documents import is_document  # fmt: skip
+
+            if is_document(f):
+                # A scan is attached as a file, so its pages reach the model as
+                # pictures (embed_attached_file_content).
+                return None if _scan_images(f) else document_as_codeblock(f, prompt)
             file_content = _check_content_size(_read_text_capped(f), str(f))
             return md_codeblock(prompt, file_content)
         if f.exists() and f.is_dir():
@@ -1420,15 +1589,22 @@ def _resource_to_codeblock(
         if len(prompt.split()) == 1:
             return None
     except OSError as oserr:
-        # some prompts are too long to be a path, so we can't read them
+        # some prompts are too long to be a path, so we can't read them;
+        # for multi-word prose, fall through to scan individual words.
         if oserr.errno == errno.ENAMETOOLONG:
-            return None
-        raise
+            if literal_path:
+                return None
+            # A single overlong token can only be a URL (e.g. a signed link
+            # whose query exceeds NAME_MAX); anything else cannot be a path.
+            if len(prompt.split()) == 1 and not _looks_like_url(prompt):
+                return None
+        else:
+            raise
     except UnicodeDecodeError:
         # Binary file — return metadata instead of contents
         # Skip visual formats (images, PDF) already handled via msg.files
         f = _prompt_file_path(prompt)
-        if f.suffix[1:].lower() not in ("png", "jpg", "jpeg", "gif", "webp", "pdf"):
+        if f.suffix[1:].lower() not in (*IMAGE_EXTS, "pdf"):
             return _binary_file_metadata(f, prompt)
         return None
 
@@ -1452,9 +1628,14 @@ def _resource_to_codeblock(
         except PermissionError:
             logger.warning("Skipping unreadable file: %s", word)
             continue
+        except OSError as oserr:
+            # An overlong token can only fail as a path; it may still be a URL
+            # (e.g. a signed link whose query component exceeds NAME_MAX).
+            if oserr.errno != errno.ENAMETOOLONG:
+                raise
         try:
             p = urllib.parse.urlparse(word)
-            if p.scheme and p.netloc:
+            if p.scheme.lower() in ("http", "https") and p.netloc:
                 urls.append(word)
         except ValueError:
             pass
@@ -1530,7 +1711,9 @@ def _parse_prompt_files(prompt: str) -> Path | None:
             return p
         except UnicodeDecodeError:
             # If not text, check if supported binary format
-            if p.suffix[1:].lower() in ["png", "jpg", "jpeg", "gif", "pdf"]:
+            from .documents import is_document  # fmt: skip
+
+            if p.suffix[1:].lower() in (*IMAGE_EXTS, "pdf") or is_document(p):
                 return p
             return None
     except PermissionError:

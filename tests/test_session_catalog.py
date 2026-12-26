@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -40,6 +41,13 @@ def _native(conv_id: str, workspace: str | None, *, agent=None, modified=100.0):
         model=None,
         created=modified - 10,
         modified=modified,
+    )
+
+
+def _conv(conv_id: str, *, modified: float) -> SimpleNamespace:
+    """A stand-in for the ``ConversationMeta`` rows the endpoint scans."""
+    return SimpleNamespace(
+        **vars(_native(conv_id, None, modified=modified)), messages=1
     )
 
 
@@ -239,8 +247,14 @@ class _FakeProvider:
 
 @pytest.fixture(autouse=True)
 def _fresh_scan_cache(monkeypatch):
-    # The endpoint caches the external scan process-wide; isolate each test.
+    # The endpoint caches the external scan and the conversation list
+    # process-wide; isolate each test.
+    from gptme.server.api_v2 import _invalidate_conversations_cache
+
     monkeypatch.setattr("gptme.server.api_v2._session_catalog_scan_cache", None)
+    _invalidate_conversations_cache()
+    yield
+    _invalidate_conversations_cache()
 
 
 def _use_provider(monkeypatch, provider):
@@ -504,6 +518,53 @@ def test_failed_scan_retries_exactly_one_ttl_after_failure() -> None:
     assert cache.get(owner, 7, scan, background=True)[0] == ["recovered"]
 
 
+def test_queued_foreground_requests_share_cold_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, Lock
+
+    started, queued, release = Event(), Event(), Event()
+    lock = Lock()
+
+    class ObservedLock:
+        def __enter__(self) -> None:
+            if lock.locked():
+                queued.set()
+            lock.acquire()
+
+        def __exit__(self, *_exc: object) -> None:
+            lock.release()
+
+    cache: ExternalScanCache[str] = ExternalScanCache()
+    monkeypatch.setitem(cache._scan_locks, 7, ObservedLock())
+    owner = object()
+    scan = _Scanner(OSError("offline"), ["duplicate"])
+
+    def blocked_scan() -> list[str]:
+        started.set()
+        assert release.wait(5)
+        return scan()
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        first = workers.submit(cache.get, owner, 7, blocked_scan)
+        try:
+            assert started.wait(5)
+            second = workers.submit(cache.get, owner, 7, scan)
+            assert queued.wait(5)
+        finally:
+            release.set()
+
+        with pytest.raises(OSError, match="offline"):
+            first.result(timeout=5)
+        items, meta = second.result(timeout=5)
+
+    assert items == []
+    assert meta["refresh_error"] == "OSError"
+    assert scan.calls == 1
+    assert cache.get(object(), 7, scan)[0] == ["duplicate"]
+
+
 def test_failed_scan_does_not_delay_a_new_provider() -> None:
     cache: ExternalScanCache[str] = ExternalScanCache(spawn=lambda fn: fn())
     scan = _Scanner(RuntimeError("failed"), ["fresh"])
@@ -564,7 +625,7 @@ def test_background_catalog_keeps_native_rows_and_recovers(
     _use_provider(monkeypatch, provider)
     monkeypatch.setattr(
         "gptme.server.api_v2.get_user_conversations",
-        lambda **kw: [_native("active", None, modified=now.timestamp())],
+        lambda **kw: [_conv("active", modified=now.timestamp())],
     )
     url = "/api/v2/session-catalog?background=true"
     data = client.get(url).get_json()
@@ -713,13 +774,32 @@ def test_scan_cache_keeps_previous_scan_when_refresh_fails():
     assert items == ["new"] and meta["refresh_error"] is None
 
 
-def test_scan_cache_does_not_cache_failed_first_scan():
-    cache: ExternalScanCache[str] = ExternalScanCache(ttl=60, clock=_Clock())
+def test_foreground_cold_failure_is_shared_until_retry() -> None:
+    clock = _Clock()
+    pending: list[Callable[[], None]] = []
+    cache: ExternalScanCache[str] = ExternalScanCache(
+        clock=clock, ttl=60, spawn=pending.append
+    )
     owner = object()
-    scan = _Scanner(RuntimeError("boom"), ["ok"])
-    with pytest.raises(RuntimeError):
+    scan = _Scanner(OSError("offline"), ["recovered"])
+
+    with pytest.raises(OSError, match="offline"):
         cache.get(owner, 7, scan)
-    assert cache.get(owner, 7, scan)[0] == ["ok"]
+
+    clock.now += 59
+    for background in (False, True):
+        items, meta = cache.get(owner, 7, scan, background=background)
+        assert items == []
+        assert meta["refresh_error"] == "OSError"
+        assert not meta["loading"]
+    assert scan.calls == 1
+    assert not pending
+
+    clock.now += 1
+    items, meta = cache.get(owner, 7, scan)
+    assert items == ["recovered"]
+    assert meta["refresh_error"] is None
+    assert scan.calls == 2
 
 
 def test_scan_cache_isolates_windows_and_providers():
@@ -804,14 +884,14 @@ def test_endpoint_reports_cli_discovery_failure_without_dropping_native(
     _use_provider(monkeypatch, provider)
     monkeypatch.setattr(
         "gptme.server.api_v2.get_user_conversations",
-        lambda **kw: [
-            _native("active", None, modified=datetime.now(timezone.utc).timestamp())
-        ],
+        lambda **kw: [_conv("active", modified=datetime.now(timezone.utc).timestamp())],
     )
-    data = client.get("/api/v2/session-catalog").get_json()
-    assert data["providers"][0]["status"] == "error"
-    assert data["providers"][0]["reason"]
-    assert [s["source"]["key"] for s in data["sessions"]] == ["gptme:active"]
+    for _ in range(2):
+        data = client.get("/api/v2/session-catalog").get_json()
+        assert data["providers"][0]["status"] == "error"
+        assert data["providers"][0]["scan"] is None
+        assert data["providers"][0]["reason"]
+        assert [s["source"]["key"] for s in data["sessions"]] == ["gptme:active"]
 
 
 @pytest.mark.parametrize("activity", ["tools", "command"])
@@ -826,9 +906,7 @@ def test_endpoint_counts_executing_tools_as_running(
     _use_provider(monkeypatch, _FakeProvider())
     monkeypatch.setattr(
         "gptme.server.api_v2.get_user_conversations",
-        lambda **kw: [
-            _native("active", None, modified=datetime.now(timezone.utc).timestamp())
-        ],
+        lambda **kw: [_conv("active", modified=datetime.now(timezone.utc).timestamp())],
     )
     command_active = activity == "command"
     monkeypatch.setattr(
@@ -1029,9 +1107,7 @@ def test_endpoint_reports_command_without_live_session(
     _use_provider(monkeypatch, _FakeProvider())
     monkeypatch.setattr(
         "gptme.server.api_v2.get_user_conversations",
-        lambda **kw: [
-            _native("active", None, modified=datetime.now(timezone.utc).timestamp())
-        ],
+        lambda **kw: [_conv("active", modified=datetime.now(timezone.utc).timestamp())],
     )
     monkeypatch.setattr(SessionManager, "get_all_sessions", lambda: [])
     SessionManager.start_command("active")
@@ -1042,3 +1118,120 @@ def test_endpoint_reports_command_without_live_session(
         SessionManager.finish_command("active")
     data = client.get("/api/v2/session-catalog").get_json()
     assert data["sessions"][0]["runtime_state"] == "unknown"
+
+
+def test_build_catalog_memoizes_canonical_workspace(monkeypatch):
+    """Repeated identical workspaces in build_catalog only canonicalize once."""
+    import gptme.server.session_catalog as sc
+
+    calls = 0
+    real_canonical = sc.canonical_workspace
+
+    def counting_canonical(path):
+        nonlocal calls
+        calls += 1
+        return real_canonical(path)
+
+    monkeypatch.setattr(sc, "canonical_workspace", counting_canonical)
+
+    native = [
+        NativeSessionInput(
+            id=f"c-{i}",
+            name=f"conv {i}",
+            workspace=f"/tmp/ws_{i % 2}",
+            agent_name=None,
+            agent_path=None,
+            model=None,
+            created=1000.0 + i,
+            modified=2000.0 + i,
+        )
+        for i in range(40)
+    ]
+    rows = build_catalog(native, [])
+    assert len(rows) == 40
+    assert rows[0].route_id == "c-39"
+    assert rows[-1].route_id == "c-0"
+    assert calls == 2
+
+
+def test_empty_override_target_keeps_the_recorded_workspace():
+    """An empty target opts a subtree out of a broader override."""
+    attribution = AttributionConfig(
+        workspace_overrides={"/work": "/elsewhere", "/work/beta": ""}
+    )
+    rows = build_catalog(
+        [_native("a", "/work/beta/sub", modified=2), _native("b", "/work/x")],
+        [],
+        attribution=attribution,
+    )
+    by_id = {row.route_id: (row.workspace, row.workspace_source) for row in rows}
+    assert by_id == {
+        "a": ("/work/beta/sub", "metadata"),
+        "b": ("/elsewhere", "override"),
+    }
+
+
+def test_query_catalog_precanonicalizes_workspace_filter(monkeypatch):
+    """CatalogFilters canonicalizes its workspace once instead of per row/facet."""
+    import gptme.server.session_catalog as sc
+
+    native = [
+        NativeSessionInput(
+            id=f"c-{i}",
+            name=f"conv {i}",
+            workspace=f"/tmp/ws_{i % 3}",
+            agent_name=None,
+            agent_path=None,
+            model=None,
+            created=1000.0 + i,
+            modified=2000.0 + i,
+        )
+        for i in range(30)
+    ]
+    rows = build_catalog(native, [])
+
+    calls = 0
+    real_canonical = sc.canonical_workspace
+
+    def counting_canonical(path):
+        nonlocal calls
+        calls += 1
+        return real_canonical(path)
+
+    monkeypatch.setattr(sc, "canonical_workspace", counting_canonical)
+
+    filters = CatalogFilters(workspace="/tmp/ws_0")
+    assert calls == 1
+    result = query_catalog(rows, filters, limit=50)
+    assert result["total"] == 10
+    assert calls == 1
+
+
+def test_endpoint_reuses_conversations_cache_and_honors_refresh(
+    client: FlaskClient, monkeypatch
+):
+    """GET /api/v2/session-catalog reuses _conversations_cache until refresh=1."""
+    from datetime import datetime, timezone
+
+    import gptme.server.api_v2 as api_v2_mod
+
+    _use_provider(monkeypatch, _FakeProvider())
+    calls = 0
+    now = datetime.now(timezone.utc).timestamp()
+
+    def counting_convs(**kw):
+        nonlocal calls
+        calls += 1
+        return [_conv(f"conv-{calls}", modified=now)]
+
+    monkeypatch.setattr(api_v2_mod, "get_user_conversations", counting_convs)
+
+    first = client.get("/api/v2/session-catalog").get_json()
+    second = client.get("/api/v2/session-catalog").get_json()
+    assert calls == 1
+    assert first["sessions"][0]["route"]["id"] == "conv-1"
+    assert second["sessions"][0]["route"]["id"] == "conv-1"
+
+    refreshed = client.get("/api/v2/session-catalog?refresh=1").get_json()
+    assert calls == 2
+    assert refreshed["sessions"][0]["route"]["id"] == "conv-2"

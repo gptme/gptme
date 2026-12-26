@@ -493,6 +493,7 @@ for (const viewport of [
     page,
   }, testInfo) => {
     await openTurn(page, true);
+    await keepActionBarsClosed(page);
     const previousViewport = await page
       .locator('[data-testid="message-scroll-viewport"]')
       .elementHandle();
@@ -771,6 +772,18 @@ async function settle(page: Page) {
       last = viewport.scrollHeight;
     }
   });
+}
+
+/**
+ * Keep the per-message action bars closed. A bar grows while the pointer is over
+ * its message, so on a slow machine a click adds a few pixels for some frames,
+ * which a per-frame peak would report as growth of the transcript.
+ */
+async function keepActionBarsClosed(page: Page) {
+  const bar = '[class*="group-hover/message:max-h-"]';
+  // Fail here, not now and then in CI, when the bars get other classes.
+  await expect(page.locator(bar).first()).toBeAttached();
+  await page.addStyleTag({ content: `${bar} { max-height: 0 !important; }` });
 }
 
 async function readDisclosureMetrics(page: Page): Promise<DisclosureMetrics> {

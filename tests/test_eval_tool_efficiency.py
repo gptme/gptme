@@ -119,7 +119,7 @@ def test_write_results_persists_tool_calls_roundtrip(tmp_path, monkeypatch):
     write_results({config: [_make_result(tool_calls=4)]})
 
     csv_path = next(tmp_path.glob("*/eval_results.csv"))
-    with open(csv_path, newline="") as f:
+    with open(csv_path, encoding="utf-8", newline="") as f:
         row = next(csv.DictReader(f))
     assert row["Tool Calls"] == "4"
 

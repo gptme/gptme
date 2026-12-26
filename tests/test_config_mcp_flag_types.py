@@ -14,6 +14,7 @@ import tomlkit
 from gptme.config.chat import ChatConfig
 from gptme.config.models import MCPConfig, ProjectConfig, _merge_mcp
 from gptme.config.project import get_project_config
+from gptme.config.user import InvalidConfigError, load_user_config
 from gptme.util import path_with_tilde
 
 USER_MCP_ON = MCPConfig(enabled=True, auto_start=True)
@@ -80,3 +81,41 @@ def test_saved_chat_non_boolean_flag_disables_and_is_saved_as_false(
     saved = tomlkit.loads(config_file.read_text(encoding="utf-8")).unwrap()
     assert saved["mcp"]["enabled"] is False
     assert saved["mcp"]["auto_start"] is True
+
+
+@pytest.mark.parametrize("bad_file", ["config.toml", "config.local.toml"])
+def test_user_table_shaped_servers_rejected(tmp_path: Path, bad_file: str):
+    """[mcp.servers.NAME] is not [[mcp.servers]]; silently dropping it
+    would leave a server the user meant to disable enabled (#7026)."""
+    (tmp_path / "config.toml").write_text(
+        "[mcp]\nenabled = true\n\n[[mcp.servers]]\n"
+        'name = "s"\ncommand = "/bin/false"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / bad_file).write_text(
+        "[mcp.servers.s]\nenabled = false\n", encoding="utf-8"
+    )
+
+    with pytest.raises(InvalidConfigError) as excinfo:
+        load_user_config(str(tmp_path / "config.toml"))
+
+    assert str(path_with_tilde(tmp_path / bad_file)) in str(excinfo.value)
+    assert "[[mcp.servers]]" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("bad_file", ["gptme.toml", "gptme.local.toml"])
+def test_project_table_shaped_servers_rejected(tmp_path: Path, bad_file: str):
+    (tmp_path / "gptme.toml").write_text(
+        "[mcp]\nenabled = true\n\n[[mcp.servers]]\n"
+        'name = "s"\ncommand = "/bin/false"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / bad_file).write_text(
+        "[mcp.servers.s]\nenabled = false\n", encoding="utf-8"
+    )
+
+    with pytest.raises(InvalidConfigError) as excinfo:
+        get_project_config(tmp_path)
+
+    assert str(path_with_tilde(tmp_path / bad_file)) in str(excinfo.value)
+    assert "[[mcp.servers]]" in str(excinfo.value)

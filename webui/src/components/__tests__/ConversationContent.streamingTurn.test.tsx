@@ -4,11 +4,13 @@
  * the turn (gptme/gptme#5736, "text popping in and out").
  */
 import '@testing-library/jest-dom';
-import { act, render, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, waitFor, within } from '@testing-library/react';
 import { observable } from '@legendapp/state';
 import type { Message } from '@/types/conversation';
-import { conversations$, initConversation } from '@/stores/conversations';
+import { conversations$, initConversation, removeMessage } from '@/stores/conversations';
 import { ConversationContent } from '../ConversationContent';
+import { EXECUTING_CARD_DELAY_MS } from '../InlineToolExecution';
+import * as AvatarMod from '../MessageAvatar';
 
 jest.mock('@tanstack/react-virtual', () => ({
   // Render every row with the keys the component asks for, like the real one.
@@ -25,6 +27,7 @@ jest.mock('@tanstack/react-virtual', () => ({
       getTotalSize: () => opts.count * 150,
       getVirtualItems: () => items,
       scrollToIndex: jest.fn(),
+      scrollToEnd: jest.fn(),
       measureElement: () => {},
     };
   },
@@ -40,6 +43,13 @@ type Handlers = {
   onToolExecuting: (id: string) => void;
   onToolOutput: (id: string, content: string) => void;
   onToolComplete: (id: string, durationMs: number, success: boolean) => void;
+  onReconnectState: (state: {
+    generating: boolean;
+    pendingTools: [];
+    executingTools: string[];
+    resumed?: boolean;
+    reconnectAttempt?: number;
+  }) => void;
 };
 let handlers: Handlers | undefined;
 
@@ -77,19 +87,31 @@ jest.mock('@/contexts/ApiContext', () => ({
   }),
 }));
 jest.mock('@/stores/serverClients', () => ({ getClientForServer: () => null }));
+const mockSettings: Record<string, unknown> = {
+  showHiddenMessages: false,
+  showInitialSystem: false,
+  blocksDefaultOpen: true,
+};
 jest.mock('@/contexts/SettingsContext', () => ({
-  useSettings: () => ({
-    settings: { showHiddenMessages: false, showInitialSystem: false, blocksDefaultOpen: true },
-    updateSettings: jest.fn(),
-  }),
+  useSettings: () => ({ settings: mockSettings, updateSettings: jest.fn() }),
 }));
+// Set to replace the computed step roles.
+let mockStepRoles: Map<number, unknown> | null = null;
+jest.mock('@/utils/stepGrouping', () => {
+  const actual = jest.requireActual('@/utils/stepGrouping');
+  return {
+    ...actual,
+    buildStepRoles: (...args: unknown[]) => mockStepRoles ?? actual.buildStepRoles(...args),
+  };
+});
 jest.mock('@/hooks/useModels', () => ({ useModels: () => ({ defaultModel: undefined }) }));
-jest.mock('@tanstack/react-query', () => ({
-  useQueryClient: () => ({ cancelQueries: jest.fn(), invalidateQueries: jest.fn() }),
-}));
+// Same object on every render, like the real hooks.
+const mockQueryClient = { cancelQueries: jest.fn(), invalidateQueries: jest.fn() };
+const mockNavigate = jest.fn();
+jest.mock('@tanstack/react-query', () => ({ useQueryClient: () => mockQueryClient }));
 jest.mock('react-router-dom', () => ({
   ...jest.requireActual('react-router-dom'),
-  useNavigate: () => jest.fn(),
+  useNavigate: () => mockNavigate,
   useSearchParams: () => [new URLSearchParams(), jest.fn()],
 }));
 jest.mock('../ChatInput', () => ({ ChatInput: () => <div data-testid="chat-input" /> }));
@@ -327,6 +349,20 @@ describe('streaming a tool turn (gptme/gptme#5736)', () => {
     }
   );
 
+  // Scrolling and row measurements re-render the whole view many times a second.
+  it('does not render message rows again when only the view re-renders', async () => {
+    const view = await renderView();
+    const avatar = jest.spyOn(AvatarMod, 'MessageAvatar');
+
+    view.rerender(<ConversationContent conversationId={ID} />);
+    expect(avatar).not.toHaveBeenCalled();
+
+    // Rows still take changed props.
+    view.rerender(<ConversationContent conversationId={ID} isReadOnly />);
+    expect(avatar).toHaveBeenCalled();
+    avatar.mockRestore();
+  });
+
   it('shows no flashing tool UI for a fast auto-confirmed tool', async () => {
     const view = await renderView();
     const { transient, remounted } = await streamToolTurn(view.container, [
@@ -338,6 +374,62 @@ describe('streaming a tool turn (gptme/gptme#5736)', () => {
     expect(transient.map((node) => node.text)).toEqual([stepCollapse]);
     expect(remounted).toEqual([]);
     expect(staleToolWarnings()).toEqual([]);
+  });
+
+  it('InlineToolExecution renders when executingTool$ is set', async () => {
+    conversations$.get(ID)!.executingTool.set({
+      id: 'tool-1',
+      tooluse: { tool: 'shell', args: [], content: 'ls -la' },
+      startedAt: Date.now() - EXECUTING_CARD_DELAY_MS,
+      partialOutput: '',
+    });
+    const view = await renderView();
+    // The card header text appears when executingTool is set
+    expect(view.getByText(/running/i)).toBeInTheDocument();
+    expect(view.getByText(/shell/i)).toBeInTheDocument();
+  });
+
+  it('only the ticks capture pointer events, so the rest of the strip scrolls and selects', async () => {
+    // The nav spans the pane's left edge and is not a descendant of the scroll
+    // viewport; if it took pointer events, wheel and clicks over the empty rail
+    // would never reach the conversation (AI-review P2 on gptme#6428).
+    conversations$
+      .get(ID)!
+      .data.log.push(
+        { role: 'assistant', content: 'first answer', timestamp: '2026-12-07T10:00:01Z' },
+        { role: 'user', content: 'second question', timestamp: '2026-12-07T10:00:02Z' },
+        { role: 'assistant', content: 'second answer', timestamp: '2026-12-07T10:00:03Z' }
+      );
+    const view = await renderView();
+    const nav = view.getByTestId('conversation-minimap');
+    expect(nav.className).toContain('pointer-events-none');
+    expect(within(nav).getByRole('toolbar').className).toContain('pointer-events-auto');
+  });
+
+  it('follows a changed list of images for a reply already on screen', async () => {
+    const viewed = (name: string) => [{ path: name, source: `/ws/${name}`, name }];
+    const state = conversations$.get(ID)!;
+    const add = (role: 'user' | 'assistant', content: string, second: number) =>
+      act(() => {
+        state.data.log.push({ role, content, timestamp: `2026-12-07T10:00:0${second}Z` });
+      });
+    mockStepRoles = new Map([[1, { type: 'response', viewed: viewed('a.png') }]]);
+    const view = await renderView();
+    add('assistant', 'Saved a.png and b.png', 1);
+    expect(view.getByAltText('a.png')).toBeInTheDocument();
+    act(() => state.pendingElicitation.set({} as never));
+    expect(view.queryByAltText('a.png')).not.toBeInTheDocument();
+
+    mockStepRoles = new Map([[1, { type: 'response', viewed: viewed('b.png') }]]);
+    add('user', 'Thanks', 2);
+    expect(view.getByAltText('b.png')).toBeInTheDocument();
+    expect(view.queryByAltText('a.png')).not.toBeInTheDocument();
+    // The flat view (grouping off) still gets the image.
+    mockSettings.groupTurns = false;
+    act(() => view.rerender(<ConversationContent conversationId={ID} />));
+    expect(view.getByAltText('b.png')).toBeInTheDocument();
+    delete mockSettings.groupTurns;
+    mockStepRoles = null;
   });
 
   it('runs every tool of an auto-confirmed batch through executing state', async () => {
@@ -374,10 +466,275 @@ describe('streaming a tool turn (gptme/gptme#5736)', () => {
     expect(running[0]).toContain('Running shell');
     expect(running[0]).not.toContain('Run shell?');
     expect(transient.some((node) => node.text.includes('Run shell?'))).toBe(false);
-    // The card was up for the tool's run, not a flash.
-    const card = transient.find((node) => node.text.startsWith('Running shell'));
+    // The card was up from the tool's run to the end of the turn, not a flash.
+    const card = transient.find((node) => node.text.startsWith('shell completed'));
     expect(card?.frames).toBeGreaterThanOrEqual(2);
     expect(remounted).toEqual([]);
     expect(staleToolWarnings()).toEqual([]);
+  });
+
+  it('survives removing a queued send above a reply that still shows Thinking', async () => {
+    // Another tab's reply starts while this tab's send is in flight; the send
+    // then gets a 409, which takes the optimistic message out again.
+    const view = await renderView();
+    const queued = '2026-12-07T10:05:00Z';
+    act(() =>
+      handlers!.onMessageAdded({
+        role: 'assistant',
+        content: 'Here they are.',
+        timestamp: '2026-12-07T10:00:01Z',
+      })
+    );
+    act(() => {
+      conversations$.get(ID)!.data.log.push({
+        role: 'user',
+        content: 'my racing message',
+        timestamp: queued,
+      });
+    });
+    act(() => handlers!.onMessageStart());
+    expect(view.container).toHaveTextContent('Thinking...');
+
+    act(() => removeMessage(ID, queued));
+    // The reply takes over the removed message's row, without its text.
+    expect(view.container).toHaveTextContent('Thinking...');
+    expect(view.container).not.toHaveTextContent('my racing message');
+
+    act(() => handlers!.onToken('Reply from the '));
+    act(() => handlers!.onToken('other tab.\n\n'));
+    expect(view.container).toHaveTextContent('Reply from the other tab.');
+    expect(view.container).not.toHaveTextContent('Thinking...');
+  });
+
+  /** A turn of several steps, each with one tool slow enough to show its card. */
+  function multiStepTurn(container: HTMLElement) {
+    const h = handlers!;
+    const churn = trackChurn(container);
+    const cards = new Set<Element>();
+    let gaps = 0;
+    let second = 1;
+    const timestamp = () => `2026-12-07T10:00:${String(second++).padStart(2, '0')}Z`;
+    const card = () => container.querySelector('[data-testid="tool-execution-card"]');
+    const step = (fn: () => void, ms = FRAME_MS) => {
+      act(fn);
+      act(() => jest.advanceTimersByTime(ms));
+      churn.tick();
+      const shown = card();
+      if (shown) cards.add(shown);
+      else if (cards.size > 0) gaps++;
+    };
+    const reply = (content: string) => {
+      const message: Message = { role: 'assistant', content, timestamp: timestamp() };
+      step(() => h.onMessageStart());
+      step(() => h.onToken(content));
+      step(() => h.onMessageAdded(message));
+      step(() => h.onMessageComplete(message));
+    };
+    const start = (id: string) => {
+      reply(`Step ${id}.\n\n\`\`\`shell\necho ${id}\n\`\`\``);
+      step(() => h.onToolPending(id, { tool: 'shell', content: `echo ${id}` }, true));
+      // The server ends every step, also one that goes on with a tool. The wait
+      // outlasts the fallback that drops isGenerating.
+      step(() => h.onStepComplete(), 200);
+      step(() => h.onToolExecuting(id), 500);
+    };
+    const finish = (id: string) => {
+      const output = `Ran command: \`echo ${id}\` and it printed ${id}`;
+      step(() => h.onToolOutput(id, output));
+      step(() => h.onMessageAdded({ role: 'system', content: output, timestamp: timestamp() }));
+      step(() => h.onToolComplete(id, 500, true), 200);
+    };
+    return { h, step, reply, start, finish, card, cards, timestamp, churn, gaps: () => gaps };
+  }
+
+  // No prompt was sent from here: the tab came back to a turn that already runs.
+  it('keeps one card through steps, a queued message and a reconnect', async () => {
+    const view = await renderView();
+    const turn = multiStepTurn(view.container);
+    turn.start('t1');
+    turn.finish('t1');
+    turn.start('t2');
+    turn.step(() =>
+      turn.h.onMessageAdded({
+        role: 'user',
+        content: 'Also check the tests',
+        timestamp: turn.timestamp(),
+      })
+    );
+    turn.finish('t2');
+    turn.start('t3');
+    turn.step(() =>
+      turn.h.onReconnectState({
+        generating: false,
+        pendingTools: [],
+        executingTools: ['t3'],
+        resumed: true,
+        reconnectAttempt: 1,
+      })
+    );
+    turn.finish('t3');
+
+    expect(turn.cards.size).toBe(1);
+    expect(turn.gaps()).toBe(0);
+    expect(turn.card()).toHaveTextContent('shell completed');
+
+    turn.reply('Everything is in order.');
+    turn.step(() => turn.h.onStepComplete());
+    expect(turn.card()).toBeNull();
+    const toolUi = turn.churn
+      .transient()
+      .filter(({ text }) => /Running|completed in|Ran command/.test(text));
+    // The card's own removal at the end of the turn.
+    expect(toolUi).toHaveLength(1);
+    turn.churn.disconnect();
+  });
+
+  it('claims no result for a tool that ended during a disconnect, and leaves with the turn', async () => {
+    const view = await renderView();
+    const turn = multiStepTurn(view.container);
+    const reconnect = (generating: boolean) =>
+      turn.step(() =>
+        turn.h.onReconnectState({
+          generating,
+          pendingTools: [],
+          executingTools: [],
+          resumed: false,
+          reconnectAttempt: 1,
+        })
+      );
+    // This tab sent the prompt, and will miss the step that ends its turn.
+    act(() => conversations$.get(ID)!.generationPrompt.set('2026-12-07T10:00:00Z'));
+    turn.start('t1');
+    reconnect(true);
+    expect(turn.card()).toHaveTextContent('shell ended');
+    expect(turn.card()).not.toHaveTextContent('completed');
+
+    reconnect(false);
+    expect(turn.card()).toBeNull();
+    turn.churn.disconnect();
+  });
+
+  it('asks the server when nothing follows a tool, so the turn cannot stay open', async () => {
+    const view = await renderView();
+    const turn = multiStepTurn(view.container);
+    client.refreshEventState.mockClear().mockResolvedValue(undefined);
+    turn.start('t1');
+    turn.finish('t1');
+    turn.reply('Next.');
+    turn.start('t2');
+    turn.finish('t2');
+    // A turn that goes on asks nothing.
+    expect(client.refreshEventState).not.toHaveBeenCalled();
+    turn.step(() => {}, 6000);
+    expect(client.refreshEventState).toHaveBeenCalledTimes(1);
+    turn.churn.disconnect();
+  });
+
+  it("does not carry one conversation's card into another", async () => {
+    const other = 'other-running';
+    initConversation(other);
+    conversations$.get(other)!.isWindowHydrated.set(true);
+    const view = await renderView();
+    const turn = multiStepTurn(view.container);
+    turn.start('t1');
+    turn.finish('t1');
+    expect(turn.card()).toHaveTextContent('echo t1');
+
+    act(() => conversations$.get(other)!.assign({ isGenerating: true, toolTurnOpen: true }));
+    view.rerender(<ConversationContent conversationId={other} />);
+    act(() => jest.advanceTimersByTime(FRAME_MS));
+    expect(turn.card()).toBeNull();
+    turn.churn.disconnect();
+  });
+});
+
+describe('a phone keyboard resizing the message viewport', () => {
+  // jsdom has no ResizeObserver: record each one so the test can fire it the way the
+  // browser does when the keyboard shrinks the viewport.
+  let observers: Array<{ callback: ResizeObserverCallback; targets: Element[] }> = [];
+  const originalResizeObserver = globalThis.ResizeObserver;
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    handlers = undefined;
+    observers = [];
+    globalThis.ResizeObserver = class {
+      private entry: { callback: ResizeObserverCallback; targets: Element[] };
+      constructor(callback: ResizeObserverCallback) {
+        this.entry = { callback, targets: [] };
+        observers.push(this.entry);
+      }
+      observe(target: Element) {
+        this.entry.targets.push(target);
+      }
+      unobserve() {}
+      disconnect() {
+        this.entry.targets = [];
+      }
+    } as unknown as typeof ResizeObserver;
+    conversations$.set(new Map());
+    initConversation(ID, {
+      id: ID,
+      name: 'Keyboard',
+      log: [
+        { role: 'user', content: 'hello', timestamp: '2026-12-25T10:00:00Z' },
+        { role: 'assistant', content: 'world', timestamp: '2026-12-25T10:00:01Z' },
+      ],
+      logfile: ID,
+      branches: {},
+      workspace: '.',
+    });
+    conversations$.get(ID)!.isWindowHydrated.set(true);
+  });
+
+  afterEach(() => {
+    globalThis.ResizeObserver = originalResizeObserver;
+    jest.useRealTimers();
+  });
+
+  async function openChat(scrollTop: number) {
+    const view = render(<ConversationContent conversationId={ID} />);
+    await waitFor(() => expect(handlers).toBeDefined());
+    act(() => jest.advanceTimersByTime(50));
+    const viewport = view.getByTestId('message-scroll-viewport');
+    const state = { scrollTop, clientHeight: 400 };
+    Object.defineProperties(viewport, {
+      scrollHeight: { configurable: true, get: () => 600 },
+      clientHeight: { configurable: true, get: () => state.clientHeight },
+      scrollTop: {
+        configurable: true,
+        get: () => state.scrollTop,
+        set: (value: number) => {
+          state.scrollTop = value;
+        },
+      },
+    });
+    const resizeViewport = (clientHeight: number) => {
+      state.clientHeight = clientHeight;
+      act(() => {
+        const entries = [{ target: viewport } as unknown as ResizeObserverEntry];
+        for (const o of observers) {
+          if (o.targets.includes(viewport)) o.callback(entries, {} as ResizeObserver);
+        }
+      });
+    };
+    resizeViewport(400); // the first measurement is the baseline
+    return { viewport, state, resizeViewport };
+  }
+
+  it('keeps the newest message above the keyboard for a reader following the chat', async () => {
+    // At the bottom (600 - 400 = 200); the keyboard halves the viewport.
+    const { state, resizeViewport } = await openChat(200);
+    resizeViewport(200);
+    expect(state.scrollTop).toBe(400); // 600 - 200: the new bottom
+  });
+
+  it('does not pull a reader who scrolled up to the bottom when the keyboard opens', async () => {
+    const { viewport, state, resizeViewport } = await openChat(200);
+    // The reader scrolls up; the scroll event aborts auto-scroll.
+    state.scrollTop = 50;
+    fireEvent.scroll(viewport);
+    resizeViewport(200);
+    expect(state.scrollTop).toBe(50);
   });
 });

@@ -48,6 +48,7 @@ Where to start
    tools
    commands
    automation
+   docker
    security
 
 .. toctree::

@@ -42,8 +42,9 @@ except ImportError:  # pragma: no cover - POSIX
 
 from .._providers import PROVIDERS
 from ..context.config import parse_context_budget as _parse_context_budget
-from ..util import path_with_tilde
-from ._plugins_migration import warn_legacy_empty_enabled
+from ..util import path_with_tilde, resolve_path
+from ._plugins_migration import note_generated_empty_enabled
+from .mcp_flags import InvalidConfigError, _validate_mcp_server_flags
 from .models import (
     ContextConfig,
     HooksConfig,
@@ -120,7 +121,7 @@ _encoding_unverified: set[str] = set()
 
 def _mark_encoding_unverified(path: str | Path) -> None:
     """Record that this file's text came from a codec that was guessed, not declared."""
-    _encoding_unverified.add(str(Path(path).resolve()))
+    _encoding_unverified.add(str(resolve_path(path)))
 
 
 def _group_grants_more_than_other(mode: int) -> bool:
@@ -155,7 +156,7 @@ def _back_up_before_reencoding(path: str | Path) -> None:
     way through leaves no `.orig` at all. A truncated one would be as destructive
     as none while reading as success to the next call.
     """
-    resolved = str(Path(path).resolve())
+    resolved = str(resolve_path(path))
     if resolved not in _encoding_unverified:
         return
     backup = Path(f"{path}.orig")
@@ -206,14 +207,6 @@ def _back_up_before_reencoding(path: str | Path) -> None:
         f"confirmed. The original bytes are saved at {backup} in case any "
         "non-ASCII values were misread."
     )
-
-
-class InvalidConfigError(ValueError, tomlkit.exceptions.TOMLKitError):
-    """A config file failed to parse or validate; the message names the file.
-
-    Subclasses both ValueError and TOMLKitError so existing handlers for either
-    (onboard recovery, ChatConfig.from_logdir, ...) keep working.
-    """
 
 
 def _read_config_text(path: str | Path) -> str:
@@ -380,7 +373,7 @@ def _strip_unknown_config_keys(path: str, keys: set[str]) -> None:
 def _doc_without_keys(path: str, keys: set[str]) -> TOMLDocument | None:
     """Return the config at ``path`` minus ``keys``, or None if nothing to write."""
     doc = _load_config_doc(path)
-    if str(Path(path).resolve()) in _encoding_unverified or getattr(
+    if str(resolve_path(path)) in _encoding_unverified or getattr(
         doc, "_providers_recovered", False
     ):
         # Cosmetic startup cleanup must not persist a guessed decoding or an
@@ -676,20 +669,6 @@ def _drop_malformed_config_env(config: dict, source: str | Path) -> None:
     env = config.get("env")
     if isinstance(env, dict):
         _drop_malformed_env_entries(env, source)
-
-
-def _validate_mcp_server_flags(config: dict, source: str | Path) -> None:
-    """Reject invalid activation flags before merge can discard an override."""
-    mcp = config.get("mcp")
-    servers = mcp.get("servers") if isinstance(mcp, dict) else None
-    if not isinstance(servers, list):
-        return
-    for server in servers:
-        if isinstance(server, dict) and "enabled" in server:
-            try:
-                _require_bool("mcp.servers.enabled", server["enabled"])
-            except ValueError as exc:
-                raise InvalidConfigError(f"Invalid config {source}: {exc}") from exc
 
 
 def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> UserConfig:
@@ -1013,8 +992,8 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
     _bools("context", context_data, ("enabled",))
     context = ContextConfig.from_dict(context_data)
 
-    # Parse [plugins] section (search paths + enabled allowlist)
-    warn_legacy_empty_enabled(config_file, layers)  # before pop(): may share the dict
+    # Parse [plugins] (search paths + enabled allowlist). pop() may change `layers`.
+    note_generated_empty_enabled(None, layers, has_runtime=runtime_doc is not None)
     plugins_data = config.pop("plugins", {})
     if not isinstance(plugins_data, dict):
         # Strict, unlike hooks/context: defaulting drops the allowlist.
@@ -1260,7 +1239,7 @@ def _config_write_lock(path: str | Path) -> Iterator[None]:
     config (e.g. a dotfiles symlink) shares it. Re-entrant within one thread;
     other threads and processes wait.
     """
-    target = Path(path).resolve()
+    target = resolve_path(path)
     held: set[str] = _held_config_locks.__dict__.setdefault("paths", set())
     if str(target) in held:
         yield
@@ -1285,7 +1264,7 @@ def _config_write_lock(path: str | Path) -> Iterator[None]:
             # read, so no lock can exist. Save unlocked rather than surfacing a
             # FileNotFoundError that names the lock file, not the config.
             logger.warning(
-                f"Cannot create lock file {lock_path}; saving {target.name} "
+                f"Cannot create lock file {lock_path}; using {target.name} "
                 "without cross-process serialization"
             )
             yield
@@ -1309,7 +1288,7 @@ def _config_write_lock(path: str | Path) -> Iterator[None]:
                     raise
                 logger.warning(
                     f"Could not take an exclusive lock on {lock_path} ({e}); "
-                    f"saving {target.name} without it"
+                    f"using {target.name} without it"
                 )
         elif msvcrt is not None:
             lock_file.seek(0)
@@ -1323,7 +1302,8 @@ def _config_write_lock(path: str | Path) -> Iterator[None]:
                     if e.errno not in (errno.EACCES, errno.EDEADLK):
                         raise
                 time.sleep(0.05)
-        held.add(str(target))
+        if locked or msvcrt is not None:
+            held.add(str(target))
         try:
             yield
         finally:
@@ -1414,7 +1394,7 @@ def _write_config_text(path: str | Path, text: str, *, exclusive: bool = False) 
     With ``exclusive``, the file is only created if absent; returns False (and
     writes nothing) when it already exists.
     """
-    target = Path(path).resolve()
+    target = resolve_path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     # A symlinked config.local.toml is private whatever its target is called.
     private = _is_private_config(Path(path)) or _is_private_config(target)
@@ -1546,7 +1526,7 @@ def _initial_config_data(path: str) -> dict[str, Any]:
     freeze users on old code defaults. The local override layer and a main
     config beneath a pre-existing runtime layer always start empty.
     """
-    if _is_private_config(Path(path)) or _is_private_config(Path(path).resolve()):
+    if _is_private_config(Path(path)) or _is_private_config(resolve_path(path)):
         return {}
     if get_user_config_runtime_path(path).exists():
         return {}
@@ -1584,7 +1564,7 @@ def _load_config_doc(path: str | None = None) -> tomlkit.TOMLDocument:
         # explicit user overrides (notably empty lists).
         toml = tomlkit.dumps(_initial_config_data(path))
         try:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
             created = _write_config_text(path, toml, exclusive=True)
         except OSError as e:
             # Read-only HOME / XDG_CONFIG_HOME that is a file: run with the
@@ -1908,10 +1888,8 @@ def _merge_config_data(
                     continue
                 server_name = local_server.get("name")
                 if server_name and server_name in main_servers_by_name:
-                    # Merge env vars from local into main server. A malformed
-                    # same-name override must not poison (and then drop) an
-                    # otherwise valid existing server — e.g. an unexpected
-                    # key in local config deleting a main entry.
+                    # Merge local env into the main server. A malformed override
+                    # must not drop a valid entry, or undo `enabled = false`.
                     main_server = main_servers_by_name[server_name]
                     candidate = dict(main_server)
                     local_env = local_server.get("env")
@@ -1935,6 +1913,8 @@ def _merge_config_data(
                             f"Skipping malformed override for MCP server "
                             f"{server_name!r}; keeping the existing entry"
                         )
+                        if local_server.get("enabled") is False:
+                            main_server["enabled"] = False
                         continue
                     main_server.clear()
                     main_server.update(candidate)

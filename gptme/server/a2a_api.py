@@ -286,11 +286,13 @@ def _create_task_conversation(task_id: str, user_text: str) -> ConversationSessi
     if _tools_unset(chat_config.tools):
         chat_config.tools = _default_conversation_tools()
 
+    from .api_v2 import _effective_model, _resolve_prompt_tool_format
+
     msgs = get_prompt(
         tools=list(get_toolchain(chat_config.tools, strict=False)),
         interactive=chat_config.interactive,
-        tool_format=chat_config.tool_format or "markdown",
-        model=chat_config.model,
+        tool_format=_resolve_prompt_tool_format(chat_config),
+        model=_effective_model(chat_config),
         prompt="full",
         workspace=chat_config.workspace,
         agent_path=chat_config.agent,
@@ -298,8 +300,8 @@ def _create_task_conversation(task_id: str, user_text: str) -> ConversationSessi
     )
     msgs.append(Message("user", user_text))
 
-    manager = LogManager.load(logdir=logdir, initial_msgs=msgs, create=True)
-    manager.write()
+    with LogManager.load(logdir=logdir, initial_msgs=msgs, create=True) as manager:
+        manager.write()
 
     # Omit chat.mcp unless the request set it; do not copy global MCP secrets
     # into the per-task config.toml (#5467).
@@ -314,6 +316,23 @@ def _create_task_conversation(task_id: str, user_text: str) -> ConversationSessi
         },
     )
     return session
+
+
+def _refuse_unrunnable_config(task_id: str) -> None:
+    """Refuse a resume whose saved config step() would refuse.
+
+    Checked before the message is appended and the failure sentinel cleared,
+    so the refusal leaves no unanswered turn behind and a retry after the
+    config is repaired does not send the message twice.
+    """
+    chat_config = ChatConfig.load_or_create(get_logs_dir() / task_id)
+    if chat_config._degraded is True or chat_config._logdir is None:
+        raise A2AError(
+            JSONRPC_INTERNAL_ERROR,
+            "Chat config is degraded or unreadable; repair config.toml before continuing",
+            reason="CONFIG_INVALID",
+            metadata={"taskId": task_id},
+        )
 
 
 def _append_task_message(task_id: str, user_text: str) -> ConversationSession:
@@ -414,7 +433,8 @@ def _write_origin_marker(task_id: str) -> None:
                     "peer_grant_id": _request_peer(),
                     "ts": datetime.now(tz=timezone.utc).isoformat(),
                 }
-            )
+            ),
+            encoding="utf-8",
         )
     except OSError:
         logger.exception("Failed to write A2A origin marker for %s", task_id)
@@ -465,7 +485,8 @@ def _write_failure_sentinel(task_id: str, error: BaseException) -> None:
                     "error": str(error),
                     "ts": datetime.now(tz=timezone.utc).isoformat(),
                 }
-            )
+            ),
+            encoding="utf-8",
         )
     except OSError:
         logger.exception("Failed to write A2A failure sentinel for %s", task_id)
@@ -474,7 +495,7 @@ def _write_failure_sentinel(task_id: str, error: BaseException) -> None:
 def _read_failure_sentinel(task_id: str) -> dict[str, Any] | None:
     path = _failure_sentinel_path(task_id)
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
     except (OSError, json.JSONDecodeError):
@@ -836,6 +857,8 @@ def _handle_send_message(params: dict[str, Any]) -> dict[str, Any]:
                 # boundary, or starts a new step for it when the turn ends.
                 _clear_failure_sentinel(task_id)
                 return {"task": _task_from_conversation(task_id)}
+            if resume:
+                _refuse_unrunnable_config(task_id)
             session = (
                 _append_task_message(task_id, user_text)
                 if resume

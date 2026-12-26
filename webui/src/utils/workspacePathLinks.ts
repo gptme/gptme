@@ -63,7 +63,7 @@ export function toWorkspacePath(path: string, roots: string[]): WorkspacePath | 
 
 type Candidate =
   | { kind: 'code'; node: HTMLElement; path: string }
-  | { kind: 'text'; node: Text; start: number; end: number; path: string };
+  | { kind: 'text'; run: Text[]; start: number; end: number; path: string };
 
 // Fenced blocks, existing links, and everything React renders into the message.
 const SKIP =
@@ -76,19 +76,23 @@ const isToolBlock = (el: Element) =>
 function collect(el: Element, found: Candidate[]): void {
   for (let child = el.firstChild; child; child = child.nextSibling) {
     if (child instanceof Text) {
-      // Streaming appends one text node per chunk, which can split a path.
+      // Streaming appends one text node per chunk, which can split a path. Read
+      // the run as one text, but join its nodes only where a link goes in, so
+      // the DOM of a finished message without links stays as it is.
+      const run: Text[] = [child];
       while (child.nextSibling instanceof Text) {
-        child.appendData(child.nextSibling.data);
-        child.nextSibling.remove();
+        child = child.nextSibling;
+        run.push(child as Text);
       }
-      for (const match of child.data.matchAll(/\S+/g)) {
+      const text = run.map((node) => node.data).join('');
+      for (const match of text.matchAll(/\S+/g)) {
         const lead = /^[("'[]*/.exec(match[0])![0].length;
         const token = match[0].slice(lead).replace(/[)\]"'.,;:!?…]+$/, '');
         const path = parsePathToken(token, false);
         if (!path) continue;
         const start = match.index + lead;
         const end = start + token.length;
-        found.push({ kind: 'text', node: child, start, end, path });
+        found.push({ kind: 'text', run, start, end, path });
       }
     } else if (child instanceof HTMLElement && !child.matches(SKIP) && !isToolBlock(child)) {
       if (child.tagName === 'CODE') {
@@ -160,13 +164,19 @@ export async function linkWorkspacePaths(
 
   // Last to first, so splitting a text node keeps the earlier offsets valid.
   for (const { candidate, target } of located.reverse()) {
-    if (!files.get(target.dir)?.has(target.name) || !root.contains(candidate.node)) continue;
+    const node = candidate.kind === 'code' ? candidate.node : candidate.run[0];
+    if (!files.get(target.dir)?.has(target.name) || !root.contains(node)) continue;
     const link = createLink(target, onOpen);
     if (candidate.kind === 'code') {
       candidate.node.replaceWith(link);
       link.append(candidate.node);
     } else {
-      const text = candidate.node.splitText(candidate.start);
+      // Candidates of one run share the array, so it is joined only once.
+      for (const rest of candidate.run.splice(1)) {
+        candidate.run[0].appendData(rest.data);
+        rest.remove();
+      }
+      const text = candidate.run[0].splitText(candidate.start);
       text.splitText(candidate.end - candidate.start);
       text.replaceWith(link);
       link.append(text);

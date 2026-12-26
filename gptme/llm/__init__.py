@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from rich import print as rprint
+from rich.highlighter import ReprHighlighter
 from rich.text import Text
 
 from ..config import Config, get_config
@@ -25,7 +26,13 @@ from ..message import (
 from ..telemetry import trace_function
 from ..tools import ToolSpec, ToolUse, get_tool_format
 from ..util import console
+from ..util.terminal import reply_line_done, reply_wrote, strip_escape_sequences
 from ..util.tool_display import ToolCallDisplay, ToolCodeDisplay
+from ..util.unrun_results import (
+    REMOVED_MARKER,
+    cut_invented_result,
+    cut_while_streaming,
+)
 from .models import (
     MODELS,
     PROVIDERS_OPENAI,
@@ -65,15 +72,21 @@ def _may_complete_tooluse(output: str, char: str) -> bool:
     """Cheap pre-check before re-parsing the whole reply for a runnable tool use.
 
     In markdown format a streamed tool call can only become complete when a
-    fence line or a blank line has just been finished, so re-parsing the whole
-    reply on every other newline (quadratic in line count) is wasted work.
-    Other formats are always checked.
+    fence line has just been finished, or when a blank line follows a fence
+    line (a block may need that blank line to be confirmed). Re-parsing the
+    whole reply on every other newline (quadratic in line count) is wasted
+    work. Other formats are always checked.
     """
     if char != "\n" or get_tool_format() != "markdown":
         return True
     end = len(output) - 1  # index of the newline just appended
-    last = output[output.rfind("\n", 0, end) + 1 : end].lstrip()
-    return not last or last.startswith(("```", "~~~"))
+    last = output[output.rfind("\n", 0, end) + 1 : end].rstrip()
+    if not last.strip():
+        # Blank line: it can only confirm a fence line, past any earlier blanks.
+        body = output.rstrip()
+        last = body[body.rfind("\n") + 1 :]
+    # The parser also ends a line at a lone "\r", so that line may hold a fence.
+    return "\r" in last or last.lstrip().startswith("```")
 
 
 def _drain_toolbreak_stream(stream: "_StreamWithMetadata") -> None:
@@ -115,11 +128,11 @@ PROVIDER_DEFAULT_MODELS: dict[str, str] = {
     "requesty": "requesty/openai/gpt-4o-mini",
     "opencode-go": "opencode-go/deepseek-v4.1-flash",
     "gemini": "gemini/gemini-4-hydrogen",
-    "groq": "groq/llama-3.3-70b-versatile",
-    "xai": "xai/grok-3-mini",
+    "groq": "groq/openai/gpt-oss-120b",
+    "xai": "xai/grok-4.3",
     "grok-subscription": "grok-subscription/grok-4.6",
-    "deepseek": "deepseek/deepseek-v4-flash",
-    "moonshot": "moonshot/kimi-k2.6",
+    "deepseek": "deepseek/deepseek-flash",
+    "moonshot": "moonshot/kimi-k3.1-pro",
 }
 
 # Mapping from provider name to the environment variable that holds its API key.
@@ -232,6 +245,21 @@ def init_llm(provider: Provider):
             init_openai(provider, config)
     else:
         logger.debug(f"Provider {provider} already initialized or unknown")
+
+
+def rebuild_client(provider: Provider) -> None:
+    """Build the client of a provider with an API key anew, after its key changed.
+
+    ``init_llm`` keeps an existing client, and with it the old key.
+    """
+    if provider == "anthropic":
+        from .llm_anthropic import init as init_anthropic
+
+        init_anthropic(get_config())
+    else:
+        from .llm_openai import init as init_openai
+
+        init_openai(provider, get_config())
 
 
 def _get_agent_name(config: Config) -> str | None:
@@ -365,7 +393,12 @@ _LLM_CHUNK_HOOK_EMITTED_ATTR = "_gptme_generation_chunk_hook_emitted"
 
 
 _CONTEXT_LENGTH_ERROR_CODES = frozenset(
-    {"context_length_exceeded", "context_window_exceeded", "request_too_large"}
+    {
+        "context_length_exceeded",
+        "context_window_exceeded",
+        "request_too_large",
+        "exceed_context_size_error",  # llama.cpp
+    }
 )
 _CONTEXT_LENGTH_ERROR_PHRASES = (
     "maximum context length",
@@ -374,6 +407,19 @@ _CONTEXT_LENGTH_ERROR_PHRASES = (
     "prompt is too long for the model",
     "input is too long for the model",
     "too many input tokens",
+    "exceeds the available context size",  # llama.cpp
+    "greater than the context length",  # LM Studio
+    "exceeded max context length",  # Ollama
+    "longer than the maximum model length",  # vLLM
+    "longer than the model's context length",  # Together AI
+    "exceeds the context window",  # OpenAI
+    "exceeds the maximum number of tokens allowed",  # Gemini
+    "maximum prompt length is",  # xAI
+    "reduce the length of the messages",  # Groq
+    "input is too long for requested model",  # Amazon Bedrock
+    "exceeded model token limit",  # Kimi
+    "context window exceeds limit",  # MiniMax
+    "prompt exceeds max length",  # Z.ai
 )
 # Anthropic's overflow message: "prompt is too long: 208310 tokens > 200000 maximum".
 # Matched on the token counts so "prompt is too long: maximum field length ..."
@@ -395,6 +441,9 @@ def mark_llm_reply_origin(
     as a recoverable LLM outage. ``output_emitted`` distinguishes atomic
     request failures from streaming failures that already reached a consumer.
     """
+    from .recovery import restore_provider_reason  # fmt: skip
+
+    restore_provider_reason(exc)
     setattr(exc, _LLM_REPLY_ORIGIN_ATTR, True)
     setattr(exc, _LLM_REPLY_OUTPUT_EMITTED_ATTR, output_emitted)
     setattr(
@@ -488,6 +537,7 @@ def reply(
         )
     )
 
+    from .credential_errors import tag_provider
     from .recovery import check_generation_gate, recover_generation
 
     # Hooks can be slow: let the caller abort (e.g. on Stop) before any request.
@@ -514,20 +564,24 @@ def reply(
     # The strict request allowance surrounds all attempts, not each replay.
     # Hooks above run once; only provider work below is replayed.
     with request_limits(model, max_input_bytes, max_provider_requests):
-        return recover_generation(
-            lambda: _reply_after_hooks(
-                generation_msgs,
-                model,
-                stream,
-                tools,
-                output_schema,
-                on_token,
-                on_thinking,
-                max_tokens,
-                temperature,
-                top_p,
+        try:
+            return recover_generation(
+                lambda: _reply_after_hooks(
+                    generation_msgs,
+                    model,
+                    stream,
+                    tools,
+                    output_schema,
+                    on_token,
+                    on_thinking,
+                    max_tokens,
+                    temperature,
+                    top_p,
+                )
             )
-        )
+        except Exception as e:
+            tag_provider(e, model)
+            raise
 
 
 def _reply_after_hooks(
@@ -587,14 +641,31 @@ def _reply_after_hooks(
     except Exception as exc:
         mark_llm_reply_origin(exc)
         raise
+    if (cut := cut_invented_result(response, generation_msgs)) is not None:
+        response = cut
+        metadata = cast(
+            MessageMetadata, {**(metadata or {}), "invented_result_removed": True}
+        )
     if not json_mode and not is_output_quiet():
         rprint(" " * shutil.get_terminal_size().columns, end="\r")
         rprint(f"{prompt_assistant(agent_name)}: ", end="")
         display = ToolCallDisplay()
         for part in display.feed(response):
-            rprint(part.render() if isinstance(part, ToolCodeDisplay) else part, end="")
+            _print_reply_part(part)
         rprint(Text(display.finish()))
     return Message("assistant", response, metadata=metadata)
+
+
+def _print_reply_part(part: str | Text | ToolCodeDisplay) -> None:
+    """Print a piece of a model reply as it is.
+
+    Reply text is not Rich markup: ``list[int]`` would lose its brackets, ``:bug:``
+    would become an emoji, and ``[/x]`` would raise MarkupError and end the session.
+    """
+    rprint(
+        part.render() if isinstance(part, ToolCodeDisplay) else ReprHighlighter()(part),
+        end="",
+    )
 
 
 def get_provider_from_model(model: str) -> Provider:
@@ -993,6 +1064,8 @@ def _reply_stream(
     emit_active = on_token is not None or _chunk_hooks_active
 
     chunk_hook_emitted = False
+    # Set when the reply was cut where the model wrote a tool result itself.
+    invented = False
 
     def _emit_chunk(text: str) -> None:
         nonlocal chunk_hook_emitted
@@ -1035,7 +1108,38 @@ def _reply_stream(
 
     def _display_normal(text: str) -> None:
         for part in tool_display.feed(text):
-            rprint(part.render() if isinstance(part, ToolCodeDisplay) else part, end="")
+            _print_reply_part(part)
+            if isinstance(part, ToolCodeDisplay):
+                reply_line_done()  # renders whole lines
+            else:
+                reply_wrote(str(part))
+
+    def _flush_normal(keep_fence_prefix: bool = False) -> None:
+        """Show buffered normal chars, optionally holding back a fence prefix.
+
+        A line of backticks may still turn out to be the fence of a tool result
+        the model is writing itself. Showing it before the cut is decided would
+        leave it on screen, so a chunk boundary waits for the next char.
+        """
+        text = "".join(normal_display_buffer)
+        line = text[text.rfind("\n") + 1 :]
+        # All backticks, or a fence that has started: it may still be a result.
+        if (
+            keep_fence_prefix
+            and line
+            and (not line.strip("`") or line.startswith("```"))
+        ):
+            normal_display_buffer[:] = list(line)
+            text = text[: -len(line)]
+            if not text:
+                return
+        else:
+            normal_display_buffer.clear()
+        _display_normal(text)
+
+    def _display_thinking(text: str) -> None:
+        # Strip the whole line: a sequence spans several characters.
+        rprint(Text(strip_escape_sequences(text), style="dim"), end="")
 
     # Creation can itself send a request (plugin/non-generator adapters).
     try:
@@ -1067,6 +1171,21 @@ def _reply_stream(
                 if display_enabled:
                     rprint(f"{prompt_assistant(agent_name)}: \n", end="")
 
+            # The model may start writing a tool result itself: stop before the
+            # fence that opens it is shown or emitted (gptme/gptme#6520). A
+            # header line above it is out by then; holding every line back until
+            # the next one would delay all streaming.
+            if (
+                char == "\n"
+                and (cut := cut_while_streaming(output + char, messages)) is not None
+            ):
+                output, invented = cut, True
+                normal_display_buffer.clear()
+                line_buffer.clear()
+                think_display_buffer.clear()
+                _drain_toolbreak_stream(stream)
+                break
+
             # Capture thinking state before the tag-detection update below so
             # we can tell whether a transition happened at this newline.
             prev_thinking = are_thinking
@@ -1089,7 +1208,7 @@ def _reply_stream(
                     normal_display_buffer.clear()
                     # Print styled version
                     if display_enabled:
-                        rprint(f"[dim]{last_line}[/dim]", end="")
+                        rprint(Text(last_line, style="dim"), end="")
                     are_thinking = True
                     if on_thinking is not None:
                         on_thinking(True)
@@ -1099,7 +1218,7 @@ def _reply_stream(
                     # no print_clear needed.
                     think_display_buffer.clear()
                     if display_enabled:
-                        rprint(f"[dim]{last_line}[/dim]", end="")
+                        rprint(Text(last_line, style="dim"), end="")
                     are_thinking = False
                     if on_thinking is not None:
                         on_thinking(False)
@@ -1138,7 +1257,7 @@ def _reply_stream(
                         normal_display_buffer.clear()
                     if think_display_buffer:
                         # Emit the entire buffered line dimly in one shot.
-                        rprint(f"[dim]{''.join(think_display_buffer)}[/dim]", end="")
+                        _display_thinking("".join(think_display_buffer))
                         think_display_buffer.clear()
                     _display_normal(char)
             else:
@@ -1201,8 +1320,7 @@ def _reply_stream(
             # of bursty terminal rendering (per-char syscall overhead).
             if _is_chunk_end and display_enabled:
                 if normal_display_buffer:
-                    _display_normal("".join(normal_display_buffer))
-                    normal_display_buffer.clear()
+                    _flush_normal(keep_fence_prefix=True)
                 sys.stdout.flush()
 
             # Trigger tool detection at cheap format-specific breakpoints.
@@ -1237,11 +1355,18 @@ def _reply_stream(
             _display_normal("".join(normal_display_buffer))
             normal_display_buffer.clear()
         if display_enabled and think_display_buffer:
-            rprint(f"[dim]{''.join(think_display_buffer)}[/dim]", end="")
+            _display_thinking("".join(think_display_buffer))
             think_display_buffer.clear()
         if emit_active and line_buffer and not are_thinking:
             _emit_chunk("".join(line_buffer))
             line_buffer.clear()
+        if not invented and (cut := cut_invented_result(output, messages)) is not None:
+            output, invented = cut, True
+        if invented:
+            if display_enabled:
+                rprint(Text(f"\n{REMOVED_MARKER}"), end="")
+            if on_token is not None:
+                on_token(f"\n{REMOVED_MARKER}")
 
     except Exception as exc:
         setattr(exc, _LLM_CHUNK_HOOK_EMITTED_ATTR, chunk_hook_emitted)
@@ -1252,12 +1377,18 @@ def _reply_stream(
             bool(output) and (display_enabled or emit_active),
         )
         raise
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as interrupt:
+        from .partial_reply import attach_partial_reply, partial_reply
         from .recovery import recovery_active
 
-        # Shared replay is atomic: cancellation never commits a partial Message.
+        # Shared replay is atomic: cancellation never returns a partial Message.
+        # The interrupt carries it instead, for the owner of the log to save.
         # Preserve legacy interruption behavior for direct stream callers.
         if recovery_active():
+            attach_partial_reply(
+                interrupt,
+                partial_reply(output, get_tool_format(), stream.metadata),
+            )
             raise
         # Flush any chars buffered since the last chunk boundary so the terminal
         # shows everything received before the interrupt.
@@ -1299,6 +1430,7 @@ def _reply_stream(
             if pending := tool_display.finish():
                 rprint(Text(pending), end="")
         print_clear()
+        reply_line_done()
         if first_token_time:
             end_time = time.time()
             gen_time = max(
@@ -1343,7 +1475,12 @@ def _reply_stream(
         )
         raise err
 
-    return Message("assistant", output, metadata=stream.metadata)
+    metadata = stream.metadata
+    if invented:
+        metadata = cast(
+            MessageMetadata, {**(metadata or {}), "invented_result_removed": True}
+        )
+    return Message("assistant", output, metadata=metadata)
 
 
 @trace_function(name="llm.summarize", attributes={"component": "llm"})
@@ -1514,6 +1651,8 @@ def get_model_from_api_key(api_key: str) -> tuple[str, Provider, str] | None:
         return api_key, "openai", "OPENAI_API_KEY"
     if api_key.startswith(("AIza", "AQ.")):
         return api_key, "gemini", "GEMINI_API_KEY"
+    if api_key.startswith("gsk_"):
+        return api_key, "groq", "GROQ_API_KEY"
 
     return None
 

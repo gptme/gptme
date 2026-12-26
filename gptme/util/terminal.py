@@ -1,11 +1,12 @@
 """Utilities for terminal manipulation."""
 
 import importlib
+import itertools
 import os
 import re
 import sys
 from contextlib import contextmanager
-from typing import Any
+from typing import IO, Any
 
 # Platform-specific imports for stdin flushing
 try:
@@ -37,6 +38,16 @@ _CSI_SEQUENCE = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]")
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0e-\x1f\x7f-\x9f]")
 
 
+def set_env_hint(name: str, value: str) -> str:
+    """The command that sets an environment variable in the user's shell.
+
+    Windows terminals open PowerShell, which rejects ``export``.
+    """
+    if os.name == "nt":
+        return f"$env:{name} = '{value}'"
+    return f"export {name}='{value}'"
+
+
 def strip_csi_sequences(text: str) -> str:
     """Remove CSI sequences: the cursor moves, line erases and colour codes.
 
@@ -47,14 +58,121 @@ def strip_csi_sequences(text: str) -> str:
     return _CSI_SEQUENCE.sub("", text)
 
 
+def strip_escape_sequences(text: str) -> str:
+    """Remove CSI sequences and all other control characters but whitespace.
+
+    Carriage returns are kept. No escape byte survives, so nothing in the result
+    can start a terminal sequence.
+    """
+    return _CONTROL_CHARS.sub("", strip_csi_sequences(text))
+
+
+# Fewer repaints than this are left alone.
+_PROGRESS_MIN_FRAMES = 5
+# What a repaint shows and a data row rarely does. A bare percentage or two
+# timestamps are not enough: CSV rows and log lines have those too. Each repeat
+# that could rescan a long run is bounded or anchored.
+_CURL_TIME = r"[\d-]{1,3}:[\d-]{2}:[\d-]{2}"  # `--:--:--` while unknown
+_PROGRESS_MARK = re.compile(
+    r"\d ?%(?:\|| *\[| \(\d{1,12}/\d{1,12}\))"  # tqdm `41%|`, wget `41% [`, git
+    r"|[\]━╸╺] +\d{1,3}(?:\.\d)?%"  # `[=>  ] 41%`, rich
+    r"|\A[#=O -]*\d{1,3}\.\d%\s*\Z"  # curl -#
+    rf"|(?:{_CURL_TIME} +){{2}}{_CURL_TIME}"  # curl's three time columns
+)
+
+
+def collapse_progress(text: str) -> str:
+    """Keep the last repaint of a progress line (``\\r 41%\\r 42%...``).
+
+    A terminal shows only that one, but captured output holds all of them: a
+    minute of `tqdm` is thousands. Frames are only dropped in a run that has the
+    same letters throughout, so a message printed between two repaints stays, and
+    only if they show progress, so the rows of a file with bare ``\\r`` stay too.
+    """
+    if text.count("\r") < _PROGRESS_MIN_FRAMES:
+        return text
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        if line.count("\r") < _PROGRESS_MIN_FRAMES:
+            continue
+        end = "\r" if line.endswith("\r") else ""
+        frames = [f for f in line.split("\r") if f.strip()]
+        kept: list[str] = []
+        for _, group in itertools.groupby(
+            frames, key=lambda f: "".join(filter(str.isalpha, f))
+        ):
+            run = list(group)
+            if len(run) >= _PROGRESS_MIN_FRAMES and all(
+                map(_PROGRESS_MARK.search, run)
+            ):
+                run = [f"[{len(run) - 1} progress updates omitted] {run[-1].strip()}"]
+            kept.extend(run)
+        if len(kept) < len(frames):  # otherwise keep the line byte for byte
+            lines[i] = "\r".join(kept) + end
+    return "\n".join(lines)
+
+
 def strip_terminal_controls(text: str) -> str:
     """Remove terminal control sequences from untrusted text.
 
     A lone carriage return becomes a newline so text cannot overwrite the line
     it is printed on.
     """
-    text = _CONTROL_CHARS.sub("", strip_csi_sequences(text))
+    text = strip_escape_sequences(text)
     return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def show_terminal_controls(text: str) -> str:
+    """Write control characters as visible escapes such as ``\\x1b``.
+
+    For text the user is asked to approve: printing them could redraw the prompt,
+    and removing them would hide a part of what runs. The characters that change
+    the reading direction show a command in another order than it runs.
+    """
+    text = _DIRECTION_CONTROL.sub(lambda m: f"\\u{ord(m[0]):04x}", text)
+    return _HIDDEN_CONTROL.sub(
+        lambda m: f"\\x{ord(m[0]):02x}", text.replace("\r\n", "\n")
+    )
+
+
+def drop_control_characters(text: str) -> str:
+    """Remove every control character but tab and newline."""
+    return _HIDDEN_CONTROL.sub("", text)
+
+
+_HIDDEN_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+_DIRECTION_CONTROL = re.compile(r"[\u202a-\u202e\u2066-\u2069]")
+
+
+# Sequences a live echo keeps: colours and erase-in-line (progress lines).
+_ECHO_SAFE_CSI = re.compile(r"\x1b\[[0-9;:]*[mK]")
+_ESCAPE_OR_CONTROL = re.compile(f"{_CSI_SEQUENCE.pattern}|{_CONTROL_CHARS.pattern}")
+# A chunk may end inside a sequence. Real ones are short, so the bound only
+# stops a never-ending parameter list from being held back forever.
+_INCOMPLETE_ESCAPE = re.compile(r"(?:\x1b|(?:\x1b\[|\x9b)[0-?]{0,64}[ -/]{0,8})\Z")
+
+
+class LiveEchoFilter:
+    """Filter command output that is echoed to the terminal as it arrives.
+
+    Colours, erase-in-line and carriage returns pass, so progress output still
+    renders on its own line. Every other control sequence is removed. The filter
+    holds back an escape sequence split across chunks until it is complete; use
+    one instance per stream and command.
+    """
+
+    def __init__(self) -> None:
+        self._pending = ""
+
+    def feed(self, text: str) -> str:
+        """Return the part of the stream that can be printed now."""
+        text = self._pending + text
+        incomplete = _INCOMPLETE_ESCAPE.search(text)
+        cut = incomplete.start() if incomplete else len(text)
+        self._pending = text[cut:]
+        return _ESCAPE_OR_CONTROL.sub(
+            lambda m: m[0] if _ECHO_SAFE_CSI.fullmatch(m[0]) else "", text[:cut]
+        )
 
 
 # Global state for conversation name
@@ -155,3 +273,43 @@ def title_sequence(title: str) -> str:
     """
     safe = "".join(c for c in title if c.isprintable())
     return f"\033]0;{safe}\007"
+
+
+# Whether the last write of a streamed reply left a line unfinished on stdout.
+_reply_line_unfinished = False
+
+
+def reply_wrote(text: str) -> None:
+    """Note reply text that was just written to stdout."""
+    global _reply_line_unfinished
+    if text:
+        _reply_line_unfinished = not text.endswith("\n")
+
+
+def reply_line_done() -> None:
+    """Note that the cursor is back at the start of a line."""
+    global _reply_line_unfinished
+    _reply_line_unfinished = False
+
+
+def end_reply_line(log_file: IO[str]) -> None:
+    """End an unfinished reply line before a log record is written to ``log_file``.
+
+    Does nothing when the log goes elsewhere (``2>log``, another terminal): the
+    reply on stdout must not gain a line break that the model did not send.
+    """
+    if _reply_line_unfinished and _same_output(sys.stdout, log_file):
+        sys.stdout.write("\n")
+        sys.stdout.flush()
+        reply_line_done()
+
+
+def _same_output(a: IO[str], b: IO[str]) -> bool:
+    if a is b:
+        return True
+    try:
+        if os.name == "nt" and a.isatty() and b.isatty():
+            return True  # one console per process, and its handles don't compare
+        return os.path.sameopenfile(a.fileno(), b.fileno())
+    except (OSError, ValueError, AttributeError):
+        return False

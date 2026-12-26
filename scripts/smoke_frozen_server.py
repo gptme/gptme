@@ -145,7 +145,7 @@ def run_server(binary: Path, timeout: float) -> tuple[bool, str, str | None]:
     port = free_port()
     with (
         tempfile.TemporaryDirectory() as home,
-        tempfile.NamedTemporaryFile("w+", suffix=".log") as log,
+        tempfile.NamedTemporaryFile("w+", encoding="utf-8", suffix=".log") as log,
     ):
         planted_id = _plant_test_trajectory(Path(home))
         token = "smoke-test-token"

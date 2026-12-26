@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { observable } from '@legendapp/state';
+import { takeCloudSignInStarted } from '@/utils/cloudSignIn';
 import { SetupWizard } from '../SetupWizard';
 import { SettingsProvider } from '@/contexts/SettingsContext';
 import { setupWizard$ } from '@/stores/setupWizard';
@@ -320,7 +321,7 @@ describe('SetupWizard', () => {
       ok: false,
       status: 401,
       reason: 'http_error',
-      url: `${window.location.origin}/api/v2/conversations?limit=1`,
+      url: `${window.location.origin}/api/v2/user`,
     });
     mockConnect.mockImplementationOnce(async () => {
       lastConnectionResult$.set({
@@ -1227,7 +1228,8 @@ describe('SetupWizard', () => {
     expect(
       screen.queryByRole('heading', { name: /configure a provider/i })
     ).not.toBeInTheDocument();
-    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const statusChecks = mockFetch.mock.calls.filter(([url]) => String(url).endsWith('/api/v2'));
+    expect(statusChecks).toHaveLength(1);
   });
 
   it('supports cloud setup on remote-only tauri builds', async () => {
@@ -1268,6 +1270,12 @@ describe('SetupWizard', () => {
     );
     expect(mockOpen).not.toHaveBeenCalled();
     expect(screen.getByText(/waiting for sign-in to complete/i)).toBeInTheDocument();
+    // Lets the returning auth code connect without a confirmation prompt.
+    expect(takeCloudSignInStarted()).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: /sign in to gptme.ai/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^back$/i }));
+    expect(takeCloudSignInStarted()).toBe(false);
   });
 
   it('surfaces a recoverable error when the tauri opener plugin fails', async () => {
@@ -1371,6 +1379,32 @@ describe('SetupWizard', () => {
     });
   });
 
+  it('names no particular agent in the remote-only setup copy', () => {
+    mockIsTauriEnvironment.mockReturnValue(true);
+    mockUseTauriServerStatus.mockReturnValue({
+      isLoading: false,
+      managesLocalServer: false,
+      serverStatus: {
+        running: false,
+        port: 5700,
+        port_available: false,
+        manages_local_server: false,
+      },
+    });
+
+    render(
+      <SettingsProvider>
+        <SetupWizard />
+      </SettingsProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /get started/i }));
+    expect(document.body.textContent).not.toMatch(/\bBob\b/);
+    fireEvent.click(screen.getByRole('button', { name: /remote server/i }));
+    expect(document.body.textContent).not.toMatch(/\bBob\b/);
+    expect(screen.getByPlaceholderText('https://gptme.example.com')).toBeInTheDocument();
+  });
+
   it('connects to a remote server during tauri mobile setup', async () => {
     mockIsTauriEnvironment.mockReturnValue(true);
     mockUseTauriServerStatus.mockReturnValue({
@@ -1393,17 +1427,17 @@ describe('SetupWizard', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /get started/i }));
     fireEvent.click(screen.getByRole('button', { name: /remote server/i }));
-    fireEvent.change(screen.getByPlaceholderText('https://bob.example.com'), {
-      target: { value: 'https://bob.example.com/' },
+    fireEvent.change(screen.getByPlaceholderText('https://gptme.example.com'), {
+      target: { value: 'https://gptme.example.com/' },
     });
-    fireEvent.change(screen.getByPlaceholderText('Optional API token'), {
+    fireEvent.change(screen.getByPlaceholderText('API token'), {
       target: { value: 'secret-token' },
     });
     fireEvent.click(screen.getByRole('button', { name: /connect/i }));
 
     await waitFor(() => {
       expect(mockConnect).toHaveBeenCalledWith({
-        baseUrl: 'https://bob.example.com',
+        baseUrl: 'https://gptme.example.com',
         authToken: 'secret-token',
         useAuthToken: true,
       });
@@ -1432,13 +1466,13 @@ describe('SetupWizard', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /get started/i }));
     fireEvent.click(screen.getByRole('button', { name: /remote server/i }));
-    const urlInput = screen.getByPlaceholderText('https://bob.example.com');
-    fireEvent.change(urlInput, { target: { value: 'https://bob.example.com/' } });
+    const urlInput = screen.getByPlaceholderText('https://gptme.example.com');
+    fireEvent.change(urlInput, { target: { value: 'https://gptme.example.com/' } });
     fireEvent.keyDown(urlInput, { key: 'Enter' });
 
     await waitFor(() => {
       expect(mockConnect).toHaveBeenCalledWith({
-        baseUrl: 'https://bob.example.com',
+        baseUrl: 'https://gptme.example.com',
         authToken: null,
         useAuthToken: false,
       });
@@ -1662,6 +1696,90 @@ describe('SetupWizard', () => {
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: /you're all set/i })).toBeInTheDocument();
     });
+  });
+
+  it.each([
+    { name: 'finishes when the server uses the key at once', configured: true, restart: false },
+    { name: 'asks for a restart when an older server does not', configured: false, restart: false },
+    { name: 'asks for a restart when the server says so', configured: true, restart: true },
+  ])('saves an API key from the browser and $name', async ({ configured, restart }) => {
+    let saved = false;
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url.endsWith('/api/v2/user/api-key')) saved = true;
+      return {
+        ok: true,
+        status: 200,
+        json: async () =>
+          url.endsWith('/api/v2/models')
+            ? { models: [], recommended: [] }
+            : {
+                status: 'ok',
+                provider_configured: saved && configured,
+                restart_required: restart,
+              },
+      };
+    });
+    isConnected$.set(true);
+    setupWizard$.step.set('provider');
+    setupWizard$.open.set(true);
+    render(
+      <SettingsProvider>
+        <SetupWizard />
+      </SettingsProvider>
+    );
+
+    fireEvent.change(await screen.findByLabelText(/api key/i), {
+      target: { value: 'sk-ant-test-key' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^save api key$/i }));
+
+    if (configured && !restart) {
+      expect(await screen.findByRole('heading', { name: /you're all set/i })).toBeInTheDocument();
+    } else {
+      expect(await screen.findByText(/restart gptme-server/i)).toBeInTheDocument();
+    }
+    expect(saved).toBe(true);
+    expect(mockInvokeTauri).not.toHaveBeenCalled();
+  });
+
+  it('does not ask for a restart when the check after saving gets no answer', async () => {
+    let saved = false;
+    let answers = false;
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url.endsWith('/api/v2/user/api-key')) {
+        saved = true;
+      } else if (saved && !answers && !url.endsWith('/api/v2/models')) {
+        throw new TypeError('Failed to fetch');
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () =>
+          url.endsWith('/api/v2/models')
+            ? { models: [], recommended: [] }
+            : { status: 'ok', provider_configured: saved, restart_required: false },
+      };
+    });
+    isConnected$.set(true);
+    setupWizard$.step.set('provider');
+    setupWizard$.open.set(true);
+    render(
+      <SettingsProvider>
+        <SetupWizard />
+      </SettingsProvider>
+    );
+
+    fireEvent.change(await screen.findByLabelText(/api key/i), {
+      target: { value: 'sk-ant-test-key' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^save api key$/i }));
+
+    expect(await screen.findByText(/did not answer the check/i)).toBeInTheDocument();
+    expect(screen.queryByText(/restart gptme-server/i)).not.toBeInTheDocument();
+
+    answers = true;
+    fireEvent.click(screen.getByRole('button', { name: /i configured a provider/i }));
+    expect(await screen.findByRole('heading', { name: /you're all set/i })).toBeInTheDocument();
   });
 
   it('saves an API key when pressing Enter in the API key field', async () => {

@@ -23,11 +23,11 @@ def convert(document: Document, tmp_path: Path, extension: str) -> str:
     document.save(str(source))
     with patch(
         "gptme.tools.convert.get_availability",
-        return_value=ToolAvailability(python_docx=True, libreoffice=False),
+        return_value=ToolAvailability(libreoffice=False),
     ):
         result = DocumentToTextConverter().convert(source, target)
     assert result.success, result.error
-    assert result.converter_used == "python-docx"
+    assert result.converter_used == "built-in"
     return target.read_text()
 
 

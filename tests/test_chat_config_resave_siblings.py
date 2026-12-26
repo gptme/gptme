@@ -60,7 +60,7 @@ SCRUBBED = {("env", "BAD")}
 
 def assert_survives(cfg: Path, seeded: bytes, intended: set):
     before = _flatten(tomllib.loads(seeded.decode()))
-    after = _flatten(tomllib.loads(cfg.read_text()))
+    after = _flatten(tomllib.loads(cfg.read_text(encoding="utf-8")))
     lost = {
         f"{s}.{k}": (v, after.get((s, k), "<deleted>"))
         for (s, k), v in before.items()
@@ -327,7 +327,7 @@ def test_slash_model(seed, logs, ws, saves):
 
     raw = _seed_bytes(ws, seed)
     d = _mkconv(logs, raw)
-    _run(lambda: list(cmd_model(_ctx(d, ["openai/gpt-4o-mini"])) or []))
+    _run(lambda: list(cmd_model(_ctx(d, ["mock/echo"])) or []))
     assert_saved(saves, d)
     assert_survives(
         d / "config.toml", raw, {("chat", "model"), ("chat", "tool_format")}

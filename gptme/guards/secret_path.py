@@ -13,6 +13,7 @@ import shlex
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import unquote, urlsplit
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -36,14 +37,58 @@ _SECRET_HOME_DIRS: tuple[str, ...] = (
     "~/.npmrc",
     "~/.pypirc",
     "~/.git-credentials",
+    "~/.pgpass",
+    "~/.my.cnf",
+    "~/.vault-token",
+    "~/.claude/.credentials.json",
+    "~/.codex/auth.json",
     "~/.config/gh",  # gh stores oauth_token in hosts.yml without a keyring
     "~/.config/hub",
     "~/.cargo/credentials.toml",
     "~/.cargo/credentials",
+    # Agent login tokens: only the file, the directory also holds settings.
+    "~/.grok/auth.json",
     "~/.config/gptme/config.toml",
     "~/.config/gptme/config.local.toml",
     "~/.config/gptme",
 )
+
+# Agent CLIs that keep a login file under a directory an environment variable can
+# move: (variable, credential file name). The default spellings are in
+# ``_SECRET_HOME_DIRS``.
+_AGENT_CREDENTIAL_ENV: tuple[tuple[str, str], ...] = (
+    ("CLAUDE_CONFIG_DIR", ".credentials.json"),
+    ("CODEX_HOME", "auth.json"),
+)
+
+
+def _agent_credential_files() -> list[str]:
+    """Login files of agent CLIs, at the directory the environment points them to.
+
+    ``CLAUDE_CONFIG_DIR`` and ``CODEX_HOME`` move the file, so the default entries
+    alone leave the login file of a relocated profile readable. Claude ignores
+    relative config dirs; Codex resolves them against the process cwd, not the
+    tool workspace. Each file is listed as spelled, ``..``-collapsed and
+    symlink-resolved, because targets are compared in their resolved form too.
+    """
+    files: list[str] = []
+    for var, name in _AGENT_CREDENTIAL_ENV:
+        raw = os.environ.get(var, "")
+        if not raw:
+            continue
+        directory = os.path.expanduser(raw)
+        if var == "CODEX_HOME" and not os.path.isabs(directory):
+            try:
+                directory = os.path.join(os.getcwd(), directory)
+            except OSError:
+                continue  # no relative home can be resolved from a deleted cwd
+        if os.path.isabs(directory):
+            path = os.path.join(directory, name)
+            for spelling in (path, os.path.abspath(path), os.path.realpath(path)):
+                if spelling not in files:
+                    files.append(spelling)
+    return files
+
 
 # Absolute path prefixes that are always sensitive.
 _SECRET_ABS_PREFIXES: tuple[str, ...] = (
@@ -71,8 +116,8 @@ _SECRET_EXTENSIONS: tuple[str, ...] = (
 )
 
 
-def _normalize_path_token(path: str) -> str:
-    """Expand ``~``, ``$HOME``, ``${HOME}``, and env vars; collapse no-op separators.
+def _normalize_path_token(path: str, *, decode_file_uri: bool = True) -> str:
+    """Normalize file URIs or expand shell paths; collapse no-op separators.
 
     Shell commands reach this scanner *before* the shell expands them, so a
     literal ``$HOME/.ssh/id_rsa`` token must be treated as the same path as
@@ -81,18 +126,41 @@ def _normalize_path_token(path: str) -> str:
     spellings against ``Path.home()``.
     """
     token = path.strip().strip("'\"")
-    home = str(Path.home())
-    if token.startswith("${HOME}"):
-        token = home + token[len("${HOME}") :]
-    elif token.startswith("$HOME"):
-        token = home + token[len("$HOME") :]
-    token = os.path.expandvars(token)
-    token = os.path.expanduser(token)
+    if decode_file_uri and token.lower().startswith("file:"):
+        try:
+            uri = urlsplit(token)
+        except ValueError:
+            return token
+        # Any authority may name this machine (its hostname or an address), so
+        # check the path whatever the authority says.
+        if not uri.path.startswith("/"):
+            return token
+        # URI paths are literal: decode once, without expanding filenames
+        # that happen to contain environment-variable or home syntax.
+        token = unquote(uri.path)
+    else:
+        home = str(Path.home())
+        if token.startswith("${HOME}"):
+            token = home + token[len("${HOME}") :]
+        elif token.startswith("$HOME"):
+            token = home + token[len("$HOME") :]
+        token = os.path.expandvars(token)
+        token = os.path.expanduser(token)
     while "//" in token:
         token = token.replace("//", "/")
     while "/./" in token:
         token = token.replace("/./", "/")
     return token
+
+
+def _path_token_interpretations(path: str) -> set[str]:
+    literal = _normalize_path_token(path, decode_file_uri=False)
+    return {
+        path,
+        literal,
+        _normalize_path_token(path),
+        _normalize_path_token(os.path.expandvars(path)),
+    }
 
 
 def _path_has_prefix(path: str, prefix: str) -> bool:
@@ -142,18 +210,25 @@ def _is_secret_path(
     system prefixes (see :func:`_is_secret_spelling`) is ``exempt`` if given,
     otherwise ``workspace``.
     """
-    expanded = _normalize_path_token(path)
+    # URI-aware and filesystem consumers interpret the same token differently.
+    # Keep both interpretations: decoding must not replace the literal path.
+    expanded = _path_token_interpretations(path)
     root = exempt if exempt is not None else workspace
     exempt_under = str(root) if root is not None else None
+    # A quoted shell operand may name a literal '$' rather than an expansion.
     return any(
         _is_secret_spelling(s, exempt_under)
-        for s in _path_spellings(expanded, workspace)
+        for token in expanded
+        for s in _path_spellings(token, workspace)
     )
 
 
 def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
     for secret_dir in _SECRET_HOME_DIRS:
         if _path_has_prefix(expanded, _normalize_path_token(secret_dir)):
+            return True
+    for secret_file in _agent_credential_files():
+        if _path_has_prefix(expanded, secret_file):
             return True
 
     for prefix in _SECRET_ABS_PREFIXES:
@@ -186,6 +261,9 @@ def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
             return True
     # Common literal filenames without extensions
     if basename in ("id_rsa", "id_ecdsa", "id_ed25519", "id_dsa", "credentials"):
+        return True
+    # gptme's own secrets file, also next to a project's gptme.toml.
+    if basename == "config.local.toml":
         return True
 
     # .env and its environment variants (.env.production, .env.test.local,
@@ -242,7 +320,7 @@ def _links_to_secret(operand: str, workspace: Path | None = None) -> bool:
     # ``$``); an unquoted one is expanded first. Check both spellings.
     return any(
         _spelling_links_to_secret(spelling, workspace)
-        for spelling in {operand, _normalize_path_token(operand)}
+        for spelling in _path_token_interpretations(operand)
         if spelling
     )
 
@@ -344,7 +422,7 @@ _SHORT_CLUSTER = re.compile(r"-[A-Za-z0-9]+(-.+)\Z", re.DOTALL)
 # hides a later one. Fail closed: `grep -ef.env` (a pattern glued to -e) is
 # blocked too.
 _SHORT_NON_PATH_OPTIONS = frozenset("edI")
-_OPTION_LETTERS = re.compile(r"[A-Za-z0-9]+\Z")
+_OPTION_LETTER = re.compile(r"[A-Za-z0-9]\Z")
 
 
 def _attached_short_values(word: str) -> Iterator[str]:
@@ -358,23 +436,28 @@ def _attached_short_values(word: str) -> Iterator[str]:
     """
     glued = ""
     for i in range(2, len(word)):
-        letters = word[1:i]
-        if not _OPTION_LETTERS.match(letters):
+        # `word[1:i]` must be option letters. Check only the letter this step
+        # adds and slice only on a match: re-checking the prefix and slicing
+        # the rest at every index was quadratic in the word (gptme#6842).
+        letter = word[i - 1]
+        if not _OPTION_LETTER.match(letter):
             break
-        if letters[-1] in _SHORT_NON_PATH_OPTIONS:
+        if letter in _SHORT_NON_PATH_OPTIONS:
             continue
-        value = word[i:]
         # `/`, `~` and `$` start a path anywhere. A `.` is also a file
         # extension, so it only counts after a short cluster (`-0rta.env`),
         # unless it is unmistakably a path (`./x`) or an env file (`.env*`),
         # which a longer cluster must not hide (`xargs -0prta.env`).
-        if value[0] in "/~$" or (
-            value[0] == "."
-            and (i <= 5 or value.startswith("./") or value[:4].lower() == ".env")
+        first = word[i]
+        if first in "/~$" or (
+            first == "."
+            and (
+                i <= 5 or word.startswith("./", i) or word[i : i + 4].lower() == ".env"
+            )
         ):
-            yield value
-        elif i == 2 and "/" in value:
-            glued = value
+            yield word[i:]
+        elif i == 2 and "/" in word[2:]:
+            glued = word[2:]
     # The whole remainder after the first letter (`-asub/.env`) comes last: in a
     # cluster it is a run of switches plus the path, so a real split names the
     # file the command opens (`-rnHf~/.ssh/id_rsa` -> `~/.ssh/id_rsa`).
@@ -480,7 +563,7 @@ def _find_secret_path_in_cmd(
     return find_secret_reach(
         cmd,
         lambda path: _is_secret_path(path, workspace, exempt),
-        _normalize_path_token,
+        lambda path: _normalize_path_token(path, decode_file_uri=False),
         links_to_secret=lambda path: _spelling_links_to_secret(path, base),
         workspace=base,
     )

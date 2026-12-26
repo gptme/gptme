@@ -55,7 +55,7 @@ Useful pattern: tell gptme to run the test multiple times and look for patterns.
 ## Fix a type error found by mypy
 
 ```bash
-mypy src/ 2>&1 | gptme 'fix all type errors' src/
+mypy src/ 2>&1 | gptme 'fix all type errors'
 ```
 
 ## Tips

@@ -155,6 +155,70 @@ def test_last_message_preview_empty_conversation(logs_dir):
     assert conv.last_message_preview is None
 
 
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        # `gptme -n` runs end on a bare tool call.
+        ('@complete(call_2830051709591742765): {"result":"four"}', "complete: four"),
+        ("@complete(call_1): {}", "complete"),
+        (
+            '@save(call_3332767284901225715): {"path": "fib.py", '
+            '"content": "def fib(n):\\n    return n"}',
+            "save: fib.py",
+        ),
+        # Text around the call stays; only the first line of an argument is shown.
+        (
+            'I will run it.\n@shell(call_9): {"command": "python fib.py\\nls"}\nDone.',
+            "I will run it. shell: python fib.py Done.",
+        ),
+        (
+            '@save(c1): {"path": "a.py", "content": "x"}\n'
+            '@shell(c2): {"command": "python a.py"}',
+            "save: a.py shell: python a.py",
+        ),
+        # An interrupted reply leaves the JSON unterminated.
+        (
+            'Starting.\n@save(call_5): {"path": "b.py", "content": "pri',
+            "Starting. save",
+        ),
+        # An example inside a fenced block is not a call; the text after it stays.
+        (
+            'Try:\n```\n@save(c1): {"path": "a.py"\n```\nWhy does it hang?',
+            'Try: ``` @save(c1): {"path": "a.py" ``` Why does it hang?',
+        ),
+        # A ~~~ fence is a fence too.
+        (
+            'Try:\n~~~\n@save(c1): {"path": "a.py"}\n~~~\nWhy does it hang?',
+            'Try: ~~~ @save(c1): {"path": "a.py"} ~~~ Why does it hang?',
+        ),
+        # Deeply nested JSON must not raise out of the listing.
+        (
+            "@save(c): " + '{"a":' * 100000 + "1" + "}" * 100000,
+            "save",
+        ),
+        # A number past the int-digit limit raises a plain ValueError, not a JSONDecodeError.
+        ('@save(c): {"n": ' + "1" * 5000 + "}", "save"),
+    ],
+)
+def test_last_message_preview_shortens_tool_calls(logs_dir, content, expected):
+    """A preview shows a short form of tool calls, not the raw call text."""
+    _make_conversation(
+        logs_dir,
+        "test-toolcall",
+        [
+            {"role": "user", "content": "go", "timestamp": "2025-01-01T00:00:00Z"},
+            {
+                "role": "assistant",
+                "content": content,
+                "timestamp": "2025-01-01T00:00:01Z",
+            },
+        ],
+    )
+    conv = next(iter(get_conversations()))
+    assert conv.last_message_role == "assistant"
+    assert conv.last_message_preview == expected
+
+
 def test_conversation_meta_defaults():
     """New fields should default to None for backwards compatibility."""
     meta = ConversationMeta(
@@ -883,3 +947,36 @@ def test_unnamed_conversation_gets_readable_name(logs_dir, capsys, detail):
     (conv_dir / "config.toml").write_text('[chat]\nname = "Fix login"\n')
     (conv,) = get_conversations(detail=detail)
     assert conv.name == "Fix login"
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("<think>plan</think>Answer", "Answer"),
+        ("<thinking>a</thinking>x<think>b</think>y", "xy"),
+        ("Answer<think>never closed", "Answer"),
+        ("<think>a</think>kept<think>never closed", "kept"),
+        ("<think>mismatched</thinking>rest", "rest"),
+    ],
+)
+def test_parse_preview_strips_think_blocks(content: str, expected: str) -> None:
+    import json
+
+    from gptme.logmanager.conversations import _parse_preview
+
+    line = json.dumps({"role": "assistant", "content": content}).encode()
+    assert _parse_preview(line) == ("assistant", expected)
+
+
+def test_parse_preview_unterminated_think_openers_are_linear() -> None:
+    """A large last message with many ``<think>`` openers and no closer
+    (112 KB took ~6 s with the lazy regex) must not stall the listing."""
+    import json
+    import time
+
+    from gptme.logmanager.conversations import _parse_preview
+
+    line = json.dumps({"role": "user", "content": "<think>" * 20000}).encode()
+    start = time.perf_counter()
+    assert _parse_preview(line) == (None, None)
+    assert time.perf_counter() - start < 2.0
