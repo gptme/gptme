@@ -232,7 +232,7 @@ def _patch_many_secret_path_reason(
         for path, _ in (
             get_patch_many_targets(tool_use, resolve_symlinks=resolve_symlinks) or []
         ):
-            if _is_secret_path(str(path)):
+            if _is_secret_path(str(path), writing=True):
                 return (
                     f"Secret path access blocked: patch_many writes {str(path)!r}. "
                     "Use a dedicated secrets manager or explicit user approval."
@@ -303,7 +303,9 @@ def _file_tool_secret_path_reason(tool_use: "ToolUse") -> str | None:
         except (OSError, ValueError, RuntimeError):
             base = None
         exempt = str(base) if base is not None else None
-        if _is_secret_path(path_arg, base) or _is_secret_target(literal, exempt):
+        if _is_secret_path(path_arg, base, writing=True) or _is_secret_target(
+            literal, exempt, writing=True
+        ):
             return (
                 f"Secret path access blocked: {tool_use.tool} targets {path_arg!r}. "
                 "Use a dedicated secrets manager or explicit user approval."

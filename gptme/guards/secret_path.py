@@ -137,16 +137,18 @@ _SECRET_ABS_PREFIXES: tuple[str, ...] = (
     "/boot/",
     "/etc/ssh/",
 )
-# Machine-wide statistics in /proc: read-only files without per-process data.
-# Exact paths, so ``/proc/self/environ`` and ``/proc/*`` stay refused.
-_PUBLIC_PROC_FILES = frozenset(
-    f"/proc/{name}"
-    for name in (
-        "cpuinfo", "diskstats", "filesystems", "loadavg", "meminfo", "stat",
-        "swaps", "uptime", "version", "vmstat",
-        "pressure/cpu", "pressure/io", "pressure/memory",
-    )
-)  # fmt: skip
+# Statistics under /proc and /sys: counters, limits and a program's name or file.
+# Whole paths, so ``/proc/1/environ``, ``cmdline``, ``fd``, ``root``, globs and
+# ``..`` stay refused. The process is often a shell variable (``/proc/$pid/io``),
+# which the reader-reach scan drops if it is unset.
+_STATISTICS_FILE = re.compile(
+    r"/proc/(?:cpuinfo|diskstats|filesystems|loadavg|meminfo|swaps|uptime|version"
+    r"|vmstat|pressure/(?:cpu|io|memory))"
+    r"|/proc/(?:(?:\d+|self|\$\w+|\$\{\w+\})/)?"
+    r"(?:cgroup|comm|exe|io|limits|oom_score|oom_score_adj|schedstat|stat|statm|status)"
+    r"|/sys/fs/cgroup(?:/(?!\.\.?(?:/|\Z))[\w.@:,\\-]+)*/?",
+    re.ASCII,
+)
 
 # File extension patterns that typically contain secrets.
 _SECRET_EXTENSIONS: tuple[str, ...] = (
@@ -248,7 +250,11 @@ _ENV_TEMPLATE_WORDS = frozenset({"example", "sample", "template", "dist"})
 
 
 def _is_secret_path(
-    path: str, workspace: Path | None = None, exempt: Path | None = None
+    path: str,
+    workspace: Path | None = None,
+    exempt: Path | None = None,
+    *,
+    writing: bool = False,
 ) -> bool:
     """Return True if ``path`` looks like it leads to a secret/credential file.
 
@@ -263,15 +269,16 @@ def _is_secret_path(
     exempt_under = str(root) if root is not None else None
     # A quoted shell operand may name a literal '$' rather than an expansion.
     return any(
-        _is_secret_spelling(s, exempt_under)
+        _is_secret_spelling(s, exempt_under, writing=writing)
         for token in expanded
         for s in _path_spellings(token, workspace)
     )
 
 
-def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
-    if expanded in _PUBLIC_PROC_FILES:
-        return False
+def _is_secret_spelling(
+    expanded: str, exempt_under: str | None = None, *, writing: bool = False
+) -> bool:
+    """``writing`` is a target that is written: statistics stay refused (``cgroup.kill``)."""
     for secret_dir in _SECRET_HOME_DIRS:
         if _path_has_prefix(expanded, _normalize_path_token(secret_dir)):
             return True
@@ -282,6 +289,8 @@ def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
     for prefix in _SECRET_ABS_PREFIXES:
         normalized = _normalize_path_token(prefix)
         if not _path_has_prefix(expanded, normalized):
+            continue
+        if not writing and _STATISTICS_FILE.fullmatch(expanded):
             continue
         # ``exempt_under`` is the workspace the tool operates in. Only the
         # user's own home directory is exempt: a container running as root has
@@ -331,7 +340,9 @@ def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
     return False
 
 
-def _is_secret_target(literal: str, exempt_under: str | None = None) -> bool:
+def _is_secret_target(
+    literal: str, exempt_under: str | None = None, *, writing: bool = False
+) -> bool:
     """True if an absolute tool target, or the file it resolves to, is secret.
 
     Unlike shell text, a file tool's target is one concrete path, so its
@@ -339,13 +350,15 @@ def _is_secret_target(literal: str, exempt_under: str | None = None) -> bool:
     ``exempt_under`` is the tool's workspace, exempted from broad system
     prefixes (see :func:`_is_secret_spelling`).
     """
-    if _is_secret_spelling(literal, exempt_under):
+    if _is_secret_spelling(literal, exempt_under, writing=writing):
         return True
     try:
         resolved = os.path.realpath(literal)
     except (OSError, ValueError):
         return False
-    return resolved != literal and _is_secret_spelling(resolved, exempt_under)
+    return resolved != literal and _is_secret_spelling(
+        resolved, exempt_under, writing=writing
+    )
 
 
 # These link into /proc, which the broad secret prefixes would otherwise block.
@@ -399,20 +412,22 @@ def _spelling_links_to_secret(spelling: str, workspace: Path | None) -> bool:
     return _is_secret_spelling(resolved, exempt_under=str(Path.home()))
 
 
-def _shell_words(tokens: list[str]) -> Iterator[tuple[str, bool, bool]]:
-    """Yield each word, whether it is an operand, and whether it follows an option.
+def _shell_words(tokens: list[str]) -> Iterator[tuple[str, bool, bool, bool]]:
+    """Yield each word, whether it is an operand, follows an option or is written.
 
     A word following ``--`` or a redirect is a file name even if it starts with a
     dash. Redirects (including their fd and target) do not consume an option's
     value. Words still wrapped in backticks are also yielded without them.
     """
-    options_ended = redirected = after_option = False
+    options_ended = redirected = after_option = writes = False
     for index, word in enumerate(tokens):
         is_operand = options_ended or redirected
         follows_option = after_option
+        is_written = writes and redirected
         if word and set(word) <= set(";&|()<>"):
             # Still yielded below: a quoted file name looks like this too.
             redirected = "<" in word or ">" in word
+            writes = ">" in word
             options_ended = options_ended and redirected
             if not redirected:
                 after_option = False
@@ -434,7 +449,7 @@ def _shell_words(tokens: list[str]) -> Iterator[tuple[str, bool, bool]]:
             options_ended = options_ended or word == "--"
         for spelling in dict.fromkeys((word, word.strip("`"))):
             if spelling:
-                yield spelling, is_operand, follows_option
+                yield spelling, is_operand, follows_option, is_written
 
 
 # `$(< file)` and `` `< file` `` read a file without a command word. Inside a
@@ -549,7 +564,7 @@ def _find_secret_path_in_cmd(
             if len(words) == 1:
                 tokens[index] = words[0]
 
-    for operand, is_operand, after_option in _shell_words(tokens):
+    for operand, is_operand, after_option, is_written in _shell_words(tokens):
         token = operand.strip("'\"")
         # Option flags: check a value carried after '='
         # (`python script.py --aws_key=~/.aws/credentials`).
@@ -602,7 +617,7 @@ def _find_secret_path_in_cmd(
             and not token.startswith(".")
         ):
             continue
-        if _is_secret_path(token, workspace, exempt):
+        if _is_secret_path(token, workspace, exempt, writing=is_written):
             return token
 
     try:
