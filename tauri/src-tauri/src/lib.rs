@@ -1076,6 +1076,7 @@ pub fn run() {
                 }
                 log::info!("Window close requested, cleaning up gptme-server...");
                 cleanup_server_process(app);
+                updater::install_staged_on_close(app);
             }
 
             #[cfg(not(desktop))]

@@ -58,4 +58,42 @@ describe('UpdateBanner', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Restart now' }));
     expect(invokeMock).toHaveBeenCalledWith('restart_app');
   });
+
+  it('reads the status after the listeners are there', async () => {
+    jest.spyOn(tauri, 'isTauriEnvironment').mockReturnValue(true);
+    jest.spyOn(tauri, 'isTauriAndroid').mockReturnValue(false);
+    const calls: string[] = [];
+    jest.spyOn(tauri, 'listenTauri').mockImplementation(async (event) => {
+      await Promise.resolve();
+      calls.push(event);
+      return () => {};
+    });
+    jest.spyOn(tauri, 'invokeTauri').mockImplementation(async (cmd) => {
+      if (cmd === 'get_update_status') calls.push(cmd);
+      return { current_version: '0.40.2', available: null, ready_version: null };
+    });
+
+    render(<UpdateBanner />);
+
+    await waitFor(() => expect(calls).toContain('get_update_status'));
+    expect(calls).toHaveLength(4);
+    expect(calls[3]).toBe('get_update_status');
+  });
+
+  it('offers the restart again after a failed one', async () => {
+    jest.spyOn(tauri, 'isTauriEnvironment').mockReturnValue(true);
+    jest.spyOn(tauri, 'isTauriAndroid').mockReturnValue(false);
+    jest.spyOn(tauri, 'listenTauri').mockResolvedValue(() => {});
+    jest.spyOn(tauri, 'invokeTauri').mockImplementation(async (cmd) => {
+      if (cmd === 'restart_app') throw new Error('declined');
+      return { current_version: '0.40.2', available: null, ready_version: '0.41.0' };
+    });
+
+    render(<UpdateBanner />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
+    expect(await screen.findByText('declined')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.getByRole('button', { name: 'Restart now' })).toBeInTheDocument();
+  });
 });

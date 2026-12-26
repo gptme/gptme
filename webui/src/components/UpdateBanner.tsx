@@ -72,17 +72,6 @@ export const UpdateBanner: FC = () => {
     let active = true;
     const unlisteners: Array<() => void> = [];
 
-    void invokeTauri<UpdateStatusResponse>('get_update_status')
-      .then((status) => {
-        if (!active) return;
-        if (status.ready_version) {
-          setReadyVersion(status.ready_version);
-        } else if (status.available) {
-          setAvailable(status.available);
-        }
-      })
-      .catch(() => {});
-
     void Promise.all([
       listenTauri<UpdateInfo>('gptme-update-available', (info) => {
         if (!active) return;
@@ -102,9 +91,21 @@ export const UpdateBanner: FC = () => {
     ]).then((fns) => {
       if (!active) {
         fns.forEach((fn) => fn());
-      } else {
-        unlisteners.push(...fns);
+        return;
       }
+      unlisteners.push(...fns);
+      // Read the status only now: an event sent before the listeners were
+      // there is lost, and the check at the start runs only once.
+      return invokeTauri<UpdateStatusResponse>('get_update_status')
+        .then((status) => {
+          if (!active) return;
+          if (status.ready_version) {
+            setReadyVersion(status.ready_version);
+          } else if (status.available) {
+            setAvailable(status.available);
+          }
+        })
+        .catch(() => {});
     });
 
     return () => {
@@ -152,7 +153,15 @@ export const UpdateBanner: FC = () => {
             >
               Download page
             </a>
-            <Button size="sm" variant="ghost" onClick={() => setDismissed(true)}>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                // After a failed restart the update is still there to be installed.
+                setError(null);
+                if (!readyVersion) setDismissed(true);
+              }}
+            >
               Dismiss
             </Button>
           </div>

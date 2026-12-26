@@ -50,8 +50,8 @@ pub(crate) struct UpdateProgressPayload {
 #[cfg(desktop)]
 pub(crate) struct UpdaterState {
     pending: tokio::sync::Mutex<Option<tauri_plugin_updater::Update>>,
-    /// Windows only: a downloaded update that `restart_app` installs. The
-    /// installer ends the app there, so it may only run once the user agreed.
+    /// Windows only: a downloaded update that `restart_app` or closing the app
+    /// installs. The installer ends the app there, so it can't run earlier.
     staged: tokio::sync::Mutex<Option<(tauri_plugin_updater::Update, Vec<u8>)>>,
     available_info: Mutex<Option<UpdateInfo>>,
     ready_version: Mutex<Option<String>>,
@@ -294,6 +294,24 @@ pub(crate) async fn restart_app(
     }
     prepare_exit(&app);
     app.restart();
+}
+
+/// Windows: install an update that waits for a restart now that the app closes
+/// anyway. Ends the process without starting the new version.
+#[cfg(desktop)]
+pub(crate) fn install_staged_on_close(app: &tauri::AppHandle) {
+    let Some(state) = app.try_state::<UpdaterState>() else {
+        return;
+    };
+    let Ok(mut staged) = state.staged.try_lock() else {
+        return;
+    };
+    if let Some((update, bytes)) = staged.take() {
+        log::info!("Installing update v{} on close", update.version);
+        if let Err(e) = update.restart_after_install(false).install(bytes) {
+            log::error!("Could not install the update on close: {}", e);
+        }
+    }
 }
 
 /// Stop the server and keep the window's place before the process is replaced.
