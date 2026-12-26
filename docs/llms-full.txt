@@ -18482,6 +18482,14 @@ The executable is self-contained and can be distributed to systems without Pytho
 
 **Note**: The executable is platform-specific (Linux/macOS/Windows).
 
+**TLS certificates**: On Linux the executable trusts the system CA store. On a
+machine with none (no ``ca-certificates`` package, as in slim containers) it
+falls back to the certifi bundle it ships. To trust a private CA, point
+``SSL_CERT_FILE`` (or ``SSL_CERT_DIR``) at it, in the environment or in
+``~/.env``; that also turns the fallback off, so the file must hold the
+private CA together with the public roots (for example appended to certifi's
+bundle), and ``SSL_CERT_DIR`` needs a ``c_rehash``-style directory.
+
 Cleaning Build Artifacts
 ------------------------
 
@@ -23431,7 +23439,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 392,105 source lines · 603,327 test lines · generated 2026-12-26T20:40:33+00:00
+Profile: **monorepo** · 392,214 source lines · 603,523 test lines · generated 2026-12-26T20:53:27+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23484,18 +23492,18 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 148,014 | 11,831 | 7% | 2026-12-26 |
+| Core | 148,117 | 11,831 | 7% | 2026-12-26 |
 | Tools | 69,430 | 0 | 0% | 2026-12-26 |
 | Web UI | 67,624 | 76,590 | 53% | 2026-12-26 |
 | Eval | 33,467 | 153 | 0% | 2026-12-26 |
-| Server | 33,359 | 0 | 0% | 2026-12-26 |
+| Server | 33,365 | 0 | 0% | 2026-12-26 |
 | LLM | 20,052 | 0 | 0% | 2026-12-26 |
 | scripts | 12,134 | 0 | 0% | 2026-12-26 |
 | Desktop | 3,769 | 267 | 7% | 2026-12-26 |
 | site | 3,437 | 353 | 9% | 2026-12-26 |
 | docs | 731 | 0 | 0% | 2026-12-26 |
 | .github | 88 | 0 | 0% | 2026-12-26 |
-| Tests | 0 | 514,133 | 100% | 2026-12-26 |
+| Tests | 0 | 514,329 | 100% | 2026-12-26 |
 
 # Trend (weekly git samples)
 
@@ -23508,7 +23516,7 @@ Counts exclude prose and configuration files.
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
-| 2026-W52 | ae5723c59c | 392,105 | 603,327 | `gptme/server/api_v2.py` (6,793) |
+| 2026-W52 | 236571eae2 | 392,214 | 603,523 | `gptme/server/api_v2.py` (6,793) |
 
 
    :parser: myst_parser.parsers.docutils_

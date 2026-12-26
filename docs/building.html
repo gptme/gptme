@@ -684,6 +684,13 @@
 <h2>Distribution<a class="headerlink" href="#distribution" title="Link to this heading">#</a></h2>
 <p>The executable is self-contained and can be distributed to systems without Python or gptme installed.</p>
 <p><strong>Note</strong>: The executable is platform-specific (Linux/macOS/Windows).</p>
+<p><strong>TLS certificates</strong>: On Linux the executable trusts the system CA store. On a
+machine with none (no <code class="docutils literal notranslate"><span class="pre">ca-certificates</span></code> package, as in slim containers) it
+falls back to the certifi bundle it ships. To trust a private CA, point
+<code class="docutils literal notranslate"><span class="pre">SSL_CERT_FILE</span></code> (or <code class="docutils literal notranslate"><span class="pre">SSL_CERT_DIR</span></code>) at it, in the environment or in
+<code class="docutils literal notranslate"><span class="pre">~/.env</span></code>; that also turns the fallback off, so the file must hold the
+private CA together with the public roots (for example appended to certifi’s
+bundle), and <code class="docutils literal notranslate"><span class="pre">SSL_CERT_DIR</span></code> needs a <code class="docutils literal notranslate"><span class="pre">c_rehash</span></code>-style directory.</p>
 </section>
 <section id="cleaning-build-artifacts">
 <h2>Cleaning Build Artifacts<a class="headerlink" href="#cleaning-build-artifacts" title="Link to this heading">#</a></h2>
