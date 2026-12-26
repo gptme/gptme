@@ -691,6 +691,12 @@ def test_conversation_that_switches_mcp_on_can_use_project_servers(two_workspace
     for _ in range(2):
         assert "served-by-0" in _ping(create_mcp_tools(config))
     assert len(clients) == 1
+    # Another conversation there, with MCP off, leaves the server running.
+    config.chat = ChatConfig(workspace=ws_a)
+    set_config(config)
+    assert create_mcp_tools(config) == []
+    assert _get_mcp_client("revokable_proj_mcp", session=True) is None
+    clients[0].close.assert_not_called()
 
 
 def test_unload_closes_the_client_the_session_sees(two_workspaces):
