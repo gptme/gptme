@@ -81,6 +81,13 @@ MASKED_REASON = (
     "command with `set -o pipefail;` AND connect the check to every later "
     "publication with only `&&` (not `;`, newline or `||`)."
 )
+REWRITE_NOTE = (
+    "A pipe could hide a failed check from a later commit, push or pr create/merge, "
+    "so that pipeline was wrapped in `{ set -o pipefail; ... || exit $?; ...; }`. If "
+    "any stage fails, the call ends there with its status and nothing after it runs. "
+    "That includes `grep` finding nothing and a command cut off by `head` (141): "
+    "run the check in its own call if that happens."
+)
 UNSUPPORTED_REASON = (
     "Blocked: this command combines a pipe with a commit, push or pr create/merge "
     "using shell syntax the guard cannot verify (background &, "
@@ -414,7 +421,18 @@ def evaluate(command: str) -> str | None:
     ):
         return UNSUPPORTED_REASON
 
-    pipefail = _pipefail_before(pipelines)
+    if _masked(pipelines, _pipefail_before(pipelines)):
+        return MASKED_REASON
+    return None
+
+
+def _masked(pipelines: Sequence[Pipeline], pipefail: Sequence[bool]) -> dict[int, bool]:
+    """Pipelines that hide a failure from a publication.
+
+    Maps the index to whether stopping at that failure is enough: not when the
+    publication runs in the same pipeline, next to the check.
+    """
+    found: dict[int, bool] = {}
     for idx, pipeline in enumerate(pipelines):
         if len(pipeline.stages) < 2:
             continue
@@ -426,7 +444,8 @@ def evaluate(command: str) -> str | None:
                 for g, stage in zip(gated, pipeline.stages, strict=True)
             )
         ):
-            return MASKED_REASON
+            found[idx] = False
+            continue
         producers = pipeline.stages[:-1]
         # Pipefail propagates failure, but only a pure && path makes the later
         # action depend on that status. Once a list boundary/|| is crossed,
@@ -440,5 +459,36 @@ def evaluate(command: str) -> str | None:
         if any(not _is_benign(stage) for stage in producers) and any(
             _is_gated(stage) for stage in later
         ):
-            return MASKED_REASON
-    return None
+            found[idx] = True
+    return found
+
+
+def rewrite(command: str) -> str | None:
+    """*command* with every masked check stopping the call when it fails.
+
+    Each such pipeline ``P`` becomes
+    ``{ set -o pipefail; P || exit $?; set +o pipefail; }``. The braces run in the
+    current shell, so ``exit`` ends the whole call, and after a success the rest
+    runs as written. None when that could change what the command does otherwise.
+    """
+    if evaluate(command) != MASKED_REASON:
+        return None
+    pipelines = split_pipelines(command, redirects=True, heredocs=True)
+    masked = _masked(pipelines, _pipefail_before(pipelines))
+    if (
+        not all(masked.values())
+        # The braces reset PIPESTATUS, and `set +o` must not undo the command's own.
+        or "pipestatus" in command.lower()
+        or any(_set_effect(pipeline) is not None for pipeline in pipelines)
+        # `check | tail || fallback` handles the failure itself.
+        or any(pipeline.separator == "||" for pipeline in pipelines)
+        or any(any(pipelines[idx].heredoc_bodies) for idx in masked)
+    ):
+        return None
+    for idx in reversed(masked):
+        start, end = pipelines[idx].span
+        command = (
+            f"{command[:start]}{{ set -o pipefail; {command[start:end]}"
+            f" || exit $?; set +o pipefail; }}{command[end:]}"
+        )
+    return command

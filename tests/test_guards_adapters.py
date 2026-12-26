@@ -67,12 +67,52 @@ def _action(fmt: str, response: dict | None) -> str:
         return response["decision"]
     if response is None:
         return "allow"
-    return response["hookSpecificOutput"]["permissionDecision"]
+    output = response["hookSpecificOutput"]
+    # Claude Code gets a corrected command for a masked check: it does not run as written.
+    return "deny" if "updatedInput" in output else output["permissionDecision"]
 
 
 @pytest.fixture(autouse=True)
 def _no_tmux_env(monkeypatch):
     monkeypatch.delenv("TMUX", raising=False)
+
+
+def _claude(command: str, cwd: Path, **tool_input) -> dict:
+    payload = {
+        "tool_name": "Bash",
+        "tool_input": {"command": command, **tool_input},
+        "cwd": str(cwd),
+    }
+    response = adapters.respond("claude", payload)
+    assert response is not None
+    return response["hookSpecificOutput"]
+
+
+def test_claude_runs_a_corrected_command_instead_of_a_denial(tmp_path):
+    output = _claude("pytest | tail -1; git push", tmp_path, timeout=5)
+    assert output["updatedInput"] == {
+        "command": "{ set -o pipefail; pytest | tail -1 || exit $?; set +o pipefail; }"
+        "; git push",
+        "timeout": 5,
+    }
+    assert "[rule: verify-pipe]" in output["additionalContext"]
+    # Nothing is approved on the user's behalf.
+    assert "permissionDecision" not in output
+
+
+def test_claude_correction_does_not_skip_the_other_rules(tmp_path):
+    # tmux-server runs after verify-pipe, so its denial is not in the first result.
+    output = _claude("pytest | tail -1; git push; tmux kill-server", tmp_path)
+    assert output["permissionDecision"] == "deny"
+
+
+def test_claude_denies_when_the_correction_fails(monkeypatch, tmp_path):
+    def boom(command):
+        raise RuntimeError
+
+    monkeypatch.setattr(guards.verify_pipe, "rewrite", boom)
+    output = _claude("pytest | tail -1; git push", tmp_path)
+    assert output["permissionDecision"] == "deny"
 
 
 @pytest.mark.parametrize("fmt", adapters.FORMATS)

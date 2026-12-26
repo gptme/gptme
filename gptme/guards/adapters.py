@@ -9,6 +9,9 @@ Hook formats:
 * ``agy`` (Antigravity): https://antigravity.google/docs/hooks. ``decision`` is
   required even to allow, and ``allow`` leaves the harness's own policy in force.
 
+Only ``claude`` lets a hook change the command and tell the model, so there a
+``verify-pipe`` denial becomes a corrected command when one can be built.
+
 Input that is not a shell tool call is left alone.
 """
 
@@ -19,7 +22,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import ALLOW, Decision, check
+from . import ALLOW, Decision, check, verify_pipe
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -74,8 +77,39 @@ def respond(fmt: str, payload: Any) -> dict[str, Any] | None:
     call = _shell_call(fmt, payload)
     if call is None:
         return _render(fmt, ALLOW)
-    command, cwd = call
-    return _render(fmt, check(command, cwd=Path(cwd) if cwd else None))
+    command = call[0]
+    cwd = Path(call[1]) if call[1] else None
+    decision = check(command, cwd=cwd)
+    if fmt == "claude" and decision.rule == verify_pipe.RULE:
+        fixed = _claude_rewrite(payload["tool_input"], cwd)
+        if fixed is not None:
+            return fixed
+    return _render(fmt, decision)
+
+
+def _claude_rewrite(
+    tool_input: dict[str, Any], cwd: Path | None
+) -> dict[str, Any] | None:
+    """Run the masked check so that its failure stops the call, instead of denying.
+
+    No ``permissionDecision``: Claude Code still asks as it would have.
+    """
+    try:
+        command = verify_pipe.rewrite(tool_input["command"])
+    except Exception:
+        command = None  # a crashed hook would let the command run
+    if command is None:
+        return None
+    # The first denial wins, so the rules after verify-pipe have not run yet.
+    if check(command, cwd=cwd, skip=(verify_pipe.RULE,)).action != "allow":
+        return None
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "updatedInput": {**tool_input, "command": command},
+            "additionalContext": f"{verify_pipe.REWRITE_NOTE} [rule: {verify_pipe.RULE}]",
+        }
+    }
 
 
 def main(argv: Sequence[str] | None = None) -> int:
