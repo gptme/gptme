@@ -1077,6 +1077,35 @@ describe('first use', () => {
     expect(screen.getByRole('button', { name: 'Reconnect' })).toBeEnabled();
   });
 
+  it('discards a failed poll from before a successful reattach', async () => {
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    await send('hello');
+    await worker({ type: 'GENERATING' });
+    await worker({ type: 'TOKEN', token: 'Par' });
+    await act(async () => fromDisconnect());
+    await worker({ type: 'SNAPSHOT', pendingTools: [], runningTools: [], generating: true });
+    await act(async () => fromDisconnect());
+
+    answers.PING = { ok: false };
+    await act(async () => jest.advanceTimersByTimeAsync(3000));
+    let answer!: (value: unknown) => void;
+    const originalSend = chrome.runtime.sendMessage;
+    Object.assign(chrome.runtime, {
+      sendMessage: (msg: Record<string, unknown>) =>
+        msg.type === 'PING' ? new Promise((resolve) => (answer = resolve)) : originalSend(msg),
+    });
+    await act(async () => jest.advanceTimersByTimeAsync(3000));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Reconnect' })));
+    await worker({ type: 'SNAPSHOT', pendingTools: [], runningTools: [], generating: true });
+    await worker({ type: 'TOKEN', token: 'tial' });
+    await act(async () => answer({ ok: false }));
+    expect(screen.getByText('● Connected')).toBeInTheDocument();
+    await worker({ type: 'REPLY', content: 'Finished' });
+    await worker({ type: 'STEP_COMPLETE' });
+    expect(screen.getByRole('textbox')).toBeEnabled();
+  });
+
   it('keeps trying when the server fails to start a conversation', async () => {
     answers.CREATE_CONV = { ok: false, error: 'Failed to fetch' };
     render(<ExtensionChat />);

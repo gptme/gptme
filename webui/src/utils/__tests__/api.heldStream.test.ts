@@ -96,6 +96,25 @@ describe('a stream whose greeting never comes', () => {
     client.dispose();
   });
 
+  it('stops blaming a proxy when a previously answering server stops answering', async () => {
+    const { client, callbacks } = await setup(answers);
+    await wait(5000);
+    await wait(10_000);
+    expect(callbacks.onConnectionState).toHaveBeenLastCalledWith(
+      expect.objectContaining({ message: held })
+    );
+
+    (global.fetch as jest.Mock).mockRejectedValue(new TypeError('failed'));
+    await wait(15_000);
+    expect(callbacks.onConnectionState).toHaveBeenLastCalledWith({
+      status: 'reconnecting',
+      attempt: 3,
+      maxAttempts: 5,
+      retryInMs: 0,
+    });
+    client.dispose();
+  });
+
   it('does not retry a timed-out probe and blame a proxy on a late answer', async () => {
     const { client, callbacks } = await setup(answers);
     const fetch = global.fetch as jest.Mock;

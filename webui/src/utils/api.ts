@@ -1243,19 +1243,20 @@ export class ApiClient {
    * back. A server that is down or busy doesn't answer that request either.
    */
   private async checkHeldStream(conversationId: string, onHeld: () => void): Promise<void> {
-    const seen = this.ungreetedStreams.get(conversationId) ?? { times: 0, held: false };
-    seen.times += 1;
+    const previous = this.ungreetedStreams.get(conversationId);
+    const seen = { times: (previous?.times ?? 0) + 1, held: previous?.held ?? false };
     this.ungreetedStreams.set(conversationId, seen);
-    if (seen.held) return;
+    let answered = false;
     try {
       const response = await this.fetchWithTimeout(`${this.baseUrl}/api/v2`, {}, 3000, 0);
-      // Greeted, refused or closed while we asked: the entry is gone.
-      if (!response.ok || this.ungreetedStreams.get(conversationId) !== seen) return;
-      seen.held = true;
-      onHeld();
+      answered = response.ok;
     } catch {
       // No answer to this either: the connection itself is the problem.
     }
+    // Greeted, refused, closed or superseded while we asked: this answer is stale.
+    if (this.ungreetedStreams.get(conversationId) !== seen) return;
+    seen.held = answered;
+    onHeld();
   }
 
   /** Drop a session id the server no longer knows (restart/eviction) and get a fresh one. */

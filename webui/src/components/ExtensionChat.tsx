@@ -938,7 +938,7 @@ export default function ExtensionChat() {
       );
       asking = false;
       // The same while it was asking: this answer is about the past.
-      if (run !== connectRunRef.current) return;
+      if (run !== connectRunRef.current || (busyRef.current && !detachedRef.current)) return;
       misses = ok ? 0 : misses + 1;
       if (ok && serverLostRef.current) {
         serverLostRef.current = false;
@@ -989,6 +989,7 @@ export default function ExtensionChat() {
   // reloads the log through the recovering path.
   const reconnect = useCallback(() => {
     if (!state.online) return;
+    connectRunRef.current += 1;
     // Hide the button now: the attach round-trip is long enough for a second click,
     // which would close the port this one just opened.
     dispatch({ type: 'REATTACH_START' });
