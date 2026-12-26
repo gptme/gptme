@@ -361,6 +361,7 @@ def test_allows(command: str) -> None:
         "set -o bogus -o pipefail; (pytest | tail -1) && git push",
         "set -o pipefail; bash -c 'pytest | tail && git push'",
         "set -o pipefail; (pytest | git commit -F -)",
+        "set -o pipefail; (pytest | tail) && (ruff check . | git commit -F -)",
         "./run-tests | cat && git push; echo bash",
         "if false; then set -o pipefail; fi; pytest | tail && git push",
         # Reading the status alone is not proof that publication depends on it.
@@ -426,6 +427,7 @@ def test_unsupported_syntax_without_a_masking_pipe_is_out_of_scope(
         # The command handles the hidden status itself.
         "set -euo pipefail; (pytest | tail -1) && git push",
         "set -o pipefail; (pytest | tail -1) && git push",
+        "set -o pipefail; (pytest | tail -1) && (ruff check . | tail -1) && git push",
     ],
 )
 def test_unread_syntax_is_refused_only_for_a_known_check(command: str) -> None:

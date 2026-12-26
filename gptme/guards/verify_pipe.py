@@ -303,7 +303,9 @@ def _may_mask_known_check(command: str) -> bool:
             # With pipefail the check stops a pure `&&` chain. `set -e` is no proof
             # for more: bash ignores it in conditions and before `&&` or `||`.
             chain = re.compile(r"[;\n]|\|\||(?<![&<>|])&(?![&>])").search(text, start)
-            return chain is not None and _could_be_relevant(text[chain.end() :])
+            if chain is not None and _could_be_relevant(text[chain.end() :]):
+                return True
+            # This check gates what follows; a later one may not.
         checked = checked or _runs_known_check(last)
         start = operator.end() if operator else end
     return False
