@@ -124,7 +124,8 @@ describe('a gptme.ai sign-in that ran out', () => {
   ])('reads a %i answer with a token of %i s as ended: %s', async (status, ttl, ended) => {
     global.fetch = jest.fn().mockResolvedValue({ ok: false, status, json: async () => ({}) });
     const client = new ApiClient(CLOUD, `Bearer ${jwt(ttl)}`, sse(ttl));
-    await expect(client.getVoiceStatus()).rejects.toThrow();
+    const failure = client.getVoiceStatus();
+    await expect(failure).rejects.toThrow(ended ? 'Your gptme.ai sign-in has ended.' : undefined);
     expect(client.signInEnded$.get()).toBe(ended);
   });
 

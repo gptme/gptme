@@ -1410,6 +1410,7 @@ export class ApiClient {
     if (!response.ok) {
       if ([401, 403].includes(response.status) && cloudSignInExpired(this)) {
         this.signInEnded$.set(true);
+        throw new ApiClientError(CLOUD_SIGN_IN_ENDED, 401); // not the gateway's "invalid or expired token"
       }
       // Try to extract error message from response body (may be non-JSON, e.g. proxy HTML)
       const errorData = await parseErrorJson(response);
