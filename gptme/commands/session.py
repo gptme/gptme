@@ -242,7 +242,10 @@ def cmd_undo(ctx: CommandContext) -> None:
         for edit in file_history.edits_without_history(
             ctx.manager.logdir, messages, turn, from_index=cut
         ):
-            print(f"Not taken back, no earlier version was kept: {edit}")
+            print(
+                "Not taken back, no earlier version was kept: "
+                f"{sanitize_for_prompt(edit)}"
+            )
         # The messages are gone already: one unreadable record must not hide the rest.
         try:
             _offer_take_back(ctx.manager.logdir, turn, keep=offered)
@@ -265,7 +268,10 @@ def cmd_undo(ctx: CommandContext) -> None:
         for edit in file_history.edits_without_history(
             ctx.manager.logdir, messages, partial[0], from_index=cut
         ):
-            print(f"Not taken back, no earlier version was kept: {edit}")
+            print(
+                "Not taken back, no earlier version was kept: "
+                f"{sanitize_for_prompt(edit)}"
+            )
         try:
             found = file_history.changes(ctx.manager.logdir, partial[0])
         except (OSError, ValueError) as e:

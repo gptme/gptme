@@ -856,6 +856,23 @@ def test_a_conversion_is_named(manager, monkeypatch, dry_run, named):
     assert file_history.commands_in_turn(manager.log.messages, turn) == named
 
 
+@pytest.mark.parametrize("n", ["1", "2"])  # a part of the turn, and all of it
+def test_the_name_of_an_edit_without_history_cannot_write_to_the_terminal(
+    manager, monkeypatch, capsys, n
+):
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
+
+    monkeypatch.setattr(
+        file_history, "edits_without_history", lambda *a, **k: ["save a\x1b[2K.txt"]
+    )
+    manager.append(Message("assistant", "done"))
+    cmd_undo(CommandContext(args=[n], full_args=n, manager=manager))
+    out = capsys.readouterr().out
+    assert "no earlier version was kept: save a" in out
+    assert "\x1b" not in out
+
+
 def test_an_edit_without_history_keeps_its_whole_file_name(manager, monkeypatch):
     """`patches/a.py` is not `es/a.py`: only a code block repeats the tool's name."""
     from gptme.tools.base import ToolUse
