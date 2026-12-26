@@ -1,0 +1,77 @@
+import { act, renderHook } from '@testing-library/react';
+import { observable } from '@legendapp/state';
+import { useTextSearch } from '../useTextSearch';
+
+const searchMessages = jest.fn();
+const api = { isConnected$: observable(true), searchMessages };
+jest.mock('@/contexts/ApiContext', () => ({ useApi: () => ({ api }) }));
+
+const hit = (id: string) => ({ id });
+const settle = () => act(async () => void (await jest.advanceTimersByTimeAsync(300)));
+
+describe('useTextSearch', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+    searchMessages.mockReset();
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  it('searches once typing pauses, and goes on with older conversations', async () => {
+    searchMessages.mockResolvedValueOnce({ hits: [hit('new')], next_cursor: 'c1' });
+    const { result, rerender } = renderHook(({ q }) => useTextSearch(q), {
+      initialProps: { q: 'boil' },
+    });
+    rerender({ q: ' boiler ' });
+    expect(result.current.isSearching).toBe(true);
+    await settle();
+    expect(searchMessages.mock.calls).toEqual([['boiler', undefined]]);
+    expect(result.current).toMatchObject({ hits: [hit('new')], hasOlder: true });
+
+    searchMessages.mockResolvedValueOnce({ hits: [hit('old')], next_cursor: null });
+    await act(async () => result.current.searchOlder());
+    expect(searchMessages).toHaveBeenLastCalledWith('boiler', 'c1');
+    expect(result.current).toMatchObject({
+      hits: [hit('new'), hit('old')],
+      hasOlder: false,
+      isSearching: false,
+    });
+  });
+
+  it('drops an answer to an earlier query', async () => {
+    let answer!: (page: unknown) => void;
+    searchMessages.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    searchMessages.mockResolvedValueOnce({ hits: [hit('second')], next_cursor: null });
+    const { result, rerender } = renderHook(({ q }) => useTextSearch(q), {
+      initialProps: { q: 'first' },
+    });
+    await settle();
+    rerender({ q: 'second' });
+    await act(async () => answer({ hits: [hit('first')], next_cursor: null }));
+    expect(result.current.hits).toEqual([]);
+    await settle();
+    expect(result.current.hits).toEqual([hit('second')]);
+  });
+
+  it('keeps what is on screen through a reconnect whose search fails', async () => {
+    searchMessages.mockResolvedValueOnce({ hits: [hit('new')], next_cursor: null });
+    searchMessages.mockRejectedValueOnce(new Error('dropped'));
+    const { result } = renderHook(() => useTextSearch('boiler'));
+    await settle();
+    act(() => api.isConnected$.set(false));
+    act(() => api.isConnected$.set(true));
+    await settle();
+    expect(searchMessages).toHaveBeenCalledTimes(2);
+    expect(result.current).toMatchObject({ hits: [hit('new')], isSearching: false });
+  });
+
+  it('gives no hits from a server without this search', async () => {
+    searchMessages.mockRejectedValue(new Error('404'));
+    const { result } = renderHook(() => useTextSearch('boiler'));
+    await settle();
+    expect(result.current).toMatchObject({ hits: [], isSearching: false, hasOlder: false });
+  });
+});

@@ -1,0 +1,79 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { use$ } from '@legendapp/state/react';
+import { useApi } from '@/contexts/ApiContext';
+import type { TextHit } from '@/types/conversation';
+
+const MIN_TEXT_SEARCH_LEN = 2;
+const DEBOUNCE_MS = 300;
+// One empty list, so that clearing an empty result does not render again.
+const NO_HITS: TextHit[] = [];
+
+export interface TextSearch {
+  /** The query the hits belong to: the one being typed, trimmed. */
+  query: string;
+  hits: TextHit[];
+  isSearching: boolean;
+  /** The server stopped before the oldest conversation. */
+  hasOlder: boolean;
+  searchOlder: () => void;
+}
+
+/**
+ * Finds conversations by what was said in them, newest first. The server stops
+ * after a short time; `searchOlder` goes on from there. A server without this
+ * search gives no hits.
+ */
+export function useTextSearch(rawQuery: string): TextSearch {
+  const { api } = useApi();
+  const isConnected = use$(api.isConnected$);
+  const query = rawQuery.trim();
+  const [hits, setHits] = useState(NO_HITS);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [isSearching, setIsSearching] = useState(false);
+  // Only the newest request may write: typing on, or another server, ends the others.
+  const requestRef = useRef(0);
+
+  const search = useCallback(
+    async (from?: string) => {
+      const request = ++requestRef.current;
+      setIsSearching(true);
+      try {
+        const page = await api.searchMessages(query, from);
+        if (request !== requestRef.current) return;
+        setHits((previous) => (from ? [...previous, ...page.hits] : page.hits));
+        setCursor(page.next_cursor);
+      } catch (error) {
+        if (request !== requestRef.current) return;
+        // Keep the cursor after a failed "older" request, so it can be retried.
+        console.warn('[useTextSearch] Search failed:', error);
+      }
+      setIsSearching(false);
+    },
+    [api, query]
+  );
+
+  useEffect(() => {
+    setHits(NO_HITS);
+    setCursor(null);
+  }, [api, query]);
+
+  // A reconnect searches again but leaves what is on screen until it has answered.
+  useEffect(() => {
+    if (!isConnected || query.length < MIN_TEXT_SEARCH_LEN) {
+      setIsSearching(false);
+      return;
+    }
+    setIsSearching(true);
+    const timer = setTimeout(() => void search(), DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+      requestRef.current++;
+    };
+  }, [isConnected, query, search]);
+
+  const searchOlder = useCallback(() => {
+    if (cursor) void search(cursor);
+  }, [cursor, search]);
+
+  return { query, hits, isSearching, hasOlder: cursor !== null, searchOlder };
+}
