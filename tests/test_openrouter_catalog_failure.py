@@ -94,6 +94,23 @@ def test_repeated_failure_keeps_its_http_status(network) -> None:
         },
         # An integer literal too large for float() raises OverflowError too.
         {"id": "a/bad", "pricing": {"prompt": 10**400}},
+        # Non-finite prices must be skipped, not stored as inf/nan: they would
+        # reach cost accounting and serialise as the non-standard ``Infinity``.
+        {"id": "a/bad", "pricing": {"prompt": "NaN"}},
+        {"id": "a/bad", "pricing": {"completion": "1e999"}},
+        {"id": "a/bad", "pricing": {"input_cache_read": float("nan")}},
+        # Finite per token, but infinite per million tokens.
+        {"id": "a/bad", "pricing": {"prompt": "1e305"}},
+        {
+            "id": "a/bad",
+            "pricing": {"overrides": [{"min_prompt_tokens": 200_000, "prompt": "NaN"}]},
+        },
+        {
+            "id": "a/bad",
+            "pricing": {
+                "overrides": [{"min_prompt_tokens": 200_000, "input_cache_read": "inf"}]
+            },
+        },
         None,
     ],
 )
