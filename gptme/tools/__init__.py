@@ -646,6 +646,16 @@ def init_tools(
         loaded_tools = _get_loaded_tools()
         config = get_config()
 
+        # `complete` ends a turn, so it belongs to autonomous sessions only. The
+        # current frontend's mode is authoritative: a resumed conversation can
+        # carry a stale `interactive=False` from the run that created it (e.g.
+        # resuming an autonomous chat in the TUI), which must not enable it.
+        frontend_interactive = interactive
+        if frontend_interactive is None:
+            frontend_interactive = (
+                config.chat.interactive if config.chat is not None else True
+            )
+
         if allowlist is None:
             env_allowlist = config.get_env("TOOL_ALLOWLIST")
             if env_allowlist:
@@ -654,6 +664,9 @@ def init_tools(
                 allowlist = tools_from_setting(
                     env_allowlist,
                     lambda: get_toolchain(None, strict=False, include_mcp=include_mcp),
+                    # Without a chat the defaults get neither watch nor complete.
+                    interactive=frontend_interactive if config.chat else None,
+                    include_mcp=include_mcp,
                 )
             elif config.chat and config.chat.tools is not None:
                 allowlist = config.chat.tools
@@ -711,15 +724,6 @@ def init_tools(
         # When file paths are present, only load explicitly named built-in tools
         # (file_paths + no names = only file tools; file_paths + names = both)
         name_allowlist = tool_names if (tool_names or file_paths) else allowlist
-        # `complete` ends a turn, so it belongs to autonomous sessions only. The
-        # current frontend's mode is authoritative: a resumed conversation can
-        # carry a stale `interactive=False` from the run that created it (e.g.
-        # resuming an autonomous chat in the TUI), which must not enable it.
-        frontend_interactive = interactive
-        if frontend_interactive is None:
-            frontend_interactive = (
-                config.chat.interactive if config.chat is not None else True
-            )
         default_completion = (
             allowlist is None and config.chat is not None and not frontend_interactive
         )

@@ -27,7 +27,7 @@ from gptme.llm.models.resolution import (
     log_warn_once,
     set_default_model,
 )
-from gptme.llm.models.types import MODEL_ALIASES, PROVIDER_ALIASES
+from gptme.llm.models.types import MODEL_ALIASES, PROVIDER_ALIASES, Provider
 
 # ── Fixtures ─────────────────────────────────────────────────────────────
 
@@ -214,6 +214,21 @@ class TestAliasResolution:
         assert model.model == "gpt-5.6-sol"
         assert model.context == 1_000_000
         assert model.price_input > 0
+
+    def test_models_the_chatgpt_login_refuses_are_not_offered(self):
+        """OpenAI retired GPT-5.5 and older for ChatGPT logins, not for API keys."""
+        from gptme.llm.models import MODELS, get_recommended_model
+
+        provider: Provider = "openai-subscription"
+        offered = {n for n, m in MODELS[provider].items() if not m.get("deprecated")}
+        assert get_recommended_model(provider) in offered
+        assert "gpt-6-luna" in offered
+        old = ("gpt-5.1", "gpt-5.2", "gpt-5.3", "gpt-5.4", "gpt-5.5")
+        assert not [name for name in offered if name.startswith(old)]
+        # A bare name goes to the API, as for the other models that both have.
+        assert get_model("gpt-6.3-astra").provider == "openai"
+        # Still known, so that a saved one keeps its limits in the error path.
+        assert get_model(f"{provider}/gpt-5.4").context == 1_050_000
 
     def test_subscription_gpt56_bare_alias_resolves_via_model_aliases(self):
         """openai-subscription/gpt-5.6 resolves via MODEL_ALIASES to gpt-5.6-sol metadata.

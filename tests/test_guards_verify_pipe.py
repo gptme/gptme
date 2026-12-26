@@ -5,12 +5,18 @@ Ported from gptme-contrib test_verify_pipe_before_commit_guard_hook.py.
 
 from __future__ import annotations
 
+import shutil
+import subprocess
 import time
+from typing import TYPE_CHECKING
 
 import pytest
 
 from gptme.guards import shell as shell_tokens
 from gptme.guards import verify_pipe as guard
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 MASKED = guard.MASKED_REASON
 UNSUPPORTED = guard.UNSUPPORTED_REASON
@@ -469,3 +475,94 @@ def test_git_display_options_preserve_verification_flags(options: str) -> None:
 )
 def test_unknown_git_global_options_remain_conservative(options: str) -> None:
     assert guard.evaluate(f"git {options} log | head; git push") is not None
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize(
+    "command",
+    [
+        "check | tail -1; git push",
+        "check | tail -1 && git push",
+        "check 2>&1 | tail -1\ngit push",
+        "2>/dev/null check | tail -1; git push",
+        "echo start; check | tail -1  # look at the end\ngit push",
+        "# first the check\ncheck |\n  tail -1; git push",
+        "check 'a;b' \"c # d\" | tail -1 >out; git push",
+        "check | tail -1; check two | tail -1; git push",
+        "echo $HOME | cat; check | tail -1; git push && echo done",
+        "false; check | tail -1; echo $?; git push",
+        "cd . && check | tail -1; git push",
+        "cd . || exit 1\ncheck | tail -1; git push || echo not pushed",
+        "false || check | tail -1; git push",
+        # The caller's own pipefail setting survives.
+        "set -o pipefail; check | tail -1; git push; false | cat && echo no",
+        "check | tail -1; git push; false | cat && echo yes",
+        "check | tail -1; git commit -F - <<'EOF'\na | b\nEOF",
+    ],
+)
+def test_rewrite_changes_only_what_happens_after_a_failure(
+    command: str, tmp_path: Path
+) -> None:
+    fixed = guard.rewrite(command)
+    assert fixed is not None
+
+    def run(text: str, status: int) -> tuple[int, str]:
+        stubs = f"check() {{ echo checked; return {status}; }}\ngit() {{ echo PUBLISHED; }}\n"
+        done = subprocess.run(
+            ["bash", "-c", stubs + text],
+            check=False,
+            capture_output=True,
+            text=True,
+            cwd=tmp_path,
+            timeout=20,
+        )
+        return done.returncode, done.stdout
+
+    assert "PUBLISHED" in run(command, 3)[1]  # the fault this repairs
+    code, output = run(fixed, 3)
+    assert code == 3
+    assert "PUBLISHED" not in output
+    assert run(fixed, 0) == run(command, 0)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "pytest -q; git push",  # nothing is hidden
+        'shopt -s lastpipe; check | read -r v; git push; echo "$v"',
+        "pytest | git commit -F -",  # publishes next to the check
+        "pytest | tail -1; for x in a; do git push; done",  # not understood
+        "pytest | tail -1; echo $PIPESTATUS; git push",
+        'git diff --quiet; test "$?" -eq 0 | cat; git push',
+        "eval x; pytest | tail -1; git push",
+        "pytest | tail -1 || echo failed; git push",
+        "pytest | tail -1 && git push || git stash",
+        "pytest - <<'EOF' | tail -1; git push\nx\nEOF",
+    ],
+)
+def test_no_rewrite_when_it_would_not_help_or_change_more(command: str) -> None:
+    assert guard.rewrite(command) is None
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_rewrite_preserves_errexit_in_pipeline_functions(tmp_path: Path) -> None:
+    command = "set -e; check | validate; git push"
+    fixed = guard.rewrite(command)
+    assert fixed is not None
+    prelude = (
+        "check() { echo checked; }\n"
+        "validate() { false; echo accepted; }\n"
+        "git() { echo PUBLISHED; }\n"
+    )
+    for text in (command, fixed):
+        done = subprocess.run(
+            ["bash", "-c", prelude + text],
+            check=False,
+            capture_output=True,
+            text=True,
+            cwd=tmp_path,
+            timeout=20,
+        )
+        assert done.returncode != 0
+        assert "PUBLISHED" not in done.stdout
+        assert "accepted" not in done.stdout
