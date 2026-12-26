@@ -57,6 +57,15 @@ function mount() {
   );
   return {
     ...view,
+    /** For tests that something is absent: wait until every answer is on the page. */
+    settled: async () => {
+      await waitFor(() => {
+        expect(fetchMock).toHaveBeenCalled();
+        expect(client.isFetching()).toBe(0);
+      });
+      // React Query tells the components in a timeout of its own
+      await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+    },
     refresh: () =>
       view.rerender(
         <QueryClientProvider client={client}>
@@ -174,9 +183,7 @@ it('says what a task is and offers to create one, without gptodo', async () => {
     reason: "gptodo>=0.2.0 is not installed (No module named 'gptodo')",
     workspaces: [],
   };
-  mount();
-  await waitFor(() => expect(fetchMock).toHaveBeenCalled());
-  await act(async () => {});
+  await mount().settled();
   expect(screen.getByText(/A task is a job you hand to gptme/)).toBeInTheDocument();
   expect(screen.queryByText(/gptodo/)).not.toBeInTheDocument();
   expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
@@ -192,9 +199,7 @@ it('has nothing to report on a server from before the gptodo source', async () =
     status: 404,
     json: async () => ({ error: 'Not Found' }),
   });
-  mount();
-  await waitFor(() => expect(fetchMock).toHaveBeenCalled());
-  await act(async () => {});
+  await mount().settled();
   expect(screen.getByRole('button', { name: 'Create task' })).toBeInTheDocument();
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(screen.queryByText(/gptodo/)).not.toBeInTheDocument();
