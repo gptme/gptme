@@ -172,6 +172,49 @@ class TestEndpoint:
             *("before", "match", "after"),
         }
 
+    @pytest.mark.parametrize(
+        ("content", "query", "visible"),
+        [
+            (
+                "opening " * 125 + "landlord,\nthe boiler is broken",
+                "landlord,\nthe boiler",
+                "landlord,",
+            ),
+            (
+                "İstanbul " + "opening " * 250 + "the boiler is broken",
+                "boiler",
+                "boiler",
+            ),
+        ],
+    )
+    def test_long_excerpt_keeps_the_matched_words(
+        self, client, logs, content, query, visible
+    ):
+        _conv(logs, "long-passage", ("user", content))
+        response = client.get("/api/v2/search/messages", query_string={"q": query})
+        assert response.status_code == 200
+        (hit,) = response.get_json()["hits"]
+        excerpt = hit["before"] + hit["match"] + hit["after"]
+        assert visible in excerpt
+        assert excerpt.startswith("…")
+        assert len(excerpt) <= 162
+        assert hit["message_index"] == 0
+
+    @pytest.mark.parametrize(
+        "row",
+        [
+            {"content": "lantern"},
+            {"role": "user", "content": "lantern", "metadata": 42},
+        ],
+    )
+    def test_malformed_rows_do_not_hide_other_conversations(self, client, logs, row):
+        path = _conv(logs, "broken", ("user", "lantern"))
+        path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+        _conv(logs, "good", ("user", "lantern"), age=1)
+        response = client.get("/api/v2/search/messages", query_string={"q": "lantern"})
+        assert response.status_code == 200
+        assert [hit["id"] for hit in response.get_json()["hits"]] == ["good"]
+
     def test_index_is_the_one_of_the_conversation_api(self, client, logs):
         _conv(logs, "conv", ("system", "s"), ("user", "a"), ("assistant", "lantern"))
         page = client.get("/api/v2/search/messages?q=lantern").get_json()
