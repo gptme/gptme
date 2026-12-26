@@ -150,7 +150,10 @@ def test_cookie_of_a_device_ends_when_the_device_is_removed(client):
     assert client.get("/api/ping").status_code == 200
 
     devices.remove_device(paired["device_id"])
-    assert client.get("/api/ping").status_code == 401
+    refused = client.get("/api/ping")
+    assert refused.status_code == 401
+    # The cookie alone (an EventSource, a preview iframe) is told why.
+    assert refused.get_json()["code"] == "device_removed"
 
 
 def test_a_device_cannot_manage_devices_with_its_key_or_its_cookie(client):
