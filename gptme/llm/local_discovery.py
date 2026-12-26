@@ -200,9 +200,41 @@ def save_discovered_provider(result: DiscoveryResult, model: str) -> str:
         api_key=existing.api_key if existing else None,
         api_key_env=existing.api_key_env if existing else None,
         default_model=model,
+        tool_format="tool" if _ollama_model_has_tools(result, model) else None,
     )
     save_provider_config(provider, local=existing is not None)
     return f"{name}/{model}"
+
+
+def _ollama_model_has_tools(result: DiscoveryResult, model: str) -> bool:
+    """Whether Ollama says ``model`` can call tools natively.
+
+    Ollama answers a request with tools for any other model with an error, so
+    without a clear yes the model keeps gptme's text format.
+    """
+    if result.candidate.name != "ollama":
+        return False
+    parsed = urlparse(result.candidate.base_url)
+    if not _is_loopback_host(parsed.hostname or ""):
+        return False
+    conn = HTTPConnection(parsed.hostname or "", parsed.port or 80, timeout=5)
+    try:
+        conn.request(
+            "POST",
+            "/api/show",
+            body=json.dumps({"model": model}),
+            headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
+        )
+        resp = conn.getresponse()
+        # Holds the model's licence and template too, so it can be long.
+        body = resp.read(4 * 1024 * 1024)
+        capabilities = json.loads(body)["capabilities"] if resp.status == 200 else []
+        return "tools" in capabilities
+    except (OSError, HTTPException, ValueError, KeyError, TypeError) as e:
+        logger.info("Could not ask Ollama what %s supports: %s", model, e)
+        return False
+    finally:
+        conn.close()
 
 
 def _probe_one(

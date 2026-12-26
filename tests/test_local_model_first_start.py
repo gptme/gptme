@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
+import json
 import sys
+import threading
+from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 import pytest
+import tomlkit
 
 from gptme.cli.setup import (
     _choose_first_run_auth,
     _setup_local_provider,
     ask_for_api_key,
+    set_up_first_provider,
 )
-from gptme.config import Config, UserConfig
+from gptme.config import ChatConfig, Config, UserConfig
 from gptme.config.models import ProviderConfig
+from gptme.config.user import _add_provider_to_doc
 from gptme.llm import (
     _waiting_status_message,
     guess_provider_from_config,
@@ -27,6 +34,7 @@ from gptme.llm.local_discovery import (
     discover_local_providers,
     save_discovered_provider,
 )
+from gptme.llm.models import ModelMeta, get_model
 from gptme.message import Message
 
 
@@ -288,3 +296,106 @@ def test_saving_a_local_server_keeps_a_key_only_for_the_same_address(
     saved = save.call_args.args[0]
     assert (saved.name, saved.api_key) == (saved_as, key)
     assert saved.base_url == saved_url
+
+
+@pytest.fixture
+def ollama_server():
+    """A server that answers /api/show like Ollama; yields (port, answers by model)."""
+    answers: dict[str, tuple[int, bytes]] = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            size = int(self.headers["Content-Length"])
+            model = json.loads(self.rfile.read(size))["model"]
+            status, body = answers[model]
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server.server_port, answers
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "expected"),
+    [
+        (200, b'{"capabilities": ["completion", "tools"]}', "tool"),
+        (200, b'{"capabilities": ["completion"]}', None),
+        (200, b"{}", None),
+        (200, b"not json", None),
+        (404, b'{"error": "model not found"}', None),
+    ],
+)
+def test_saving_an_ollama_model_records_native_tool_calls(
+    ollama_server, status, body, expected
+):
+    port, answers = ollama_server
+    answers["m"] = (status, body)
+    result = _ollama_result(("m",))
+    result = replace(
+        result,
+        candidate=replace(result.candidate, base_url=f"http://127.0.0.1:{port}/v1"),
+    )
+    with (
+        patch("gptme.config.get_config", return_value=Config(user=UserConfig())),
+        patch("gptme.config.save_provider_config") as save,
+    ):
+        save_discovered_provider(result, "m")
+    assert save.call_args.args[0].tool_format == expected
+
+
+def test_native_tool_calls_are_for_the_checked_model_only():
+    entry = ProviderConfig(
+        name="ollama",
+        base_url="http://127.0.0.1:11434/v1",
+        default_model="qwen3.5:4b",
+        tool_format="tool",
+    )
+    with patch(
+        "gptme.llm.models.resolution._get_custom_provider_config",
+        side_effect=lambda name: entry if name == "ollama" else None,
+    ):
+        assert get_model("ollama").default_tool_format == "tool"
+        assert get_model("ollama/qwen3.5:4b").default_tool_format == "tool"
+        assert get_model("ollama/gemma2:2b").default_tool_format is None
+
+
+def test_provider_tool_format_is_checked_and_saved():
+    with pytest.raises(TypeError, match="tool_format"):
+        ProviderConfig(name="a", base_url="http://b", tool_format="native")  # type: ignore[arg-type]
+    doc = tomlkit.document()
+    _add_provider_to_doc(
+        doc, ProviderConfig(name="a", base_url="http://b", tool_format="tool")
+    )
+    assert tomlkit.dumps(doc).count('tool_format = "tool"') == 1
+
+
+@pytest.mark.parametrize(
+    ("explicit", "expected"), [(None, "tool"), ("markdown", "markdown")]
+)
+def test_first_start_picks_the_format_of_the_chosen_model(tmp_path, explicit, expected):
+    chat = ChatConfig(_logdir=tmp_path, tool_format="markdown")
+    chat.save()
+    config = Config(user=UserConfig(), chat=chat)
+    chosen = ModelMeta(
+        "unknown", "ollama/m", context=128_000, default_tool_format="tool"
+    )
+    with (
+        patch("gptme.cli.setup.list_available_providers", return_value=[]),
+        patch("gptme.cli.setup.ask_for_api_key", return_value=("ollama", "")) as ask,
+        patch("gptme.cli.setup.get_config", return_value=config),
+        patch("gptme.cli.setup.get_model", return_value=chosen),
+    ):
+        set_up_first_provider(config, explicit)
+        set_up_first_provider(config, explicit)  # has a model now: asks no more
+
+    ask.assert_called_once_with()
+    saved = ChatConfig.from_logdir(tmp_path)
+    for c in (chat, saved):
+        assert (c.model, c.tool_format) == ("ollama/m", expected)

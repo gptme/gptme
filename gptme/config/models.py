@@ -9,7 +9,7 @@ import math
 import re
 from dataclasses import MISSING, asdict, dataclass, field, fields, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlparse
 
 from typing_extensions import Self
@@ -318,6 +318,8 @@ class ProviderConfig:
     api_key: str | None = None
     api_key_env: str | None = None
     default_model: str | None = None
+    # How ``default_model`` calls tools: "tool" sends them natively.
+    tool_format: Literal["markdown", "xml", "tool"] | None = None
 
     def __post_init__(self) -> None:
         # Callers already turn TypeError into "skip this provider" (or a
@@ -329,6 +331,8 @@ class ProviderConfig:
             val = getattr(self, key)
             if val is not None and not isinstance(val, str):
                 raise TypeError(f"provider {key} must be a string")
+        if self.tool_format not in (None, "markdown", "xml", "tool"):
+            raise TypeError('provider tool_format must be "markdown", "xml" or "tool"')
 
     def get_api_key(self, config: "Config") -> str:
         """Get the API key from direct value or environment variable."""

@@ -15,7 +15,14 @@ from rich.syntax import Syntax
 from rich.table import Table
 from rich.text import Text
 
-from ..config import config_path, get_config, save_provider_config, set_config_value
+from ..config import (
+    ChatConfig,
+    Config,
+    config_path,
+    get_config,
+    save_provider_config,
+    set_config_value,
+)
 from ..config.models import ProviderConfig
 from ..config.user import get_user_config_paths
 from ..llm import get_model_from_api_key, list_available_providers
@@ -24,7 +31,12 @@ from ..llm.local_discovery import (
     running_local_servers,
     save_discovered_provider,
 )
-from ..llm.models import PROVIDERS, get_default_model, get_recommended_model
+from ..llm.models import (
+    PROVIDERS,
+    get_default_model,
+    get_model,
+    get_recommended_model,
+)
 from ..util import console, path_with_tilde
 from ..util.install import get_browser_setup_commands
 
@@ -869,6 +881,30 @@ def _setup_gptme_ai() -> tuple[str, str]:  # pragma: no cover
     set_config_value("models.default", model)
     console.print(f"[green]✅ gptme.ai connected ({model})[/green]")
     return provider, "device-flow"
+
+
+def set_up_first_provider(config: Config, tool_format: str | None) -> None:
+    """Ask for a provider at a first start, before the system prompt is built.
+
+    ``init_model`` would ask later, when the prompt already explains the tools in
+    a format chosen without knowing the model.
+    """
+    chat = config.chat
+    if chat is None or chat.model or list_available_providers():
+        return
+    provider, _ = ask_for_api_key()
+    try:
+        model = get_model(provider)
+    except ValueError:
+        return  # no default model: init_model says what to do
+    # Both stay with the conversation, also when the default changes later.
+    chat.model = model.full
+    if not tool_format and not get_config().get_env("TOOL_FORMAT"):
+        chat.tool_format = model.default_tool_format or chat.tool_format
+    if chat._logdir is not None:
+        saved = ChatConfig.from_logdir(chat._logdir)
+        saved.model, saved.tool_format = chat.model, chat.tool_format
+        saved.save()
 
 
 def ask_for_api_key(require_default_model: bool = False):  # pragma: no cover

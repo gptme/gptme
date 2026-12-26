@@ -1539,6 +1539,10 @@ def main(
         )
     except ValueError as e:
         raise click.UsageError(str(e)) from e
+    if interactive and output_format != "json" and sys.stdin.isatty():
+        from .setup import set_up_first_provider
+
+        set_up_first_provider(config, tool_format)
     assert config.chat and config.chat.tool_format
     # Only an explicit --system may override the conversation's own saved system
     # prompt on a resume; the defaults resolved below must not.

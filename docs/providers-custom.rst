@@ -306,6 +306,9 @@ Field              Required Description
 ``api_key``         No       API key directly in config (not recommended)
 ``api_key_env``     No       Environment variable name containing the API key
 ``default_model``   No       Default model when only provider name is specified
+``tool_format``     No       How ``default_model`` calls tools: ``tool`` (native),
+                             ``markdown`` or ``xml``. The first-start setup sets
+                             ``tool`` for Ollama models that support it
 ================== ======== ====================================================
 
 **API key resolution order:**

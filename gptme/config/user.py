@@ -1712,6 +1712,8 @@ def _add_provider_to_doc(
         provider_table.add("api_key_env", provider.api_key_env)
     if provider.default_model:
         provider_table.add("default_model", provider.default_model)
+    if provider.tool_format:
+        provider_table.add("tool_format", provider.tool_format)
 
     if "providers" not in doc:
         doc.add("providers", tomlkit.aot())
