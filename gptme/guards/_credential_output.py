@@ -1907,10 +1907,11 @@ def credential_output_reason(
                 runs, args = PurePosixPath(words[0]).name, words[1:]
                 # Without `extra`: `-$KEY` as argv[0] is not an option of the shell.
                 _, scripts, code = _shell_options(runs, args)
-                bare = not scripts and any(re.fullmatch(r"-\w*c\w*", a) for a in args)
+                # A `-c` that lacks its script: one more word would become it.
+                bare = not scripts and _shell_options(runs, [*args, "x"])[1]
                 if bare or (_keeps_stdin(words) and code is not False):
-                    # `exec -a "$KEY" bash [--noprofile] <<< 'echo $0'`, and a
-                    # `-c` without a script: the shell's error starts with argv[0].
+                    # `exec -a "$KEY" bash [--noprofile] <<< 'echo $0'`, or the
+                    # shell's error about the missing script, which names argv[0].
                     return _POSITIONAL_REASON
                 args = [*args, *extra]
                 if reason := positional_secret_reason(runs, args, scripts, code):

@@ -111,6 +111,7 @@ from gptme.guards._credential_positionals import _POSITIONAL_REASON, ARGV_CARRIE
         """exec -a "$API_KEY" bash -ec""",
         """exec -a "$API_KEY" bash -c --""",
         """exec -a "$API_KEY" bash -lc -e""",
+        """exec -a "$API_KEY" bash -o pipefail -c""",
         # Wrappers that hand their own words to the command as arguments.
         """su deploy -c 'echo $1' -- _ "$API_KEY\"""",
         """su -c 'echo $0' deploy -- "$API_KEY\"""",
@@ -172,6 +173,8 @@ def test_secret_positional_is_refused(command: str) -> None:
         """bwrap --setenv API_KEY "$API_KEY" --dev-bind / / bash -c 'export A=1; run'""",
         # A secret operand with no `-c` script runs a file this guard never reads.
         """bash script.sh "$API_KEY\"""",
+        # This `-c` belongs to the script file.
+        """exec -a "$API_KEY" bash ./run.sh -c""",
     ],
 )
 def test_harmless_positional_use_is_allowed(command: str) -> None:
