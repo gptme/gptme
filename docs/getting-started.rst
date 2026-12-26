@@ -34,11 +34,14 @@ If ``uv`` is not installed, you can install it using pip, pipx, or your system p
    gptme needs Python 3.11.5 or newer. On an older Python, such as Python 3.10 on Ubuntu 22.04,
    ``pipx install gptme`` does not fail: it installs gptme 0.35.1, the last release for that Python,
    which stops on the first prompt with ``ModuleNotFoundError: No module named 'tomli'``.
-   Check ``python3 --version`` first. If it is older, use ``uv``, or, if a newer Python is installed,
+   Check ``python3 --version`` first. If it is older, install with ``uv tool install --force gptme``
+   (``--force`` overwrites an existing pipx install), or, if a newer Python is installed,
    point pipx at it:
 
    .. code-block:: bash
 
+       uv tool install --force gptme
+       # or
        pipx install --python python3.12 gptme
 
 If pipx is not installed, you can install it using pip:

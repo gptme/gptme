@@ -462,7 +462,7 @@ uv tool install 'git+https://github.com/gptme/gptme.git[all]'
 > On an older Python, such as Python 3.10 on Ubuntu 22.04, `pipx install gptme` does not fail.
 > It installs gptme 0.35.1, the last release for that Python, which stops on the first prompt with
 > `ModuleNotFoundError: No module named 'tomli'`. Check `python3 --version` first. If it is older than 3.11.5,
-> use uv, or, if a newer Python is installed, point pipx at it: `pipx install --python python3.12 gptme`.
+> install with `uv tool install --force gptme` (`--force` overwrites an existing pipx install), or, if a newer Python is installed, point pipx at it: `pipx install --python python3.12 gptme`.
 
 To keep gptme away from the rest of your machine, [run it in Docker](https://gptme.org/docs/docker.html).
 
