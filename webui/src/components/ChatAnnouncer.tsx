@@ -82,12 +82,13 @@ export const ChatAnnouncer: FC<{ conversation$: Observable<ConversationState> | 
   // A reconnect delivers the same pending tool again as a new object: go by the ids.
   const toolId = pendingTool?.id;
   const questionId = question?.id;
-  // The request already spoken: `running` can change while it still waits.
+  // The request already spoken: `running` can change while it still waits, and a
+  // reconnect can drop it for a moment and bring it back.
   const spokenFor = useRef<string | null>(null);
   useEffect(() => {
     const request = pendingTool ? `tool ${toolId}` : question ? `question ${questionId}` : null;
     const isNew = request !== spokenFor.current;
-    spokenFor.current = request;
+    if (request) spokenFor.current = request;
     if (pendingTool) {
       if (isNew) announce(announceTool(pendingTool));
     } else if (question) {

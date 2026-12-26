@@ -147,3 +147,12 @@ it('says the header the card shows above the arguments', () => {
     'Run memory? Memory scope: user — /home/user/memory/preference.md Likes tea Press Enter'
   );
 });
+
+it('does not say an approval again when a reconnect drops it and brings it back', () => {
+  const tooluse = { tool: 'shell', args: [], content: 'ls' } as ToolUse;
+  act(() => setPendingTool(id, 'tool-1', tooluse));
+  const first = region().textContent;
+  act(() => setPendingTool(id, null, null));
+  act(() => setPendingTool(id, 'tool-1', tooluse));
+  expect(region().textContent).toBe(first);
+});
