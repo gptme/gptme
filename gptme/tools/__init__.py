@@ -615,8 +615,12 @@ def resolve_tool_allowlist_spec(
     *,
     interactive: bool,
     include_mcp: bool = True,
+    strict: bool = True,
 ) -> tuple[list[str], bool]:
     """Expand a ``--tools`` / saved relative spec into concrete names.
+
+    ``strict=False`` skips a default tool whose companion cannot load, like
+    ``get_toolchain(None, strict=False)``; ``init_tools`` uses it.
 
     Returns ``(names, implicit_watch)``. ``implicit_watch`` is True only when
     this run added ``watch`` as an interactive default, not when the spec
@@ -629,7 +633,8 @@ def resolve_tool_allowlist_spec(
             tool.strip() for tool in spec[1:].split(",") if tool.strip()
         ]
         default_tools = [
-            tool.name for tool in get_toolchain(None, include_mcp=include_mcp)
+            tool.name
+            for tool in get_toolchain(None, strict=strict, include_mcp=include_mcp)
         ]
         resolved = default_tools.copy()
         for tool in additional_tools:
@@ -651,7 +656,8 @@ def resolve_tool_allowlist_spec(
         excluded_tools = [tool.strip() for tool in spec[1:].split(",") if tool.strip()]
         reject_excluded_presets(excluded_tools)
         default_tools = [
-            tool.name for tool in get_toolchain(None, include_mcp=include_mcp)
+            tool.name
+            for tool in get_toolchain(None, strict=strict, include_mcp=include_mcp)
         ]
         interactive_tools = interactive_default_tools(
             default_tools, include_mcp=include_mcp
@@ -761,6 +767,7 @@ def init_tools(
                 spec,
                 interactive=frontend_interactive,
                 include_mcp=include_mcp,
+                strict=False,
             )
             # "Defaults plus or minus X" keeps what plain defaults get below:
             # without `complete` an autonomous session cannot end its turn.

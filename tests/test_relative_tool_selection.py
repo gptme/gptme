@@ -14,6 +14,7 @@ from gptme.commands.llm import cmd_tools
 from gptme.config import ChatConfig, get_config, setup_config_from_cli
 from gptme.message import Message
 from gptme.tools import (
+    UnknownToolError,
     clear_tools,
     get_toolchain,
     get_tools,
@@ -365,6 +366,24 @@ def test_init_tools_parses_tool_allowlist_env_mixed(monkeypatch):
     loaded = [t.name for t in init_tools(interactive=False)]
     assert "read" in loaded
     assert "save" in loaded
+    assert "shell" in loaded
+
+
+@pytest.mark.parametrize("selection", ["+read", "-watch"])
+def test_init_tools_relative_env_tolerates_unloadable_default(monkeypatch, selection):
+    """A default tool with a missing companion is skipped, as for plain defaults."""
+    monkeypatch.setenv("TOOL_ALLOWLIST", selection)
+    get_config().chat = None
+    clear_tools()
+    real = get_toolchain
+
+    def strict_blind(allowlist=None, **kwargs):
+        if allowlist is None and kwargs.get("strict", True):
+            raise UnknownToolError("companion unavailable")
+        return real(allowlist, **kwargs)
+
+    with patch("gptme.tools.get_toolchain", strict_blind):
+        loaded = [t.name for t in init_tools(None, interactive=True)]
     assert "shell" in loaded
 
 
