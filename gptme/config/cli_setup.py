@@ -386,6 +386,8 @@ def setup_config_from_cli(
     # ``implicit_watch`` is False for those conversations.
     persist_relative_spec: str | None = None
     resumed_selector = False
+    saved_additions: tuple[str, ...] = ()
+    not_here: list[str] = []
     if allowlist_spec is None and saved_tools is not None:
         if spec := relative_tool_selector(saved_tools):
             allowlist_spec = spec
@@ -411,13 +413,18 @@ def setup_config_from_cli(
         if allowlist_spec.startswith(("+", "-")):
             persist_relative_spec = canonicalize_relative_spec(allowlist_spec)
         if resumed_selector and allowlist_spec.startswith("+"):
-            # A saved ``+x`` that cannot run here is skipped with a warning, like
-            # a saved plain name (init_tools); the selector on disk keeps it.
-            unavailable = unavailable_tools(tuple(allowlist_spec[1:].split(",")))
-            for reason in unavailable.values():
-                logger.warning("%s Skipping.", reason)
+            # init_tools skips a saved ``+x`` that cannot run here, with a warning,
+            # like a saved plain name. Set it aside from the validation below; it
+            # goes back in the list, so that it may still be enabled when it
+            # becomes available during the conversation.
+            saved_additions = tuple(allowlist_spec[1:].split(","))
+            not_here = [
+                name
+                for name in unavailable_tools(saved_additions)
+                if name in resolved_tool_allowlist
+            ]
             resolved_tool_allowlist = [
-                name for name in resolved_tool_allowlist if name not in unavailable
+                name for name in resolved_tool_allowlist if name not in not_here
             ]
     elif saved_tools is not None:
         # When resuming, use saved conversation tools unless CLI override provided.
@@ -572,6 +579,9 @@ def setup_config_from_cli(
         or persist_relative_spec is not None
     ):
         config.chat.tools = _normalize_tool_allowlist(resolved_tool_allowlist)
+        if saved_additions:
+            config.chat.tools = [*(config.chat.tools or []), *not_here]
+            config.chat._saved_tools = saved_additions
     config.chat.implicit_watch = implicit_watch
     # Persist hint for later save() of this live object (auto-naming, etc.).
     # Underscore field is excluded from toml; disk ``tools`` remains the store.
