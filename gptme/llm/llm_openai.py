@@ -88,6 +88,10 @@ from .retry_policy import (
     outlasts_retries,
     retry_delay_for_error,
 )
+from .subagent_deadline import (
+    remaining_subagent_timeout,
+    subagent_request_timeout,
+)
 from .utils import (
     apply_cache_control,
     extract_tool_uses_from_assistant_message,
@@ -1286,6 +1290,13 @@ def _handle_openai_transient_error(
         raise e
 
     delay = retry_delay_for_error(e, attempt, base_delay)
+    # A thread-mode subagent must not sleep past its deadline.
+    try:
+        left = remaining_subagent_timeout()
+    except TimeoutError:
+        raise e from None
+    if left is not None and delay >= left:
+        raise e
     status_code = getattr(e, "status_code", "unknown")
     logger.warning(
         f"OpenAI API transient error (status {status_code}), "
@@ -1662,7 +1673,9 @@ def chat(
             reserve_request(send_client, str(provider), response_kwargs)
             reserve_recovery_request()
             with _cancellable_caller(send_client, client) as caller:
-                response = caller.responses.create(**response_kwargs)
+                response = caller.responses.create(
+                    **response_kwargs, **_subagent_timeout_kwargs(send_client)
+                )
         # Match the streaming path: an incomplete response (e.g. it hit the
         # output token limit) still counts usage but is not a success.
         incomplete = _obj_get(response, "status", None) == "incomplete"
@@ -1782,6 +1795,7 @@ def chat(
                         max_tokens=max_tokens,
                         relaxed_privacy=relaxed_privacy,
                     ),
+                    **_subagent_timeout_kwargs(send_client),
                     **optional_kwargs,
                 )
 
@@ -2237,6 +2251,15 @@ def extra_body(
 _CUTOFF_FINISH_REASONS = frozenset({"length", "content_filter"})
 
 
+def _subagent_timeout_kwargs(client: Any) -> dict[str, Any]:
+    """Return a request timeout only when a subagent deadline is active."""
+    if remaining_subagent_timeout() is None:
+        return {}
+    timeout = subagent_request_timeout(client.timeout)
+    assert timeout is not None
+    return {"timeout": timeout}
+
+
 def _stream_responses(
     messages: list[Message],
     model: str,
@@ -2328,7 +2351,9 @@ def _stream_responses(
     output: list[str] = []
     with bounded_client(client, str(provider)) as send_client:
         reserve_recovery_request()
-        stream = send_client.responses.create(**kwargs)
+        stream = send_client.responses.create(
+            **kwargs, **_subagent_timeout_kwargs(send_client)
+        )
         try:
             for chunk in _stream_responses_events(
                 phases.events(
@@ -2569,6 +2594,7 @@ def _stream_with_client(
                 provider_ignore=provider_ignore,
             ),
             stream_options={"include_usage": True},
+            **_subagent_timeout_kwargs(client),
             **optional_kwargs,
         )
 
