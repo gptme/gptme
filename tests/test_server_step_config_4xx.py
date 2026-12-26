@@ -108,8 +108,11 @@ def test_step_file_workspace_returns_400_without_persisting(tmp_path, step_clien
     assert _line_count(logdir) == before
 
 
-def test_step_unknown_saved_tool_is_skipped(tmp_path, step_client):
+def test_step_unknown_saved_tool_is_skipped(tmp_path, step_client, monkeypatch):
     """A saved tool that no longer exists is skipped on resume, not a 400."""
+    # Tests before this one leave a client with their key, which would be used.
+    monkeypatch.setattr("gptme.llm.llm_openai.clients", {})
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     client, headers, _, make_conv = step_client
     ws = tmp_path / "ws_tool"
     ws.mkdir()
