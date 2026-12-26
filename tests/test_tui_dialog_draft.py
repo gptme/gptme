@@ -538,6 +538,8 @@ async def test_password_typed_between_two_questions_is_never_sent(
         ask = app._ask_elicit
 
         def ask_and_wait(request, *args):
+            if request.prompt == "Other?":
+                return ElicitationResponse.cancel()
             answer = ask(request, *args)
             if request.type != "secret":
                 app.call_from_thread(between.set)
@@ -552,6 +554,11 @@ async def test_password_typed_between_two_questions_is_never_sent(
             await pilot.press(*(["escape"] if draft else []), *"al", "enter")
             await asyncio.wait_for(between.wait(), 10)
             assert not isinstance(app.screen, ElicitScreen)
+            # a form without a secret comes and goes on another thread
+            other = ElicitationRequest(
+                type="form", prompt="", fields=[FormField(name="x", prompt="Other?")]
+            )
+            await asyncio.to_thread(app._tui_elicit_hook, other)
             await pilot.press(*"hunter2", "enter")
             await pilot.pause()
         finally:
