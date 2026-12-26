@@ -95,6 +95,7 @@ const lastConnectionResult$ = observable<null | {
   url: string;
   reason: 'network' | 'http_error' | 'parse_error' | 'timeout' | 'cors';
   message: string;
+  blocker?: 'insecure_content' | 'cross_origin';
 }>(null);
 const sessions$ = observable(new Map<string, string>());
 const mockUserInfo$ = observable(null);
@@ -919,16 +920,21 @@ describe('server disconnected banner', () => {
     expect(screen.queryByText(/server not connected/i)).toBeNull();
   });
 
-  it('shows CORS guidance when the failure reason is cors', () => {
+  // Without a blocker the banner guesses CORS; with one the probe's message says what it knows.
+  it.each([
+    [undefined, /--cors-origin/i],
+    ['cross_origin', /if it is a proxy, check gptme-server/i],
+  ] as const)('shows CORS guidance for a cors failure (blocker %s)', (blocker, text) => {
     isConnected$.set(false);
     lastConnectionResult$.set({
       ok: false,
       url: 'http://localhost:5700',
       reason: 'cors',
-      message: 'CORS error',
+      blocker,
+      message: 'Something answers at http://localhost:5700; if it is a proxy, check gptme-server.',
     });
     renderComponent();
-    expect(screen.getByText(/--cors-origin/i)).toBeInTheDocument();
+    expect(screen.getByText(text)).toBeInTheDocument();
   });
 
   it('shows network guidance when the failure reason is network', () => {

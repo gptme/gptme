@@ -254,6 +254,16 @@ def log_warn_once(msg: str):
     logger.warning(msg)
 
 
+def log_debug_once(msg: str, *args: object):
+    """Like `log_warn_once`, but at debug level; dedups on the formatted message."""
+    key = "debug:" + (msg % args if args else msg)
+    with _logged_warnings_lock:
+        if key in _logged_warnings:
+            return
+        _logged_warnings.add(key)
+    logger.debug(msg, *args)
+
+
 def _get_custom_provider_config(provider_name: str):
     """Get custom provider config by name, returns None if not found."""
     from ...config import get_config  # fmt: skip
@@ -594,7 +604,7 @@ def _resolve_model(model: str) -> ModelMeta:
             # server serving fewer tokens than we assume truncates without gptme ever
             # compacting, so name it at debug level instead of warning every start.
             if provider == "local":
-                logger.debug(
+                log_debug_once(
                     "Unknown local model %s: assuming %d token context; "
                     'set [models."%s/%s"] context_budget to override',
                     model_name,

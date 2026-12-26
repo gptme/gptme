@@ -72,7 +72,7 @@ def drain_control_ops(logdir: Path) -> list[dict[str, object]]:
         except OSError as e:
             logger.warning("Could not read control file %s: %s", control_path, e)
             raise  # Let the hook treat a read failure as a cancel signal
-        for line in text.splitlines():
+        for line in text.split("\n"):
             if not line.strip():
                 continue
             try:
@@ -113,7 +113,7 @@ def discard_control_ops(logdir: Path, op: str) -> int:
             return 0
         kept: list[str] = []
         discarded = 0
-        for line in control_path.read_text(encoding="utf-8").splitlines():
+        for line in control_path.read_text(encoding="utf-8").split("\n"):
             if not line.strip():
                 continue
             try:

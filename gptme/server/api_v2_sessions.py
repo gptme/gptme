@@ -30,6 +30,7 @@ from .api_v2_common import (
     EventType,
     _conversation_config_response,
     _conversation_exists,
+    _deleted_notice,
     _init_request_tools,
     _latest_user_timestamp,
     _load_conversation,
@@ -366,11 +367,10 @@ def api_conversation_events(conversation_id: str):
             yield f"data: {flask.json.dumps({'type': 'ping'})}\n\n"
 
             while True:
-                # End the stream if the session was evicted (idle sweep or stuck
-                # generation). Its events no longer arrive, so keeping the
-                # stream open would strand the client on an ID `/step` rejects;
-                # closing lets it reconnect and attach to a fresh session.
+                # End the stream if the session was evicted (idle sweep, delete):
+                # no more events arrive and `/step` rejects its ID; reconnect.
                 if SessionManager.get_session(session.id) is not session:
+                    yield from _deleted_notice(conversation_id)
                     break
 
                 # Check if there are new events

@@ -436,6 +436,29 @@ describe('WorkspaceExplorer follows the folder', () => {
     expect(screen.queryByText('offline')).not.toBeInTheDocument();
   });
 
+  it('shows a failed ZIP download only in the folder it was for', async () => {
+    mockListWorkspace.mockResolvedValue([file('a.txt')]);
+    const zip = deferred<void>();
+    mockDownloadFolderZip
+      .mockRejectedValueOnce(new Error('This folder has more than 5000 files'))
+      .mockReturnValueOnce(zip.promise);
+    render(<WorkspaceExplorer conversationId="conv-1" />);
+    await screen.findByText('a.txt');
+    fireEvent.click(screen.getByRole('button', { name: 'Download all as ZIP' }));
+    expect(await screen.findByText(/more than 5000 files/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Attachments' }));
+    await screen.findByText('a.txt');
+    expect(screen.queryByText(/more than 5000 files/)).not.toBeInTheDocument();
+
+    // A download that fails after its folder was left says nothing here either.
+    fireEvent.click(screen.getByRole('button', { name: 'Download all as ZIP' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Workspace' }));
+    await screen.findByText('a.txt');
+    await act(async () => zip.reject(new Error('Too late')));
+    expect(screen.queryByText('Too late')).not.toBeInTheDocument();
+  });
+
   it('downloads the open folder as a ZIP and says why it could not', async () => {
     mockListWorkspace.mockResolvedValue([file('a.txt')]);
     mockDownloadFolderZip.mockRejectedValue(new Error('This folder has more than 5000 files'));

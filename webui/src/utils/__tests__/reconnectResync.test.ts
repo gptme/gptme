@@ -236,6 +236,39 @@ describe('resyncLogAfterReconnect (#5145)', () => {
     expect(state().data.log.get()).toEqual([user, reply, own]);
   });
 
+  it.each([true, false])(
+    'settles a send whose answer was lost when many messages followed (saved: %s)',
+    async (saved) => {
+      const mine: Message = {
+        role: 'user',
+        content: 'mine',
+        timestamp: '2026-11-24T10:00:05Z',
+        _status: 'failed',
+        _retry: { persistence: 'unknown', options: {} },
+      };
+      replaceLog(ID, [user, reply, mine]);
+      const later = Array.from({ length: 60 }, (_, i): Message => {
+        const second = String(i).padStart(2, '0');
+        return { role: 'user', content: `other ${i}`, timestamp: `2026-11-24T10:01:${second}Z` };
+      });
+      const stored: Message = { role: 'user', content: 'mine', timestamp: '2026-11-24T10:00:06Z' };
+      const server = [user, reply, ...(saved ? [stored] : []), ...later];
+      jest.spyOn(client, 'getConversation').mockImplementation(async (_id, page) => {
+        const before = Math.max(0, server.length - (page?.limit ?? server.length));
+        return response(server.slice(before), { before, has_more: before > 0 });
+      });
+
+      await client.resyncLogAfterReconnect(ID);
+      await client.resyncLogAfterReconnect(ID);
+
+      const rows = state()
+        .data.log.get()
+        .filter((row) => row.content === 'mine') as Message[];
+      expect(rows.map((row) => row._retry?.persistence)).toEqual([saved ? 'saved' : 'rejected']);
+      client.closeEventStream(ID);
+    }
+  );
+
   it('stops asking when the chat is closed', async () => {
     jest.useFakeTimers();
     const get = jest.spyOn(client, 'getConversation').mockRejectedValue(new TypeError('offline'));

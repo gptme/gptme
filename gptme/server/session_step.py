@@ -1098,9 +1098,15 @@ def _persist_generation_error(
     session: ConversationSession,
     error_message: str,
 ) -> None:
-    """Persist a visible generation error message and notify SSE clients."""
+    """Persist a visible generation error message and notify SSE clients.
+
+    For the user only: a model that reads an old refusal ("allowance used up")
+    believes it still holds, and declines to go on with the task.
+    """
     message = classify_generation_error(error_message)
-    _append_and_notify(manager, session, Message("system", f"Error: {message}"))
+    _append_and_notify(
+        manager, session, Message("system", f"Error: {message}", ui_only=True)
+    )
     manager.write()
 
 

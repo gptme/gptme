@@ -16,7 +16,12 @@ from pathlib import Path
 from ..message import Message
 from ..util.context import md_codeblock
 from ..util.context_savings import record_context_savings
-from ..util.documents import DocumentError, document_to_text, is_document
+from ..util.documents import (
+    DocumentError,
+    attached_scan_note,
+    document_to_text,
+    is_document,
+)
 from ..util.output_storage import save_large_output
 from ..util.tokens import len_tokens
 from ..util.workspace import current_workspace, resolve_in_workspace
@@ -377,7 +382,9 @@ def _read_one(
         document_text = doc.text
         if doc.scanned:
             # Attached, its pages reach a model that can see as pictures.
-            yield Message("system", doc.text.strip(), files=[path.absolute()])
+            yield Message(
+                "system", attached_scan_note(path, doc), files=[path.absolute()]
+            )
             return
         if (
             start_line == 1
