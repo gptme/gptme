@@ -5,6 +5,7 @@ Common types and utilities for the gptme server API.
 import logging
 import os
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypedDict
 
@@ -12,6 +13,7 @@ import flask
 from typing_extensions import NotRequired
 from werkzeug.datastructures import FileStorage
 
+from .. import dirs
 from ..config import (
     ChatConfig,
     Config,
@@ -24,6 +26,7 @@ from ..config.chat import require_workspace_exists
 from ..config.models import MCP_SECRET_KEY_RE
 from ..config.user import InvalidConfigError
 from ..logmanager import LogManager
+from ..logmanager.locking import held_by_another_process
 from ..message import Message
 from ..util.conversation_ids import conversation_id_error
 from ..util.uri import URI, is_uri
@@ -115,26 +118,39 @@ def _inherited_mcp(workspace: Path | None) -> dict | None:
     }
 
 
-def _execution_config_error(
+def _execution_refused(
     chat_config: ChatConfig,
 ) -> tuple[flask.Response, int] | None:
-    """Recovery defaults may serve metadata, never generation or tool execution."""
+    """Why this conversation must not generate or run tools now, if so.
+
+    Recovery defaults may serve metadata, never generation or tool execution.
+    Steps and tools load the log without its lock, so a conversation that a
+    terminal has open would get two answers to one turn and could run the same
+    tool call twice.
+    """
     if chat_config._degraded or chat_config._logdir is None:
         return flask.jsonify(
             {
                 "error": "Chat config is degraded or unreadable; repair config.toml before continuing"
             }
         ), 400
+    if held_by_another_process(chat_config._logdir):
+        return flask.jsonify(
+            {
+                "error": "This conversation is open in another gptme process, "
+                "for example in a terminal. Close it there and try again."
+            }
+        ), 409
     return None
 
 
 def _load_execution_config(logdir: Path) -> ChatConfig | tuple[flask.Response, int]:
-    """Load saved config for execution, mapping config errors to 400."""
+    """Load saved config for execution, or say why it must not run now."""
     try:
         chat_config = ChatConfig.load_or_create(logdir)
     except InvalidConfigError as exc:
         return flask.jsonify({"error": str(exc)}), 400
-    if error := _execution_config_error(chat_config):
+    if error := _execution_refused(chat_config):
         return error
     return chat_config
 
@@ -232,7 +248,14 @@ def _init_request_tools(chat_config: ChatConfig) -> tuple[flask.Response, int] |
     set_config(config)
     clear_tools()
     try:
-        init_tools(SessionManager.clamp_to_server_tools(chat_config.tools))
+        if SessionManager.restricts_tools():
+            # Cut to --tools, the list no longer equals the saved one: name that.
+            init_tools(
+                SessionManager.clamp_to_server_tools(chat_config.tools),
+                saved_tools=chat_config._saved_tools,
+            )
+        else:
+            init_tools(chat_config.tools)
     except ValueError as exc:
         return flask.jsonify({"error": str(exc)}), 400
     except Exception as exc:
@@ -292,6 +315,50 @@ def _validate_conversation_id(
     return None
 
 
+def _conversation_exists(conversation_id: str) -> bool:
+    """Check whether a conversation's main transcript exists on disk."""
+    return (dirs.get_logs_dir() / conversation_id / "conversation.jsonl").is_file()
+
+
+def _latest_user_timestamp(conversation_id: str) -> str | None:
+    """Return the ISO timestamp of the latest valid user message, or None.
+
+    Scans ``conversation.jsonl`` backwards from the tail so SSE connects do not
+    parse the entire transcript and all branches just to extract one timestamp.
+    Falls back to ``LogManager.load`` only when an active compacted view marker
+    is present.
+    """
+    logdir = dirs.get_logs_dir() / conversation_id
+    if (logdir / "views" / ".current").is_file():
+        from ..logmanager import LogManager
+
+        manager = LogManager.load(conversation_id, lock=False)
+        latest_user = next(
+            (msg for msg in reversed(manager.log.messages) if msg.role == "user"),
+            None,
+        )
+        return latest_user.timestamp.isoformat() if latest_user else None
+
+    from ..logmanager.conversations import _read_tail_lines
+    from ..logmanager.manager import _parse_jsonl_message
+
+    logfile = logdir / "conversation.jsonl"
+    with open(logfile, "rb") as f:
+        info = os.fstat(f.fileno())
+        if info.st_size == 0:
+            return None
+        file_mtime = datetime.fromtimestamp(info.st_mtime, tz=timezone.utc)
+        for raw_line in _read_tail_lines(f, info.st_size):
+            # Fast byte pre-filter before UTF-8 decode and JSON parsing.
+            if b'"user"' not in raw_line and b"\\u" not in raw_line:
+                continue
+            line = raw_line.decode("utf-8", errors="replace")
+            msg = _parse_jsonl_message(line, logfile, file_mtime)
+            if msg is not None and msg.role == "user":
+                return msg.timestamp.isoformat()
+    return None
+
+
 def _is_tool_file_entry(item: str) -> bool:
     """Mirror init_tools(): allowlist items that are file paths, not tool names."""
     return item.endswith(".py") or "/" in item or "\\" in item
@@ -315,7 +382,12 @@ def _unknown_tool_error(
     ``fresh_workspace``: the conversation gets a new, empty workspace, so no
     project config applies whatever ``chat_config.workspace`` currently points at.
     """
-    from ..tools import UnknownToolError, get_available_tools, get_toolchain
+    from ..tools import (
+        UnknownToolError,
+        get_available_tools,
+        get_toolchain,
+        unavailable_tools,
+    )
     from ..tools._allowlist import (
         is_hint_pattern,
         is_tool_file_path,
@@ -341,12 +413,17 @@ def _unknown_tool_error(
         # init_tools() passes (["hashline_edit", "read*"] must resolve "read");
         # drop only globs matching no built-in, which may match MCP tools.
         builtin = get_available_tools(include_mcp=False)
+        # init_tools() skips saved tools that cannot run on this machine.
+        skipped = unavailable_tools(chat_config._saved_tools, include_mcp=False)
         names = [
             t
             for t in candidates
-            if is_hint_pattern(t)
-            or not _is_glob(t)
-            or matching_allowlist_tools(t, builtin)
+            if t not in skipped
+            and (
+                is_hint_pattern(t)
+                or not _is_glob(t)
+                or matching_allowlist_tools(t, builtin)
+            )
         ]
         if all(is_hint_pattern(t) for t in names):
             return None
@@ -374,17 +451,41 @@ def _tools_unset(tools: list[str] | None) -> bool:
     return tools is None
 
 
+def _configured_default_tools() -> list[str] | None:
+    """The operator's ``TOOL_ALLOWLIST`` as a tool list, or None when it is unset.
+
+    Takes the same syntax as the CLI (``a,b``, ``+a``, ``-a``, ``none``). Unlike
+    the server's ``--tools`` this is only a default: a client may still pick any
+    tool. Read from the environment and the user config, not from a project's:
+    request threads are reused, so the current config can hold another
+    conversation's project, and an entry may name a tool file to load.
+    """
+    from ..config.cli_setup import tools_from_setting
+    from ..tools import get_toolchain
+
+    config = Config(user=load_user_config(), project=None)
+    value = config.get_env("TOOL_ALLOWLIST")
+    if not value:
+        return None
+    # MCP tools join a new conversation only when they are named.
+    return tools_from_setting(
+        value, lambda: [t for t in get_toolchain(None, strict=False) if not t.is_mcp]
+    )
+
+
 def _default_conversation_tools() -> list[str]:
     """Tool names a new conversation gets when the client doesn't pick any.
 
-    Honors the server's ``--tools`` selection, including MCP tools named
-    individually (not through presets/globs/hints); without one, every available
-    non-MCP tool. File-path entries from the
-    allowlist are kept verbatim (get_toolchain() skips them).
+    Honors the server's ``--tools`` selection, else the ``TOOL_ALLOWLIST``
+    setting, including MCP tools named individually (not through
+    presets/globs/hints); without either, every available non-MCP tool.
+    File-path entries are kept verbatim (get_toolchain() skips them).
     """
     from ..tools import get_toolchain
 
     allowlist = _server_tool_allowlist()
+    if allowlist is None:
+        allowlist = _configured_default_tools()
     names = [
         t.name
         for t in get_toolchain(allowlist, strict=False)
@@ -591,6 +692,7 @@ class BaseEvent(TypedDict):
         "message_added",
         "generation_started",
         "generation_progress",
+        "generation_retry",
         "generation_complete",
         "step_complete",
         "tool_pending",
@@ -637,6 +739,8 @@ class MessageAddedEvent(BaseEvent):
     """
 
     message: MessageDict
+    #: The `client_id` the message was posted with, only for a posted message.
+    client_id: NotRequired[str]
 
 
 class GenerationStartedEvent(BaseEvent):
@@ -647,6 +751,18 @@ class GenerationProgressEvent(BaseEvent):
     """Sent for each token during generation."""
 
     token: str
+
+
+class GenerationRetryEvent(BaseEvent):
+    """Sent when a model request failed and will be attempted again.
+
+    Any text streamed by the failed attempt is discarded.
+    """
+
+    attempt: int
+    max_attempts: int
+    delay: float
+    reason: str
 
 
 class GenerationCompleteEvent(BaseEvent):
@@ -741,6 +857,9 @@ class ElicitPendingEvent(BaseEvent):
 class InterruptedEvent(BaseEvent):
     """Sent when generation is interrupted."""
 
+    # The text the stopped reply had so far, as saved in the conversation.
+    message: NotRequired[MessageDict]
+
 
 class ErrorEvent(BaseEvent):
     """Sent when an error occurs."""
@@ -772,6 +891,7 @@ EventType = (
     | MessageAddedEvent
     | GenerationStartedEvent
     | GenerationProgressEvent
+    | GenerationRetryEvent
     | GenerationCompleteEvent
     | StepCompleteEvent
     | WatchEvent

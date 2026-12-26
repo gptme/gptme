@@ -3,7 +3,6 @@
 import importlib
 import io
 import json
-import sys
 from contextlib import redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
@@ -637,19 +636,12 @@ class TestJSONOutputIntegration:
     These tests mock chat() to avoid API calls while still exercising the full
     CLI → chat() → print_msg() → stdout path.
 
-    Design note: CliRunner (Click's test helper) merges stdout and stderr into
-    result.output, which would mix Rich log lines with our JSON output. To test
-    stdout in isolation we temporarily redirect sys.stdout inside the fake chat()
-    to a separate StringIO buffer; that buffer captures exactly what print_msg()
-    writes, independent of logging.
-
     The critical invariant: EVERY non-empty byte on stdout must be a valid JSON
     object, so callers can do ``for line in proc.stdout: json.loads(line)``.
     """
 
     def _run_and_capture(self, messages: list[Message]) -> str:
-        """Invoke the CLI in JSON mode with a fake chat(); return only what print_msg wrote."""
-        json_out = io.StringIO()
+        """Invoke the CLI in JSON mode with a fake chat(); return its stdout."""
 
         def fake_chat(
             prompt_msgs,
@@ -669,25 +661,25 @@ class TestJSONOutputIntegration:
             stop_on_answer=False,
         ):
             prev_fmt = get_output_format()
-            # Redirect sys.stdout so print_msg writes to our isolated buffer,
-            # separate from CliRunner's merged stdout+stderr stream.
-            old_stdout, sys.stdout = sys.stdout, json_out
             try:
                 set_output_format(output_format)
                 for msg in messages:
                     print_msg(msg)
             finally:
-                sys.stdout = old_stdout
                 set_output_format(prev_fmt)
 
-        runner = CliRunner()
+        runner_cls: Any = CliRunner
+        try:
+            runner = runner_cls(mix_stderr=False)
+        except TypeError:
+            runner = runner_cls()
         with patch.object(importlib.import_module("gptme.chat"), "chat", new=fake_chat):
-            runner.invoke(
+            result = runner.invoke(
                 cli.main,
                 ["--output-format", "json", "--non-interactive", "hello"],
                 catch_exceptions=False,
             )
-        return json_out.getvalue()
+        return result.stdout
 
     def _assert_pure_jsonl(self, stdout: str, *, min_lines: int = 1) -> list[dict]:
         """Assert every non-empty stdout line is a valid JSON object; return parsed list."""

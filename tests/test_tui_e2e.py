@@ -128,6 +128,34 @@ async def test_e2e_tool_confirm_execute(mock_app, tmp_path):
         assert app.query(SystemMessage), "tool output should be rendered"
 
 
+@pytest.mark.slow
+@pytest.mark.asyncio
+async def test_ctrl_c_stops_shell_slash_command(mock_app, tmp_path):
+    mock_app.auto_confirm = True
+    started = tmp_path / "slash-started"
+    late = tmp_path / "slash-late"
+    following = tmp_path / "slash-following"
+    async with mock_app.run_test(size=(100, 40)) as pilot:
+        await pilot.pause()
+        inp = mock_app.query_one("#input", ChatInput)
+        inp.text = f"/shell touch {started}; sleep 30; touch {late}"
+        await pilot.press("enter")
+        await wait_for(pilot, started.exists, what="slash command to start")
+        await pilot.press("ctrl+c")
+        await wait_for(
+            pilot,
+            lambda: not mock_app.generating,
+            timeout=5,
+            what="slash command to stop",
+        )
+        assert not late.exists()
+        assert mock_app.state == "idle"
+        inp.text = f"/shell touch {following}"
+        await pilot.press("enter")
+        await wait_for(pilot, following.exists, what="next slash command")
+        await wait_for(pilot, lambda: not mock_app.generating)
+
+
 @pytest.fixture
 def mock_app_ipython(tmp_path, monkeypatch):
     """mock_app with the ipython tool too."""

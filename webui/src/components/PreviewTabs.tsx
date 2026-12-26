@@ -33,6 +33,8 @@ interface PreviewTabsProps {
   truncated?: boolean;
   /** Full file size in bytes, when truncated. */
   totalSize?: number;
+  /** Loads a longer start of a truncated file. */
+  onShowMore?: () => void;
   /** Shows an "Open in side panel" button in the tab bar. */
   onOpenInPanel?: () => void;
 }
@@ -52,6 +54,7 @@ export function PreviewTabs({
   codeHtml,
   truncated,
   totalSize,
+  onShowMore,
   onOpenInPanel,
 }: PreviewTabsProps) {
   const kind = previewKindFor(language);
@@ -174,8 +177,14 @@ export function PreviewTabs({
   const truncatedNotice = truncated && (
     <div className="border-b bg-amber-50 px-4 py-1.5 text-xs text-amber-800 dark:bg-amber-900/20 dark:text-amber-300">
       Showing only the start of this file
-      {totalSize ? ` (${(totalSize / 1024).toFixed(1)} KB in total)` : ''}. Download it for the full
-      content.
+      {totalSize ? ` (${(totalSize / 1024).toFixed(1)} KB in total)` : ''}.{' '}
+      {onShowMore ? (
+        <button type="button" className="font-medium underline" onClick={onShowMore}>
+          Show more
+        </button>
+      ) : (
+        'Download it for the full content.'
+      )}
     </div>
   );
 

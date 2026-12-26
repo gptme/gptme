@@ -474,7 +474,8 @@ def _snapshot_images(cwd: Path) -> dict[Path, tuple[int, int]]:
     except OSError:
         return snapshot
     for p in entries:
-        if p.is_file() and p.suffix.lower() in _IMAGE_EXTS:
+        # Suffix first: is_file() reads the disk for every entry of the folder.
+        if p.suffix.lower() in _IMAGE_EXTS and p.is_file():
             try:
                 st = p.stat()
                 snapshot[p] = (st.st_mtime_ns, st.st_size)
@@ -1119,6 +1120,13 @@ def _execute_python_kernel(code: str) -> Generator[Message, None, None]:
     except KeyboardInterrupt:
         backend.interrupt()
         backend._drain_until_idle()
+        partial = backend.partial_output()
+        if output := _format_cell_output(partial.stdout, partial.stderr):
+            yield Message(
+                "system",
+                "Execution interrupted.\n\n" + strip_terminal_controls(output),
+                metadata={"tool_status": "failed"},
+            )
         raise
 
     # If the cell returned Message / list[Message] objects directly (via the
@@ -1257,7 +1265,13 @@ def execute_python(
         # The kernel runs cells in the session workspace (see KernelBackend.execute).
         cwd = current_workspace()
         pre_images = _snapshot_images(cwd)
-        msgs = list(_execute_python_kernel(code))
+        msgs: list[Message] = []
+        try:
+            for msg in _execute_python_kernel(code):
+                msgs.append(msg)  # noqa: PERF402 - keep partial output
+        except KeyboardInterrupt:
+            yield from msgs
+            raise
         post_images = _snapshot_images(cwd)
         plot_artifacts = _make_plot_artifacts(pre_images, post_images)
         if plot_artifacts and msgs:

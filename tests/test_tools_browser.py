@@ -17,6 +17,7 @@ import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from unittest.mock import call as mock_call
 
 import pytest
 
@@ -2062,10 +2063,15 @@ class TestOpenPageSessionReuse:
         assert bp._current_context is ctx
 
     @pytest.mark.parametrize(
-        ("commit_finished", "remaining_ms"), [(110.0, 6000.0), (116.5, 1.0)]
+        ("commit_finished", "load_finished", "remaining_ms", "idle_ms"),
+        [
+            (110.0, 111.0, 6000.0, 3000),
+            (110.0, 115.0, 6000.0, 1000.0),
+            (116.5, 116.5, 1.0, None),
+        ],
     )
-    def test_commit_and_load_share_navigation_budget(
-        self, commit_finished, remaining_ms
+    def test_navigation_waits_share_one_budget(
+        self, commit_finished, load_finished, remaining_ms, idle_ms
     ):
         from gptme.tools import _browser_playwright as bp
 
@@ -2075,7 +2081,9 @@ class TestOpenPageSessionReuse:
         with (
             # Patch the module's local alias, not the stdlib module: replacing
             # time.monotonic globally would affect every thread in the process.
-            patch.object(bp, "_monotonic", side_effect=[100.0, commit_finished]),
+            patch.object(
+                bp, "_monotonic", side_effect=[100.0, commit_finished, load_finished]
+            ),
             patch.object(bp, "_page_snapshot", return_value="snapshot"),
         ):
             assert bp._goto_and_snapshot(page.url) == "snapshot"
@@ -2083,7 +2091,78 @@ class TestOpenPageSessionReuse:
         page.goto.assert_called_once_with(
             page.url, wait_until="commit", timeout=bp.INTERACTIVE_NAVIGATION_TIMEOUT_MS
         )
-        page.wait_for_load_state.assert_called_once_with("load", timeout=remaining_ms)
+        waits = [mock_call("load", timeout=remaining_ms)]
+        if idle_ms is not None:
+            waits.append(mock_call("networkidle", timeout=idle_ms))
+        assert page.wait_for_load_state.call_args_list == waits
+
+    def test_blocked_redirect_is_rejected_before_the_network_idle_wait(self):
+        """A landing page outside the allowlist must not get seconds of extra scripts."""
+        from gptme.tools import _browser_playwright as bp
+
+        page = MagicMock()
+        page.is_closed.return_value = False
+        page.url = "http://internal.example/admin"
+        bp._current_page = page
+
+        def validate(url: str) -> None:
+            if "internal" in url:
+                raise ValueError("blocked host")
+
+        with (
+            patch.object(bp, "_validate_page_url", side_effect=validate),
+            pytest.raises(ValueError, match="blocked host"),
+        ):
+            bp._goto_and_snapshot("https://allowed.example/")
+
+        assert page.wait_for_load_state.call_args_list == [
+            mock_call("load", timeout=pytest.approx(16_000, rel=0.5))
+        ]
+
+    def test_aria_snapshot_rejects_a_blocked_redirect_before_the_network_idle_wait(
+        self,
+    ):
+        from gptme.tools import _browser_playwright as bp
+
+        page = MagicMock()
+        page.url = "http://internal.example/admin"
+        managed = MagicMock(page=page)
+
+        def validate(url: str) -> None:
+            if "internal" in url:
+                raise ValueError("blocked host")
+
+        with (
+            patch.object(bp, "_create_page", return_value=managed),
+            patch.object(bp, "_validate_page_url", side_effect=validate),
+            pytest.raises(ValueError, match="blocked host"),
+        ):
+            bp._get_aria_snapshot(MagicMock(), "https://allowed.example/")
+
+        page.wait_for_load_state.assert_not_called()
+        managed.close.assert_called_once_with()
+
+    def test_read_url_rejects_a_blocked_redirect_before_the_network_idle_wait(self):
+        from gptme.tools import _browser_playwright as bp
+
+        page = MagicMock()
+        page.url = "http://internal.example/admin"
+        managed = MagicMock(page=page)
+
+        def validate(url: str) -> None:
+            if "internal" in url:
+                raise ValueError("blocked host")
+
+        with (
+            patch.object(bp, "_create_page", return_value=managed),
+            patch.object(bp, "get_context_options", return_value={}),
+            patch.object(bp, "_validate_page_url", side_effect=validate),
+            pytest.raises(ValueError, match="blocked host"),
+        ):
+            bp._load_page(MagicMock(), "https://allowed.example/")
+
+        page.wait_for_load_state.assert_not_called()
+        managed.close.assert_called_once_with()
 
     def test_load_timeout_before_commit_drops_tab_and_keeps_session(self):
         """A stalled commit must not leave an ambiguous tab live for later actions.

@@ -1,0 +1,190 @@
+"""A reply that the user stops keeps the text shown so far.
+
+Ctrl-C and Stop used to drop the whole reply from the conversation, although it
+stayed on the screen, so "what did you just write?" had no answer.
+"""
+
+import asyncio
+import importlib
+from pathlib import Path
+
+import pytest
+
+from gptme import llm
+from gptme.constants import INTERRUPT_CONTENT, INTERRUPTED_SUFFIX
+from gptme.llm.partial_reply import partial_reply
+from gptme.logmanager import LogManager
+from gptme.message import Message
+from gptme.tools import ToolUse, init_tools
+from gptme.tools.base import set_tool_format
+from gptme.util.content import extract_content_summary
+
+chat = importlib.import_module("gptme.chat")  # gptme.chat is also a function
+
+MODEL = "mock/echo"
+
+MARKDOWN = (
+    "First I look.\n\n```shell\nls -la\n```\n\nThen I save.\n\n```save a.txt\nhi\n```\n"
+)
+XML = "First I look.\n\n<tool-use>\n<shell>ls -la</shell>\n</tool-use>\n\nDone.\n"
+NATIVE = 'First I look.\n\n@shell(call-1): {"command": "ls -la"}\n@shell(call-2): {"command": "pwd"}\n'
+THINKING = "<think>\nMaybe ```shell\nls\n```\n</think>\n\n" + MARKDOWN
+PLAIN_FENCE = "Use this:\n\n```js\nlet a = 1\n```\n\nAnd run:\n\n```shell\nls\n```\n"
+NESTED = "````md\n```shell\nls\n```\n````\n\nText.\n\n```shell\nls\n```\n"
+
+
+@pytest.fixture(autouse=True)
+def _tools():
+    init_tools(allowlist=["shell", "save"])
+    yield
+    set_tool_format("markdown")
+
+
+@pytest.mark.parametrize(
+    ("reply", "tool_format"),
+    [
+        (MARKDOWN, "markdown"),
+        (THINKING, "markdown"),
+        (PLAIN_FENCE, "markdown"),
+        (NESTED, "markdown"),
+        (XML, "xml"),
+        (NATIVE, "tool"),
+        (MARKDOWN, "tool"),
+    ],
+)
+def test_no_prefix_keeps_a_tool_call(reply, tool_format):
+    """Stopped at any character: shown text only, and nothing that could run."""
+    for end in range(len(reply) + 1):
+        kept = partial_reply(reply[:end], tool_format)
+        if kept is None:
+            continue
+        assert kept.content.endswith(INTERRUPTED_SUFFIX)
+        text = kept.content.removesuffix(INTERRUPTED_SUFFIX)
+        assert reply.startswith(text)
+        assert not list(ToolUse.iter_from_content(kept.content, tool_format))
+        assert "<tool-use>" not in text
+        assert "@shell(" not in text
+        assert kept.metadata is not None
+        assert kept.metadata["tool_format"] == tool_format
+
+
+# How the Anthropic stream shows reasoning that the provider hides.
+REDACTED = "<think redacted>\nabc=\n</think redacted>\n\n"
+
+
+@pytest.mark.parametrize(
+    ("shown", "tool_format", "expected"),
+    [
+        ("Once upon a ti", "markdown", "Once upon a ti"),
+        ("Text\n```js\nlet a", "markdown", "Text\n```js\nlet a"),
+        ("Text\n\n```shell\nrm -rf /", "markdown", "Text"),
+        ("Text\n\n```she", "markdown", "Text"),
+        ("Text\n\n```shell\ncat <<EOF\nhi", "markdown", "Text"),
+        ("Text\n<tool-use>\n<shell>ls", "xml", "Text"),
+        ("Text\n@shell(call-1): {", "tool", "Text"),
+        ("Text\n@shell(cal", "tool", "Text"),
+        ("Hi\n<think>\nhm", "markdown", "Hi"),
+        ("<think>\nhm\n</think>\n\nHi", "markdown", "<think>\nhm\n</think>\n\nHi"),
+        (f"{REDACTED}Hi", "markdown", f"{REDACTED}Hi"),
+        (REDACTED, "markdown", None),
+        ("<think>\nhm", "markdown", None),
+        ("<think>\nhm\n</think>\n", "markdown", None),
+        ("```shell\nls", "markdown", None),
+        ("", "markdown", None),
+    ],
+)
+def test_partial_reply(shown, tool_format, expected):
+    kept = partial_reply(shown, tool_format)
+    if expected is None:
+        assert kept is None
+    else:
+        assert kept is not None
+        assert kept.content == expected + INTERRUPTED_SUFFIX
+
+
+def test_a_failure_does_not_replace_the_stop(monkeypatch):
+    def fail(*args):
+        raise ValueError("cannot parse")
+
+    monkeypatch.setattr(ToolUse, "iter_from_content", fail)
+    assert partial_reply("Some text", "markdown") is None
+
+
+def test_mark_is_left_out_of_summaries():
+    assert extract_content_summary("A story" + INTERRUPTED_SUFFIX) == "A story"
+
+
+def _stream_then_stop(monkeypatch, *chunks: str) -> None:
+    def gen():
+        yield from chunks
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(
+        llm, "_stream", lambda *a, **kw: llm._StreamWithMetadata(gen(), MODEL)
+    )
+
+
+@pytest.mark.parametrize(
+    ("chunks", "saved"),
+    [
+        (("Once upon ", "a time"), "Once upon a time" + INTERRUPTED_SUFFIX),
+        (("Look:\n\n", "```shell\nrm -rf x"), "Look:" + INTERRUPTED_SUFFIX),
+        ((), None),
+    ],
+)
+def test_ctrl_c_keeps_shown_text(tmp_path: Path, monkeypatch, chunks, saved):
+    """The CLI turn, with the real step() and recovery scope."""
+    manager = LogManager([Message("user", "a story")], logdir=tmp_path, lock=False)
+    _stream_then_stop(monkeypatch, *chunks)
+
+    assert chat._process_message_conversation(manager, True, "markdown", MODEL)
+
+    log = LogManager.load(tmp_path, lock=False).log
+    expected = ["a story", *([saved] if saved else []), INTERRUPT_CONTENT]
+    assert [m.content for m in log if not m.hide] == expected
+    assert chat._should_prompt_for_input(log)
+
+
+def test_model_sees_the_stopped_reply(tmp_path: Path, monkeypatch):
+    manager = LogManager([Message("user", "a story")], logdir=tmp_path, lock=False)
+    _stream_then_stop(monkeypatch, "Once upon a time")
+    chat._process_message_conversation(manager, True, "markdown", MODEL)
+    manager.append(Message("user", "what did you just write?"))
+    sent: list[Message] = []
+
+    def stream(messages, *args, **kwargs):
+        sent.extend(messages)
+
+        def gen():
+            yield "A story."
+            return {"model": MODEL}
+
+        return llm._StreamWithMetadata(gen(), MODEL)
+
+    monkeypatch.setattr(llm, "_stream", stream)
+    chat._process_message_conversation(manager, True, "markdown", MODEL)
+
+    assert ("assistant", "Once upon a time" + INTERRUPTED_SUFFIX) in [
+        (m.role, m.content) for m in sent
+    ]
+
+
+@pytest.mark.asyncio
+async def test_tui_ctrl_c_keeps_shown_text(tmp_path: Path, monkeypatch):
+    pytest.importorskip("textual")
+    from gptme.tui.app import AssistantMessage, GptmeApp
+
+    manager = LogManager([Message("user", "a story")], logdir=tmp_path, lock=False)
+    app = GptmeApp(manager, workspace=tmp_path, tool_format="markdown")
+    _stream_then_stop(monkeypatch, "Once upon a time\n", "\n```shell\nrm -rf x")
+    monkeypatch.setattr("gptme.tui.app.trigger_hook", lambda *a, **kw: [])
+    monkeypatch.setattr(app, "_restore_terminal", lambda: None)
+    saved = "Once upon a time" + INTERRUPTED_SUFFIX
+
+    async with app.run_test() as pilot:
+        await asyncio.to_thread(app._generation_body)
+        await pilot.pause()
+        assert [w.content for w in app.query(AssistantMessage)] == [saved]
+
+    log = LogManager.load(tmp_path, lock=False).log
+    assert [m.content for m in log] == ["a story", saved, INTERRUPT_CONTENT]

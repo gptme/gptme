@@ -85,19 +85,18 @@ def test_missing_webui_dir_raises(tmp_path):
         create_app(webui_dir=missing)
 
 
-def test_computer_route_falls_back_to_index_for_custom_webui(tmp_path):
-    """Custom webui builds (React/Vite) don't ship computer.html; /computer must
-    serve index.html so client-side routing handles it instead of 404-ing."""
+def test_computer_route_serves_chat_next_to_desktop(tmp_path):
+    """The web UI has no /computer route and would answer "Page not found"."""
     from gptme.server.app import create_app
 
     (tmp_path / "index.html").write_text("<html>spa</html>")
-    # Intentionally no computer.html in tmp_path
     app = create_app(webui_dir=tmp_path)
 
     with app.test_client() as client:
         resp = client.get("/computer")
         assert resp.status_code == 200
-        assert b"spa" in resp.data
+        assert b'src="/chat"' in resp.data
+        assert b'id="vnc"' in resp.data
 
 
 def test_spa_catch_all_serves_index_for_unknown_paths(tmp_path):

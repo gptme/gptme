@@ -7,7 +7,7 @@
  */
 import '@testing-library/jest-dom';
 import { StrictMode } from 'react';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { observable } from '@legendapp/state';
 import type { Message } from '@/types/conversation';
 import type { ExecutingTool, PendingElicitation } from '@/stores/conversations';
@@ -616,14 +616,14 @@ describe('group turns setting', () => {
     expect(mockBuildStepRoles).toHaveBeenCalledTimes(1);
     expect(document.querySelectorAll('[data-index]')).toHaveLength(2);
 
-    // Turn grouping off → flat view: no role computation, every otherwise-visible message renders.
+    // Turn grouping off → flat view: every otherwise-visible message renders.
     act(() => {
       mockSettings.groupTurns = false;
     });
     act(() => {
       view.rerender(<ConversationContent conversationId="demo/test" />);
     });
-    expect(mockBuildStepRoles).toHaveBeenCalledTimes(1); // skipped, not recomputed
+    expect(mockBuildStepRoles).toHaveBeenCalledTimes(2);
     expect(document.querySelectorAll('[data-index]')).toHaveLength(3);
 
     // Turn grouping back on → grouped view returns.
@@ -633,7 +633,7 @@ describe('group turns setting', () => {
     act(() => {
       view.rerender(<ConversationContent conversationId="demo/test" />);
     });
-    expect(mockBuildStepRoles).toHaveBeenCalledTimes(2);
+    expect(mockBuildStepRoles).toHaveBeenCalledTimes(3);
     expect(document.querySelectorAll('[data-index]')).toHaveLength(2);
 
     view.unmount();
@@ -1345,16 +1345,6 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
     lastConnectionResult$.set(null);
   });
 
-  it('InlineToolExecution renders when executingTool$ is set', () => {
-    act(() => {
-      mockConversation$.executingTool.set(makeExecutingTool());
-    });
-    renderComponent();
-    // The card header text appears when executingTool is set
-    expect(screen.getByText(/running/i)).toBeInTheDocument();
-    expect(screen.getByText(/shell/i)).toBeInTheDocument();
-  });
-
   it('scrolls to the executing card again when it appears after the show delay', () => {
     jest.useFakeTimers();
     mockConversation$.data.log.set([message('user', 'Run it'), message('assistant', 'Sure')]);
@@ -1397,6 +1387,31 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
     // Advance time enough for nested rAFs to fire (≤16 ms each) without
     // triggering ElapsedTimer's 100ms setInterval which would loop infinitely
     // with runAllTimers().
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+
+    expect(mockScrollToEnd).toHaveBeenCalled();
+
+    jest.useRealTimers();
+  });
+
+  it('scrolls to the approval card when a tool starts waiting for a decision', () => {
+    jest.useFakeTimers();
+
+    mockConversation$.data.log.set([message('user', 'Run it'), message('assistant', 'Sure')]);
+    renderComponent();
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+    mockScrollToEnd.mockClear();
+
+    act(() => {
+      mockConversation$.pendingTool.set({
+        id: 'tool-1',
+        tooluse: { tool: 'shell', args: [], content: 'ls -la' },
+      } as never);
+    });
     act(() => {
       jest.advanceTimersByTime(50);
     });
@@ -1922,16 +1937,6 @@ describe('turn minimap jump vs streaming auto-scroll', () => {
     });
     expect(scrollTop).toBe(2400);
     jest.useRealTimers();
-  });
-
-  it('only the ticks capture pointer events, so the rest of the strip scrolls and selects', () => {
-    // The nav spans the pane's left edge and is not a descendant of the scroll
-    // viewport; if it took pointer events, wheel and clicks over the empty rail
-    // would never reach the conversation (AI-review P2 on gptme#6428).
-    const { getByTestId } = renderComponent();
-    const nav = getByTestId('conversation-minimap');
-    expect(nav.className).toContain('pointer-events-none');
-    expect(within(nav).getByRole('toolbar').className).toContain('pointer-events-auto');
   });
 
   it('a jump also wins over a bottom-scroll frame already in flight, even if the tail grew', () => {

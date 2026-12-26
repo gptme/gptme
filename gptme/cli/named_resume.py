@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING
 
 import click
 
+from ..dirs import create_logs_dir
+
 if TYPE_CHECKING:
     from ..message import Message
     from ..tools.base import ToolFormat
@@ -47,7 +49,7 @@ def ensure_new_conversation(logdir: Path, *, new: bool) -> bool:
     if preexisting:
         raise _already_exists(logdir)
     try:
-        logdir.mkdir(parents=True, exist_ok=False)
+        create_logs_dir(logdir, exist_ok=False)
     except FileExistsError:
         raise _already_exists(logdir) from None
     return False

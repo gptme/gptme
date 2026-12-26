@@ -171,7 +171,7 @@ You can also register hooks directly:
 .. code-block:: python
 
    from gptme.hooks import register_hook, HookType
-   from gptme.hooks.confirm import ConfirmationResult
+   from gptme.message import Message
 
    def my_hook_function(manager):
        """Custom hook function."""
@@ -197,8 +197,8 @@ Hook functions receive different arguments depending on the hook type:
    def turn_hook(manager):
        pass
 
-   # Tool hooks
-   def tool_hook(log, workspace, tool_use):
+   # Tool hooks (data.tool_use, data.workspace, data.log)
+   def tool_hook(data):
        pass
 
    # File hooks
@@ -382,6 +382,11 @@ The ``anomaly_watchdog`` plugin enforces ``GPTME_ANOMALY_WATCHDOG=block`` at
 scope-escape, write-storm and novel-host blocks reach every tool, including
 ``browser`` and ``gh``. Its denials carry the ``[policy-block]`` marker, and the
 block budget counts them through the ``Tool execution denied:`` wrapper.
+
+The ``unseen_overwrite`` hook (priority 100) refuses the first ``save`` over an
+existing file that neither the user nor a tool result has mentioned, so that a
+scratch file cannot replace a file the model does not know about. A
+``save`` in a later reply goes through. ``disable_hook("unseen_overwrite")`` turns it off.
 
 .. _guardrails-hook:
 

@@ -60,7 +60,7 @@ SCRUBBED = {("env", "BAD")}
 
 def assert_survives(cfg: Path, seeded: bytes, intended: set):
     before = _flatten(tomllib.loads(seeded.decode()))
-    after = _flatten(tomllib.loads(cfg.read_text()))
+    after = _flatten(tomllib.loads(cfg.read_text(encoding="utf-8")))
     lost = {
         f"{s}.{k}": (v, after.get((s, k), "<deleted>"))
         for (s, k), v in before.items()

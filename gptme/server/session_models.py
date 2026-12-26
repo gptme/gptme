@@ -6,10 +6,12 @@ execution logic and Flask route handlers.
 
 import hashlib
 import logging
+import os
 import sys
 import threading
 import uuid
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -21,12 +23,20 @@ from ..lessons.skill_events import SkillPhase, record_skill_phase
 from ..message import Message
 from ..session import BaseSession
 from ..tools import ToolUse
+from ..util.interrupt import (
+    clear_pending,
+    kill_processes,
+    raise_in_thread,
+    start_tracking,
+    stop_tracking,
+)
 from .api_v2_common import EventType
 
 if TYPE_CHECKING:
     from ..config import ChatConfig
     from ..logmanager import LogManager
     from .acp_session_runtime import AcpSessionRuntime
+    from .streamed_reply import StreamedReply
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +81,12 @@ class ToolStatus(Enum):
     DENIED = "denied"
 
 
+# Shown on a restored approval. An idle session is evicted like a restart does.
+RESTORED_NOTE = (
+    "Not run: the server restarted or this chat went idle before you answered."
+)
+
+
 @dataclass
 class ToolExecution:
     """Tracks a tool execution."""
@@ -108,6 +124,12 @@ class ToolExecution:
     guardrail_warning: str | None = None
     # Which check wrote it (see ConversationSession.next_guardrail_check).
     guardrail_check: int = 0
+    registered_at: datetime = field(
+        default_factory=lambda: datetime.now(tz=timezone.utc)
+    )
+    # Left waiting by an earlier server run (see pending_approvals). It never
+    # started, and only an explicit approval of this very call may start it.
+    restored: bool = False
 
     def __post_init__(self) -> None:
         if self.tooluse.tool == "memory":
@@ -129,8 +151,11 @@ class ToolExecution:
             "content": self.tooluse.content,
             "kwargs": self.tooluse.kwargs,
         }
-        if self.tooluse.confirmation_header is not None:
-            tooluse["confirmation_header"] = self.tooluse.confirmation_header
+        header = self.tooluse.confirmation_header
+        if self.restored:
+            header = f"{RESTORED_NOTE}\n\n{header}" if header else RESTORED_NOTE
+        if header is not None:
+            tooluse["confirmation_header"] = header
         if self.guardrail_warning is not None:
             tooluse["guardrail_warning"] = self.guardrail_warning
         return {
@@ -201,6 +226,9 @@ class ConversationSession(BaseSession):
     # or peer wake from restarting the conversation (#5617).
     shell_wake_stopped: bool = False
     last_error: str | None = None
+    # Text of the running generation, for a stop to save. Swap it under
+    # step_lock; only the worker that set it adds chunks.
+    streamed_reply: "StreamedReply | None" = field(default=None, repr=False)
     events: list[EventType] = field(default_factory=list)
     _events_offset: int = 0  # number of events trimmed from front of list
     pending_tools: dict[str, ToolExecution] = field(default_factory=dict)
@@ -214,6 +242,9 @@ class ConversationSession(BaseSession):
     # reply identity. Retain across failed cleanup retries; retire once the
     # current batch drains or cleanup succeeds.
     _tool_reply_timestamps: dict[str, datetime] = field(default_factory=dict)
+    # Native calls (reply timestamp, call id) restored after a restart and then
+    # passed over by a new turn. They are known not to have run.
+    _unrun_calls: set[tuple[datetime, str]] = field(default_factory=set)
     # Failed interrupt cleanup outlives pending/finished workers. Retry via
     # interrupt before allowing another generation into the conversation.
     _failed_cleanup_branches: set[str] = field(default_factory=set)
@@ -228,6 +259,8 @@ class ConversationSession(BaseSession):
     _executing_tool_branches: dict[str, str] = field(default_factory=dict)
     # Claimed tools revoked by an interrupt, which already answered their call.
     _revoked_tools: set[str] = field(default_factory=set)
+    # Claimed tools that a user stop reached; they must not start any more.
+    _stopped_tools: set[str] = field(default_factory=set)
     # Bounded, conversation-local approval receipts. Guard with conversation_lock;
     # duplicates must not schedule another worker or masquerade as missing tools.
     handled_tools: dict[str, None] = field(default_factory=dict)
@@ -419,6 +452,9 @@ class ConversationSession(BaseSession):
 
 
 _ConfigSig = tuple[int, int, int, int, str]
+# Marks a wake that waits for another process to close the conversation. No
+# config.toml has this signature, so the monitor retries on every poll.
+_HELD_ELSEWHERE: _ConfigSig = (0, 0, 0, 0, "held")
 
 
 def _config_toml_stat(logdir: Path) -> _ConfigSig | None:
@@ -472,7 +508,8 @@ class SessionManager:
     _server_tool_allowlist: list[str] | None = None
     # Conversations whose last event wake deferred because config.toml was
     # degraded/unreadable, mapped to that file's stat signature so the
-    # background monitor retries once config.toml changes on disk.
+    # background monitor retries once config.toml changes on disk. Also holds
+    # _HELD_ELSEWHERE while a terminal has the conversation open.
     _degraded_event_wake_stats: dict[str, _ConfigSig | None] = {}
     # Post-repair retry polls spent per conversation. The marker outlives the
     # first retry for a few polls: the failing caller records it *before* it
@@ -962,6 +999,7 @@ class SessionManager:
     ) -> bool:
         from ..config import ChatConfig
         from ..dirs import get_logs_dir
+        from ..logmanager.locking import held_by_another_process
 
         with cls.conversation_lock(conversation_id):
             sessions = cls.get_sessions_for_conversation(conversation_id)
@@ -993,6 +1031,16 @@ class SessionManager:
                 ):
                     return False
                 conv_logdir = get_logs_dir() / conversation_id
+                # A terminal that has the conversation open would get a second
+                # reply written into its log. The event stays queued, and the
+                # monitor delivers it once the terminal is closed.
+                if held_by_another_process(conv_logdir):
+                    with cls._lock:
+                        cls._degraded_event_wake_stats[conversation_id] = (
+                            _HELD_ELSEWHERE
+                        )
+                        cls._repaired_wake_polls.pop(conversation_id, None)
+                    return False
                 # Stat before loading: a repair that lands between the two
                 # then differs from the recorded signature and is retried.
                 config_stat = _config_toml_stat(conv_logdir)
@@ -1174,7 +1222,7 @@ class SessionManager:
 
     @classmethod
     def retry_repaired_config_wakes(cls) -> None:
-        """Retry deferred event wakes once a degraded config.toml changes on disk."""
+        """Retry event wakes deferred by a bad config.toml or another process."""
         from ..dirs import get_logs_dir
 
         with cls._lock:
@@ -1632,3 +1680,116 @@ class SessionManager:
         """Remove all sessions for a conversation."""
         for session in cls.get_sessions_for_conversation(conversation_id):
             cls.remove_session(session.id)
+
+
+# Stopping tools that are already running when the user interrupts.
+#
+# Server tools run on worker threads, which no signal reaches. Like the TUI's
+# Ctrl+C, a stop raises KeyboardInterrupt in the worker: the shell tool then
+# kills its command and ipython stops the cell. Processes the tool started
+# through ``subprocess`` are killed too (not on Windows), which unblocks a tool
+# waiting for one. A tool blocked in a C call without a timeout only stops once
+# that call returns.
+
+
+class ToolStopped(Exception):
+    """The user stopped a tool before it returned a result."""
+
+    def __init__(self) -> None:
+        # The stop can land after the work is done but before its result.
+        super().__init__(
+            "Stopped by the user before it returned a result. "
+            "Its work may be partly or completely done."
+        )
+
+
+@dataclass(eq=False)
+class _RunningTool:
+    conversation_id: str
+    thread_id: int
+    processes: set[int]
+    stopped: bool = False
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    active: bool = True
+
+    def stop(self) -> None:
+        with self.lock:
+            if not self.active or self.stopped:
+                return
+            self.stopped = True
+            raise_in_thread(self.thread_id, KeyboardInterrupt)
+        if os.name == "nt":  # kill_processes needs POSIX process groups
+            return
+        # Waits between SIGTERM and SIGKILL, and callers hold conversation_lock.
+        threading.Thread(
+            target=kill_processes, args=(set(self.processes),), daemon=True
+        ).start()
+
+    def leave(self) -> None:
+        """End the window in which a stop raises into this (worker) thread.
+
+        A raise can land while we wait for the lock or before the pending one
+        is cleared; retry until the flag is down and nothing is pending.
+        """
+        while True:
+            try:
+                with self.lock:
+                    self.active = False
+                    clear_pending(self.thread_id)
+                break
+            except KeyboardInterrupt:
+                continue
+
+
+_running_tools: set[_RunningTool] = set()
+_running_tools_lock = threading.Lock()
+
+
+def stop_running_tools(conversation_id: str) -> None:
+    """Stop every tool of a conversation that is running or about to run."""
+    for session in SessionManager.get_sessions_for_conversation(conversation_id):
+        with session.step_lock:
+            session._stopped_tools.update(session._executing_tools)
+    with _running_tools_lock:
+        tools = [t for t in _running_tools if t.conversation_id == conversation_id]
+    for tool in tools:
+        tool.stop()
+
+
+def run_stoppable(
+    conversation_id: str,
+    messages: Iterable[Message],
+    stopped: set[str],
+    tool_id: str,
+) -> tuple[list[Message], bool]:
+    """Collect a tool's messages, letting ``stop_running_tools`` end it early.
+
+    Returns the messages and whether the tool was stopped. Raises ToolStopped
+    if a stopped tool left no message. ``stopped`` is the session's live set of
+    stopped tool IDs: a stop that came before the registration is found there.
+    """
+    outputs: list[Message] = []
+    processes = start_tracking()
+    tool = _RunningTool(conversation_id, threading.get_ident(), processes)
+    try:
+        try:
+            with _running_tools_lock:
+                _running_tools.add(tool)
+            if tool_id in stopped:
+                raise ToolStopped
+            for message in messages:
+                outputs.append(message)  # noqa: PERF402 - keep partial output
+        finally:
+            tool.leave()
+    except KeyboardInterrupt:
+        if not tool.stopped:
+            raise
+    finally:
+        # Again, because the one raise can land just before the call above.
+        tool.leave()
+        with _running_tools_lock:
+            _running_tools.discard(tool)
+        stop_tracking(processes)
+    if tool.stopped and not outputs:
+        raise ToolStopped
+    return outputs, tool.stopped

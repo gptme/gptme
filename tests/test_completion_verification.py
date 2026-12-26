@@ -716,10 +716,10 @@ def test_approved_npm_argv_invokes_shell_wrapper(tmp_path: Path) -> None:
     assert wrapper.exists()
     if os.name == "nt":
         assert "cmd" in Path(argv[0]).name.lower()
-        assert "vitest run" in wrapper.read_text()
+        assert "vitest run" in wrapper.read_text(encoding="utf-8")
     else:
         assert argv[0].endswith("sh") or argv[0].endswith("sh.exe")
-        body = wrapper.read_text()
+        body = wrapper.read_text(encoding="utf-8")
         assert "sh -c" in body
         assert "vitest run" in body
 
@@ -736,7 +736,7 @@ def test_approved_pytest_pyproject_binds_ini_snapshot(tmp_path: Path) -> None:
     assert "-c" in argv
     assert "--rootdir" in argv
     ini = Path(argv[argv.index("-c") + 1])
-    assert ini.read_text() == "[pytest]\naddopts = -q\n"
+    assert ini.read_text(encoding="utf-8") == "[pytest]\naddopts = -q\n"
 
 
 def test_approved_tox_argv_binds_workspace_side_file(tmp_path: Path) -> None:

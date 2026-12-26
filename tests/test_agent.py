@@ -1,7 +1,9 @@
 """Tests for gptme.agent module."""
 
+import os
 import plistlib
 import re
+import shlex
 import subprocess
 from unittest.mock import MagicMock, patch
 
@@ -16,6 +18,7 @@ from gptme.agent.service import (
     _build_launchd_plist,
     detect_service_manager,
     parse_schedule,
+    service_path,
 )
 from gptme.agent.workspace import (
     DetectedWorkspace,
@@ -207,7 +210,11 @@ class TestBuildLaunchdPlist:
         )
         plist = plistlib.loads(plist_bytes)
 
-        assert plist["EnvironmentVariables"] == {"FOO": "bar", "BAZ": "qux"}
+        env = plist["EnvironmentVariables"]
+        assert {k: v for k, v in env.items() if k != "PATH"} == {
+            "FOO": "bar",
+            "BAZ": "qux",
+        }
 
     def test_plist_escapes_special_characters(self, tmp_path):
         """Verify plistlib properly escapes XML-special characters."""
@@ -296,6 +303,46 @@ class TestSystemdManager:
         timer_content = timer_path.read_text()
         assert "OnCalendar=*:00/30" in timer_content
         assert "Persistent=true" in timer_content
+
+    def test_install_puts_gptme_on_path(self, manager, tmp_path, monkeypatch):
+        """A server's user manager has no ~/.local/bin on its PATH."""
+        workspace = tmp_path / "my-agent"
+        workspace.mkdir()
+        odd = tmp_path / 'a 100% "odd" dir'
+        local_bin = tmp_path / ".local" / "bin"
+        for directory in (odd, local_bin):
+            directory.mkdir(parents=True)
+        gptme = local_bin / "gptme"
+        gptme.write_text("#!/bin/sh\n")
+        gptme.chmod(0o755)
+        monkeypatch.setenv("PATH", os.pathsep.join([str(odd), str(local_bin), "a\nb"]))
+
+        with patch.object(
+            manager, "_run_systemctl", return_value=MagicMock(returncode=0)
+        ):
+            manager.install("test", workspace, env={"PATH": "/mine"})
+
+        lines = manager._service_path("test").read_text().splitlines()
+        env = [line for line in lines if line.startswith("Environment=")]
+        assert len(env) == 2
+        [assignment] = shlex.split(env[0].partition("=")[2])
+        dirs = assignment.removeprefix("PATH=").replace("%%", "%").split(":")
+        assert dirs[:2] == [str(odd), str(local_bin)]  # the shell's order
+        assert "/usr/bin" in dirs
+        assert "%%" in env[0]
+        # systemd uses the last assignment, so the caller's PATH wins
+        assert env[1] == "Environment=PATH=/mine"
+
+    def test_install_finds_gptme_run_by_full_path(self, tmp_path, monkeypatch):
+        """Right after `uv tool install`, ~/.local/bin may not be on PATH yet."""
+        (tmp_path / "gptme").touch()
+        monkeypatch.setattr("sys.executable", str(tmp_path / "python"))
+        monkeypatch.setenv("PATH", "/nonexistent")
+        assert service_path("/usr/bin").split(":") == [
+            "/nonexistent",
+            "/usr/bin",
+            str(tmp_path),
+        ]
 
     def test_install_with_env(self, manager, tmp_path):
         """Test that install includes environment variables."""
@@ -506,6 +553,30 @@ class TestLaunchdManager:
         assert plist["Label"] == "org.gptme.agent.test"
         assert plist["StartInterval"] == 1800
 
+    def test_agent_finds_gptme_and_homebrew(self, manager, tmp_path, monkeypatch):
+        """launchd's own PATH has neither ~/.local/bin nor /opt/homebrew/bin."""
+        local_bin = tmp_path / ".local" / "bin"
+        local_bin.mkdir(parents=True)
+        (local_bin / "gptme").write_text("#!/bin/sh\n")
+        (local_bin / "gptme").chmod(0o755)
+        monkeypatch.setenv("PATH", os.pathsep.join(["relative", str(local_bin)]))
+        with (
+            patch.object(
+                manager, "_run_launchctl", return_value=MagicMock(returncode=0)
+            ),
+            patch.object(manager, "_is_loaded", return_value=False),
+        ):
+            manager.install("test", tmp_path, schedule="*:00", env={"A": "b"})
+
+        env = plistlib.loads(manager._plist_path("test").read_bytes())[
+            "EnvironmentVariables"
+        ]
+        assert env["A"] == "b"
+        dirs = env["PATH"].split(":")
+        assert dirs[0] == str(local_bin)
+        assert "relative" not in dirs
+        assert {"/opt/homebrew/bin", "/usr/bin", "/bin"} <= set(dirs)
+
     def test_install_unloads_existing(self, manager, tmp_path):
         """Test that install unloads existing agent before reinstalling."""
         workspace = tmp_path / "my-agent"
@@ -649,18 +720,43 @@ class TestLaunchdManager:
         assert result.running is False
         assert result.enabled is False
 
+    @pytest.mark.parametrize("status", [-1, 127])
+    def test_status_with_an_exit_status_that_is_no_wait_status(self, manager, status):
+        """It is shown as it is, instead of crashing."""
+        plist_path = manager._plist_path("test")
+        plist_path.write_bytes(plistlib.dumps({"Label": "org.gptme.agent.test"}))
+        stdout = f'{{\n\t"LastExitStatus" = {status};\n}};\n'
+        mock_result = MagicMock(returncode=0, stdout=stdout)
+        with patch.object(manager, "_run_launchctl", return_value=mock_result):
+            result = manager.status("test")
+        assert result is not None
+        assert result.exit_code == status
+
     def test_status_running(self, manager, tmp_path):
         """Test status for running agent."""
         plist_path = manager._plist_path("test")
         plist_path.write_bytes(plistlib.dumps({"Label": "org.gptme.agent.test"}))
 
-        mock_result = MagicMock(returncode=0, stdout="1234\t0\torg.gptme.agent.test\n")
+        stdout = """{
+\t"StandardOutPath" = "/Users/ann/Library/Logs/gptme/agent-test.log";
+\t"LimitLoadToSessionType" = "Aqua";
+\t"Label" = "org.gptme.agent.test";
+\t"OnDemand" = true;
+\t"LastExitStatus" = 768;
+\t"PID" = 1234;
+\t"ProgramArguments" = (
+\t\t"/Users/ann/agent/scripts/runs/autonomous/autonomous-run.sh";
+\t);
+};
+"""
+        mock_result = MagicMock(returncode=0, stdout=stdout)
         with patch.object(manager, "_run_launchctl", return_value=mock_result):
             result = manager.status("test")
 
         assert result is not None
         assert result.running is True
         assert result.pid == 1234
+        assert result.exit_code == 3
         assert result.enabled is True
 
     def test_logs_missing_file(self, manager):

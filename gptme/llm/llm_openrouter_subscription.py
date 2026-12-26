@@ -140,9 +140,22 @@ def oauth_get_api_key(
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
     server_thread.start()
     try:
-        should_open_browser = True
         if on_url_ready is not None:
             should_open_browser = on_url_ready(auth_url) is not False
+        else:
+            from ..util.headless import headless_oauth_hint, is_headless
+
+            should_open_browser = not is_headless()
+            if not should_open_browser:
+                print(
+                    f"\n🔐 Headless host — open this URL to authenticate:\n   {auth_url}",
+                    flush=True,
+                )
+                print(f"   {headless_oauth_hint(OAUTH_CALLBACK_PORT)}", flush=True)
+                print(
+                    f"   Waiting for authentication callback on port {OAUTH_CALLBACK_PORT}...",
+                    flush=True,
+                )
         if should_open_browser:
             if sys.platform == "darwin":
                 # Use Launch Services instead of webbrowser's AppleScript/terminal

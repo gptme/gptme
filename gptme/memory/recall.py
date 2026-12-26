@@ -8,6 +8,7 @@ minimal gptme installation and makes the fallback explicit in every result.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
@@ -94,12 +95,25 @@ class RecallResult:
         return {"backend": self.backend, "hits": [hit.to_dict() for hit in self.hits]}
 
 
-def _tokens(text: str) -> set[str]:
-    return {
-        token
-        for token in re.findall(r"[a-z0-9]+", text.lower())
-        if len(token) >= 3 and token not in STOPWORDS
-    }
+def _words(text: str) -> list[str]:
+    """Runs of letters, digits and combining marks (``re`` splits Hindi at the marks)."""
+    return "".join(
+        c if unicodedata.category(c)[0] in "LNM" else " " for c in text
+    ).split()
+
+
+def _tokens(text: str) -> dict[str, str]:
+    """Words worth matching, in any script: comparison form → word as written.
+
+    A plural ``s`` is ignored, so "answer" finds "answers" and the reverse.
+    """
+    tokens: dict[str, str] = {}
+    for word in _words(unicodedata.normalize("NFC", text.lower())):
+        if len(word) < 3 or word in STOPWORDS:
+            continue
+        plural = len(word) > 3 and word.endswith("s") and not word.endswith("ss")
+        tokens.setdefault(word[:-1] if plural else word, word)
+    return tokens
 
 
 def _entry_text(entry: MemoryEntry) -> str:
@@ -117,19 +131,23 @@ def _entry_text(entry: MemoryEntry) -> str:
 
 
 def _recall_overlap(
-    entries: list[MemoryEntry], query: str, limit: int
+    entries: list[MemoryEntry], query: str, limit: int, *, single_term: bool = False
 ) -> list[RecallHit]:
     query_tokens = _tokens(query)
-    if len(query_tokens) < 2:
-        return []
 
     hits: list[RecallHit] = []
     for entry in entries:
-        matched = sorted(query_tokens & _tokens(_entry_text(entry)))
-        if len(matched) < 2:
+        common = query_tokens.keys() & _tokens(_entry_text(entry)).keys()
+        if not common:
             continue
+        matched = sorted(query_tokens[token] for token in common)
         score = round(len(matched) / len(query_tokens), 4)
         hits.append(RecallHit(entry=entry, score=score, matched_terms=matched[:5]))
+    # One shared word is weak evidence: good enough for a direct question that
+    # finds nothing better, too noisy to inject into every prompt.
+    strong = [hit for hit in hits if len(hit.matched_terms) >= 2]
+    if strong or not single_term:
+        hits = strong
     return sorted(hits, key=lambda hit: (-hit.score, hit.entry.name))[:limit]
 
 
@@ -182,12 +200,16 @@ def recall(
     *,
     limit: int = 3,
     backend: RecallBackend = "auto",
+    single_term: bool = False,
 ) -> RecallResult:
     """Recall living entries across every layered root.
 
     ``auto`` prefers gptme-rag's TF-IDF backend and falls back to the built-in
     overlap scorer only when the optional backend is unavailable. A forced
     ``tfidf`` request fails instead of silently changing semantics.
+
+    The overlap scorer wants two words in common. With ``single_term`` it settles
+    for one when no entry has two, for a query a person or agent asked directly.
     """
     if limit <= 0:
         raise ValueError("limit must be positive")
@@ -203,7 +225,18 @@ def recall(
             if backend == "tfidf":
                 raise
 
-    return RecallResult(backend="overlap", hits=_recall_overlap(entries, query, limit))
+    return RecallResult(
+        backend="overlap",
+        hits=_recall_overlap(entries, query, limit, single_term=single_term),
+    )
+
+
+def _shorten(text: str, limit: int) -> str:
+    """``text`` on one line, at most ``limit`` characters."""
+    text = re.sub(r"\s+", " ", text.strip())
+    if len(text) <= limit:
+        return text
+    return text[:limit] if limit <= 3 else text[: limit - 3].rstrip() + "..."
 
 
 def render_recall(result: RecallResult, *, body_chars: int = DEFAULT_BODY_CHARS) -> str:
@@ -218,19 +251,23 @@ def render_recall(result: RecallResult, *, body_chars: int = DEFAULT_BODY_CHARS)
     ]
     for hit in result.hits:
         entry = hit.entry
+        description = _shorten(entry.description, body_chars)
+        # Named here unless the summary below is or contains the description.
+        shown = (
+            ""
+            if not entry.body.strip()
+            or entry.description_in(_shorten(entry.body, body_chars))
+            else description
+        )
         lines.append(
-            f"- [{entry.type}] {entry.name} "
+            f"- [{entry.type}] {entry.name}{': ' if shown else ''}{shown} "
             f"(score {hit.score:.3f}, scope {entry.scope or 'unknown'})"
         )
         if hit.matched_terms:
             lines.append(f"  Match: {', '.join(hit.matched_terms)}")
-        summary = re.sub(r"\s+", " ", entry.body.strip() or entry.description)
-        if summary:
-            if len(summary) > body_chars:
-                if body_chars <= 3:
-                    summary = summary[:body_chars]
-                else:
-                    summary = summary[: body_chars - 3].rstrip() + "..."
+        # Description and body share the budget.
+        left = body_chars - len(shown)
+        if summary := _shorten(entry.body, left) if entry.body.strip() else description:
             lines.append(f"  {summary}")
     lines.append("</memory_relevant_entries>")
     return "\n".join(lines)

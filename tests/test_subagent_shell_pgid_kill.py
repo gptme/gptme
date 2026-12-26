@@ -38,7 +38,7 @@ def _alive(pid: int) -> bool:
     # A zombie still answers kill(pid, 0); treat it as dead when procfs can
     # tell us. Platforms without /proc (macOS) fall back to the signal probe.
     try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
     except FileNotFoundError:
         return True
     except ProcessLookupError:

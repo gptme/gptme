@@ -1191,7 +1191,9 @@ sample_tool = ToolSpec(
 
 def test_load_from_file():
     """Test loading a ToolSpec from a .py file."""
-    with tempfile.NamedTemporaryFile(suffix=".py", mode="w", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", suffix=".py", mode="w", delete=False
+    ) as f:
         f.write(_SAMPLE_TOOL_PY)
         f.flush()
         path = Path(f.name)
@@ -1212,7 +1214,9 @@ def test_load_from_file_not_found():
 
 def test_load_from_file_not_py():
     """Test that loading a non-.py file raises ValueError."""
-    with tempfile.NamedTemporaryFile(suffix=".txt", mode="w", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", suffix=".txt", mode="w", delete=False
+    ) as f:
         f.write("not a tool")
         path = Path(f.name)
 
@@ -1225,7 +1229,9 @@ def test_load_from_file_not_py():
 
 def test_init_tools_with_file_path():
     """Test that init_tools supports .py file paths in the allowlist."""
-    with tempfile.NamedTemporaryFile(suffix=".py", mode="w", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", suffix=".py", mode="w", delete=False
+    ) as f:
         f.write(_SAMPLE_TOOL_PY)
         f.flush()
         path = Path(f.name)
@@ -1242,7 +1248,9 @@ def test_init_tools_with_file_path():
 
 def test_init_tools_mixed_names_and_files():
     """Test init_tools with both tool names and file paths."""
-    with tempfile.NamedTemporaryFile(suffix=".py", mode="w", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", suffix=".py", mode="w", delete=False
+    ) as f:
         f.write(_SAMPLE_TOOL_PY)
         f.flush()
         path = Path(f.name)

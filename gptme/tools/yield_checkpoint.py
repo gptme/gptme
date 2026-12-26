@@ -200,7 +200,7 @@ def write_checkpoint(logdir: Path, payload: dict[str, Any]) -> Path:
 def load_checkpoint(logdir: Path) -> dict[str, Any] | None:
     """Return the committed checkpoint record, or None if absent or malformed."""
     try:
-        record = json.loads((logdir / CHECKPOINT_FILENAME).read_text())
+        record = json.loads((logdir / CHECKPOINT_FILENAME).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if not isinstance(record, dict) or record.get("schema") != (

@@ -321,7 +321,7 @@ class TestMCPServerHandlers:
         from gptme.tools.shell import _shell_var
 
         # Use a MagicMock so we avoid spawning a real bash subprocess in tests.
-        mock_session = MagicMock()
+        mock_session = MagicMock(_closed=False)
         server_with_mock_tools._shell_session = mock_session
 
         captured_sessions: list[object] = []
