@@ -1435,6 +1435,7 @@ export function useConversation(conversationId: string, serverId?: string) {
       }
       if (!messageSent) setRetryState(rejected ? 'rejected' : 'unknown');
       else if (!rejected) {
+        showMainForLiveEvent(conversationId); // mark main's prompt, not a backup browsed during the step
         if (!retryWithheld && isStepAlreadyAnswered(conversationId, userMessage)) return;
         setRetryState('saved', retryWithheld ? undefined : true);
       }
