@@ -17,6 +17,7 @@ from gptme.tools import execute_msg, init_tools
 from gptme.tools import python as python_tool
 from gptme.tools.subagent import api
 from gptme.tools.subagent.types import Subagent, _subagents, _subagents_lock
+from gptme.util.interrupt import handle_keyboard_interrupt
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="uses POSIX shell commands and signals"
@@ -74,7 +75,7 @@ def _assert_child_stopped(started_at: float, finished: Path) -> None:
     assert not finished.exists(), "the child's command ran to its end"
 
 
-def test_ctrl_c_stops_the_subagent_and_ends_the_turn(tmp_path, monkeypatch):
+def test_ctrl_c_stops_the_subagent_and_ends_the_turn(tmp_path, monkeypatch, request):
     chat = importlib.import_module("gptme.chat")  # gptme.chat is also a function
 
     reply, started, finished = _delegate_and_wait(tmp_path)
@@ -91,6 +92,9 @@ def test_ctrl_c_stops_the_subagent_and_ends_the_turn(tmp_path, monkeypatch):
         yield from execute_msg(msg, log, kwargs.get("workspace"))
 
     monkeypatch.setattr(chat, "step", step)
+    # As the command line does.
+    before = signal.signal(signal.SIGINT, handle_keyboard_interrupt)
+    request.addfinalizer(lambda: signal.signal(signal.SIGINT, before))
     manager = LogManager(
         [Message("user", "delegate it")], logdir=tmp_path / "log", lock=False
     )
@@ -395,3 +399,26 @@ async def test_tui_ctrl_c_stops_the_subagent(tmp_path, monkeypatch):
         assert time.monotonic() - started_at < 4
         assert len(replies) == 1, "the turn went on after Ctrl+C"
     _assert_child_stopped(started_at, finished)
+
+
+def test_a_cell_that_raises_keyboard_interrupt_itself_is_an_ordinary_error():
+    outputs = list(python_tool.execute_python("raise KeyboardInterrupt", [], None))
+    assert "KeyboardInterrupt" in outputs[-1].content
+
+
+def test_server_step_starts_a_turn(client):
+    """Also without a new message, e.g. when the user asks to go on."""
+    from gptme.server.session_models import SessionManager
+
+    url = f"/api/v2/conversations/test-stop-step-{time.time_ns()}"
+    response = client.put(
+        url,
+        json={"prompt": "none", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    body = {"session_id": response.get_json()["session_id"], "model": "mock/echo"}
+    before = time.time()
+    assert client.post(f"{url}/step", json=body).status_code == 200
+    session = SessionManager.get_session(body["session_id"])
+    assert session is not None
+    assert session.woken_at >= before
+    assert _wait_for(lambda: not session.generating)

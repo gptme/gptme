@@ -52,6 +52,7 @@ from ..message import Message
 from ..util.context import md_codeblock
 from ..util.interrupt import (
     CliTermination,
+    UserInterrupt,
     clear_pending,
     interruptible_sleep,
     kill_processes,
@@ -1318,11 +1319,7 @@ def execute_python(
                 raise error
     # It catches the user's stop too. Pass that on, or the turn would go on with
     # the stopped cell as an ordinary error.
-    stopped = (
-        result is not None
-        and isinstance(result.error_in_exec, KeyboardInterrupt)
-        and not timed_out_fired
-    )
+    stopped = result is not None and isinstance(result.error_in_exec, UserInterrupt)
     if stopped:
         if partial := strip_terminal_controls(
             _format_cell_output(captured_stdout, captured_stderr)

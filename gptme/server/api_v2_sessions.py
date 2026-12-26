@@ -766,6 +766,7 @@ def api_conversation_step(conversation_id: str):
         session.generating = True
         session.generating_branch = branch
         session.generating_since = datetime.now(tz=timezone.utc)
+        session.woken_at = session.generating_since.timestamp()
         # Claim a new generation epoch before dispatch. If later setup fails,
         # finally rolls it back so an existing worker retains its ownership.
         previous_interrupts = SessionManager.clear_interrupted(conversation_id)

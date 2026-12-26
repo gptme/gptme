@@ -209,7 +209,7 @@ class ConversationSession(BaseSession):
     generating: bool = False
     # Branch of the current generation reservation; None until one is admitted.
     generating_branch: str | None = None
-    # When a turn last began without a user message: a rerun, or background work.
+    # When a turn last began on request (step, rerun) or by background work.
     woken_at: float = 0.0
     # Plain serialized metadata from the generation worker, replaced atomically
     # under step_lock. Request threads must not introspect their own toolchain.

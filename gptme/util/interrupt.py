@@ -17,6 +17,10 @@ class CliTermination(SystemExit):
     """External CLI termination that must escape tool error capture."""
 
 
+class UserInterrupt(KeyboardInterrupt):
+    """The user's Ctrl+C or Stop, unlike one that code in a cell raises itself."""
+
+
 # Use ContextVar for thread/session isolation
 # In server/multi-session scenarios, each session has its own interrupt state
 _interruptible_var: ContextVar[bool] = ContextVar("interruptible", default=False)
@@ -42,7 +46,7 @@ def handle_keyboard_interrupt(signum, frame):  # pragma: no cover
     testing = bool(os.getenv("PYTEST_CURRENT_TEST"))
 
     if _interruptible_var.get() or testing:
-        raise KeyboardInterrupt
+        raise UserInterrupt
 
     _last_interrupt_time_var.set(current_time)
     console.print()
@@ -87,6 +91,8 @@ def raise_in_thread(thread_id: int, exc: type[BaseException]) -> bool:
     """Raise ``exc`` in another thread at its next bytecode."""
     import ctypes
 
+    if exc is KeyboardInterrupt:
+        exc = UserInterrupt
     _raised_in.add(thread_id)
     return (
         ctypes.pythonapi.PyThreadState_SetAsyncExc(
