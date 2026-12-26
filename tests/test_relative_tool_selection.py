@@ -479,6 +479,44 @@ def test_cmd_tools_load_replaces_relative_selector(tmp_path):
     assert NEW_DEFAULT not in (resumed.chat.tools or [])
 
 
+@pytest.mark.parametrize("saved", ["-shell,docs.search", "-github.create_issue"])
+def test_cmd_tools_load_with_saved_exclusion_keeps_no_exclusion_entry(tmp_path, saved):
+    """A saved ``-x`` spec names no tool the user chose, so it must not be kept
+    as an "unavailable" entry that makes the next resume refuse the mixed list."""
+    logdir = tmp_path / "logs"
+    logdir.mkdir()
+    ChatConfig(_logdir=logdir, tools=[saved]).save()
+
+    manager = MagicMock()
+    manager.log = MagicMock()
+    manager.log.messages = [Message("user", "hello")]
+    manager.logdir = logdir
+    ctx = CommandContext(
+        args=["load", "python"], full_args="load python", manager=manager
+    )
+    model_meta = MagicMock(full="provider/model")
+
+    with (
+        patch("gptme.llm.models.get_default_model", return_value=model_meta),
+        patch(
+            "gptme.commands.llm._replacement_prompt",
+            return_value=[Message("system", "replacement")],
+        ),
+        patch("gptme.tools.load_tool") as load_tool,
+        patch("gptme.tools.get_tools") as get_tools_mock,
+    ):
+        load_tool.return_value = ToolSpec(name="python", desc="python")
+        get_tools_mock.return_value = [
+            ToolSpec(name="read", desc="read"),
+            ToolSpec(name="python", desc="python"),
+        ]
+        list(cmd_tools(ctx) or [])
+
+    tools = ChatConfig.from_logdir(logdir).tools
+    assert tools == ["read", "python"]
+    assert relative_tool_selector(tools) is None
+
+
 def test_resume_of_saved_selector_tolerates_unloadable_default(tmp_path):
     """A saved +x resumes when a default tool's companion is missing, like init_tools."""
     _setup(tmp_path, "+read", True)

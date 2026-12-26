@@ -325,7 +325,12 @@ def cmd_tools(ctx: CommandContext):
                 chosen_name
                 for saved in chat_config._saved_tools
                 for chosen_name in (
-                    saved[1:].split(",") if saved.startswith("+") else [saved]
+                    saved[1:].split(",")
+                    if saved.startswith("+")
+                    # A ``-x`` spec names no tool the user chose.
+                    else []
+                    if saved.startswith("-")
+                    else [saved]
                 )
             )
         )
