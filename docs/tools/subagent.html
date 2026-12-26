@@ -768,7 +768,7 @@ When agent_id matches a profile name, the profile is auto-applied:
 <span class="k">-</span><span class="w"> </span>browser-use: Web interaction and testing specialist (tools: browser, screenshot, vision, shell) — supports interactive browsing (open_page, click, fill, scroll) and one-shot reads
 
 Example: <span class="sb">`subagent("explorer", "Explore codebase")`</span>
-With model override: <span class="sb">`subagent("researcher", "Find docs", model="openai/gpt-4o-mini")`</span>
+With model override: <span class="sb">`subagent("researcher", "Find docs", model="openai/gpt-6-luna")`</span>
 Computer-use example: <span class="sb">`subagent("computer-use", "Click the Submit button, wait for the modal, and screenshot the result")`</span>
 Browser-use example: <span class="sb">`subagent("browser-use", "Open localhost:5173, fill the chat input, click send, and report the result")`</span>
 
@@ -1298,7 +1298,7 @@ results = job.wait_all(timeout=300)
   <td style="text-align: right; padding: 0 1em 0 1em; width: 0.1%; font-weight: bold; color: #44cc44">Assistant</td>
   <td>
     <pre style="margin-right: 1em; padding: 5px; margin-bottom: 0.5em; white-space: pre-wrap;">I'll spawn a researcher subagent with a faster model for web research.<div style="opacity: 0.8;"><div style="display: inline-block; margin-bottom: -.5px; margin-top: 1em; border: 0 #888 solid; border-width: 1px 1px 0 1px; border-radius: 3px 3px 0 0; padding: 0.3em 0.6em; font-size: 0.7em; background-color: #000; color: #FFF">ipython</div>
-<pre style="background-color: #000; color: #ccc; margin-right: 1em; margin-top: 0; padding: 5px; margin-bottom: 0.5em; overflow: scroll;">subagent("researcher", "Research error handling best practices in Python", model="openai/gpt-4o-mini")
+<pre style="background-color: #000; color: #ccc; margin-right: 1em; margin-top: 0; padding: 5px; margin-bottom: 0.5em; overflow: scroll;">subagent("researcher", "Research error handling best practices in Python", model="openai/gpt-6-luna")
 </pre></div></pre>
   </td>
 </tr>

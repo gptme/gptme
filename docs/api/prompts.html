@@ -835,7 +835,7 @@ helping the assistant understand context across conversation boundaries.</p>
 </dd>
 </dl>
 <p>Example output (interactive=True, model=’claude-sonnet-5-5’):</p>
-<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.41.0+bd4e770b5, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
+<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.41.0+dc7c23efe, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
 You are designed to help users with programming tasks, such as writing code, debugging, and learning new concepts.
 You can run code, execute terminal commands, and access the filesystem on the local machine.
 You will help the user with writing code, either from scratch or in existing projects.
@@ -879,7 +879,7 @@ If you could only check helper functions, simulate state by hand, or skip a step
 When a code block contains other fenced code blocks (Markdown with code examples, or a file you save or write that has them), fence the outer block with more backticks than any fence inside it: ````markdown around content with ``` blocks, and ````` around content with ```` blocks.
 </pre></div>
 </div>
-<p>Tokens: 816</p>
+<p>Tokens: 815</p>
 </dd></dl>
 
 <dl class="py function">
@@ -948,7 +948,7 @@ providers receive structured JSON tool schemas and text-format examples
 <p>For text-based formats (markdown/xml), examples are kept because they serve
 as syntax documentation in the system prompt.</p>
 </div></blockquote>
-<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x7f0cefdd2a20&gt;, tool_format=’markdown’):</p>
+<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x7f894dfd2a20&gt;, tool_format=’markdown’):</p>
 <div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span><span class="gh"># Tools Overview</span>
 
 <span class="gu">## append</span>
@@ -2601,7 +2601,7 @@ When agent_id matches a profile name, the profile is auto-applied:
 <span class="k">-</span><span class="w"> </span>browser-use: Web interaction and testing specialist (tools: browser, screenshot, vision, shell) — supports interactive browsing (open_page, click, fill, scroll) and one-shot reads
 
 Example: <span class="sb">`subagent("explorer", "Explore codebase")`</span>
-With model override: <span class="sb">`subagent("researcher", "Find docs", model="openai/gpt-4o-mini")`</span>
+With model override: <span class="sb">`subagent("researcher", "Find docs", model="openai/gpt-6-luna")`</span>
 Computer-use example: <span class="sb">`subagent("computer-use", "Click the Submit button, wait for the modal, and screenshot the result")`</span>
 Browser-use example: <span class="sb">`subagent("browser-use", "Open localhost:5173, fill the chat input, click send, and report the result")`</span>
 
@@ -2870,7 +2870,7 @@ The following Python functions are available:
 <span class="k">&gt; </span><span class="ge">User: research best practices for error handling</span>
 <span class="k">&gt; </span><span class="ge">Assistant: I'll spawn a researcher subagent with a faster model for web research.</span>
 <span class="sb">```ipython</span>
-<span class="n">subagent</span><span class="p">(</span><span class="s2">"researcher"</span><span class="p">,</span> <span class="s2">"Research error handling best practices in Python"</span><span class="p">,</span> <span class="n">model</span><span class="o">=</span><span class="s2">"openai/gpt-4o-mini"</span><span class="p">)</span>
+<span class="n">subagent</span><span class="p">(</span><span class="s2">"researcher"</span><span class="p">,</span> <span class="s2">"Research error handling best practices in Python"</span><span class="p">,</span> <span class="n">model</span><span class="o">=</span><span class="s2">"openai/gpt-6-luna"</span><span class="p">)</span>
 <span class="sb">```</span>
 <span class="gu">### Structured Delegation Template</span>
 
