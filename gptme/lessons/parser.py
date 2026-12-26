@@ -330,10 +330,9 @@ def _fix_unquoted_globs(frontmatter_str: str) -> str:
                 and all(v.value == "" and not v.style for _, v in glob.value)
             ):
                 line = lines[start.line]
-                text = line[start.column : end.column].replace("'", "''")
-                lines[start.line] = (
-                    f"{line[: start.column]}'{text}'{line[end.column :]}"
-                )
+                left = line.index("{", start.column)  # after an &anchor
+                text = line[left : end.column].replace("'", "''")
+                lines[start.line] = f"{line[:left]}'{text}'{line[end.column :]}"
 
     return "\n".join(lines)
 

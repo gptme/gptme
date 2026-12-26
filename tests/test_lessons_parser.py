@@ -1120,6 +1120,7 @@ def test_indented_unquoted_glob_after_blank_comment_keeps_metadata(tmp_path: Pat
         ('**/a"b.py', ['**/a"b.py']),
         ("{a.py,b.py}", ["{a.py,b.py}"]),
         ("{01,null,~} # as written", ["{01,null,~}"]),
+        ("&p {a.py,b.py}\nother: *p", ["{a.py,b.py}"]),
         ('["é", {a.py,b.py}, {c, d}]', ["é", "{a.py,b.py}", "{c, d}"]),
         ("**/#*.py", ["**/#*.py"]),
         (r"{app,pages}/**/\[slug\].tsx", [r"{app,pages}/**/\[slug\].tsx"]),
