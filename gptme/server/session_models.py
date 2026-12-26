@@ -209,7 +209,7 @@ class ConversationSession(BaseSession):
     generating: bool = False
     # Branch of the current generation reservation; None until one is admitted.
     generating_branch: str | None = None
-    # When background work last started a turn that no user message did.
+    # When a turn last began without a user message: a rerun, or background work.
     woken_at: float = 0.0
     # Plain serialized metadata from the generation worker, replaced atomically
     # under step_lock. Request threads must not introspect their own toolchain.
@@ -1346,6 +1346,7 @@ class SessionManager:
                     session.generating = True
                     session.generating_branch = branch
                     session.generating_since = datetime.now(tz=timezone.utc)
+                    session.woken_at = session.generating_since.timestamp()
                     if session.writer_manager is None:
                         session.writer_manager = manager
                         session._writer_closing = False

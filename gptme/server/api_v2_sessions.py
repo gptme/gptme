@@ -1457,6 +1457,7 @@ def api_conversation_rerun(conversation_id: str):
             SessionManager.clear_interrupted(conversation_id)
             SessionManager.release_shell_wake_hold(conversation_id)
             session.step_seq += 1
+            session.woken_at = time.time()
             policy_auto = session_policy_allows(conversation_id)
             batch_auto = True
             _, _, cwd = start_cwd(conversation_id, branch, chat_config.workspace)

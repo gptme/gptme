@@ -129,6 +129,11 @@ def test_server_stop_stops_the_subagent(client, tmp_path):
     body = {"session_id": response.get_json()["session_id"]}
     session = SessionManager.get_session(body["session_id"])
     assert session is not None
+    # Started after the user's last message, but before this rerun.
+    release = threading.Event()
+    logdir = LogManager.load(url.rsplit("/", 1)[1], lock=False).logdir
+    earlier = _add_child(tmp_path, "earlier", release, logdir, parent_branch="main")
+    time.sleep(0.01)
     tool_id = client.post(f"{url}/rerun", json=body).get_json()["tool_ids"][0]
     client.post(
         f"{url}/tool/confirm", json={**body, "tool_id": tool_id, "action": "confirm"}
@@ -140,6 +145,8 @@ def test_server_stop_stops_the_subagent(client, tmp_path):
 
     assert _wait_for(lambda: not session._executing_tools, 3)
     _assert_child_stopped(started_at, finished)
+    assert earlier.status().status == "running"
+    release.set()
 
 
 def test_a_wait_that_is_interrupted_leaves_the_subagent_running(tmp_path):
@@ -274,6 +281,70 @@ def test_cancel_reaches_a_subprocess_that_is_just_starting(tmp_path):
         assert child.status().status == "cancelled"
     finally:
         release.set()
+
+
+def test_a_process_published_after_the_cancel_is_ended(tmp_path):
+    """Launch and continuation publish through the same function."""
+    import subprocess
+
+    release = threading.Event()
+    child = _add_child(
+        tmp_path, "launching", release, tmp_path, execution_mode="subprocess"
+    )
+    with subprocess.Popen(["sleep", "30"], start_new_session=True) as process:
+        try:
+            api._cancel_run(child)
+            api._publish_process(child, process)
+            assert process.wait(5) != 0
+        finally:
+            process.kill()
+            release.set()
+
+
+def test_continuation_stopped_while_launching_ends_its_process(tmp_path, monkeypatch):
+    from gptme.tools.subagent import execution
+
+    launching, launch = threading.Event(), threading.Event()
+    published: list[object] = []
+
+    def slow_launch(**kwargs):
+        launching.set()
+        assert launch.wait(10)
+        return "process"
+
+    monkeypatch.setattr(execution, "_run_subagent_subprocess", slow_launch)
+    monkeypatch.setattr(execution, "_monitor_subprocess", lambda sa: None)
+    monkeypatch.setattr(
+        execution,
+        "_reap_pipeline_subprocess",
+        lambda sa, process: published.append(process),
+    )
+    logdir = tmp_path / "continued"
+    logdir.mkdir()
+    LogManager(
+        [Message("user", "p"), Message("assistant", "done")], logdir=logdir, lock=False
+    ).write()
+    finished = threading.Thread(target=lambda: None)
+    finished.start()
+    finished.join()
+    child = Subagent(
+        "continued",
+        "p",
+        finished,
+        logdir,
+        None,
+        execution_mode="subprocess",
+        workdir=tmp_path,
+    )
+    with _subagents_lock:
+        _subagents.append(child)
+    api.subagent_continue("continued", "go on")
+    try:
+        assert launching.wait(10)
+        api._cancel_run(_run("continued"))
+    finally:
+        launch.set()
+    assert _wait_for(lambda: published == ["process"], 5)
 
 
 def test_partial_output_of_a_stopped_cell_is_kept():

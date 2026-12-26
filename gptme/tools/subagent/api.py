@@ -1360,14 +1360,7 @@ def _spawn_subagent(
                 # Subagent is a frozen dataclass; install the live process on the
                 # pre-registered object so queued agents become inspectable once
                 # they leave the semaphore.
-                with sa._cancel_lock:
-                    object.__setattr__(sa, "process", process)
-                    cancelled_before_publish = sa.cancel_event.is_set()
-                    if cancelled_before_publish:
-                        object.__setattr__(sa, "_reap_started", True)
-                    launch_ready.set()
-                if cancelled_before_publish:
-                    _exec._reap_pipeline_subprocess(sa, process)
+                _publish_process(sa, process, launch_ready)
                 # Monitor blocks until the process finishes (slot stays acquired)
                 _exec._monitor_subprocess(sa)
             except Exception as e:
@@ -1689,6 +1682,21 @@ def _public_subagent(fn: Callable[_P, Subagent | None]) -> Callable[_P, None]:
 subagent = _public_subagent(_spawn_subagent)
 
 
+def _publish_process(
+    sa: Subagent, process: subprocess.Popen, ready: threading.Event | None = None
+) -> None:
+    """Make a launched process visible, or end it if ``sa`` was cancelled meanwhile."""
+    with sa._cancel_lock:
+        object.__setattr__(sa, "process", process)
+        cancelled = sa.cancel_event.is_set()
+        if cancelled:
+            object.__setattr__(sa, "_reap_started", True)
+        if ready is not None:
+            ready.set()
+    if cancelled:
+        _exec._reap_pipeline_subprocess(sa, process)
+
+
 def _timeout_subagent(
     agent_id: str, max_time: float, expected_run: Subagent | None = None
 ) -> None:
@@ -1845,7 +1853,7 @@ def _cancel_run(
 
     process = None
     if sa.execution_mode == "subprocess":
-        # The launcher publishes the process and reads the event under this lock:
+        # _publish_process() sets the process and reads the event under this lock:
         # either we get the process here, or the launcher ends it.
         with sa._cancel_lock:
             process = sa.process
@@ -2452,7 +2460,7 @@ def subagent_continue(
                         raise RuntimeError(
                             f"Subagent '{agent_id}' disappeared during continuation."
                         )
-                    object.__setattr__(current, "process", process)
+                    _publish_process(current, process)
                     _exec._monitor_subprocess(current)
                     completion_notified = True
                 elif sa.execution_mode == "acp":

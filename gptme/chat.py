@@ -1096,6 +1096,7 @@ def _process_message_conversation(
             save_partial_reply(manager, interrupt)
             if not _close_interrupted_tool_calls(manager):
                 manager.append(Message("system", INTERRUPT_CONTENT))
+            clear_interruptible()  # a second Ctrl-C must not cut the cleanup short
             stop_turn_subagents(manager, turn_started_at)
             interrupted = True
             _idle_autowake_blocked.set(True)
