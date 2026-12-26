@@ -5,7 +5,8 @@ Command Guards
 
 ``gptme.guards`` judges a shell command before it runs, for gptme and for other
 agent harnesses. The rules catch common mistakes. They are **not a sandbox**:
-tmux or gh hidden behind ``bash -c``, ``eval`` or an alias is out of scope.
+a command hidden behind ``bash -c``, ``eval`` or an alias, or spelled differently
+to get around a rule, is out of scope.
 
 Rules
 -----
@@ -16,10 +17,37 @@ Rules
 
    * - Rule id
      - Denies
+   * - ``shell-denylist``
+     - Bulk git staging (``git add .``/``-A``, ``git commit -a``), destructive git
+       (``reset --hard``, ``clean -f``, force-push without ``--force-with-lease``,
+       ``filter-branch``), ``rm -rf`` of ``/`` or ``*``, ``chmod 777``,
+       ``pkill``/``killall``, and piping into ``bash``/``sh`` (or into
+       ``python``, ``perl``, ``ruby`` or ``node`` when the pipe would be the
+       program).
+   * - ``secret-path``
+     - Shell commands that read secret locations: ``~/.ssh``, ``~/.aws``,
+       ``~/.gnupg``, ``~/.kube``, ``~/.config/gh``, ``~/.config/gptme``,
+       ``/etc/shadow`` and similar, plus ``.pem``/``.key``-style files and globs
+       that expand to them.
+   * - ``credential-output``
+     - Commands that print credentials: shell xtrace (``bash -x``, ``set -x``),
+       environment dumps (``env``, ``printenv``, bare ``set``/``export -p``) and
+       ``echo``/``printf`` of variables named like KEY, TOKEN, SECRET or PASSWORD.
+       Literal ``printenv NAME`` of a non-secret name is allowed.
    * - ``tmux-kill-server``
      - ``tmux kill-server`` without ``-L``/``-S`` (or with one that still reaches
        your server), and ``pkill``/``killall`` of tmux. ``TMUX_TMPDIR`` does not
        help, because ``$TMUX`` takes precedence over it.
+   * - ``shell-denylist``, ``credential-output``
+     - Destructive commands, and commands that print tokens or the environment.
+   * - ``secret-path``
+     - Reads of keys, ``.env`` files, ``config.local.toml`` and credential
+       directories, also inside ``bash -c '...'``. A recursive search is denied
+       only if it would print a value from such a file.
+   * - ``verify-pipe``
+     - ``pytest | tail -1 && git commit``: the pipe hides a failed check from the
+       ``git commit``, ``git push`` or ``gh pr create``/``merge`` after it. Run
+       the check on its own, or start with ``set -o pipefail;``.
    * - ``gh-body-quoting``
      - ``gh`` commands whose text the shell would expand, and ``gh`` commands
        using redirections, substitutions or wrappers. Use single quotes or
@@ -30,9 +58,8 @@ Inside gptme
 
 These rules are part of the :ref:`guardrail hook <guardrails-hook>`, so
 ``GPTME_GUARDRAILS`` selects ``shadow`` (default, warn only), ``enforce`` or
-``off``. gptme also applies its destructive-command, secret-path and
-credential-output rules. Those are **not yet** part of ``gptme.guards``, so
-other harnesses do not get them.
+``off``. Every rule above is part of ``gptme.guards``, so other harnesses get
+the same rules gptme does.
 
 Other harnesses
 ---------------

@@ -127,7 +127,7 @@ def build() -> int:
         print(
             f"{name}.woff2: {len(raw):,} -> {len(out):,} B ({len(ICONS[name])} icons)"
         )
-    MANIFEST.write_text(json.dumps(manifest, indent=2) + "\n")
+    MANIFEST.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return 0
 
 
@@ -279,7 +279,7 @@ def check(html_dir: Path) -> int:
     from fontTools.ttLib import TTFont
 
     errors = []
-    manifest = json.loads(MANIFEST.read_text())
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
     if manifest["pydata_sphinx_theme"] != pydata_sphinx_theme.__version__:
         errors.append(
             f"subsets were made from pydata-sphinx-theme {manifest['pydata_sphinx_theme']}, installed is {pydata_sphinx_theme.__version__}: re-run scripts/subset_docs_fonts.py"

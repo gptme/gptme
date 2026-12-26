@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useState, type FC } from 'react';
+import type { Observable } from '@legendapp/state';
+import { use$ } from '@legendapp/state/react';
 import { ImageOff } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { useApi } from '@/contexts/ApiContext';
+import type { Message } from '@/types/conversation';
 import { withLocalAddressSpace } from '@/utils/addressSpace';
-import { viewedImageFile, type ViewedImage } from '@/utils/viewedImages';
+import { imagesNamedInReply, viewedImageFile, type ViewedImage } from '@/utils/viewedImages';
 
 interface Props {
   images: ViewedImage[];
@@ -58,9 +61,11 @@ interface ThumbnailProps {
   image: ViewedImage;
   url: string;
   authHeader: string | null;
+  /** Reading size, uncropped, instead of a small preview. */
+  large?: boolean;
 }
 
-const Thumbnail: FC<ThumbnailProps> = ({ image, url, authHeader }) => {
+const Thumbnail: FC<ThumbnailProps> = ({ image, url, authHeader, large }) => {
   // A failure belongs to one request: a refreshed token or a new URL gets a fresh try.
   const request = `${url}\n${authHeader ?? ''}`;
   const [failedRequest, setFailedRequest] = useState<string>();
@@ -84,16 +89,23 @@ const Thumbnail: FC<ThumbnailProps> = ({ image, url, authHeader }) => {
     <>
       <button
         type="button"
-        data-testid="viewed-image-thumbnail"
+        data-testid={large ? 'reply-image' : 'viewed-image-thumbnail'}
         className="block cursor-zoom-in overflow-hidden rounded border border-border/60 transition-colors hover:border-foreground/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         aria-label={`View ${image.name} at full size`}
         title={image.name}
         onClick={() => setOpen(true)}
       >
         {src ? (
-          <img src={src} alt={image.name} className="h-14 w-24 object-cover" onError={fail} />
+          <img
+            src={src}
+            alt={image.name}
+            className={large ? 'max-h-96 max-w-full object-contain' : 'h-14 w-24 object-cover'}
+            onError={fail}
+          />
         ) : (
-          <span className="block h-14 w-24 animate-pulse bg-muted" />
+          <span
+            className={`block animate-pulse bg-muted ${large ? 'h-48 w-72 max-w-full' : 'h-14 w-24'}`}
+          />
         )}
       </button>
       {/* A dialog, so the conversation stays where it is behind it. */}
@@ -102,8 +114,12 @@ const Thumbnail: FC<ThumbnailProps> = ({ image, url, authHeader }) => {
           <DialogTitle className="truncate pr-8 text-sm font-medium">{image.name}</DialogTitle>
           <DialogDescription className="text-xs">
             {image.hash
-              ? 'Saved copy of the attached image.'
-              : 'Current file; it may differ from what the agent saw.'}
+              ? large
+                ? 'Saved copy of the image, as it was during this reply.'
+                : 'Saved copy of the attached image.'
+              : large
+                ? 'Current file; it may have changed since this reply.'
+                : 'Current file; it may differ from what the agent saw.'}
           </DialogDescription>
           <img
             src={src}
@@ -116,15 +132,18 @@ const Thumbnail: FC<ThumbnailProps> = ({ image, url, authHeader }) => {
   );
 };
 
-/** Small previews of the images a tool call showed the agent, under its row. */
-export const ViewedImageThumbnails: FC<Props> = ({ images, conversationId, serverId }) => {
+const ImageList: FC<Props & { large?: boolean }> = ({
+  images,
+  conversationId,
+  serverId,
+  large,
+}) => {
   const { getClient } = useApi();
-  if (images.length === 0) return null;
   const client = getClient(serverId);
   const base = `${client.baseUrl.replace(/\/+$/, '')}/api/v2/conversations/${encodeURIComponent(conversationId)}/files`;
 
   return (
-    <div className="ml-[7px] flex flex-wrap gap-2 border-l border-border py-1 pl-4">
+    <>
       {images.map((image, i) => {
         const file = viewedImageFile(image)
           .split('/')
@@ -133,9 +152,55 @@ export const ViewedImageThumbnails: FC<Props> = ({ images, conversationId, serve
           .join('/');
         const url = `${base}/${file}`;
         return (
-          <Thumbnail key={`${i}:${url}`} image={image} url={url} authHeader={client.authHeader} />
+          <Thumbnail
+            key={`${i}:${url}`}
+            image={image}
+            url={url}
+            authHeader={client.authHeader}
+            large={large}
+          />
         );
       })}
+    </>
+  );
+};
+
+/** Small previews of the images a tool call showed the agent, under its row. */
+export const ViewedImageThumbnails: FC<Props> = (props) =>
+  props.images.length === 0 ? null : (
+    <div className="ml-[7px] flex flex-wrap gap-2 border-l border-border py-1 pl-4">
+      <ImageList {...props} />
+    </div>
+  );
+
+interface ReplyImagesProps extends Props {
+  message$: Observable<Message>;
+  /** Whether the turn is still going (tracked); nothing shows until it is over. */
+  isUnfinished?: () => boolean;
+  /** An image finished loading and made the row taller. */
+  onImageLoad?: () => void;
+}
+
+/** The images a finished reply is about, at reading size under its text. */
+export const ReplyImages: FC<ReplyImagesProps> = ({
+  images,
+  message$,
+  isUnfinished,
+  onImageLoad,
+  ...props
+}) => {
+  // Waiting for the end keeps an image from appearing and then moving away.
+  const reply = use$(() => (isUnfinished?.() ? '' : (message$.content.get() ?? '')));
+  const named = imagesNamedInReply(images, reply);
+  if (named.length === 0) return null;
+  return (
+    // `load` does not bubble, so capture it from the images below.
+    <div className="mx-auto max-w-3xl px-4" onLoadCapture={onImageLoad}>
+      <div className="md:px-12">
+        <div className="flex flex-wrap gap-2 px-3 pb-2">
+          <ImageList {...props} images={named} large />
+        </div>
+      </div>
     </div>
   );
 };

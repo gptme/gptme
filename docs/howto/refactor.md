@@ -9,7 +9,7 @@ Use gptme to rename symbols, extract functions, and restructure code across mult
 ## Rename a function or variable everywhere
 
 ```bash
-gptme 'rename the function `parse_config` to `load_config` across all Python files in src/' src/
+gptme 'rename the function `parse_config` to `load_config` across all Python files in src/'
 ```
 
 gptme will search, edit, and verify the rename is consistent.
@@ -20,7 +20,7 @@ When the rename comes with a signature change:
 
 ```bash
 gptme 'rename UserRecord to User and change its constructor to take keyword arguments only' \
-  src/models.py src/api.py tests/test_models.py
+  @src/models.py @src/api.py @tests/test_models.py
 ```
 
 ## Extract a helper function
@@ -39,13 +39,13 @@ gptme 'this file is too large; split it into utils.py (pure helpers), models.py 
 
 ```bash
 gptme 'change the Database.query() method to be async; update all callers' \
-  src/db.py src/api.py src/worker.py tests/
+  @src/db.py @src/api.py @src/worker.py @tests/
 ```
 
 ## Remove deprecated code
 
 ```bash
-gptme 'remove all code marked with the TODO: deprecated comment and update callers accordingly' src/
+gptme 'remove all code in src/ marked with the TODO: deprecated comment and update callers accordingly'
 ```
 
 ## Add a new parameter to a function with a default

@@ -70,8 +70,9 @@ without breaking others, and you can't reuse the steps elsewhere.
 Instead, keep detailed conventions in focused sub-skills and sequence them in a
 workflow skill. Three focused sub-skills, each in its own `SKILL.md`:
 
+`skills/release-check-tests/SKILL.md`:
+
 ```markdown
-# skills/release-check-tests/SKILL.md
 ---
 name: release-check-tests
 description: Verify the test suite passes before any release action
@@ -85,8 +86,9 @@ Always run the full test suite before any release action:
 If any test fails, STOP and fix it before proceeding.
 ```
 
+`skills/release-update-changelog/SKILL.md`:
+
 ```markdown
-# skills/release-update-changelog/SKILL.md
 ---
 name: release-update-changelog
 description: Changelog update convention for releases
@@ -98,8 +100,9 @@ Always add the new version block at the TOP of CHANGELOG.md, above previous vers
 Never delete old entries.
 ```
 
+`skills/release-tag-and-push/SKILL.md`:
+
 ```markdown
-# skills/release-tag-and-push/SKILL.md
 ---
 name: release-tag-and-push
 description: Git tagging and push convention for releases
@@ -115,8 +118,9 @@ Do not push without a passing CI run on master.
 
 A workflow skill that chains all three:
 
+`skills/release-workflow/SKILL.md`:
+
 ```markdown
-# skills/release-workflow/SKILL.md
 ---
 name: release-workflow
 description: Full release pipeline — test, changelog, tag, push

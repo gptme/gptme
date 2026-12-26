@@ -318,7 +318,7 @@ def test_read_url_cookie_file(mock_probe_via_run):
         assert len(cookie_args) == 1, "Expected -cookie_file argument"
         cookie_path = cookie_args[0].split("=", 1)[1]
 
-        with open(cookie_path) as f:
+        with open(cookie_path, encoding="utf-8") as f:
             content = f.read()
         assert "# Netscape HTTP Cookie File" in content
         assert "example.com\tFALSE\t/" in content
@@ -353,7 +353,7 @@ def test_search_google_consent_cookies(mock_probe_via_run):
         cookie_args = [arg for arg in cmd if arg.startswith("-cookie_file=")]
         if cookie_args:
             cookie_path = cookie_args[0].split("=", 1)[1]
-            with open(cookie_path) as f:
+            with open(cookie_path, encoding="utf-8") as f:
                 captured_cookies = f.read()
 
         from unittest.mock import MagicMock
@@ -507,7 +507,7 @@ def test_read_url_cookies_stay_scoped_to_requested_host(mock_probe_via_run):
                 )
             return CompletedProcess(cmd, 0, stdout="HTTP/1.1 200 OK\n", stderr="")
         cookie_arg = next(a for a in cmd if a.startswith("-cookie_file="))
-        with open(cookie_arg.split("=", 1)[1]) as f:
+        with open(cookie_arg.split("=", 1)[1], encoding="utf-8") as f:
             cookie_contents.append(f.read())
         return CompletedProcess(cmd, 0, stdout="page", stderr="")
 
@@ -629,7 +629,7 @@ def test_read_url_redirect_probes_send_cookies(mock_probe_via_run):
             cookie_arg = next((a for a in cmd if a.startswith("-cookie_file=")), None)
             assert cookie_arg is not None, f"probe without cookies: {cmd}"
             assert "-accept_all_cookies" in cmd
-            with open(cookie_arg.split("=", 1)[1]) as f:
+            with open(cookie_arg.split("=", 1)[1], encoding="utf-8") as f:
                 probe_cookies.append(f.read())
             if not cmd[-1].endswith("/final"):
                 return CompletedProcess(
@@ -946,7 +946,7 @@ def test_caller_cookie_is_host_only_and_survives_subdomain_deletion():
         assert {key: entry[0] for key, entry in jar.entries.items()} == {
             ("example.com", "/", "sid"): "keep"
         }
-        assert "example.com\tFALSE\t/" in Path(jar.path).read_text()
+        assert "example.com\tFALSE\t/" in Path(jar.path).read_text(encoding="utf-8")
     finally:
         Path(jar.path).unlink()
         Path(jar.config_path).unlink()

@@ -90,15 +90,19 @@ def _validate_screenshot_path(path: Path) -> Path:
     except ValueError:
         raise ValueError(
             f"Screenshot path must be within {OUTPUT_DIR}. "
-            f"Got: {path} (resolves to {resolved_path})"
+            f"Got: {path} (resolves to {resolved_path}). "
+            "Leave the path out to use that directory."
         ) from None
 
     return resolved_path
 
 
-def screenshot(path: Path | None = None) -> Path:
+def screenshot(path: Path | str | None = None) -> Path:
     """
     Take a screenshot and save it to a file.
+
+    Leave the path out unless you need a certain name. A relative path is a file
+    in the output directory.
     """
 
     if path is None:
@@ -111,7 +115,8 @@ def screenshot(path: Path | None = None) -> Path:
         path = path.resolve()
     else:
         # Validate user-provided path stays within OUTPUT_DIR
-        path = _validate_screenshot_path(path)
+        # (a plain name, or a relative path, is a file in it)
+        path = _validate_screenshot_path(OUTPUT_DIR / path)
         # Ensure parent directory exists within OUTPUT_DIR
         path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -126,10 +131,14 @@ def screenshot(path: Path | None = None) -> Path:
             )
             return path
         if os.name == "posix":
+            env = dict(os.environ)
+            if not IS_WAYLAND and not env.get("DISPLAY"):
+                env["DISPLAY"] = ":1"  # the computer tool's documented default
             # TODO: add support for specifying window/fullscreen?
             if shutil.which("gnome-screenshot"):
                 subprocess.run(
                     ["gnome-screenshot", "-f", str(path)],
+                    env=env,
                     check=True,
                     capture_output=True,
                     text=True,
@@ -139,6 +148,7 @@ def screenshot(path: Path | None = None) -> Path:
             if not IS_WAYLAND and shutil.which("scrot"):
                 subprocess.run(
                     ["scrot", "--overwrite", str(path)],
+                    env=env,
                     check=True,
                     capture_output=True,
                     text=True,
@@ -171,6 +181,10 @@ tool = ToolSpec(
     name="screenshot",
     desc="Take a screenshot",
     available=_is_available,
+    available_hint=(
+        "screenshot needs screencapture (macOS), or scrot or gnome-screenshot "
+        "with DISPLAY set (Linux; use xvfb-run on a headless host)"
+    ),
     instructions=INSTRUCTIONS,
     functions=[ToolFunction.from_callable(screenshot)],
     examples=examples,

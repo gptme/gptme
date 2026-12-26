@@ -15,11 +15,19 @@ from gptme.hooks.cli_confirm import (
 )
 from gptme.hooks.confirm import (
     ConfirmAction,
+    ConfirmationResult,
 )
 from gptme.hooks.confirm import (
     reset_auto_confirm as _reset,
 )
 from gptme.tools.base import ToolUse
+
+
+def _decide(*args) -> ConfirmationResult:
+    """_handle_response for answers that decide something."""
+    result = _handle_response(*args)
+    assert result is not None
+    return result
 
 
 @pytest.fixture(autouse=True)
@@ -107,64 +115,70 @@ class TestHandleResponse:
         return ToolUse(tool=tool, args=None, content=content)
 
     def test_yes_response(self):
-        result = _handle_response("y", "content", True, True, self._make_tool())
+        result = _decide("y", "content", True, True, self._make_tool())
         assert result.action == ConfirmAction.CONFIRM
 
     def test_yes_full_word(self):
-        result = _handle_response("yes", "content", True, True, self._make_tool())
+        result = _decide("yes", "content", True, True, self._make_tool())
         assert result.action == ConfirmAction.CONFIRM
 
     def test_empty_response_confirms(self):
-        result = _handle_response("", "content", True, True, self._make_tool())
+        result = _decide("", "content", True, True, self._make_tool())
         assert result.action == ConfirmAction.CONFIRM
 
     def test_no_response(self):
-        result = _handle_response("n", "content", True, True, self._make_tool())
+        result = _decide("n", "content", True, True, self._make_tool())
         assert result.action == ConfirmAction.SKIP
         assert "Declined" in (result.message or "")
 
     def test_no_full_word(self):
-        result = _handle_response("no", "content", True, True, self._make_tool())
+        result = _decide("no", "content", True, True, self._make_tool())
         assert result.action == ConfirmAction.SKIP
 
     def test_unknown_response_skips(self):
-        result = _handle_response("xyz", "content", True, True, self._make_tool())
+        result = _decide("xyz", "content", True, True, self._make_tool())
         assert result.action == ConfirmAction.SKIP
         assert "Unknown" in (result.message or "")
 
     @patch("gptme.hooks.cli_confirm.copy", return_value=True)
     def test_copy_response(self, mock_copy):
-        result = _handle_response("c", "content", True, True, self._make_tool())
+        result = _decide("c", "content", True, True, self._make_tool())
         assert result.action == ConfirmAction.SKIP
         assert "clipboard" in (result.message or "").lower()
         mock_copy.assert_called_once()
 
+    @patch("gptme.hooks.cli_confirm.copy", return_value=False)
+    def test_failed_copy_decides_nothing(self, mock_copy):
+        """No clipboard tool installed: don't skip or claim the code was copied."""
+        result = _handle_response("c", "content", True, True, self._make_tool())
+        assert result is None
+
     def test_copy_when_not_copiable(self):
         # When not copiable, 'c' should be treated as unknown
-        result = _handle_response("c", "content", True, False, self._make_tool())
+        result = _decide("c", "content", True, False, self._make_tool())
         assert result.action == ConfirmAction.SKIP
         assert "Unknown" in (result.message or "")
 
     @patch("gptme.hooks.cli_confirm.edit_text_with_editor", return_value="edited")
     def test_edit_response_with_changes(self, mock_edit):
-        result = _handle_response("e", "original", True, True, self._make_tool())
+        result = _decide("e", "original", True, True, self._make_tool())
         assert result.action == ConfirmAction.EDIT
         assert result.edited_content == "edited"
 
     @patch("gptme.hooks.cli_confirm.edit_text_with_editor", return_value="same content")
     def test_edit_response_no_changes(self, mock_edit):
-        result = _handle_response("e", "same content", True, True, self._make_tool())
+        result = _decide("e", "same content", True, True, self._make_tool())
         assert result.action == ConfirmAction.SKIP
         assert "No changes" in (result.message or "")
 
     def test_edit_when_not_editable(self):
         # When not editable, 'e' should be treated as unknown
-        result = _handle_response("e", "content", False, True, self._make_tool())
+        result = _decide("e", "content", False, True, self._make_tool())
         assert result.action == ConfirmAction.SKIP
         assert "Unknown" in (result.message or "")
 
     def test_auto_confirm_infinite(self):
-        result = _handle_response("a", "content", True, True, self._make_tool())
+        result = _decide("a", "content", True, True, self._make_tool())
         assert result.action == ConfirmAction.CONFIRM
         # Verify auto-confirm is now set
         from gptme.hooks.confirm import is_auto_confirm_active
@@ -172,39 +186,43 @@ class TestHandleResponse:
         assert is_auto_confirm_active()
 
     def test_auto_confirm_with_count(self):
-        result = _handle_response("a 5", "content", True, True, self._make_tool())
+        result = _decide("a 5", "content", True, True, self._make_tool())
         assert result.action == ConfirmAction.CONFIRM
         from gptme.hooks.confirm import is_auto_confirm_active
 
         assert is_auto_confirm_active()
 
     def test_auto_full_word(self):
-        result = _handle_response("auto", "content", True, True, self._make_tool())
+        result = _decide("auto", "content", True, True, self._make_tool())
         assert result.action == ConfirmAction.CONFIRM
 
     def test_auto_with_number(self):
-        result = _handle_response("auto 10", "content", True, True, self._make_tool())
+        result = _decide("auto 10", "content", True, True, self._make_tool())
         assert result.action == ConfirmAction.CONFIRM
-
-    def test_help_response(self):
-        with patch("gptme.hooks.cli_confirm.print_confirmation_help"):
-            result = _handle_response("?", "content", True, True, self._make_tool())
-        assert result.action == ConfirmAction.SKIP
-        assert "Help" in (result.message or "")
-
-    def test_help_h_response(self):
-        with patch("gptme.hooks.cli_confirm.print_confirmation_help"):
-            result = _handle_response("h", "content", True, True, self._make_tool())
-        assert result.action == ConfirmAction.SKIP
-
-    def test_help_full_word(self):
-        with patch("gptme.hooks.cli_confirm.print_confirmation_help"):
-            result = _handle_response("help", "content", True, True, self._make_tool())
-        assert result.action == ConfirmAction.SKIP
 
 
 class TestCliConfirmHook:
     """Tests for the main cli_confirm_hook function."""
+
+    @pytest.mark.parametrize("help_answer", ["?", "h", "help"])
+    def test_help_asks_again_for_the_same_tool(self, help_answer):
+        """Asking for help must not skip the tool."""
+        tool = ToolUse(tool="shell", args=None, content="ls")
+        with (
+            patch("gptme.hooks.cli_confirm.print_preview"),
+            patch("gptme.hooks.cli_confirm.print_bell"),
+            patch("gptme.hooks.cli_confirm.flush_stdin"),
+            patch("gptme.hooks.cli_confirm.print_confirmation_help") as show_help,
+            patch(
+                "gptme.hooks.cli_confirm.prompt_alert",
+                side_effect=[help_answer, "y"],
+            ) as ask,
+        ):
+            result = cli_confirm_hook(tool)
+        assert result.action == ConfirmAction.CONFIRM
+        show_help.assert_called_once()
+        assert ask.call_count == 2
+        assert ask.call_args_list[0] == ask.call_args_list[1]
 
     def test_auto_confirm_mode(self):
         """When auto-confirm is active, hook confirms without prompting."""
@@ -328,8 +346,8 @@ class TestPrintConfirmationHelp:
         assert " n - do not execute the code" in out
         assert " c - copy the code to the clipboard" in out
         assert " e - edit the code before executing" in out
-        assert " auto - stop asking for the rest of the session" in out
-        assert " auto N - auto-confirm next N operations" in out
+        assert " a - stop asking for the rest of the session" in out
+        assert " a N - auto-confirm next N operations" in out
         assert "Default is 'y' if answer is empty." in out
         assert "explicit decision" not in out
 
@@ -342,8 +360,8 @@ class TestPrintConfirmationHelp:
         assert " n - do not execute the code" in out
         assert " c - copy the code to the clipboard" in out
         assert " e - edit" not in out
-        assert "auto -" not in out
-        assert "auto N" not in out
+        assert " a - " not in out
+        assert " a N " not in out
         assert "explicit decision: 'y' approves, 'n' declines." in out
         assert "Auto-confirm is not available here." in out
         assert "Default is 'n' if answer is empty." in out
@@ -351,8 +369,14 @@ class TestPrintConfirmationHelp:
     def test_help_response_for_ordinary_confirmation_lists_auto(self, capsys):
         """Unpatched `?` on a default-Yes tool still shows the auto choices."""
         tool = ToolUse(tool="shell", args=None, content="ls")
-        result = _handle_response("?", "ls", True, True, tool)
-        assert result.action == ConfirmAction.SKIP
+        with (
+            patch("gptme.hooks.cli_confirm.print_preview"),
+            patch("gptme.hooks.cli_confirm.print_bell"),
+            patch("gptme.hooks.cli_confirm.flush_stdin"),
+            patch("gptme.hooks.cli_confirm.prompt_alert", side_effect=["?", "n"]),
+        ):
+            result = cli_confirm_hook(tool)
+        assert result.message == "Declined by user"
         out = capsys.readouterr().out
-        assert " auto - stop asking for the rest of the session" in out
+        assert " a - stop asking for the rest of the session" in out
         assert "Default is 'y' if answer is empty." in out

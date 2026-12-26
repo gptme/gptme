@@ -106,7 +106,9 @@ base_url = "http://localhost:8000/v1"
 
 [env]
 """
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".toml", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".toml", delete=False
+    ) as f:
         f.write(config_toml)
     try:
         config = load_user_config(f.name)
@@ -124,7 +126,9 @@ providers = ["not-a-table"]
 
 [env]
 """
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".toml", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".toml", delete=False
+    ) as f:
         f.write(config_toml)
     try:
         config = load_user_config(f.name)

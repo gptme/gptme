@@ -15,7 +15,8 @@ const SuggestedActionsTips: FC<SuggestedActionsTipsProps> = ({ task }) => {
           return 'Task work is complete. The PR is open and waiting for review or merge.';
         }
         if (task.conversation_ids?.length) {
-          return 'Task is in progress. Check the conversation for current status.';
+          // The status doesn't tell whether anything is running
+          return 'Open the conversation to see how far this task is. If nothing is happening there, send a message to go on.';
         }
         return "Task is ready to start. Begin working on it when you're ready.";
 

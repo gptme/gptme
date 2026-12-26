@@ -908,6 +908,7 @@ def test_restore_does_not_execute_nested_format_examples(
 def test_server_pending_call_restores_after_worker_reload(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    server_state_home: None,
     tool_format: Literal["markdown", "xml", "tool"],
     lossless: bool,
     edited: bool,
@@ -928,12 +929,14 @@ def test_server_pending_call_restores_after_worker_reload(
         call = ToolUse("todo", None, None, kwargs={"command": 'write add "Pending"'})
     content = call.to_output(tool_format).replace("@todo:", "@todo(pending):", 1)
     message = Message("assistant", content)
+    # The server's pending-approval record is keyed by the conversation's name.
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path))
     manager = start(tmp_path / "worker", [message])
     manager.write()
     if lossless:
         manager.preserve_lossless_log()
     list(clear_todo_state(manager))
-    session = SessionManager.create_session(str(manager.logdir))
+    session = SessionManager.create_session("worker")
     session.pending_tools["pending"] = ToolExecution(
         tool_id="pending",
         tooluse=list(ToolUse.iter_from_content(message.content))[0],
@@ -948,7 +951,7 @@ def test_server_pending_call_restores_after_worker_reload(
     )
     try:
         thread = start_tool_execution(
-            str(manager.logdir),
+            "worker",
             session,
             "pending",
             (

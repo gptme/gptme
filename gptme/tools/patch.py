@@ -18,8 +18,13 @@ from ..hooks import HookType, trigger_hook
 from ..message import Message
 from ..util import path_with_tilde
 from ..util.ask_execute import execute_with_confirmation
+from ..util.context import md_codeblock
 from ..util.file_write import write_text_preserving_original
-from ..util.workspace import current_workspace, resolve_in_workspace
+from ..util.workspace import (
+    check_not_conversation_config,
+    current_workspace,
+    resolve_in_workspace,
+)
 from .base import (
     Parameter,
     ToolSpec,
@@ -100,12 +105,58 @@ if __name__ == "__main__":
 """.strip()
 
 
+# Above this size the hint names the line numbers only.
+_MAX_HINT_CHARS = 2000
+
+
+def _closest_lines(content: str, original: str) -> str:
+    """Describe the lines of ``content`` that ``original`` most likely meant.
+
+    Models often get single lines right but not the blank lines or the
+    indentation between them, for example after seeing the lines in grep output.
+    Returns an empty string if no line of ``original`` is in ``content``.
+    """
+    lines = content.removesuffix("\n").split("\n")
+    original_lines = original.split("\n")
+    # Lines without a letter or digit, such as "}", occur everywhere.
+    wanted = {line.strip() for line in original_lines if any(map(str.isalnum, line))}
+    hits = [i for i, line in enumerate(lines) if line.strip() in wanted]
+    if not hits:
+        return ""
+
+    # The stretch, a little longer than the original, with the most known lines.
+    size = len(original_lines) + 4
+    first = last = 0
+    end = 0
+    for begin, line_no in enumerate(hits):
+        while end < len(hits) and hits[end] < line_no + size:
+            end += 1
+        if end - begin > last - first:
+            first, last = begin, end
+    start, stop = hits[first], hits[last - 1] + 1
+
+    only_blank_lines_differ = [x for x in lines[start:stop] if x.strip()] == [
+        x for x in original_lines if x.strip()
+    ]
+    if not only_blank_lines_differ:
+        # The lines that did not match are inside this range or next to it.
+        start, stop = max(0, start - 2), min(len(lines), stop + 2)
+
+    where = f"The closest match is lines {start + 1}-{stop}"
+    if only_blank_lines_differ:
+        where += ", where only the blank lines (or spaces on them) differ"
+    text = "\n".join(lines[start:stop])
+    if len(text) > _MAX_HINT_CHARS:
+        return f"{where}."
+    return f"{where}:\n{md_codeblock('original', text)}"
+
+
 @dataclass
 class Patch:
     original: str
     updated: str
 
-    def apply(self, content: str) -> str:
+    def apply(self, content: str, hint_lines: bool = True) -> str:
         # ORIGINAL with a trailing content CR identifies a literal replacement.
         # Otherwise the closing marker can leave the CR from its preceding CRLF.
         updated = self.updated
@@ -163,13 +214,16 @@ class Patch:
             else self._find_relaxed_match(content, chunk)
         )
         if match_span is None:
-            # if original chunk not found, include file contents in error for fast recovery
-            file_contents = (
+            # Say what the file has instead, so the next attempt can be right
+            # without reading the file again.
+            hint = (
                 f"Here are the actual file contents:\n```original\n{content}\n```"
                 if get_config().get_env_bool("GPTME_PATCH_RECOVERY")
+                else _closest_lines(content, chunk)
+                if hint_lines
                 else ""
             )
-            raise ValueError(f"original chunk not found in file\n{file_contents}")
+            raise ValueError(f"original chunk not found in file\n{hint}".strip())
 
         # Splice at the matched lines. str.replace would hit the first
         # occurrence of the matched text, which can be earlier in the file
@@ -196,13 +250,23 @@ class Patch:
             original = self.original
         original_lines = original.splitlines(keepends=True)
         content_lines = content.splitlines(keepends=True)
+        # ORIGINAL usually has no line end after its last line, but the file's
+        # line has one if more text follows. Leave it out of the match then, so
+        # that it neither prevents the match nor gets replaced.
+        ends_mid_line = original_lines[-1:] == original.splitlines()[-1:]
+
+        def window_at(i: int) -> list[str]:
+            window = content_lines[i : i + len(original_lines)]
+            if ends_mid_line and window:
+                window[-1] = window[-1].splitlines()[0]
+            return window
 
         # Slide a window through content looking for matches
-        matches = []
-        for i in range(len(content_lines) - len(original_lines) + 1):
-            window = content_lines[i : i + len(original_lines)]
-            if self._lines_match_relaxed(window, original_lines):
-                matches.append(i)
+        matches = [
+            i
+            for i in range(len(content_lines) - len(original_lines) + 1)
+            if self._lines_match_relaxed(window_at(i), original_lines)
+        ]
 
         if len(matches) == 0:
             return None
@@ -216,9 +280,7 @@ class Patch:
         # Only calculate character offsets for the unique matching window.
         i = matches[0]
         start = sum(len(line) for line in content_lines[:i])
-        end = start + sum(
-            len(line) for line in content_lines[i : i + len(original_lines)]
-        )
+        end = start + sum(len(line) for line in window_at(i))
         return start, end
 
     def _lines_match_relaxed(
@@ -409,7 +471,9 @@ def apply(codeblock: str, content: str) -> str:
 
     for i, patch in enumerate(patches, 1):
         try:
-            new_content = patch.apply(new_content)
+            # After the first hunk the text is half patched: line numbers and
+            # excerpts from it would not match the file.
+            new_content = patch.apply(new_content, hint_lines=i == 1)
         except ValueError as e:
             error_msg = str(e.args[0]) if e.args else str(e)
             # Create a preview of the failing hunk (first few lines)
@@ -461,6 +525,7 @@ def execute_patch_impl(
     # Print full path to give agent feedback about exactly which file is being patched
     path_display = path
     path = resolve_in_workspace(path)
+    check_not_conversation_config(path)
 
     # Path traversal protection: validate relative paths stay within cwd
     # Absolute paths are intentional and allowed, relative paths should not escape cwd

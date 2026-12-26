@@ -910,3 +910,127 @@ describe('unwrapped emphasis resets parser depth markers', () => {
     expect(html).toContain('<strong><em>x</em></strong><em>y</em>');
   });
 });
+
+describe('an unclosed equation before a block marker', () => {
+  for (const streaming of [false, true]) {
+    const how = streaming ? 'streamed' : 'at once';
+    const items = (div: HTMLElement) => [...div.querySelectorAll('li')].map((li) => li.textContent);
+
+    it(`ends at the next list item (${how})`, () => {
+      const div = parse('- pid: $$\n- ppid: 42', streaming);
+      expect(items(div)).toEqual(['pid: $$', 'ppid: 42']);
+      expect(div.querySelector('equation-block')).toBeNull();
+    });
+
+    it(`ends at the next numbered or starred item (${how})`, () => {
+      expect(items(parse('* a $$\n* b', streaming))).toEqual(['a $$', 'b']);
+      const div = parse('a $$\n12. b', streaming);
+      expect(div.querySelector('p')?.textContent).toBe('a $$');
+      expect(div.querySelector('ol li')?.textContent).toBe('b');
+      expect(div.querySelector('equation-block')).toBeNull();
+    });
+
+    it(`ends a display equation opened with a bracket at the next list item (${how})`, () => {
+      const div = parse('- a \\[\n- b', streaming);
+      expect(items(div)).toEqual(['a \\[', 'b']);
+      expect(div.querySelector('equation-block')).toBeNull();
+    });
+
+    it(`keeps an equation line that starts with a number and a parenthesis (${how})`, () => {
+      const div = parse('so $$\n1) x + y\n$$\n\nnext', streaming);
+      expect(div.querySelector('equation-block')?.textContent).toBe('$$\n1) x + y\n$$');
+    });
+
+    it(`ends at an indented or tab-indented sub-item (${how})`, () => {
+      for (const sub of ['    - child', '\t- child']) {
+        const div = parse(`- pid: $$\n${sub}`, streaming);
+        expect(div.querySelector('equation-block')).toBeNull();
+        expect(div.querySelectorAll('li')).toHaveLength(2);
+      }
+    });
+
+    it(`reads a very long run of spaces in linear time (${how})`, () => {
+      const start = performance.now();
+      const div = parse(`a $$\n${' '.repeat(200_000)}x\n$$\n\nnext`, streaming);
+      expect(performance.now() - start).toBeLessThan(5_000);
+      expect(div.querySelector('equation-block')?.textContent?.replace(/\s+/g, ' ')).toBe(
+        '$$ x $$'
+      );
+      expect(div.textContent?.endsWith('next')).toBe(true);
+    });
+
+    it(`ends at the next quote line (${how})`, () => {
+      for (const next of ['> more', '>more']) {
+        const div = parse(`> echo $$\n${next}`, streaming);
+        expect(div.querySelectorAll('blockquote')).toHaveLength(1);
+        expect(div.querySelector('blockquote')?.textContent).toBe('echo $$more');
+        expect(div.querySelector('equation-block')).toBeNull();
+      }
+    });
+
+    it(`ends at a heading (${how})`, () => {
+      const div = parse('a $$\n## Title', streaming);
+      expect(div.querySelector('h2')?.textContent).toBe('Title');
+      expect(div.querySelector('equation-block')).toBeNull();
+    });
+
+    it(`keeps a wrapped \\(...\\) equation that continues with an operator (${how})`, () => {
+      const div = parse('the sum \\(x\n+ y\\) is', streaming);
+      expect(div.querySelector('equation-inline')?.textContent).toBe('\\(x\n+ y\\)');
+      expect(div.querySelector('li')).toBeNull();
+    });
+
+    it(`keeps a multi-line equation whose lines are not block markers (${how})`, () => {
+      const div = parse('so $$\nx = 1\n-2 + y\n1.5 z\n$$\n\nnext', streaming);
+      expect(div.querySelector('equation-block')?.textContent).toBe('$$\nx = 1\n-2 + y\n1.5 z\n$$');
+      expect(div.textContent?.endsWith('next')).toBe(true);
+    });
+
+    it(`keeps a later line that looks like a list item inside a closed equation (${how})`, () => {
+      const div = parse('so $$\nE = a\n+ b\n- c\n$$\n\nnext', streaming);
+      expect(div.querySelector('equation-block')?.textContent).toBe('$$\nE = a\n+ b\n- c\n$$');
+      expect(div.querySelector('li')).toBeNull();
+      expect(div.textContent?.endsWith('next')).toBe(true);
+    });
+
+    it(`still ends after a blank line before the next list item (${how})`, () => {
+      const div = parse('- a $$\n\n- b', streaming);
+      expect(items(div)).toEqual(['a $$', 'b']);
+      // A held `-` before the blank line is kept.
+      expect(parse('a $$\n-\n\nb', streaming).textContent).toBe('a $$\n-b');
+    });
+
+    it(`ends at the next list item with a $ equation inside the $$ (${how})`, () => {
+      const div = parse('- pid: $$ $PPID\n- ppid: 42', streaming);
+      expect(div.querySelector('equation-block, equation-inline')).toBeNull();
+      expect(items(div)).toEqual(['pid: $$ $PPID', 'ppid: 42']);
+    });
+
+    it(`ends a nested $ equation before a non-marker continuation (${how})`, () => {
+      for (const next of ['next *b*', '-2 + *b*', '1.5 *b*', '  next *b*']) {
+        const div = parse(`- pid: $$ and $PPID\n${next}`, streaming);
+        expect(div.querySelector('equation-inline')?.textContent).toBe('$PPID');
+        expect(div.querySelector('equation-inline + br')).not.toBeNull();
+        expect(div.textContent).toBe(`pid: $$ and $PPID${next.trimStart()}`);
+      }
+    });
+
+    it(`ends at the next list item after a code span in the equation (${how})`, () => {
+      const div = parse('- pid: $$ (see `ps`)\n- ppid: 42', streaming);
+      expect(div.querySelector('equation-block')).toBeNull();
+      expect(items(div)).toHaveLength(2);
+    });
+
+    it(`keeps a display equation that starts its own line (${how})`, () => {
+      const div = parse('- $$\n- x\n$$\n', streaming);
+      expect(div.querySelector('equation-block')?.textContent).toBe('$$\n- x\n$$');
+      expect(items(div)).toHaveLength(1);
+    });
+
+    it(`keeps a closed equation next to a list (${how})`, () => {
+      const div = parse('- $$x$$ here\n- b', streaming);
+      expect(div.querySelector('equation-block')?.textContent).toBe('$$x$$');
+      expect(items(div)).toEqual(['$$x$$ here', 'b']);
+    });
+  }
+});

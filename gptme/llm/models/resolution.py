@@ -211,14 +211,26 @@ def get_default_model_summary() -> ModelMeta | None:
     return get_model(summary)
 
 
+def _is_free_openrouter_model(meta: ModelMeta) -> bool:
+    """Whether this is OpenRouter's free router or a ``:free`` model."""
+    if meta.provider != "openrouter":
+        return False
+    name = meta.model.split("@", 1)[0]  # drop the subprovider suffix
+    return name == "openrouter/free" or name.endswith(":free")
+
+
 def get_summary_model_for(model: str) -> str:
-    """Resolve the explicit summary override, provider recommendation, or main model."""
+    """Resolve the explicit summary override, provider recommendation, or main model.
+
+    A free main model is its own summary model: the provider's recommendation
+    costs money, which the user chose to avoid.
+    """
     from ...config import get_config
 
     if override := get_config().user.models.summary:
         return override
     current = get_model(model)
-    if current.provider == "unknown":
+    if current.provider == "unknown" or _is_free_openrouter_model(current):
         return model
     summary = get_summary_model(current.provider)
     return f"{current.provider}/{summary}" if summary else model
@@ -419,7 +431,10 @@ def _resolve_model(model: str) -> ModelMeta:
     if custom_provider:
         if custom_provider.default_model:
             return get_model(f"{model}/{custom_provider.default_model}")
-        raise ValueError(f"Custom provider '{model}' has no default_model configured")
+        raise ValueError(
+            f"Custom provider '{model}' has no default_model configured. "
+            f"Name a model, e.g. gptme -m {model}/your-model-name"
+        )
 
     # Check if model starts with a custom provider prefix
     if "/" in model:

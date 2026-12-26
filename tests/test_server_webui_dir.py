@@ -85,19 +85,18 @@ def test_missing_webui_dir_raises(tmp_path):
         create_app(webui_dir=missing)
 
 
-def test_computer_route_falls_back_to_index_for_custom_webui(tmp_path):
-    """Custom webui builds (React/Vite) don't ship computer.html; /computer must
-    serve index.html so client-side routing handles it instead of 404-ing."""
+def test_computer_route_serves_chat_next_to_desktop(tmp_path):
+    """The web UI has no /computer route and would answer "Page not found"."""
     from gptme.server.app import create_app
 
     (tmp_path / "index.html").write_text("<html>spa</html>")
-    # Intentionally no computer.html in tmp_path
     app = create_app(webui_dir=tmp_path)
 
     with app.test_client() as client:
         resp = client.get("/computer")
         assert resp.status_code == 200
-        assert b"spa" in resp.data
+        assert b'src="/chat"' in resp.data
+        assert b'id="vnc"' in resp.data
 
 
 def test_spa_catch_all_serves_index_for_unknown_paths(tmp_path):
@@ -210,3 +209,28 @@ def test_env_var_beats_bundled(tmp_path, monkeypatch):
     app = create_app()
 
     assert app.static_folder == str(env_dir)
+
+
+def test_spa_fallback_does_not_reveal_files_outside_webui_dir(tmp_path):
+    """Encoded ``..`` segments must not turn the status code into a file oracle."""
+    from gptme.server.app import create_app
+
+    ui = tmp_path / "ui"
+    ui.mkdir()
+    (ui / "index.html").write_text("<html>spa</html>")
+    (ui / "app.js").write_text("console.log(1)")
+    (tmp_path / "outside.txt").write_text("secret")
+
+    app = create_app(webui_dir=ui)
+    with app.test_client() as client:
+        existing = client.get("/..%2foutside.txt")
+        missing = client.get("/..%2fnope.txt")
+        assert (existing.status_code, existing.data) == (
+            missing.status_code,
+            missing.data,
+        )
+        assert existing.status_code == 200
+        assert b"secret" not in existing.data
+        # Real assets and deep links keep working.
+        assert client.get("/app.js").data == b"console.log(1)"
+        assert client.get("/settings/deep").data == b"<html>spa</html>"

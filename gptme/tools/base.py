@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import shlex
+import traceback
 import types
 import xml.etree.ElementTree as _ElementTree
 from collections.abc import Callable, Collection, Generator, Sequence
@@ -52,6 +53,7 @@ from ..util.workspace import (
 from ..util.workspace import (
     resolve_in_workspace as resolve_in_workspace,
 )
+from ._required_args import missing_required, missing_required_error
 
 if TYPE_CHECKING:
     from ..hooks import HookFunc
@@ -240,27 +242,6 @@ class Parameter:
     description: str | None = None
     enum: list[Any] | None = None
     required: bool = False
-
-
-def _accepts_null(param: Parameter) -> bool:
-    """Whether the parameter's JSON Schema type allows an explicit null.
-
-    MCP schemas can say ``"type": ["string", "null"]`` or omit ``type`` (anyOf);
-    for those a null is a value. Function-derived types (``derive_type``) count too.
-    """
-    ptype: Any = param.type
-    return (
-        ptype is None
-        or ptype == "null"
-        or (isinstance(ptype, list | tuple) and "null" in ptype)
-        # Python-derived types (derive_type): "Union[str, None]", "Optional[str]", "any".
-        or (isinstance(ptype, str) and ptype.lower() in {"any", "none"})
-        or (
-            isinstance(ptype, str)
-            and ptype.startswith(("Union[", "Optional["))
-            and "None" in ptype
-        )
-    )
 
 
 @dataclass(frozen=True)
@@ -1186,39 +1167,18 @@ class ToolUse:
                         yield denial
                         return
 
-                    # A native call without a required argument must not run and look
-                    # like a success (a shell call with save's arguments said "No output").
                     missing = (
-                        [
-                            p.name
-                            for p in tool.parameters
-                            if p.required
-                            and (
-                                p.name not in self.kwargs
-                                or (
-                                    self.kwargs[p.name] is None and not _accepts_null(p)
-                                )
-                            )
-                        ]
+                        missing_required(tool.parameters, self.kwargs)
                         if self.kwargs is not None and self.content is None
                         else []
                     )
                     if missing:
-                        got = (
-                            ", ".join(
-                                sorted(
-                                    k
-                                    for k, v in (self.kwargs or {}).items()
-                                    if v is not None
-                                )
-                            )
-                            or "nothing"
-                        )
                         error = own(
                             Message(
                                 "system",
-                                f"Error: the `{self.tool}` call is missing required argument(s) "
-                                f"{', '.join(missing)} (it got {got}), so it was not run.",
+                                missing_required_error(
+                                    self.tool, missing, self.kwargs or {}
+                                ),
                                 call_id=self.call_id,
                                 metadata={"tool": self.tool, "tool_status": "failed"},
                             )
@@ -1230,7 +1190,7 @@ class ToolUse:
                             duration=0.0,
                             success=False,
                             error_type="MissingArgument",
-                            error_message=f"missing {', '.join(missing)}",
+                            error_message=f"missing {', '.join(p.name for p in missing)}",
                             tool_format=self._format,
                         )
                         yield error
@@ -1941,7 +1901,19 @@ def load_from_file(path: Path) -> list[ToolSpec]:
     if spec is None or spec.loader is None:
         raise ValueError(f"Could not load spec for tool file: {path}")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    try:
+        spec.loader.exec_module(module)
+    except Exception as err:
+        # The user's own file is broken: say where, without gptme's stack.
+        lines = [
+            frame.lineno
+            for frame in traceback.extract_tb(err.__traceback__)
+            if frame.filename == str(resolved_path)
+        ]
+        where = f" (line {lines[-1]})" if lines else ""
+        raise ValueError(
+            f"Could not load tool file {path}: {type(err).__name__}: {err}{where}"
+        ) from err
 
     # Discover ToolSpec instances in the imported module
     tools = list(_iter_tool_specs(module))

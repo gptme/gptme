@@ -101,6 +101,16 @@ describe('InlineToolConfirmation — Accept All UX (gptme#3440)', () => {
     await waitFor(() => expect(onEdit).toHaveBeenCalledWith('Edited preference'));
   });
 
+  it('shows why the guardrail warns, and nothing when it does not', () => {
+    const warning = "Secret path access: shell command references '~/.ssh/id_rsa'.";
+    const { pendingTool$ } = renderConfirmation({
+      pendingTool: makePendingTool({ guardrail_warning: warning }),
+    });
+    expect(screen.getByText(`Warning: ${warning}`)).toBeVisible();
+    act(() => pendingTool$.set(makePendingTool()));
+    expect(screen.queryByText(/^Warning:/)).not.toBeInTheDocument();
+  });
+
   it('shows the tool name in the header', () => {
     renderConfirmation();
     expect(screen.getByText(/shell/i)).toBeInTheDocument();
@@ -484,6 +494,18 @@ it('does not execute when Enter activates a preview control', () => {
     charCode: 13,
   });
   expect(onConfirm).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['', 1],
+  ['wait, not that file', 0],
+])('Enter in a composer holding %j approves %i time(s)', async (value, times) => {
+  const { onConfirm } = renderConfirmation();
+  render(<textarea data-chat-composer="" aria-label="composer" defaultValue={value} />);
+  await act(async () => {
+    fireEvent.keyPress(screen.getByLabelText('composer'), { key: 'Enter', charCode: 13 });
+  });
+  expect(onConfirm).toHaveBeenCalledTimes(times);
 });
 
 // gptme/gptme#6166: in split view the window-wide Enter handler approved the

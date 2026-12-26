@@ -453,6 +453,42 @@ def test_list_models_available_only(mock_configured, capsys):
     assert "\ngemini" not in output
 
 
+def test_custom_provider_without_default_model_says_how_to_name_one(monkeypatch):
+    from gptme.config import ProviderConfig, get_config
+
+    custom = ProviderConfig(name="mycustom", base_url="http://127.0.0.1:9/v1")
+    monkeypatch.setattr(get_config().user, "providers", [custom])
+
+    with pytest.raises(ValueError, match="gptme -m mycustom/your-model-name"):
+        get_model("mycustom")
+
+
+def test_servers_without_a_key_count_as_configured(monkeypatch):
+    """`models list --available` was empty for someone with only a local server."""
+    from gptme.config import ProviderConfig, get_config
+    from gptme.llm.models.listing import _get_configured_providers
+
+    url = "http://127.0.0.1:9/v1"
+    monkeypatch.delenv("OPENAI_API_BASE", raising=False)
+    monkeypatch.delenv("GATEWAY_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_BASE_URL", url)
+    monkeypatch.setattr(
+        get_config().user,
+        "providers",
+        [
+            ProviderConfig(name="ollama", base_url=url),
+            ProviderConfig(name="gateway", base_url=url, api_key_env="GATEWAY_KEY"),
+        ],
+    )
+
+    configured = _get_configured_providers()
+    assert {"local", "ollama"} <= configured
+    assert "gateway" not in configured
+
+    monkeypatch.setenv("GATEWAY_KEY", "x")
+    assert "gateway" in _get_configured_providers()
+
+
 @patch("gptme.llm.models.listing._get_configured_providers")
 def test_list_models_shows_availability_markers(mock_configured, capsys):
     """Test that detailed format shows availability markers."""
@@ -1045,6 +1081,93 @@ def test_openai_compatible_constructor_stamps_default_tool_format():
         provider_name="custom",
     )
     assert meta.default_tool_format == "tool"
+
+
+@pytest.mark.parametrize(
+    "bad_context",
+    ["32768", 32768.0, 1e5, -1, -8192, 0, None, True, False, [], {}],
+)
+def test_openai_compatible_constructor_rejects_invalid_context_length(bad_context):
+    """A non-int or non-positive context_length falls back to the 128k default."""
+    from gptme.llm.llm_openai import _openai_compatible_model_to_modelmeta
+
+    meta = _openai_compatible_model_to_modelmeta(
+        {"id": "some-model", "context_length": bad_context}, provider_name="custom"
+    )
+    assert meta.context == 128_000
+    assert type(meta.context) is int
+
+
+def test_openai_compatible_constructor_keeps_valid_context_length():
+    from gptme.llm.llm_openai import _openai_compatible_model_to_modelmeta
+
+    meta = _openai_compatible_model_to_modelmeta(
+        {"id": "some-model", "context_length": 32768}, provider_name="custom"
+    )
+    assert meta.context == 32768
+
+
+@pytest.mark.parametrize(
+    "bad_value",
+    ["4096", 4096.5, -1, 0, None, True, False, [0], {}],
+)
+def test_listing_converters_reject_invalid_context_and_max_output(bad_value):
+    """Both listing converters drop a non-int or non-positive context_length and
+    max_completion_tokens (top-level and under top_provider) instead of passing it on."""
+    from gptme.llm.llm_openai import (
+        _openai_compatible_model_to_modelmeta,
+        openrouter_model_to_modelmeta,
+    )
+
+    compat = _openai_compatible_model_to_modelmeta(
+        {
+            "id": "some-model",
+            "context_length": bad_value,
+            "max_completion_tokens": bad_value,
+        },
+        provider_name="custom",
+    )
+    assert compat.context == 128_000
+    assert compat.max_output is None
+
+    router = openrouter_model_to_modelmeta(
+        {
+            "id": "vendor/some-model",
+            "context_length": bad_value,
+            "max_completion_tokens": bad_value,
+            "top_provider": {"max_completion_tokens": bad_value},
+            "pricing": {"prompt": "0", "completion": "0"},
+            "architecture": {"input_modalities": ["text"]},
+            "supported_parameters": [],
+        }
+    )
+    assert router.context == 128_000
+    assert router.max_output is None
+
+
+def test_listing_converters_keep_valid_max_output():
+    from gptme.llm.llm_openai import (
+        _openai_compatible_model_to_modelmeta,
+        openrouter_model_to_modelmeta,
+    )
+
+    compat = _openai_compatible_model_to_modelmeta(
+        {"id": "m", "context_length": 32768, "max_completion_tokens": 4096},
+        provider_name="custom",
+    )
+    assert (compat.context, compat.max_output) == (32768, 4096)
+
+    router = openrouter_model_to_modelmeta(
+        {
+            "id": "vendor/m",
+            "context_length": 32768,
+            "top_provider": {"max_completion_tokens": 2048},
+            "pricing": {"prompt": "0", "completion": "0"},
+            "architecture": {"input_modalities": ["text"]},
+            "supported_parameters": [],
+        }
+    )
+    assert (router.context, router.max_output) == (32768, 2048)
 
 
 def test_model_to_dict_serializes_default_tool_format():

@@ -254,7 +254,8 @@ def _write_control_child(path: Path) -> None:
         "    data=json.dumps(body).encode(),\n"
         "    headers={'Content-Type': 'application/json'})\n"
         "urllib.request.urlopen(request).read()\n"
-        f"print({bench.FINAL_MARKER!r})\n"
+        f"print({bench.FINAL_MARKER!r})\n",
+        encoding="utf-8",
     )
     path.chmod(0o755)
 
@@ -420,7 +421,9 @@ def test_main_compiles_bytecode_even_with_provided_cache(
             return original_run(cmd, **kwargs)
         commands.append(cmd)
         if "-c" in cmd:
-            Path(kwargs["env"]["TIKTOKEN_CACHE_DIR"], "vocab").write_text("cached")
+            Path(kwargs["env"]["TIKTOKEN_CACHE_DIR"], "vocab").write_text(
+                "cached", encoding="utf-8"
+            )
             return subprocess.CompletedProcess(
                 cmd, 0, stdout="cl100k_base\n", stderr=""
             )

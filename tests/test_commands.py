@@ -32,7 +32,7 @@ from gptme.commands.base import (
     register_command,
     unregister_command,
 )
-from gptme.logmanager import Log
+from gptme.logmanager import Log, LogManager
 from gptme.message import Message
 
 
@@ -542,6 +542,53 @@ class TestExecuteCmd:
         msg = Message("user", "/testcmd")
         execute_cmd(msg, mock_manager)
         mock_manager.append.assert_called()
+
+    def test_failed_command_does_not_end_an_interactive_chat(
+        self, clean_registry, mock_manager, capsys
+    ):
+        @command("testfail")
+        def cmd_fail(ctx: CommandContext) -> None:
+            raise RuntimeError("no network")
+
+        msg = Message("user", "/testfail out.html")
+        with pytest.raises(RuntimeError):
+            execute_cmd(msg, mock_manager)
+        assert execute_cmd(msg, mock_manager, from_user=True, report_errors=True)
+        assert "/testfail failed: no network" in capsys.readouterr().out
+
+    def test_failed_command_line_is_not_sent_to_the_model(
+        self, clean_registry, tmp_path, capsys
+    ):
+        @command("testfail", auto_undo=False)
+        def cmd_fail(ctx: CommandContext) -> None:
+            raise RuntimeError
+
+        msg = Message("user", "/testfail")
+        manager = LogManager([Message("user", "hello")], logdir=tmp_path, lock=False)
+        manager.append(msg)
+        assert execute_cmd(msg, manager, report_errors=True)
+        assert [m.content for m in manager.log] == ["hello"]
+        assert "/testfail failed: (RuntimeError)" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("auto_undo", [True, False])
+    def test_partial_output_of_a_failed_command_is_not_sent_to_the_model(
+        self, clean_registry, tmp_path, auto_undo
+    ):
+        @command("testfail", auto_undo=auto_undo)
+        def cmd_fail(ctx: CommandContext) -> Generator[Message, None, None]:
+            yield Message("system", "half of it")
+            raise RuntimeError("no network")
+
+        msg = Message("user", "/testfail")
+        manager = LogManager([Message("user", "hello")], logdir=tmp_path, lock=False)
+        manager.append(msg)
+        assert execute_cmd(msg, manager, report_errors=True)
+        assert [m.content for m in manager.log] == ["hello"]
+
+    def test_rename_keeps_every_word_on_one_line(self, mock_manager):
+        with patch("gptme.commands.session._rename") as rename:
+            execute_cmd(Message("user", "/rename my long\nday"), mock_manager)
+        rename.assert_called_once_with(mock_manager, "my long day")
 
 
 # ── Built-in Commands Smoke Tests ──
@@ -1216,3 +1263,18 @@ def test_edit_command_does_not_blame_the_editor_for_a_full_disk(
     assert "Can't edit: [Errno 28] No space left on device" in out
     assert "$EDITOR" not in out
     manager.edit.assert_not_called()
+
+
+def test_help_examples_run(mock_manager, tmp_path, capsys):
+    """The examples /help prints must be runnable commands, e.g. not /sh."""
+    from gptme.commands import _gen_help
+    from gptme.tools import ToolUse, init_tools
+
+    init_tools(["shell", "ipython"])
+    lines = list(_gen_help())
+    start = lines.index("Example:") + 1
+    examples = lines[start : lines.index("", start)]
+    assert len(examples) == 2
+    for example in examples:
+        name, _, code = example.strip().removeprefix("/").partition(" ")
+        assert ToolUse(name, [], code).is_runnable, example

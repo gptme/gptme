@@ -71,7 +71,7 @@ Installation
 
 The TUI requires the ``tui`` extra::
 
-    pipx install 'gptme[tui]'
+    pipx install --force 'gptme[tui]'
 
 Usage
 -----
@@ -105,7 +105,7 @@ Run an ACP agent
 Use ``--acp`` to run the TUI as an :doc:`ACP client <acp>`. Install both
 extras and start a session with gptme or another installed agent::
 
-    pipx install 'gptme[tui,acp]'
+    pipx install --force 'gptme[tui,acp]'
     gptme-tui --acp
     gptme-tui --acp -- "Explain the project structure"
     gptme-tui --acp "opencode acp" -w ~/project

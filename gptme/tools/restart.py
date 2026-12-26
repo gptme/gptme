@@ -19,6 +19,7 @@ from ..hooks.confirm import confirm
 from ..message import Message
 from ..server.token_file import get_token_file, read_token_file
 from ..util.install import get_extras_install_command
+from ..util.stdio import release_json_stdout
 from .base import ToolSpec
 
 logger = logging.getLogger(__name__)
@@ -462,6 +463,7 @@ def _do_restart(
     logger.info(f"Restarting with: {' '.join(restart_args)}")
 
     _cleanup_before_handover()
+    release_json_stdout()
 
     # Replace current process with new gptme instance
     # stdin/stdout/stderr are preserved, so terminal connection is maintained

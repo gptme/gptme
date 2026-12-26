@@ -237,6 +237,8 @@ _FILE_PATH_TOOLS: tuple[str, ...] = (
     "patch",
     "morph",
     "hashline_edit",
+    # convert reads input_path and writes output_path (see _file_tool_paths).
+    "convert",
 )
 
 # ipython helper confirmation rewrites a ``rag_index(...)`` cell as tool="rag"
@@ -248,11 +250,14 @@ _RAG_INDEX_TOOLS: tuple[str, ...] = (
 
 
 def _file_tool_paths(tool_use: "ToolUse") -> list[str]:
-    """Every spelling of the target a save/append/patch/morph call may write."""
+    """Every spelling of the paths a save/append/patch/morph/convert call touches."""
     candidates: list[str] = []
     kwargs = getattr(tool_use, "kwargs", None) or {}
     if kwargs.get("path"):
         candidates.append(str(kwargs["path"]))
+    candidates.extend(
+        str(kwargs[key]) for key in ("input_path", "output_path") if kwargs.get(key)
+    )
     args = getattr(tool_use, "args", None)
     if args:
         fn = " ".join(args)
@@ -1211,8 +1216,8 @@ def _get_mode() -> str:
     return raw
 
 
-def _warn_not_blocked(block_reason: str) -> None:
-    """Tell the user about a match in shadow mode, where the guardrail only warns.
+def _warning_reason(block_reason: str) -> str:
+    """Reword a block reason for shadow mode, where the guardrail only warns.
 
     The reasons are written for a refusal ("Secret path access blocked: ...",
     "Blocked: ...", "... operations are blocked.", "... (fail closed)"), which would be
@@ -1222,12 +1227,15 @@ def _warn_not_blocked(block_reason: str) -> None:
     reason = re.sub(r"\b(is|are) blocked\.", r"\1 risky.", reason, count=1)
     reason = reason.replace(" (fail closed)", "").rstrip()
     reason = reason.replace(_ASK_IS_A_BLOCK, "")
-    if not reason.endswith("."):
-        reason += "."
+    return reason if reason.endswith(".") else f"{reason}."
+
+
+def _warn_not_blocked(block_reason: str) -> None:
+    """Tell the user about a match in shadow mode, where the guardrail only warns."""
     logger.warning(
         "Guardrail warning: %s Not blocked: guardrails only warn by default. "
         "Set GPTME_GUARDRAILS=enforce to block this, or =off to hide the warning.",
-        reason,
+        _warning_reason(block_reason),
     )
 
 
@@ -1336,6 +1344,35 @@ def _tool_block_reason(
         block_reason = _rag_index_secret_path_reason(tool_use, preview)
 
     return block_reason or _helper_call_secret_path_reason(tool_use)
+
+
+def guardrail_warning(tool_use: "ToolUse") -> str | None:
+    """The warning to show next to a call that waits for approval, or None.
+
+    The hooks below warn in the log, when the call is already approved. A client
+    that asks for the approval elsewhere (the web UI) needs the reason before that.
+    Paths resolve against the current workspace.
+
+    Only for shadow mode: ``enforce`` refuses the call itself, ``off`` says nothing.
+    Nor does a ``HOOK_ALLOWLIST`` without the guardrail. It is read here because hooks
+    are registered per context, and a server request thread has none to look at.
+    """
+    from ..config import get_config
+
+    if _get_mode() != "shadow":
+        return None
+    allowlist = get_config().get_env("HOOK_ALLOWLIST")
+    if allowlist and "guardrails" not in allowlist.split(","):
+        return None
+    try:
+        block_reason = _tool_block_reason(tool_use, None, None)
+    except Exception:
+        logger.exception("Guardrail check failed")
+        block_reason = "guardrail check failed internally"
+    if block_reason is None:
+        return None
+    # The rule's name helps in a log, not on an approval card.
+    return _warning_reason(re.sub(r"\s*\[rule: [^\]]*\]$", "", block_reason))
 
 
 # Helpers whose string arguments are search queries, not paths.
