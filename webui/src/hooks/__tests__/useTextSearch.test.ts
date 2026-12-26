@@ -1,6 +1,8 @@
 import { act, renderHook } from '@testing-library/react';
 import { observable } from '@legendapp/state';
 import { useTextSearch } from '../useTextSearch';
+import { serverRegistry$ } from '@/stores/servers';
+import { openHit } from '@/utils/openAtMessage';
 
 const searchMessages = jest.fn();
 const api = { isConnected$: observable(true), searchMessages };
@@ -41,6 +43,27 @@ describe('useTextSearch', () => {
     });
   });
 
+  it('opens a hit on its searching server even when another server has the same id', async () => {
+    const previous = serverRegistry$.activeServerId.peek();
+    serverRegistry$.activeServerId.set('server-a');
+    try {
+      searchMessages.mockResolvedValueOnce({ hits: [hit('letter')], next_cursor: null });
+      const { result } = renderHook(() => useTextSearch('boiler'));
+      await settle();
+      // A loaded sidebar summary on B must not claim this older result from A.
+      const navigate = jest.fn();
+      openHit(navigate, result.current.hits[0], result.current.query);
+      expect(navigate).toHaveBeenCalledWith(
+        '/chat/letter?server=server-a',
+        expect.objectContaining({
+          state: { openAt: expect.objectContaining({ conversationId: 'letter' }) },
+        })
+      );
+    } finally {
+      serverRegistry$.activeServerId.set(previous);
+    }
+  });
+
   it('drops an answer to an earlier query', async () => {
     let answer!: (page: unknown) => void;
     searchMessages.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
@@ -53,7 +76,9 @@ describe('useTextSearch', () => {
     await act(async () => answer({ hits: [hit('first')], next_cursor: null }));
     expect(result.current.hits).toEqual([]);
     await settle();
-    expect(result.current.hits).toEqual([hit('second')]);
+    expect(result.current.hits).toEqual([
+      { ...hit('second'), serverId: serverRegistry$.activeServerId.peek() },
+    ]);
   });
 
   it('keeps what is on screen through a reconnect whose search fails', async () => {

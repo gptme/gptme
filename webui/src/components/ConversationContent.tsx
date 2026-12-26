@@ -1169,11 +1169,24 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       searchQuery$.set(query);
       searchMatchIndices$.set(matches);
       searchCurrentMatch$.set(Math.max(0, matches.indexOf(messageIndex)));
-      requestAnimationFrame(() =>
-        window.dispatchEvent(
-          new CustomEvent('gptme:jump-to-message', { detail: { conversationId, messageIndex } })
-        )
-      );
+      requestAnimationFrame(() => {
+        // Expanding the turn creates inline call/run folds on the next render.
+        // Reveal each fold covering the hit before measuring its target row.
+        const { folds, scope } = toolFoldsRef.current;
+        const localIndex = messageIndex - (conversation$?.logOffset?.peek() ?? 0);
+        setFoldChoiceState((prev) => {
+          const choices = new Map(prev.scope === scope ? prev.choices : []);
+          for (const fold of folds) {
+            if (fold.indices.includes(localIndex)) choices.set(fold.key, true);
+          }
+          return { scope, choices };
+        });
+        requestAnimationFrame(() =>
+          window.dispatchEvent(
+            new CustomEvent('gptme:jump-to-message', { detail: { conversationId, messageIndex } })
+          )
+        );
+      });
     },
   });
 
