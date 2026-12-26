@@ -1131,6 +1131,21 @@ def test_ticket_needs_a_login_and_an_allowed_port(ticket_app):
     assert client.post("/api/v2/preview/5900/ticket", headers=auth).status_code == 400
 
 
+def test_failed_request_does_not_log_the_ticket(ticket_app, monkeypatch, caplog):
+    client, _ = ticket_app
+    path = _mint(client, 6080)
+
+    def _fail(*args):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("gptme.server.preview_proxy_api._http_stream_proxy", _fail)
+    client.application.testing = False
+    client.application.config["PROPAGATE_EXCEPTIONS"] = False
+    assert client.get(f"{path}vnc.html").status_code == 500
+    assert "~ticket/gptme-pvt-REDACTED/vnc.html" in caplog.text
+    assert path.split("/")[-2] not in caplog.text
+
+
 def test_ticket_ends_when_unused_or_old(tickets):
     from gptme.server.preview_tickets import TICKET_IDLE_SECONDS, TICKET_MAX_SECONDS
 

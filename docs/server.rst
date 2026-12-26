@@ -538,7 +538,8 @@ noVNC. Only what the page loads through relative URLs, or through a path it was
 given, carries the ticket. Anyone who has that address can open that one port
 (``GET``, ``HEAD`` and WebSockets, never ``/api/``) until the ticket has gone unused
 for 10 minutes, 8 hours have passed, or the server restarts. The server's own request
-log leaves the ticket out; a reverse proxy in front of it logs the full path.
+and error logs leave the ticket out. A reverse proxy in front of it, or another WSGI
+server that runs it, logs the full path.
 
 **2. Clickjacking**
 

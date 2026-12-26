@@ -70,11 +70,14 @@ class QueryTokenFilter(logging.Filter):
         return True
 
 
-def install_werkzeug_token_redaction() -> None:
-    """Attach :class:`QueryTokenFilter` to the werkzeug access logger (idempotent)."""
-    log = logging.getLogger("werkzeug")
-    if not any(isinstance(f, QueryTokenFilter) for f in log.filters):
-        log.addFilter(QueryTokenFilter())
+def install_werkzeug_token_redaction(app_logger: logging.Logger | None = None) -> None:
+    """Attach :class:`QueryTokenFilter` to the werkzeug access logger (idempotent).
+
+    Flask writes the path of a request that failed to ``app_logger``.
+    """
+    for log in (logging.getLogger("werkzeug"), app_logger):
+        if log and not any(isinstance(f, QueryTokenFilter) for f in log.filters):
+            log.addFilter(QueryTokenFilter())
 
 
 def redact_url_attributes(attributes: Any) -> dict[str, Any] | None:
