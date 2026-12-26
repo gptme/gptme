@@ -2207,7 +2207,9 @@ def models_test(model_name: str | None, as_json: bool):
             ],
             model_name,
             tools=None,
-            max_tokens=5,
+            # Thinking counts as output: a tight limit can use it all up
+            # before the answer, and a working model looks broken.
+            max_tokens=2048,
         )
         elapsed = time.monotonic() - start
 

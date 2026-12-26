@@ -6,7 +6,7 @@ and converts them into an interactive form for easier selection.
 
 Approach (per Erik's guidance in Issue #591):
 1. Heuristics detect potential options (numbered lists, bullet points with choices)
-2. Fast LLM (haiku/mini) parses into form fields if heuristics trigger
+2. The provider's fast model parses into form fields if heuristics trigger
 3. Auto-presents questionary form to user
 
 Config: Set `FORM_AUTO_DETECT=true` environment variable to enable.
@@ -88,31 +88,18 @@ def _parse_options_with_llm(content: str) -> dict | None:
         logger.warning("Cannot import _chat_complete for form auto-detection")
         return None
 
-    # Use a fast model for parsing
-    # Prefer haiku/mini for speed and cost
-    fast_models = [
-        "anthropic/claude-haiku-4-5",  # ~0.25s response
-        "openai/gpt-4o-mini",  # ~0.3s response
-        "anthropic/claude-3-5-haiku-20241022",  # fallback
-    ]
+    # Parse with the fast model of the provider in use, which has a key
+    from ..llm.models import get_default_model_summary
 
-    # Try to find an available fast model
-    model: str | None = None
     try:
-        from ..llm.models import get_default_model
-
-        default_meta = get_default_model()
-        if default_meta:
-            default = default_meta.model
-            # If the default model is already fast, use it
-            if any(fast in default for fast in ["haiku", "mini", "flash"]):
-                model = default
-    except Exception:
-        pass
-
-    if model is None:
-        # Fall back to first fast model (assumes API key is set)
-        model = fast_models[0]
+        fast_model = get_default_model_summary()
+    except Exception as e:  # e.g. a summary model that can't be resolved
+        logger.debug(f"Form auto-detection found no model: {e}")
+        return None
+    if fast_model is None:
+        logger.warning("No model for form auto-detection")
+        return None
+    model = fast_model.full
 
     try:
         messages = [

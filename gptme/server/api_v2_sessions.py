@@ -805,8 +805,7 @@ def api_conversation_step(conversation_id: str):
                     ),
                     "example_models": [
                         DEFAULT_FALLBACK_MODEL,
-                        "openai/gpt-4",
-                        "openai/gpt-4o-mini",
+                        "openai/gpt-6-luna",
                     ],
                 }
             ), 400
