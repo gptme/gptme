@@ -444,7 +444,8 @@ def init() -> ToolSpec:
 
     # Check project configuration
     project_dir = get_project_gptme_dir()
-    if project_dir and (config := get_project_config(project_dir)):
+    # quiet: in a subfolder, this is not the config the session uses
+    if project_dir and (config := get_project_config(project_dir, quiet=True)):
         enabled = config.rag.enabled
         if not enabled:
             logger.debug("RAG not enabled in the project configuration")

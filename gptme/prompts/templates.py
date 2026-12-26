@@ -438,15 +438,21 @@ def _get_prompt_config(projectdir: Path | None) -> ProjectConfig | None:
     if projectdir is None or projectdir.resolve() == workspace:
         return get_project_config(projectdir)
 
-    config = get_project_config(projectdir, quiet=True)
+    chat = get_config().chat
+    agent_dir = chat.agent if chat else None
     if (
-        config is not None
-        and workspace not in _subfolder_logged
-        and get_project_config(workspace, quiet=True) is None
+        # --agent-path loads the root's files and context_cmd as well
+        (agent_dir is not None and agent_dir.resolve() == projectdir.resolve())
+        # Two configs are in use: announce both
+        or get_project_config(workspace, quiet=True) is not None
     ):
+        return get_project_config(projectdir)
+
+    config = get_project_config(projectdir, quiet=True)
+    if config is not None and workspace not in _subfolder_logged:
         _subfolder_logged.add(workspace)
         logger.info(
-            "Started in a subfolder of %s: the lessons, skills and most "
+            "The workspace is a subfolder of %s: the lessons, skills and most "
             "gptme.toml settings there are not loaded. To load them: gptme -w %s",
             path_with_tilde(projectdir),
             shlex.quote(str(projectdir)),

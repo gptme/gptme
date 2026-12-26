@@ -5,9 +5,10 @@ from pathlib import Path
 
 import pytest
 
+from gptme.config import ChatConfig, get_config
 from gptme.config import project as project_module
 from gptme.prompts import templates
-from gptme.prompts.templates import prompt_project
+from gptme.prompts.templates import prompt_gptme, prompt_project
 from gptme.util.workspace import workspace_scope
 
 
@@ -31,7 +32,9 @@ def _start(directory: Path, caplog: pytest.LogCaptureFixture) -> tuple[str, str]
     """Prompt text and log of a start in ``directory``."""
     caplog.clear()
     with workspace_scope(directory), caplog.at_level(logging.INFO):
-        prompt = "\n".join(m.content for m in prompt_project())
+        # Same order as a real start: prompt_gptme() reads the config first
+        messages = [*prompt_gptme(False), *prompt_project()]
+    prompt = "\n".join(m.content for m in messages)
     return prompt, caplog.text
 
 
@@ -53,11 +56,23 @@ def test_project_root_is_announced_as_before(repo, caplog):
     assert "subfolder of" not in log
 
 
-@pytest.mark.parametrize("own_config", [True, False])
-def test_nothing_to_say(repo, caplog, own_config):
-    """A subfolder with its own gptme.toml, or a repository without one."""
-    if own_config:
-        (repo / "invoices" / "gptme.toml").write_text("files = []\n")
-    else:
-        (repo / "gptme.toml").unlink()
+def test_repository_without_config_says_nothing(repo, caplog):
+    (repo / "gptme.toml").unlink()
     assert "subfolder of" not in _start(repo / "invoices", caplog)[1]
+
+
+def test_subfolder_with_its_own_config(repo, caplog):
+    """The root's prompt is still the one in use, so its config is announced."""
+    (repo / "invoices" / "gptme.toml").write_text('prompt = "only invoices"\n')
+    prompt, log = _start(repo / "invoices", caplog)
+    assert "a small bakery" in prompt
+    assert "Using project configuration" in log
+    assert "subfolder of" not in log
+
+
+def test_agent_path_loads_the_root(repo, caplog, monkeypatch):
+    """--agent-path ROOT loads the root's files, so nothing is missing."""
+    monkeypatch.setattr(get_config(), "chat", ChatConfig(agent=repo))
+    log = _start(repo / "invoices", caplog)[1]
+    assert "Using project configuration" in log
+    assert "subfolder of" not in log
