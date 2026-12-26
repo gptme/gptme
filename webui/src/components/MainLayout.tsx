@@ -760,7 +760,17 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
           </div>
         );
       }
-      return <GptodoTasksView />;
+      const tasksOutOfSight = isMobile || !leftVisible;
+      const showTasks = () => {
+        leftSidebarVisible$.set(true);
+        leftPanelRef.current?.expand(); // on a desktop the list is a panel
+      };
+      return (
+        <GptodoTasksView
+          onCreateTask={() => setShowCreateTaskDialog(true)}
+          onShowTasks={tasksOutOfSight && (tasks.length > 0 || tasksError) ? showTasks : undefined}
+        />
+      );
     }
 
     // Chat section — split view
