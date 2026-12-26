@@ -132,7 +132,9 @@ from .api_v2_common import (
     _validate_branch,
     _validate_conversation_id,
     client_file_hashes,
+    fold_multiline_strings,
     msg2dict,
+    unfold_multiline_strings,
     uploaded_file_size,
 )
 from .api_v2_sessions import (
@@ -767,28 +769,45 @@ def _validate_api_key_input(api_key: str) -> str:
 # Matches TOML section headers: [section] or [section.subsection]
 _SECTION_HEADER_RE = re.compile(r"^\s*\[([^\]]+)\]")
 
+# A key is secret when the keyword appears anywhere in it (``AWS_SECRET_ACCESS_KEY``,
+# ``Authorization``), the same rule as ``MCP_SECRET_KEY_RE`` in gptme.config.models.
+_SECRET_KEYWORD = r"(?:api[_-]?key|secret|password|token|auth)"
 # Key sub-patterns: bare (`API_KEY`), double-quoted (`"API_KEY"`), or single-quoted (`'API_KEY'`).
-_SECRET_KEY_BARE = r"\b[\w]*(?:api_key|secret|password|token)\b"
-_SECRET_KEY_DQUOTED = r'"[\w]*(?:api_key|secret|password|token)[\w]*"'
-_SECRET_KEY_SQUOTED = r"'[\w]*(?:api_key|secret|password|token)[\w]*'"
+_SECRET_KEY_BARE = rf"(?<![\w-])[\w-]*{_SECRET_KEYWORD}[\w-]*(?![\w-])"
+_SECRET_KEY_DQUOTED = rf'"[^"\n]*{_SECRET_KEYWORD}[^"\n]*"'
+_SECRET_KEY_SQUOTED = rf"'[^'\n]*{_SECRET_KEYWORD}[^'\n]*'"
 _SECRET_KEY_ANY = rf"(?:{_SECRET_KEY_BARE}|{_SECRET_KEY_DQUOTED}|{_SECRET_KEY_SQUOTED})"
 
-# Separate patterns for double-quoted and single-quoted TOML string values.
-# Group 1: key + '= <quote>'  Group 2: value  Group 3: closing quote
+# One pattern per TOML string form, each confined to one line; multi-line strings
+# are folded onto one first.
+# Group 1: key + '= <opening quote>'  Group 2: value  Group 3: closing quote
+_SECRET_KEY_TRIPLE_DOUBLE_RE = re.compile(
+    rf'(?i)({_SECRET_KEY_ANY}\s*=\s*""")(.*?)(""")',
+)
+_SECRET_KEY_TRIPLE_SINGLE_RE = re.compile(
+    rf"(?i)({_SECRET_KEY_ANY}\s*=\s*''')(.*?)(''')",
+)
+# Basic strings may contain backslash escapes, including an escaped quote.
 _SECRET_KEY_DOUBLE_RE = re.compile(
-    rf'(?i)({_SECRET_KEY_ANY}\s*=\s*")([^"]*?)(")',
+    rf'(?i)({_SECRET_KEY_ANY}\s*=\s*"(?!""))((?:[^"\\\n]|\\.)*)(")',
 )
 _SECRET_KEY_SINGLE_RE = re.compile(
-    rf"(?i)({_SECRET_KEY_ANY}\s*=\s*')([^']*?)(')",
+    rf"(?i)({_SECRET_KEY_ANY}\s*=\s*'(?!''))([^'\n]*)(')",
 )
-_SECRET_KEY_PATTERNS = [_SECRET_KEY_DOUBLE_RE, _SECRET_KEY_SINGLE_RE]
+_SECRET_KEY_PATTERNS = [
+    _SECRET_KEY_TRIPLE_DOUBLE_RE,
+    _SECRET_KEY_TRIPLE_SINGLE_RE,
+    _SECRET_KEY_DOUBLE_RE,
+    _SECRET_KEY_SINGLE_RE,
+]
 
 
 def _redact_secrets(content: str) -> str:
     """Replace secret values in TOML config content with the redaction sentinel."""
+    content = fold_multiline_strings(content)
     for pat in _SECRET_KEY_PATTERNS:
         content = pat.sub(rf"\g<1>{_REDACT_SENTINEL}\g<3>", content)
-    return content
+    return unfold_multiline_strings(content)
 
 
 _NAME_LINE_RE = re.compile(r"""^\s*name\s*=\s*(["'])(.*?)\1""")
@@ -946,9 +965,10 @@ def _restore_redacted_secrets(incoming: str, original: str) -> str:
     Raises ValueError for a sentinel with no saved secret in its slot (e.g. a
     renamed entry), rather than writing a literal ``***`` over the secret.
     """
+    incoming = fold_multiline_strings(incoming)
     originals = {
         slot: m.group(2)
-        for line_slots in _secret_slots(original)
+        for line_slots in _secret_slots(fold_multiline_strings(original))
         for slot, m in line_slots
     }
     incoming_slots = _secret_slots(incoming)
@@ -985,7 +1005,7 @@ def _restore_redacted_secrets(incoming: str, original: str) -> str:
             out.append(line[pos : m.start(2)] + originals[slot])
             pos = m.end(2)
         result_lines.append("".join(out) + line[pos:])
-    return "".join(result_lines)
+    return unfold_multiline_strings("".join(result_lines))
 
 
 def _get_user_config_file_response(content: str) -> dict[str, str | bool]:
@@ -3339,7 +3359,7 @@ def api_conversation_post(conversation_id: str):
         # served last; init_tools only appends, so start from an empty list.
         clear_tools()
         try:
-            init_tools(tool_allowlist)
+            init_tools(SessionManager.clamp_to_server_tools(tool_allowlist))
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
         except Exception as exc:
@@ -3369,6 +3389,17 @@ def api_conversation_post(conversation_id: str):
                 return flask.jsonify(
                     {"error": f"Command /{cmd_name} is not available in server mode"}
                 ), 400
+            # Steps would not load it, but the prompt would offer it to the model.
+            args = [part for part in parts[1:] if part != "--all"]
+            if cmd_name == "tools" and args[:1] == ["load"]:
+                _, forbidden = _resolve_requested_tools(args[1:2])
+                if forbidden:
+                    return flask.jsonify(
+                        {
+                            "error": "Tool not permitted by the server --tools allowlist: "
+                            + forbidden[0]
+                        }
+                    ), 403
 
             # Reserve the conversation before releasing the lock. Command execution
             # may call an LLM or tools, so keeping the lock held would block rather
@@ -4718,7 +4749,7 @@ def api_conversation_config_patch(conversation_id: str):
         # init_tools mutates process-wide state; must run AFTER guards, not before.
         if tool_allowlist is not None:
             try:
-                init_tools(tool_allowlist)
+                init_tools(SessionManager.clamp_to_server_tools(tool_allowlist))
             except ValueError as exc:
                 return flask.jsonify({"error": str(exc)}), 400
             except Exception as exc:
@@ -4844,7 +4875,7 @@ def api_conversation_config_patch(conversation_id: str):
         # without changing it. Sending valid `tools` repairs the conversation.
         clear_tools()
         try:
-            init_tools(chat_config.tools)
+            init_tools(SessionManager.clamp_to_server_tools(chat_config.tools))
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
         except Exception as exc:

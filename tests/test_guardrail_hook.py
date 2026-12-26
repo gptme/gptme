@@ -1163,3 +1163,54 @@ class TestFileToolSecretPaths:
         target = tmp_path / "notes.txt"
         self._execute(monkeypatch, ToolUse("save", [str(target)], "hi\n"))
         assert target.read_text() == "hi\n"
+
+
+def test_convert_secret_paths_blocked(tmp_path, monkeypatch):
+    """convert's input_path and output_path go through the secret-path check."""
+    from gptme.hooks.guardrails import guardrail_hook
+
+    monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    doc = tmp_path / "doc.pdf"
+    doc.write_bytes(b"%PDF-1.4\n")
+    write_secret = ToolUse(
+        "convert",
+        None,
+        None,
+        {"input_path": str(doc), "output_path": str(tmp_path / ".ssh" / "config.md")},
+    )
+    assert guardrail_hook(write_secret) is not None
+    read_secret = ToolUse(
+        "convert",
+        None,
+        None,
+        {"input_path": str(tmp_path / ".env"), "output_path": str(tmp_path / "o.md")},
+    )
+    assert guardrail_hook(read_secret) is not None
+    ordinary = ToolUse(
+        "convert",
+        None,
+        None,
+        {"input_path": str(doc), "output_path": str(tmp_path / "out.md")},
+    )
+    assert guardrail_hook(ordinary) is None
+
+
+def test_convert_symlinked_output_into_secret_dir_blocked(tmp_path, monkeypatch):
+    """A destination that resolves into a secret dir is blocked before it runs."""
+    from gptme.hooks.guardrails import guardrail_hook
+
+    monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".ssh").mkdir()
+    doc = tmp_path / "doc.pdf"
+    doc.write_bytes(b"%PDF-1.4\n")
+    link = tmp_path / "out.md"
+    link.symlink_to(tmp_path / ".ssh" / "authorized_keys")
+    tool_use = ToolUse(
+        "convert",
+        None,
+        None,
+        {"input_path": str(doc), "output_path": str(link)},
+    )
+    assert guardrail_hook(tool_use) is not None

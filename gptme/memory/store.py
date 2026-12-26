@@ -171,7 +171,10 @@ def _locked_root(root_path: Path, *, lock_name: str = LOCK_FILENAME):
     sidecar (same pattern as ``gptme.logmanager.eventlog``).
     """
     root_path.mkdir(parents=True, exist_ok=True)
-    with open(root_path / lock_name, "a+b") as lock:
+    lock_path = root_path / lock_name
+    if lock_path.is_symlink():
+        raise ValueError(f"memory lock {lock_path} must not be a symlink")
+    with open(lock_path, "a+b") as lock:
         if _fcntl is not None:
             _fcntl.flock(lock, _fcntl.LOCK_EX)
         elif _msvcrt is not None:  # pragma: no cover - Windows
@@ -201,6 +204,20 @@ def _locked_legacy_index(index_path: Path):
     target = index_path.resolve()
     with _locked_root(target.parent, lock_name=f".{target.name}.memory.lock"):
         yield target
+
+
+def _refuse_links_out_of_project(root: MemoryRoot, *paths: Path) -> None:
+    """Fail when a checked-in link would make a save touch a file outside the project.
+
+    A save follows a linked index, so that roots of the user's own can share one.
+    In a project the link comes with the repository.
+    """
+    if root.scope != "project":
+        return
+    project = root.path.parent.resolve()
+    for path in paths:
+        if not path.resolve().is_relative_to(project):
+            raise ValueError(f"{path} links to a file outside the project")
 
 
 def update_index_line(memory_dir: Path, entry: MemoryEntry) -> None:
@@ -386,6 +403,12 @@ class MemoryStore:
             for path in sorted(r.path.glob("*.md")):
                 if is_index_file(path):
                     continue
+                # A project entry that is a symlink out of the root would read
+                # an arbitrary file into the prompt.
+                if r.scope == "project" and not path.resolve().is_relative_to(
+                    r.path.resolve()
+                ):
+                    continue
                 try:
                     entry = parse_entry(path, scope=r.scope)
                 except (MemoryParseError, OSError, UnicodeDecodeError) as e:
@@ -473,6 +496,7 @@ class MemoryStore:
         root = self.root(scope)
         root.path.mkdir(parents=True, exist_ok=True)
         path = root.path / f"{slug}.md"
+        _refuse_links_out_of_project(root, path, self.index_path(scope))
         with _locked_root(root.path):
             policy = IndexPolicy.read(root.path)
             if path.exists():

@@ -1,5 +1,6 @@
 """Tests for the `gptme-auth login` device flow."""
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -119,14 +120,16 @@ def test_persistent_network_error_stops_at_deadline_and_reports_cause():
     def fake_sleep(seconds):
         clock["t"] += seconds
 
+    # Replace the module's `time`, not `time.sleep` itself: that one is shared, so a
+    # thread another test left behind would move this clock too.
+    fake_time = SimpleNamespace(sleep=fake_sleep, monotonic=lambda: clock["t"])
     posts = [_resp(200, AUTHORIZE)] + [
         requests.exceptions.ConnectionError("net down")
     ] * 500
     runner = CliRunner()
     with (
         patch("requests.post", side_effect=posts) as post,
-        patch("gptme.cli.auth.time.sleep", side_effect=fake_sleep),
-        patch("gptme.cli.auth.time.monotonic", side_effect=lambda: clock["t"]),
+        patch("gptme.cli.auth.time", fake_time),
         patch("gptme.cli.auth.webbrowser.open"),
         patch("gptme.llm.llm_gptme._save_token") as save,
     ):

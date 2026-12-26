@@ -884,6 +884,10 @@ class TestPromptProject:
                 return_value=project_dir,
             ),
             patch(
+                "gptme.prompts.workspace._trusted_checkout",
+                return_value=(project_dir, 0),
+            ),
+            patch(
                 "gptme.prompts.templates.get_project_config",
                 return_value=mock_config,
             ),
@@ -909,6 +913,10 @@ class TestPromptProject:
             patch(
                 "gptme.prompts.templates.get_project_git_dir",
                 return_value=project_dir,
+            ),
+            patch(
+                "gptme.prompts.workspace._trusted_checkout",
+                return_value=(project_dir, 0),
             ),
             patch(
                 "gptme.prompts.templates.get_project_config",

@@ -140,3 +140,44 @@ def resolve_in_workspace(path: Path) -> Path:
     if not path.is_absolute():
         path = current_workspace() / path
     return path.resolve()
+
+
+# Files directly in a conversation directory that act for the user: the settings,
+# tool allowlist included, and prompts that run as the user's own, so that a
+# queued ``/tools load shell`` loads the tool.
+_USER_OWNED_FILES = frozenset({"config.toml", "prompt-queue.jsonl"})
+
+
+def check_not_conversation_config(path: Path) -> None:
+    """Raise ValueError if ``path`` is a conversation's own config or prompt queue.
+
+    Both decide what the session may do, so the user owns them: file tools must
+    not write them. Only the files directly in a conversation directory count, so
+    a project's ``config.toml`` under ``<logdir>/workspace/`` stays writable.
+
+    ``path`` must already be resolved (see :func:`resolve_in_workspace`).
+    """
+    # CONFIG.TOML is the same file on case-insensitive filesystems. Windows also
+    # drops dots and spaces at the end, and reads ``x::$DATA`` as ``x``.
+    name = path.name.partition(":")[0].rstrip(" .").casefold()
+    if name not in _USER_OWNED_FILES:
+        return
+
+    from ..dirs import get_logs_dir
+    from ..logmanager import LogManager
+
+    log = LogManager.get_current_log()
+    if _same_path(path.parent.parent, get_logs_dir(create=False)) or (
+        log is not None and _same_path(path.parent, log.logdir)
+    ):
+        raise ValueError(
+            f"Refusing to modify conversation config {path}: "
+            "its settings can only be changed by the user"
+        )
+
+
+def _same_path(a: Path, b: Path) -> bool:
+    try:
+        return a.samefile(b)
+    except OSError:
+        return a.resolve() == b.resolve()

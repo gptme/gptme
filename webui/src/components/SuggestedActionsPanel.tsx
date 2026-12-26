@@ -258,7 +258,7 @@ const SuggestedActionsPanel: FC<Props> = ({ task }) => {
               <Button
                 key={action.id}
                 onClick={() => handleAction(action.id)}
-                className="w-full justify-start"
+                className="h-auto w-full justify-start py-1.5"
                 size="sm"
               >
                 {getActionIcon(action.icon || 'Play')}
@@ -281,7 +281,7 @@ const SuggestedActionsPanel: FC<Props> = ({ task }) => {
                   key={action.id}
                   onClick={() => handleAction(action.id)}
                   variant="outline"
-                  className="w-full justify-start"
+                  className="h-auto w-full justify-start py-1.5"
                   size="sm"
                 >
                   {getActionIcon(action.icon || 'Play')}
@@ -305,7 +305,7 @@ const SuggestedActionsPanel: FC<Props> = ({ task }) => {
                   key={action.id}
                   onClick={() => handleAction(action.id)}
                   variant="destructive"
-                  className="w-full justify-start"
+                  className="h-auto w-full justify-start py-1.5"
                   size="sm"
                 >
                   {getActionIcon(action.icon || 'Trash2')}

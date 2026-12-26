@@ -476,29 +476,20 @@ class TestDefaultWorkspaceOnlyAdvertisedToAuthenticatedCallers:
         assert resp.get_json()["default_workspace"] is None
         assert [r.getMessage() for r in caplog.records] == []
 
-    @pytest.mark.parametrize("headers", [{}, {"Authorization": "Basic dXNlcjpwYXNz"}])
-    def test_stale_cookie_probe_is_quiet_but_protected_route_warns(
-        self, client, caplog, headers
-    ):
-        """Browsers retain cookies across a restart that rotates the server token."""
-        from gptme.server.auth import AUTH_COOKIE_NAME  # fmt: skip
-
-        client.set_cookie(AUTH_COOKIE_NAME, "previous-server-token", path="/api/")
-        with caplog.at_level("WARNING", logger="gptme.server.auth"):
-            resp = client.get("/api/v2", headers=headers)
-        assert resp.status_code == 200
-        assert resp.get_json()["default_workspace"] is None
-        assert [r.getMessage() for r in caplog.records] == []
-
-        with caplog.at_level("WARNING", logger="gptme.server.auth"):
-            resp = client.get("/api/v2/conversations", headers=headers)
-        assert resp.status_code == 401
-        assert "Invalid or expired token" in caplog.text
-
-    def test_wrong_token_on_a_probe_still_logs_a_failure(self, client, caplog):
+    @pytest.mark.parametrize("via", ["header", "cookie", "signed-cookie", "query"])
+    def test_wrong_token_on_a_probe_still_logs_a_failure(self, client, caplog, via):
         """Token guessing against /api/v2 must stay visible to log monitoring."""
+        from gptme.server.auth import AUTH_COOKIE_NAME, _make_auth_cookie  # fmt: skip
+
+        headers = {}
+        if via == "header":
+            headers["Authorization"] = "Bearer guess"
+        elif via != "query":
+            guess = "guess" if via == "cookie" else _make_auth_cookie("guess", "/api/")
+            client.set_cookie(AUTH_COOKIE_NAME, guess, path="/api/")
+        url = "/api/v2?token=guess" if via == "query" else "/api/v2"
         with caplog.at_level("WARNING", logger="gptme.server.auth"):
-            resp = client.get("/api/v2", headers={"Authorization": "Bearer guess"})
+            resp = client.get(url, headers=headers)
         assert resp.status_code == 200
         assert resp.get_json()["default_workspace"] is None
         assert "Invalid or expired token" in caplog.text
