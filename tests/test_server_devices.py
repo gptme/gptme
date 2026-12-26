@@ -300,3 +300,28 @@ def test_preview_tunnel_ends_when_its_device_is_removed(data_dir):
 
         devices.remove_device(device_id)
         assert done.wait(5)
+
+
+def test_nothing_is_paired_while_auth_is_off(client, monkeypatch):
+    import gptme.server.auth as auth
+
+    monkeypatch.setattr(auth, "_auth_enabled", False)
+    assert client.post("/api/v2/auth/pairing-code").status_code == 403
+    code, _ = devices.create_pairing_code()
+    assert client.post("/api/v2/auth/pair", json={"code": code}).status_code == 403
+    assert devices.list_devices() == []
+
+
+def test_failed_save_leaves_no_phantom_change(data_dir, monkeypatch):
+    code, _ = devices.create_pairing_code()
+    device_id, key = devices.redeem_pairing_code(code) or ("", "")
+    real_replace = os.replace
+
+    def refuse(*_a, **_k):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(devices.os, "replace", refuse)
+    assert devices.remove_device(device_id) is False
+    monkeypatch.setattr(devices.os, "replace", real_replace)
+    device, removed = devices.find_device(key)
+    assert device is not None and not removed

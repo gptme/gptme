@@ -767,13 +767,15 @@ def _only_with_server_token(f):
 
     @wraps(f)
     def decorated(*args, **kwargs):
-        if _auth_enabled and (
-            flask.g.get("device_id") or flask.g.get("authenticated_by_cookie")
-        ):
+        if not _auth_enabled:
+            # A key paired now would outlive the no-auth window.
+            return jsonify({"error": "Pairing needs authentication to be enabled"}), 403
+        if flask.g.get("device_id") or flask.g.get("authenticated_by_cookie"):
             return (
                 jsonify(
                     {
-                        "error": "Managing devices requires the server token, not a device key"
+                        "error": "Managing devices requires the server token, "
+                        "not a device key"
                     }
                 ),
                 403,
@@ -812,6 +814,8 @@ def make_pairing_code() -> ResponseReturnValue:
     tags=["auth"],
 )
 def pair_device() -> ResponseReturnValue:
+    if not _auth_enabled:
+        return jsonify({"error": "Pairing needs authentication to be enabled"}), 403
     body = request.get_json(silent=True)
     if not isinstance(body, dict) or not isinstance(body.get("code"), str):
         return jsonify({"error": "Send a JSON body with the pairing code"}), 400

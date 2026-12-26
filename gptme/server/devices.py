@@ -135,6 +135,7 @@ def _save(data: dict[str, Any]) -> bool:
     except OSError as e:
         tmp.unlink(missing_ok=True)
         logger.warning(f"Could not write {path}: {e}")
+        _cache = None  # the cached copy may hold the change that was not saved
         return False
     _cache = None
     return True
