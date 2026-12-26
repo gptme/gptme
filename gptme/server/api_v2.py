@@ -117,6 +117,7 @@ from ..prompt_queue import (
     discard_stranded_steers,
     drain_prompt_queue,
     queue_prompt,
+    withdraw_queued_client_id,
 )
 from ..tools import clear_tools, get_toolchain, get_tools, init_tools
 from ..tools.base import ToolFormat
@@ -3966,13 +3967,6 @@ def api_conversation_steer(conversation_id: str):
                 flask.jsonify({"error": f"Conversation not found: {conversation_id}"}),
                 404,
             )
-        # Queued before, but the client never got the answer. The queue on disk
-        # remembers across a restart; the cache covers what a turn already took.
-        steer_key = (conversation_id, client_id)
-        if client_id is not None and (
-            steer_key in _accepted_steers or client_id_is_queued(logdir, client_id)
-        ):
-            return flask.jsonify({"status": "ok"})
         sessions = SessionManager.get_sessions_for_conversation(conversation_id)
         # The WebUI steers main only. Conversation-wide busy state can belong
         # to a different branch, which will never drain main's steer queue.
@@ -3989,8 +3983,22 @@ def api_conversation_steer(conversation_id: str):
             # ACP sessions run their own loop, which never reads the queue.
             if not session.use_acp
         )
+        # The client sends an id again when it never got the answer. The queue on
+        # disk remembers across a restart; the cache covers what a turn took.
+        steer_key = (conversation_id, client_id)
         if not busy:
+            # No turn will read a steer that still waits (the server restarted).
+            # Take it back: on 409 the client sends it as a normal message.
+            if client_id is not None and withdraw_queued_client_id(logdir, client_id):
+                if steer_key in _accepted_steers:
+                    _accepted_steers.remove(steer_key)
+            elif client_id is not None and steer_key in _accepted_steers:
+                return flask.jsonify({"status": "ok"})
             return flask.jsonify({"error": "No turn that can be steered"}), 409
+        if client_id is not None and (
+            steer_key in _accepted_steers or client_id_is_queued(logdir, client_id)
+        ):
+            return flask.jsonify({"status": "ok"})
         try:
             queue_prompt(logdir, content, steer=True, client_id=client_id)
         except PromptQueueError as error:

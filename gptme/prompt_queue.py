@@ -293,6 +293,20 @@ def queue_prompt(
         f.write(json.dumps(record) + "\n")
 
 
+def _has_client_id(line: str, client_id: str, branch: str) -> bool:
+    if client_id not in line:
+        return False
+    try:
+        record = json.loads(line)
+    except (ValueError, RecursionError):
+        return False
+    return (
+        isinstance(record, dict)
+        and record.get("client_id") == client_id
+        and record.get("branch", "main") == branch
+    )
+
+
 def client_id_is_queued(logdir: Path, client_id: str, *, branch: str = "main") -> bool:
     """Whether a prompt queued with this ``client_id`` still waits in the queue.
 
@@ -305,20 +319,31 @@ def client_id_is_queued(logdir: Path, client_id: str, *, branch: str = "main") -
             text = queue_path.read_text(encoding="utf-8", errors="surrogateescape")
         except FileNotFoundError:
             return False
-    for line in text.split("\n"):
-        if client_id not in line:
-            continue
+    return any(_has_client_id(line, client_id, branch) for line in text.split("\n"))
+
+
+def withdraw_queued_client_id(
+    logdir: Path, client_id: str, *, branch: str = "main"
+) -> bool:
+    """Take a prompt queued with this ``client_id`` back out of the queue.
+
+    Returns False when it is not there, for example because a turn just took it.
+    """
+    queue_path = get_prompt_queue_path(logdir)
+    with _prompt_queue_lock(logdir):
         try:
-            record = json.loads(line)
-        except (ValueError, RecursionError):
-            continue
-        if (
-            isinstance(record, dict)
-            and record.get("client_id") == client_id
-            and record.get("branch", "main") == branch
-        ):
-            return True
-    return False
+            text = queue_path.read_text(encoding="utf-8", errors="surrogateescape")
+        except FileNotFoundError:
+            return False
+        lines = [line for line in text.split("\n") if line.strip()]
+        remaining = [x for x in lines if not _has_client_id(x, client_id, branch)]
+        if len(remaining) == len(lines):
+            return False
+        if remaining:
+            _replace_queue(logdir, queue_path, remaining)
+        else:
+            queue_path.unlink(missing_ok=True)
+        return True
 
 
 def drain_prompt_queue(

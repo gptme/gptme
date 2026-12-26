@@ -361,23 +361,50 @@ def test_steer_queued_before_a_restart_is_not_queued_again(
     from gptme.server import api_v2
 
     sent: list[int] = []
+
+    def steer_twice_around_a_restart():
+        for _ in range(2):
+            api_v2._accepted_steers.clear()
+            sent.append(
+                _steer(
+                    setup_conversation, auth_headers, "again", client_id="r"
+                ).status_code
+            )
+
     _run_turn(
         setup_conversation,
         auth_headers,
         ["First answer.", "Second answer."],
-        lambda: (
-            sent.append(
-                _steer(
-                    setup_conversation, auth_headers, "again", client_id="r"
-                ).status_code
-            ),
-            api_v2._accepted_steers.clear(),
-            sent.append(
-                _steer(
-                    setup_conversation, auth_headers, "again", client_id="r"
-                ).status_code
-            ),
-        ),
+        steer_twice_around_a_restart,
     )
     assert sent == [200, 200]
     assert _log(setup_conversation, auth_headers).count(("user", "again")) == 1
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_queued_steer_without_a_turn_is_handed_back(
+    setup_conversation, auth_headers, cached
+):
+    """After a restart no turn reads the queue, so the client must send it normally.
+
+    The queued copy goes away, or the next turn would add the message twice.
+    """
+    from gptme.dirs import get_logs_dir
+    from gptme.prompt_queue import client_id_is_queued, queue_prompt
+    from gptme.server import api_v2
+
+    _, conversation_id, _ = setup_conversation
+    logdir = get_logs_dir() / conversation_id
+    queue_prompt(logdir, "lost answer", steer=True, client_id="lost")
+    queue_prompt(logdir, "another", steer=True, client_id="other")
+    if cached:
+        api_v2._accepted_steers.append((conversation_id, "lost"))
+
+    for _ in range(2):  # The 409 can be lost as well.
+        response = _steer(
+            setup_conversation, auth_headers, "lost answer", client_id="lost"
+        )
+        assert response.status_code == 409
+
+    assert not client_id_is_queued(logdir, "lost")
+    assert [m.content for m in drain_steer_prompts(logdir)] == ["another"]
