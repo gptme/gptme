@@ -850,7 +850,17 @@ _INTERPRETER_RE = re.compile(
     re.IGNORECASE,
 )
 # Interpreter flags that take the next argument as their value.
-_INTERPRETER_VALUE_FLAGS = {"-X", "-W", "-r", "--require", "--import", "--loader"}
+_INTERPRETER_VALUE_FLAGS = {
+    "-X",
+    "-W",
+    "-r",
+    "--require",
+    "--import",
+    "--loader",
+    "--check-hash-based-pycs",
+}
+# The same for a shell: ``bash -o pipefail script``, ``--rcfile FILE script``.
+_SHELL_VALUE_FLAGS = {"-o", "+o", "-O", "+O", "--rcfile", "--init-file"}
 # Python takes the value of -m and -c attached too, after other switches: ``-Imgptme``.
 _ATTACHED_MODULE_RE = re.compile(r"-[bBdEiIOPqsSuvx]*m([\w.]+)")
 _ATTACHED_CODE_RE = re.compile(r"-[bBdEiIOPqsSuvx]*c.+", re.DOTALL)
@@ -884,7 +894,7 @@ def _program_args(cmdline: list[str]) -> list[str]:
             break
         if re.fullmatch(r"-\w*c\w*" if shell else r"-\w*[ce]|--eval", arg):
             break  # inline code, no script
-        if arg in _INTERPRETER_VALUE_FLAGS:
+        if arg in _INTERPRETER_VALUE_FLAGS or (shell and arg in _SHELL_VALUE_FLAGS):
             next(rest, None)
         elif not arg.startswith("-"):
             return [cmdline[0], arg]

@@ -96,6 +96,17 @@ class TestDetectRuntime:
             (["env", "A=1", "claude", "-p", "x"], "claude-code"),
             (["/bin/bash", "-e", "/x/bin/claude", "-p", "x"], "claude-code"),
             (["/bin/bash", "-xc", "/x/bin/claude"], None),
+            (
+                ["/bin/bash", "-o", "pipefail", "/x/bin/claude", "-p", "x"],
+                "claude-code",
+            ),
+            (["/bin/bash", "-O", "extglob", "/x/bin/claude"], "claude-code"),
+            (["/bin/bash", "--rcfile", "/x/rc", "/x/bin/claude"], "claude-code"),
+            (
+                ["python3", "--check-hash-based-pycs", "always", "/x/bin/gptme"],
+                "gptme",
+            ),
+            (["/bin/bash", "-o", "pipefail", "/x/bin/tail"], None),
             (["env", "tail", "-f", "/x/gptme"], None),
             (["grep", "-r", "node", "/x/claude"], None),
             (["rg", "python", "/x/gptme"], None),
