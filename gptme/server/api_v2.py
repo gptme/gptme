@@ -113,6 +113,7 @@ from ..message import Message
 from ..prompt_queue import (
     PromptQueueError,
     append_steer_prompts,
+    client_id_in_transcript,
     client_id_is_queued,
     discard_stranded_steers,
     drain_prompt_queue,
@@ -3983,8 +3984,8 @@ def api_conversation_steer(conversation_id: str):
             # ACP sessions run their own loop, which never reads the queue.
             if not session.use_acp
         )
-        # The client sends an id again when it never got the answer. The queue on
-        # disk remembers across a restart; the cache covers what a turn took.
+        # The client sends an id again when it never got the answer. The queue and
+        # the log remember across a restart; the cache covers the time between.
         steer_key = (conversation_id, client_id)
         if not busy:
             # No turn will read a steer that still waits (the server restarted).
@@ -3992,11 +3993,16 @@ def api_conversation_steer(conversation_id: str):
             if client_id is not None and withdraw_queued_client_id(logdir, client_id):
                 if steer_key in _accepted_steers:
                     _accepted_steers.remove(steer_key)
-            elif client_id is not None and steer_key in _accepted_steers:
+            elif client_id is not None and (
+                steer_key in _accepted_steers
+                or client_id_in_transcript(logdir, client_id)
+            ):
                 return flask.jsonify({"status": "ok"})
             return flask.jsonify({"error": "No turn that can be steered"}), 409
         if client_id is not None and (
-            steer_key in _accepted_steers or client_id_is_queued(logdir, client_id)
+            steer_key in _accepted_steers
+            or client_id_is_queued(logdir, client_id)
+            or client_id_in_transcript(logdir, client_id)
         ):
             return flask.jsonify({"status": "ok"})
         try:

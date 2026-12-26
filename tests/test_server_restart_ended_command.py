@@ -133,5 +133,9 @@ def test_a_failed_repair_does_not_break_the_stream(client, ended, monkeypatch):
     def fail(*args):
         raise OSError("disk full")
 
-    monkeypatch.setattr(session_step, "_repair_dangling_calls", fail)
-    assert _open(client, conversation_id)[0]["type"] == "connected"
+    with monkeypatch.context() as patch:
+        patch.setattr(session_step, "_repair_dangling_calls", fail)
+        assert _open(client, conversation_id)[0]["type"] == "connected"
+    # The next connection tries again.
+    _open(client, conversation_id)
+    assert len(_results(conversation_id)) == 1

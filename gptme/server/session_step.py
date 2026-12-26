@@ -959,7 +959,6 @@ def close_calls_of_ended_process(conversation_id: str) -> None:
         return
     try:
         with hold_conversation(get_logs_dir() / conversation_id):
-            _opened_conversations.add(conversation_id)
             messages = LogManager.load(
                 conversation_id, branch="main", lock=False
             ).log.messages
@@ -970,8 +969,9 @@ def close_calls_of_ended_process(conversation_id: str) -> None:
                 and unanswered_call_ids(messages)
             ):
                 _repair_dangling_calls(conversation_id, "main")
+            _opened_conversations.add(conversation_id)
     except Exception:
-        # The next message tries again. The event stream must open regardless.
+        # The next connection tries again. The event stream must open regardless.
         logger.warning(
             "Could not close the ended calls of %s", conversation_id, exc_info=True
         )

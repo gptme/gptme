@@ -189,6 +189,7 @@ def test_steer_during_final_reply_is_answered(setup_conversation, auth_headers):
 @pytest.mark.timeout(30)
 def test_steer_sent_again_with_its_id_is_queued_once(setup_conversation, auth_headers):
     """The answer to the first one was lost, so the client asks again."""
+    from gptme.server import api_v2
 
     def send(**extra) -> int:
         return _steer(
@@ -205,7 +206,11 @@ def test_steer_sent_again_with_its_id_is_queued_once(setup_conversation, auth_he
     # Also once the turn is over, when a new one has nothing to steer.
     statuses += [send(client_id="a"), send(client_id="b"), send()]
 
-    assert statuses == [200, 200, 200, 409, 409]
+    # And after a restart: the log remembers what was delivered.
+    api_v2._accepted_steers.clear()
+    statuses.append(send(client_id="a"))
+
+    assert statuses == [200, 200, 200, 409, 409, 200]
     log = _log(setup_conversation, auth_headers)
     assert log.count(("user", "one more thing")) == 1
 

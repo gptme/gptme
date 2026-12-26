@@ -91,6 +91,7 @@ def _record_from_message(message: Message) -> dict | None:
         record["steer"] = True
     for key in (
         "branch",
+        "client_id",
         "peer_sender",
         "peer_sender_pid",
         "peer_message_id",
@@ -114,7 +115,13 @@ def _message_from_record(record: dict) -> Message | None:
     skill_invocation_id = record.get("skill_invocation_id")
     if isinstance(skill_invocation_id, str) and skill_invocation_id.strip():
         metadata = {"skill_invocation_id": skill_invocation_id}
-    for key in ("branch", "peer_sender", "peer_message_id", "peer_sender_logdir"):
+    for key in (
+        "branch",
+        "client_id",
+        "peer_sender",
+        "peer_message_id",
+        "peer_sender_logdir",
+    ):
         value = record.get(key)
         if isinstance(value, str) and value.strip():
             metadata[key] = value
@@ -412,6 +419,23 @@ def message_in_transcript(logdir: Path, branch: str, message: Message) -> bool:
         )
     except Exception:
         logger.exception("Could not check the transcript for a steer prompt")
+        return False
+
+
+def client_id_in_transcript(
+    logdir: Path, client_id: str, *, branch: str = "main"
+) -> bool:
+    """Whether a prompt queued with this ``client_id`` was already delivered."""
+    try:
+        from .logmanager import LogManager
+
+        manager = LogManager.load(logdir, branch=branch, lock=False)
+        return any(
+            (m.metadata or {}).get("client_id") == client_id
+            for m in manager.log.messages
+        )
+    except Exception:
+        logger.exception("Could not look for a prompt sent again in the transcript")
         return False
 
 
