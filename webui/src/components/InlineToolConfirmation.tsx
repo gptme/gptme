@@ -338,7 +338,7 @@ export function InlineToolConfirmation({
   if (!pendingTool) return null;
 
   // Native calls have no args; their destination is the path kwarg.
-  const { args, kwargs } = pendingTool.tooluse;
+  const { args, kwargs, editable } = pendingTool.tooluse;
   // A model-written path may hold newlines or bidi overrides that would push its real
   // tail out of view, so show those characters escaped. Args keep their own newlines.
   const displayArgs = args?.length
@@ -430,8 +430,9 @@ export function InlineToolConfirmation({
                   ) : (
                     <>
                       <div className="flex items-center gap-1.5">
-                        {/* The server refuses edits of native (kwargs) calls. */}
-                        {!kwargs && (
+                        {/* The server refuses edits of native (kwargs) calls and of tools
+                            whose command it cannot replace (e.g. gh); it says so in `editable`. */}
+                        {!kwargs && editable !== false && (
                           <Button
                             variant="outline"
                             size="sm"

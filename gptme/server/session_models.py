@@ -30,7 +30,7 @@ from ..util.interrupt import (
     start_tracking,
     stop_tracking,
 )
-from .api_v2_common import EventType
+from .api_v2_common import EventType, tool_edit_refusal
 
 if TYPE_CHECKING:
     from ..config import ChatConfig
@@ -150,6 +150,8 @@ class ToolExecution:
             "args": self.tooluse.args,
             "content": self.tooluse.content,
             "kwargs": self.tooluse.kwargs,
+            # Lets clients hide Edit instead of offering a POST the server refuses.
+            "editable": tool_edit_refusal(self.tooluse) is None,
         }
         header = self.tooluse.confirmation_header
         if self.restored:

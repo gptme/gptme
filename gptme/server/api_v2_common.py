@@ -217,8 +217,8 @@ _CONTENT_EDITABLE_TOOLS = frozenset(
 )
 
 
-def _tool_edit_error(tooluse: "ToolUse") -> tuple[flask.Response, int] | None:
-    """Refuse an edit that would report success and then run the original call.
+def tool_edit_refusal(tooluse: "ToolUse") -> str | None:
+    """Why a confirm "edit" cannot be applied to this call, or ``None`` if it can.
 
     An edit replaces only ``content``. Native tool calls keep their arguments in
     kwargs, and tools read kwargs before content; tools outside
@@ -230,7 +230,13 @@ def _tool_edit_error(tooluse: "ToolUse") -> tuple[flask.Response, int] | None:
         kind = f"{tooluse.tool} calls"
     else:
         return None
-    error = f"edit is not supported for {kind}; skip the call instead"
+    return f"edit is not supported for {kind}; skip the call instead"
+
+
+def _tool_edit_error(tooluse: "ToolUse") -> tuple[flask.Response, int] | None:
+    """Refuse an edit that would report success and then run the original call."""
+    if (error := tool_edit_refusal(tooluse)) is None:
+        return None
     return flask.jsonify({"error": error}), 400
 
 
@@ -678,6 +684,8 @@ class ToolUseDict(TypedDict):
     content: str | None
     kwargs: NotRequired[dict[str, str] | None]
     confirmation_header: NotRequired[str | None]
+    # False when POST /tool/confirm would refuse action "edit" for this call.
+    editable: NotRequired[bool]
     guardrail_warning: NotRequired[str | None]
 
 
