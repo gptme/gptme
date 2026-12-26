@@ -46,7 +46,10 @@ from gptme.cli.doctor import (
 )
 from gptme.config import Config, MCPConfig, MCPServerConfig, ModelsConfig, UserConfig
 from gptme.credentials import STORED_CREDENTIALS_SOURCE
-from gptme.util.install import get_browser_install_command
+from gptme.util.install import (
+    get_browser_install_command,
+    get_extras_install_command,
+)
 
 
 def _details_blob(details: str | list[str] | None) -> str:
@@ -288,6 +291,18 @@ class TestCheckBrowser:
         (result,) = _check_browser()
         assert result.fix_hint is not None
         assert result.fix_hint.endswith("playwright install firefox")
+
+    @patch(
+        "importlib.util.find_spec",
+        side_effect=lambda name, *_: None if name == "markdownify" else True,
+    )
+    def test_missing_markdownify_is_reported(self, mock_find, tmp_path):
+        """An upgrade without the extra leaves playwright, but not the converter."""
+        with patch.dict("os.environ", {"PLAYWRIGHT_BROWSERS_PATH": str(tmp_path)}):
+            result = _check_browser()[0]
+            assert result.status == CheckStatus.WARNING
+            assert result.name == "Browser: markdownify"
+            assert result.fix_hint == get_extras_install_command("browser")
 
     @patch("importlib.util.find_spec", return_value=True)
     def test_playwright_with_browsers(self, mock_find, tmp_path):

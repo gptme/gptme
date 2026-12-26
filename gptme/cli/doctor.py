@@ -711,11 +711,6 @@ def _check_tools(verbose: bool = False) -> list[CheckResult]:
             "Usually provided by the poppler-utils package",
         ),
         (
-            "pandoc",
-            "Document converter - enables HTML→Markdown for browser tool",
-            "Install from https://pandoc.org/installing.html or your package manager",
-        ),
-        (
             "convert",
             "ImageMagick - image conversion for browser and computer tools",
             "Install ImageMagick from https://imagemagick.org",
@@ -1601,6 +1596,17 @@ def _check_browser(verbose: bool = False) -> list[CheckResult]:
     # Only check if playwright is installed
     if not importlib.util.find_spec("playwright"):
         return results
+
+    # `pip install -U gptme` does not install what an extra has gained since.
+    if not importlib.util.find_spec("markdownify"):
+        results.append(
+            CheckResult(
+                name="Browser: markdownify",
+                status=CheckStatus.WARNING,
+                message="Not installed, so web pages can't be read",
+                fix_hint=get_extras_install_command("browser"),
+            )
+        )
 
     # Check if browsers are installed by looking at the standard cache directory
     # Playwright stores browsers in PLAYWRIGHT_BROWSERS_PATH or a platform-specific default
