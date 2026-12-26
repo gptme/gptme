@@ -252,6 +252,8 @@ function getExchangeUrl(): string {
   return `${getCloudExchangeBaseUrl()}/api/v1/operator/auth/exchange`;
 }
 
+const PAIR_TIMEOUT_MS = 15_000;
+
 /**
  * Trade a pairing code (`#pair=CODE`, from `gptme-server pair` or a QR code) for
  * a key that belongs to this device alone. The key outlives server restarts; the
@@ -278,24 +280,41 @@ async function pairWithCode(code: string, hash?: string): Promise<ConnectionConf
   }
   baseUrl = trimTrailingSlash(baseUrl);
 
-  let response: Response;
+  // A server that accepts the connection and never answers must not hold the sign-in screen.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), PAIR_TIMEOUT_MS);
+  let key: string;
   try {
-    response = await fetch(`${baseUrl}/api/v2/auth/pair`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code, name: 'This browser' }),
-    });
-  } catch {
-    throw new Error(`Cannot reach ${baseUrl} to pair. Check that the server is running.`);
+    let response: Response;
+    try {
+      response = await fetch(`${baseUrl}/api/v2/auth/pair`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code, name: 'This browser' }),
+        signal: controller.signal,
+      });
+    } catch {
+      throw new Error(
+        controller.signal.aborted
+          ? `${baseUrl} did not answer the pairing request. Check the address and try again.`
+          : `Cannot reach ${baseUrl} to pair. Check that the server is running.`
+      );
+    } finally {
+      // Used or not, the code does not stay in the address bar.
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+    if (!response.ok) {
+      const body = (await response.json().catch(() => ({}))) as { error?: string };
+      throw new Error(body.error || `Pairing failed (${response.status}).`);
+    }
+    try {
+      ({ key } = (await response.json()) as { key: string });
+    } catch {
+      throw new Error(`${baseUrl} sent no key. Check the address and try again.`);
+    }
   } finally {
-    // Used or not, the code does not stay in the address bar.
-    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    clearTimeout(timer);
   }
-  if (!response.ok) {
-    const body = (await response.json().catch(() => ({}))) as { error?: string };
-    throw new Error(body.error || `Pairing failed (${response.status}).`);
-  }
-  const { key } = (await response.json()) as { key: string };
   const server = findOrCreateServerByUrl(baseUrl, { authToken: key, useAuthToken: true });
   connectServer(server.id);
   setActiveServer(server.id);

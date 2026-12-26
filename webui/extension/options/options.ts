@@ -66,11 +66,20 @@ async function pairWithCode(serverUrl: string, code: string): Promise<string | n
   if (!response.ok || !body.key) {
     return body.error ?? `Pairing failed (${response.status}).`;
   }
-  // The key first: the code is spent, so it must not be lost to a failing sync write.
-  // Address and key change together, and only once the server accepted the code.
-  await chrome.storage.local.set({ apiKey: body.key });
-  await chrome.storage.sync.set({ serverUrl });
+  // The code is spent, so the new key must reach the field even if a write fails: Save then
+  // stores the key and the address together. Storage never keeps the key beside another address.
   el<HTMLInputElement>('apiKey').value = body.key;
+  let previous: string | undefined;
+  try {
+    previous = ((await chrome.storage.local.get(['apiKey'])) as StorageLocal).apiKey;
+    await chrome.storage.local.set({ apiKey: body.key });
+    await chrome.storage.sync.set({ serverUrl });
+  } catch (e) {
+    // Put back what was stored, so key and address still belong together.
+    if (previous) await chrome.storage.local.set({ apiKey: previous }).catch(() => {});
+    else await chrome.storage.local.remove('apiKey').catch(() => {});
+    return `Paired, but the settings could not be stored (${e instanceof Error ? e.message : e}). Press Save to keep this key.`;
+  }
   return null;
 }
 

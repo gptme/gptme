@@ -54,3 +54,33 @@ it('keeps the error shown when it follows a successful save', async () => {
     jest.useRealTimers();
   }
 });
+
+describe('pairing with a code', () => {
+  const pair = async () => {
+    document.querySelector<HTMLInputElement>('#serverUrl')!.value = 'http://b:5700';
+    document.querySelector<HTMLInputElement>('#pairCode')!.value = 'ABCD-EFGH';
+    document.querySelector<HTMLButtonElement>('#pair-btn')!.click();
+    await new Promise((resolve) => setTimeout(resolve));
+  };
+
+  afterEach(() => {
+    set.mockReset().mockImplementation(async () => {});
+  });
+
+  it('leaves no key beside another address when the address cannot be stored', async () => {
+    Object.assign(globalThis, {
+      fetch: jest.fn(async () => ({ ok: true, json: async () => ({ key: 'new-key' }) })),
+    });
+    // Same inputs as the click: the sync write is the one that is refused (quota).
+    set.mockImplementation(async (items) => {
+      if ('serverUrl' in items) throw new Error('QUOTA_BYTES_PER_ITEM quota exceeded');
+    });
+    await pair();
+    // The key written first is taken back, so storage stays as it was.
+    const stored = set.mock.calls.map(([items]) => items);
+    expect(stored).toEqual([{ apiKey: 'new-key' }, { serverUrl: 'http://b:5700' }]);
+    expect(document.querySelector('#paired')).toHaveTextContent('Press Save');
+    // The new key is in the field, so Save stores key and address together.
+    expect(document.querySelector<HTMLInputElement>('#apiKey')!.value).toBe('new-key');
+  });
+});
