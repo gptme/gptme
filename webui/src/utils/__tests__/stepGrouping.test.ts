@@ -622,6 +622,18 @@ describe('a request error that ends the turn', () => {
     }
   });
 
+  it("does not take a fenced call's error for it, which has no call_id", () => {
+    const fenced = msg('assistant', '```shell\nmake\n```\n```shell\nmake test\n```');
+    const failed = msg('system', 'Error: exit 2');
+    const roles = build([msg('user', 'go'), fenced, msg('system', 'Ran command'), failed]);
+    expect(roles.get(1)).toMatchObject({ type: 'group-start', count: 2 });
+    expect(roles.get(3)).toMatchObject({ type: 'tool-result', groupId: 1 });
+
+    const refused = build([msg('user', 'go'), fenced, failed, failed, refusal]);
+    expect(refused.get(3)).toMatchObject({ type: 'tool-result', groupId: 1 });
+    expect(refused.has(4)).toBe(false);
+  });
+
   it('leaves an error right after the prompt to the prompt', () => {
     const roles = build([msg('user', 'go'), refusal]);
     expect(roles.get(1)).toMatchObject({ type: 'group-start', count: 1 });
