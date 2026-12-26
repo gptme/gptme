@@ -89,6 +89,10 @@ class TestDetectRuntime:
             (["bash", "/home/bob/.local/bin/claude"], "claude-code"),
             (["/usr/bin/python3", "-m", "gptme", "hello"], "gptme"),
             (["/usr/bin/python3", "-m", "pytest", "/x/gptme"], None),
+            (["/usr/bin/python3", "-mpytest", "/x/gptme"], None),
+            (["/usr/bin/python3", "-Impytest", "/x/gptme"], None),
+            (["/usr/bin/python3", "-mgptme", "hello"], "gptme"),
+            (["/usr/bin/python3", "-cimport gptme", "/x/gptme"], None),
             (["env", "A=1", "claude", "-p", "x"], "claude-code"),
             (["/bin/bash", "-e", "/x/bin/claude", "-p", "x"], "claude-code"),
             (["/bin/bash", "-xc", "/x/bin/claude"], None),
@@ -124,6 +128,8 @@ class TestDetectRuntime:
         cmd = ["/usr/bin/python3", "-m", "gptme", flag, "opus", "-n"]
         assert _parse_gptme(1, cmd, "/x").model == "opus"
         assert _parse_gptme(1, cmd[:3], "/x").model is None
+        attached = ["/usr/bin/python3", "-mgptme", *cmd[3:]]
+        assert _parse_gptme(1, attached, "/x").model == "opus"
 
     def test_macos_program_path_with_a_space(self) -> None:
         """`ps` prints no quotes; Claude's desktop app runs from such a path."""

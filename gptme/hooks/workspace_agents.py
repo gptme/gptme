@@ -851,6 +851,9 @@ _INTERPRETER_RE = re.compile(
 )
 # Interpreter flags that take the next argument as their value.
 _INTERPRETER_VALUE_FLAGS = {"-X", "-W", "-r", "--require", "--import", "--loader"}
+# Python takes the value of -m and -c attached too, after other switches: ``-Imgptme``.
+_ATTACHED_MODULE_RE = re.compile(r"-[bBdEiIOPqsSuvx]*m([\w.]+)")
+_ATTACHED_CODE_RE = re.compile(r"-[bBdEiIOPqsSuvx]*c.+", re.DOTALL)
 
 
 def _program_args(cmdline: list[str]) -> list[str]:
@@ -875,6 +878,10 @@ def _program_args(cmdline: list[str]) -> list[str]:
             continue  # Python warning / implementation option with an attached value
         if not shell and re.fullmatch(r"-\w*m", arg):
             return [cmdline[0], *islice(rest, 1)]  # python -m gptme
+        if not shell and (module := _ATTACHED_MODULE_RE.fullmatch(arg)):
+            return [cmdline[0], module[1]]  # python -mgptme
+        if not shell and _ATTACHED_CODE_RE.fullmatch(arg):
+            break
         if re.fullmatch(r"-\w*c\w*" if shell else r"-\w*[ce]|--eval", arg):
             break  # inline code, no script
         if arg in _INTERPRETER_VALUE_FLAGS:
@@ -1181,7 +1188,10 @@ def _parse_gptme(pid: int, cmdline: list[str], cwd: str) -> AgentInfo:
     # ``python -m gptme``: that -m is Python's, not the model's.
     # Search only through the interpreter prefix, never through prompt text.
     programs = _program_args(cmdline)
-    prefix_end = cmdline.index(programs[-1]) if programs else 0
+    # An attached module (``-mgptme``) is no argument of its own, nor a model.
+    prefix_end = (
+        cmdline.index(programs[-1]) if programs and programs[-1] in cmdline else 0
+    )
     for i, (flag, module) in enumerate(
         zip(cmdline[:prefix_end], cmdline[1 : prefix_end + 1], strict=False)
     ):
