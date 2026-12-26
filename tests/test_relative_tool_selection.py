@@ -476,6 +476,37 @@ def test_resume_of_saved_selector_tolerates_unloadable_default(tmp_path):
     assert "read" in (resumed.chat.tools or [])
 
 
+def test_cmd_tools_load_keeps_complete_a_loaded_tool_requires(tmp_path):
+    _setup(tmp_path, "+read", True)
+    logdir = tmp_path / "logs"
+    manager = MagicMock()
+    manager.log = MagicMock()
+    manager.log.messages = [Message("user", "hello")]
+    manager.logdir = logdir
+    ctx = CommandContext(
+        args=["load", "finisher"], full_args="load finisher", manager=manager
+    )
+    finisher = ToolSpec(name="finisher", desc="f", requires_tools=["complete"])
+    with (
+        patch("gptme.llm.models.get_default_model") as model,
+        patch(
+            "gptme.commands.llm._replacement_prompt",
+            return_value=[Message("system", "replacement")],
+        ),
+        patch("gptme.tools.load_tool", return_value=finisher),
+        patch("gptme.tools.get_tools") as get_tools_mock,
+    ):
+        model.return_value = MagicMock(full="provider/model")
+        get_tools_mock.return_value = [
+            ToolSpec(name="shell", desc="shell"),
+            finisher,
+            ToolSpec(name="complete", desc="complete"),
+        ]
+        list(cmd_tools(ctx) or [])
+
+    assert ChatConfig.from_logdir(logdir).tools == ["shell", "finisher", "complete"]
+
+
 def test_cmd_tools_load_tolerates_unloadable_default(tmp_path):
     """The provenance lookup skips a default whose companion is missing, like init_tools."""
     _setup(tmp_path, "+read", True)

@@ -330,13 +330,17 @@ def cmd_tools(ctx: CommandContext):
                 )
             )
         )
+        loaded = get_tools()
+        required = {name for tool in loaded for name in tool.requires_tools}
         persisted_tools = list(
             dict.fromkeys(
                 str(tool.source_path) if tool.source_path else tool.name
-                for tool in get_tools()
+                for tool in loaded
                 # An autonomous run adds `complete` by itself; saved as a choice
                 # it would stay on when the conversation is resumed interactively.
+                # A loaded tool that requires it keeps it.
                 if tool.name != "complete"
+                or tool.name in required
                 or tool_matches_allowlist(tool.name, chosen, tool.hints)
             )
         )
