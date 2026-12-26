@@ -1,3 +1,4 @@
+import importlib
 import io
 import json
 import os
@@ -9232,7 +9233,9 @@ def test_v2_command_that_broke_is_not_answered_ok_on_retry(
         raise OSError("No space left on device")
 
     monkeypatch.setitem(client.application.config, "PROPAGATE_EXCEPTIONS", False)
-    monkeypatch.setattr("gptme.chat._should_prompt_for_input", broken)
+    # Not as a string: ``gptme.chat`` is the function once a test has used it.
+    chat_module = importlib.import_module("gptme.chat")
+    monkeypatch.setattr(chat_module, "_should_prompt_for_input", broken)
     first = client.post(f"/api/v2/conversations/{conv_id}", json=body)
     again = client.post(f"/api/v2/conversations/{conv_id}", json=body)
 
