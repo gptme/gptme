@@ -31,6 +31,8 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any, TypeVar, cast
 from uuid import uuid4
 
+from markdown_it import MarkdownIt
+from markdown_it.token import Token
 from rich.cells import cell_len, set_cell_size
 from rich.console import Console as RichConsole
 from rich.control import Control
@@ -38,15 +40,17 @@ from rich.markdown import Markdown as RichMarkdown
 from rich.markup import escape as markup_escape
 from rich.padding import Padding
 from rich.panel import Panel
+from rich.segment import Segment
 from rich.syntax import Syntax
 from rich.text import Text
 from textual import events
 from textual._arrange import DockArrangeResult
 from textual.app import App, ComposeResult
 from textual.binding import Binding
+from textual.color import Color
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
-from textual.filter import ANSIToTruecolor
+from textual.filter import ANSIToTruecolor, LineFilter
 from textual.geometry import Offset, Size, Spacing
 from textual.message import Message as TextualMessage
 from textual.screen import ModalScreen, Screen
@@ -80,7 +84,7 @@ from ..constants import (
 from ..dirs import get_pt_history_file
 from ..hooks import HookType, register_hook, trigger_hook, unregister_hook
 from ..hooks.cli_confirm import _get_lang_for_tool
-from ..hooks.confirm import ConfirmationResult
+from ..hooks.confirm import ConfirmationResult, set_confirmation_waived
 from ..hooks.elicitation import (
     ElicitationRequest,
     ElicitationResponse,
@@ -94,10 +98,11 @@ from ..lessons.skill_events import (
     record_skill_phase,
     skill_invocation_owner,
 )
+from ..llm.credential_errors import describe_provider_failure
 from ..llm.models import ModelMeta, get_default_model
+from ..llm.partial_reply import save_partial_reply
 from ..llm.recovery import (
     RetryNotice,
-    describe_connection_failure,
     describe_failed_attempt,
     recovery_notifications,
 )
@@ -130,8 +135,16 @@ from ..util.interrupt import (
 )
 from ..util.notification_ready import subscribe as subscribe_notifications
 from ..util.program_status import Kind, State, encode_report
-from ..util.terminal import POP_TITLE, PUSH_TITLE, app_title, title_sequence
+from ..util.rich_text import WithoutControls, clean_segments
+from ..util.terminal import (
+    POP_TITLE,
+    PUSH_TITLE,
+    app_title,
+    show_terminal_controls,
+    title_sequence,
+)
 from ..util.tokens import len_tokens
+from ..util.unrun_results import correction_after_step
 from .statusline import LogStats, build_payload, run_statusline
 
 if TYPE_CHECKING:
@@ -202,6 +215,18 @@ def _summarize(content: str, maxlen: int = SUMMARY_MAXLEN) -> str:
         first = first[: maxlen - 1] + "…"
     n = len(lines)
     return f"{first} ({n} line{'s' if n != 1 else ''})"
+
+
+def _summarize_result(content: str) -> str:
+    """As _summarize(), for a system message; says so when a shell command failed."""
+    summary = _summarize(content)
+    if content.lstrip().startswith(("Ran command", "Ran allowlisted command")):
+        # after the output, so a command that prints this text doesn't count
+        after_output = content.rpartition("```")[2]
+        if m := re.search(r"^Return code: (-?\d+)$", after_output, re.MULTILINE):
+            head, _, count = summary.rpartition("(")
+            return f"{head}(failed, code {m.group(1)}, {count}"
+    return summary
 
 
 _THINK_RE = re.compile(
@@ -921,6 +946,30 @@ class ChatScroll(VerticalScroll):
         return Size(size.width, self._arranged_height + self.scrollbar_size_horizontal)
 
 
+def _keep_line_breaks(tokens: list[Token]) -> list[Token]:
+    """Show the line breaks the user typed or pasted; Markdown joins the lines."""
+    for token in tokens:
+        for child in token.children or ():
+            if child.type == "softbreak":
+                child.type = "hardbreak"
+    return tokens
+
+
+class _UserMarkdownIt(MarkdownIt):
+    def parse(self, src, env=None):
+        return _keep_line_breaks(super().parse(src, env))
+
+
+def _user_parser() -> MarkdownIt:
+    return _UserMarkdownIt("gfm-like")  # what Textual's Markdown uses
+
+
+def _user_rich_markdown(content: str) -> RichMarkdown:
+    markdown = RichMarkdown(content)
+    _keep_line_breaks(markdown.parsed)
+    return markdown
+
+
 class ChatMarkdown(Markdown):
     """Markdown that tells when its first render is done.
 
@@ -953,7 +1002,7 @@ class UserMessage(Vertical):
         if "queued" in self.classes:
             label += " (queued)"
         yield Static(Text(label), classes="role")
-        yield ChatMarkdown(self.content)
+        yield ChatMarkdown(self.content, parser_factory=_user_parser)
 
     def on_mount(self) -> None:
         _apply_role_color(self, "user")
@@ -1171,7 +1220,7 @@ class SystemMessage(Vertical):
             Static(Text(self.content))
             if single_line
             else ChatMarkdown(_drop_summary_line(self.content)),
-            title=_summary_title(_summarize(self.content), self.highlight),  # type: ignore[arg-type]
+            title=_summary_title(_summarize_result(self.content), self.highlight),  # type: ignore[arg-type]
             collapsed=not self.expanded,
         )
 
@@ -1442,6 +1491,14 @@ class _RunningTool:
             text.append(f"  {self.summary}")
         return text
 
+    def render_waiting(self) -> Text:
+        """As render(), while the confirmation dialog is open."""
+        text = Text(no_wrap=True, overflow="ellipsis")
+        text.append(f"Waiting for your approval to run {self.tool}", style="bold")
+        if self.summary:
+            text.append(f"  {self.summary}")
+        return text
+
     def render_finished(self, verb: str = "Ran") -> Text:
         """As render(), once done."""
         text = Text(no_wrap=True, overflow="ellipsis")
@@ -1580,7 +1637,7 @@ def renderables_for_message(
                 _role_label("user"),
                 style=f"bold {configured_role_color('user') or 'green'}",
             ),
-            Padding(RichMarkdown(content), (0, 0, 0, 2)),
+            Padding(_user_rich_markdown(content), (0, 0, 0, 2)),
             Text(),
         ]
     if msg.role == "assistant":
@@ -1651,7 +1708,7 @@ def renderables_for_message(
         line.stylize("dim")
         return [line, Text()]
     summary = Text("▶ ")
-    summary.append_text(_summary_title(_summarize(content), highlight))
+    summary.append_text(_summary_title(_summarize_result(content), highlight))
     summary.stylize("dim")
     renderables: list = [summary]
     if expanded:
@@ -2215,7 +2272,7 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
             with VerticalScroll(id="confirm-preview"):
                 yield Static(
                     Syntax(
-                        self.preview_content,
+                        show_terminal_controls(self.preview_content),
                         self.lang,
                         word_wrap=True,
                         background_color="default",
@@ -2750,7 +2807,7 @@ class WorkScreen(ModalScreen):
             return f"No log at {jsonl_path}"
         lines: list[str] = []
         try:
-            raw = jsonl_path.read_text(errors="replace")
+            raw = jsonl_path.read_text(errors="replace", encoding="utf-8")
             # JSONL records end at LF; Unicode separators inside strings are data.
             for line in raw.split("\n"):
                 line = line.strip()
@@ -3044,10 +3101,23 @@ class WorkOverviewScreen(ModalScreen):
         self._show_summary(scroll=True)
 
 
+class NoControlCharacters(LineFilter):
+    """Keep control characters in messages from reaching the terminal."""
+
+    def apply(self, segments: list[Segment], background: Color) -> list[Segment]:
+        return list(clean_segments(segments))
+
+
+NO_CONTROL_CHARACTERS = NoControlCharacters()
+
+
 class GptmeApp(App):
     """gptme TUI: streaming chat with live input, queueing and collapsible output."""
 
     TITLE = "gptme"
+
+    # the status line and the key hints share a row only when both fit
+    HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (52, "-medium"), (110, "-wide")]
 
     CSS = """
     Screen {
@@ -3286,6 +3356,16 @@ class GptmeApp(App):
     }
     #keys {
         width: auto;
+    }
+    /* no room side by side: the hints go below, then away */
+    .-medium #status-row, .-narrow #status-row {
+        layout: vertical;
+    }
+    .-medium #status, .-narrow #status {
+        width: 100%;
+    }
+    .-narrow #keys {
+        display: none;
     }
     /* dialogs sit above the composer over a see-through screen, so the
        conversation they are about stays visible (after the Screen rule) */
@@ -3593,6 +3673,9 @@ class GptmeApp(App):
             self.query_one("#input", ChatInput).focus(scroll_visible=False)
         self.post_message(self.NotificationReady())
 
+    def get_line_filters(self) -> Sequence[LineFilter]:
+        return [*super().get_line_filters(), NO_CONTROL_CHARACTERS]
+
     def compose(self) -> ComposeResult:
         if self.inline:
             # native-scrollback mode: no in-app chat view; completed messages
@@ -3625,7 +3708,9 @@ class GptmeApp(App):
         # streaming, terminal titles, stray logs) writes to stdout, which
         # would corrupt the display. The Textual driver renders via
         # sys.__stderr__ and is unaffected.
-        self._stdio_sink = open(self.manager.logdir / "tui.log", "a", buffering=1)
+        self._stdio_sink = open(
+            self.manager.logdir / "tui.log", "a", encoding="utf-8", buffering=1
+        )
         self._real_stdout, self._real_stderr = sys.stdout, sys.stderr
         sys.stdout = self._stdio_sink
         sys.stderr = self._stdio_sink
@@ -4092,7 +4177,7 @@ class GptmeApp(App):
             width=self.size.width or 80,
         )
         for renderable in renderables:
-            console.print(renderable)
+            console.print(WithoutControls(renderable))
         # Between frames the cursor is parked at the caret position, offset
         # from the region origin by App._previous_cursor_position (see
         # App._display's inline branch). Move back to the origin, clear the
@@ -4743,7 +4828,21 @@ class GptmeApp(App):
         *,
         from_user: bool = False,
     ) -> None:
-        result = self._execute_command(msg, cmd, from_user=from_user)
+        self._generation_thread = threading.get_ident()
+        self._step_processes = start_tracking()
+        result = _CommandResult(handled=True)
+        try:
+            with self._step_lock:
+                self._in_step = True
+            if not self._interrupt_event.is_set() and not self._quitting:
+                result = self._execute_command(msg, cmd, from_user=from_user)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            self._leave_step()
+            self._restore_terminal()
+        if self._interrupt_event.is_set():
+            self.manager.append(Message("system", INTERRUPT_CONTENT))
         # from (a copy of) the chat context, like the generation worker: the
         # callback, and widgets it mounts (e.g. the chat re-rendered after
         # /compact), run in the context it's sent from, and this thread's own
@@ -5151,7 +5250,8 @@ class GptmeApp(App):
     def _tick_running_tool(self) -> None:
         if (running := self._running_tool) is None:
             return
-        text = running.render()
+        waiting = self.state == "awaiting confirmation"
+        text = running.render_waiting() if waiting else running.render()
         if self.inline:
             self.query_one("#live", Static).update(text)
         elif self._tool_placeholder is not None:
@@ -5216,6 +5316,7 @@ class GptmeApp(App):
                 self.call_from_thread(self._begin_stream)
                 interrupted = False
                 interrupt_recorded = False
+                interrupt: KeyboardInterrupt | None = None
                 declined = False
                 response: Message | None = None
                 # Ctrl+C raises KeyboardInterrupt into this thread while in
@@ -5260,8 +5361,9 @@ class GptmeApp(App):
                             self.call_from_thread(self._on_step_message, msg)
                             if msg.role == "assistant":
                                 pending_reply = None
-                except KeyboardInterrupt:
+                except KeyboardInterrupt as error:
                     interrupted = True
+                    interrupt = error
                 finally:
                     self._leave_step()
                     # tools (e.g. ipython) may have reset the tty out of raw mode
@@ -5280,6 +5382,8 @@ class GptmeApp(App):
                         self.call_from_thread(self._on_step_message, pending_reply)
                         pending_reply = None
                     first_repair = len(manager.log)
+                    if interrupt is not None:
+                        save_partial_reply(manager, interrupt)
                     if not _close_interrupted_tool_calls(manager, quiet=True):
                         manager.append(Message("system", INTERRUPT_CONTENT))
                     for msg in manager.log.messages[first_repair:]:
@@ -5324,6 +5428,13 @@ class GptmeApp(App):
                         # prompt and has to decide whether to continue.
                         self._terminal_outcome = "idle"
                     break
+                # A reply that reports what no tool did gets one more step.
+                if correction := correction_after_step(
+                    manager.log.messages, self.workspace
+                ):
+                    manager.append(correction)
+                    self.call_from_thread(self._on_step_message, correction)
+                    continue
                 # continue stepping while the last assistant msg has runnable tools
                 if response is None:
                     break
@@ -5348,7 +5459,7 @@ class GptmeApp(App):
             error_type = type(e).__name__
             self.call_from_thread(self._generation_failed)
             logger.exception("Error in generation worker")
-            reason = describe_connection_failure(e) or e
+            reason = describe_provider_failure(e)
             self.call_from_thread(self._show_info, f"Error: {reason}", True)
         finally:
             if self._interrupt_event.is_set() or self._quitting:
@@ -5737,6 +5848,8 @@ class GptmeApp(App):
         workspace: Path | None = None,
     ) -> ConfirmationResult:
         """TOOL_CONFIRM hook; called from the worker thread, blocks on dialog."""
+        # Subagents this call starts inherit an "always" answer (#6729).
+        set_confirmation_waived(self.auto_confirm)
         if self.auto_confirm:
             return ConfirmationResult.confirm()
 
@@ -5757,6 +5870,7 @@ class GptmeApp(App):
 
         def show() -> None:
             self._set_state("awaiting confirmation")
+            self._tick_running_tool()
 
             def on_result(r: ConfirmationResult | None) -> None:
                 result["r"] = r or ConfirmationResult.skip("Dialog dismissed")
@@ -5774,6 +5888,7 @@ class GptmeApp(App):
                 return ConfirmationResult.skip("App exiting")
         self._restore_terminal()
         self.call_from_thread(self._after_confirm)
+        set_confirmation_waived(self.auto_confirm)
         return result["r"]
 
     # ---------------------------------------------------------- elicitation

@@ -39,9 +39,10 @@ RECOMMENDED_MODELS: dict[str, str] = {
     # Billing verified 2026-10-26: production messages v141 charges $2/$10 per
     # million tokens for this path. Smoke test (streaming + tool call) passed.
     "gptme": "openrouter/anthropic/claude-sonnet-5.5",
-    "deepseek": "deepseek-v4-flash",
+    "deepseek": "deepseek-flash",
     "opencode-go": "deepseek-v4.1-flash",
-    "groq": "llama-3.3-70b-versatile",
+    "groq": "openai/gpt-oss-120b",
+    "moonshot": "kimi-k3.1-pro",
 }
 
 # Cheaper/faster model per provider used for summaries, titles, and other
@@ -51,8 +52,8 @@ SUMMARY_MODELS: dict[str, str] = {
     "openai": "gpt-6-luna",
     "openrouter": "deepseek/deepseek-v4.1-flash",
     "gemini": "gemini-3.8-flash",
-    "deepseek": "deepseek-v4-flash",
-    "xai": "grok-4-1-fast",
+    "deepseek": "deepseek-flash",
+    "xai": "grok-4.3",
 }
 
 RecommendedFormat = Literal["table", "rst", "markdown", "json"]

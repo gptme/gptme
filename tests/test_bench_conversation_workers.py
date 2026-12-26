@@ -100,7 +100,7 @@ def test_malformed_worker_output_reports_protocol_error(output):
     ("state", "expected"), [("S", True), ("Z", False), (None, False)]
 )
 def test_process_running_distinguishes_zombies(monkeypatch, state, expected):
-    def read_stat(path):
+    def read_stat(path, **_kwargs):
         if state is None:
             raise FileNotFoundError
         return f"123 (command with ) parentheses) {state} 1 2 3"

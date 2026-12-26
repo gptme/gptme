@@ -363,6 +363,7 @@ def create_cmd(
 
     click.echo()
     click.echo("✅ Workspace created!")
+    _approve_workspace_config(workspace)
     click.echo()
     click.echo("Next steps:")
     click.echo(f"  1. cd {workspace}")
@@ -370,6 +371,41 @@ def create_cmd(
     click.echo('  3. gptme "hello"          # First conversation')
     click.echo("  4. gptme-agent install    # Run it on a schedule")
     click.echo("  5. gptme-agent status     # Check status")
+
+
+def _stdin_is_tty() -> bool:
+    return sys.stdin.isatty()
+
+
+def _approve_workspace_config(workspace: Path) -> None:
+    """Ask once whether scheduled runs may use the new workspace's gptme.toml.
+
+    Unattended runs skip an unapproved project config (context_cmd, MCP,
+    plugins, env), so without this the agent's first scheduled run would
+    silently run without its own context.
+    """
+    from ..config.project import get_project_config
+    from ..config.trust import check_project_trust, is_project_trusted, trust_source
+
+    try:
+        project = get_project_config(workspace)
+    except Exception as e:
+        click.echo(f"⚠️  Could not read gptme.toml: {e}")
+        return
+    if project is None:
+        return
+    source = trust_source(project)
+    # Scheduled runs don't inherit this shell's GPTME_TRUST_PROJECT_SHELL.
+    if is_project_trusted(source, workspace, stored_only=True):
+        return
+    click.echo()
+    if _stdin_is_tty():
+        check_project_trust(project, workspace, interactive=True)
+        if is_project_trusted(source, workspace, stored_only=True):
+            return
+    click.echo("⚠️  gptme.toml is not approved yet: scheduled runs will skip its")
+    click.echo("   context_cmd, MCP servers, plugins and env. Run `gptme` in the")
+    click.echo("   workspace once and approve it before `gptme-agent install`.")
 
 
 @main.command("install")
@@ -430,6 +466,8 @@ def install_cmd(name: str | None, workspace: str | None, schedule: str):
         click.echo(f"  gptme-agent status {agent_name}   # Check status")
         click.echo(f"  gptme-agent logs {agent_name}     # View logs")
         click.echo(f"  gptme-agent run {agent_name}      # Trigger immediate run")
+        if detect_service_manager() == "systemd":
+            click.echo("  loginctl enable-linger   # Keep the timer when you log out")
     else:
         click.echo("❌ Installation failed")
         sys.exit(1)

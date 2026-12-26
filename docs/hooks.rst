@@ -171,7 +171,7 @@ You can also register hooks directly:
 .. code-block:: python
 
    from gptme.hooks import register_hook, HookType
-   from gptme.hooks.confirm import ConfirmationResult
+   from gptme.message import Message
 
    def my_hook_function(manager):
        """Custom hook function."""
@@ -197,8 +197,8 @@ Hook functions receive different arguments depending on the hook type:
    def turn_hook(manager):
        pass
 
-   # Tool hooks
-   def tool_hook(log, workspace, tool_use):
+   # Tool hooks (data.tool_use, data.workspace, data.log)
+   def tool_hook(data):
        pass
 
    # File hooks
@@ -383,6 +383,11 @@ scope-escape, write-storm and novel-host blocks reach every tool, including
 ``browser`` and ``gh``. Its denials carry the ``[policy-block]`` marker, and the
 block budget counts them through the ``Tool execution denied:`` wrapper.
 
+The ``unseen_overwrite`` hook (priority 100) refuses the first ``save`` over an
+existing file that neither the user nor a tool result has mentioned, so that a
+scratch file cannot replace a file the model does not know about. A
+``save`` in a later reply goes through. ``disable_hook("unseen_overwrite")`` turns it off.
+
 .. _guardrails-hook:
 
 Built-in Credential-Output Policy
@@ -393,7 +398,7 @@ The same hooks also run the :doc:`command guards <guards>` (tmux server, gh quot
 The built-in ``guardrails`` hooks (priority 200) also recognize obvious
 credential-output shell commands. Like its existing destructive-command and
 shell secret-path rules, it follows ``GPTME_GUARDRAILS``: ``shadow`` (default)
-logs and allows, ``enforce`` skips execution, and ``off`` disables the hook.
+warns and allows, ``enforce`` skips execution, and ``off`` disables the hook.
 Merely installing this detector does **not** enable enforcement. The hook must also
 be registered and allowed by the runtime's hook configuration.
 
@@ -406,7 +411,7 @@ PASSWD or CREDENTIAL(S) underscore-delimited component. Simple ``env``,
 ``command``, ``exec`` and option-free ``sudo`` wrappers, shell ``-c`` strings,
 command substitutions and shell-fed heredocs are inspected. Shell options
 are inspected only before the script/command argument, not script arguments.
-Refusal reasons and shadow logs contain a fixed description, never matched
+Refusal reasons and shadow-mode warnings contain a fixed description, never matched
 source text or variable values.
 
 GNU Parallel invocations require an explicit ``--plain`` option, for example
@@ -492,7 +497,7 @@ symlinks during recursive discovery, track shell ``cd`` commands, execute script
 or resolve innocuously named symlinks to their targets. Exhausted budgets and
 unreadable files can leave misses. The existing literal-path rule is unchanged,
 including its conservative treatment of explicitly named protected paths.
-Refusals and shadow logs report paths only, never candidate file contents.
+Refusals and shadow-mode warnings report paths only, never candidate file contents.
 
 This is a bounded accidental-disclosure policy, **not a shell sandbox**.
 It does not resolve dynamic command names, arbitrary interpreters, sourced
@@ -502,7 +507,7 @@ Pipelines following a dump are still blocked, even with an anchored non-secret
 name filter: a multiline value from another variable can contain a continuation
 line matching that filter. A downstream filter also does not prevent tracing or
 intermediate output from exposing a credential.
-Do not infer new-pattern false-positive rates from older shadow logs; evaluate
+Do not infer new-pattern false-positive rates from older shadow-mode logs; evaluate
 fresh exposure before enabling the entire hook in unattended sessions.
 
 Managing Hooks

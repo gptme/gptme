@@ -62,7 +62,7 @@ async function setupMocks(
   page: Page,
   conversationId: string,
   tooluse: ToolUse = PENDING_TOOLUSE,
-  state: { executing?: boolean; history?: string } = {}
+  state: { executing?: boolean; history?: string; holdReconnect?: boolean } = {}
 ): Promise<void> {
   let sseCallCount = 0;
 
@@ -187,6 +187,9 @@ async function setupMocks(
   //   Subsequent reconnects: connected only (prevents re-triggering)
   await page.route(`**/api/v2/conversations/${conversationId}/events**`, (route) => {
     sseCallCount += 1;
+    // A reconnect that reports no pending tool clears the card. Leave it unanswered
+    // for a test that needs the card to stay.
+    if (sseCallCount > 1 && state.holdReconnect) return;
     const events: Record<string, unknown>[] =
       sseCallCount === 1
         ? [
@@ -457,6 +460,49 @@ test.describe('Tool Confirmation Flow (InlineToolConfirmation)', () => {
   });
 });
 
+test('Enter in the empty composer approves the tool instead of stopping the turn', async ({
+  page,
+}) => {
+  await setupMocks(page, CONV_ID);
+  const actions: string[] = [];
+  let interrupts = 0;
+  // A JSON POST from the dev server (5701) to the API (5700) is cross-origin, so
+  // answer the preflight too, or the POST is never sent and nothing is counted.
+  const cors = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  };
+  await page.route(`**/api/v2/conversations/${CONV_ID}/tool/confirm`, (route) => {
+    if (route.request().method() === 'OPTIONS')
+      return route.fulfill({ status: 204, headers: cors });
+    actions.push((route.request().postDataJSON() as { action: string }).action);
+    return route.fulfill({ json: { status: 'ok' }, headers: cors });
+  });
+  await page.route(`**/api/v2/conversations/${CONV_ID}/interrupt`, (route) => {
+    if (route.request().method() === 'OPTIONS')
+      return route.fulfill({ status: 204, headers: cors });
+    interrupts += 1;
+    return route.fulfill({ json: { status: 'ok' }, headers: cors });
+  });
+  await page.goto(`/chat/${CONV_ID}`);
+  await expect(page.getByText('Press Enter to execute')).toBeVisible({
+    timeout: TOOL_CONFIRM_TIMEOUT,
+  });
+
+  // The focus is in the composer after sending a message.
+  const composer = page.getByTestId('chat-input');
+  await composer.focus();
+  await page.keyboard.press('Enter');
+
+  await expect.poll(() => actions).toEqual(['confirm']);
+  await expect(composer).toHaveValue('');
+  // An interrupt is its own cross-origin POST (preflight, then request), so it
+  // can land after the confirm. Give it time to arrive before asserting none did.
+  await page.waitForTimeout(1000);
+  expect(interrupts).toBe(0);
+});
+
 test('native save path exposes invisible Unicode characters in the confirmation card', async ({
   page,
 }) => {
@@ -662,3 +708,107 @@ for (const theme of ['light', 'dark']) {
     });
   }
 }
+
+test.describe('on a phone', () => {
+  test.use({ viewport: { width: 320, height: 700 }, hasTouch: true, isMobile: true });
+
+  test('the chat is usable with a thumb', async ({ page }) => {
+    // No hyphens: a browser may break a line after one.
+    const link = `https://example.invalid/${'longpathsegment'.repeat(12)}`;
+    const history = `See ${link}\n\n${'A paragraph above the approval card.\n\n'.repeat(40)}`;
+    await setupMocks(page, CONV_ID, PENDING_TOOLUSE, { history, holdReconnect: true });
+    await page.goto(`/chat/${CONV_ID}`);
+
+    // The card asks for a decision, so its buttons must be on screen without scrolling.
+    const execute = page.getByRole('button', { name: 'Execute' });
+    await expect(execute).toBeInViewport({ ratio: 1, timeout: TOOL_CONFIRM_TIMEOUT });
+    // Nor behind the composer, which floats over the end of the chat.
+    const behindComposer = async () => {
+      const card = (await execute.boundingBox())!;
+      const composer = (await page.getByTestId('floating-composer').boundingBox())!;
+      return card.y + card.height - composer.y;
+    };
+    await expect.poll(behindComposer).toBeLessThanOrEqual(0);
+
+    // The same once the keyboard takes part of the screen.
+    const { width, height } = page.viewportSize()!;
+    await page.setViewportSize({ width, height: height - 200 });
+    await expect.poll(behindComposer).toBeLessThanOrEqual(0);
+    await page.setViewportSize({ width, height });
+
+    // 44px is the common minimum for a touch target; the icon buttons are 40px wide.
+    for (const [name, minWidth] of [
+      ['Execute', 44],
+      ['Skip', 44],
+      ['Open navigation', 44],
+      ['Attach files', 40],
+      ['More chat options', 40],
+      ['Stop generation', 44],
+    ] as const) {
+      const box = (await page.getByRole('button', { name, exact: true }).boundingBox())!;
+      expect(box.height, name).toBeGreaterThanOrEqual(44);
+      expect(box.width, name).toBeGreaterThanOrEqual(minWidth);
+    }
+
+    // The model name gives way, so the last button is not pushed out of the toolbar.
+    const stopBox = (await page.getByRole('button', { name: 'Stop generation' }).boundingBox())!;
+    const optionsBox = (await page
+      .getByRole('button', { name: 'More chat options' })
+      .boundingBox())!;
+    expect(optionsBox.x + optionsBox.width).toBeLessThanOrEqual(stopBox.x);
+
+    // The header leaves room to read the conversation's name.
+    const title = (await page.getByTestId('conversation-title-bar-name').boundingBox())!;
+    expect(title.width).toBeGreaterThan(40);
+
+    // iOS Safari zooms the page when a focused field is under 16px.
+    const input = page.getByTestId('chat-input');
+    await expect(input).toHaveCSS('font-size', '16px');
+
+    // A long link wraps instead of widening the whole chat.
+    const pane = page.getByTestId('message-scroll-viewport');
+    await pane.evaluate((el) => el.scrollTo(0, 0));
+    await expect(page.getByRole('link', { name: link })).toBeVisible();
+    expect(await pane.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+
+    // A tap between the toolbar's controls reaches the textarea under it. At 320px a
+    // running turn leaves no gap there, so turn the phone.
+    await page.setViewportSize({ width: 568, height: 320 });
+    await input.blur();
+    const options = (await page.getByRole('button', { name: 'More chat options' }).boundingBox())!;
+    await page.touchscreen.tap(options.x + options.width + 20, options.y + options.height / 2);
+    await expect(input).toBeFocused();
+  });
+});
+
+test('a mouse can use the whole composer toolbar', async ({ page }) => {
+  await setupMocks(page, CONV_ID);
+  await page.goto(`/chat/${CONV_ID}`);
+  const input = page.getByTestId('chat-input');
+  await expect(input).toBeVisible();
+  const toolbar = page.getByTestId('composer-toolbar');
+  const hit = (el: Element) => {
+    const { x, y, width, height } = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+  };
+  // The row scrolls when it is narrow, and a disabled control still shows its title.
+  expect(await toolbar.locator(':scope > div').first().evaluate(hit)).toBe(true);
+  for (const button of await toolbar.getByRole('button').all()) {
+    expect(await button.evaluate(hit), (await button.getAttribute('aria-label')) ?? '').toBe(true);
+  }
+
+  // Typing in a popover opened from the toolbar must not move focus to the composer.
+  await page.getByTestId('model-selector').click();
+  const field = page.getByRole('dialog').locator('input').first();
+  await field.click();
+  await expect(field).toBeFocused();
+
+  // Nor may a click on a disabled control: on a phone that opens the keyboard.
+  await page.goto('/');
+  const send = toolbar.locator('button:disabled').last();
+  await expect(send).toBeVisible();
+  await input.blur();
+  const box = (await send.boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(input).not.toBeFocused();
+});

@@ -1595,7 +1595,7 @@ def test_onboard_recovery_handles_a_scalar_prompt_in_surviving_config(
     ("section", "attribute", "default"),
     [
         ("hooks", "scripts", []),
-        ("context", "enabled", False),
+        ("context", "enabled", None),
     ],
 )
 def test_scalar_sections_warn_instead_of_crashing(

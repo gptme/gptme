@@ -8,10 +8,12 @@ from unittest.mock import patch
 import pytest
 
 from gptme.util.git_cmd import GIT_CMD
-from gptme.util.git_worktree import create_worktree, has_changes
+from gptme.util.git_worktree import cleanup_worktree, create_worktree, has_changes
 
 
-@pytest.mark.parametrize("command", ["status", "rev-parse", "reflog", "rev-list"])
+@pytest.mark.parametrize(
+    "command", ["status", "ls-files", "rev-parse", "reflog", "rev-list"]
+)
 @pytest.mark.parametrize("failure", ["exit", "timeout", "missing", "permission"])
 def test_failed_inspection_is_unknown(
     command: str, failure: str, tmp_path: Path
@@ -61,7 +63,9 @@ def test_malformed_or_unsupported_inspection_is_unknown(
 ) -> None:
     def run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         values = {
+            "config": "",
             "status": "",
+            "ls-files": "",
             "rev-parse": "fixture\n",
             "reflog": "a" * 40 + "\n",
             "rev-list": "0\n",
@@ -130,6 +134,33 @@ def test_real_worktree_states(repo: Path, tmp_path: Path) -> None:
     (path / "untracked").unlink()
     git(path, "checkout", "--detach")
     assert has_changes(path), "detached history has no known branch baseline"
+
+
+def test_files_in_a_submodule_keep_the_worktree(repo: Path, tmp_path: Path) -> None:
+    """git status may not look inside a submodule, so any file in one is a change."""
+    submodule = repo / "sub"
+    git(repo, "clone", "-q", ".", "sub")
+    git(repo, "add", "sub")
+    git(repo, "commit", "-qm", "test: add submodule")
+    path = create_worktree(
+        repo, branch_name="fixture-child", worktree_base=tmp_path / "trees"
+    )
+    assert not has_changes(path), "a new worktree does not check out submodules"
+
+    git(path, "update-index", "--skip-worktree", "sub")
+    (path / "sub").rmdir()
+    assert not has_changes(path), "a sparse checkout can leave the directory out"
+    (path / "sub").mkdir()
+    git(path, "update-index", "--no-skip-worktree", "sub")
+
+    (path / "sub" / "new").write_text("not checked out: git status never lists this")
+    assert has_changes(path)
+    (path / "sub" / "new").unlink()
+
+    git(path, "clone", "-q", str(submodule), "sub")
+    (path / "sub" / "tracked").write_text("modified")
+    assert has_changes(path)
+    assert cleanup_worktree(path, repo, keep_branch_if_changed=True) == "fixture-child"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="fixture uses a POSIX executable hook")

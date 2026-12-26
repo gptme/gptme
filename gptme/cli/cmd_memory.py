@@ -20,7 +20,12 @@ from typing import Literal
 
 import click
 
-from ..memory.schema import STATUSES
+from ..memory.schema import (
+    DISGUISED_NAME_RE,
+    DISGUISED_TEXT_RE,
+    STATUSES,
+    printable,
+)
 
 # C0/C1 controls. ``keep_newlines`` still drops ESC/CSI/CR (CR overwrites the
 # current terminal line) but preserves \t and \n so markdown stays readable.
@@ -28,10 +33,30 @@ _ALL_CONTROLS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _UNSAFE_CONTROLS_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
-def _clean(value: str, *, keep_newlines: bool = False) -> str:
+def _strip(value: str, *, keep_newlines: bool = False) -> str:
     """Strip terminal controls from untrusted memory text."""
     pattern = _UNSAFE_CONTROLS_RE if keep_newlines else _ALL_CONTROLS_RE
     return pattern.sub("", value)
+
+
+def _clean(value: str, *, keep_newlines: bool = False) -> str:
+    """Make untrusted memory text safe to print.
+
+    A single-line value is a name or a path: characters that could disguise it
+    are shown as escapes. Multi-line text is file content and stays as it is.
+    """
+    text = _strip(value, keep_newlines=keep_newlines)
+    return text if keep_newlines else printable(text, DISGUISED_NAME_RE)
+
+
+def _clean_text(text: str, *, keep_newlines: bool = False) -> str:
+    """Prose for the terminal, such as a description or an error message."""
+    return printable(_strip(text, keep_newlines=keep_newlines), DISGUISED_TEXT_RE)
+
+
+def _error(e: Exception) -> str:
+    """An error message, which can quote a path or YAML from a memory file."""
+    return _clean_text(str(e), keep_newlines=True)
 
 
 def _as_str_list(value: object) -> list[str]:
@@ -118,9 +143,14 @@ def memory_list(
         click.echo(json.dumps([e.to_dict() for e in entries], indent=2, default=str))
     else:
         for e in entries:
+            note = "" if e.is_living else f" ({e.status})"
+            if e.superseded_by:
+                note = f" (superseded by {_clean(e.superseded_by)})"
             click.echo(
-                f"{_clean(e.type):10s} {_clean(e.name)}  — {_clean(e.description)}"
+                f"{_clean(e.type):10s} {_clean(e.name)}{note}  — {_clean_text(e.description)}"
             )
+        if not entries:
+            click.echo("No memories found.", err=True)
     if store.errors:
         click.echo(
             f"({len(store.errors)} file(s) skipped: not memory entries)", err=True
@@ -168,8 +198,10 @@ def memory_search(pattern: str, type_: str | None, scope: str | None, as_json: b
     else:
         for e in matched:
             click.echo(
-                f"{_clean(e.type):10s} {_clean(e.name)}  — {_clean(e.description)}"
+                f"{_clean(e.type):10s} {_clean(e.name)}  — {_clean_text(e.description)}"
             )
+        if not matched:
+            click.echo("No matching memories.", err=True)
     if store.errors:
         click.echo(
             f"({len(store.errors)} file(s) skipped: not memory entries)", err=True
@@ -285,7 +317,7 @@ def memory_save(
             keywords=list(keywords) if keywords else None,
         )
     except (KeyError, OSError, ValueError, MemoryParseError) as e:
-        click.echo(f"Error: {e}", err=True)
+        click.echo(f"Error: {_error(e)}", err=True)
         sys.exit(1)
     if as_json:
         entry = parse_entry(path, scope=store.root(scope).scope)
@@ -555,7 +587,7 @@ def memory_match(
     type=click.IntRange(min=1),
     default=1200,
     show_default=True,
-    help="Maximum body characters to inject per text result.",
+    help="Maximum characters of description and body to inject per text result.",
 )
 @click.option(
     "--dedup-session",
@@ -587,6 +619,9 @@ def memory_recall(
     if query is not None and prompt is not None:
         raise click.UsageError("use either QUERY or --prompt, not both")
     source = prompt if prompt is not None else query
+    # A typed QUERY is a question. --prompt and "-" are what hooks use, for
+    # every prompt of a session.
+    asked = query is not None and query != "-"
     prompt_text, payload_session, raw_stdin = _read_recall_payload(source)
     session_key = session_id or payload_session
     if dedup_session and not session_key:
@@ -609,9 +644,15 @@ def memory_recall(
     # never crowd unseen ones out of the -k cap.
     pool = max(limit, len(store.entries(status="living"))) if dedup else limit
     try:
-        result = recall(store, prompt_text, limit=pool, backend=backend)
+        result = recall(
+            store,
+            prompt_text,
+            limit=pool,
+            backend=backend,
+            single_term=asked,
+        )
     except (RecallBackendUnavailable, ValueError) as e:
-        raise click.ClickException(str(e)) from e
+        raise click.ClickException(_error(e)) from e
     if dedup and session_key:
         result = replace(
             result, hits=filter_unseen(result.hits, session_key, limit=limit)
@@ -636,6 +677,8 @@ def memory_recall(
         return
     if rendered:
         click.echo(rendered)
+    elif asked:
+        click.echo("No matching memories.", err=True)
 
 
 @memory.command("supersede")
@@ -649,8 +692,36 @@ def memory_supersede(old_name: str, new_name: str, scope: str | None):
     try:
         old, new = _store().supersede(old_name, new_name, scope=scope)
     except (KeyError, OSError, ValueError, MemoryParseError) as e:
-        raise click.ClickException(str(e)) from e
+        raise click.ClickException(_error(e)) from e
     click.echo(f"Superseded {_clean(old.name)} -> {_clean(new.name)}")
+
+
+@memory.command("delete")
+@click.argument("name")
+@click.option("--scope", help="Root containing the entry (default: search all).")
+@click.option("-y", "--yes", is_flag=True, help="Delete without asking.")
+def memory_delete(name: str, scope: str | None, yes: bool):
+    """Forget an entry: delete its file and its line in the index.
+
+    Use ``supersede`` instead when a new entry replaces it and the old one
+    should stay readable.
+    """
+    from ..memory.schema import MemoryParseError  # fmt: skip
+
+    store = _store()
+    try:
+        entry = store.find_exact(name, scope=scope)
+        click.echo(f"{_clean(entry.name)}  — {_clean(entry.description)}")
+        # A file name from a repository is untrusted text too.
+        path = _clean(str(entry.path))
+        if not yes:
+            click.confirm(f"Delete {path}?", abort=True)
+        store.delete(entry)
+    except KeyError as e:
+        raise click.ClickException(str(e.args[0])) from e
+    except (OSError, ValueError, MemoryParseError) as e:
+        raise click.ClickException(_clean(str(e))) from e
+    click.echo(f"Deleted {path}")
 
 
 @memory.command("audit")
@@ -661,9 +732,10 @@ def memory_audit(scope: str | None, quiet: bool):
     try:
         issues = _store().audit(scope=scope)
     except KeyError as e:
-        raise click.ClickException(str(e)) from e
+        raise click.ClickException(_error(e)) from e
     for issue in issues:
-        click.echo(f"{issue.code}: {issue.entry}: {issue.detail}")
+        detail = _clean_text(issue.detail, keep_newlines=True)
+        click.echo(f"{issue.code}: {_clean(issue.entry)}: {detail}")
     if issues:
         raise click.exceptions.Exit(1)
     if not quiet:
@@ -767,7 +839,7 @@ def memory_migrate_knowledge_jsonl(
     try:
         target = type(store)([store.root(scope)])
     except KeyError as e:
-        raise click.ClickException(str(e)) from e
+        raise click.ClickException(_error(e)) from e
     # Retrieval deduplicates frontmatter names, even within a single root. Only
     # physical filenames can establish which destinations are already occupied.
     root = target.root(scope)
@@ -891,7 +963,7 @@ def memory_migrate_knowledge_jsonl(
             click.echo(f"  migrated: {name!r}")
             migrated += 1
         except (KeyError, OSError, ValueError, MemoryParseError) as e:
-            click.echo(f"  error ({name!r}): {e}", err=True)
+            click.echo(f"  error ({name!r}): {_error(e)}", err=True)
             errors += 1
 
     action = "would migrate" if dry_run else "migrated"
@@ -941,7 +1013,7 @@ def memory_index(scope: str | None, write: bool, check: bool, budget: int | None
             nl=False,
         )
     except (KeyError, OSError, ValueError, MemoryParseError) as e:
-        click.echo(f"Error: {e}", err=True)
+        click.echo(f"Error: {_error(e)}", err=True)
         sys.exit(1)
 
 
@@ -990,7 +1062,7 @@ def memory_export(view: Literal["cc", "codex"], scope: str | None, budget: int |
             text = store.render_root_index(scope, budget=budget)
             click.echo(_clean(text, keep_newlines=True), nl=False)
         except (KeyError, OSError, ValueError, MemoryParseError) as e:
-            click.echo(f"Error: {e}", err=True)
+            click.echo(f"Error: {_error(e)}", err=True)
             sys.exit(1)
 
     else:  # view == "codex"
@@ -1026,9 +1098,9 @@ def memory_export(view: Literal["cc", "codex"], scope: str | None, budget: int |
         def build(n_entries: int) -> str:
             lines = list(header)
             for entry in living[:n_entries]:
-                type_tag = f"[{_clean(entry.type)}] " if entry.type else ""
+                type_tag = f"[{_strip(entry.type)}] " if entry.type else ""
                 lines.append(
-                    f"- **{_clean(entry.name)}** — {type_tag}{_clean(entry.description)}\n"
+                    f"- **{_strip(entry.name)}** — {type_tag}{_strip(entry.description)}\n"
                 )
             omitted = len(living) - n_entries
             if omitted:

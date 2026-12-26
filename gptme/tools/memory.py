@@ -4,7 +4,6 @@ Use explicit user scope for cross-project preferences; project and CC scopes
 remain workspace-local. Startup loading depends on the harness configuration.
 """
 
-import re
 import shlex
 from collections.abc import Generator
 from dataclasses import replace
@@ -13,7 +12,8 @@ from pathlib import Path
 from ..dirs import get_workspace
 from ..memory import MemoryEntry, MemoryRoot, MemoryStore, slugify, update_index_line
 from ..memory.roots import SCOPES
-from ..memory.schema import TYPE_ORDER, MemoryParseError
+from ..memory.schema import DISGUISED_NAME_RE, TYPE_ORDER, MemoryParseError
+from ..memory.schema import printable as _show
 from ..message import Message
 from ..util.ask_execute import execute_with_confirmation
 from .base import Parameter, ToolSpec, ToolUse, get_current_tool_use
@@ -33,11 +33,12 @@ explicit = GPTME_MEMORY_DIRS. Unavailable scopes error without fallback.
 Default: explicit, existing project memory/, else CC (NOT user-wide).
 
 First line: index summary; rest: details. Destination shown before approval.
+Forget: shell `gptme-util memory delete <name> --yes`.
 
-gptme loads budgeted MEMORY.md indexes; recall retrieves
-full entries. Claude Code natively loads only its project CC root; other roots
-need configured recall hooks or explicit recall. Codex needs recall instructions
-or an exported AGENTS.md index. Saving does not configure other harnesses.
+gptme loads budgeted MEMORY.md indexes; recall retrieves full entries.
+Claude Code natively loads only its project CC root; other roots and Codex
+need recall hooks, explicit recall or an AGENTS.md export.
+Saving sets up no harness.
 """.strip()
 
 instructions_format = {
@@ -67,18 +68,9 @@ def examples(tool_format):
 """.strip()
 
 
-# C0/C1 controls plus zero-width and bidi characters can redraw, reorder or
-# hide part of a confirmation prompt.
-_UNSAFE_DISPLAY_RE = re.compile(
-    "[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]"
-)
-
-
 def _printable(text: str) -> str:
-    """Show characters that could disguise displayed text as visible escapes."""
-    return _UNSAFE_DISPLAY_RE.sub(
-        lambda m: m.group().encode("unicode_escape").decode("ascii"), text
-    )
+    """Escape controls and invisible characters, and keep a typed escape distinct."""
+    return _show(_show(text, DISGUISED_NAME_RE))
 
 
 def _save_prompt(name: str, scope: str, target: Path) -> str:
@@ -143,7 +135,7 @@ def prepare_pending_memory(call: ToolUse, workspace: Path | None = None) -> Tool
         workspace = (workspace or get_workspace()).resolve()
         selected = MemoryStore.from_workspace(workspace).root(scope)
         root = MemoryRoot(selected.scope, selected.path.resolve())
-        target = root.path / f"{slugify(name)}.md"
+        target = MemoryStore([root]).destination(name, root.scope)
     except (KeyError, OSError, RuntimeError, ValueError):
         return call
     return replace(
@@ -269,7 +261,8 @@ def execute_memory(
         else:
             selected = MemoryStore.from_workspace(get_workspace()).root(scope)
             root = MemoryRoot(selected.scope, selected.path.resolve())
-        target_path = root.path / f"{slugify(name)}.md"
+        # The file a legacy name already lives in, not the one it would get now.
+        target_path = MemoryStore([root]).destination(name, root.scope)
     except (KeyError, OSError, RuntimeError, ValueError) as e:
         yield Message("system", _printable(f"Error selecting memory scope: {e}"))
         return

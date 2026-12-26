@@ -55,7 +55,7 @@ def test_generate_summary(tmp_path):
     assert summary_path.exists()
     import json
 
-    with open(summary_path) as f:
+    with open(summary_path, encoding="utf-8") as f:
         data = json.load(f)
 
     assert "generated_at" in data

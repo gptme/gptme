@@ -39,7 +39,6 @@ from ..config import get_config
 from ..hooks.guardrails import _tool_block_reason
 from ..tools import get_tool
 from ..tools.base import ToolUse, get_path
-from .approval_policy import SOURCE_RISK_CLASS, SOURCE_SESSION_POLICY, SOURCE_TURN
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +85,9 @@ def approval_fields(
 ) -> dict[str, Any]:
     """``ToolExecution`` approval fields: the turn grant, then the session
     policy, then the risk class decide whether a call runs without a prompt."""
+    # Subprocess subagents also use assess_tool_risk without server extras.
+    from .approval_policy import SOURCE_RISK_CLASS, SOURCE_SESSION_POLICY, SOURCE_TURN
+
     return {
         "auto_confirm": turn_auto or policy_auto or risk is not None,
         "approval_source": SOURCE_TURN

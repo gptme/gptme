@@ -60,6 +60,23 @@ class TestIsSecretPath:
         monkeypatch.chdir(home)
         return home
 
+    @pytest.mark.parametrize(
+        ("path", "secret"),
+        [
+            ("~/.pgpass", True),
+            ("~/.my.cnf", True),
+            ("~/.vault-token", True),
+            ("~/.claude/.credentials.json", True),
+            ("~/.codex/auth.json", True),
+            ("~/.grok/auth.json", True),
+            # Only the token files, not the directories they live in
+            ("~/.claude/CLAUDE.md", False),
+            ("~/.codex/config.toml", False),
+        ],
+    )
+    def test_token_files_in_home(self, fake_home, path, secret):
+        assert _is_secret_path(path) is secret
+
     def test_dotdot_into_secret_dir(self, fake_home):
         assert _is_secret_path("~/work/../.ssh/config")
         assert _is_secret_path(f"{fake_home}/work/../.ssh/config")
@@ -1079,7 +1096,7 @@ class TestReadSecretPathSeam:
 
         assert not data.denied
 
-    def test_shadow_logs_but_does_not_deny(self, monkeypatch, caplog):
+    def test_shadow_warns_but_does_not_deny(self, monkeypatch, caplog):
         """Shadow mode must not change behavior for reads either."""
         monkeypatch.setenv("GPTME_GUARDRAILS", "shadow")
         import logging
@@ -1096,7 +1113,7 @@ class TestReadSecretPathSeam:
             self._fire(data)
 
         assert not data.denied
-        assert "would block" in caplog.text
+        assert "Guardrail warning: Secret path access: " in caplog.text
 
     def test_off_does_not_deny(self, monkeypatch):
         monkeypatch.setenv("GPTME_GUARDRAILS", "off")

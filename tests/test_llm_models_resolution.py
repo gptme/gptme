@@ -126,8 +126,8 @@ class TestGetSummaryModel:
             ("openai", "luna"),
             ("anthropic", "haiku"),
             ("gemini", "flash"),
-            ("deepseek", "deepseek-v4-flash"),
-            ("xai", "fast"),
+            ("deepseek", "deepseek-flash"),
+            ("xai", "grok-4.3"),
         ],
     )
     def test_known_providers_return_summary_model(self, provider, expected_substr):

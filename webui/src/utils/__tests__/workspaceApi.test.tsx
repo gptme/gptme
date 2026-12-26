@@ -69,6 +69,29 @@ it('keeps self-contained attachment GLB previews on the authenticated blob path'
   }
 });
 
+it('shows a PDF only ever as a PDF', async () => {
+  // Firefox gives a blob the last type of the header; as text/html its script would
+  // run with this page's storage, which holds the tokens of the other servers.
+  mockFetch.mockResolvedValue({
+    ok: true,
+    headers: new Headers({ 'Content-Type': 'application/pdf, text/html' }),
+    blob: async () => new Blob(['<script></script>'], { type: 'text/html' }),
+  });
+  const originalCreate = URL.createObjectURL;
+  const create = jest.fn((_blob: Blob) => 'blob:pdf');
+  URL.createObjectURL = create as unknown as typeof URL.createObjectURL;
+  try {
+    const { result } = renderHook(() => useWorkspaceApi());
+    await expect(result.current.previewFile('conversation', 'a.pdf')).resolves.toEqual({
+      type: 'pdf',
+      content: 'blob:pdf',
+    });
+    expect(create.mock.calls[0][0].type).toBe('application/pdf');
+  } finally {
+    URL.createObjectURL = originalCreate;
+  }
+});
+
 it('previews and downloads from the server that owns the conversation', async () => {
   mockFetch.mockResolvedValue({
     ok: true,

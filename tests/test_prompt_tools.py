@@ -13,7 +13,7 @@ from gptme.prompts import (
     prompt_tools,
     prompt_user,
 )
-from gptme.tools import ToolFormat, ToolSpec, clear_tools, init_tools
+from gptme.tools import ToolFormat, ToolSpec, clear_tools, get_tools, init_tools
 
 
 @pytest.mark.parametrize(
@@ -70,9 +70,10 @@ from gptme.tools import ToolFormat, ToolSpec, clear_tools, init_tools
             True,
             [
                 "Executes shell commands",
+            ],
+            [
                 "### Examples",
             ],
-            [],
         ),
         (
             "tool",
@@ -142,26 +143,48 @@ def test_prompt_tools_reasoning_model_keeps_examples_xml():
     assert "<description>Executes shell commands" in prompt
 
 
-def test_prompt_tools_non_reasoning_model_includes_examples():
-    """Non-reasoning models should still get tool examples."""
+def test_prompt_tools_non_reasoning_model_skips_examples_native_format():
+    """Native tool-calling format skips redundant text examples for all models."""
     clear_tools()
     tools = init_tools(allowlist=["shell", "read"])
 
     prompt_without_reasoning = next(
         prompt_tools(tools, "tool", examples=True, model="openai/gpt-4o")
     ).content
-    assert "### Examples" in prompt_without_reasoning
+    assert "### Examples" not in prompt_without_reasoning
+    assert "Executes shell commands" in prompt_without_reasoning
 
 
-def test_prompt_tools_no_model_includes_examples():
-    """When no model is specified, examples should be included by default."""
+def test_prompt_tools_no_model_skips_examples_native_format():
+    """Native tool-calling format skips examples even when no model is specified."""
     clear_tools()
     tools = init_tools(allowlist=["shell", "read"])
 
     prompt_no_model = next(
         prompt_tools(tools, "tool", examples=True, model=None)
     ).content
-    assert "### Examples" in prompt_no_model
+    assert "### Examples" not in prompt_no_model
+    assert "Executes shell commands" in prompt_no_model
+
+
+def test_prompt_tools_renders_the_same_without_loaded_tools(monkeypatch):
+    """A server request thread builds the prompt with no tools loaded.
+
+    `{% if tools: X %}` sections were kept there whether or not X was described.
+    Native examples, which lost their arguments (`@shell: {}`), are left out now.
+    """
+    monkeypatch.setattr("gptme.tools.python.registered_functions", {})
+    clear_tools()
+    tools = init_tools(allowlist=["shell", "save", "patch", "ipython", "vision"])
+    loaded = next(prompt_tools(tools, "tool")).content
+
+    clear_tools()
+    unloaded = next(prompt_tools(tools, "tool")).content
+    assert get_tools() == []
+
+    assert unloaded == loaded
+    assert "@shell: {}" not in unloaded
+    assert "@save: {}" not in unloaded
 
 
 def test_prompt_tools_reasoning_model_respects_explicit_no_examples():
