@@ -8,7 +8,7 @@ import time
 import pytest
 
 from gptme.logmanager import LogManager, _current_log_var
-from gptme.message import Message
+from gptme.message import Message, MessageMetadata
 from gptme.util import file_history
 from gptme.util.file_write import write_text_preserving_original
 
@@ -804,10 +804,10 @@ def test_a_call_that_changed_nothing_is_not_named(
             "```save a.txt\nx\n```\n```shell\ntouch b.txt\n```\n"
             "```save done.txt\nx\n```"
         )
-    made_in = "tool" if native else "markdown"
-    manager.append(Message("assistant", call, metadata={"tool_format": made_in}))
+    made_in: MessageMetadata = {"tool_format": "tool" if native else "markdown"}
+    manager.append(Message("assistant", call, metadata=made_in))
     for index in range(3):
-        meta: dict = {} if native else {"tool_call": index}
+        meta: MessageMetadata = {} if native else {"tool_call": index}
         if status and index < 2:
             meta["tool_status"] = status
         call_id = f"c{index + 1}" if native else None
