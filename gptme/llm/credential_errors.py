@@ -325,8 +325,15 @@ def describe_missing_model(error: BaseException) -> str | None:
     )
     config = get_config()
     saved = config.user.models.default or config.get_env("MODEL")
-    if saved == model and get_default_model_source() == "config.toml":
-        advice += f"\nIt is saved as your default model in {config_path}"
+    if saved == model:
+        try:
+            source = get_default_model_source()
+        except (ValueError, OSError):
+            # Reads the files again, and they may have been broken since the
+            # start. That must not replace the error being reported here.
+            source = None
+        if source == "config.toml":
+            advice += f"\nIt is saved as your default model in {config_path}"
     return advice
 
 

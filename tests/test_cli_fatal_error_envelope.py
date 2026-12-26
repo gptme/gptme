@@ -1252,6 +1252,19 @@ def test_retired_model_says_what_to_do(saved_model: Path) -> None:
     assert str(saved_model) not in message
 
 
+def test_retired_model_with_a_config_broken_since_the_start(saved_model: Path) -> None:
+    """The open chat and the server report the refusal, not the config file."""
+    from gptme.config import get_config
+    from gptme.llm.credential_errors import describe_provider_failure
+
+    text = "The model `gpt-4o-mini` does not exist"
+    get_config()  # loaded while the file was fine
+    saved_model.write_text("[models\n", encoding="utf-8")
+    message = describe_provider_failure(_refused("openai/gpt-4o-mini", text))
+    assert "retired gpt-4o-mini," in message
+    assert text in message
+
+
 @pytest.mark.parametrize("verbose", [False, True])
 def test_fatal_error_log_names_another_model(
     saved_model: Path, caplog: pytest.LogCaptureFixture, verbose: bool
