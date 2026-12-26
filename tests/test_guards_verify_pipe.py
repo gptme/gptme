@@ -210,6 +210,8 @@ def test_pipefail_state_across_foreground_commands(
         "set +o pipefail && set -o pipefail && pytest | cat && git push",
         "set -o pipefail; pytest | cat && echo ok && git push",
         "set -o pipefail; pytest | cat && git push; echo done",
+        "set -o pipefail; (pytest | tail) && git push",
+        "set -o pipefail; [ a != b ] && (pytest | tail) && git push",
     ],
 )
 def test_proven_pipefail_allows(command: str) -> None:
@@ -237,6 +239,18 @@ def test_proven_pipefail_allows(command: str) -> None:
 )
 def test_unproven_pipefail_still_denies(command: str) -> None:
     assert guard.evaluate(command) == MASKED
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "set -o pipefail; ! (pytest | tail) && git push",
+        "set -o pipefail; echo ok && ! (pytest | tail) && git push",
+    ],
+)
+def test_negation_defeats_the_pipefail_proof(command: str) -> None:
+    # `!` turns the failure pipefail exposes into success, so git push still runs.
+    assert guard.evaluate(command) == UNSUPPORTED
 
 
 @pytest.mark.parametrize(

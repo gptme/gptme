@@ -234,6 +234,8 @@ _CHECK_TARGET_RE = re.compile(
     r"(?:test|lint|typecheck|check|ci|clippy|nextest|vet|build)(?:[-_:]\S*)?"
 )
 _LIST_OPERATOR_RE = re.compile(r"[;\n]|&&|\|\||(?<![&<>|])&(?![&>])")
+# A `!` word turns the failure that pipefail makes visible into success.
+_NEGATION_RE = re.compile(r"(?:^|(?<=[\s(;&|{]))!(?=[\s(])")
 # Text that can run in another order than it is written, or more than once.
 _REORDERING_RE = re.compile(
     r"(?<![\w.\-/])(?:for|while|until|select|function|trap|alias)(?![\w.\-/=])"
@@ -293,6 +295,11 @@ def _substitution_spans(text: str) -> list[tuple[int, int]]:
     return spans if begin < 0 else [*spans, (begin, len(text))]
 
 
+def _negated_between(negations: Sequence[int], start: int, end: int) -> bool:
+    """Whether a sorted list of `!` offsets has one in ``[start, end)``."""
+    return bisect.bisect_left(negations, start) < bisect.bisect_left(negations, end)
+
+
 def _may_mask_known_check(command: str) -> bool:
     """Judge a command the grammar cannot read by its text alone.
 
@@ -313,6 +320,7 @@ def _may_mask_known_check(command: str) -> bool:
         else _SET_PIPEFAIL_RE.search(text)
     )
     spans = _substitution_spans(text)
+    negations = [match.start() for match in _NEGATION_RE.finditer(text)]
     gated_by_first = False  # nothing publishes past the first check's `&&` chain
     checked = False  # a known check ran earlier, maybe in a group that is piped
     start = 0
@@ -336,7 +344,11 @@ def _may_mask_known_check(command: str) -> bool:
                 return _could_be_relevant(
                     text if reordered else text[spans[span][0] - len(before) :]
                 )
-            if pipefail is None or start < pipefail.end():
+            if (
+                pipefail is None
+                or start < pipefail.end()
+                or _negated_between(negations, pipefail.end(), end)
+            ):
                 return _could_be_relevant(text if reordered else text[start:])
             # Publication in a sibling pipeline stage runs concurrently.
             if _could_be_relevant(last):
