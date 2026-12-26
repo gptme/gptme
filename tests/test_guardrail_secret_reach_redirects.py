@@ -21,6 +21,17 @@ from gptme.tools.shell_validation import is_allowlisted
         "cat < a.txt *",
         "grep -r SECRET < a.txt *",
         "cat <<EOF *\nhello\nEOF",
+        # Closing a descriptor takes no operand: every word after it is argv.
+        "cat <&- a.txt *",
+        "nl <&- a.txt *",
+        "cat <&- -n a.txt *",
+        "cat 0<&- a.txt *",
+        "cat 2>&- a.txt *",
+        "cat {fd}<&- a.txt *",
+        "cat a.txt <&- a.txt * 2>&- a.txt",
+        "cat <&- a.txt * | wc -l",
+        "bash -c 'cat <&- a.txt *'",
+        "grep 2>&- SECRET a.txt notes",
         # Two nested scripts whose commands have the same byte offsets.
         "bash -c 'grep -r SECRET s'; bash -c 'cat aaaaaaaaaaaa < /dev/null -l'",
     ],
@@ -56,3 +67,22 @@ def test_plain_redirects_and_heredocs_stay_approved(
 
     assert _find_secret_path_in_cmd(command, tmp_path) is None
     assert is_allowlisted(command, cwd=tmp_path)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat <&- a.txt *",
+        "cat 2>&- a.txt *",
+        # The pattern is not a file, whatever is glued to the redirect.
+        "grep 2>&- prod.env a.txt b.txt",
+        "echo 'cat <&- a.txt' prod.env",
+    ],
+)
+def test_closed_descriptors_do_not_refuse_plain_files(
+    tmp_path: Path, command: str
+) -> None:
+    (tmp_path / "a.txt").write_text("plain\n", encoding="utf-8")
+    (tmp_path / "b.txt").write_text("also plain\n", encoding="utf-8")
+
+    assert _find_secret_path_in_cmd(command, tmp_path) is None

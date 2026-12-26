@@ -577,6 +577,38 @@ def _expand_grep_patterns(grep: _Grep) -> list[str]:
     return extra_files
 
 
+# The descriptor glued to the front of a redirect: `2>&-`, `{fd}<&-`.
+_GLUED_DESCRIPTOR = re.compile(rb"(?<![^\s;|&()<>`])(?:\d+|\{\w+\})\Z")
+
+
+def _parse_without_closes(source: bytes) -> Any:
+    """Parse `source` with every `<&-` and `>&-` blanked out.
+
+    Closing a descriptor takes no operand, but tree-sitter reads one word after
+    it as a destination and drops the rest from the command, as an ERROR node or
+    as a command of its own (`cat <&- a.txt *`). Blanks of equal length leave
+    those words as ordinary arguments and keep every byte offset.
+    """
+    from ._bash_parse import _parse_bash
+
+    while True:
+        root = _parse_bash(source)
+        blanked = bytearray(source)
+        pending = [root]
+        while pending:
+            node = pending.pop()
+            pending.extend(node.children)
+            if node.type not in {"<&-", ">&-"} or node.start_byte == node.end_byte:
+                continue
+            glued = _GLUED_DESCRIPTOR.search(source[: node.start_byte])
+            start = glued.start() if glued else node.start_byte
+            blanked[start : node.end_byte] = b" " * (node.end_byte - start)
+        # An unread part of the script can hold another one, so parse again.
+        if blanked == source:
+            return root
+        source = bytes(blanked)
+
+
 def _stdin_redirect_raws(redirects: list[object]) -> list[str]:
     """Return raw stdin file-redirect destinations for a command's redirects."""
     raws: list[str] = []
@@ -1052,7 +1084,6 @@ def find_secret_reach(
     workspace: Path | None = None,
 ) -> str | None:
     """Find a literal reader's direct, glob or shallow recursive secret operand."""
-    from ._bash_parse import _parse_bash
 
     def anchor(path: str) -> str:
         # Shell sessions can have a cwd distinct from the server process. Anchor
@@ -1062,7 +1093,7 @@ def find_secret_reach(
     # Each script brings its own redirect table: byte offsets start at 0 in every
     # parsed tree, so a shared one would hand a command another script's redirects.
     pending: list[tuple[Any, dict[tuple[int, int, str], list[object]]]] = [
-        (_parse_bash(command.encode()), {})
+        (_parse_without_closes(command.encode()), {})
     ]
     while pending:
         node, redirected = pending.pop()
@@ -1102,7 +1133,7 @@ def find_secret_reach(
             # `bash -c 'cat .env'`: the script is judged like the outer command.
             # Each nested script is shorter than its parent, so this ends.
             if script := _command_string(words[1:], wrapper=name):
-                pending.append((_parse_bash(script.encode()), {}))
+                pending.append((_parse_without_closes(script.encode()), {}))
             continue
         if name not in _READERS:
             continue
