@@ -261,3 +261,42 @@ def test_pair_command_shows_a_code_that_pairs(data_dir):
     assert devices.redeem_pairing_code(code, "Phone") is not None
     listed = CliRunner().invoke(main, ["devices"])
     assert "Phone" in listed.output
+
+
+def test_name_loses_control_characters(data_dir):
+    code, _ = devices.create_pairing_code()
+    devices.redeem_pairing_code(code, "Pho\x1b[31mne\n")
+    assert [d["name"] for d in devices.list_devices()] == ["Pho[31mne"]
+
+
+def test_cookie_is_refused_when_the_device_vanished_mid_request(client, monkeypatch):
+    _, response = _pair(client)
+    key = {"Authorization": f"Bearer {response.get_json()['key']}"}
+    monkeypatch.setattr(devices, "get_device", lambda _id: None)
+    assert client.post("/api/v2/auth/cookie", headers=key).status_code == 401
+
+
+def test_preview_tunnel_ends_when_its_device_is_removed(data_dir):
+    import socket
+    import threading
+
+    from gptme.server.preview_proxy_api import _pump_bidirectional
+
+    code, _ = devices.create_pairing_code()
+    device_id, _key = devices.redeem_pairing_code(code) or ("", "")
+    client_a, client_b = socket.socketpair()
+    target_a, target_b = socket.socketpair()
+    with client_a, client_b, target_a, target_b:
+        done = threading.Event()
+
+        def run():
+            _pump_bidirectional(client_b, target_a, device_id)
+            done.set()
+
+        threading.Thread(target=run, daemon=True).start()
+        client_a.sendall(b"hello")
+        assert target_b.recv(5) == b"hello"
+        assert not done.wait(0.3)  # open while the device is paired
+
+        devices.remove_device(device_id)
+        assert done.wait(5)

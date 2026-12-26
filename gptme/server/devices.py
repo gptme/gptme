@@ -191,7 +191,9 @@ def redeem_pairing_code(code: str, name: str = "") -> tuple[str, str] | None:
         data["devices"].append(
             {
                 "id": device_id,
-                "name": (name or "").strip()[:60] or "Unnamed device",
+                # Typed by the device, printed in terminals: no control characters.
+                "name": "".join(c for c in (name or "") if c.isprintable()).strip()[:60]
+                or "Unnamed device",
                 "key_hash": _hash(key),
                 "created": now,
                 "last_seen": now,

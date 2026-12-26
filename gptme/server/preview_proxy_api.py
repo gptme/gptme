@@ -95,6 +95,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 from .auth import require_auth, validate_websocket_origin
+from .devices import get_device
 
 logger = logging.getLogger(__name__)
 
@@ -614,17 +615,24 @@ def _read_handshake_response(target_sock: socket.socket) -> bytes | None:
     return b"\r\n".join(kept) + b"\r\n\r\n" + data[end.end() :]
 
 
-def _pump_bidirectional(client_sock: socket.socket, target_sock: socket.socket) -> None:
+def _pump_bidirectional(
+    client_sock: socket.socket,
+    target_sock: socket.socket,
+    device_id: str | None = None,
+) -> None:
     """Forward bytes between *client_sock* and *target_sock* until both close.
 
     Spawns two daemon threads (one per direction) and blocks until both
     finish.  Each thread shuts down the write half of the opposite socket
-    when the source side closes, which propagates EOF correctly.
+    when the source side closes, which propagates EOF correctly. A tunnel opened
+    by a paired device ends within a second of that device being removed.
     """
 
     def _pump(src: socket.socket, dst: socket.socket, label: str) -> None:
         try:
             while True:
+                if device_id and get_device(device_id) is None:
+                    break
                 # Use select with a short timeout so we can notice if the
                 # other thread already closed dst.
                 ready, _, _ = select.select([src], [], [src], 1.0)
@@ -711,7 +719,7 @@ def _websocket_tunnel(
             client_sock.sendall(handshake)
         except OSError:
             return flask.Response(status=101)  # the client is gone
-        _pump_bidirectional(client_sock, target_sock)
+        _pump_bidirectional(client_sock, target_sock, flask.g.get("device_id"))
 
     # The socket is already closed; the WSGI layer must not write any body.
     # Returning a minimal 101 response satisfies Flask's response contract even
