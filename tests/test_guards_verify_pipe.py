@@ -372,6 +372,8 @@ def test_allows(command: str) -> None:
         "./run-tests | tail -1; git push; [[ -f x ]] && echo y",
         "time ls; ./run-tests | tail -1; git push",
         "time ./run-tests | tail -1 && git push",
+        "{ ./run-tests | cat; } && git push",
+        "{ ./run-tests | cat; }; git push",
         "set -euo pipefail; if pytest | tail; then echo ok; fi; git push",
         "trap 'set +o pipefail' DEBUG; set -o pipefail; pytest | cat && git push",
         "D=$(pwd); pytest | tail && git commit -m 'Document PIPESTATUS'",
@@ -449,6 +451,10 @@ def test_unsupported_syntax_without_a_masking_pipe_is_out_of_scope(
         # No known check is piped, so the unread syntax hides nothing likely.
         "ls | grep sh && git push",
         "pip list | grep bash; git push",
+        # A package named like a check is shown, not run.
+        "D=$(pwd); pip show pytest | head; git push",
+        "D=$(pwd); python -m pip show pytest | head -3; git push",
+        "D=$(pwd); uv pip install ruff | tail -1; git push",
         "grep -rn eval src | head -5 && git commit -m x",
         'B=$(git branch --show-current); git log | head -3; git push origin "$B"',
         "for f in a b; do wc -l $f | cut -d' ' -f1; done; git push",

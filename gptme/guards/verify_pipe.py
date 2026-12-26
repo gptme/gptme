@@ -313,6 +313,10 @@ _KNOWN_CHECKS = frozenset(
 _CHECK_RUNNERS = frozenset(
     {"make", "just", "npm", "pnpm", "yarn", "bun", "deno", "cargo", "go"}
 )
+# Commands that only show or install a package: `pip show pytest` names a check.
+_PACKAGE_COMMANDS = frozenset(
+    {"pip", "pip3", "apt", "apt-get", "dpkg", "brew", "which", "whereis", "type"}
+)
 _CHECK_TARGET_RE = re.compile(
     r"(?:test|lint|typecheck|check|ci|clippy|nextest|vet|build)(?:[-_:]\S*)?"
 )
@@ -355,6 +359,8 @@ def _runs_known_check(text: str) -> bool:
         runner = False
         for word in words:
             name = word.rstrip(")")
+            if name in _PACKAGE_COMMANDS:
+                break  # `python -m pip show pytest` runs no check
             if name in _KNOWN_CHECKS or (runner and _CHECK_TARGET_RE.fullmatch(name)):
                 return True
             runner = runner or name in _CHECK_RUNNERS
@@ -699,9 +705,10 @@ def evaluate(command: str) -> str | None:
             return UNSUPPORTED_REASON
         masked = _masked(pipelines, _pipefail_before(pipelines))
         if masked:
-            # `time` and `[[` change nothing about the commands around them.
+            # `time`, `[[` and a `{ ...; }` group change nothing about the
+            # commands around them.
             if all(
-                stage[0].value in {"time", "[["}
+                stage[0].value in {"time", "[[", "{", "}"}
                 or stage[0].value in {"echo", "printf", "ls"}
                 for stage in outside.values()
             ):
