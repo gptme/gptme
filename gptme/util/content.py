@@ -9,7 +9,8 @@ def is_shell_shortcut(content: str) -> bool:
     return (
         content.startswith("!")
         and not content.startswith(("!!", "!["))
-        and len(content[1:].strip().splitlines()) == 1
+        and bool(content[1:].strip())
+        and len(content.strip().splitlines()) == 1
     )
 
 

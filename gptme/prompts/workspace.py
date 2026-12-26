@@ -1372,13 +1372,18 @@ def _dir_has_entries(path: Path) -> bool:
         return False
 
 
-def _loaded_lessons(workspace: Path, name: str) -> "list[Lesson]":
-    """What the lesson index loads from one directory of *workspace*."""
+def _loaded_lessons(workspace: Path) -> "dict[Path, Lesson]":
+    """The lessons and skills a session in *workspace* loads, by relative path."""
     from ..lessons.index import LessonIndex
     from ..util.workspace import current_workspace, workspace_scope
 
     with workspace_scope(workspace):
-        return LessonIndex([current_workspace() / name]).lessons
+        root = current_workspace()
+        return {
+            lesson.path.relative_to(root): lesson
+            for lesson in LessonIndex().lessons
+            if lesson.path.is_relative_to(root)
+        }
 
 
 def format_other_agent_files_notice(
@@ -1402,21 +1407,28 @@ def format_other_agent_files_notice(
             (used if inside(filename) else skipped).append(filename)
     via_lessons = used if lessons_loaded else skipped
 
-    # Ask the index: it leaves out templates, hidden directories and links out
-    # of the workspace, and the line must not claim a file that never loads.
-    if _dir_has_entries(workspace / ".cursor/rules"):
-        # Manual rules (neither alwaysApply nor globs) are only listed by path.
+    # Ask the index: it leaves out templates, hidden directories, links out of
+    # the workspace and skills the user has under the same name. The line must
+    # not claim a file that never loads.
+    lesson_dirs = [
+        name
+        for name in (".cursor/rules", ".claude/skills", ".agents/skills")
+        if _dir_has_entries(workspace / name)
+    ]
+    lessons = _loaded_lessons(workspace) if lesson_dirs else {}
+    for name in lesson_dirs:
         loaded = any(
-            rule.path.suffix == ".mdc"
-            and (rule.metadata.always_apply or rule.metadata.globs)
-            for rule in _loaded_lessons(workspace, ".cursor")
+            path.is_relative_to(name)
+            # Manual Cursor rules (neither alwaysApply nor globs) are only
+            # listed by path.
+            and (
+                name != ".cursor/rules"
+                or lesson.metadata.always_apply
+                or lesson.metadata.globs
+            )
+            for path, lesson in lessons.items()
         )
-        (via_lessons if loaded else skipped).append(".cursor/rules")
-
-    for skills_rel in (".claude/skills", ".agents/skills"):
-        if _dir_has_entries(workspace / skills_rel):
-            loaded = bool(_loaded_lessons(workspace, skills_rel))
-            (via_lessons if loaded else skipped).append(skills_rel)
+        (via_lessons if loaded else skipped).append(name)
 
     skipped.extend(
         rel_file

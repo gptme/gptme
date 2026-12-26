@@ -173,6 +173,21 @@ class TestOtherAgentFilesNotice:
             "Agent files: using .claude/skills"
         )
 
+    def test_a_skill_the_user_has_too_is_not_used(self, tmp_path: Path, monkeypatch):
+        """The user's own copy wins, so the project's is not what loads."""
+        home, proj = tmp_path / "home", tmp_path / "proj"
+        for base in (home, proj):
+            skill = base / ".claude" / "skills" / "demo" / "SKILL.md"
+            skill.parent.mkdir(parents=True)
+            skill.write_text(
+                "---\nname: demo\ndescription: d\n---\n# demo\n", encoding="utf-8"
+            )
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        monkeypatch.setattr(Path, "home", lambda: home)
+        assert format_other_agent_files_notice(proj) == (
+            "Agent files: not loaded: .claude/skills"
+        )
+
 
 class TestProjectSkillsDiscovery:
     def test_discovers_project_claude_and_agents_skills(
@@ -254,6 +269,7 @@ class TestBangShellShortcut:
             ("![shot](a.png) what is wrong here?", False),
             ("hello!", False),
             ("!ls\n", True),
+            ("!\necho hello", False),
             ("! look at this log:\nERROR foo\nrm build/cache", False),
         ],
     )
@@ -286,7 +302,12 @@ class TestBangShellShortcut:
         assert isinstance(msg, Message)
         assert msg.content == command
 
-    def test_bang_runs_exact_shell_command(self, tmp_path: Path):
+    @pytest.mark.parametrize(
+        "command",
+        ["echo hi > made.txt", "printf '%s' hello\\ "],
+        ids=["plain", "space"],
+    )
+    def test_bang_runs_exact_shell_command(self, tmp_path: Path, command: str):
         manager = MagicMock()
         manager.log = []
         manager.workspace = tmp_path
@@ -304,12 +325,12 @@ class TestBangShellShortcut:
                 new_callable=lambda: property(lambda self: True),
             ),
         ):
-            msgs = list(handle_cmd("!echo hi > made.txt", manager, from_user=True))
+            msgs = list(handle_cmd(f"!{command}\n", manager, from_user=True))
 
         assert len(msgs) == 1
         # Kept for the model, but it must not answer before the user speaks.
         assert (msgs[0].metadata or {}).get("command_output") is True
-        assert captured == [("shell", "echo hi > made.txt", True)]
+        assert captured == [("shell", command, True)]
 
 
 class TestOtherAgentFilesSecurity:

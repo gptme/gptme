@@ -358,7 +358,8 @@ def handle_cmd(
     from ..util.content import is_shell_shortcut  # fmt: skip
 
     if from_user and is_shell_shortcut(cmd):
-        shell_cmd = cmd[1:].strip()
+        # A trailing space can be escaped, so only line ends are dropped there
+        shell_cmd = cmd[1:].lstrip().rstrip("\r\n")
         logger.debug(f"Executing shell shortcut: {shell_cmd}")
         # Unlike /shell, the model sees the output but waits for the user to speak.
         for msg in _run_cmd(
