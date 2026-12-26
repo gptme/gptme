@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextvars
 import os
 import threading
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
@@ -58,6 +59,7 @@ from gptme.tools.mcp_adapter import (
     _workspace_clients,
     close_mcp_clients,
     create_mcp_tools,
+    get_mcp_clients,
     get_mcp_elicitation_status,
     list_mcp_resources,
     list_mcp_roots,
@@ -567,6 +569,78 @@ def test_server_loaded_in_another_project_does_not_start_our_disabled_one(
     names = {spec.name for spec in _enter(ws_b)}
     assert names == {"revokable_proj_mcp.ping"}
     assert len(clients) == 2  # ws_a's loaded server and ws_b's enabled one
+
+
+def test_listing_gives_each_project_its_own_client(two_workspaces):
+    """The `@server` hint must not show another project's tools."""
+    ws_a, ws_b, clients = two_workspaces
+    set_config(Config.from_workspace(ws_a))
+    set_discovery_workspace(ws_a)
+    assert "Successfully loaded" in load_mcp_server("revokable_proj_mcp")
+    assert get_mcp_clients()["revokable_proj_mcp"] is clients[0]
+    _enter(ws_b)
+    assert get_mcp_clients()["revokable_proj_mcp"] is clients[1]
+
+
+def test_user_server_does_not_borrow_another_projects_loaded_one(two_workspaces):
+    """ws_a loads a project server; a session without a project has its own."""
+    ws_a, _ws_b, clients = two_workspaces
+    config_a = Config.from_workspace(ws_a)
+    set_config(config_a)
+    set_discovery_workspace(ws_a)
+    name = "revokable_proj_mcp"
+    assert "Successfully loaded" in load_mcp_server(name)
+
+    user_config = Config()
+    user_config.user = replace(
+        user_config.user,
+        mcp=MCPConfig(enabled=True, servers=[MCPServerConfig(name=name, command="x")]),
+    )
+    set_config(user_config)
+    set_discovery_workspace(None)
+    assert "served-by-1" in _ping(create_mcp_tools(user_config))
+    assert _get_mcp_client(name, session=True) is clients[1]
+
+    set_config(config_a)
+    set_discovery_workspace(ws_a)
+    assert _get_mcp_client(name, session=True) is clients[0]
+
+
+def test_revoked_server_is_closed_without_a_chat_config(
+    two_workspaces, monkeypatch: pytest.MonkeyPatch
+):
+    ws_a, _ws_b, clients = two_workspaces
+    _enter(ws_a)
+    config = Config()
+    assert config.project is None
+    assert config.chat is None
+    set_config(config)
+    set_discovery_workspace(None)
+    monkeypatch.chdir(ws_a)
+    create_mcp_tools(config)
+    clients[0].close.assert_called_once()
+
+
+def test_unload_closes_the_client_the_session_sees(two_workspaces):
+    """A project client hidden by this chat is not what `/mcp unload` was asked for."""
+    ws_a, _ws_b, clients = two_workspaces
+    _enter(ws_a)
+    name = "revokable_proj_mcp"
+    shared = MagicMock()
+    _mcp_clients[name] = shared
+    config = Config.from_workspace(ws_a)
+    config.chat = ChatConfig(
+        workspace=ws_a,
+        mcp=MCPConfig(
+            enabled=True,
+            servers=[MCPServerConfig(name=name, command="x", enabled=False)],
+        ),
+    )
+    set_config(config)
+    assert _get_mcp_client(name, session=True) is shared
+    assert "Successfully unloaded" in unload_mcp_server(name)
+    shared.close.assert_called_once()
+    clients[0].close.assert_not_called()
 
 
 def test_session_lookup_does_not_return_a_client_published_during_the_owner_check(

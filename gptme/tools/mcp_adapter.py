@@ -31,6 +31,7 @@ from ._mcp_project_scope import (
     _workspace_clients,
     config_registry,
     live_client_reusable,
+    owns_loaded_server,
     project_server_visible,
     publish_lock,
     record_project_mcp_server,
@@ -97,12 +98,15 @@ def _get_registry() -> MCPRegistry:
 def get_mcp_clients() -> dict[str, MCPClient]:
     """Get the active session's MCP clients (pre-configured and dynamic).
 
-    Returns a merged view keyed by server name, without the servers another
-    workspace's project config started. The hook layer uses this instead of
-    importing private module-level dicts directly.
+    Keyed by server name; each is the client a lookup of that name would give this
+    session, so another workspace's servers are left out. The hook layer uses this
+    instead of importing private module-level dicts directly.
     """
     own: dict[str, MCPClient] = session_registry(get_config()) or {}
-    return {**_mcp_clients, **own, **_dynamic_servers}
+    clients = {
+        n: _session_client(n) for n in {**_mcp_clients, **own, **_dynamic_servers}
+    }
+    return {n: found[1] for n, found in clients.items() if found is not None}
 
 
 def clear_mcp_clients() -> None:
@@ -145,21 +149,29 @@ def _get_mcp_client(server_name: str, *, session: bool = False) -> MCPClient | N
     config (for example after trust revocation or from another workspace).
     """
     if session:
-        from ..mcp.imports import load_workspace  # lazy: gptme.mcp imports the SDK
-
-        # One lock around choosing the registry, the owner check and the lookup:
-        # another workspace may publish the same name in between.
-        with publish_lock:
-            own = session_registry(get_config())
-            if own and (client := registry_client(own, server_name, _dynamic_servers)):
-                return client
-            clients = _mcp_clients
-            if server_name not in clients:
-                if load_workspace.refuse(server_name):
-                    return None
-                clients = _dynamic_servers
-            return registry_client(clients, server_name, _dynamic_servers)
+        found = _session_client(server_name)
+        return found[1] if found is not None else None
     return _registry_of(server_name).get(server_name)
+
+
+def _session_client(server_name: str) -> tuple[dict[str, MCPClient], MCPClient] | None:
+    """The client the active session may use for a name, and the registry it is in."""
+    from ..mcp.imports import load_workspace  # lazy: gptme.mcp imports the SDK
+
+    # One lock around choosing the registry, the owner check and the lookup:
+    # another workspace may publish the same name in between.
+    with publish_lock:
+        own = session_registry(get_config())
+        if own and (client := registry_client(own, server_name, _dynamic_servers)):
+            return own, client
+        clients = _mcp_clients
+        # A server this project loaded itself comes before a shared one.
+        if server_name not in clients or owns_loaded_server(server_name):
+            if load_workspace.refuse(server_name):
+                return None
+            clients = _dynamic_servers
+        client = registry_client(clients, server_name, _dynamic_servers)
+        return (clients, client) if client is not None else None
 
 
 def _registry_of(server_name: str) -> dict[str, MCPClient]:
@@ -524,10 +536,7 @@ def create_mcp_tools(
         loaded = (
             clients is None
             and server_config.name in _dynamic_servers
-            and (
-                client_registry is _mcp_clients
-                or project_server_visible(server_config.name)
-            )
+            and project_server_visible(server_config.name)
         )
         # A disabled server stays configured (so `/mcp load` can start it on
         # demand) but must not connect at startup. Explicitly supplied servers
@@ -1350,9 +1359,9 @@ def unload_mcp_server(name: str) -> str:
         in separate copied contexts (including server tool-execution threads)
         cannot rely on load/unload changes propagating between those contexts.
     """
-    if _get_mcp_client(name, session=True) is None:
+    if (found := _session_client(name)) is None:
         return f"Server '{name}' is not loaded."
-    return _unload_mcp_server(name, _registry_of(name))
+    return _unload_mcp_server(name, found[0])
 
 
 def _unload_mcp_server(
@@ -1719,11 +1728,7 @@ def list_mcp_roots(server_name: str | None = None) -> str:
         )
         return "\n".join(output)
     # List roots for all loaded servers
-    all_clients = {
-        n: client
-        for n in get_mcp_clients()
-        if (client := _get_mcp_client(n, session=True))
-    }
+    all_clients = get_mcp_clients()
     if not all_clients:
         return "No MCP servers loaded."
 
@@ -1976,11 +1981,7 @@ def get_mcp_elicitation_status(server_name: str | None = None) -> str:
         status = "✅ Enabled" if enabled else "❌ Disabled"
         return f"Elicitation for '{server_name}': {status}"
     # Show status for this workspace's loaded servers
-    all_clients = {
-        n: client
-        for n in get_mcp_clients()
-        if (client := _get_mcp_client(n, session=True))
-    }
+    all_clients = get_mcp_clients()
     if not all_clients:
         return "No MCP servers loaded."
 

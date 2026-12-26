@@ -94,11 +94,14 @@ def take_dropped_clients(config: Config) -> list[Any]:
     closes them. Only the project layer counts: another conversation in the same
     workspace may still use a server this one has disabled.
     """
-    workspace = _project_workspace(config) or (
-        config.chat.workspace if config.chat is not None else None
-    )
+    if not _workspace_clients:
+        return []
+    from ..mcp.imports import _session_workspace  # lazy: gptme.mcp imports the SDK
+
+    # Once trust is revoked, the config may no longer name a project workspace.
+    workspace = _project_workspace(config) or _session_workspace(config)
     with publish_lock:
-        clients = _workspace_clients.get(_resolved(workspace)) if workspace else None
+        clients = _workspace_clients.get(_resolved(workspace))
         if clients is None:
             return []
         dropped = [name for name in clients if not _project_enables(config, name)]
@@ -218,6 +221,11 @@ def project_server_visible(server_name: str) -> bool:
     return server_name not in _project_mcp_servers or _is_project_mcp_server_authorized(
         server_name
     )
+
+
+def owns_loaded_server(server_name: str) -> bool:
+    """True if the active session's own project loaded this server by hand."""
+    return server_name in _project_mcp_servers and project_server_visible(server_name)
 
 
 def registry_client(
