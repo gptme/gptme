@@ -293,9 +293,12 @@ def test_unreadable_tty_stdin_does_not_prompt(tmp_path, monkeypatch, caplog):
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(sys.stdin, "readable", lambda: False)
     prompted: list[int] = []
-    monkeypatch.setattr(
-        trust_mod, "_prompt_user", lambda *a, **k: prompted.append(1) or False
-    )
+
+    def fake_prompt(*_args: object, **_kwargs: object) -> bool:
+        prompted.append(1)
+        return False
+
+    monkeypatch.setattr(trust_mod, "_prompt_user", fake_prompt)
 
     with caplog.at_level("WARNING", logger="gptme.config.trust"):
         result = check_project_shell_trust("cmd", [], tmp_path, interactive=True)
