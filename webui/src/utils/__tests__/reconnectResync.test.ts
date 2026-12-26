@@ -840,6 +840,29 @@ describe('mergeReconnectSnapshot', () => {
       expect(log[1]._status).toBe('failed');
     });
 
+    it('a new reply with the same words as a recorded one still answers the step', () => {
+      const staleStep: Message = {
+        ...lostStep,
+        _retry: {
+          ...lostStep._retry!,
+          continuation: [
+            { role: 'assistant', content: 'Let me check.', timestamp: '2026-11-24T10:00:05Z' },
+          ],
+        },
+      };
+      const { log } = mergeReconnectSnapshot(
+        [user, staleStep],
+        [
+          user,
+          savedPrompt,
+          { role: 'assistant', content: 'Let me check.', timestamp: '2026-11-24T10:00:05Z' },
+          { role: 'assistant', content: 'Let me check.', timestamp: '2026-11-24T10:00:09Z' },
+        ],
+        opts
+      );
+      expect(log[1]._status).not.toBe('failed');
+    });
+
     it('keeps a real mid-turn error even when an assistant reply follows', () => {
       const { log } = mergeReconnectSnapshot(
         [user, midTurnError],

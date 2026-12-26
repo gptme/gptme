@@ -504,6 +504,8 @@ export function useConversation(conversationId: string, serverId?: string) {
               setGenerationRetry(conversationId, null);
               const lastMessage$ = streamingMessage();
               if (lastMessage$?.role?.get() === 'assistant') {
+                if (token && !lastMessage$.content.peek())
+                  clearUnconfirmedStepFailure(conversationId);
                 lastMessage$.content.set((prev) => prev + token);
               } else {
                 console.warn(
@@ -677,9 +679,7 @@ export function useConversation(conversationId: string, serverId?: string) {
                 return;
               }
               addMessage(conversationId, message);
-              if (message.role === 'assistant') {
-                clearUnconfirmedStepFailure(conversationId);
-              }
+              if (message.role === 'assistant') clearUnconfirmedStepFailure(conversationId);
             },
             onToolPending: (toolId, tooluse, auto_confirm) => {
               stopUnsettledRef.current = false;
@@ -824,6 +824,7 @@ export function useConversation(conversationId: string, serverId?: string) {
               } else {
                 markLastReplyInterrupted(conversation$?.data.log);
               }
+              clearUnconfirmedStepFailure(conversationId);
             },
             onError: (error) => {
               console.error('[useConversation] Error:', error);
