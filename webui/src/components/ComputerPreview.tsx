@@ -42,27 +42,43 @@ export function buildVncUrl(baseUrl: string, previewPath = `/preview/${VNC_PORT}
 /** The noVNC iframe. Asks for a ticket first; an older server has none to give. */
 function VncFrame({ baseUrl, authHeader }: { baseUrl: string; authHeader?: string | null }) {
   const [src, setSrc] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
     const open = async () => {
-      let path: string | undefined;
+      setSrc(null);
+      setError(null);
       try {
         const resp = await fetch(`${baseUrl}/api/v2/preview/${VNC_PORT}/ticket`, {
           method: 'POST',
           headers: authHeader ? { Authorization: authHeader } : undefined,
           signal: controller.signal,
         });
-        if (resp.ok) path = (await resp.json()).path;
-      } catch {
-        // Fall through to the address without a ticket.
+        const noTickets = resp.status === 404 || resp.status === 405;
+        if (!resp.ok && !noTickets) throw new Error(`HTTP ${resp.status}`);
+        const path = resp.ok ? (await resp.json()).path : undefined;
+        if (!controller.signal.aborted) setSrc(buildVncUrl(baseUrl, path));
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        setError(err instanceof Error ? err.message : 'Request failed');
       }
-      if (!controller.signal.aborted) setSrc(buildVncUrl(baseUrl, path));
     };
     void open();
     return () => controller.abort();
-  }, [baseUrl, authHeader]);
+  }, [baseUrl, authHeader, attempt]);
 
+  if (error) {
+    return (
+      <div className="p-4 text-center text-sm" role="alert">
+        <p className="mb-3 text-muted-foreground">Could not open the VNC viewer: {error}</p>
+        <Button variant="outline" size="sm" onClick={() => setAttempt((n) => n + 1)}>
+          Try again
+        </Button>
+      </div>
+    );
+  }
   if (!src) return <p className="p-2 text-xs text-muted-foreground">Connecting to desktop…</p>;
   return (
     <iframe

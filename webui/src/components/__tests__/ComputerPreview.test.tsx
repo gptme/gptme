@@ -56,6 +56,9 @@ function mockFetch(screenshotStatus: 200 | 503 = 200, backendAvailable = true) {
         json: () => Promise.resolve({ error: 'Screenshot backend unavailable' }),
       });
     }
+    if (url.endsWith('/ticket')) {
+      return Promise.resolve({ ok: false, status: 404 }); // a server without tickets
+    }
     return Promise.resolve({
       ok: true,
       status: 200,
@@ -260,6 +263,31 @@ describe('ComputerPreview', () => {
     expect(src.searchParams.get('path')).toBe(
       'api/v1/instances/abc/preview/6080/~ticket/T1/websockify'
     );
+  });
+
+  it('says why noVNC cannot open, and tries again', async () => {
+    const user = userEvent.setup();
+    mockFetch(200);
+    const other = global.fetch;
+    let status = 401;
+    global.fetch = jest.fn().mockImplementation((url: string) =>
+      url.endsWith('/ticket')
+        ? Promise.resolve({
+            ok: status === 200,
+            status,
+            json: () => Promise.resolve({ path: '/preview/6080/~ticket/T2/' }),
+          })
+        : other(url)
+    );
+    render(<ComputerPreview />);
+    await user.click(screen.getByTitle(/vnc viewer/i));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('HTTP 401');
+    expect(screen.queryByTitle('VNC Viewer')).not.toBeInTheDocument();
+
+    status = 200;
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    expect((await screen.findByTitle('VNC Viewer')).getAttribute('src')).toContain('~ticket/T2/');
   });
 
   it('buildVncUrl points noVNC WebSocket at the proxied prefix', () => {
