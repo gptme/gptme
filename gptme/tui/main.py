@@ -550,6 +550,7 @@ def main(
         # The TUI renders streamed output; never inherit a saved --no-stream.
         stream=True,
         interactive=True,
+        workspace_explicit=bool(workspace),
     )
     assert config.chat and config.chat.tool_format
 

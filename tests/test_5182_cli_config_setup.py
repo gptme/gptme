@@ -464,6 +464,38 @@ def test_cli_resume_workspace_flag(
     assert (logs / "conv/workspace").resolve() == expected
 
 
+@pytest.mark.parametrize("explicit", [False, True])
+def test_tui_resume_workspace_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, explicit: bool
+) -> None:
+    """`gptme-tui -r conv -w .` moves the conversation, as `gptme` does."""
+    pytest.importorskip("textual")
+    from gptme.tui import main as tui_main
+    from gptme.tui.app import GptmeApp
+
+    ws_a, ws_b = tmp_path / "a", tmp_path / "b"
+    ws_a.mkdir()
+    ws_b.mkdir()
+    logs = tmp_path / "logs"
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(logs))
+    os.chdir(ws_a)
+    setup_config_from_cli(workspace=ws_a, logdir=logs / "conv", model="openai/gpt-4o")
+    (logs / "conv/conversation.jsonl").write_text('{"role":"user","content":"hello"}\n')
+    os.chdir(ws_b)
+
+    monkeypatch.setattr(tui_main, "init", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tui_main, "init_logging", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tui_main, "set_output_format", lambda *args: None)
+    monkeypatch.setattr(tui_main, "_finish_session", lambda *args: None)
+    monkeypatch.setattr(GptmeApp, "run", lambda self, **kwargs: None)
+    result = CliRunner().invoke(
+        tui_main.main, ["--resume", "conv", *(["-w", "."] if explicit else [])]
+    )
+    assert result.exit_code == 0, result.output
+    expected = (ws_b if explicit else ws_a).resolve()
+    assert ChatConfig.from_logdir(logs / "conv").workspace.resolve() == expected
+
+
 def test_resume_honours_explicit_workspace_equal_to_cwd(tmp_path):
     ws_a = tmp_path / "a"
     ws_b = tmp_path / "b"
