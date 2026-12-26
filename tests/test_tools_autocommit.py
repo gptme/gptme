@@ -207,6 +207,23 @@ class TestAutocommit:
             "HEAD",
         ]
 
+    # The right quote's UTF-8 form contains 0x9d, which cp1252 cannot decode at all.
+    @pytest.mark.parametrize("line", ["café — fix", "a “quoted” word", "修复 🐛"])
+    def test_git_output_is_read_as_utf8(self, line: str):
+        """Git prints file contents as they are, whatever the machine locale is."""
+
+        def run(cmd, **kwargs):
+            # Decode like a pipe on a Windows install whose locale is cp1252.
+            stdout = f"+{line}\n".encode().decode(
+                kwargs.get("encoding") or "cp1252", kwargs.get("errors") or "strict"
+            )
+            return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+
+        with patch("gptme.tools.autocommit.subprocess.run", side_effect=run):
+            result = autocommit()
+
+        assert f"```git diff HEAD\n+{line}\n" in result.content
+
 
 # ── handle_commit_command() ──────────────────────────────────────────────
 
