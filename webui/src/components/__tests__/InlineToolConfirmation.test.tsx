@@ -30,6 +30,7 @@ function renderConfirmation({
   onSkip = jest.fn().mockResolvedValue(undefined),
   onAuto = jest.fn().mockResolvedValue(undefined),
   onAcceptSession,
+  onRemember,
 }: {
   pendingTool?: PendingTool | null;
   onConfirm?: jest.Mock;
@@ -37,6 +38,7 @@ function renderConfirmation({
   onSkip?: jest.Mock;
   onAuto?: jest.Mock;
   onAcceptSession?: jest.Mock;
+  onRemember?: jest.Mock;
 } = {}) {
   const pendingTool$ = observable<PendingTool | null>(pendingTool);
   const executingTool$ = observable<ExecutingTool | null>(null);
@@ -49,6 +51,7 @@ function renderConfirmation({
       onSkip={onSkip}
       onAuto={onAuto}
       onAcceptSession={onAcceptSession}
+      onRemember={onRemember}
     />
   );
   return { pendingTool$, executingTool$, onConfirm, onEdit, onSkip, onAuto };
@@ -884,5 +887,37 @@ describe('InlineToolConfirmation — focus after an answer', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe("InlineToolConfirmation — don't ask again", () => {
+  const button = () => screen.queryByRole('button', { name: /don't ask again for `pytest` here/i });
+
+  it('keeps the answer for this very call, once', async () => {
+    const onRemember = jest.fn().mockResolvedValue(undefined);
+    const { onConfirm } = renderConfirmation({
+      onRemember,
+      pendingTool: makePendingTool({ content: 'pytest -q', remember: '`pytest`' }),
+    });
+    fireEvent.click(button()!);
+    fireEvent.click(button()!);
+    await waitFor(() => expect(onRemember).toHaveBeenCalledWith('tool-1', '`pytest`'));
+    expect(onRemember).toHaveBeenCalledTimes(1);
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it('is not shown when the server does not offer it', () => {
+    renderConfirmation({ onRemember: jest.fn() });
+    expect(button()).toBeNull();
+  });
+
+  it('lets the user answer again when it could not be kept', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    renderConfirmation({
+      onRemember: jest.fn().mockRejectedValue(new Error('409')),
+      pendingTool: makePendingTool({ remember: '`pytest`' }),
+    });
+    fireEvent.click(button()!);
+    await waitFor(() => expect(button()).toBeEnabled());
   });
 });

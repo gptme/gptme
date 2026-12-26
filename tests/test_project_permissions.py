@@ -463,3 +463,42 @@ def test_server_follows_the_same_answers(ws):
     listing = assess_tool_risk(ToolUse("shell", [], "ls -R"), ws)
     assert listing is not None and listing.risk_class == "read-only"
     assert assess_tool_risk(ToolUse("shell", [], "ls -RL"), ws) is None
+
+
+def test_web_keeps_only_what_was_shown_lists_and_removes_it(ws, monkeypatch):
+    pytest.importorskip("flask")
+    from gptme.server import create_app
+    from gptme.server.session_models import SessionManager, ToolExecution
+
+    monkeypatch.setenv("GPTME_SERVER_TOKEN", "test-token")
+    call = ToolExecution("t1", ToolUse("shell", [], "pytest -q"), workspace=ws)
+    assert call.to_pending_dict()["tooluse"]["remember"] == "`pytest`"
+    risky = ToolExecution("t2", ToolUse("shell", [], "rm -rf build"), workspace=ws)
+    assert "remember" not in risky.to_pending_dict()["tooluse"]
+
+    session = SessionManager.create_session("permissions-test")
+    session.pending_tools.update({"t1": call, "t2": risky})
+    client = create_app().test_client()
+    assert client.get("/api/v2/project-permissions").status_code == 401
+    client.environ_base["HTTP_AUTHORIZATION"] = "Bearer test-token"
+    url = "/api/v2/conversations/permissions-test/project-permissions"
+    listing = "/api/v2/project-permissions"
+
+    def keep(tool_id: str, label: str) -> int:
+        return client.post(url, json={"tool_id": tool_id, "label": label}).status_code
+
+    try:
+        assert keep("t1", "`ruff`") == keep("t2", "`rm`") == 409
+        assert keep("t3", "`pytest`") == 404
+        assert client.get(listing).json == {"projects": []}
+        assert keep("t1", "`pytest`") == 200
+        assert client.get(listing).json["projects"][0]["entries"] == [
+            {"rule": ["pytest"], "label": "run `pytest`"}
+        ]
+        body: dict = {"project": str(ws)}
+        assert client.delete(listing, json=body).status_code == 400
+        body["rule"] = ["pytest"]
+        assert client.delete(listing, json=body).status_code == 200
+        assert client.get(listing).json == {"projects": []}
+    finally:
+        SessionManager.remove_session(session.id)

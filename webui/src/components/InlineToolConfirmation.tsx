@@ -38,6 +38,8 @@ interface InlineToolConfirmationProps {
   onAuto: (count: number) => Promise<void>;
   /** Save session-wide approval for this conversation, then run this tool. */
   onAcceptSession?: () => Promise<void>;
+  /** Keep "don't ask again" for the project, then run this tool. */
+  onRemember?: (toolId: string, label: string) => Promise<void>;
   /** In split view, only the active pane may react to the window-wide Enter key. */
   isActivePane?: () => boolean;
 }
@@ -50,6 +52,7 @@ export function InlineToolConfirmation({
   onSkip,
   onAuto,
   onAcceptSession,
+  onRemember,
   isActivePane,
 }: InlineToolConfirmationProps) {
   const [editedContent, setEditedContent] = useState('');
@@ -319,6 +322,23 @@ export function InlineToolConfirmation({
     }
   };
 
+  const handleRemember = async () => {
+    const label = pendingTool?.tooluse.remember;
+    if (!onRemember || !label) return;
+    if (isConfirmingRef.current || confirmedToolId.current === pendingTool.id) return;
+    isConfirmingRef.current = true;
+    confirmedToolId.current = pendingTool.id;
+    const token = ++lockTokenRef.current;
+    setConfirmLoading(true);
+    try {
+      await onRemember(pendingTool.id, label);
+      armLockTimeout(token);
+    } catch (error) {
+      console.error('Error keeping the answer:', error);
+      if (lockTokenRef.current === token) releaseLock();
+    }
+  };
+
   const handleAuto = React.useCallback(
     async (count: number) => {
       // Check synchronously before any async work (prevents render-time race)
@@ -497,6 +517,20 @@ export function InlineToolConfirmation({
                           >
                             <ShieldCheck className="mr-1 h-3.5 w-3.5" />
                             Accept for this session
+                          </Button>
+                        )}
+
+                        {/* Don't ask again — kept for the project until removed in Settings */}
+                        {!isEditing && onRemember && pendingTool.tooluse.remember && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={handleRemember}
+                            disabled={confirmLoading}
+                            className="h-auto min-h-7 whitespace-normal px-2 py-1 text-left text-xs text-amber-700 hover:bg-amber-100 coarse:min-h-11 dark:text-amber-300 dark:hover:bg-amber-900/30"
+                            title="Run it, and don't ask again for this in the project. Settings lists what you allowed."
+                          >
+                            Don&apos;t ask again for {pendingTool.tooluse.remember} here
                           </Button>
                         )}
 

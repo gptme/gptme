@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..hooks import HookType, trigger_hook
+from ..hooks.project_permissions import Offer, assess
 from ..lessons.skill_events import SkillPhase, record_skill_phase
 from ..message import Message
 from ..session import BaseSession
@@ -145,6 +146,12 @@ class ToolExecution:
 
             self.tooluse = prepare_pending_mcp(self.tooluse)
 
+    def remember_offer(self) -> Offer | None:
+        """What the user can choose not to be asked about again."""
+        if self.workspace is None:
+            return None
+        return assess(self.tooluse, self.workspace, self.workspace).offer
+
     def to_pending_dict(self) -> dict:
         """One approval payload for initial detection, rerun and reconnect."""
         tooluse = {
@@ -164,6 +171,8 @@ class ToolExecution:
             tooluse["guardrail_warning"] = self.guardrail_warning
         if self.save_diff is not None:
             tooluse["diff"] = self.save_diff
+        if not self.auto_confirm and (offer := self.remember_offer()):
+            tooluse["remember"] = offer.label
         return {
             "tool_id": self.tool_id,
             "tooluse": tooluse,
