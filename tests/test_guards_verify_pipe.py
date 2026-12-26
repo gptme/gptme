@@ -519,6 +519,11 @@ def test_message_heredoc_does_not_make_a_harmless_pipe_unsupported(
         ("bash -m \"$(cat <<'EOF'\npytest | tail; git push\nEOF\n)\"", UNSUPPORTED),
         ('git commit -m "$(cat <<EOF\n$(pytest | tail)\nEOF\n)"', UNSUPPORTED),
         ("git commit -m \"$(cat <<'EOF'\nx\nEOF\npytest | tail)\"", UNSUPPORTED),
+        # Bash 5.2 ends the body at `EOF)` inside the substitution.
+        (
+            'git commit -m "$(cat <<\'EOF\'\nx\nEOF)" && pytest -q | tail -1 && git push\nEOF\n)" && git log | head -1',
+            UNSUPPORTED,
+        ),
         # An indented delimiter does not end a plain `<<` body.
         (
             "git commit -m \"$(cat <<'EOF'\nx\n EOF\n)\"; pytest | tail; git push\nEOF\n",
@@ -599,6 +604,9 @@ def test_pipe_after_the_last_publication_is_allowed(command: str) -> None:
         "trap 'git push' EXIT; (pytest | tail -1)",
         "alias p='git push'; (pytest | tail -1); p",
         "bash -c 'git push' <(pytest | tail -1)",
+        # Process substitution does not wait: the push can land after the check.
+        ": <(sleep 1; git push); pytest -q | tail -1",
+        "echo hi > >(sleep 2; git push); pytest -q | tail -1",
     ],
 )
 def test_pipe_that_can_run_before_a_publication_is_refused(command: str) -> None:

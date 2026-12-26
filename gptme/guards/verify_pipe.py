@@ -229,6 +229,14 @@ def _inline_message_heredocs(command: str) -> str:
         close = _MESSAGE_CLOSE_RE.match(command, end.end()) if end else None
         if close is None:
             break
+        # Inside `$(...)` bash 5.2 also ends the body at `EOF)`, so a body line
+        # that starts with the delimiter but is not exactly it is not data.
+        if re.search(
+            rf"^{indent}{match['d']}\W",
+            command[match.end() : end.start()],
+            re.MULTILINE,
+        ):
+            break
         done += [before, '"message"']
         pos = close.end()
     return "".join(done) + command[pos:]
@@ -251,13 +259,13 @@ def _has_pipe(command: str) -> bool:
 
 
 # Syntax that can run text in another order than it is written, or that pipes a
-# whole group: loops, functions, traps, nested shells, `if ...; fi | cmd`, and
-# a background `&` (not `&&`, `2>&1` or `&>`).
+# whole group: loops, functions, traps, nested shells, `if ...; fi | cmd`, a
+# background `&` and an async `<(...)` / `>(...)` (not `&&`, `2>&1` or `&>`).
 _REORDERING_RE = re.compile(
     r"(?<![\w.\-/])(?:"
     + "|".join(sorted(_KEYWORDS - {"{", "}", "!", "[[", "]]", "time"}))
     + r"|sh|bash|zsh|dash|ksh|fish|eval|source|trap|alias)(?![\w.\-/])"
-    r"|(?<![&<>])&(?![&>])|\w[ \t]*\([ \t]*\)|(?:^|\s)[{}.](?=\s|$)",
+    r"|(?<![&<>])&(?![&>])|[<>]\(|\w[ \t]*\([ \t]*\)|(?:^|\s)[{}.](?=\s|$)",
     re.MULTILINE,
 )
 
