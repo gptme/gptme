@@ -26,7 +26,8 @@ if TYPE_CHECKING:
 # A ticket ends this long after its last use, and never outlives the maximum.
 TICKET_IDLE_SECONDS = 10 * 60
 TICKET_MAX_SECONDS = 8 * 60 * 60
-# Oldest tickets make room, so that asking in a loop cannot fill the memory.
+# Beyond this the longest unused ticket makes room, so that asking in a loop cannot
+# fill the memory. One with an open connection stays: its page may reconnect.
 MAX_TICKETS = 256
 
 
@@ -53,8 +54,11 @@ class PreviewTickets:
         ticket = PREVIEW_TICKET_PREFIX + secrets.token_urlsafe(24)
         now = time.monotonic()
         with self._lock:
-            live = [(k, t) for k, t in self._tickets.items() if not t.expired(now)]
-            self._tickets = dict(live[-(MAX_TICKETS - 1) :])
+            for key in [k for k, t in self._tickets.items() if t.expired(now)]:
+                del self._tickets[key]
+            unused = [k for k, t in self._tickets.items() if not t.in_use]
+            if len(self._tickets) >= MAX_TICKETS and unused:
+                del self._tickets[min(unused, key=lambda k: self._tickets[k].last_used)]
             self._tickets[ticket] = _Ticket(port, created=now, last_used=now)
         return ticket
 

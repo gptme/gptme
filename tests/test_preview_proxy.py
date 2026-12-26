@@ -1136,11 +1136,23 @@ def test_ticket_ends_when_unused_or_old(tickets):
         assert not works(held)
 
 
-def test_oldest_ticket_makes_room(tickets, monkeypatch):
-    monkeypatch.setattr("gptme.server.preview_tickets.MAX_TICKETS", 2)
-    first, second, third = (tickets.issue(6080) for _ in range(3))
-    valid = []
-    for ticket in (first, second, third):
-        with tickets.use(ticket, 6080) as ok:
-            valid.append(ok)
-    assert valid == [False, True, True]
+def test_longest_unused_ticket_makes_room(tickets, monkeypatch):
+    monkeypatch.setattr("gptme.server.preview_tickets.MAX_TICKETS", 3)
+
+    def works(ticket: str) -> bool:
+        with tickets.use(ticket, 6080) as valid:
+            return valid
+
+    held = tickets.issue(6080)
+    with tickets.use(held, 6080):  # the oldest, but its page is connected
+        used, unused = tickets.issue(6080), tickets.issue(6080)
+        tickets.clock.now += 1
+        assert works(used)
+        tickets.clock.now += 1
+        new = tickets.issue(6080)
+        assert [works(t) for t in (held, used, unused, new)] == [
+            True,
+            True,
+            False,
+            True,
+        ]
