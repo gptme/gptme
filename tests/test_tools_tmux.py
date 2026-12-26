@@ -62,7 +62,7 @@ def test_send_keys_ends_tmux_option_parsing(monkeypatch):
         "tmux",
         "send-keys",
         "-t",
-        "gptme_1",
+        "=gptme_1:",
         "--",
         "-N",
         "1",

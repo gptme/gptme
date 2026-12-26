@@ -155,7 +155,7 @@ def test_metadata_query_does_not_interpret_option_like_target(monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", run)
     assert get_tmux_pane_cwd("-x") == Path("/tmp")
-    assert calls[0][4] == "gptme_-x"
+    assert calls[0][4] == "=gptme_-x:"
 
 
 def test_unavailable_pane_retains_process_relative_checks(pane_tree, monkeypatch):
