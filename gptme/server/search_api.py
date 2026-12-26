@@ -2,6 +2,7 @@
 
 from dataclasses import asdict
 from typing import TYPE_CHECKING
+from urllib.parse import quote, unquote
 
 import flask
 from pydantic import BaseModel, Field
@@ -20,6 +21,11 @@ search_api = flask.Blueprint("search_api", __name__)
 # What a person waits for before "Search older ones too" is the better answer.
 _TIMEOUT = 1.5
 _MAX_LIMIT = 50
+
+
+def _place(conv: "ConversationMeta") -> tuple[float, str]:
+    """Where a conversation is in the newest-first order."""
+    return conv.modified, conv.id
 
 
 class TextHitOut(BaseModel):
@@ -88,26 +94,25 @@ def api_search_messages():
     # The cached list of the sidebar when it is warm, else a scan.
     conversations = sorted(
         api_v2._search_source(conversations_module.get_logs_dir(), detail=False),
-        key=lambda conv: (conv.modified, conv.id),
+        key=_place,
         reverse=True,
     )
-    position = ""
+    # Two places in that order: how far down the search got, and the newest
+    # change it has covered.
+    reached = seen = _place(conversations[0]) if conversations else (0.0, "")
     changed: list[ConversationMeta] = []
-    seen = conversations[0].modified if conversations else 0.0
     if raw_cursor := flask.request.args.get("cursor"):
-        # A place in the list, then the newest change searched so far.
-        position, _, seen_raw = raw_cursor.rpartition("|")
         try:
-            modified, conv_id = api_v2._parse_conversation_cursor(position)
-            seen = float(seen_raw)
+            modified, conv_id, seen_modified, seen_id = raw_cursor.split("|")
+            reached = float(modified), unquote(conv_id)
+            seen = float(seen_modified), unquote(seen_id)
         except ValueError:
             return flask.jsonify({"error": "invalid cursor"}), 400
-        cursor = (modified, conv_id or "")
         # A new message moves a conversation to the top, maybe before its turn
         # came, so what changed since the last page is searched first. Oldest
-        # change first: stopping among them moves on only the second part.
-        changed = [c for c in reversed(conversations) if c.modified > seen]
-        conversations = [c for c in conversations if (c.modified, c.id) < cursor]
+        # change first: stopping among them moves on only the second place.
+        changed = [c for c in reversed(conversations) if _place(c) > seen]
+        conversations = [c for c in conversations if _place(c) < reached]
 
     result = search_text(
         changed + conversations, query, limit=min(limit, _MAX_LIMIT), timeout=_TIMEOUT
@@ -118,13 +123,16 @@ def api_search_messages():
         conv = item.pop("conversation")
         hits.append(item | {key: conv[key] for key in ("id", "name", "modified")})
     next_cursor = None
-    if stopped_at := result.stopped_at:
+    if result.stopped_at:
         if result.searched <= len(changed):
-            seen = stopped_at.modified
+            seen = _place(result.stopped_at)
         else:
-            position = api_v2._encode_conversation_cursor(stopped_at)
-            seen = changed[-1].modified if changed else seen
-        next_cursor = f"{position}|{seen:.17g}"
+            reached = _place(result.stopped_at)
+            seen = _place(changed[-1]) if changed else seen
+        next_cursor = "|".join(
+            f"{modified:.17g}|{quote(conv_id, safe='')}"
+            for modified, conv_id in (reached, seen)
+        )
     return flask.jsonify(
         {
             "hits": hits,
