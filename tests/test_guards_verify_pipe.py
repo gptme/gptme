@@ -473,6 +473,11 @@ def test_a_shell_script_after_a_message_option_is_not_message_text(
     assert guard.evaluate(command) == UNSUPPORTED
 
 
+def test_an_escaped_separator_does_not_start_another_command() -> None:
+    command = r"eval true\; git -m 'x; pytest | tail; git push'"
+    assert guard.evaluate(command) == UNSUPPORTED
+
+
 @pytest.mark.parametrize(
     "command",
     [

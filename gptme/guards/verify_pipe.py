@@ -224,11 +224,15 @@ def _drop_message_options(text: str) -> str:
     # Strip a span only where it starts outside any quote: inside one it could
     # swallow live code (`echo " -m '"; (a | b) && git push; echo "'"`).
     quote_at = _quote_state_at(text)
-    starts = [0] + [
-        i + 1
-        for i, ch in enumerate(text)
-        if ch in _UNQUOTED_SEPARATORS and not quote_at[i]
-    ]
+    starts = [0]
+    escaped = False
+    for i, ch in enumerate(text):
+        if escaped:
+            escaped = False  # `\;` is an argument, not the end of a command
+        elif ch == "\\" and quote_at[i] != "'":
+            escaped = True
+        elif ch in _UNQUOTED_SEPARATORS and not quote_at[i]:
+            starts.append(i + 1)
     is_message_command: dict[int, bool] = {}
 
     def strip(match: re.Match[str]) -> str:
