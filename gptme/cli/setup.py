@@ -275,9 +275,7 @@ def _show_user_config_status():
         if Confirm.ask("Would you like to set up an API key now?", default=False):
             try:
                 provider, api_key = ask_for_api_key()
-                console.print(
-                    f"[green]✅ Successfully configured {provider} API key![/green]"
-                )
+                console.print(f"[green]✅ Successfully configured {provider}![/green]")
                 console.print(
                     "   [yellow]You may need to restart gptme for changes to take effect.[/yellow]"
                 )
@@ -687,10 +685,6 @@ def _setup_custom_provider(
     # Keep retained inline secrets out of the shareable main config.
     local = bool(api_key) or existing is not None
     save_provider_config(provider, local=local)
-    if provider.default_model and (
-        require_default_model or not get_config().user.models.default
-    ):
-        set_config_value("models.default", f"{name}/{provider.default_model}")
 
     _, local_path = get_user_config_paths()
     shown_path = str(local_path) if local else config_path
@@ -701,8 +695,7 @@ def _setup_custom_provider(
             border_style="green",
         )
     )
-    selected = f"{name}/{provider.default_model}" if provider.default_model else name
-    return selected, provider.api_key or ""
+    return name, provider.api_key or ""
 
 
 def _setup_local_provider(
@@ -739,7 +732,7 @@ def _setup_local_provider(
     console.print(
         f"[green]✅ {result.candidate.display_name} connected ({full_model})[/green]"
     )
-    return full_model, ""
+    return name, ""
 
 
 def _choose_first_run_auth(
@@ -886,7 +879,10 @@ def _setup_gptme_ai() -> tuple[str, str]:  # pragma: no cover
 
 
 def ask_for_api_key(require_default_model: bool = False):  # pragma: no cover
-    """Interactively configure local, subscription, API-key, or custom provider auth."""
+    """Interactively configure local, subscription, API-key, or custom provider auth.
+
+    Returns the provider name (never ``provider/model``) and its credential.
+    """
     console.print(
         Panel.fit(
             Text("🔑 Provider Setup", style="bold green"),

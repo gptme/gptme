@@ -346,10 +346,11 @@ def get_configured_servers() -> list[str]:
     servers = []
     if config.get_env("OPENAI_API_BASE") or config.get_env("OPENAI_BASE_URL"):
         servers.append("local")
-    for custom in config.user.providers:
-        key_env = None if custom.api_key else custom.api_key_env
-        if not key_env or config.get_env(key_env):
-            servers.append(custom.name)
+    servers.extend(
+        custom.name
+        for custom in config.user.providers
+        if not custom.misses_api_key(config)
+    )
     return servers
 
 

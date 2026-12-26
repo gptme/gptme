@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import pytest
+
 from gptme.cli.setup import (
     _choose_first_run_auth,
     _setup_local_provider,
@@ -89,7 +91,7 @@ def test_setup_local_provider_single_model_persists_without_extra_prompt():
     ):
         selected, key = _setup_local_provider(_ollama_result(("qwen3.5:4b",)))
 
-    assert selected == "ollama/qwen3.5:4b"
+    assert selected == "ollama"
     assert key == ""
     assert len(saved_providers) == 1
     assert saved_providers[0].name == "ollama"
@@ -116,7 +118,7 @@ def test_setup_local_provider_multiple_models_prompts():
             _ollama_result(("qwen3.5:4b", "llama3.1:8b"))
         )
 
-    assert selected == "ollama/llama3.1:8b"
+    assert selected == "ollama"
     assert key == ""
     assert ("models.default", "ollama/llama3.1:8b") in saved_values
 
@@ -131,13 +133,13 @@ def test_ask_for_api_key_dispatches_to_local_provider():
         patch("gptme.cli.setup._choose_first_run_auth", return_value="1"),
         patch(
             "gptme.cli.setup._setup_local_provider",
-            return_value=("ollama/qwen3.5:4b", ""),
+            return_value=("ollama", ""),
         ) as mock_local,
         patch("gptme.cli.setup.console.print"),
     ):
         result = ask_for_api_key()
 
-    assert result == ("ollama/qwen3.5:4b", "")
+    assert result == ("ollama", "")
     mock_local.assert_called_once()
 
 
@@ -169,12 +171,42 @@ def test_list_and_guess_include_saved_keyless_custom_provider(tmp_path):
     assert guessed == "ollama"
 
 
+@pytest.mark.parametrize(
+    ("extra", "env", "listed"),
+    [
+        ({"api_key_env": "MYGATEWAY_API_KEY"}, {}, False),
+        ({"api_key_env": "MYGATEWAY_API_KEY"}, {"MYGATEWAY_API_KEY": "k"}, True),
+        ({"api_key": "k", "api_key_env": "MYGATEWAY_API_KEY"}, {}, True),
+        ({"default_model": None}, {}, False),
+    ],
+)
+def test_custom_provider_that_cannot_start_is_not_listed(tmp_path, extra, env, listed):
+    entry = {
+        "name": "mygateway",
+        "base_url": "https://gateway.example/v1",
+        "default_model": "m",
+        **extra,
+    }
+    cfg = Config(user=UserConfig(providers=[ProviderConfig(**entry)]))
+    with (
+        patch.object(cfg, "get_env", side_effect=env.get),
+        patch("gptme.credentials.list_stored_credentials", return_value=[]),
+        patch("gptme.credentials.get_credentials_dir", return_value=tmp_path),
+        patch("gptme.llm.Path.home", return_value=tmp_path),
+        patch("gptme.llm.get_plugin_api_keys", return_value={}),
+    ):
+        available = list_available_providers(cfg)
+
+    assert available == ([("mygateway", "config")] if listed else [])
+
+
 def test_is_context_length_error_recognizes_ollama_400():
-    import httpx
+    import httpx2
     import openai
 
-    resp = httpx.Response(
-        400, request=httpx.Request("POST", "http://127.0.0.1:11434/v1/chat/completions")
+    resp = httpx2.Response(
+        400,
+        request=httpx2.Request("POST", "http://127.0.0.1:11434/v1/chat/completions"),
     )
     err = openai.BadRequestError(
         "Error code: 400 - the prompt is longer than the context length currently available to the model",

@@ -338,6 +338,14 @@ class ProviderConfig:
             return config.get_env_required(self.api_key_env)
         return config.get_env(self.default_api_key_env) or "default-key"
 
+    def misses_api_key(self, config: "Config") -> bool:
+        """Whether the entry names a key variable that isn't set."""
+        return bool(
+            not self.api_key
+            and self.api_key_env
+            and not config.get_env(self.api_key_env)
+        )
+
     @property
     def default_api_key_env(self) -> str:
         """The variable read when neither key setting is given."""

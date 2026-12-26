@@ -1624,9 +1624,15 @@ def list_available_providers(
             seen.add(plugin_name)
 
     # Include configured custom OpenAI-compatible providers (e.g. Ollama/LM Studio
-    # saved without an API key).
+    # saved without an API key). The first entry may be selected automatically, so
+    # leave out those that can't start: a missing key, or no model to use.
     for custom in config.user.providers:
-        if custom.base_url and custom.name not in seen:
+        if (
+            custom.base_url
+            and custom.default_model
+            and custom.name not in seen
+            and not custom.misses_api_key(config)
+        ):
             available.append((CustomProvider(custom.name), "config"))
             seen.add(custom.name)
 
