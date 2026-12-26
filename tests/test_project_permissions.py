@@ -34,6 +34,8 @@ def ws(tmp_path, monkeypatch) -> Path:
     (root / "alias.py").symlink_to(tmp_path / "outside.py")
     (root / "sub" / "deep").mkdir(parents=True)
     (root / "inner").symlink_to(root / "sub" / "deep")
+    scripts = {"build": "x", "build:web": "x", "test": "x"}
+    (root / "package.json").write_text(json.dumps({"scripts": scripts}))
     # As on a server: the project is not the folder of the process.
     monkeypatch.setattr("gptme.util.workspace.get_workspace_cwd", lambda: str(root))
     return root
@@ -53,7 +55,8 @@ def allow(ws: Path, *rules: tuple[str, ...], edits: bool = False) -> None:
         ("pytest test_a.py -q", ("pytest",)),
         ("pytest -k 'a or b' 2>&1 | tail -20", ("pytest",)),
         ("cd tests && pytest", ("pytest",)),
-        ("ruff check . && ruff format --check .", ("ruff",)),
+        ("mypy . 2>/dev/null", ("mypy",)),
+        ("cd sub && npm test", ("npm", "test")),
         ("python3 test_a.py", ("python3", "test_a.py")),
         ("cd tests && python3 test_b.py", ("python3", "tests/test_b.py")),
         ("python3 -m pytest test_a.py", ("python3", "-m", "pytest")),
@@ -204,6 +207,16 @@ def test_still_asks_although_much_is_allowed(ws, command):
         "mytool",
         "mytool plan",
         "npm --version",
+        "npm run deploy",
+        "bun run rm a.py",
+        "bun run bash -- -c ls",
+        "yarn run env",
+        "ruff clean",
+        "ruff server",
+        "python3 -m ruff clean",
+        "biome lsp-proxy",
+        "vitest init browser",
+        "mocha init x",
         "npm run-script deploy",
         "uv pip install x",
         "cargo publish",
@@ -386,6 +399,14 @@ def test_git_asks_if_the_repository_is_somebody_elses(repo, tmp_path):
     (repo / ".git").rename(tmp_path / "own")
     (repo / ".git").write_text(f"gitdir: {private / '.git'}\n")
     assert shell(repo, "git log") == pp.Verdict()
+    # The project brings a worktree record of its own, relative or not.
+    (repo / "real").mkdir()
+    (repo / "real" / "HEAD").write_text((private / ".git" / "HEAD").read_text())
+    (repo / ".git").write_text("gitdir: real\n")
+    for common, back in (("../../private/.git", ".git"), (private / ".git", "../.git")):
+        (repo / "real" / "commondir").write_text(f"{common}\n")
+        (repo / "real" / "gitdir").write_text(f"{back}\n")
+        assert shell(repo, "git log") == pp.Verdict()
     (repo / ".git").unlink()
     (repo / ".git").symlink_to(private / ".git")
     assert shell(repo, "git log") == pp.Verdict()
@@ -401,9 +422,10 @@ def test_git_reads_in_a_linked_worktree_and_a_subfolder(repo, tmp_path):
     tree = tmp_path / "tree"
     git(repo, "worktree", "add", "-q", str(tree))
     assert shell(tree, "git status").reason
-    assert pp.assess(
-        ToolUse("shell", [], "git status"), repo / "tests", repo / "tests"
-    ).reason
+    use = ToolUse("shell", [], "git status")
+    assert pp.assess(use, repo, repo / "tests").reason
+    # The rest of the repository is outside the project.
+    assert pp.assess(use, repo / "tests", repo / "tests") == pp.Verdict()
 
 
 def test_git_diff_asks_before_it_shows_a_secret(repo):
@@ -412,6 +434,36 @@ def test_git_diff_asks_before_it_shows_a_secret(repo):
     assert shell(repo, "git status").reason
     assert shell(repo, "git diff --cached --stat").reason is None
     assert shell(repo, "git diff").reason
+    git(repo, "commit", "-qm", "x")
+    git(repo, "mv", "-f", ".env", "settings.txt")
+    assert shell(repo, "git diff --cached").reason is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["ruff format .", "ruff check --fix a.py", "black .", "uv run isort .", "go fmt"],
+)
+def test_asks_before_files_outside_are_rewritten_through_a_link(ws, command):
+    assert shell(ws, command) == pp.Verdict()
+    (ws / "alias.py").unlink()
+    assert shell(ws, command) == pp.Verdict()  # through a folder
+    (ws / "link").unlink()
+    # Every virtual environment has this one.
+    (ws / "sub" / "python").symlink_to("/usr/bin/python3")
+    offer = shell(ws, command).offer
+    assert offer is not None
+    pp.remember(ws, offer)
+    assert shell(ws, command).reason
+
+
+def test_a_redirect_between_quotes_is_part_of_the_name(ws, tmp_path):
+    allow(ws, ("pytest",))
+    (ws / "x 2>").mkdir()
+    (ws / "x 2>" / "dev").mkdir()
+    (ws / "x 2>" / "dev" / "null y.py").symlink_to(tmp_path / "outside.py")
+    for quote in "'\"":
+        assert shell(ws, f"pytest {quote}x 2>/dev/null y.py{quote}") == pp.Verdict()
+        assert shell(ws, f"pytest -k {quote}a or b{quote} 2>/dev/null").reason
 
 
 # ----------------------------------------------------------------- storage
@@ -440,6 +492,13 @@ def test_damaged_record_asks(ws, text):
     allow(ws, ("pytest",))
     pp._store_path(ws).write_text(text)
     assert shell(ws, "pytest").reason is None
+
+
+def test_a_damaged_record_does_not_hide_the_others(ws):
+    allow(ws, ("pytest",))
+    damaged = pp._store_path(ws).with_name("damaged.json")
+    damaged.write_text(json.dumps({"project": {"path": "a\0b"}}))
+    assert [root for root, _ in pp.load_all()] == [ws]
 
 
 def test_home_directory_is_no_project(ws, monkeypatch):
@@ -545,10 +604,19 @@ def test_web_keeps_only_what_was_shown_lists_and_removes_it(ws, monkeypatch):
     from gptme.server.session_models import SessionManager, ToolExecution
 
     monkeypatch.setenv("GPTME_SERVER_TOKEN", "test-token")
-    call = ToolExecution("t1", ToolUse("shell", [], "pytest -q"), workspace=ws)
+    call = ToolExecution("t1", ToolUse("shell", [], "pytest -q"), workspace=ws, cwd=ws)
     assert call.to_pending_dict()["tooluse"]["remember"] == "`pytest`"
-    risky = ToolExecution("t2", ToolUse("shell", [], "rm -rf build"), workspace=ws)
+    risky = ToolExecution(
+        "t2", ToolUse("shell", [], "rm -rf build"), workspace=ws, cwd=ws
+    )
     assert "remember" not in risky.to_pending_dict()["tooluse"]
+
+    # The rule is about the file that would run, wherever the shell is.
+    run = ToolUse("shell", [], "python3 a.py")
+    (ws / "sub" / "a.py").write_text("")
+    for cwd, label in ((ws / "sub", "`python3 sub/a.py`"), (None, None)):
+        moved = ToolExecution("t4", run, workspace=ws, cwd=cwd)
+        assert moved.to_pending_dict()["tooluse"].get("remember") == label
 
     session = SessionManager.create_session("permissions-test")
     session.pending_tools.update({"t1": call, "t2": risky})
@@ -565,12 +633,15 @@ def test_web_keeps_only_what_was_shown_lists_and_removes_it(ws, monkeypatch):
         assert keep("t1", "`ruff`") == keep("t2", "`rm`") == 409
         assert keep("t3", "`pytest`") == 404
         assert client.get(listing).json == {"projects": []}
-        assert keep("t1", "`pytest`") == 200
+        # A second press, when the confirmation after the first one failed.
+        assert keep("t1", "`pytest`") == keep("t1", "`pytest`") == 200
         assert client.get(listing).json["projects"][0]["entries"] == [
             {"rule": ["pytest"], "label": "run `pytest`"}
         ]
         body: dict = {"project": str(ws)}
         assert client.delete(listing, json=body).status_code == 400
+        body["rule"] = ["ruff"]
+        assert client.delete(listing, json=body).status_code == 404
         body["rule"] = ["pytest"]
         assert client.delete(listing, json=body).status_code == 200
         assert client.get(listing).json == {"projects": []}

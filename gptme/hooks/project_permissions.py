@@ -12,7 +12,8 @@ word or file that says what it does (``ruff``, ``npm run build``,
 whatever this module does not understand is asked as before.
 
 This reduces prompts; it is not a sandbox. A remembered program runs the code in
-the project, and that includes code the agent has just written.
+the project, and that includes code the agent has just written. The project's own
+settings also tell it which files to read and where to write.
 """
 
 from __future__ import annotations
@@ -67,6 +68,11 @@ _CHECKERS = {
     rspec rubocop phpunit""".split(),
     "",
 )
+# These do other things than check as well (``ruff clean``, ``biome lsp-proxy``).
+_FIRST_WORDS = {"ruff": "check format", "biome": "check format lint ci"}
+# They rewrite what they find below a folder, also through a link.
+_REWRITERS = frozenset("ruff black isort eslint prettier biome rubocop fmt".split())
+_MAX_ENTRIES = 100_000
 # Interpreters: the rule names the file that is run, or one of these modules.
 _INTERPRETER = re.compile(r"python|python\d(?:\.\d+)?|node|ruby|bash|sh")
 _MODULES = frozenset({"pytest", "ruff", "mypy", "black", "isort", "flake8", "pylint"})
@@ -192,11 +198,11 @@ def load_all() -> list[tuple[Path, Permissions]]:
     for file in _store_path(Path.cwd()).parent.glob("*.json"):
         try:
             root = Path(json.loads(file.read_text(encoding="utf-8"))["project"]["path"])
+            permissions = load(root)
+            if _store_path(root) == file and permissions != Permissions():
+                found.append((root, permissions))
         except (OSError, ValueError, KeyError, TypeError, RecursionError):
-            continue
-        permissions = load(root)
-        if _store_path(root) == file and permissions != Permissions():
-            found.append((root, permissions))
+            logger.warning("Unreadable permissions in %s", file)
     return sorted(found, key=lambda entry: str(entry[0]))
 
 
@@ -316,12 +322,15 @@ def _split(command: str) -> list[tuple[str, list[str]]] | None:
     from ..util.file_history import _NO_FILE_REDIRECT
 
     command = command.strip(" \t\n")
-    # Before anything is cut out: a line break or a blank only Python knows.
-    if _UNREADABLE.search(_NO_FILE_REDIRECT.sub("", command)) or re.search(
-        r"[^\S ]", command
-    ):
+    # Between quotes ``2>&1`` is part of a name, and has to stay in it.
+    text = re.sub(
+        rf"""('[^']*'|"[^"]*")|{_NO_FILE_REDIRECT.pattern}""",
+        lambda match: match[1] or "",
+        command,
+    )
+    # The command as it was: a line break or a blank only Python knows.
+    if _UNREADABLE.search(text) or re.search(r"[^\S ]", command):
         return None
-    text = _NO_FILE_REDIRECT.sub("", command)
     if os.name == "nt" and ("'" in text or '"' in text):
         return None  # cmd.exe does not know single quotes
     try:
@@ -376,6 +385,8 @@ def _assess_command(command: str, root: Path, cwd: Path) -> Verdict:
         rule = rule_for(words, root, cwd)
         if rule is None or not _stays_inside(words[1:], root, cwd):
             return Verdict()
+        if not _REWRITERS.isdisjoint(rule) and _links_lead_out(root):
+            return Verdict()
         (used if rule in allowed else missing).append(rule)
     if missing:
         rules = tuple(dict.fromkeys(missing))
@@ -391,11 +402,17 @@ def rule_for(words: list[str], root: Path, cwd: Path) -> Rule | None:
     """The rule that would cover this call, or None if it is asked every time."""
     name, args = words[0], words[1:]
     if name in _CHECKERS:
+        if name in _FIRST_WORDS and args[:1] not in (
+            [word] for word in _FIRST_WORDS[name].split()
+        ):
+            return None
+        if name in ("vitest", "mocha") and "init" in args:
+            return None
         return (name,) if _known_options(args, _CHECKERS[name]) else None
     if _INTERPRETER.fullmatch(name):
         if len(args) > 1 and args[0] == "-m" and name.startswith("python"):
-            module, rest = args[1], args[2:]
-            if module not in _MODULES or not _known_options(rest, _CHECKERS[module]):
+            module = args[1]
+            if module not in _MODULES or not rule_for(args[1:], root, cwd):
                 return None
             return (name, "-m", module)
         if not args or args[0].startswith("-"):
@@ -417,7 +434,8 @@ def rule_for(words: list[str], root: Path, cwd: Path) -> Rule | None:
         words = args[:2] if args[:1] == ["run"] else args[:1]
         if words != ["test"] and len(words) != 2:
             return None
-        if not _SCRIPT.fullmatch(words[-1]):
+        # ``bun run rm`` runs the system's ``rm`` if no script has that name.
+        if not _SCRIPT.fullmatch(words[-1]) or words[-1] not in _scripts(root, cwd):
             return None
         # Behind ``--`` they go to the script; before it npm itself reads them,
         # shortened ones too (``--script-she=…``).
@@ -433,6 +451,38 @@ def rule_for(words: list[str], root: Path, cwd: Path) -> Rule | None:
             return None
         return (name, *args)
     return None
+
+
+def _scripts(root: Path, cwd: Path) -> dict:
+    """The scripts of the package that ``npm run`` uses in ``cwd``."""
+    for folder in (cwd, *cwd.parents):
+        file = folder / "package.json"
+        if file.exists():
+            return json.loads(file.read_text(encoding="utf-8")).get("scripts", {})
+        if folder == root:
+            break
+    return {}
+
+
+def _links_lead_out(root: Path) -> bool:
+    """Whether a program that rewrites files could reach one outside ``root``."""
+    folders, seen = [root], 0
+    while folders:
+        with os.scandir(folders.pop()) as entries:
+            for entry in entries:
+                seen += 1
+                if seen > _MAX_ENTRIES:
+                    return True  # can't tell
+                if entry.is_dir(follow_symlinks=False):
+                    folders.append(Path(entry.path))
+                elif entry.is_symlink():
+                    target = Path(entry.path).resolve()
+                    # Every virtual environment has a link to its interpreter.
+                    if not target.is_relative_to(root) and not re.fullmatch(
+                        r"python[\d.]*", target.name
+                    ):
+                        return True
+    return False
 
 
 def _known_options(args: list[str], options: str) -> bool:
@@ -516,13 +566,15 @@ def _git_only_reads(words: list[str], root: Path, cwd: Path) -> bool:
     if any(":" in arg for arg in operands):  # ``HEAD:.env``
         return False
     try:
-        return _stays_inside(operands, root, cwd) and _git_runs_nothing_else(args, cwd)
+        return _stays_inside(operands, root, cwd) and _git_runs_nothing_else(
+            args, root, cwd
+        )
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         logger.debug("Not a repository gptme can read without asking: %s", e)
         return False
 
 
-def _git_runs_nothing_else(args: list[str], cwd: Path) -> bool:
+def _git_runs_nothing_else(args: list[str], root: Path, cwd: Path) -> bool:
     """Whether this repository is the project's and can't make a read do more."""
     from ..server.risk_approval import _may_hold_credentials
 
@@ -558,14 +610,19 @@ def _git_runs_nothing_else(args: list[str], cwd: Path) -> bool:
             "--show-toplevel", "--git-common-dir", "--git-dir",
         ).splitlines()
     )  # fmt: skip
+    if not top.resolve().is_relative_to(root):
+        return False  # it would show files next to the project as well
     # ``.git`` may be a link or a file that leads to somebody else's repository.
-    # A linked worktree is known to its repository; that one has to point back.
+    # A linked worktree is known to its repository: the record lies there, where
+    # the project can't put one, and points back.
     dot_git = top / ".git"
     if dot_git.is_symlink():
         return False
     if dot_git.is_file():
-        back = Path((git_dir / "gitdir").read_text(encoding="utf-8").strip())
-        if back.resolve() != dot_git.resolve():
+        if git_dir.resolve().parent != (common / "worktrees").resolve():
+            return False
+        back = (git_dir / "gitdir").read_text(encoding="utf-8").strip()
+        if (git_dir / back).resolve() != dot_git.resolve():
             return False
     elif dot_git.resolve() != git_dir.resolve() or git_dir != common:
         return False
@@ -591,6 +648,7 @@ def _git_runs_nothing_else(args: list[str], cwd: Path) -> bool:
             for arg in args[1:]
             if arg in ("--", "--cached", "--staged") or not arg.startswith("-")
         ]
-        names = ask("diff", "--name-only", "-z", *what).split("\0")
+        # A renamed file is listed under its new name only, unless told otherwise.
+        names = ask("diff", "--no-renames", "--name-only", "-z", *what).split("\0")
         return not any(_may_hold_credentials(top / n, top) for n in names if n)
     return True
