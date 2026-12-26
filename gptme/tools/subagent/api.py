@@ -2452,22 +2452,34 @@ def subagent_continue(
                         fork_tool_schema=sa.fork_tool_schema,
                     )
                 elif sa.execution_mode == "subprocess":
-                    process = _exec._run_subagent_subprocess(
-                        tools_arg=tools_arg,
-                        parent_tool_allowlist=parent_tool_allowlist,
-                        parent_allow_hosts=parent_allow_hosts,
-                        prompt=message,
-                        logdir=sa.logdir,
-                        model=sa.model,
-                        workspace=workspace,
-                        context_mode=sa.context_mode,
-                        context_include=sa.context_include,
-                        profile=sa.profile,
-                        reasoning_effort=sa.reasoning_effort,
-                        context_window=sa.context_window,
-                        resume=True,
-                        writer_lease=writer_lease,
-                    )
+                    # Same handshake as the first launch: a Stop that catches
+                    # this run before its process exists waits for it to be ended.
+                    launch_ready = threading.Event()
+                    this_run = _continued_ref[0]
+                    with this_run._cancel_lock:
+                        object.__setattr__(this_run, "_launch_ready", launch_ready)
+                    try:
+                        process = _exec._run_subagent_subprocess(
+                            tools_arg=tools_arg,
+                            parent_tool_allowlist=parent_tool_allowlist,
+                            parent_allow_hosts=parent_allow_hosts,
+                            prompt=message,
+                            logdir=sa.logdir,
+                            model=sa.model,
+                            workspace=workspace,
+                            context_mode=sa.context_mode,
+                            context_include=sa.context_include,
+                            profile=sa.profile,
+                            reasoning_effort=sa.reasoning_effort,
+                            context_window=sa.context_window,
+                            resume=True,
+                            writer_lease=writer_lease,
+                        )
+                    except BaseException:
+                        # No handle will be published: release a waiting Stop.
+                        this_run._pipeline_reap_done.set()
+                        launch_ready.set()
+                        raise
                     with _subagents_lock:
                         current = next(
                             (s for s in _subagents if s.agent_id == agent_id), None
@@ -2476,7 +2488,8 @@ def subagent_continue(
                         raise RuntimeError(
                             f"Subagent '{agent_id}' disappeared during continuation."
                         )
-                    _publish_process(current, process)
+                    _publish_process(current, process, launch_ready)
+                    launch_ready.set()  # idempotent; covers current is not this_run
                     _exec._monitor_subprocess(current)
                     completion_notified = True
                 elif sa.execution_mode == "acp":

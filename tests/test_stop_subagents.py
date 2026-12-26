@@ -415,7 +415,7 @@ def test_continuation_stopped_while_launching_ends_its_process(tmp_path, monkeyp
     monkeypatch.setattr(
         execution,
         "_reap_pipeline_subprocess",
-        lambda sa, process: published.append(process),
+        lambda sa, process: (published.append(process), sa._pipeline_reap_done.set()),
     )
     logdir = tmp_path / "continued"
     logdir.mkdir()
@@ -437,12 +437,18 @@ def test_continuation_stopped_while_launching_ends_its_process(tmp_path, monkeyp
     with _subagents_lock:
         _subagents.append(child)
     api.subagent_continue("continued", "go on")
+    canceller = threading.Thread(target=api._cancel_run, args=(_run("continued"),))
     try:
         assert launching.wait(10)
-        api._cancel_run(_run("continued"))
+        canceller.start()
+        canceller.join(0.5)
+        # A headless Stop must not return before the process it caught is gone.
+        assert canceller.is_alive(), "returned before the launcher ended the process"
     finally:
         launch.set()
-    assert _wait_for(lambda: published == ["process"], 5)
+    canceller.join(10)
+    assert not canceller.is_alive()
+    assert published == ["process"]
 
 
 def test_partial_output_of_a_stopped_cell_is_kept(tmp_path):
@@ -714,3 +720,19 @@ def test_a_tool_run_by_a_tool_leaves_its_caller_stoppable():
     stop_worker_tool(worker)
     assert stopped.wait(2)
     worker.join(5)
+
+
+def test_a_sequential_wait_does_not_use_thread_join():
+    """Thread.join() hit by Ctrl+C marks the waited-for thread finished (< 3.13)."""
+    from gptme.tools.subagent import execution
+
+    release = threading.Event()
+    worker = threading.Thread(target=release.wait, daemon=True)
+    worker.start()
+    waiter = threading.Thread(target=execution._wait_while_alive, args=(worker,))
+    waiter.start()
+    waiter.join(0.3)
+    assert waiter.is_alive()
+    release.set()
+    waiter.join(5)
+    assert not waiter.is_alive()

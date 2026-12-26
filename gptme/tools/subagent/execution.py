@@ -1804,6 +1804,16 @@ def _terminate_subprocess(
         _kill_recorded_shell_groups(shell_pgid_file, after_ticks=cli_start)
 
 
+def _wait_while_alive(thread: threading.Thread) -> None:
+    """Wait for ``thread``, leaving a Ctrl+C free to interrupt the wait.
+
+    Not Thread.join(): before Python 3.13 an interrupt landing there marks the
+    *waited-for* thread as finished while it still runs, so a stop skips it.
+    """
+    while thread.is_alive():
+        time.sleep(0.05)
+
+
 def _reap_pipeline_subprocess(sa: "Subagent", process: subprocess.Popen) -> None:
     try:
         _terminate_pipeline_subprocess(sa, process)
@@ -2307,7 +2317,7 @@ def _run_planner(
                 logger.info(
                     f"Waiting for {executor_id} subprocess to complete (sequential mode)"
                 )
-                monitor_t.join()
+                _wait_while_alive(monitor_t)
                 logger.info(f"Executor {executor_id} subprocess completed")
         else:
             # Thread mode: original behavior for explore/implement roles
@@ -2436,7 +2446,7 @@ def _run_planner(
             # Sequential mode: wait for each task to complete before starting next
             if execution_mode == "sequential":
                 logger.info(f"Waiting for {executor_id} to complete (sequential mode)")
-                t.join()
+                _wait_while_alive(t)
                 logger.info(f"Executor {executor_id} completed")
 
     # Parallel mode: all executors (threads/subprocesses) already started
