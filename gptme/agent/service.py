@@ -233,7 +233,6 @@ WantedBy=default.target
         if schedule:
             timer_content = f"""[Unit]
 Description=Timer for gptme agent: {name}
-Requires=gptme-agent-{name}.service
 
 [Timer]
 OnCalendar={schedule}

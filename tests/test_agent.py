@@ -304,6 +304,9 @@ class TestSystemdManager:
         timer_content = timer_path.read_text()
         assert "OnCalendar=*:00/30" in timer_content
         assert "Persistent=true" in timer_content
+        # Would start a run with the timer (install, start, every boot), and
+        # stop the timer whenever somebody stops a run
+        assert "Requires=" not in timer_content
 
     def test_install_puts_gptme_on_path(self, manager, tmp_path, monkeypatch):
         """A server's user manager has no ~/.local/bin on its PATH."""
