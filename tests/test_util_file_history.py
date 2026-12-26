@@ -1193,3 +1193,30 @@ def test_unreadable_file_does_not_hide_other_unmodified_files(manager, tmp_path)
     b.unlink()
     b.mkdir()  # b.py is now a directory: hashing it raises
     assert file_history.unmodified_in_current_turn() == [a.resolve()]
+
+
+def test_precommit_interrupt_after_formatting_does_not_mark_changed_since(
+    manager, tmp_path, monkeypatch
+):
+    """Ctrl-C during the full check still refreshes the hash of what the formatter wrote."""
+    from gptme.tools import precommit
+
+    a = tmp_path / "a.py"
+    a.write_text("a0\n", encoding="utf-8")
+    write(a, "x=1\n")
+    turn = current_turn(manager)
+
+    def interrupted(*, all_files: bool = False):
+        a.write_text("x = 1\n", encoding="utf-8")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(precommit, "use_checks", lambda: True)
+    monkeypatch.setattr(precommit, "check_for_modifications", lambda _log: True)
+    monkeypatch.setattr(precommit, "run_precommit_checks", interrupted)
+
+    with pytest.raises(KeyboardInterrupt):
+        list(precommit.run_full_precommit_checks(manager))
+
+    ch = file_history.changes(manager.logdir, turn)
+    assert ch is not None
+    assert ch.changed_since == []

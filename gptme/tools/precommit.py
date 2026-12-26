@@ -500,9 +500,12 @@ def run_full_precommit_checks(
         # indistinguishable from a formatter write, so it is adopted as gptme's.
         unmodified = file_history.unmodified_in_current_turn()
         # Run pre-commit checks only on modified files (not --all-files)
-        success, failed_check_message = run_precommit_checks(all_files=False)
-        for path in unmodified:
-            file_history.after_write(path)
+        try:
+            success, failed_check_message = run_precommit_checks(all_files=False)
+        finally:
+            # Also when interrupted: a formatter may already have rewritten files.
+            for path in unmodified:
+                file_history.after_write(path)
 
         if not success and failed_check_message:
             yield Message(

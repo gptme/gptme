@@ -831,6 +831,15 @@ describe('mergeReconnectSnapshot', () => {
       expect(log[1]._status).toBe('failed');
     });
 
+    it('an empty streaming placeholder is not an answer', () => {
+      const { log } = mergeReconnectSnapshot(
+        [user, lostStep],
+        [user, savedPrompt, { role: 'assistant', content: '', timestamp: '2026-11-24T10:00:06Z' }],
+        opts
+      );
+      expect(log[1]._status).toBe('failed');
+    });
+
     it('keeps a real mid-turn error even when an assistant reply follows', () => {
       const { log } = mergeReconnectSnapshot(
         [user, midTurnError],

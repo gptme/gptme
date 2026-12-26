@@ -19,7 +19,8 @@ export function hasAssistantReplyAfter(
     continuation.some((saved) => saved.role === row.role && saved.content === row.content);
   for (const row of log.slice(index + 1)) {
     if (row.role === 'user') return false;
-    if (row.role === 'assistant' && !isRecorded(row)) return true;
+    // An empty row is a streaming placeholder that an error removes again.
+    if (row.role === 'assistant' && row.content !== '' && !isRecorded(row)) return true;
   }
   return false;
 }
