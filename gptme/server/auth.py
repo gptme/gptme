@@ -712,7 +712,10 @@ def set_auth_cookie():
     if not server_token:
         return jsonify({"error": "Authentication system error"}), 500
 
-    device = devices.get_device(flask.g.get("device_id", ""))
+    device_id = flask.g.get("device_id")
+    device = devices.get_device(device_id) if device_id else None
+    if device_id and device is None:  # removed while this request was running
+        return jsonify({"error": "This device was removed from this server."}), 401
     response = jsonify({"ok": True, "message": "Auth cookie set"})
     for cookie_path in AUTH_COOKIE_PATHS:
         response.set_cookie(
