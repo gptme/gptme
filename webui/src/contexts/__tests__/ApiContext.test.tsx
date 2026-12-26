@@ -19,6 +19,7 @@ const mockGetClientForServerConfig = jest.fn();
 const mockGetPrimaryClient = jest.fn();
 const mockGetActiveServer = jest.fn();
 const mockUpdateServer = jest.fn();
+const mockKeepServerCopy = jest.fn();
 const mockSetActiveServer = jest.fn();
 const mockConnectServer = jest.fn();
 const mockUseTauriServerStatus = jest.fn();
@@ -60,6 +61,7 @@ jest.mock('@/stores/servers', () => ({
   }),
   getActiveServer: () => mockGetActiveServer(),
   updateServer: (...args: unknown[]) => mockUpdateServer(...args),
+  keepServerCopy: (...args: unknown[]) => mockKeepServerCopy(...args),
   setActiveServer: (...args: unknown[]) => mockSetActiveServer(...args),
   connectServer: (...args: unknown[]) => mockConnectServer(...args),
 }));
@@ -411,6 +413,8 @@ describe('ApiProvider mobile auto-connect', () => {
           'http://127.0.0.1:5700/api/v2/conversations?limit=1',
           expect.objectContaining({ headers: { Authorization: `Bearer ${'ab'.repeat(32)}` } })
         );
+        // Refused, so the token is no good there: nothing worth keeping.
+        expect(mockKeepServerCopy).not.toHaveBeenCalled();
       });
 
       it('leaves it alone when what holds 5700 accepts the token (the user’s own server)', async () => {
@@ -425,19 +429,104 @@ describe('ApiProvider mobile auto-connect', () => {
         expect(mockUpdateServer).not.toHaveBeenCalled();
       });
 
-      it('marks it when what holds 5700 cannot be read from here (not a gptme server)', async () => {
-        // An unrelated program does not answer the preflight, so `fetch` rejects.
+      it('keeps a copy and marks it when what holds 5700 cannot be read from here', async () => {
+        // An unrelated program, or the user's own server without this origin in
+        // its CORS list: `fetch` rejects the same way for both.
         const fetchMock = jest.fn().mockRejectedValue(new TypeError('fetch failed'));
         (globalThis as unknown as { fetch: unknown }).fetch = fetchMock;
         unmarkedLocal();
         sidecarOn(5712);
+        mockKeepServerCopy.mockReturnValue('app-server');
 
         renderProvider();
 
         await waitFor(() => {
-          expect(mockUpdateServer).toHaveBeenCalledWith('server-1', { sidecarManaged: true });
+          expect(mockUpdateServer).toHaveBeenCalledWith('app-server', { sidecarManaged: true });
         });
+        expect(mockUpdateServer).not.toHaveBeenCalledWith('server-1', { sidecarManaged: true });
+        expect(mockKeepServerCopy).toHaveBeenCalledTimes(1);
+        expect(mockKeepServerCopy).toHaveBeenCalledWith('server-1');
+        // Copied first: marking lets the sync effect replace the URL and token.
+        expect(mockKeepServerCopy.mock.invocationCallOrder[0]).toBeLessThan(
+          mockUpdateServer.mock.invocationCallOrder[0]
+        );
       });
+
+      it('leaves the user’s entry alone once the app has an entry of its own', async () => {
+        // The kept copy, selected later: its server still cannot be read.
+        const fetchMock = jest.fn().mockRejectedValue(new TypeError('fetch failed'));
+        (globalThis as unknown as { fetch: unknown }).fetch = fetchMock;
+        withServers([
+          {
+            id: 'server-1',
+            name: 'Local (previous)',
+            baseUrl: 'http://127.0.0.1:5700',
+            authToken: 'own',
+          },
+          {
+            id: 'server-2',
+            name: 'Local',
+            baseUrl: 'http://127.0.0.1:5712',
+            authToken: 'sidecar-token',
+            sidecarManaged: true,
+          },
+        ]);
+        sidecarOn(5712);
+
+        renderProvider();
+
+        await waitFor(() => expect(mockUseTauriServerStatus).toHaveBeenCalled());
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(mockKeepServerCopy).not.toHaveBeenCalled();
+        expect(mockUpdateServer).not.toHaveBeenCalled();
+      });
+
+      it.each(['unreadable', 'refused'])(
+        'ignores a late %s probe after another entry became managed',
+        async (answer) => {
+          let rejectProbe!: (error: Error) => void;
+          let resolveProbe!: (response: Response) => void;
+          const fetchMock = jest.fn().mockReturnValue(
+            new Promise<Response>((resolve, reject) => {
+              resolveProbe = resolve;
+              rejectProbe = reject;
+            })
+          );
+          (globalThis as unknown as { fetch: unknown }).fetch = fetchMock;
+          unmarkedLocal();
+          sidecarOn(5712);
+          renderProvider();
+          await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+          // Another selected entry's probe settles first while this one is out.
+          withServers(
+            [
+              {
+                id: 'server-1',
+                name: 'Local',
+                baseUrl: 'http://127.0.0.1:5700',
+                authToken: 'ab'.repeat(32),
+              },
+              {
+                id: 'app-server',
+                name: 'Local',
+                baseUrl: 'http://127.0.0.1:5712',
+                authToken: 'sidecar-token',
+                sidecarManaged: true,
+              },
+            ],
+            'app-server'
+          );
+          await act(async () => {
+            if (answer === 'unreadable') rejectProbe(new TypeError('fetch failed'));
+            else resolveProbe({ status: 401 } as Response);
+            await new Promise((resolve) => setTimeout(resolve, 0));
+          });
+          expect(mockKeepServerCopy).not.toHaveBeenCalled();
+          expect(mockUpdateServer).not.toHaveBeenCalled();
+        }
+      );
 
       it('leaves it alone when what holds 5700 is only slow to answer', async () => {
         const fetchMock = jest
