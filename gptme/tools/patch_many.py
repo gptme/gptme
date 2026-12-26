@@ -383,12 +383,17 @@ def _publish_patches(
     return None
 
 
+def _aborted(text: str) -> Message:
+    """Result of a call that was refused before any file was written."""
+    return Message("system", text, metadata={"tool_status": "failed"})
+
+
 def execute_patch_many_impl(
     patches: Sequence[tuple[Path, str | Patch]],
 ) -> Generator[Message, None, None]:
     """Resolve all patches in-memory before writing any files."""
     if not patches:
-        yield Message("system", "Atomic patch aborted: no patches were provided.")
+        yield _aborted("Atomic patch aborted: no patches were provided.")
         return
 
     # Repeated paths accumulate: each entry patches the working content built by
@@ -406,15 +411,13 @@ def execute_patch_many_impl(
         path = path.resolve()
         if path not in current:
             if not path.exists():
-                yield Message(
-                    "system",
-                    f"Atomic patch aborted: file not found `{path}`. No files were written.",
+                yield _aborted(
+                    f"Atomic patch aborted: file not found `{path}`. No files were written."
                 )
                 return
             if not path.is_file():
-                yield Message(
-                    "system",
-                    f"Atomic patch aborted: cannot patch non-regular file `{path}`. No files were written.",
+                yield _aborted(
+                    f"Atomic patch aborted: cannot patch non-regular file `{path}`. No files were written."
                 )
                 return
 
@@ -423,9 +426,8 @@ def execute_patch_many_impl(
                 # Replacing one hardlinked name would detach it from its aliases;
                 # writing in place would clobber edits through another name.
                 if info.st_nlink > 1:
-                    yield Message(
-                        "system",
-                        f"Atomic patch aborted: hardlink alias target `{path}`. No files were written.",
+                    yield _aborted(
+                        f"Atomic patch aborted: hardlink alias target `{path}`. No files were written."
                     )
                     return
                 original_bytes = path.read_bytes()
@@ -439,9 +441,8 @@ def execute_patch_many_impl(
                     else "\n"
                 )
             except (UnicodeDecodeError, PermissionError, OSError) as e:
-                yield Message(
-                    "system",
-                    f"Atomic patch aborted: could not read `{path}`: {e}. No files were written.",
+                yield _aborted(
+                    f"Atomic patch aborted: could not read `{path}`: {e}. No files were written."
                 )
                 return
 
@@ -459,10 +460,9 @@ def execute_patch_many_impl(
                 hunks += patch_src.count(ORIGINAL)
                 new_content = apply(patch_src, current[path])
         except ValueError as e:
-            yield Message(
-                "system",
+            yield _aborted(
                 f"Atomic patch aborted: patch failed for `{path}`: {e}. "
-                "No files were written.",
+                "No files were written."
             )
             return
 
@@ -476,9 +476,8 @@ def execute_patch_many_impl(
             fd = os.open(path, os.O_WRONLY)
             os.close(fd)
         except OSError as access_error:
-            yield Message(
-                "system",
-                f"Atomic patch aborted: cannot write `{path}`: {access_error}. No files were written.",
+            yield _aborted(
+                f"Atomic patch aborted: cannot write `{path}`: {access_error}. No files were written."
             )
             return
 
@@ -640,7 +639,7 @@ def execute_patch_many(
     try:
         entries = _entries_from_call(code, args, kwargs)
     except _CallInputError as e:
-        yield Message("system", str(e))
+        yield _aborted(str(e))
         return
 
     yield from execute_with_confirmation(

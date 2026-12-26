@@ -118,8 +118,29 @@ def _only_reads(command: str) -> bool:
 _FILE_TOOLS = ("save", "append", "patch", "patch_many", "morph", "hashline_edit")
 
 
-def _tool_uses_in_turn(messages, turn: str, from_index: int):
-    """Tool calls the assistant made in ``turn``, at or after ``from_index``."""
+def _call_status(messages, i: int, index: int, use) -> str | None:
+    """``tool_status`` of the ``index``-th call in message ``i``; None if it has none."""
+    for m in messages[i + 1 :]:
+        if m.role == "assistant":
+            break  # ids can repeat in later replies
+        meta = m.metadata or {}
+        # Only the last message of a native call carries its id.
+        own = meta.get("tool_call") == index or (
+            use.call_id and m.call_id == use.call_id
+        )
+        if own and (status := meta.get("tool_status")):
+            return status
+    return None
+
+
+def _tool_uses_in_turn(
+    messages, turn: str, from_index: int, skip: tuple[str, ...] = ("denied",)
+):
+    """Tool calls the assistant made in ``turn``, at or after ``from_index``.
+
+    Calls whose result has a status in ``skip`` are left out; a denied one
+    never ran.
+    """
     from ..tools.base import ToolUse
     from .content import is_message_command
 
@@ -130,7 +151,9 @@ def _tool_uses_in_turn(messages, turn: str, from_index: int):
         elif m.role == "assistant" and current == turn and i >= from_index:
             # `/model` or `/tools` may have switched the format since.
             made_in = (m.metadata or {}).get("tool_format")
-            yield from ToolUse.iter_from_content(m.content, made_in)
+            for index, use in enumerate(ToolUse.iter_from_content(m.content, made_in)):
+                if _call_status(messages, i, index, use) not in skip:
+                    yield use
 
 
 def _target_of(use) -> str:
@@ -159,12 +182,15 @@ def edits_without_history(
 
     That is a turn from before a fork, from an older gptme, or one that was
     dropped for its age or size. ``/undo`` must not stay silent about its files.
+    A declined or failed edit changed nothing, and nothing is kept for it either.
     """
     if (Path(logdir) / HISTORY_DIR / turn).exists():
         return []
     found = [
         f"{use.tool} {_target_of(use)}".strip()
-        for use in _tool_uses_in_turn(messages, turn, from_index)
+        for use in _tool_uses_in_turn(
+            messages, turn, from_index, skip=("denied", "failed")
+        )
         if use.tool in _FILE_TOOLS
     ]
     return list(dict.fromkeys(found))

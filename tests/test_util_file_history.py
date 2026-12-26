@@ -779,6 +779,82 @@ def test_a_rolled_back_patch_many_offers_nothing(manager, tmp_path, monkeypatch)
     assert file_history.changes(manager.logdir, current_turn(manager)) is None
 
 
+@pytest.mark.parametrize("native", [True, False])
+@pytest.mark.parametrize(
+    ("status", "edits", "commands"),
+    [
+        ("denied", [], []),
+        # A failed command may have written something before it failed.
+        ("failed", [], ["touch b.txt"]),
+        (None, ["save a.txt"], ["touch b.txt"]),
+    ],
+)
+def test_a_call_that_changed_nothing_is_not_named(
+    manager, native, status, edits, commands
+):
+    """Nothing is kept for a declined or failed edit, so /undo must not name it."""
+    if native:
+        call = (
+            '@save(c1): {"path": "a.txt", "content": "x"}\n'
+            '@shell(c2): {"command": "touch b.txt"}\n'
+            '@save(c3): {"path": "done.txt", "content": "x"}'
+        )
+    else:
+        call = (
+            "```save a.txt\nx\n```\n```shell\ntouch b.txt\n```\n"
+            "```save done.txt\nx\n```"
+        )
+    made_in = "tool" if native else "markdown"
+    manager.append(Message("assistant", call, metadata={"tool_format": made_in}))
+    for index in range(3):
+        meta: dict = {} if native else {"tool_call": index}
+        if status and index < 2:
+            meta["tool_status"] = status
+        call_id = f"c{index + 1}" if native else None
+        manager.append(Message("system", "result", call_id=call_id, metadata=meta))
+    # The same ids and positions in a later reply say nothing about this one.
+    manager.append(Message("assistant", "ok"))
+    manager.append(
+        Message(
+            "system",
+            "other",
+            call_id="c3",
+            metadata={"tool_call": 2, "tool_status": "denied"},
+        )
+    )
+    messages, turn = manager.log.messages, current_turn(manager)
+    assert file_history.edits_without_history(manager.logdir, messages, turn) == [
+        *edits,
+        "save done.txt",
+    ]
+    assert file_history.commands_in_turn(messages, turn) == commands
+
+
+def test_an_aborted_patch_many_is_not_named(manager, tmp_path):
+    """Through the real call: the refusal carries the status that says so."""
+    from gptme.tools import execute_msg, init_tools
+
+    init_tools(["patch_many"])
+    f = tmp_path / "a.txt"
+    f.write_text("one\n")
+    call = (
+        f"```patch_many {f}\n<<<<<<< ORIGINAL\nmissing\n=======\nx\n"
+        ">>>>>>> UPDATED\n```"
+    )
+    manager.append(Message("assistant", call, metadata={"tool_format": "markdown"}))
+    results = list(execute_msg(manager.log.messages[-1]))
+    assert "No files were written" in results[-1].content
+    for msg in results:
+        manager.append(msg)
+    assert f.read_text() == "one\n"
+    assert (
+        file_history.edits_without_history(
+            manager.logdir, manager.log.messages, current_turn(manager)
+        )
+        == []
+    )
+
+
 def test_undo_in_a_fork_names_the_files(manager, tmp_path, monkeypatch, capsys):
     """The fork has no earlier versions; it must say so, not stay silent."""
     from gptme.commands.base import CommandContext
