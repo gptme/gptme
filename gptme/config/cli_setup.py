@@ -240,10 +240,14 @@ def _resolve_relative_allowlist(
             if interactive
             else []
         )
+        # Non-interactive runs append ``complete`` after resolving, so it is
+        # excludable there even though it is no default tool.
         non_default = [
             t
             for t in names
-            if t not in default_tools + interactive_tools and t not in TOOL_PRESETS
+            if t not in default_tools + interactive_tools
+            and t not in TOOL_PRESETS
+            and not (t == "complete" and not interactive)
         ]
         # Unknown exclusions warn like --tools does. Validating them here
         # would force a plugin-discovery pass during config setup, which

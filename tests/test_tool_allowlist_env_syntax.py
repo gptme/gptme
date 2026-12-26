@@ -131,6 +131,22 @@ def test_tool_allowlist_env_warns_on_unknown_exclusion(
     assert "not in the default toolset" in caplog.text
 
 
+def test_tool_allowlist_env_complete_exclusion_does_not_warn_noninteractive(
+    tmp_path, monkeypatch, caplog
+):
+    """-complete is applied non-interactively, so it must not log "cannot be excluded"."""
+    monkeypatch.setenv("TOOL_ALLOWLIST", "-complete")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    with caplog.at_level("WARNING", logger="gptme.config.cli_setup"):
+        config = setup_config_from_cli(
+            workspace=workspace, logdir=tmp_path / "logs", interactive=False
+        )
+    assert config.chat is not None
+    assert "complete" not in (config.chat.tools or [])
+    assert "not in the default toolset" not in caplog.text
+
+
 @pytest.mark.parametrize("value", ["-form", "-someserver.sometool"])
 def test_tool_allowlist_env_allows_non_default_exclusion(tmp_path, monkeypatch, value):
     """Opt-in tools and MCP names are valid to exclude even if not loaded."""
