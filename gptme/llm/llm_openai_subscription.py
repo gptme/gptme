@@ -17,7 +17,7 @@ For production or multi-user applications, use the OpenAI Platform API.
 
 Usage:
     1. First run: `gptme auth openai-subscription` to authenticate
-    2. Use model like: openai-subscription/gpt-5.2
+    2. Use model like: openai-subscription/gpt-6-astra
 
 Endpoint: https://chatgpt.com/backend-api/codex/responses
 

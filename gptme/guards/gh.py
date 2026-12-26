@@ -3,8 +3,9 @@
 Ported from gptme-contrib's ``gh-body-quoting-guard.py``. A gh command is denied
 when a word would be expanded by the shell, when it uses syntax the strict
 tokenizer does not model, when gh runs behind a wrapper, or when a text flag has
-no value. Single-quoted text and ``--body-file`` stay allowed. Reasons never echo
-the command, since it may carry sensitive text.
+no value. Single-quoted text and ``--body-file`` stay allowed, and so is a command
+whose gh calls all only read, however it is written. Reasons never echo the
+command, since it may carry sensitive text.
 """
 
 from __future__ import annotations
@@ -162,6 +163,162 @@ WRAPPER_REASON = (
     "interpret. Run gh as its own command, with its text as a single-quoted "
     "literal or a --body-file FILE."
 )
+
+# gh calls that only read. They carry no text to GitHub, so shell expansion,
+# loops and wrappers around them cannot mangle a post. ``gh`` must be followed
+# directly by one of these; any other spelling gets the strict check.
+_READ_ONLY_CALL = re.compile(
+    r"[ \t]+(?:(?:-R|--repo)[ \t=][^\s;&|()]+[ \t]+)?"
+    r"(?:(?:pr|issue|run|release|repo|workflow|label|cache)[ \t]+"
+    r"(?:view|list|checks|diff|status|watch|download)|auth[ \t]+status"
+    r"|search[ \t]+(?:code|commits|issues|prs|repos)|(?P<api>api))(?![\w-])"
+)
+_API_METHOD = re.compile(r"(?<!\S)(?:-[A-Za-z]*X|--method)[\s=]*(?!GET(?!\w))[^\s=]")
+_API_INPUT = re.compile(r"(?<!\S)--input(?![\w-])")
+# A request field: ``-f key=value``, a computed one (``-f "$FIELD"``), or a text
+# key without its value.
+_API_FIELD = re.compile(
+    r"(?<!\S)(?:-[A-Za-z]*[fF]|--field|--raw-field)[\s=]*"
+    r"(?:[\w\[\].-]+=|[$`]|(?:body|title|message)(?!\w)|$)"
+)
+# Words of a post, whatever program they are given to: ``$GH pr comment`` next to
+# a visible read does not look like gh.
+_POST_WORDS = re.compile(
+    r"(?<![\w-])(?:pr|issue|release|discussion)[ \t]+"
+    r"(?:comment|create|edit|review|close|reopen|merge)(?![\w-])"
+    r"|(?<!\S)(?:-[A-Za-z]*[fF]|--field|--raw-field)[\s=]*(?:body|title|message)="
+)
+_API_READ_VALUE_OPTIONS = frozenset(
+    {
+        "-H", "-X", "-f", "-F", "-p", "-q", "-t", "--cache", "--field", "--header",
+        "--hostname", "--jq", "--method", "--preview", "--raw-field", "--template",
+    }
+)  # fmt: skip
+# gh commands that can send text or key material to GitHub: a program named by an
+# expansion and followed by one of them is treated as gh. Commands that only read
+# or send no text stay out, because most share their name with a subcommand of
+# other tools (`$UV run pytest`, `$PIP cache purge`, `$CLOUD auth login`).
+_GH_OBJECTS = frozenset(
+    {
+        "agent-task",
+        "agent-tasks",
+        "api",
+        "codespace",
+        "cs",
+        "discussion",
+        "gpg-key",
+        "ssh-key",
+        "secret",
+        "variable",
+        "gist",
+        "issue",
+        "label",
+        "pr",
+        "project",
+        "release",
+        "repo",
+        "workflow",
+    }
+)
+_SUBSTITUTION = re.compile(r"\$\([^()]*\)")
+
+
+def _may_compute_gh(text: str) -> bool:
+    """Whether a program named by an expansion gets the arguments of gh.
+
+    ``$GH pr $VERB``, ``g$()h -R o/r issue ...``. The visible calls say nothing
+    about such a one, so a read next to it must not vouch for it.
+    """
+    # Do not erase a computed invocation when collapsing its substitution.
+    if re.search(r"\$\([ \t\n]*[$`]", text):
+        return True
+    for _ in range(3):  # innermost first, for nested substitutions
+        text = _SUBSTITUTION.sub("$", text)
+    for segment in re.split(r"[\n;|&()]", text):
+        computed = option = False  # only options since a computed word
+        for word in segment.split():
+            word = word.lstrip("`")  # starts a program, like `$(`
+            if word.rsplit("/", 1)[-1] == "gh":
+                break  # a visible call, which _only_reads judges itself
+            if computed and (word in _GH_OBJECTS or ("{" in word and "}" in word)):
+                return True
+            if "$" in word or "`" in word:
+                if computed:
+                    # The object/subcommand can be computed too; a visible read
+                    # cannot vouch for a second invocation we cannot identify.
+                    return True
+                computed, option = True, False
+            elif word.startswith("-"):
+                option = True
+            elif option:
+                option = False  # its value
+            else:
+                computed = False
+    return False
+
+
+def _may_hide_api_flags(command: str) -> bool:
+    """Whether an argument of a ``gh api`` call is only an expansion.
+
+    ``gh api URL $ARGS`` posts if ``$ARGS`` holds ``-f body=...``. A computed
+    endpoint can also hold options: its quoting is lost by this tokenizer, so
+    leave it to the ordinary parser. An option's value is not read as flags.
+    """
+    tokens = tokenize(command)
+    if tokens is None:
+        return True
+    for argv in simple_commands(tokens):
+        value = api = False
+        for i, word in enumerate(argv):
+            if not api:
+                api = word == "api" and "gh" in [w.rsplit("/", 1)[-1] for w in argv[:i]]
+                # A quoted script: `bash -c 'gh api ...'`. A substitution reads
+                # as itself, and its command is already in the list.
+                if re.search(r"gh\s+api", word) and word not in (tokenize(word) or []):
+                    if _may_hide_api_flags(word):
+                        return True
+            elif value:
+                # An unquoted value can word-split into additional API flags.
+                # This tokenizer does not retain quoting; defer dynamic values.
+                if "$" in word or "`" in word:
+                    return True
+                value = False
+            elif word.startswith("-"):
+                value = word in _API_READ_VALUE_OPTIONS
+            elif "$" in word or "`" in word:
+                return True
+    return False
+
+
+def _only_reads(command: str) -> bool:
+    """True when every gh call in *command* is visibly a read.
+
+    Works on raw text so that it also covers syntax the tokenizer rejects. The
+    API checks look at the whole command, not one call: a flag of another
+    program can only make the answer stricter.
+    """
+    if _computed_command_with_text_flag(command):
+        return False
+    text = command.replace("\\\n", "").translate(str.maketrans("", "", "'\"\\"))
+    calls = list(GH_MARKER.finditer(text))
+    if not calls or _POST_WORDS.search(text) or _may_compute_gh(text):
+        return False
+    for call in calls:
+        read = _READ_ONLY_CALL.match(text, call.end())
+        if read is None:
+            return False
+        if read["api"] is None:
+            continue
+        if _API_METHOD.search(text) or _API_INPUT.search(text):
+            return False
+        if _may_hide_api_flags(command):
+            return False
+        # Fields turn a REST call into a POST. GraphQL query text may be held in
+        # a variable or a file, so absence of "mutation" in this command proves
+        # nothing. Leave every field-bearing request to the ordinary parser.
+        if _API_FIELD.search(text):
+            return False
+    return True
 
 
 def _basename(word: Word) -> str:
@@ -323,8 +480,33 @@ def _sudo_runs_other_program(words: tuple[Word, ...]) -> bool:
     return base != "gh" and base not in _TRANSPARENT
 
 
+def _dynamic_gh_object(args: tuple[Word, ...]) -> bool:
+    """Whether *args* after a dynamic head looks like a gh object with arguments.
+
+    Skips only gh's own top-level ``-R``/``--repo`` flags so other programs'
+    flags (``$PYTHON -m pytest -k api``, ``$CC -o repo repo.c``) and bare
+    single-word targets (``$MAKE release``) do not trigger false denials.
+    """
+    i = 0
+    while i < len(args):
+        val = args[i].value
+        if val in ("-R", "--repo"):
+            i += 2
+            continue
+        if val.startswith(("--repo=", "-R")):
+            i += 1
+            continue
+        if val.startswith("-"):
+            return False
+        return (val in _GH_OBJECTS or ("{" in val and "}" in val)) and i + 1 < len(args)
+    return False
+
+
 def _segment_reason(
-    words: tuple[Word, ...], redirect_targets: tuple[Word, ...] = ()
+    words: tuple[Word, ...],
+    redirect_targets: tuple[Word, ...] = (),
+    *,
+    gh_context: bool = False,
 ) -> str | None:
     """Judge one simple command (words separated by operators)."""
     lead = 0
@@ -340,6 +522,8 @@ def _segment_reason(
     # naming gh (``env > gh``) is not a signal. A *dynamic* target (``> gh*``,
     # ``> $OUT``) is content this guard cannot read, so it is treated like an
     # unverifiable word: with a wrapper or dynamic head, fail closed.
+    if gh_context and head.dynamic and _dynamic_gh_object(words[lead + 1 :]):
+        return WRAPPER_REASON
     if not any(_mentions_gh(word) for word in words) and not any(
         word.dynamic and _mentions_gh(word) for word in redirect_targets
     ):
@@ -389,6 +573,9 @@ def _only_data_sinks(
 
 def evaluate(command: str) -> str | None:
     """Return a generic deny reason for *command*, or None to allow it."""
+    if _only_reads(command):
+        return None
+
     try:
         pipelines = split_pipelines(command, redirects=True, heredocs=True)
     except Exception:
@@ -399,7 +586,9 @@ def evaluate(command: str) -> str | None:
         for words, targets in zip(
             pipeline.stages, pipeline.redirect_targets, strict=True
         ):
-            reason = _segment_reason(words, targets)
+            reason = _segment_reason(
+                words, targets, gh_context=bool(GH_MARKER.search(command))
+            )
             if reason is not None:
                 return reason
         bodies = [body for stage in pipeline.heredoc_bodies for body in stage]

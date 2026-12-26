@@ -92,7 +92,9 @@ a specific one by name::
 
 Conversations are stored in the same format and location as CLI conversations,
 so they can be opened interchangeably: start in the TUI, resume in the CLI
-(``gptme --resume``), or vice versa (``gptme-tui -n <name>``).
+(``gptme --resume``), or vice versa (``gptme-tui -n <name>``). A resumed
+conversation continues in its saved workspace, wherever you start the TUI from;
+pass ``-w .`` to move it to the current directory.
 
 To switch without leaving the conversation, use ``/restart cli`` in the TUI or
 ``/restart tui`` in the CLI. ``/restart web`` opens the conversation in the
@@ -262,6 +264,15 @@ turn ends, and so does everything queued after it.
 When a tool is about to execute, a confirmation dialog shows a preview;
 press :kbd:`y` to execute, :kbd:`n` to skip, or :kbd:`a` to auto-confirm for
 the rest of the session.
+
+If you are writing a message when a dialog opens, the keys you type still go to
+that message, :kbd:`Enter` and :kbd:`Tab` included. Press :kbd:`Esc` to move the
+keyboard to the dialog; then its own keys answer it, and a second :kbd:`Esc`
+skips it. Your message is kept. :kbd:`PageUp` and :kbd:`PageDown` scroll the
+preview.
+If the agent asks for a secret, such as an API key, pasted text goes to that
+question and not to your message, and :kbd:`Enter` doesn't send your message
+until you have answered.
 
 Commands
 --------

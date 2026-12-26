@@ -766,7 +766,7 @@ def test_work_summary_finished_child_does_not_tick() -> None:
     """A finished child reports the snapshot duration, not its growing start age."""
     from dataclasses import replace
 
-    from gptme.tui.app import _build_work_summary
+    from gptme.tui.work import _build_work_summary
 
     running = _make_child_snapshot("runner")
     done = replace(
@@ -957,7 +957,7 @@ async def test_work_overview_renders_one_physical_row_per_child(
         "gptme.tools.subagent.subagent_snapshots", lambda *a, **kw: list(children)
     )
     app = GptmeApp(manager, workspace=tmp_path)
-    # Finished children are unread until their transcript is opened.
+    # Finished children are unviewed until their transcript is opened.
     monkeypatch.setattr(
         app, "_work_unread", lambda logdir, branch, child: child.status != "running"
     )
@@ -984,16 +984,16 @@ async def test_work_overview_renders_one_physical_row_per_child(
             assert cell_len(row) <= width
             assert row.endswith("…")
             assert "……" not in row
-            # Below the label/elapsed floor, status and unread become icons
+            # Below the label/elapsed floor, status and unviewed become icons
             # and elapsed gives way to identity.
             if width >= 26:
                 assert "1h02m" in row
-            assert ("•" in row or "unread" in row) == (index > 0)
+            assert ("•" in row or "unviewed" in row) == (index > 0)
             assert f"child-{index}" in row
             if width >= 45:
                 assert "分析" in row
         if width >= 60:
-            assert "[running]" in rows[1] and "[success] 1h02m · unread" in rows[2]
+            assert "[running]" in rows[1] and "[success] 1h02m · unviewed" in rows[2]
         # Navigation tracks the physical row of the selected child.
         await pilot.press("down", "down")
         assert screen._cursor == 2
@@ -1060,13 +1060,13 @@ async def test_work_overview_wraps_monitor_details(
 
 @pytest.mark.parametrize("width", [None, 120, 64, 45, 28, 20])
 def test_format_child_row_fits_width(width: int | None) -> None:
-    """Status, unread and id fit the width; only the task/progress tail is cut."""
+    """Status, unviewed and id fit the width; only the task/progress tail is cut."""
     from dataclasses import replace
 
     from rich.cells import cell_len
     from rich.text import Text
 
-    from gptme.tui.app import _format_child_row
+    from gptme.tui.work import _format_child_row
 
     child = replace(
         _make_child_snapshot(
@@ -1082,7 +1082,7 @@ def test_format_child_row_fits_width(width: int | None) -> None:
     assert row.startswith("> ?")
     if width is None:
         # Unfitted: the whole line, for the overview's CSS to cut.
-        assert "[clarification_needed] 1m23s · unread  an-agent-identifier" in row
+        assert "[clarification_needed] 1m23s · unviewed  an-agent-identifier" in row
         assert "step 3/9" in row
         return
     # What the overview shows: the row cut at its edge (text-overflow: ellipsis).
@@ -1092,7 +1092,7 @@ def test_format_child_row_fits_width(width: int | None) -> None:
     assert cell_len(shown) <= width
     if width >= 28:
         assert "1m23s" in shown
-    assert "unread" in shown or "•" in shown
+    assert "unviewed" in shown or "•" in shown
     if width >= 28:
         assert "an-agen" in shown
     if width >= 45:
@@ -1112,7 +1112,7 @@ def test_format_child_row_ultranarrow_keeps_identity(width: int, status: str) ->
 
     from rich.cells import cell_len
 
-    from gptme.tui.app import _format_child_row
+    from gptme.tui.work import _format_child_row
 
     child = replace(
         _make_child_snapshot("child-2-long-identifier", prompt="inspect the logs"),
@@ -1139,7 +1139,7 @@ def test_format_child_row_blocked_status_stays_visible(
 
     from rich.text import Text
 
-    from gptme.tui.app import _format_child_row
+    from gptme.tui.work import _format_child_row
 
     child = replace(
         _make_child_snapshot("child-2-long-identifier", prompt="inspect the logs"),
@@ -1154,12 +1154,12 @@ def test_format_child_row_blocked_status_stays_visible(
     assert "[blocked]" in shown or "[blocked_external]" in shown
     assert "1h02m" in shown
     assert "child-2" in shown
-    assert ("•" in shown or "unread" in shown) == unread
+    assert ("•" in shown or "unviewed" in shown) == unread
 
 
 def test_format_child_row_short_fields_are_not_cut() -> None:
     """Rows that already fit are left whole, with no ellipsis."""
-    from gptme.tui.app import _format_child_row
+    from gptme.tui.work import _format_child_row
 
     child = _make_child_snapshot("explore", prompt="read the docs")
     row = _format_child_row(child, selected=False, unread=False, width=80)

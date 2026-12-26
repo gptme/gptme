@@ -30,14 +30,17 @@ BELOW the model and ABOVE the OS that:
 **Modes** (set via ``GPTME_GUARDRAILS`` env var):
   ``shadow``  — warn about what ``enforce`` would block, return ``None`` (allow,
                 fall through).
-                This is the default — zero behavior change, fully observable.
+                This is the default and is fully observable. Exception: the
+                ``read`` tool is denied in shadow mode too (secret paths, and
+                a guardrail check that fails internally), because ``read`` has
+                no confirmation step to fall back on.
   ``enforce`` — return ``ConfirmationResult.skip(reason)`` to block execution.
   ``off``     — return ``None`` always (hook is a no-op; disable fully).
 
 **Priority** is 200 — higher than ``server_confirm`` (100) and ``cli_confirm``
 (0), so the guardrail fires before any interactive prompt in server/CLI mode
 and before ``auto_confirm`` in autonomous mode. In shadow mode the hook falls
-through, so existing behavior is fully preserved.
+through (except for ``read`` secret paths, see above).
 
 Example usage in a plugin or gptme.toml::
 
@@ -57,6 +60,7 @@ import logging
 import os
 import re
 from collections.abc import Generator
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -179,9 +183,15 @@ def _read_secret_path_reason(
     from ..util.workspace import current_workspace
 
     for path_arg in path_candidates:
+        if not isinstance(path_arg, str):
+            # A tool-format call can carry a list or a number as ``path``.
+            # ``read`` rejects it with its own argument error before it opens
+            # anything, so there is no file for this check to protect.
+            continue
         # read expands ~, not shell variables or substitutions. Check its
         # literal spelling too: work$/../.ssh/config still reaches ~/.ssh.
-        literal = os.path.expanduser(path_arg)
+        # Path() first, as read does: it turns ./~/x into ~/x.
+        literal = os.path.expanduser(Path(path_arg))
         base: Path | None = None
         try:
             read_root, _ = _configured_read_root()
@@ -281,7 +291,8 @@ def _file_tool_secret_path_reason(tool_use: "ToolUse") -> str | None:
     from ..util.workspace import current_workspace
 
     for path_arg in _file_tool_paths(tool_use):
-        literal = os.path.expanduser(path_arg)
+        # Path() first, as these tools do: it turns ./~/x into ~/x.
+        literal = os.path.expanduser(Path(path_arg))
         base: Path | None = None
         try:
             base = current_workspace()
@@ -1239,9 +1250,26 @@ def _warn_not_blocked(block_reason: str) -> None:
     )
 
 
+def _blocks_in_shadow(tool_use: "ToolUse") -> bool:
+    """True for calls that shadow mode must still block.
+
+    ``read`` is loaded by default and never asks for confirmation, so in shadow
+    mode a secret-path rule that only logs would let every default session read
+    ``~/.ssh/id_rsa`` or ``.env`` with no prompt. ``GPTME_GUARDRAILS=off`` is the
+    explicit opt-out.
+    """
+    return tool_use.tool == "read"
+
+
 # ---------------------------------------------------------------------------
 # The guardrail hook
 # ---------------------------------------------------------------------------
+
+# The call guardrail_pre_hook warned about last, and why. save, patch, tmux and others
+# are checked by both hooks, and one call should give one warning.
+_warned_call: ContextVar[tuple["ToolUse", str] | None] = ContextVar(
+    "guardrail_warned_call", default=None
+)
 
 
 def guardrail_hook(
@@ -1252,7 +1280,8 @@ def guardrail_hook(
     """Deterministic pre-execution guardrail hook (TOOL_CONFIRM, priority 200).
 
     In shadow mode (default) — warns about what it would block but returns ``None``
-    to fall through to the next hook (no behavior change).
+    to fall through to the next hook, except for ``read``, which is blocked as in
+    enforce mode (see ``_blocks_in_shadow``).
 
     In enforce mode — returns ``ConfirmationResult.skip(reason)`` to prevent
     the tool from running.
@@ -1274,8 +1303,10 @@ def guardrail_hook(
     if block_reason is None:
         return None  # Allow — fall through to next hook
 
-    if mode == "shadow":
-        _warn_not_blocked(block_reason)
+    if mode == "shadow" and not _blocks_in_shadow(tool_use):
+        warned = _warned_call.get()
+        if warned is None or warned[0] is not tool_use or warned[1] != block_reason:
+            _warn_not_blocked(block_reason)
         return None  # Shadow mode: log but don't actually block
 
     # Enforce mode — policy_block_message logs the block once at WARNING
@@ -1410,9 +1441,10 @@ def guardrail_pre_hook(
 
     ``read`` is read-only and never calls ``execute_with_confirmation()``, so
     the confirmation chain cannot see it. Blocking here keeps that no-prompt
-    guarantee: nothing in this path can ask for consent, and in shadow/off
-    modes it does not block at all. A denial is reported to the model by
-    ``ToolUse.execute`` as the call's result.
+    guarantee: nothing in this path can ask for consent. Because ``read`` has
+    no confirmation step to fall back on, its secret-path rule blocks in
+    shadow mode too; the other tools here only log in shadow mode. A denial is
+    reported to the model by ``ToolUse.execute`` as the call's result.
 
     ``patch_many`` and ``tmux`` are checked here too, through their public
     structured-input accessors: one secret-path target denies the whole
@@ -1457,8 +1489,9 @@ def guardrail_pre_hook(
     if block_reason is None:
         return
 
-    if mode == "shadow":
+    if mode == "shadow" and not _blocks_in_shadow(tool_use):
         _warn_not_blocked(block_reason)
+        _warned_call.set((tool_use, block_reason))
         return
 
     data.deny(

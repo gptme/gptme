@@ -2615,22 +2615,31 @@ class LogManager:
             lambda messages: [update(m) for m in messages], write=write
         )
 
-    def revise(self, match: Callable[[Message], bool], content: str) -> bool:
+    def revise(
+        self,
+        match: Callable[[Message], bool],
+        content: str,
+        metadata: Callable[[Message], dict | None] | None = None,
+    ) -> bool:
         """Set the content of the messages ``match`` selects, in place.
 
         For a revised transcript (a longer final text for an utterance that
         was already posted), not a user edit: no backup branch is saved.
         Every stored copy of the current branch is updated (see
         ``update_messages``), so switching views afterwards keeps the
-        revision. Returns whether anything changed.
+        revision. *metadata*, if given, maps a revised message to its new
+        metadata. Returns whether anything changed.
         """
-        changed = self.update_messages(
-            lambda msg: (
-                msg.replace(content=content)
-                if match(msg) and msg.content != content
-                else msg
-            )
-        )
+
+        def revise_message(msg: Message) -> Message:
+            if not match(msg):
+                return msg
+            new_metadata = metadata(msg) if metadata else msg.metadata
+            if msg.content == content and msg.metadata == new_metadata:
+                return msg
+            return msg.replace(content=content, metadata=new_metadata)
+
+        changed = self.update_messages(revise_message)
         if changed:
             # The event log sits beside the branch file: record the branch.
             self._write_event_log(
