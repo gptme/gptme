@@ -932,7 +932,9 @@ async def test_tui_repository_trust_requires_explicit_yes(inert, answer):
         if answer == "a":
             assert not app.auto_confirm
             assert isinstance(app.screen, tui.ConfirmScreen)
-            await pilot.press("n")
+            # no answer here, so it began a message; Esc turns to the dialog
+            assert app.query_one("#input", tui.ChatInput).text == "a"
+            await pilot.press("escape", "n")
         await asyncio.wait_for(loading, timeout=10)
         assert inert.exists() is (answer == "y")
         imported = imports.find_imported_server(get_config(), "project")

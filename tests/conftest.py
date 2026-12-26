@@ -409,7 +409,9 @@ def restore_root_log_handlers() -> Iterator[None]:
 def letters_answer_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """Don't wait in TUI dialogs for a letter to turn out to be a message.
 
-    ``test_tui_dialog_first_letter.py`` tests that wait.
+    ``test_tui_dialog_first_letter.py`` tests that wait. This doesn't import the
+    TUI for tests without one: a test that imports it itself and presses letters
+    in a dialog has to set the delay there.
     """
     if tui := sys.modules.get("gptme.tui.app"):
         monkeypatch.setattr(tui.DialogScreen, "ANSWER_DELAY", 0)

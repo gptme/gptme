@@ -16,7 +16,7 @@ pytest.importorskip("textual")
 from textual import events
 from textual.widgets import Static
 
-from gptme.hooks.elicitation import ElicitationRequest
+from gptme.hooks.elicitation import ElicitationRequest, ElicitationType
 from gptme.logmanager import LogManager
 from gptme.tools.base import ToolUse
 from gptme.tui.app import (
@@ -47,7 +47,7 @@ def delay(letters_answer_at_once, monkeypatch):
     return set_delay
 
 
-def _question(kind: str, **kwargs) -> ElicitScreen:
+def _question(kind: ElicitationType, **kwargs) -> ElicitScreen:
     return ElicitScreen(ElicitationRequest(type=kind, prompt="Which?", **kwargs))
 
 
@@ -381,6 +381,47 @@ async def test_the_next_dialog_can_be_answered_soon(app, delay):
         await pilot.press("y", "y")
         await pilot.pause()
         second.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["tool", "url", "question", "choice", "multi_choice"])
+@pytest.mark.parametrize("sentence", ["yes but skip tests", "y a test"])
+async def test_a_message_begun_with_the_letter_that_just_answered(
+    app, delay, kind, sentence
+):
+    """The next dialog opens at once; the message for it keeps its first letter."""
+    delay(5)
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        second = Mock()
+        app.push_screen(
+            ConfirmScreen(None, "rm notes.txt"),
+            lambda _: app.push_screen(DIALOGS[kind](), second),
+        )
+        await pilot.pause()
+        await pilot.press("y", "y")
+        await pilot.pause()
+        await pilot.press(*("space" if c == " " else c for c in sentence))
+        await pilot.pause()
+        assert app.query_one("#input", ChatInput).text == sentence
+        second.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_an_ignored_press_does_not_begin_a_later_message(app, delay):
+    delay(0.3)
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        app.push_screen(
+            ConfirmScreen(None, "rm notes.txt"),
+            lambda _: app.push_screen(DIALOGS["choice"]()),
+        )
+        await pilot.pause()
+        await pilot.press("y", "y", "y")  # the third is ignored
+        await asyncio.sleep(0.5)
+        await pilot.press("o", "k")
+        await pilot.pause()
+        assert app.query_one("#input", ChatInput).text == "ok"
 
 
 @pytest.mark.asyncio

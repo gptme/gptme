@@ -2225,6 +2225,9 @@ class DialogScreen(ModalScreen[_DialogResult]):
     # text follows, it was a message.
     ANSWER_DELAY = 0.5
     _held: tuple[events.Key, Timer] | None = None
+    # A letter ignored as a second press of the last answer. It comes back if
+    # more text follows at once: then it began a message ("yes but...").
+    _ignored: events.Key | None = None
 
     class AnswerDue(TextualMessage):
         """The wait for more text is over; takes the way that keys take."""
@@ -2342,6 +2345,7 @@ class DialogScreen(ModalScreen[_DialogResult]):
         answers = self._letter_answers()
         if self.answering or answers is None:
             return False
+        ignored, self._ignored = self._ignored, None
         if self._held is not None:
             if event.key in ("enter", self._held[0].key):
                 self._answer_held()
@@ -2355,7 +2359,15 @@ class DialogScreen(ModalScreen[_DialogResult]):
                 self._release_held()
                 return False
         elif self._is_pressed_again(event):
-            pass
+            if event.is_printable:
+                self._ignored = event
+        elif (
+            ignored is not None
+            and event.is_printable
+            and event.key != ignored.key
+            and event.time - ignored.time < self.ANSWER_DELAY
+        ):
+            await self._write(ignored, event)
         elif event.key in answers:
             if not self.ANSWER_DELAY:
                 return False  # its binding answers now
