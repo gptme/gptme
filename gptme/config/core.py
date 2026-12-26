@@ -324,6 +324,11 @@ def reload_config() -> Config:
     # in the files being reloaded, so carry them over as well.
     chat = config.chat if config is not None else None
     env_overrides = dict(config.env_overrides) if config is not None else {}
+    # init() can reload after API key entry, before the replacement prompt is built.
+    resume_model_changed = (
+        config._cli_resume_model_changed if config is not None else None
+    )
+    resume_prompt = config._cli_resume_prompt if config is not None else None
     if config is None:
         config = Config()
         _config_var.set(config)
@@ -336,6 +341,8 @@ def reload_config() -> Config:
     config._model_source = model_source
     config.chat = chat
     config.env_overrides = env_overrides
+    config._cli_resume_model_changed = resume_model_changed
+    config._cli_resume_prompt = resume_prompt
 
     # Clear tools cache so MCP tools are recreated with new config
     from gptme.tools import clear_tools  # fmt: skip
