@@ -147,6 +147,9 @@ exe = EXE(
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
-    codesign_identity=None,
-    entitlements_file=None,
+    # macOS release builds sign every collected library with the Developer ID
+    # before packing it; signing only the onefile executable leaves them ad-hoc,
+    # and the hardened runtime then refuses to load them (gptme/gptme#7213).
+    codesign_identity=os.environ.get('GPTME_CODESIGN_IDENTITY') or None,
+    entitlements_file=os.environ.get('GPTME_CODESIGN_ENTITLEMENTS') or None,
 )
