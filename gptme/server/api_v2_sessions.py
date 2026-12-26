@@ -1180,6 +1180,7 @@ def api_conversation_tool_confirm(conversation_id: str):
                 "system",
                 f"User chose not to execute this {tool_name} tool. "
                 "Do not re-suggest the same action unless explicitly requested.",
+                call_id=current_tool.tooluse.call_id,
             )
             manager = LogManager.load(
                 conversation_id, branch=current_tool.branch, lock=False

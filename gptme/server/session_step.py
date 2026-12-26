@@ -3491,6 +3491,15 @@ def start_tool_execution(
                 saved_tools=chat_config._saved_tools,
             )
 
+            # An approved tool starts from the HTTP request's context, where the
+            # default is still the server's model. Hooks and compaction must use
+            # the conversation's.
+            from ..llm.models import get_default_model, get_model, set_default_model
+
+            current_default = get_default_model()
+            if current_default is None or current_default.full != model:
+                set_default_model(get_model(model))
+
             # Execute tools serially. When break_on_tooluse=False, a single
             # assistant message may contain multiple tool uses. After completing
             # each tool we chain to the next pending auto-confirm tool (if any)
