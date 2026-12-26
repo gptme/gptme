@@ -541,3 +541,27 @@ def test_rewrite_changes_only_what_happens_after_a_failure(
 )
 def test_no_rewrite_when_it_would_not_help_or_change_more(command: str) -> None:
     assert guard.rewrite(command) is None
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_rewrite_preserves_errexit_in_pipeline_functions(tmp_path: Path) -> None:
+    command = "set -e; check | validate; git push"
+    fixed = guard.rewrite(command)
+    assert fixed is not None
+    prelude = (
+        "check() { echo checked; }\n"
+        "validate() { false; echo accepted; }\n"
+        "git() { echo PUBLISHED; }\n"
+    )
+    for text in (command, fixed):
+        done = subprocess.run(
+            ["bash", "-c", prelude + text],
+            check=False,
+            capture_output=True,
+            text=True,
+            cwd=tmp_path,
+            timeout=20,
+        )
+        assert done.returncode != 0
+        assert "PUBLISHED" not in done.stdout
+        assert "accepted" not in done.stdout

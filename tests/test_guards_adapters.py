@@ -91,7 +91,10 @@ def _claude(command: str, cwd: Path, **tool_input) -> dict:
 def test_claude_runs_a_corrected_command_instead_of_a_denial(tmp_path):
     output = _claude("pytest | tail -1; git push", tmp_path, timeout=5)
     assert output["updatedInput"] == {
-        "command": "{ ( set -o pipefail; pytest | tail -1 ) || exit $?; }; git push",
+        "command": (
+            "{ ( set -o pipefail; pytest | tail -1 );"
+            " case $? in 0) ;; *) exit $? ;; esac; }; git push"
+        ),
         "timeout": 5,
     }
     assert "[rule: verify-pipe]" in output["additionalContext"]

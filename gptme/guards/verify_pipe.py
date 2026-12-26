@@ -473,7 +473,9 @@ def rewrite(command: str) -> str | None:
     """*command* with every masked check stopping the call when it fails.
 
     Each such pipeline ``P`` becomes
-    ``{ ( set -o pipefail; P ) || exit $?; }``. The braces run in the current shell,
+    ``{ ( set -o pipefail; P ); case $? in 0) ;; *) exit $? ;; esac; }``.
+    Unlike an ``||`` handler, this preserves errexit inside pipeline functions.
+    The braces run in the current shell,
     so ``exit`` ends the whole call. The stages of ``P`` run in subshells anyway, so
     the parentheses change nothing but keep ``pipefail`` from the rest, which runs as
     written if every stage succeeds. A consumer can fail after a check that passed
@@ -497,7 +499,7 @@ def rewrite(command: str) -> str | None:
     for idx in reversed(masked):
         start, end = pipelines[idx].span
         command = (
-            f"{command[:start]}{{ ( set -o pipefail; {command[start:end]} )"
-            f" || exit $?; }}{command[end:]}"
+            f"{command[:start]}{{ ( set -o pipefail; {command[start:end]} );"
+            f" case $? in 0) ;; *) exit $? ;; esac; }}{command[end:]}"
         )
     return command
