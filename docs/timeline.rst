@@ -55,6 +55,27 @@ Unreleased
 2026
 ----
 
+December
+
+- v0.40.2 (2026-12-26)
+
+  - Asks before more things run, are read or are changed: the ``gh`` tool, shell reads through variables, login files
+  - A new task in the web UI starts at once; WebP pictures and large photos reach the model
+
+- v0.40.1 (2026-12-25)
+
+  - Fixes for Windows consoles, Enter with a Japanese or Chinese word in the web UI, ``/undo`` and ``/rename``
+
+- v0.40.0 (2026-12-24)
+
+  - Web UI: fewer confirmation prompts in the workspace, clickable file names, messages while gptme works
+  - ``/btw`` for side questions, ``gptme-util chats export -f jsonl``
+  - Clearer errors for local models, and a stop for endlessly repeated lines
+
+- v0.39.0 (2026-12-02)
+
+  - MCP tools for coding agents (``ask_model``, ``search_chats``), realtime voice gateway mode
+
 August
 
 - v0.33.0 (2026-08-19)
