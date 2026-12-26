@@ -238,12 +238,19 @@ def drop_if_answered_elsewhere(
     messages = LogManager.load(
         conversation_id, branch=tool.branch, lock=False
     ).log.messages
-    if _waiting_reply(
+    call_id = tool.tooluse.call_id
+    reply = _waiting_reply(
         messages,
         tool.assistant_msg_timestamp,
         _content_key(source),
-        tool.tooluse.call_id,
+        call_id,
         tool.registered_at,
+    )
+    # A markdown call has no ID to find its result by: anything written after
+    # the call was offered counts, since running it twice is worse than asking
+    # the user to run it again.
+    if reply and (
+        call_id or all(m.timestamp.astimezone() <= tool.registered_at for m in messages)
     ):
         return False
     session.pending_tools.pop(tool.tool_id, None)

@@ -99,7 +99,7 @@ def _run(client, conversation_id: str, connected: dict, tool_id: str, action="co
     threads: list[threading.Thread] = []
 
     def execute(self, *args, **kwargs):
-        ran.append(self.kwargs["command"])
+        ran.append((self.kwargs or {}).get("command") or self.content)
         yield Message("system", "ran", call_id=self.call_id)
 
     from gptme.server import session_step
@@ -487,6 +487,32 @@ def test_a_call_answered_in_a_terminal_is_not_run_again(
         assert not _connect(client, conversation_id)["pending_tools"]
         assert conversation_id not in pending_approvals._holds
         assert conversation_id not in pending_approvals._opened_elsewhere
+
+
+@pytest.mark.parametrize("answered", [True, False])
+def test_a_markdown_call_run_in_a_terminal_is_not_run_again(
+    client, monkeypatch, answered
+):
+    """Its result carries no call ID, and the terminal closed before a new reply."""
+    from gptme.dirs import get_logs_dir
+    from gptme.server import pending_approvals
+
+    conversation_id = _waiting(client, MARKDOWN, "markdown")
+    connected = _connect(client, conversation_id)
+    (tool,) = connected["pending_tools"]
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")  # it turns the log lock off
+    pending_approvals._holds.pop(conversation_id).close()
+    with other_process(get_logs_dir() / conversation_id):
+        with SessionManager.conversation_lock(conversation_id):
+            pending_approvals.save_pending_approvals(conversation_id)
+        if answered:
+            manager = LogManager.load(conversation_id, lock=False)
+            manager.append(Message("system", "ran there"))
+            manager.write()
+
+    response, ran = _run(client, conversation_id, connected, tool["tool_id"])
+    assert response.status_code == (409 if answered else 200), response.json
+    assert len(ran) == (0 if answered else 1)
 
 
 def test_the_last_waiting_call_keeps_the_hold_while_its_record_stays(client):
