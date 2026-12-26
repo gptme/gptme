@@ -174,12 +174,56 @@ def _heredoc_data_only(match: re.Match[str]) -> str:
     return match.group(0)
 
 
-def _has_pipe(command: str) -> bool:
-    """Whether *command* may contain a real pipe.
+# `-m "$(cat <<'EOF'`: with a quoted delimiter the substitution is literal text.
+_MESSAGE_HEREDOC_RE = re.compile(
+    r"(?<=[ \t])(?:-[A-Za-z]*m|--message|--body|-b|--title|-t|--notes|-n)(?:=|[ \t]+)"
+    r"(?P<open>\"\$\(cat[ \t]+<<(?P<dash>-?)[ \t]*(?P<q>['\"])(?P<d>\w+)(?P=q)[ \t]*\n)"
+)
 
-    Quoted heredoc bodies and message text given to a data option are not a
-    pipeline: ``-m 'a | b'`` or a PR body table must not trip the guard.
+
+# A backslash at the end of a line joins it to the next one, except in a comment
+# (`# note \\`), whose next line is a command of its own.
+_CONTINUATION_RE = re.compile(r"^([^#\n]*(?<!\\))\\\n", re.MULTILINE)
+
+
+def _join_continuations(command: str) -> str:
+    previous = None
+    while previous != command:
+        previous, command = command, _CONTINUATION_RE.sub(r"\1 ", command)
+    return command
+
+
+def _inline_message_heredocs(command: str) -> str:
+    """Replace ``"$(cat <<'EOF' ...)"`` given to git/gh as a message by a word.
+
+    The usual way to pass a multi-line message is plain data, but the grammar
+    has no substitutions, so any pipe elsewhere in the command was refused.
     """
+    done, rest = "", command
+    while match := _MESSAGE_HEREDOC_RE.search(rest):
+        start, body = match.start("open"), match.end()
+        indent = r"\t*" if match["dash"] else ""
+        # The first line that is exactly the delimiter ends the body.
+        end = re.compile(rf"^{indent}{match['d']}$", re.MULTILINE).search(rest, body)
+        close = re.compile(r"\s*\)\"").match(rest, end.end()) if end else None
+        before = done + rest[:start]
+        # Only the simple command that owns the option decides: git/gh, no shell.
+        owner = re.split(r"[\n;&|()]", before.replace("\\\n", " "))[-1]
+        words = {w.strip("'\"").rsplit("/", 1)[-1] for w in owner.split()}
+        if (
+            close
+            and _HEREDOC_DATA_CONSUMERS & words
+            and not _HEREDOC_CODE_CONSUMERS & words
+            and not _quote_state_at(before + '"')[-1]
+        ):
+            done, rest = before + '"message"', rest[close.end() :]
+        else:
+            done, rest = done + rest[:body], rest[body:]
+    return done + rest
+
+
+def _without_message_data(command: str) -> str:
+    """*command* without quoted heredoc bodies and data-option message text."""
     text = _QUOTED_HEREDOC_RE.sub(_heredoc_data_only, command)
     # Strip a span only where it starts outside any quote: inside one it could
     # swallow live code (`echo " -m '"; (a | b) && git push; echo "'"`).
@@ -187,7 +231,50 @@ def _has_pipe(command: str) -> bool:
     text = _DATA_OPTION_TEXT_RE.sub(
         lambda m: m.group(0) if quote_at[m.start()] else "", text
     )
-    return re.search(r"(?<!\|)\|(?!\|)", text) is not None
+    return text
+
+
+_PIPE_RE = re.compile(r"(?<!\|)\|(?!\|)")
+
+
+def _has_pipe(command: str) -> bool:
+    """Whether *command* may contain a real pipe.
+
+    Message text is not a pipeline: ``-m 'a | b'`` or a PR body table must not
+    trip the guard.
+    """
+    return _PIPE_RE.search(_without_message_data(command)) is not None
+
+
+# Syntax that can run text in another order than it is written, or that pipes a
+# whole group: loops, functions, traps, nested shells, `if ...; fi | cmd`.
+_REORDERING_RE = re.compile(
+    r"(?<![\w.\-/])(?:"
+    + "|".join(sorted(_KEYWORDS - {"{", "}", "!", "[[", "]]", "time"}))
+    + r"|sh|bash|zsh|dash|ksh|fish|eval|source|trap|alias)(?![\w.\-/])"
+    r"|\w[ \t]*\([ \t]*\)|(?:^|\s)[{}.](?=\s|$)",
+    re.MULTILINE,
+)
+
+
+def _pipes_only_after_publishing(command: str) -> bool:
+    """True if nothing after the first pipe can publish.
+
+    ``H=$(git rev-parse HEAD); git push; gh pr checks | head`` uses syntax the
+    grammar refuses, but a pipe that runs after the last publication hides
+    nothing from it.
+    """
+    text = _without_message_data(command)
+    pipe = _PIPE_RE.search(text)
+    if pipe is None or _REORDERING_RE.search(text) or "`" in text:
+        return False
+    # Inside `git commit -m "$(pytest | tail)"` the pipe runs first.
+    depth = 0
+    for ch in text[: pipe.start()]:
+        depth = max(0, depth + (ch == "(") - (ch == ")"))
+    if depth or _quote_state_at(text)[pipe.start()]:
+        return False
+    return not _could_be_relevant(text[pipe.end() :])
 
 
 def _basename(word: Word) -> str:
@@ -399,6 +486,7 @@ def _pipefail_before(pipelines: Sequence[Pipeline]) -> list[bool]:
 
 def evaluate(command: str) -> str | None:
     """Return a generic deny reason for *command*, or None to allow it."""
+    command = _join_continuations(_inline_message_heredocs(command))
     if not _could_be_relevant(command):
         return None
     try:
@@ -406,7 +494,9 @@ def evaluate(command: str) -> str | None:
     except Exception:
         # Unsupported syntax or a tokenizer fault: without a pipe nothing can be
         # masked; with one, refuse rather than recover order from flat text.
-        return UNSUPPORTED_REASON if _has_pipe(command) else None
+        if _has_pipe(command) and not _pipes_only_after_publishing(command):
+            return UNSUPPORTED_REASON
+        return None
 
     stages = [stage for pipeline in pipelines for stage in pipeline.stages]
     if _has_pipe(command) and any(

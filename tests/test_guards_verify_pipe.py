@@ -326,7 +326,6 @@ def test_allows(command: str) -> None:
         'pytest | tail && git commit -m "$(date)"',
         "pytest | tail <<EOF && git push\nx\nEOF",
         "pytest |& tail && git push",
-        "pytest | tail \\\n && git push",
         "for f in a; do pytest | tail; done && git push",
         "! pytest | tail && git push",
         "pytest | { git push; }",
@@ -469,3 +468,104 @@ def test_git_display_options_preserve_verification_flags(options: str) -> None:
 )
 def test_unknown_git_global_options_remain_conservative(options: str) -> None:
     assert guard.evaluate(f"git {options} log | head; git push") is not None
+
+
+# --- Message heredocs next to a pipe ------------------------------------------
+
+_BODY = "$(cat <<'EOF'\nfix: don't drop a | b\n\ngit push | \"x\" (`y`)\nEOF\n)"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f'git commit -m "{_BODY}" && git status --short | head -3',
+        f'git add . && git commit -qm "{_BODY}"; git log --oneline | head -1',
+        f'git commit -m "{_BODY}" 2>&1 | tail -3',
+        f'gh pr create --title t \\\n  --body "{_BODY}" 2>&1 | tail -5',
+        f'git commit -m "{_BODY}" && gh pr create --body="{_BODY}" | cat',
+        "git commit -m \"$(cat <<-'EOF'\n\tx\n\tEOF\n)\" && git log | head -1",
+    ],
+)
+def test_message_heredoc_does_not_make_a_harmless_pipe_unsupported(
+    command: str,
+) -> None:
+    assert guard.evaluate(command) is None
+
+
+@pytest.mark.parametrize(
+    ("command", "reason"),
+    [
+        (f'pytest | tail -1 && git commit -m "{_BODY}"', MASKED),
+        (f'git commit -m "{_BODY}"; pytest | tail -1; git push', MASKED),
+        (f'git commit -m "{_BODY}" | tail -1 && git push', MASKED),
+        ("pytest | tail \\\n && git push", MASKED),
+        ("pytest \\\n  -q | tail -1 && \\\n  git push", MASKED),
+        # A comment does not continue on the next line.
+        ("git status # note \\\npytest | tail -1; git push", MASKED),
+        # Not message text: a shell runs it, or the shell expands it.
+        ("bash -c \"$(cat <<'EOF'\npytest | tail; git push\nEOF\n)\"", UNSUPPORTED),
+        ("bash -m \"$(cat <<'EOF'\npytest | tail; git push\nEOF\n)\"", UNSUPPORTED),
+        ('git commit -m "$(cat <<EOF\n$(pytest | tail)\nEOF\n)"', UNSUPPORTED),
+        ("git commit -m \"$(cat <<'EOF'\nx\nEOF\npytest | tail)\"", UNSUPPORTED),
+        # An indented delimiter does not end a plain `<<` body.
+        (
+            "git commit -m \"$(cat <<'EOF'\nx\n EOF\n)\"; pytest | tail; git push\nEOF\n",
+            UNSUPPORTED,
+        ),
+        # The opening quote sits inside a string that a shell runs.
+        (
+            "bash -c ' git commit -m \"$(cat <<'EOF'\nx\nEOF\n)\"; pytest | tail; git push'",
+            UNSUPPORTED,
+        ),
+    ],
+)
+def test_message_heredoc_does_not_hide_a_masked_check(
+    command: str, reason: str
+) -> None:
+    assert guard.evaluate(command) == reason
+
+
+def test_many_message_heredocs_stay_fast() -> None:
+    command = "; ".join([f'git commit -m "{_BODY}"'] * 200) + "; git log | head"
+    start = time.perf_counter()
+    assert guard.evaluate(command) is None
+    assert time.perf_counter() - start < 5
+
+
+# --- Unsupported syntax, but every pipe comes after the last publication ------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "H=$(git rev-parse HEAD); git push; gh pr checks 1 | grep fail",
+        "git push 2>&1 | tail -3; git show $(git rev-parse HEAD) | head",
+        "(cd pkg && git push) 2>&1 | tail -1",
+        "id=$(gh run list --event push); gh run view $id | head",
+    ],
+)
+def test_pipe_after_the_last_publication_is_allowed(command: str) -> None:
+    assert guard.evaluate(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git push; (pytest | tail -1) && git push",
+        "git push; H=$(pytest | tail -1); $GIT push",
+        'git commit -m "$(pytest | tail -1)"',
+        "git commit -m $(pytest | tail -1)",
+        'git commit -m "$(echo "$(pytest | tail -1)")"',
+        "git commit -m `pytest | tail -1`",
+        "git commit -F <(pytest | tail -1)",
+        "echo ':)'; git commit -m $(pytest | tail -1)",
+        "for i in 1 2; do git push; pytest | tail -1; done",
+        "while ! git push; do pytest | tail -1; done",
+        "f() { git push; }; pytest | tail -1; f",
+        "trap 'git push' EXIT; (pytest | tail -1)",
+        "alias p='git push'; (pytest | tail -1); p",
+        "bash -c 'git push' <(pytest | tail -1)",
+    ],
+)
+def test_pipe_that_can_run_before_a_publication_is_refused(command: str) -> None:
+    assert guard.evaluate(command) == UNSUPPORTED
