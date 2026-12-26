@@ -9196,8 +9196,10 @@ tools and allowlisted shell commands) and skips the rest, telling the model why.
 To let subagents edit files and run other commands, start gptme with
 ``--no-confirm``, or approve everything in the parent session (answer ``a`` in
 the terminal, or choose "Accept for this session" in the web UI). Approving a
-single call, or the next few, does not carry over. A subagent can still read
-files outside the workspace, also where the web UI would ask you first.
+single call, or the next few, does not carry over. A subagent of a terminal
+session can still read files outside the workspace. Where the web UI would ask
+you before such a read, whether by the ``read`` tool or by an allowlisted shell
+command such as ``cat ../secret.txt``, its subagents skip it.
 
 .. note::
 
@@ -23439,7 +23441,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 392,214 source lines · 603,523 test lines · generated 2026-12-26T20:53:27+00:00
+Profile: **monorepo** · 392,241 source lines · 603,707 test lines · generated 2026-12-26T21:03:34+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23492,7 +23494,7 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 148,117 | 11,831 | 7% | 2026-12-26 |
+| Core | 148,144 | 11,831 | 7% | 2026-12-26 |
 | Tools | 69,430 | 0 | 0% | 2026-12-26 |
 | Web UI | 67,624 | 76,590 | 53% | 2026-12-26 |
 | Eval | 33,467 | 153 | 0% | 2026-12-26 |
@@ -23503,7 +23505,7 @@ Counts exclude prose and configuration files.
 | site | 3,437 | 353 | 9% | 2026-12-26 |
 | docs | 731 | 0 | 0% | 2026-12-26 |
 | .github | 88 | 0 | 0% | 2026-12-26 |
-| Tests | 0 | 514,329 | 100% | 2026-12-26 |
+| Tests | 0 | 514,513 | 100% | 2026-12-26 |
 
 # Trend (weekly git samples)
 
@@ -23516,7 +23518,7 @@ Counts exclude prose and configuration files.
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
-| 2026-W52 | 236571eae2 | 392,214 | 603,523 | `gptme/server/api_v2.py` (6,793) |
+| 2026-W52 | 8b11dfa27c | 392,241 | 603,707 | `gptme/server/api_v2.py` (6,793) |
 
 
    :parser: myst_parser.parsers.docutils_

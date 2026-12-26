@@ -704,8 +704,10 @@ tools and allowlisted shell commands) and skips the rest, telling the model why.
 To let subagents edit files and run other commands, start gptme with
 <code class="docutils literal notranslate"><span class="pre">--no-confirm</span></code>, or approve everything in the parent session (answer <code class="docutils literal notranslate"><span class="pre">a</span></code> in
 the terminal, or choose “Accept for this session” in the web UI). Approving a
-single call, or the next few, does not carry over. A subagent can still read
-files outside the workspace, also where the web UI would ask you first.</p>
+single call, or the next few, does not carry over. A subagent of a terminal
+session can still read files outside the workspace. Where the web UI would ask
+you before such a read, whether by the <code class="docutils literal notranslate"><span class="pre">read</span></code> tool or by an allowlisted shell
+command such as <code class="docutils literal notranslate"><span class="pre">cat</span> <span class="pre">../secret.txt</span></code>, its subagents skip it.</p>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
 <p>gptme has an OS-level sandbox for the shell and Python tools
