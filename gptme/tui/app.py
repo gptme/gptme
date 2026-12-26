@@ -2167,6 +2167,9 @@ class DialogScreen(ModalScreen[_DialogResult]):
     message (usually what the dialog asks about) scrolls into view above it.
     """
 
+    # what gives way when the dialog has less room than its content
+    SCROLL_AREAS = "#confirm-preview, #elicit-preview, #elicit-choice, #elicit-multi"
+
     # the chat we padded and its padding before, restored on close (by
     # then this screen is off the stack, so the chat can't be looked up)
     _padded: tuple[ChatScroll, Spacing] | None = None
@@ -2178,10 +2181,13 @@ class DialogScreen(ModalScreen[_DialogResult]):
         # resizing: a held input height is released, the statusline wraps
         # ("awaiting confirmation"), the work indicator appears
         self.set_interval(0.25, self._dock_above_input)
+        self.call_after_refresh(self._fit_scroll_area)
+        self.set_interval(0.25, self._fit_scroll_area)
 
     def on_resize(self) -> None:
         self._dock_above_input()
         self.call_after_refresh(self._reserve_chat_space)
+        self._refit_scroll_area()
 
     def on_unmount(self) -> None:
         if self._padded is not None:
@@ -2220,6 +2226,28 @@ class DialogScreen(ModalScreen[_DialogResult]):
         for dialog in self.query("#confirm-dialog"):
             if dialog.styles.margin != Spacing(0, 1, offset, 1):
                 dialog.styles.margin = (0, 1, offset, 1)
+                self._refit_scroll_area()
+
+    def _refit_scroll_area(self) -> None:
+        """The room changed, maybe grew: start again from the stylesheet's height."""
+        for area in self.query(self.SCROLL_AREAS):
+            area.styles.max_height = None
+        self.call_after_refresh(self._fit_scroll_area)
+
+    def _fit_scroll_area(self) -> None:
+        """Shrink the part that scrolls to the rows the dialog has for it.
+
+        At its full height the dialog would cut off its last lines, out of
+        reach of scrolling and with no scrollbar to say that there is more.
+        """
+        for dialog in self.query("#confirm-dialog"):
+            room = dialog.content_size.height
+            missing = dialog.virtual_size.height - room
+            if room and missing > 0:
+                for area in dialog.query(self.SCROLL_AREAS):
+                    area.styles.max_height = max(area.outer_size.height - missing, 1)
+                    if isinstance(area, OptionList):  # Enter picks this one
+                        area.call_after_refresh(area.scroll_to_highlight)
 
     def _reserve_chat_space(self) -> None:
         """Pad the chat's end by the dialog's height, keeping it at the end."""
@@ -3162,6 +3190,7 @@ class GptmeApp(App):
     /* inline: the conversation is in scrollback above; replace the region */
     DialogScreen:inline {
         background: ansi_default;
+        max-height: 80%;
     }
     #confirm-dialog {
         width: 1fr;
@@ -3170,6 +3199,11 @@ class GptmeApp(App):
         border: round $warning;
         background: $surface;
         padding: 0 1;
+    }
+    /* the inline region is already as high as the dialog: a share of it would
+       always cut off the end of the command */
+    DialogScreen:inline #confirm-dialog {
+        max-height: 100%;
     }
     #confirm-header {
         margin-top: 1;
@@ -3180,7 +3214,7 @@ class GptmeApp(App):
         margin: 1 0 0 0;
     }
     #elicit-preview {
-        height: 1fr;
+        height: auto;
         margin-top: 1;
     }
     #confirm-help {
@@ -3970,16 +4004,15 @@ class GptmeApp(App):
         # Between frames the cursor is parked at the caret position, offset
         # from the region origin by App._previous_cursor_position (see
         # App._display's inline branch). Move back to the origin, clear the
-        # region, print (scrolling the terminal), and park the cursor at the
-        # caret offset again so the next frame's relative move stays correct.
+        # region and print (scrolling the terminal), which leaves the cursor at
+        # the new origin. Don't move it back to the caret: on the last row that
+        # goes nowhere, and the next frame would cover the last printed lines.
         caret = getattr(self, "_previous_cursor_position", None)
         sequence = ""
         if caret is not None:
             sequence += Control.move(-caret.x, -caret.y).segment.text
-        sequence += "\x1b[J" + buf.getvalue()
-        if caret is not None:
-            sequence += Control.move(caret.x, caret.y).segment.text
-        driver.write(sequence)
+        driver.write(sequence + "\x1b[J" + buf.getvalue())
+        self._previous_cursor_position = Offset(0, 0)
         self.refresh()
 
     def _show_message(self, msg: Message) -> None:
