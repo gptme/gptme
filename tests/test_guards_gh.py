@@ -146,6 +146,11 @@ NOT_ONLY_READS = [
     'for n in 1; do gh pr view $n; g"h" pr comment $n -b "`cmd`"; done',
     'G=gh; gh pr view 1; $G pr comment 1 -b "`cmd`"',
     'gh pr view 1; g$()h pr comment 1 --body "$(cmd)"',
+    # The write does not look like gh.
+    'gh pr view 1; $GH pr comment 1 -b "$(cmd)"',
+    """gh pr view 1; g$'h' pr comment 1 -b "$(cmd)\"""",
+    'gh pr view 1; g$()h issue create -t "$(cmd)"',
+    'gh pr view 1; $GH api repos/o/r/issues -f title="$(cmd)"',
     # The subcommand itself is computed, or only starts like a read.
     'gh pr $ACTION 1 -b "`cmd`"',
     'gh pr view-x 1 -b "`cmd`"',

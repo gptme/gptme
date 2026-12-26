@@ -181,6 +181,13 @@ _API_FIELD = re.compile(
     r"(?<!\S)(?:-[A-Za-z]*[fF]|--field|--raw-field)[\s=]*"
     r"(?:[\w\[\].-]+=|[$`]|(?:body|title|message)(?!\w)|$)"
 )
+# Words of a post, whatever program they are given to: ``$GH pr comment`` next to
+# a visible read does not look like gh.
+_POST_WORDS = re.compile(
+    r"(?<![\w-])(?:pr|issue|release|discussion)[ \t]+"
+    r"(?:comment|create|edit|review|close|reopen|merge)(?![\w-])"
+    r"|(?<!\S)(?:-[A-Za-z]*[fF]|--field|--raw-field)[\s=]*(?:body|title|message)="
+)
 _API_GRAPHQL = re.compile(r"[ \t]+graphql(?![\w/-])")
 
 
@@ -195,7 +202,7 @@ def _only_reads(command: str) -> bool:
         return False
     text = command.replace("\\\n", "").translate(str.maketrans("", "", "'\"\\"))
     calls = list(GH_MARKER.finditer(text))
-    if not calls:
+    if not calls or _POST_WORDS.search(text):
         return False
     for call in calls:
         read = _READ_ONLY_CALL.match(text, call.end())
