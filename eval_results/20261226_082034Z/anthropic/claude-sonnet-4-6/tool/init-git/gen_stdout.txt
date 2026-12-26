@@ -1,0 +1,12 @@
+
+--- Start of generation ---
+[08:19:37] Using model: anthropic/claude-sonnet-4-6                             
+[08:19:39] Using logdir:                                                        
+           ~/.local/share/gptme/logs/2026-12-26-gptme-evals-anthropic--claude-so
+           nnet-4-6-tool-b5bbe2a3                                               
+           Using workspace:                                                     
+           ~/.local/share/gptme/logs/2026-12-26-gptme-evals-anthropic--claude-so
+           nnet-4-6-tool-b5bbe2a3/workspace                                     
+Skipped 5 hidden system messages (/log --hidden to show)
+User: initialize a git repository, write a main.py file, and commit it
+Assistant: Thinking...                                                                                
