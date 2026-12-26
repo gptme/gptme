@@ -26,6 +26,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -87,6 +88,10 @@ def _git(repo: Path, *args: str) -> str:
         cwd=str(repo),
         capture_output=True,
         text=True,
+        # The output can be a path. Git prints paths in the filesystem encoding,
+        # which on Windows is UTF-8 and not the locale's code page.
+        encoding=sys.getfilesystemencoding(),
+        errors=sys.getfilesystemencodeerrors(),
         check=False,
         timeout=30,
         # Stable discovery diagnostics; inspection must not refresh the index.
@@ -514,6 +519,8 @@ def diff_checkpoint(workspace: str | Path, identifier: str) -> str:
         cwd=decision.repo_root,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         env=git_inspect_env(),
     )
     if result.returncode != 0:
