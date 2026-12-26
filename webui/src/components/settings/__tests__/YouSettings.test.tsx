@@ -79,14 +79,27 @@ it('forgets a memory only after a second click', async () => {
   expect(screen.getByText('The oven runs hot')).toBeInTheDocument();
 });
 
-it('keeps the edited text when the server refuses it', async () => {
+it('shows a change made meanwhile before replacing it', async () => {
   refuse = { status: 409, error: 'This memory has changed since' };
   render(<YouSettings />);
   fireEvent.click((await screen.findAllByRole('button', { name: 'Edit' }))[0]);
   fireEvent.change(screen.getByLabelText('Memory'), { target: { value: 'Allergic to eggs' } });
+  memories = [{ ...nuts, text: 'Allergic to milk' }, oven];
   fireEvent.click(screen.getAllByRole('button', { name: 'Save' })[1]);
   await waitFor(() => expect(mockError).toHaveBeenCalledWith('This memory has changed since'));
+  expect(await screen.findByText('Allergic to milk')).toBeInTheDocument();
+  expect(screen.getByText(/It now says/)).toBeInTheDocument();
   expect(screen.getByLabelText('Memory')).toHaveValue('Allergic to eggs');
+});
+
+it('says when the server is too old', async () => {
+  global.fetch = jest.fn(async () => ({
+    ok: false,
+    status: 404,
+    json: async () => ({ error: 'The requested URL was not found on the server.' }),
+  })) as unknown as typeof fetch;
+  render(<YouSettings />);
+  expect(await screen.findAllByText(/too old for this page/)).toHaveLength(2);
 });
 
 it('asks for a connection first', () => {

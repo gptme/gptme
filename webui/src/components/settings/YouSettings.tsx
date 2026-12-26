@@ -26,7 +26,8 @@ function useUserApi() {
         body: body && JSON.stringify(body),
       });
       const data = await response.json().catch(() => null);
-      if (response.status === 404 && !data?.error) {
+      // These reads always answer; only a server without this page says 404.
+      if (response.status === 404 && method === 'GET') {
         throw new Error('This server is too old for this page. Update gptme on it.');
       }
       if (!response.ok || !data) throw new Error(data?.error || 'The server did not answer');
@@ -162,6 +163,8 @@ function MemoryItem({
 }) {
   const [mode, setMode] = useState<'show' | 'edit' | 'forget'>('show');
   const [text, setText] = useState(memory.text);
+  // What the text was when the edit began: it can change meanwhile.
+  const [original, setOriginal] = useState(memory.text);
   const [isBusy, setIsBusy] = useState(false);
   const apply = async (newText?: string) => {
     setIsBusy(true);
@@ -171,6 +174,13 @@ function MemoryItem({
 
   return (
     <li className="space-y-2 rounded-lg border p-3">
+      {mode === 'edit' && memory.text !== original && (
+        <div className="space-y-1 text-sm">
+          <p className="text-destructive">This changed meanwhile. It now says:</p>
+          <p className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words">{memory.text}</p>
+          <p className="text-muted-foreground">Save replaces it with your text:</p>
+        </div>
+      )}
       {mode === 'edit' ? (
         <Textarea
           aria-label="Memory"
@@ -196,6 +206,7 @@ function MemoryItem({
               variant="outline"
               onClick={() => {
                 setText(memory.text);
+                setOriginal(memory.text);
                 setMode('edit');
               }}
             >

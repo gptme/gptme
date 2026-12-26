@@ -93,6 +93,7 @@ def test_cleared_values_stay_cleared(client, config_file) -> None:
     [
         [],
         {"about": 1},
+        {"about": None},
         {"avatar": "x"},
         {"name": "two\nlines"},
         {"name": "x" * 101},
@@ -134,10 +135,12 @@ def test_a_memory_is_changed(client, store) -> None:
     assert "Allergic to nuts" not in index
 
 
-def test_a_forgotten_memory_is_gone_from_the_index_too(client, store) -> None:
+@pytest.mark.parametrize("extra", [{}, {"text": None}])
+def test_a_forgotten_memory_is_gone_from_the_index_too(client, store, extra) -> None:
     memory = _listed(client)["Allergic to nuts"]
     response = client.post(
-        MEMORIES, json={"path": memory["path"], "shown_text": memory["text"]}
+        MEMORIES,
+        json={"path": memory["path"], "shown_text": memory["text"], **extra},
     )
     assert response.status_code == 200
     assert [m["text"] for m in response.get_json()["memories"]] == [

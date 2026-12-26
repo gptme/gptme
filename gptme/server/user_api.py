@@ -48,18 +48,25 @@ class MemoryListResponse(BaseModel):
 class MemoryChange(BaseModel):
     path: str = Field(..., description="Path of the memory, as listed")
     shown_text: str = Field(..., description="Text the user saw before the change")
-    text: str | None = Field(None, description="The new text; omit to forget")
+    text: str | None = Field(
+        None, description="The new text; omit it, or send null, to forget"
+    )
 
 
 class _BadRequest(ValueError):
     """Answered with status 400."""
 
 
-def _json_strings(allowed: set[str]) -> dict[str, str]:
-    """The request's JSON object, with only the allowed keys and string values."""
+def _json_strings(allowed: set[str], nullable: str | None = None) -> dict[str, str]:
+    """The request's JSON object, with only the allowed keys and string values.
+
+    ``nullable`` is the key where null means the same as leaving it out.
+    """
     data = flask.request.get_json(silent=True)
     if not isinstance(data, dict):
         raise _BadRequest("JSON body must be an object")
+    if nullable is not None and data.get(nullable) is None:
+        data.pop(nullable, None)
     for key, value in data.items():
         if key not in allowed:
             raise _BadRequest(f"Unknown field: {key}")
@@ -195,7 +202,7 @@ def api_user_memories():
 def api_user_memory_change():
     """Change the text of one memory, or forget it when no text is given."""
     try:
-        data = _json_strings({"path", "shown_text", "text"})
+        data = _json_strings({"path", "shown_text", "text"}, nullable="text")
         if "path" not in data or "shown_text" not in data:
             raise _BadRequest("path and shown_text are required")
         text = data["text"].strip() if "text" in data else None
