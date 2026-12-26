@@ -126,6 +126,18 @@ it('says a named argument whose value equals the content', () => {
   expect(region()).toHaveTextContent('Run shell? true background: true Press Enter');
 });
 
+it('says a named argument that is empty', () => {
+  act(() =>
+    setPendingTool(id, 'tool-1', {
+      tool: 'save',
+      args: [],
+      content: null,
+      kwargs: { path: 'notes.txt', content: '' },
+    } as unknown as ToolUse)
+  );
+  expect(region()).toHaveTextContent('Run save? notes.txt content: (empty) Press Enter');
+});
+
 it('announces a second approval that reads the same as the first', () => {
   const tooluse = { tool: 'shell', args: [], content: 'ls' } as ToolUse;
   act(() => setPendingTool(id, 'tool-1', tooluse));

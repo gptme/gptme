@@ -34,7 +34,8 @@ function announceTool({ tooluse }: NonNullable<ConversationState['pendingTool']>
     if (value === undefined || value === null) return;
     const raw = typeof value === 'string' ? value : JSON.stringify(value);
     const part = cut(escapeInvisibleChars(raw.trim(), true), MAX_ARGUMENT, 'There is more of it.');
-    if (part) spoken.push(name + part);
+    // A named argument that is empty (`content: ''` writes an empty file) is still said.
+    if (part || name) spoken.push(name + (part || '(empty)'));
   };
   [path, command].forEach((value) => add(value));
   [...(tooluse.args ?? []), tooluse.content].forEach((value) => add(value));
