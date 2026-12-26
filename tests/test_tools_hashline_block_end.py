@@ -141,6 +141,11 @@ from gptme.tools.hashline_edit import _resolve_block_end
         # ... but a doc comment after the closing `}` belongs to what follows.
         ("void f() {\n  g();\n}\n/*\n * doc\n */\nvoid h() {\n}\n", 3),
         ("fn f<'a>(x: &'a str) {\n  g();\n}\n/*\n * doc\n */\nfn h() {\n}\n", 3),
+        # ... also when a brace in a quoted string upsets the brace count.
+        (
+            "function f() {\n  log('{ start');\n}\n/**\n * doc\n */\nfunction g() {\n}\n",
+            3,
+        ),
     ],
 )
 def test_brace_block_survives_miscounted_header(content: str, end: int):
