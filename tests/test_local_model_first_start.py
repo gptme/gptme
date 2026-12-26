@@ -251,17 +251,31 @@ def test_first_start_does_not_ask_which_conversation_to_load(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize(
-    ("base_url", "saved_as", "key"),
+    ("base_url", "saved_as", "saved_url", "key"),
     [
-        ("https://gpu.example/v1", "ollama-local", None),
-        ("http://localhost:11434/v1", "ollama", "secret"),
+        (
+            "https://gpu.example/v1",
+            "ollama-local-local",
+            "http://127.0.0.1:11434/v1",
+            None,
+        ),
+        (
+            "http://localhost:11434/v1",
+            "ollama",
+            "http://localhost:11434/v1",
+            "secret",
+        ),
     ],
 )
 def test_saving_a_local_server_keeps_a_key_only_for_the_same_address(
-    base_url, saved_as, key
+    base_url, saved_as, saved_url, key, monkeypatch
 ):
-    other = ProviderConfig(name="ollama", base_url=base_url, api_key="secret")
-    cfg = Config(user=UserConfig(providers=[other]))
+    monkeypatch.delenv("GPTME_NO_LOCAL_DISCOVERY", raising=False)
+    others = [
+        ProviderConfig(name="ollama", base_url=base_url, api_key="secret"),
+        ProviderConfig(name="ollama-local", base_url="https://b.example/v1"),
+    ]
+    cfg = Config(user=UserConfig(providers=others))
     (result,) = discover_local_providers(
         candidates=[_ollama_result().candidate],
         configured=cfg.user.providers,
@@ -275,4 +289,4 @@ def test_saving_a_local_server_keeps_a_key_only_for_the_same_address(
 
     saved = save.call_args.args[0]
     assert (saved.name, saved.api_key) == (saved_as, key)
-    assert saved.base_url == "http://127.0.0.1:11434/v1"
+    assert saved.base_url == saved_url

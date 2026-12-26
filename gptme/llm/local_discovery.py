@@ -165,9 +165,9 @@ def save_discovered_provider(result: DiscoveryResult, model: str) -> str:
     """Save a found server as ``[[providers]]`` entry and return ``name/model``.
 
     The caller makes the model the default. An entry for the same address is
-    updated and keeps its key settings, in the owner-only config.local.toml. An
-    entry of the same name for another address is left alone: its key must not go
-    to this server.
+    updated and keeps its address and key, in the owner-only config.local.toml.
+    An entry of the same name for another address is left alone: its key must not
+    go to this server.
     """
     from ..config import get_config, save_provider_config
     from ..config.models import ProviderConfig
@@ -175,11 +175,11 @@ def save_discovered_provider(result: DiscoveryResult, model: str) -> str:
     providers = {p.name: p for p in get_config().user.providers}
     existing = providers.get(result.configured_as or "")
     name = existing.name if existing else result.candidate.name
-    if not existing and name in providers:
+    while not existing and name in providers:
         name = f"{name}-local"
     provider = ProviderConfig(
         name=name,
-        base_url=result.candidate.base_url,
+        base_url=existing.base_url if existing else result.candidate.base_url,
         api_key=existing.api_key if existing else None,
         api_key_env=existing.api_key_env if existing else None,
         default_model=model,
