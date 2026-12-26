@@ -405,3 +405,15 @@ def test_wrong_tries_that_cannot_be_saved_still_lock_out_codes(data_dir, monkeyp
     monkeypatch.setattr(devices.os, "replace", real_replace)
     # The right code is refused too: the count could not be kept, so no guesses.
     assert devices.redeem_pairing_code(code) is None
+
+
+def test_an_empty_secret_file_is_replaced_not_used(data_dir):
+    """A write that failed once must not leave a secret of '' that anyone can sign with."""
+    path = devices.get_devices_file().with_name("devices.secret")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("")
+    secret = devices.cookie_secret()
+    assert len(secret) >= 32
+    assert path.read_text() == secret
+    assert devices.cookie_secret() == secret
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600 or os.name == "nt"

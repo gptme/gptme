@@ -54,15 +54,27 @@ def cookie_secret() -> str:
     ``devices.json``, so a copy of that file alone cannot forge a cookie.
     """
     path = get_devices_file().with_name("devices.secret")
+    secret = _read_secret(path)
+    if secret:
+        return secret
+    with _locked():  # a second process must not make a second secret
+        secret = _read_secret(path)
+        if not secret:  # missing, or left empty by a write that failed
+            secret = secrets.token_urlsafe(32)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f"devices.secret.{os.getpid()}.tmp")
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(secret)
+            os.replace(tmp, path)  # whole or not at all
+    return secret
+
+
+def _read_secret(path: Path) -> str:
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        pass
-    else:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(secrets.token_urlsafe(32))
-    return path.read_text(encoding="utf-8").strip()
+        return path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return ""
 
 
 @contextlib.contextmanager
