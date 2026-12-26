@@ -86,7 +86,7 @@ def api_remember_permission(conversation_id: str):
         )
         if call is None or call.workspace is None:
             return flask.jsonify({"error": "This call is no longer waiting"}), 404
-        offer = call.remember_offer()
+        offer = call.remember
         if offer is None or offer.label != body["label"]:
             return flask.jsonify({"error": "This can't be remembered any more"}), 409
         permissions.remember(call.workspace, offer)
@@ -132,8 +132,11 @@ def api_forget_permission():
         or (isinstance(rule, list) and all(isinstance(word, str) for word in rule))
     ):
         return flask.jsonify({"error": "rule must be a list of words or null"}), 400
-    for root, _ in permissions.load_all():
-        if str(root) == body["project"]:
-            permissions.forget(root, tuple(rule) if rule is not None else None)
+    entry = tuple(rule) if rule is not None else None
+    for root, allowed in permissions.load_all():
+        if str(root) == body["project"] and entry in dict(
+            permissions.describe(allowed)
+        ):
+            permissions.forget(root, entry)
             return flask.jsonify({"status": "ok"})
-    return flask.jsonify({"error": "Nothing is allowed in this project"}), 404
+    return flask.jsonify({"error": "This is not allowed in this project"}), 404

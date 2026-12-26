@@ -1466,7 +1466,7 @@ def api_conversation_rerun(conversation_id: str):
             policy_auto = session_policy_allows(conversation_id)
             batch_auto = True
             _, _, cwd = start_cwd(conversation_id, branch, chat_config.workspace)
-            for tooluse in tooluses:
+            for i, tooluse in enumerate(tooluses):
                 tool_id = str(uuid.uuid4())
                 turn_auto = session.auto_confirm_count > 0
                 risk = None
@@ -1482,6 +1482,7 @@ def api_conversation_rerun(conversation_id: str):
                     guardrail_warning=None
                     if tooluse.tool == "tmux"
                     else guardrail_warning(tooluse),
+                    cwd=cwd if i == 0 else None,  # the first may move the shell
                     branch=branch,
                     assistant_msg_timestamp=last_assistant.timestamp,
                     step_seq=session.step_seq,

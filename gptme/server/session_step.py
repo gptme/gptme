@@ -3023,6 +3023,7 @@ def step(
             # Risk approval covers only a leading run of the batch: a later safe
             # call must not run ahead of one still waiting for the user.
             batch_auto = True
+            step_cwd: Path | None = current_workspace()
             for tooluse, warning in zip(tooluses, warnings, strict=True):
                 # Create a tool execution record
                 tool_id = str(uuid.uuid4())
@@ -3054,6 +3055,7 @@ def step(
                     approval_reason=risk.reason if risk else None,
                     guardrail_warning=warning,
                     save_diff=save_diff if tooluse is tooluses[0] else None,
+                    cwd=step_cwd,
                     branch=branch,
                     assistant_msg_timestamp=msg.timestamp,
                     max_tokens=max_tokens,
@@ -3062,6 +3064,7 @@ def step(
                     step_seq=my_step_seq,
                 )
                 session.pending_tools[tool_id] = tool_exec
+                step_cwd = None  # this call may move the shell
 
                 # Notify about pending tool
                 SessionManager.add_event(
