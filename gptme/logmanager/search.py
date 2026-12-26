@@ -96,8 +96,8 @@ def _excerpt(content: str, query: str) -> tuple[str, str, str] | None:
             continue
         if len(line.lower()) != len(line):
             # Lowercasing changed the length (Turkish dotted I), so the offsets
-            # do not fit the original line. Show the line without a mark.
-            return line.strip()[:_EXCERPT_CHARS], "", ""
+            # do not fit the original line. Use the unmarked window below.
+            break
         end = start + len(needle)
         left = max(0, start - _EXCERPT_CHARS // 3)
         right = min(len(line), max(end, left + _EXCERPT_CHARS))
@@ -107,7 +107,8 @@ def _excerpt(content: str, query: str) -> tuple[str, str, str] | None:
     found = content.lower().find(needle)
     if found < 0:
         return None
-    # A query that runs over a line break: show the line it starts on, unmarked.
+    # A spanning query or changed lowercase offsets: show a window on the line
+    # it starts on, unmarked, but still centred around the searched words.
     # Lowercasing can change a character's length (Turkish dotted I), so walk to
     # the match in lowercase offsets rather than indexing the original.
     offset = line_start = 0
@@ -117,7 +118,12 @@ def _excerpt(content: str, query: str) -> tuple[str, str, str] | None:
         if char in _LINE_BREAKS:
             line_start = i + 1
         offset += len(char.lower())
-    return content[line_start:].splitlines()[0].strip()[:_EXCERPT_CHARS], "", ""
+    line = content[line_start:].splitlines()[0]
+    start = i - line_start
+    left = max(0, start - _EXCERPT_CHARS // 3)
+    right = min(len(line), left + _EXCERPT_CHARS)
+    window = ("…" if left else "") + line[left:right].strip()
+    return window + ("…" if right < len(line) else ""), "", ""
 
 
 def _first_hit(conv: ConversationMeta, query: str) -> TextHit | None:
