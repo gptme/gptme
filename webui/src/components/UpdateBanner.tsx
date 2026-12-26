@@ -137,7 +137,7 @@ export const UpdateBanner: FC = () => {
     <div
       role="status"
       aria-live="polite"
-      className="fixed bottom-3 right-3 z-40 max-w-md rounded-md border bg-background/95 p-3 text-sm shadow-md backdrop-blur"
+      className="fixed right-3 top-14 z-40 max-w-md rounded-md border bg-background p-3 text-sm shadow-md"
     >
       {error ? (
         <div className="space-y-2">
