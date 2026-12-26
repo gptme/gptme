@@ -245,6 +245,20 @@ def test_raise_in_thread_stops_interruptible_sleep():
     assert time.sleep.__name__ == "sleep"  # restored
 
 
+def test_clear_pending_leaves_an_empty_slot_alone(monkeypatch):
+    """On Python 3.11 clearing an empty slot hangs the thread under --profile."""
+    import ctypes
+
+    from gptme.util.interrupt import clear_pending
+
+    calls = []
+    monkeypatch.setattr(
+        ctypes.pythonapi, "PyThreadState_SetAsyncExc", lambda *a: calls.append(a)
+    )
+    clear_pending(threading.get_ident())
+    assert calls == []
+
+
 def test_clear_pending_drops_unlanded_exception():
     import time
 

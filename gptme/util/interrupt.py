@@ -80,10 +80,14 @@ def interruptible() -> Generator[None, None, None]:
 # started unblocks a subprocess wait; interruptible_sleep() covers time.sleep.
 
 
+_raised_in: set[int] = set()  # threads that clear_pending() has something to do for
+
+
 def raise_in_thread(thread_id: int, exc: type[BaseException]) -> bool:
     """Raise ``exc`` in another thread at its next bytecode."""
     import ctypes
 
+    _raised_in.add(thread_id)
     return (
         ctypes.pythonapi.PyThreadState_SetAsyncExc(
             ctypes.c_ulong(thread_id), ctypes.py_object(exc)
@@ -93,9 +97,16 @@ def raise_in_thread(thread_id: int, exc: type[BaseException]) -> bool:
 
 
 def clear_pending(thread_id: int) -> None:
-    """Drop an exception raised with raise_in_thread() that hasn't landed yet."""
+    """Drop an exception raised with raise_in_thread() that hasn't landed yet.
+
+    Does nothing when none was raised: on Python 3.11, clearing an empty slot
+    makes the thread spin forever under a profiler or tracer (``--profile``).
+    """
+    if thread_id not in _raised_in:
+        return
     import ctypes
 
+    _raised_in.discard(thread_id)
     ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(thread_id), None)
 
 
