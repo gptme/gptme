@@ -89,9 +89,9 @@ def _git(repo: Path, *args: str) -> str:
         capture_output=True,
         text=True,
         # The output can be a path. Git prints paths in the filesystem encoding,
-        # which on Windows is UTF-8 and not the locale's code page.
+        # which on Windows is UTF-8 and not the locale's code page. Decoding stays
+        # strict: classify() refuses a path that cannot be written to the ledger.
         encoding=sys.getfilesystemencoding(),
-        errors=sys.getfilesystemencodeerrors(),
         check=False,
         timeout=30,
         # Stable discovery diagnostics; inspection must not refresh the index.

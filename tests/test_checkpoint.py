@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
@@ -738,3 +739,16 @@ def test_repository_root_preserves_trailing_space(clean_repo):
     assert decision.repo_root == renamed
     record, _ = create_checkpoint(renamed)
     assert record is not None
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="needs a file name that is not valid UTF-8"
+)
+def test_folder_name_that_is_not_utf8_is_refused(clean_repo):
+    raw = os.fsencode(clean_repo.with_name("caf")) + b"\xe9"
+    os.rename(clean_repo, raw)
+    repo = os.fsdecode(raw)
+
+    assert classify(repo).kind == "inspection_failed"
+    with pytest.raises(CheckpointError, match="git inspection failed"):
+        create_checkpoint(repo)
