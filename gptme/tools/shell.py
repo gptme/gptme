@@ -102,6 +102,7 @@ from ..util.output_storage import save_large_output
 from ..util.redact import redact_secret_values_from_output
 from ..util.terminal import LiveEchoFilter, collapse_progress, strip_escape_sequences
 from ..util.tokens import get_tokenizer, len_tokens
+from ..util.win_bash import bash_missing, offer_bash
 from ..util.win_pipe import (
     kill_process_tree,
     pipe_bytes_available,
@@ -4678,6 +4679,11 @@ def execute_shell(
         yield policy_block_message(
             "denylist", format_denylist_denial(matched_cmd, deny_reason)
         )
+        return
+
+    # Before get_shell() below, which starts bash.
+    if bash_missing() and (no_bash := offer_bash()) is not None:
+        yield Message("system", no_bash)
         return
 
     logger.debug("Routing shell command through hook chain: %s", cmd[:80])
