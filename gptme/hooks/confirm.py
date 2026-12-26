@@ -582,11 +582,23 @@ def subagent_server_read_pre_hook(data: Any) -> Generator[Any, None, None]:
             "main session."
         )
         return
-    if not allowed:
+    if allowed:
+        return
+    if name == "shell":
+        # Most refused commands never leave the workspace (``make test``), so
+        # don't send the subagent looking for a path problem.
         data.deny(
-            f"Skipped {name}: this {name} requires confirmation, and the parent "
-            "server session asks the user before reaching outside the "
-            "workspace. Subagents cannot prompt, so unconfirmed calls are "
+            "Skipped shell: this command requires confirmation, and the parent "
+            "server session asks the user before running it. Without asking, "
+            "only allowlisted commands that stay inside the workspace run. "
+            "Subagents cannot prompt, so unconfirmed commands are not run. Run "
+            "it in the main session, or start gptme with --no-confirm."
+        )
+    else:
+        data.deny(
+            "Skipped read: this read requires confirmation, and the parent "
+            "server session asks the user before reading outside the "
+            "workspace. Subagents cannot prompt, so unconfirmed reads are "
             "not run."
         )
     return

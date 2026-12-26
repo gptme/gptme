@@ -944,6 +944,13 @@ def test_server_subagent_denies_allowlisted_shell_outside_workspace(
     assert denials(f"cat {tmp_path / 'secret.txt'}")
     assert denials("ls ..")
 
+    # A command that stays inside is refused for another reason: say so, and how
+    # to get it run, rather than blaming a path.
+    (reason,) = denials("touch notes.txt")
+    assert "before running it" in reason
+    assert "--no-confirm" in reason
+    assert "outside" not in reason
+
 
 @pytest.mark.parametrize(
     "broken",
