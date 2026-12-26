@@ -123,18 +123,26 @@ async def test_preview_grows_back_when_the_message_box_shrinks(tmp_path):
         assert preview.region.height == 12
 
 
+@pytest.mark.parametrize("consent", [False, True])
 @pytest.mark.asyncio
-async def test_preview_grows_back_when_the_help_gets_shorter(tmp_path):
+async def test_preview_grows_back_when_the_help_gets_shorter(tmp_path, consent):
     """Inline, the help shows the message being written until Esc."""
     app = _app(tmp_path)
     app.inline = True
     async with app.run_test(size=(80, 24)) as pilot:
         await pilot.pause()
         app.query_one("#input", ChatInput).text = "a message " * 20
-        screen = ConfirmScreen(None, _command(40))
+        screen: DialogScreen = ConfirmScreen(None, _command(40))
+        if consent:
+            text = "\n".join(f"line {i}" for i in range(40))
+            screen = ElicitScreen(
+                ElicitationRequest(
+                    type="confirmation", prompt="Agree?", description=text
+                )
+            )
         await app.push_screen(screen)
         await pilot.pause(0.6)
-        preview = screen.query_one("#confirm-preview")
+        preview = screen.query_one("#elicit-preview" if consent else "#confirm-preview")
         help_line = screen.query_one("#confirm-help")
         height, help_height = preview.region.height, help_line.region.height
         assert help_height > 1

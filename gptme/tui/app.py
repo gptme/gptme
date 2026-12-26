@@ -2301,6 +2301,7 @@ class DialogScreen(ModalScreen[_DialogResult]):
         # resizing: a held input height is released, the statusline wraps
         # ("awaiting confirmation"), the work indicator appears
         self.set_interval(0.25, self._dock_above_input)
+        self.set_interval(0.25, self._refit_after_help)
         self.call_after_refresh(self._fit_scroll_area)
         self.set_interval(0.25, self._fit_scroll_area)
 
@@ -2347,7 +2348,9 @@ class DialogScreen(ModalScreen[_DialogResult]):
             if dialog.styles.margin != Spacing(0, 1, offset, 1):
                 dialog.styles.margin = (0, 1, offset, 1)
                 self._refit_scroll_area()
-        # inline, the help shows the message being written: Esc frees its rows
+
+    def _refit_after_help(self) -> None:
+        """Inline, the help shows the message being written: Esc frees its rows."""
         for help_line in self.query("#confirm-help"):
             height = help_line.outer_size.height
             if height < self._help_height:
