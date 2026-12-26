@@ -6,6 +6,8 @@ const reply = [
   '<thinking>أفكر في الأمر.</thinking> حسنا، سأفعل.',
   'افتح الملف notes.txt ثم شغل الأمر.',
   '`list.md` هذا هو الملف:',
+  'https://example.com هو الموقع',
+  '$x$ هو عدد الملفات',
   '- حليب\n- خبز\n  - خبز أسمر',
   '> اقتباس قصير',
   '| الاسم | العدد |\n|---|---|\n| حليب | 2 |',
@@ -28,7 +30,7 @@ test('right-to-left text runs from right to left, code and other text do not', a
   const german = message.getByText('Das ist ein deutscher Satz.');
   await expect(german).toBeVisible();
   expect(await direction(german)).toBe('ltr');
-  for (const text of ['افتح الملف', 'هذا هو الملف', 'اقتباس قصير']) {
+  for (const text of ['افتح الملف', 'هذا هو الملف', 'هو الموقع', 'هو عدد', 'اقتباس قصير']) {
     expect(await direction(message.getByText(text)), text).toBe('rtl');
   }
   // The label "Thinking" is Latin, the reasoning and the answer after it are not.

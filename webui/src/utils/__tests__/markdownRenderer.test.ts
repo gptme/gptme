@@ -1054,6 +1054,8 @@ describe('withTextDirection', () => {
     ['| a |\n|---|\n| b |', ['TABLE auto']],
     ['`a.txt` text', ['P auto', 'CODE ltr']],
     ['```sh\nls\n```', []],
+    ['https://example.com text', ['P auto', 'A ltr']],
+    ['$x$ text', ['P auto', 'EQUATION-INLINE ltr']],
     ['<thinking>why</thinking> text', ['P auto', 'DETAILS ltr', 'DIV auto']],
   ])('marks only the outermost text block of %j', (markdown, expected) => {
     expect(directions(markdown)).toEqual(expected);

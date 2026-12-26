@@ -444,12 +444,21 @@ export function customRenderer(
   };
 }
 
+// Skipped by the browser for the same reason (see below), so that a file name, a
+// formula or the label "Thinking" does not decide the direction of the text around it.
+const LEFT_TO_RIGHT = new Set<smd.Token>([
+  smd.CODE_INLINE,
+  smd.RAW_URL,
+  smd.EQUATION_INLINE,
+  smd.EQUATION_BLOCK,
+  smd.THINKING_BLOCK,
+]);
+
 /**
  * Let each block follow its own text, so Arabic and Hebrew run from right to
  * left. Only the outermost block gets the attribute: the browser skips children
  * that have their own `dir` when it looks for the first letter, so a list whose
- * items all had one would keep its bullets on the left. Inline code is skipped
- * for the same reason: a file name must not decide the direction.
+ * items all had one would keep its bullets on the left.
  */
 export function withTextDirection(renderer: CustomRenderer): CustomRenderer {
   return {
@@ -457,9 +466,7 @@ export function withTextDirection(renderer: CustomRenderer): CustomRenderer {
     add_token: (data, type) => {
       renderer.add_token(data, type);
       const node = data.nodes[data.index];
-      // The label "Thinking" must not decide the direction of the answer around
-      // it, nor of the reasoning below it.
-      if (type === smd.CODE_INLINE || type === smd.THINKING_BLOCK) node.dir = 'ltr';
+      if (LEFT_TO_RIGHT.has(type)) node.dir = 'ltr';
       else if (type === smd.THINKING_CONTENT) node.dir = 'auto';
       else if (TEXT_BLOCKS.has(type) && !node.parentElement?.closest('[dir="auto"]'))
         node.dir = 'auto';
