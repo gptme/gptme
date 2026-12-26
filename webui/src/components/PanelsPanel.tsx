@@ -82,7 +82,7 @@ export const PanelsPanel: FC<PanelsPanelProps> = ({ conversationId }) => {
   const { listPanels } = usePanelsApi();
   // Panel srcs may be server-relative ("/preview/5173/"); they are relative to
   // the instance server, which can be a different origin than the SPA.
-  const { connectionConfig } = useApi();
+  const { api, connectionConfig } = useApi();
   const apiBaseUrl = connectionConfig.baseUrl;
   const bearerAuth = Boolean(connectionConfig.useAuthToken && connectionConfig.authToken);
   const controllerRef = useRef<AbortController | null>(null);
@@ -209,6 +209,7 @@ export const PanelsPanel: FC<PanelsPanelProps> = ({ conversationId }) => {
             conversationId={conversationId}
             apiBaseUrl={apiBaseUrl}
             bearerAuth={bearerAuth}
+            authHeader={api.authHeader}
           />
         )}
         {selected && isLiveApp(selected) && selected.status === 'running' && (
@@ -225,6 +226,7 @@ export const PanelsPanel: FC<PanelsPanelProps> = ({ conversationId }) => {
             conversationId={conversationId}
             apiBaseUrl={apiBaseUrl}
             bearerAuth={bearerAuth}
+            authHeader={api.authHeader}
           />
         )}
       </div>
