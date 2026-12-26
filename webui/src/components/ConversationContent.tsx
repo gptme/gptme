@@ -1551,6 +1551,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
             const groupSummary =
               stepRole?.type === 'group-start' ? (
                 <CollapsedStepGroup
+                  // Same element collapsed and expanded, so its button keeps the focus.
+                  key="step-group"
                   count={stepRole.count}
                   tools={stepRole.tools}
                   steps={stepRole.steps}
