@@ -12,6 +12,7 @@ Plus a control verifying [env] overrides are already scoped per Config.
 
 from __future__ import annotations
 
+import contextvars
 import os
 import threading
 from types import SimpleNamespace
@@ -50,11 +51,14 @@ from gptme.tools import (
 )
 from gptme.tools.mcp_adapter import (
     _dynamic_servers,
+    _get_mcp_client,
     _mcp_clients,
     _project_mcp_servers,
     close_mcp_clients,
     create_mcp_tools,
+    get_mcp_elicitation_status,
     list_mcp_resources,
+    list_mcp_roots,
     load_mcp_server,
 )
 
@@ -473,6 +477,199 @@ def test_second_workspace_discovery_does_not_redirect_first_workspace_tool_calls
     clients[0].close.assert_called_once()
 
 
+@pytest.mark.parametrize("dynamic", [False, True])
+def test_session_lookup_does_not_return_a_client_published_during_the_owner_check(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch, dynamic: bool
+):
+    """The owner check and the lookup must see the same registry entry.
+
+    ws_b publishes its same-named client while ws_a's check is running. ws_a
+    must get its own client, not the one its check never looked at.
+    """
+    from gptme.tools import _mcp_project_scope as scope
+
+    ws_a, ws_b = isolated_env / "ws_a", isolated_env / "ws_b"
+    registry = _dynamic_servers if dynamic else _mcp_clients
+    client_a, client_b = MagicMock(), MagicMock()
+    registry["shared"] = client_a
+    _project_mcp_servers["shared"] = ws_a
+    publishers: list[threading.Thread] = []
+
+    def publish_b():
+        with scope.publish_lock:
+            registry["shared"] = client_b
+            _project_mcp_servers["shared"] = ws_b
+
+    def authorized_while_b_publishes(server_name: str, *, dynamic: bool) -> bool:
+        allowed = _project_mcp_servers[server_name] == ws_a
+        publisher = threading.Thread(target=publish_b)
+        publishers.append(publisher)
+        publisher.start()
+        publisher.join(timeout=0.5)  # blocks on the lock when the lookup holds it
+        return allowed
+
+    monkeypatch.setattr(
+        scope, "_is_project_mcp_server_authorized", authorized_while_b_publishes
+    )
+    try:
+        assert _get_mcp_client("shared", session=True) is client_a
+    finally:
+        for publisher in publishers:
+            publisher.join(timeout=5)
+    assert registry["shared"] is client_b
+
+
+def test_failed_load_rolls_back_the_client_and_its_owner(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A load that fails after publishing must not leave the owner record behind."""
+    ws_a = isolated_env / "ws_a"
+    ws_a.mkdir()
+    _write_demo_plugin(ws_a)
+    _write_project_toml(ws_a)
+    monkeypatch.setattr(
+        "gptme.mcp.client.MCPClient",
+        lambda config=None, *a, **kw: _make_fake_mcp_client(
+            "revokable_dyn_mcp", config
+        ),
+    )
+    monkeypatch.setattr(
+        "gptme.tools.extend_tools_cache",
+        MagicMock(side_effect=RuntimeError("boom")),
+    )
+    _trust_workspace(ws_a)
+    set_config(Config.from_workspace(ws_a))
+
+    assert "boom" in load_mcp_server("revokable_dyn_mcp")
+    assert "revokable_dyn_mcp" not in _dynamic_servers
+    assert "revokable_dyn_mcp" not in _project_mcp_servers
+
+
+def test_failed_load_restores_the_owner_record_it_replaced(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Rolling back a load puts back the configured client's owner, not the failed one's."""
+    ws_a = isolated_env / "ws_a"
+    ws_a.mkdir()
+    _write_demo_plugin(ws_a)
+    _write_project_toml(ws_a)
+    ws_b = isolated_env / "ws_b"
+    ws_b.mkdir()
+    monkeypatch.setitem(_project_mcp_servers, "revokable_dyn_mcp", ws_b)
+    monkeypatch.setattr(
+        "gptme.mcp.client.MCPClient",
+        lambda config=None, *a, **kw: _make_fake_mcp_client(
+            "revokable_dyn_mcp", config
+        ),
+    )
+    monkeypatch.setattr(
+        "gptme.tools.extend_tools_cache",
+        MagicMock(side_effect=RuntimeError("boom")),
+    )
+    _trust_workspace(ws_a)
+    set_config(Config.from_workspace(ws_a))
+
+    assert "boom" in load_mcp_server("revokable_dyn_mcp")
+    assert "revokable_dyn_mcp" not in _dynamic_servers
+    assert _project_mcp_servers["revokable_dyn_mcp"] is ws_b
+
+
+def test_session_lookup_keeps_the_owner_check_when_unload_races_it(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Unload must not erase the owner between a lookup's fetch and its check.
+
+    A client with no recorded owner is visible to everyone, so ws_b would get
+    ws_a's client.
+    """
+    from gptme.tools import _mcp_project_scope as scope
+    from gptme.tools import mcp_adapter
+
+    client_a = MagicMock()
+    _dynamic_servers["shared"] = client_a
+    _project_mcp_servers["shared"] = isolated_env / "ws_a"
+    visible = scope.project_server_visible
+    unloaders: list[threading.Thread] = []
+
+    def unload_then_check(server_name: str, *, dynamic: bool) -> bool:
+        unloader = threading.Thread(
+            target=contextvars.copy_context().run,
+            args=(mcp_adapter._unload_mcp_server, server_name),
+        )
+        unloaders.append(unloader)
+        unloader.start()
+        unloader.join(timeout=0.5)  # blocks on the lock when detach takes it
+        return visible(server_name, dynamic=dynamic)
+
+    monkeypatch.setattr(scope, "project_server_visible", unload_then_check)
+    monkeypatch.setattr(
+        scope, "_is_project_mcp_server_authorized", lambda *a, **kw: False
+    )
+    try:
+        assert _get_mcp_client("shared", session=True) is None
+    finally:
+        for unloader in unloaders:
+            unloader.join(timeout=5)
+    assert "shared" not in _dynamic_servers
+
+
+def test_all_server_listings_use_the_client_the_lookup_authorized(isolated_env: Path):
+    """A name in both registries: the listing must read the authorized client."""
+    configured, loaded = MagicMock(), MagicMock()
+    configured.has_elicitation_callback.return_value = True
+    loaded.has_elicitation_callback.return_value = False
+    configured.get_roots.return_value = [MagicMock(uri="file:///configured")]
+    loaded.get_roots.return_value = [MagicMock(uri="file:///loaded")]
+    _mcp_clients["shared"] = configured
+    _dynamic_servers["shared"] = loaded
+
+    assert "Enabled" in get_mcp_elicitation_status()
+    roots = list_mcp_roots()
+    assert "file:///configured" in roots
+    assert "file:///loaded" not in roots
+
+
+def test_load_mcp_server_publishes_client_and_owner_together(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """No reader may see a loaded project client before its owner is recorded."""
+    from gptme.tools import _mcp_project_scope as scope
+    from gptme.tools import mcp_adapter
+
+    ws_a = isolated_env / "ws_a"
+    ws_a.mkdir()
+    _write_demo_plugin(ws_a)
+    _write_project_toml(ws_a)
+    monkeypatch.setattr(
+        "gptme.mcp.client.MCPClient",
+        lambda config=None, *a, **kw: _make_fake_mcp_client(
+            "revokable_dyn_mcp", config
+        ),
+    )
+    _trust_workspace(ws_a)
+    set_config(Config.from_workspace(ws_a))
+
+    lock_was_free: list[bool] = []
+    record = mcp_adapter.record_project_mcp_server
+
+    def try_lock() -> bool:
+        acquired = scope.publish_lock.acquire(blocking=False)
+        if acquired:
+            scope.publish_lock.release()
+        return acquired
+
+    def record_while_reader_tries(*args, **kwargs):
+        assert "revokable_dyn_mcp" in _dynamic_servers
+        lock_was_free.append(_run_in_fresh_thread(try_lock))
+        return record(*args, **kwargs)
+
+    monkeypatch.setattr(
+        mcp_adapter, "record_project_mcp_server", record_while_reader_tries
+    )
+    assert "Successfully loaded server" in load_mcp_server("revokable_dyn_mcp")
+    assert lock_was_free == [False]
+
+
 def test_replaced_client_is_never_reachable_by_the_previous_owner_while_closing(
     isolated_env: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -712,12 +909,18 @@ def test_reused_thread_tool_caches_cleared_after_revocation(
     set_config(cfg_trusted2)
     prepare_execution_environment(ws_a, tools=None)
     assert any(t.name == "demo_revokable_tool" for t in get_available_tools())
+    assert any(
+        h.name == "demo_revokable_hook" for h in get_hooks(HookType.SESSION_START)
+    )
 
     _revoke_workspace(ws_a)
     cfg_rev2 = Config.from_workspace(ws_a)
     set_config(cfg_rev2)
     prepare_execution_environment(ws_a, tools=None)
     assert not any(t.name == "demo_revokable_tool" for t in get_available_tools())
+    assert not any(
+        h.name == "demo_revokable_hook" for h in get_hooks(HookType.SESSION_START)
+    )
     assert not any("revokable_proj_mcp" in t.name for t in get_available_tools())
 
 

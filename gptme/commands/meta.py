@@ -524,8 +524,8 @@ def _gen_help(
         yield "  /<langtag> <code>"
         yield ""
         yield "Example:"
-        yield "  /sh echo hello"
-        yield "  /python print('hello')"
+        yield "  /shell echo hello"
+        yield "  /py print('hello')"
         yield ""
         yield "Supported langtags:"
         for tool in get_tools():

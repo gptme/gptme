@@ -77,6 +77,7 @@ from .types import (
     _subagents,
     _subagents_lock,
     clarification_result_from_content,
+    ended_now,
     preserved_notice,
     resolve_role_defaults,
     set_subagent_result_if_absent,
@@ -526,11 +527,11 @@ def _write_cancel_op(logdir: Path, agent_id: str) -> None:
     lock_file.parent.mkdir(parents=True, exist_ok=True)
     lock_file.touch(exist_ok=True)
 
-    with lock_file.open("r+") as lock_fd:
+    with lock_file.open("r+", encoding="utf-8") as lock_fd:
         if fcntl is not None:
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
         try:
-            with control_file.open("a") as f:
+            with control_file.open("a", encoding="utf-8") as f:
                 f.write(record + "\n")
         finally:
             if fcntl is not None:
@@ -1065,6 +1066,15 @@ def _spawn_subagent(
 
     # Validate backend restrictions and tool selection before isolation allocation.
     parent_tool_allowlist = get_session_allowlist()
+    # Captured in the spawning session's context: the launcher/child thread is a
+    # plain thread that does not inherit ContextVars (#6729).
+    from ...hooks.confirm import (  # fmt: skip
+        session_requires_confirmation,
+        session_uses_server_read_checks,
+    )
+
+    require_confirmation = session_requires_confirmation()
+    server_read_checks = session_uses_server_read_checks()
     if use_acp and parent_tool_allowlist is not None:
         raise ValueError(
             "ACP cannot enforce the parent tool allowlist; use thread or subprocess mode."
@@ -1210,7 +1220,9 @@ def _spawn_subagent(
                 except Exception as e:
                     logger.error(f"ACP subagent {agent_id} failed: {e}", exc_info=True)
                     if not set_subagent_result_if_absent(
-                        agent_id, ReturnType("failure", str(e)), attempt=own_run
+                        agent_id,
+                        ended_now("failure", str(e), own_run.started_at),
+                        attempt=own_run,
                     ):
                         return
                     notify_completion(
@@ -1332,6 +1344,8 @@ def _spawn_subagent(
                     return
                 try:
                     process = _exec._run_subagent_subprocess(
+                        require_confirmation=require_confirmation,
+                        server_read_checks=server_read_checks,
                         tools_arg=tools_arg,
                         parent_tool_allowlist=parent_tool_allowlist,
                         parent_allow_hosts=parent_allow_hosts,
@@ -1373,7 +1387,7 @@ def _spawn_subagent(
                 # attempt=sa: another conversation may hold this ID by now
                 # (gptme/gptme#4990); the failure must stay on this run.
                 if set_subagent_result_if_absent(
-                    agent_id, ReturnType("failure", str(e)), attempt=sa
+                    agent_id, ended_now("failure", str(e), sa.started_at), attempt=sa
                 ):
                     notify_completion(
                         agent_id,
@@ -1495,6 +1509,8 @@ def _spawn_subagent(
                     return
                 try:
                     _exec._create_subagent_thread(
+                        require_confirmation=require_confirmation,
+                        server_read_checks=server_read_checks,
                         parent_tool_allowlist=parent_tool_allowlist,
                         prompt=prompt,
                         logdir=logdir,
@@ -1523,7 +1539,7 @@ def _spawn_subagent(
                     logger.error(f"Subagent {agent_id} failed during execution: {e}")
                     cached = set_subagent_result_if_absent(
                         agent_id,
-                        ReturnType("failure", str(e)),
+                        ended_now("failure", str(e), _subagent_launch_time),
                         attempt=_own_run[0] if _own_run else None,
                     )
                     # Preserve the location even when timeout/cancel won the cache
@@ -1789,7 +1805,7 @@ def _cancel_pipeline_attempt(sa: Subagent) -> str:
     try:
         cancelled = set_subagent_result_if_absent(
             sa.agent_id,
-            ReturnType("cancelled", "Cancelled by orchestrator"),
+            ended_now("cancelled", "Cancelled by orchestrator", sa.started_at),
             attempt=sa,
         )
     finally:
@@ -1826,7 +1842,9 @@ def _cancel_subagent(
     if not sa.is_running():
         return f"Subagent '{agent_id}' is not running (already finished)."
 
-    cancelled_result = ReturnType("cancelled", "Cancelled by orchestrator")
+    cancelled_result = ended_now(
+        "cancelled", "Cancelled by orchestrator", sa.started_at
+    )
 
     if sa.execution_mode == "subprocess" and sa.process:
         # Mark result BEFORE writing the control file so the cooperative checkpoint
@@ -2326,6 +2344,14 @@ def subagent_continue(
     parent_tool_allowlist = _exec._intersect_tool_allowlists(
         sa.parent_tool_allowlist, get_session_allowlist()
     )
+    # Captured in the continuing session's context before the thread starts.
+    from ...hooks.confirm import (  # fmt: skip
+        session_requires_confirmation,
+        session_uses_server_read_checks,
+    )
+
+    require_confirmation = session_requires_confirmation()
+    server_read_checks = session_uses_server_read_checks()
     if sa.use_acp and parent_tool_allowlist is not None:
         raise ValueError(
             "ACP cannot enforce the parent tool allowlist; use thread or subprocess mode."
@@ -2383,6 +2409,8 @@ def subagent_continue(
             try:
                 if sa.execution_mode == "thread":
                     _exec._create_subagent_thread(
+                        require_confirmation=require_confirmation,
+                        server_read_checks=server_read_checks,
                         parent_tool_allowlist=parent_tool_allowlist,
                         prompt=message,
                         logdir=sa.logdir,
@@ -2405,6 +2433,8 @@ def subagent_continue(
                     )
                 elif sa.execution_mode == "subprocess":
                     process = _exec._run_subagent_subprocess(
+                        require_confirmation=require_confirmation,
+                        server_read_checks=server_read_checks,
                         tools_arg=tools_arg,
                         parent_tool_allowlist=parent_tool_allowlist,
                         parent_allow_hosts=parent_allow_hosts,
@@ -2436,6 +2466,11 @@ def subagent_continue(
 
                     assert sa.acp_session_id is not None
                     result = asyncio.run(_run_acp_turn(sa, workspace, message))
+                    if result.status == "failure" and result.duration_s is None:
+                        result = replace(
+                            result,
+                            duration_s=max(0.0, time.time() - continuation_started_at),
+                        )
                 else:
                     raise ValueError(
                         f"Unsupported subagent execution mode: {sa.execution_mode!r}"
@@ -2444,7 +2479,7 @@ def subagent_continue(
                 return
             except Exception as e:
                 logger.error(f"Subagent {agent_id} continuation failed: {e}")
-                result = ReturnType("failure", str(e))
+                result = ended_now("failure", str(e), continuation_started_at)
             else:
                 if sa.execution_mode == "thread":
                     with _subagents_lock:
@@ -2458,9 +2493,10 @@ def subagent_continue(
                     with _subagent_results_lock:
                         result = _subagent_results.get(
                             agent_id,
-                            ReturnType(
+                            ended_now(
                                 "failure",
                                 "Subprocess continuation exited without a result.",
+                                continuation_started_at,
                             ),
                         )
 

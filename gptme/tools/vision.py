@@ -66,7 +66,8 @@ def _vision_path_denied(path: Path) -> str | None:
     return (
         f"Image path is outside allowed directories: `{path}` "
         f"(resolves to `{resolved}`). Allowed: workspace, screenshot output "
-        f"({_vision_allowed_roots()[1]}), and temp."
+        f"({_vision_allowed_roots()[1]}), and temp. "
+        f"The user can share it by writing `@{path}` in the prompt."
     )
 
 
@@ -240,11 +241,7 @@ Use vision when you have a local image file (screenshot, photo, diagram, chart,
 or plot) that needs visual inspection or analysis. Prefer vision over guessing
 from filenames — pass the actual pixels to the model.
 
-{% if tools: read, browser %}
-Do **not** use vision for images at a URL — fetch with `read` or visit with `browser` instead.
-{% elif tools: read %}
-Do **not** use vision for images at a URL — fetch with `read` first, then pass the local path.
-{% elif tools: browser %}
+{% if tools: browser %}
 Do **not** use vision for images at a URL — visit with `browser` instead.
 {% endif %}
 {% if tools: screenshot %}

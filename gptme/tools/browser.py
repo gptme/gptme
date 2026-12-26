@@ -19,7 +19,7 @@ Playwright backend:
 
    .. code-block:: bash
 
-       pipx install "gptme[browser]"
+       pipx install --force "gptme[browser]"
        # or
        uv tool install "gptme[browser]"
 

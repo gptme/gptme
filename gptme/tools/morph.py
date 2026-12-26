@@ -313,6 +313,7 @@ tool = ToolSpec(
     execute=execute_morph,
     block_types=["morph"],
     available=is_openrouter_available,
+    available_hint="morph needs an OpenRouter API key (OPENROUTER_API_KEY)",
     parameters=[
         Parameter(
             name="path",

@@ -12,7 +12,10 @@ from gptme.message import Message
 
 
 def _contents(path: Path) -> list[str]:
-    return [json.loads(line)["content"] for line in path.read_text().splitlines()]
+    return [
+        json.loads(line)["content"]
+        for line in path.read_text(encoding="utf-8").splitlines()
+    ]
 
 
 @pytest.mark.parametrize(

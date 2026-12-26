@@ -3,6 +3,7 @@
 import importlib
 import json
 import logging
+import subprocess
 import sys
 import time
 import types
@@ -392,6 +393,47 @@ class TestCheckTools:
 
         assert len(python_results) == 1
         assert python_results[0].status == CheckStatus.OK
+
+    @patch("gptme.cli.doctor.subprocess.run")
+    @patch("shutil.which", return_value="/usr/bin/gh")
+    def test_gh_without_login_warns(self, _mock_which, mock_run):
+        """gh on PATH without a login is a warning that says how to log in."""
+        mock_run.return_value = subprocess.CompletedProcess(
+            [], 1, stdout="You are not logged into any GitHub hosts.\n"
+        )
+        gh = next(r for r in _check_tools() if r.name == "Tool: gh")
+        assert gh.status == CheckStatus.WARNING
+        assert gh.fix_hint == "Run: gh auth login"
+        assert mock_run.call_args.args[0][1:] == ["auth", "status"]
+
+        mock_run.return_value = subprocess.CompletedProcess([], 0)
+        gh = next(r for r in _check_tools() if r.name == "Tool: gh")
+        assert gh.status == CheckStatus.OK
+
+    @patch("gptme.cli.doctor.subprocess.run")
+    @patch("shutil.which", return_value="/usr/bin/gh")
+    def test_gh_login_that_cannot_be_checked_is_not_a_missing_login(
+        self, _mock_which, mock_run
+    ):
+        """Offline, `gh auth status` fails for a stored Enterprise login too."""
+        mock_run.return_value = subprocess.CompletedProcess(
+            [], 1, stdout="X Failed to log in to ghe.example.com account me\n"
+        )
+        gh = next(r for r in _check_tools() if r.name == "Tool: gh")
+        assert gh.status == CheckStatus.OK
+
+    @patch("gptme.cli.doctor.subprocess.run")
+    @patch("shutil.which", return_value="/usr/bin/gh")
+    def test_gh_without_auth_token_command_is_not_a_missing_login(
+        self, _mock_which, mock_run
+    ):
+        """An older gh has no `auth token`, and an Enterprise-only login fails it:
+        `gh auth status` decides, so neither gets the "not logged in" warning."""
+        mock_run.side_effect = lambda cmd, **_kw: subprocess.CompletedProcess(
+            cmd, 1 if cmd[2] == "token" else 0
+        )
+        gh = next(r for r in _check_tools() if r.name == "Tool: gh")
+        assert gh.status == CheckStatus.OK
 
     @patch("shutil.which")
     def test_missing_tool_warning(self, mock_which):

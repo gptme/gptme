@@ -412,7 +412,11 @@ def _format_report(report: dict[str, Any], *, top: int = 5) -> str:
 
 
 if __name__ == "__main__":
-    text = sys.stdin.read() if len(sys.argv) < 2 else open(sys.argv[1]).read()
+    text = (
+        sys.stdin.read()
+        if len(sys.argv) < 2
+        else open(sys.argv[1], encoding="utf-8").read()
+    )
     r = evaluate_gate(text)
     print(_format_report(r))
     sys.exit(1 if r["status"] == "fail" else 0)

@@ -50,12 +50,19 @@ def test_subfolder_says_what_is_not_loaded(repo, caplog, monkeypatch):
     assert "subfolder of" not in _start(repo / "invoices", caplog)[1]
 
 
-def test_command_is_quoted_for_windows(repo, caplog, monkeypatch):
-    """cmd.exe takes single quotes as part of the path."""
+@pytest.mark.parametrize("name", ["my books", "R&D"])
+def test_command_is_quoted_for_windows(repo, caplog, monkeypatch, name):
+    """cmd.exe takes single quotes as part of the path, and splits at a bare "&"."""
+    root = repo.rename(repo.with_name(name))
     monkeypatch.setattr(templates.platform, "system", lambda: "Windows")
-    with workspace_scope(repo / "invoices"), caplog.at_level(logging.INFO):
-        templates._get_prompt_config(repo)
-    assert f'gptme -w "{repo}"' in caplog.text
+    with workspace_scope(root / "invoices"), caplog.at_level(logging.INFO):
+        templates._get_prompt_config(root)
+    assert f'gptme -w "{root}"' in caplog.text
+
+
+def test_windows_drive_root_does_not_escape_the_closing_quote(monkeypatch):
+    monkeypatch.setattr(templates.platform, "system", lambda: "Windows")
+    assert templates._quote_path("D:\\") == r'"D:\\"'
 
 
 def test_project_root_is_announced_as_before(repo, caplog):
@@ -71,12 +78,33 @@ def test_repository_without_config_says_nothing(repo, caplog):
 
 
 def test_subfolder_with_its_own_config(repo, caplog):
-    """The root's prompt is still the one in use, so its config is announced."""
+    """Its own config is used, except for the prompt, which is still the root's."""
     (repo / "invoices" / "gptme.toml").write_text('prompt = "only invoices"\n')
     prompt, log = _start(repo / "invoices", caplog)
     assert "a small bakery" in prompt
-    assert "Using project configuration" in log
-    assert "subfolder of" not in log
+    assert "Using project configuration" not in log
+    assert "only invoices" not in prompt
+    assert "has its own gptme.toml" in log
+    # Its config may well name the root's lessons
+    assert "not loaded" not in log
+
+
+@pytest.mark.parametrize("option", ["prompt", "base_prompt"])
+def test_own_prompt_is_ignored_without_a_root_config(repo, caplog, option):
+    """The root has no config, but the prompt options are still looked up there."""
+    (repo / "gptme.toml").unlink()
+    own = repo / "invoices" / "gptme.toml"
+    own.write_text(f'{option} = "only invoices"\n')
+    prompt, log = _start(repo / "invoices", caplog)
+    assert "only invoices" not in prompt
+    assert "are not used" in log
+    assert "are not used" not in _start(repo / "invoices", caplog)[1]  # once
+
+
+def test_own_config_without_a_prompt_loses_nothing(repo, caplog):
+    (repo / "gptme.toml").unlink()
+    (repo / "invoices" / "gptme.toml").write_text('files = ["a.md"]\n')
+    assert "are not used" not in _start(repo / "invoices", caplog)[1]
 
 
 def test_agent_path_loads_the_root(repo, caplog, monkeypatch):

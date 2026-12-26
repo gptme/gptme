@@ -89,7 +89,7 @@ def measure(root: Path, name: str, stdout: str, stderr: str, code: int) -> dict:
     _, peak = tracemalloc.get_traced_memory()
     tracemalloc.stop()
     files = sorted((logdir / "tool-outputs").rglob("*.txt"))
-    contents = [p.read_text() for p in files]
+    contents = [p.read_text(encoding="utf-8") for p in files]
     # Fixtures have no secrets or ANSI; each non-empty stream is either kept
     # inline or recoverable exactly as a separately saved text file.
     complete = all(
@@ -108,7 +108,7 @@ def measure(root: Path, name: str, stdout: str, stderr: str, code: int) -> dict:
     start = time.perf_counter()
     # One local retrieval operation may open multiple stream files. Count actual
     # opens separately; completeness validation above is outside this timing.
-    retrieved = [path.read_text() for path in files]
+    retrieved = [path.read_text(encoding="utf-8") for path in files]
     hits = sum(
         1 for text in retrieved for line in text.splitlines() if "error:" in line
     )
@@ -197,7 +197,7 @@ def job_probe(root: Path) -> dict:
         process.stderr.close()
     preview = format_job_output(direct, *direct.get_output(), complete=True)
     assert direct.log_path is not None
-    direct_log = direct.log_path.read_text()
+    direct_log = direct.log_path.read_text(encoding="utf-8")
     promoted = BackgroundJob(
         2, "synthetic-promoted-job", None, 2, log_dir=root / "promoted"
     )

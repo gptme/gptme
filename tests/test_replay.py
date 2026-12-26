@@ -65,7 +65,7 @@ def test_bm25_scores_positive():
 
 def _make_master_log(messages: list[dict], tmpdir: Path) -> Path:
     logfile = tmpdir / "conversation.jsonl"
-    with open(logfile, "w") as f:
+    with open(logfile, "w", encoding="utf-8") as f:
         f.writelines(json.dumps(msg) + "\n" for msg in messages)
     return logfile
 

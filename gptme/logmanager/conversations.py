@@ -170,6 +170,56 @@ def _strip_think_blocks(content: str) -> str:
     return "".join(parts)
 
 
+def _short_tool_calls(content: str) -> str:
+    """Replace native tool calls (``@name(call_id): {...}``) with a short form.
+
+    A preview reader cannot use ``← @save(call_3332767284901225715): {"path"...``;
+    ``save: fib.py`` (the tool name and its first string argument) says the
+    same thing. Text around the calls is kept.
+    """
+    if "@" not in content:
+        return content
+    from ..tools.base import _codeblock_char_ranges, find_json_end, toolcall_re
+
+    # The helper knows backtick fences only. Rewriting ~ as ` (and blanking the real
+    # backticks) keeps every offset and makes it find the tilde fences.
+    fences = sorted(
+        _codeblock_char_ranges(content)
+        + _codeblock_char_ranges(content.replace("`", " ").replace("~", "`"))
+    )
+    parts: list[str] = []
+    pos = 0
+    while match := toolcall_re.search(content, pos):
+        # A call inside a fenced block is an example, not a call: leave it alone.
+        block_end = next((e for s, e in fences if s <= match.start() < e), None)
+        if block_end is not None:
+            parts.append(content[pos:block_end])
+            pos = block_end
+            continue
+        parts.append(content[pos : match.start()])
+        json_start = match.start(3)
+        json_end = find_json_end(content, json_start)
+        args: Any = None
+        # Not just JSONDecodeError: deeply nested text raises RecursionError and a
+        # 4300+ digit number raises a plain ValueError; neither may fail the listing.
+        with suppress(ValueError, RecursionError):
+            args = json.loads(content[json_start:json_end])
+        short = match.group(1)
+        if isinstance(args, dict):
+            first = next(
+                (v for v in args.values() if isinstance(v, str) and v.strip()), None
+            )
+            if first:
+                short += ": " + first.strip().splitlines()[0]
+        parts.append(f" {short} ")
+        if json_end is None:  # unterminated call (interrupted reply): drop the rest
+            pos = len(content)
+            break
+        pos = json_end
+    parts.append(content[pos:])
+    return "".join(parts)
+
+
 def _parse_preview(last_msg_line: bytes) -> tuple[str | None, str | None]:
     """Parse a JSONL line into (role, preview) for display."""
     try:
@@ -178,7 +228,7 @@ def _parse_preview(last_msg_line: bytes) -> tuple[str | None, str | None]:
         if role in ("user", "assistant"):
             content = msg.get("content", "")
             if content:
-                content = _strip_think_blocks(content).strip()
+                content = _short_tool_calls(_strip_think_blocks(content)).strip()
             if content:
                 # Collapse whitespace first, then truncate to 100 chars
                 collapsed = " ".join(content.split())

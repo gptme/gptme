@@ -20,7 +20,9 @@ from gptme.util.master_context import (
 
 def test_build_master_context_index_basic():
     """Test basic index building with valid JSONL."""
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".jsonl", delete=False
+    ) as f:
         f.write('{"role": "user", "content": "Hello"}\n')
         f.write('{"role": "assistant", "content": "Hi there!"}\n')
         f.write('{"role": "user", "content": "How are you?"}\n')
@@ -49,7 +51,9 @@ def test_build_master_context_index_file_not_found():
 
 def test_recover_from_master_context_basic():
     """Test basic recovery of message content."""
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".jsonl", delete=False
+    ) as f:
         msg1 = '{"role": "user", "content": "Hello world"}\n'
         msg2 = '{"role": "assistant", "content": "Hi there!"}\n'
         f.write(msg1)
@@ -107,7 +111,9 @@ def test_recover_from_master_context_invalid_json():
 
 def test_recover_from_master_context_missing_content():
     """Test that ValueError is raised when content field is missing."""
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".jsonl", delete=False
+    ) as f:
         f.write('{"role": "user", "data": "no content field"}\n')
         f.flush()
         path = Path(f.name)
@@ -191,7 +197,9 @@ def test_build_index_and_recover_roundtrip():
         {"role": "user", "content": "Third message"},
     ]
 
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".jsonl", delete=False
+    ) as f:
         for msg in messages:
             f.write(json.dumps(msg) + "\n")
         f.flush()

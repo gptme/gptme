@@ -63,6 +63,16 @@ def init(
             callers (e.g. the server) can still accept per-request models.
     """
     global _init_done
+    # Remember whether this session asks the user before running tools, so
+    # subagents it spawns can fail closed instead of auto-confirming (#6729).
+    # init() is the shared entry for the CLI chat() and the TUI, which calls
+    # init() and step() directly. Recorded on re-entry too, before the
+    # _init_done guard returns.
+    from .hooks.confirm import record_chat_confirmation_mode
+
+    record_chat_confirmation_mode(
+        interactive=interactive, no_confirm=no_confirm, server=server
+    )
     if _init_done:
         logger.warning("init() called twice, ignoring")
         # Always update tool_format even on re-entry, as it may differ
@@ -540,7 +550,17 @@ def _maybe_authenticate_gptme_interactively(
     return True
 
 
-class CompactRichHandler(RichHandler):
+class ReplyAwareRichHandler(RichHandler):
+    """RichHandler that never starts a record in the middle of a streamed reply line."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        from .util.terminal import end_reply_line
+
+        end_reply_line(self.console.file)
+        super().emit(record)
+
+
+class CompactRichHandler(ReplyAwareRichHandler):
     """RichHandler variant for user-facing CLIs.
 
     Hides the level label for INFO and below (WARNING/ERROR still shown)
@@ -592,7 +612,7 @@ def init_logging(verbose, *, stderr: bool = True, compact: bool = True):
     """
     allow_unencodable_stdout()
     compact = compact and not verbose
-    handler_cls = CompactRichHandler if compact else RichHandler
+    handler_cls = CompactRichHandler if compact else ReplyAwareRichHandler
     if not stderr:
         # Use the shared Rich Console (same instance rprint uses) so log
         # output is serialized with streaming assistant output through a

@@ -24,14 +24,16 @@ import click
 from click.core import ParameterSource
 
 from ..constants import MULTIPROMPT_SEPARATOR
-from ..dirs import get_logs_dir
+from ..dirs import create_logs_dir, get_logs_dir
 from ..util.multiprompt import group_prompt_args as _group_prompt_args
 from ..util.multiprompt import parse_args_keeping_dash_text
+from ..util.stdio import reserve_json_stdout
 from .completion import complete_model, complete_prompt, complete_tools
 from .fatal_error import EXIT_AUTH_ERROR as EXIT_AUTH_ERROR
 from .fatal_error import EXIT_MODEL_UNAVAIL as EXIT_MODEL_UNAVAIL
 from .fatal_error import EXIT_RATE_LIMIT as EXIT_RATE_LIMIT
 from .fatal_error import (
+    ReportLogsDirError,
     _classify_fatal_error,
     _format_fatal_error,
     _log_fatal_error,
@@ -103,14 +105,13 @@ def _discover_gptme_plugins() -> list[str]:
     return sorted(plugins)
 
 
-class _DynamicHelpCommand(click.Command):
+class _DynamicHelpCommand(ReportLogsDirError):
     """click.Command subclass that renders the dynamic parts of --help lazily.
 
     Computing the command list, tool availability, and recommended models
-    imports most of gptme, so it happens here — at --help render time — rather
-    than at module import time. Placeholders like ``{commands_help}`` in the
-    command/option help strings are substituted on first render. Also appends
-    discovered gptme-* plugin subcommands.
+    imports most of gptme, so it happens at --help render time, not at import
+    time: placeholders like ``{commands_help}`` in the help strings are
+    substituted on first render. Also appends gptme-* plugin subcommands.
     """
 
     _help_expanded = False
@@ -648,11 +649,11 @@ PROMPTS can be chained with the '{MULTIPROMPT_SEPARATOR}' separator.
 \b
 Examples:
   gptme "hello"                              Start a conversation
-  gptme "fix TODOs" main.py                  Include file or URL in context
-  gptme "review" github.com/org/repo/pull/1  Include a GitHub PR in context
+  gptme "fix TODOs" @main.py                 Include a file in context
+  gptme "review" https://github.com/org/repo/pull/1  Include a URL or GitHub PR
   gptme --tools none "what is 2+2"           No tools, just chat
   gptme -t read-only "summarize this repo"   Read files only; no writes or execution
-  gptme -t patch,save "fix typo" main.py     Only specific tools (comma-separated)
+  gptme -t patch,save "fix typo" @main.py    Only specific tools (comma-separated)
   gptme -t +subagent "plan a refactor"       Default tools + subagent
   gptme -t=-browser "summarize code"         Default tools minus browser
   gptme --context files "do task"             Skip context_cmd, keep project files
@@ -684,7 +685,7 @@ Utilities:
   gptme chats rename      Rename a conversation
   gptme models list       List available models
   gptme snapshot list     List workspace snapshots outside a session
-  gptme context index     Index project files for RAG
+  gptme context index DIR Index project files for RAG
   gptme llm generate      Direct LLM generation without chat
 
 Run 'gptme-util --help' for all utility commands."""
@@ -1172,6 +1173,9 @@ def main(
                 "Change to an existing directory and retry."
             ) from e
 
+    if output_format == "json" and not show_version:
+        click.get_current_context().with_resource(reserve_json_stdout(_owns_process_gc))
+
     if profile and not show_version:
         import cProfile
         import pstats
@@ -1234,7 +1238,7 @@ def main(
     from ..config import ensure_workspace_dir, get_config, setup_config_from_cli
     from ..init import init_logging
     from ..llm import get_provider_from_model, is_custom_provider
-    from ..llm.models import PROVIDERS, get_model
+    from ..llm.models import get_model
     from ..logmanager.manager import UnreadableConversationError
     from ..message import Message
     from ..profiles import get_profile
@@ -1293,11 +1297,7 @@ def main(
                 interactive = False
                 no_confirm = True
                 auto_switched_noninteractive = True
-                # Reconfigure logging to stderr: the handler was set up before
-                # the auto-switch (when interactive was True, stderr=False), so
-                # it still points at stdout.  Re-init with stderr=True so that
-                # subsequent logger.info calls (e.g. from init_telemetry) don't
-                # contaminate JSON stdout.
+                # The handler set up before the auto-switch still points at stdout.
                 init_logging(verbose, stderr=True)
 
     if stop_on_answer and interactive:
@@ -1618,13 +1618,12 @@ def main(
         try:
             if "/" in config.chat.model:
                 get_provider_from_model(config.chat.model)
-            elif (
-                (not is_existing_conversation or model_from_cli)
-                and config.chat.model not in PROVIDERS
-                and not is_custom_provider(config.chat.model)
-            ):
+            elif not is_existing_conversation or model_from_cli:
+                # Raises for a provider that has no default model
                 resolved = get_model(config.chat.model)
-                if resolved.provider == "unknown":
+                if resolved.provider == "unknown" and not is_custom_provider(
+                    config.chat.model
+                ):
                     raise ValueError(
                         f"Unknown model {config.chat.model!r}. Use 'provider/model' "
                         "with a known provider "
@@ -1718,7 +1717,7 @@ def main(
     _freeze_startup_heap(interactive=config.chat.interactive)
 
     try:
-        chat(
+        interrupted = chat(
             prompt_msgs,
             initial_msgs,
             logdir,
@@ -1738,6 +1737,8 @@ def main(
             stop_on_answer=stop_on_answer,
         )
         show_resume_hint_on_exit = True
+        if interrupted:
+            sys.exit(130)  # 128 + SIGINT, like a shell; the resume hint still prints
     except click.ClickException:
         raise  # let Click handle proper exit code (2 for UsageError)
     except UnreadableConversationError as e:
@@ -1852,7 +1853,7 @@ def get_logdir(logdir: Path | str | Literal["random"]) -> Path:
             raise ValueError(error)
         logdir = logs_dir / logdir
 
-    logdir.mkdir(parents=True, exist_ok=True)
+    create_logs_dir(logdir)
     return logdir
 
 

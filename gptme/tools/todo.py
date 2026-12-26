@@ -186,8 +186,8 @@ def _write_operations(tooluse: ToolUse) -> list[str]:
 
     Handles the positional form (``@todo write`` plus a body) and the
     single-string form that native tool calls use (``{"command": "write add
-    ..."}``), including a write operation sent without the ``write``
-    subcommand.
+    ..."}``), including write operations sent without the ``write``
+    subcommand, as the argument or as the body of a bare ``todo`` block.
     """
     if tooluse.args:
         if tooluse.args[0].lower() != "write":
@@ -198,6 +198,10 @@ def _write_operations(tooluse: ToolUse) -> list[str]:
         if not isinstance(command, str):
             # A malformed call (e.g. {"command": null}) is skipped, not fatal.
             return []
+        if not command.strip():
+            command = tooluse.content or ""
+            if _split_command(command)[0] not in _WRITE_OPS:
+                return []
         subcommand, body = _split_command(command)
         if subcommand != "write":
             if subcommand not in _WRITE_OPS:
@@ -573,6 +577,12 @@ def execute_todo(
                 subcommand, body = "write", command.strip()
             args = [subcommand]
             code = body
+
+    if not args and code:
+        # A markdown block without a subcommand (```todo) whose body holds
+        # write operations: treat it as `todo write`, as for structured calls.
+        if _split_command(code)[0] in _WRITE_OPS:
+            args = ["write"]
 
     if not args:
         # Default to read if no subcommand

@@ -11,7 +11,7 @@
 const LOOPBACK_ADDRESS_PATTERN = /^((?:[^.]+\.)*localhost|127\..*|(?:\[)?::1(?:\])?)$/i;
 const PRIVATE_ADDRESS_PATTERN = /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/i;
 
-function getTargetAddressSpace(url: string): 'loopback' | 'local' | null {
+export function getTargetAddressSpace(url: string): 'loopback' | 'local' | null {
   try {
     const hostname = new URL(url).hostname;
     if (LOOPBACK_ADDRESS_PATTERN.test(hostname)) return 'loopback';
