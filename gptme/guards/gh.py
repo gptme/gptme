@@ -198,6 +198,8 @@ _GH_OBJECTS = frozenset(
     {
         "api",
         "discussion",
+        "secret",
+        "variable",
         "gist",
         "issue",
         "label",
@@ -469,7 +471,10 @@ def _sudo_runs_other_program(words: tuple[Word, ...]) -> bool:
 
 
 def _segment_reason(
-    words: tuple[Word, ...], redirect_targets: tuple[Word, ...] = ()
+    words: tuple[Word, ...],
+    redirect_targets: tuple[Word, ...] = (),
+    *,
+    gh_context: bool = False,
 ) -> str | None:
     """Judge one simple command (words separated by operators)."""
     lead = 0
@@ -485,7 +490,11 @@ def _segment_reason(
     # naming gh (``env > gh``) is not a signal. A *dynamic* target (``> gh*``,
     # ``> $OUT``) is content this guard cannot read, so it is treated like an
     # unverifiable word: with a wrapper or dynamic head, fail closed.
-    if head.dynamic and any(word.value in _GH_OBJECTS for word in words[lead + 1 :]):
+    if (
+        gh_context
+        and head.dynamic
+        and any(word.value in _GH_OBJECTS for word in words[lead + 1 :])
+    ):
         return WRAPPER_REASON
     if not any(_mentions_gh(word) for word in words) and not any(
         word.dynamic and _mentions_gh(word) for word in redirect_targets
@@ -549,7 +558,9 @@ def evaluate(command: str) -> str | None:
         for words, targets in zip(
             pipeline.stages, pipeline.redirect_targets, strict=True
         ):
-            reason = _segment_reason(words, targets)
+            reason = _segment_reason(
+                words, targets, gh_context=bool(GH_MARKER.search(command))
+            )
             if reason is not None:
                 return reason
         bodies = [body for stage in pipeline.heredoc_bodies for body in stage]

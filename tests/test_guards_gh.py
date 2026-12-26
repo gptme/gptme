@@ -132,6 +132,9 @@ ALLOWED_READS = [
     "gh api graphql -f query='{ viewer { login } }'",
     'mv "$TMP" "$OUT" && gh pr comment 1 --body \'done\'',
     "git commit -m 'use gh' && cp $A $B",
+    "$MAKE release",
+    '"$PYTHON" -m pytest -k api',
+    "$CC -o repo repo.c",
     'if gh auth status; then gh search prs --author "$ME"; fi',
 ]
 
@@ -150,6 +153,8 @@ NOT_ONLY_READS = [
     'gh pr view 1; g$()h pr comment 1 --body "$(cmd)"',
     # The write does not look like gh.
     'gh pr view 1; $GH pr comment 1 -b "$(cmd)"',
+    'gh pr view 1; $GH secret set TOKEN -b "$(cmd)"',
+    'gh pr view 1; $GH variable set TOKEN -b "$(cmd)"',
     """gh pr view 1; g$'h' pr comment 1 -b "$(cmd)\"""",
     'gh pr view 1; g$()h issue create -t "$(cmd)"',
     'gh pr view 1; $GH api repos/o/r/issues -f title="$(cmd)"',
