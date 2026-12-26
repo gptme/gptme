@@ -757,6 +757,38 @@ def enrich_messages_with_context(
     return msgs
 
 
+_WRITTEN_FILE_SUFFIXES = frozenset(
+    ".csv .htm .html .ini .ipynb .js .json .log .md .py .rst .sh .sql .toml .ts "
+    ".tsx .txt .xml .yaml .yml .doc .xls .ppt .rtf .heic .bmp .svg .tif .tiff".split()
+)
+
+
+def _names_a_file(name: str) -> bool:
+    """True for ``invioce.pdf`` and ``*.png``, not for a handle or ``@app.route``."""
+    from .documents import is_document  # fmt: skip
+
+    path = Path(name)
+    suffix = path.suffix.lower()
+    return (
+        suffix in _WRITTEN_FILE_SUFFIXES
+        or suffix[1:] in IMAGE_EXTS
+        or is_document(path)
+    )
+
+
+def _warn_about_missing_files(names: list[str]) -> None:
+    """Name the ``@`` references that match no file.
+
+    Without a word the user believes that the model has the file.
+    """
+    hint = ""
+    if any(c in name for name in names for c in "*?"):
+        hint = " (wildcards don't work after @: name each file)"
+    logger.warning(
+        "Not attached, no such file: %s%s", ", ".join(f"@{n}" for n in names), hint
+    )
+
+
 def _prompt_file_path(prompt: str) -> Path:
     """Anchor a prompt path without replacing a symlink's file-type suffix."""
     path = Path(prompt).expanduser()
@@ -847,7 +879,10 @@ def _include_paths(
         "yes",
         "on",
     )
-    discovered = _iter_discovered_paths(msg.content, auto_include=auto_include)
+    missing: list[str] = []
+    discovered = _iter_discovered_paths(
+        msg.content, auto_include=auto_include, missing=missing
+    )
     potential_paths = [ref.path for ref in discovered]
     explicit_paths = {ref.path for ref in discovered if ref.explicit}
 
@@ -913,6 +948,8 @@ def _include_paths(
                 # Compatibility-mode implicit commands such as `./main.py --help`
                 # still scan words; quoted URL prose stays on the consent path.
                 if not _path_exists_or_toolong(f):
+                    if word in explicit_paths and _names_a_file(word):
+                        missing.append(word)
                     if (
                         auto_include
                         and word not in explicit_paths
@@ -1008,6 +1045,9 @@ def _include_paths(
                     continue
                 total_content_size += content_size
                 append_msg += "\n\n" + contents
+
+    if missing:
+        _warn_about_missing_files(list(dict.fromkeys(missing)))
 
     if skipped_paths:
         logger.warning(
@@ -1162,9 +1202,12 @@ def _strip_trailing_prose_punctuation(word: str) -> str:
 
 
 def _iter_discovered_paths(
-    content: str, *, auto_include: bool = True
+    content: str, *, auto_include: bool = True, missing: list[str] | None = None
 ) -> list[_DiscoveredPath]:
-    """Discover local/URL references and whether each was an explicit ``@path``."""
+    """Discover local/URL references and whether each was an explicit ``@path``.
+
+    ``missing`` collects the ``@name.ext`` references that match nothing.
+    """
     # Remove code blocks to avoid matching paths inside them. The fence length
     # varies (md_codeblock grows it past any backtick run in the content), so
     # match the closing fence by backreference instead of a fixed length.
@@ -1294,6 +1337,12 @@ def _iter_discovered_paths(
         seen_paths[path] = len(refs)
         refs.append(_DiscoveredPath(path, explicit))
 
+    def _note_missing(word: str) -> None:
+        if missing is None or not word.startswith("@") or "/" in word:
+            return  # a path with a slash is discovered, whether it exists or not
+        if _names_a_file(word[1:]) and not _exists(word[1:]):
+            missing.append(word[1:])
+
     # First find backtick-wrapped content
     for match in re.finditer(r"`([^`]+)`", content_no_xml):
         word = match.group(1).strip()
@@ -1303,6 +1352,7 @@ def _iter_discovered_paths(
         if is_path_like(word):
             _add_path(word)
         elif not auto_include:
+            _note_missing(word)
             # Keep URLs embedded in quoted prose discoverable without sending
             # that whole phrase through the local-path fallback reader.
             for token in word.split():
@@ -1326,6 +1376,8 @@ def _iter_discovered_paths(
 
         if is_path_like(word):
             _add_path(word)
+        else:
+            _note_missing(word)
 
     return refs
 
