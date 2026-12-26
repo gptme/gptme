@@ -195,7 +195,18 @@ _API_READ_VALUE_OPTIONS = frozenset(
     }
 )  # fmt: skip
 _GH_OBJECTS = frozenset(
-    {"api", "discussion", "gist", "issue", "label", "pr", "project", "release", "repo"}
+    {
+        "api",
+        "discussion",
+        "gist",
+        "issue",
+        "label",
+        "pr",
+        "project",
+        "release",
+        "repo",
+        "workflow",
+    }
 )
 _SUBSTITUTION = re.compile(r"\$\([^()]*\)")
 
@@ -252,6 +263,10 @@ def _may_hide_api_flags(command: str) -> bool:
                     if _may_hide_api_flags(word):
                         return True
             elif value:
+                # An unquoted value can word-split into additional API flags.
+                # This tokenizer does not retain quoting; defer dynamic values.
+                if "$" in word or "`" in word:
+                    return True
                 value = False
             elif word.startswith("-"):
                 value = word in _API_READ_VALUE_OPTIONS
@@ -518,6 +533,10 @@ def evaluate(command: str) -> str | None:
     """Return a generic deny reason for *command*, or None to allow it."""
     if _only_reads(command):
         return None
+    # A visible read must not vouch for a computed second invocation. The
+    # ordinary parser cannot identify that program either, so keep it strict.
+    if GH_MARKER.search(command) and _may_compute_gh(command):
+        return UNSUPPORTED_REASON
     try:
         pipelines = split_pipelines(command, redirects=True, heredocs=True)
     except Exception:
