@@ -22,6 +22,8 @@ def guard():
 def check(args: tuple[str, ...]):
     """Answer a harness PreToolUse hook (JSON on stdin); see --format claude|codex|agy.
 
+    With --rewrite, Claude Code gets a corrected command for a masked check.
+
     Arguments go to the same parser as the fast path in ``util_entry``, which
     fails open with exit 1 on a bad ``--format``: click's own usage errors exit 2,
     and harnesses read 2 as "block this tool call".

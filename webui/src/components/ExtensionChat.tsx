@@ -10,7 +10,7 @@
  */
 
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
-import { Plus, RefreshCw, Settings, X } from 'lucide-react';
+import { Plus, RefreshCw, Settings, ShieldAlert, X } from 'lucide-react';
 import ExtensionMarkdown from '@/components/ExtensionMarkdown';
 import { displayNameFromId } from '@/utils/conversationId';
 import type { PendingToolCall } from '@/utils/extensionStreamEvents';
@@ -1252,6 +1252,14 @@ export default function ExtensionChat() {
           >
             <p className="break-all font-medium">Run {tool.title}?</p>
             {tool.header && <p className="whitespace-pre-wrap break-words">{tool.header}</p>}
+            {tool.warning && (
+              <p className="flex items-start gap-1.5 font-medium text-red-700 dark:text-red-300">
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+                <span className="min-w-0 whitespace-pre-wrap break-words">
+                  Warning: {tool.warning}
+                </span>
+              </p>
+            )}
             {tool.body && (
               <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-2 text-xs">
                 {tool.body}

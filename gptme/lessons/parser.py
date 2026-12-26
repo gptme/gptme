@@ -160,8 +160,8 @@ def _glob_to_keywords(glob_pattern: str) -> list[str]:
         keywords.extend(ext_map.get(ext, [ext_match.group(1)]))
 
     # Extract directory names for context
-    # e.g., 'src/api/**/*.js' -> add 'api'
-    parts = glob_pattern.split("/")
+    # e.g., 'src/api/**/*.js' or '{src,api}/**' -> add 'src', 'api'
+    parts = re.split(r"[/{},]", glob_pattern)
     for part in parts:
         if part and part not in ("*", "**", ".", ".."):
             # Common directory names that indicate context
@@ -268,12 +268,19 @@ def has_frontmatter_fence(content: str) -> bool:
     return _OPENING_FENCE_RE.match(content.removeprefix("\ufeff")) is not None
 
 
-def _fix_unquoted_globs(frontmatter_str: str) -> str:
-    """Fix unquoted glob patterns that would be interpreted as YAML aliases.
+# An unquoted glob YAML cannot read: `globs: *.py`, `- {src,tests}/**  # note`.
+# A trailing YAML comment is not part of the pattern.
+_UNQUOTED_GLOB_RE = re.compile(r"^(\s*(?:globs:|-)\s+)([*{].*?)(\s+#.*\s*|\s*)\Z")
 
-    Cursor .mdc files often have globs like `globs: *,**/*` which YAML
-    interprets as an alias reference (starting with *). This function
-    quotes such values.
+
+def _fix_unquoted_globs(frontmatter_str: str) -> str:
+    """Quote glob patterns that YAML cannot read without quotes.
+
+    Cursor .mdc files often have globs like `globs: *,**/*` (YAML reads a leading
+    * as an alias) or `globs: {src,tests}/**` (a leading { opens a mapping).
+    Only a line the YAML parser rejects is changed, or a bare `{a.py,b.py}` that
+    it reads as a mapping, so quoted values, declared aliases and examples inside
+    a description stay as they are.
 
     Args:
         frontmatter_str: Raw YAML frontmatter string
@@ -281,20 +288,60 @@ def _fix_unquoted_globs(frontmatter_str: str) -> str:
     Returns:
         Fixed frontmatter string with problematic values quoted
     """
-    lines = frontmatter_str.split("\n")
-    fixed_lines = []
+    # The line breaks YAML counts in its marks, which include U+2028
+    lines = frontmatter_str.splitlines(keepends=True)
+    root = None
+    while True:
+        try:
+            root = yaml.compose("".join(lines), Loader=_YamlSafeLoader)
+            break
+        except yaml.MarkedYAMLError as e:
+            mark = e.problem_mark
+            index = mark.line if mark else len(lines)
+        except yaml.YAMLError:
+            break
+        match = _UNQUOTED_GLOB_RE.match(lines[index]) if index < len(lines) else None
+        if match is None:
+            break
+        prefix, value, comment = match.groups()
+        if prefix.lstrip().startswith("-"):
+            # Only list items directly under `globs:` are globs.
+            # Deeper lines belong to an earlier item.
+            indent = len(prefix) - len(prefix.lstrip())
+            above = (
+                line
+                for line in reversed(lines[:index])
+                if not re.match(rf"\s*(?:-\s|#|$)|\s{{{indent + 1}}}", line)
+            )
+            if not next(above, "").lstrip().startswith("globs:"):
+                break
+        # Single quotes: YAML keeps a backslash in them as it is.
+        escaped = value.replace("'", "''")
+        lines[index] = f"{prefix}'{escaped}'{comment}"
 
-    for line in lines:
-        # Match lines like "globs: *,**/*" or "globs: **/*.py"
-        # where the value starts with * but isn't already quoted
-        match = re.match(r"^(\s*globs:\s*)(\*[^\"']+)$", line)
-        if match:
-            prefix, value = match.groups()
-            # Quote the value
-            line = f'{prefix}"{value}"'
-        fixed_lines.append(line)
+    # By identity, because aliases can name the same node more than once
+    globs: dict[int, yaml.Node] = {}
+    for key, value in root.value if isinstance(root, yaml.MappingNode) else ():
+        if key.value == "globs":
+            nodes = value.value if isinstance(value, yaml.SequenceNode) else [value]
+            globs.update((id(node), node) for node in nodes)
+    # From the right, so columns stay valid
+    for node in sorted(
+        globs.values(), key=lambda node: node.start_mark.column, reverse=True
+    ):
+        start, end = node.start_mark, node.end_mark
+        if (
+            isinstance(node, yaml.MappingNode)
+            and start.line == end.line
+            and node.value
+            and all(v.value == "" and not v.style for _, v in node.value)
+        ):
+            line = lines[start.line]
+            left = line.index("{", start.column)  # after an &anchor
+            text = line[left : end.column].replace("'", "''")
+            lines[start.line] = f"{line[:left]}'{text}'{line[end.column :]}"
 
-    return "\n".join(fixed_lines)
+    return "".join(lines)
 
 
 def _outside_code_fences(content: str) -> str:

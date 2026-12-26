@@ -50,8 +50,10 @@ tools and allowlisted shell commands) and skips the rest, telling the model why.
 To let subagents edit files and run other commands, start gptme with
 ``--no-confirm``, or approve everything in the parent session (answer ``a`` in
 the terminal, or choose "Accept for this session" in the web UI). Approving a
-single call, or the next few, does not carry over. A subagent can still read
-files outside the workspace, also where the web UI would ask you first.
+single call, or the next few, does not carry over. A subagent of a terminal
+session can still read files outside the workspace. Where the web UI would ask
+you before such a read, whether by the ``read`` tool or by an allowlisted shell
+command such as ``cat ../secret.txt``, its subagents skip it.
 
 .. note::
 
@@ -167,7 +169,7 @@ your model provider, and tools like the shell and browser can send it anywhere e
 - ``GPTME_GUARDRAILS=enforce`` blocks reads of common secret paths such as
   ``~/.ssh`` and ``.env``, and commands that print credentials (``env``,
   ``set -x``). By default gptme only warns about them: in the terminal, and in the
-  web UI on the card that asks you to approve the call.
+  web UI and the browser extension on the card that asks you to approve the call.
 - Clearly destructive commands (``rm -rf /``, ``curl … | bash``) are refused by the
   shell tool in every mode. Sent through tmux, watch or ipython, they are only
   blocked with ``enforce``, and get a warning by default.

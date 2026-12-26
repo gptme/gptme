@@ -7,7 +7,6 @@ Data models live in session_models.py; execution logic in session_step.py.
 """
 
 import dataclasses
-import functools
 import logging
 import math
 import re
@@ -31,6 +30,7 @@ from .api_v2_common import (
     EventType,
     _conversation_config_response,
     _conversation_exists,
+    _deleted_notice,
     _init_request_tools,
     _latest_user_timestamp,
     _load_conversation,
@@ -52,6 +52,7 @@ def _safe_session_id_for_log(session_id: str, max_len: int = 80) -> str:
     return _LOG_UNSAFE_RE.sub("?", session_id)[:max_len]
 
 
+from . import voice_transcript as voice
 from .approval_policy import (
     APPROVAL_POLICIES,
     POLICY_ASK,
@@ -96,12 +97,14 @@ from .session_models import (
     stop_running_tools,
 )
 from .session_step import (  # noqa: F401
+    NO_MODEL_ERROR,
     _append_and_notify,
     _append_steer_prompts,
     _close_revoked_calls,
     _continue_after_tools,
     _early_error_status,
     _get_use_acp_default,
+    _persist_no_model_error,
     _repair_dangling_calls,
     _run_health_check,
     _start_acp_step_thread,
@@ -364,11 +367,10 @@ def api_conversation_events(conversation_id: str):
             yield f"data: {flask.json.dumps({'type': 'ping'})}\n\n"
 
             while True:
-                # End the stream if the session was evicted (idle sweep or stuck
-                # generation). Its events no longer arrive, so keeping the
-                # stream open would strand the client on an ID `/step` rejects;
-                # closing lets it reconnect and attach to a fresh session.
+                # End the stream if the session was evicted (idle sweep, delete):
+                # no more events arrive and `/step` rejects its ID; reconnect.
                 if SessionManager.get_session(session.id) is not session:
+                    yield from _deleted_notice(conversation_id)
                     break
 
                 # Check if there are new events
@@ -685,9 +687,8 @@ def api_conversation_step(conversation_id: str):
                 workspace=chat_config.workspace
             ).get_env("MODEL")
         if not effective_model and not (use_acp or session.use_acp):
-            return flask.jsonify(
-                {"error": "No model specified and no default model set"}
-            ), 400
+            _persist_no_model_error(conversation_id, session, branch)
+            return flask.jsonify({"error": NO_MODEL_ERROR}), 400
         if effective_model:
             from ..llm.models.effort import validate_reasoning_effort
 
@@ -795,7 +796,7 @@ def api_conversation_step(conversation_id: str):
             # In ACP mode the subprocess manages its own model; skip this check
             return flask.jsonify(
                 {
-                    "error": "No model specified and no default model set",
+                    "error": NO_MODEL_ERROR,
                     "message": (
                         "Please specify a model in one of the following ways:\n"
                         "1. Include 'model' in the request JSON\n"
@@ -1708,62 +1709,19 @@ def api_conversation_transcript(conversation_id: str):
             # by turn), otherwise once per call (post-call promotion).
             # Full history, not the compacted view: a turn compacted out of
             # the view was still posted and must not be appended again.
-            seen_turns: dict[str, str] = {}  # turn_id -> posted text
-            for msg in manager.history_log.messages:
-                voice_call = (msg.metadata or {}).get("voice_call")
-                if not voice_call or voice_call.get("call_sid") != call_sid:
-                    continue
-                if not per_turn:
-                    return flask.jsonify(
-                        {
-                            "status": "already_acked",
-                            "conversation_id": conversation_id,
-                            "messages_added": 0,
-                        }
-                    )
-                existing_turn_id = voice_call.get("turn_id")
-                if isinstance(existing_turn_id, str) and existing_turn_id:
-                    seen_turns[existing_turn_id] = msg.content
-
-            added: list[Message] = []
-            # A provider can revise a turn after it was posted (e.g. a longer
-            # final transcript for the same utterance): update it in place.
-            revised: dict[str, str] = {}  # turn_id -> revised text
-            appended: set[str] = set()
-            for turn in turns:
-                role = turn.get("role")
-                text = (turn.get("text") or "").strip()
-
-                # Skip empty/whitespace-only turns
-                if not text:
-                    continue
-                if role not in ("user", "assistant"):
-                    continue
-                turn_id = turn.get("turn_id")
-                if turn_id and turn_id in seen_turns:
-                    if turn_id not in appended and seen_turns[turn_id] != text:
-                        revised[turn_id] = text
-                    continue
-
-                metadata = dict(call_metadata)
-                if turn_id:
-                    metadata["turn_id"] = turn_id
-                    seen_turns[turn_id] = text
-                    appended.add(turn_id)  # never revised twice per batch
-                msg = Message(
-                    role=role, content=text, metadata={"voice_call": metadata}
-                )
-                added.append(msg)
-
-            def _is_turn(msg: Message, turn_id: str) -> bool:
-                voice_call = (msg.metadata or {}).get("voice_call") or {}
-                return (
-                    voice_call.get("call_sid") == call_sid
-                    and voice_call.get("turn_id") == turn_id
+            if not per_turn and voice.voice_call_recorded(
+                manager.history_log.messages, call_sid
+            ):
+                return flask.jsonify(
+                    status="already_acked",
+                    conversation_id=conversation_id,
+                    messages_added=0,
                 )
 
-            for turn_id, text in revised.items():
-                manager.revise(functools.partial(_is_turn, turn_id=turn_id), text)
+            added, revised, revised_tool_calls = voice.collect_voice_turns(
+                manager.history_log.messages, turns, call_sid, call_metadata
+            )
+            voice.revise_voice_turns(manager, revised, revised_tool_calls, call_sid)
             for msg in added:
                 manager.append(msg)
                 if not revised:
@@ -1781,13 +1739,8 @@ def api_conversation_transcript(conversation_id: str):
                     conversation_id,
                     {
                         "type": "conversation_edited",
-                        "index": next(
-                            (
-                                i
-                                for i, msg in enumerate(manager.log.messages)
-                                if any(_is_turn(msg, t) for t in revised)
-                            ),
-                            0,
+                        "index": voice.first_revised_index(
+                            manager.log.messages, revised, call_sid
                         ),
                         "truncated": False,
                         "log": log_dict.get("log", []),

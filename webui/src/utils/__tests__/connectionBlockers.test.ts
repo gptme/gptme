@@ -87,5 +87,14 @@ describe('why a hosted page cannot reach a local server', () => {
       });
       expect(await probe(ANDROID_UA, 'prompt', false, server)).toMatchObject({ reason: 'network' });
     });
+
+    it('does not blame --cors-origin alone when a proxy may answer for a stopped server', async () => {
+      // A proxy's 502 without CORS headers looks like gptme-server without --cors-origin.
+      const result = await probe(ANDROID_UA, 'prompt', true, 'https://gptme.example.com');
+      const message = result && 'message' in result ? result.message : '';
+      expect(message).toContain('Something answers at https://gptme.example.com');
+      expect(message).toContain("If that is gptme-server, restart it with --cors-origin='");
+      expect(message).toMatch(/proxy.*check that gptme-server is running/);
+    });
   });
 });

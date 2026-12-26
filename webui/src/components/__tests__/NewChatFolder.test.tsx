@@ -44,6 +44,21 @@ it("leaves an agent's folder to the agent badge", () => {
   expect(setup({ workspace: '/home/me/bob' }).container).toBeEmptyDOMElement();
 });
 
+it("names the server's default folder instead of a new one, and still offers the start folder", async () => {
+  const { onChange } = setup({ serverDefault: { name: 'Bob', path: '/home/me/bob' } });
+  await userEvent.click(screen.getByRole('button', { name: 'Folder for this chat: Bob' }));
+  expect(screen.queryByText(/new folder/i)).not.toBeInTheDocument();
+  expect(screen.getByRole('menuitem', { name: /~\/bob, where this server/ })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('menuitem', { name: /~\/proj, where gptme-server/ }));
+  expect(onChange).toHaveBeenCalledWith('/home/me/proj');
+});
+
+it('lists the folder once when the server was started in its default one', async () => {
+  setup({ serverDefault: { name: 'proj', path: '/home/me/proj' } });
+  await userEvent.click(screen.getByRole('button', { name: 'Folder for this chat: proj' }));
+  expect(screen.getAllByRole('menuitem')).toHaveLength(1);
+});
+
 it('shows nothing when the server names no folder', () => {
   expect(setup({ serverDirectory: undefined }).container).toBeEmptyDOMElement();
 });

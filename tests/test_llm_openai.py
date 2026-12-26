@@ -26,7 +26,7 @@ from gptme.llm.llm_openai import (
 from gptme.llm.models import get_default_model, get_model, set_default_model
 from gptme.llm.openai_responses import _tool_spec_to_responses_tool
 from gptme.message import Message
-from gptme.tools import ToolSpec, get_tool, init_tools
+from gptme.tools import ToolSpec, clear_tools, get_tool, init_tools
 from gptme.tools.base import MAX_TOOL_DESCRIPTION_LENGTH
 
 EXPECTED_SAVE_TOOL_DESCRIPTION = (
@@ -5179,6 +5179,7 @@ def test_handle_tools_keeps_pairing_for_unavailable_tool_call():
     strict providers (DeepSeek) 400 every later request: "Messages with role
     'tool' must be a response to a preceding message with 'tool_calls'".
     """
+    clear_tools()  # init_tools() is additive; start without the default set
     init_tools(allowlist=["shell"])
     assert get_tool("read") is None
 

@@ -1,16 +1,21 @@
-"""How MCP tool results enter a conversation: bounded, and labelled by source.
+"""How MCP text enters a conversation: bounded, and results labelled by source.
 
 Kept free of ``gptme.mcp`` imports, because the ``mcp`` package is optional.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import os
 from logging import getLogger
 from typing import TYPE_CHECKING
+from xml.sax.saxutils import escape as xml_escape
+
+from .base import MAX_MCP_SERVER_DESCRIPTION_LENGTH, MAX_TOOL_DESCRIPTION_LENGTH
 
 if TYPE_CHECKING:
     from ..message import SourceDescriptor
+    from .base import ToolSpec
 
 logger = getLogger(__name__)
 
@@ -128,3 +133,38 @@ def _bound_mcp_result(result: str, server_name: str, tool_name: str) -> str:
     marker += f", full output saved to {saved_path}" if saved_path else ""
     marker += "]"
     return f"{result[:head]}\n{marker}\n{result[-tail:]}"
+
+
+def _rendered_prefix(description: str, limit: int) -> str:
+    """Longest prefix of ``description`` whose XML-escaped form fits ``limit``."""
+    used = 0
+    for i, char in enumerate(description):
+        used += len(xml_escape(char))
+        if used > limit:
+            return description[:i]
+    return description
+
+
+def _cap_server_tool_descriptions(specs: list[ToolSpec]) -> list[ToolSpec]:
+    """Apply one combined description budget across a server's tools.
+
+    The budget counts the XML-escaped size, which is what the XML tool format
+    renders (``&`` becomes ``&amp;``). Escaping never shrinks text, so the same
+    bound also holds for the formats that send the description unescaped.
+    """
+    remaining = MAX_MCP_SERVER_DESCRIPTION_LENGTH
+    bounded: list[ToolSpec] = []
+    clipped = False
+    for spec in specs:
+        limit = min(MAX_TOOL_DESCRIPTION_LENGTH, remaining)
+        description = _rendered_prefix(spec.desc, limit)
+        if description != spec.desc:
+            clipped = True
+        remaining -= len(xml_escape(description))
+        bounded.append(dataclasses.replace(spec, desc=description))
+    if clipped:
+        logger.warning(
+            "MCP server descriptions exceeded %d characters; truncating.",
+            MAX_MCP_SERVER_DESCRIPTION_LENGTH,
+        )
+    return bounded

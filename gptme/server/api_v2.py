@@ -124,6 +124,7 @@ from .api_v2_agents import agents_api
 from .api_v2_common import (
     _MCP_SECRET_KEY_RE,
     _REDACT_SENTINEL,
+    ConfigChangedEvent,
     MessageAddedEvent,
     _abs_to_rel_workspace,
     _conversation_config_response,
@@ -144,7 +145,7 @@ from .api_v2_common import (
 )
 from .api_v2_sessions import SessionManager, _publish_tool_state, sessions_api
 from .approval_policy import clear_approval_policy
-from .auth import require_auth
+from .auth import is_authenticated, require_auth
 from .conversation_listing import ConversationListing
 from .external_sessions import (
     CLIExternalSessionProvider,
@@ -1669,6 +1670,26 @@ def api_server_health():
     )
 
 
+def _server_default_workspace_info() -> dict | None:
+    """Describe the deployment's default workspace for new conversations, if set."""
+    path = flask.current_app.config.get("SERVER_DEFAULT_WORKSPACE")
+    if not path:
+        return None
+    agent_name = None
+    try:
+        project = get_project_config(Path(path), quiet=True)
+    except (OSError, ValueError) as error:
+        # A malformed or unreadable workspace gptme.toml must not take down
+        # /api/v2: clients use it for version and capability detection, and a
+        # 500 here reads as "server unreachable" and blocks the whole WebUI.
+        # The advertised path stays useful; only the cosmetic name is lost.
+        logger.warning("Could not read default workspace config: %s", error)
+    else:
+        if project is not None and project.agent is not None:
+            agent_name = project.agent.name
+    return {"path": path, "agent_name": agent_name}
+
+
 @v2_api.route("/api/v2")
 @api_doc_simple(responses={200: ApiRootResponse}, tags=["meta"])
 def api_root():
@@ -1686,6 +1707,12 @@ def api_root():
 
     provider_configured = get_default_model() is not None
 
+    # /api/v2 stays reachable without a token so clients can probe a server
+    # before they authenticate, but the default workspace's absolute path is
+    # deployment detail: anonymous callers get None, authenticated ones (the
+    # WebUI fetches this with credentials) get the advertised workspace.
+    default_workspace = _server_default_workspace_info() if is_authenticated() else None
+
     body = {
         "message": "gptme v2 API",
         "documentation": "https://gptme.org/docs/server.html",
@@ -1694,6 +1721,7 @@ def api_root():
         "contract_revision": CONTRACT_REVISION,
         "capabilities": capabilities,
         "provider_configured": provider_configured,
+        "default_workspace": default_workspace,
     }
     response = flask.jsonify(body)
     response.headers["X-API-Version"] = str(API_VERSION)
@@ -2897,6 +2925,9 @@ class _ConversationCreate(NamedTuple):
     # The request asked for the default "@log" workspace, which is resolved
     # under the conversation lock (see _create_conversation).
     workspace_is_log: bool = False
+    # Tools for a request that names none, resolved here: an invalid
+    # TOOL_ALLOWLIST is a 400 and must not allocate the lock either.
+    default_tools: list[str] | None = None
 
 
 def _parse_conversation_create(
@@ -3006,7 +3037,12 @@ def _parse_conversation_create(
     config_dict.setdefault("chat", {})
     if not isinstance(config_dict["chat"], dict):
         return flask.jsonify({"error": "'config.chat' must be an object"}), 400
-    config_dict["chat"].setdefault("workspace", "@log")
+    # A deployment default (--default-workspace) replaces @log only when the
+    # client named no workspace; an explicit value, including "@log", wins.
+    config_dict["chat"].setdefault(
+        "workspace",
+        flask.current_app.config.get("SERVER_DEFAULT_WORKSPACE") or "@log",
+    )
     config_raw_workspace_is_log = config_dict["chat"]["workspace"] == "@log"
     if type_error := _validate_chat_config_types(config_dict["chat"]):
         return flask.jsonify({"error": type_error}), 400
@@ -3077,12 +3113,20 @@ def _parse_conversation_create(
             if isinstance(checked, tuple):
                 return checked
 
+    default_tools = None
+    if _tools_unset(request_config.tools):
+        try:
+            default_tools = _default_conversation_tools()
+        except ValueError as exc:  # an invalid TOOL_ALLOWLIST
+            return flask.jsonify({"error": str(exc)}), 400
+
     return _ConversationCreate(
         request_config,
         auto_confirm,
         validated_msgs,
         prompt,
         workspace_is_log=config_raw_workspace_is_log,
+        default_tools=default_tools,
     )
 
 
@@ -3091,7 +3135,7 @@ def _create_conversation(
 ) -> flask.Response | tuple[flask.Response, int]:
     """Create a conversation; the caller holds its conversation lock."""
     logdir = get_logs_dir() / conversation_id
-    request_config, auto_confirm, validated_msgs, prompt, workspace_is_log = req
+    request_config, auto_confirm, validated_msgs, prompt, workspace_is_log = req[:5]
 
     # Create the log directory atomically to avoid TOCTOU race
     try:
@@ -3118,7 +3162,11 @@ def _create_conversation(
             # Default tools before building the prompt so it only advertises tools the
             # conversation will actually have.
             if _tools_unset(chat_config.tools):
-                chat_config.tools = _default_conversation_tools()
+                chat_config.tools = (
+                    req.default_tools
+                    if req.default_tools is not None
+                    else _default_conversation_tools()
+                )
         # InvalidConfigError from the workspace gptme.toml, or an invalid TOOL_ALLOWLIST
         except ValueError as exc:
             shutil.rmtree(logdir, ignore_errors=True)
@@ -3226,45 +3274,51 @@ def _create_conversation(
 # The `client_id`s of the last messages saved, with the time each was saved at, so
 # that one sent again because its answer got lost or came late isn't saved twice.
 # Oldest first. A message since deleted or cut away no longer counts as saved. A
-# command leaves no message in the log, so its id has no time and always counts.
-_saved_client_ids: dict[tuple[str, str, str], datetime | None] = {}
+# command leaves no message in the log, so its id has no time and always counts. Once
+# it has run, its answer is kept instead: it says whether the model has to reply.
+_saved_client_ids: dict[tuple[str, str, str], datetime | dict | None] = {}
 _saved_client_ids_lock = threading.Lock()
 
 
 def _remember_client_id(
-    conversation_id: str, client_id: str | None, branch: str, msg: Message | None
+    conversation_id: str,
+    client_id: str | None,
+    branch: str,
+    saved: datetime | dict | None,
 ) -> None:
     if client_id is None:
         return
     with _saved_client_ids_lock:
-        _saved_client_ids[conversation_id, branch, client_id] = (
-            msg.timestamp if msg else None
-        )
+        _saved_client_ids[conversation_id, branch, client_id] = saved
         if len(_saved_client_ids) > 1000:
             del _saved_client_ids[next(iter(_saved_client_ids))]
 
 
-def _client_id_still_saved(
+def _answer_if_still_saved(
     logdir: Path, conversation_id: str, client_id: str, branch: str
-) -> bool:
-    """Whether the message sent with this id is still in the conversation."""
+) -> dict | None:
+    """The answer for a message that is sent again; None if it isn't saved (any more)."""
     key = (conversation_id, branch, client_id)
     with _saved_client_ids_lock:
         if key not in _saved_client_ids:
-            return False
+            return None
         saved_at = _saved_client_ids[key]
+    if isinstance(saved_at, dict):
+        return saved_at
     if saved_at is None:
-        return True
+        # Its answer says whether a reply is due, so don't guess: a Retry gets it.
+        return {"error": "This command is still running"}
     try:
         log = LogManager.load(logdir, branch=branch)
     except Exception:
         # Let the normal path report what is wrong with the conversation.
-        return False
-    if any(m.timestamp == saved_at for m in log.log.messages):
-        return True
+        return None
+    # The full history: compaction hides a message without deleting it.
+    if any(m.timestamp == saved_at for m in log.full_log.messages):
+        return {"status": "ok"}
     with _saved_client_ids_lock:
         _saved_client_ids.pop(key, None)
-    return False
+    return None
 
 
 @v2_api.route("/api/v2/conversations/<string:conversation_id>", methods=["POST"])
@@ -3360,10 +3414,10 @@ def api_conversation_post(conversation_id: str):
                 404,
             )
 
-        if client_id and _client_id_still_saved(
-            logdir, conversation_id, client_id, branch
+        if client_id and (
+            answer := _answer_if_still_saved(logdir, conversation_id, client_id, branch)
         ):
-            return flask.jsonify({"status": "ok"})
+            return flask.jsonify(answer), 409 if "error" in answer else 200
 
         # Current-epoch tools only: the WebUI posts the next message before
         # /step, so a tool revoked by /interrupt must not block it.
@@ -3461,7 +3515,7 @@ def api_conversation_post(conversation_id: str):
 
             append_steer_prompts(logdir, _append_steered, branch=log.current_branch)
             msg = log.append(msg)
-            _remember_client_id(conversation_id, client_id, branch, msg)
+            _remember_client_id(conversation_id, client_id, branch, msg.timestamp)
 
             # Notify all sessions that a new message was added
             SessionManager.add_event(
@@ -3480,6 +3534,11 @@ def api_conversation_post(conversation_id: str):
     from ..util.cost_tracker import CostTracker, session_id_for_logdir  # fmt: skip
 
     responses: list[Message] = []
+    # What a Retry hears if this ends below without an answer: it may have run.
+    answer = {
+        "error": "This command failed on the server. To run it again, send it again as a new message."
+    }
+    running = False
     try:
         CostTracker.ensure_session(session_id_for_logdir(log.logdir))
         if tool_allowlist is None:
@@ -3492,6 +3551,7 @@ def api_conversation_post(conversation_id: str):
                 return error
         msg = log.append(msg)
         _remember_client_id(conversation_id, client_id, branch, None)
+        running = True
         _len_after_cmd_append = len(log.log.messages)
 
         def _emit(m: Message) -> None:
@@ -3556,24 +3616,25 @@ def api_conversation_post(conversation_id: str):
             )
         from ..chat import _should_prompt_for_input  # fmt: skip
 
-        return flask.jsonify(
-            {
-                "status": "ok",
-                "command": True,
-                "responses": len(responses),
-                # Clients call /step only if the command left something for the
-                # model to answer. The terminal's decision is not enough alone:
-                # /commit and /pre-commit remove their own line, so their work
-                # may be in a log with no user message left.
-                "awaiting_reply": not _should_prompt_for_input(log.log)
-                or bool(
-                    responses
-                    and responses[-1].role == "system"
-                    and not (responses[-1].metadata or {}).get("command_output")
-                ),
-            }
-        )
+        answer = {
+            "status": "ok",
+            "command": True,
+            "responses": len(responses),
+            # Clients call /step only if the command left something for the
+            # model to answer. The terminal's decision is not enough alone:
+            # /commit and /pre-commit remove their own line, so their work
+            # may be in a log with no user message left.
+            "awaiting_reply": not _should_prompt_for_input(log.log)
+            or bool(
+                responses
+                and responses[-1].role == "system"
+                and not (responses[-1].metadata or {}).get("command_output")
+            ),
+        }
+        return flask.jsonify(answer)
     finally:
+        if running:
+            _remember_client_id(conversation_id, client_id, branch, answer)
         command_log_lock.close()
         SessionManager.finish_command(conversation_id)
 
@@ -4823,7 +4884,8 @@ def api_conversation_config_patch(conversation_id: str):
         # chat_patch dict by inferring workspace from the existing logdir/workspace
         # path when workspace is absent (adding it as a side effect via the
         # `elif _logdir and (_logdir / "workspace").exists()` branch).
-        workspace_in_patch = isinstance(chat_patch, dict) and "workspace" in chat_patch
+        changed_fields = sorted(chat_patch) if isinstance(chat_patch, dict) else []
+        workspace_in_patch = "workspace" in changed_fields
         agent_in_patch = isinstance(chat_patch, dict) and "agent" in chat_patch
         # load_or_create treats None or a default value as "not supplied", so a
         # settings form clearing a field (null = model default) or re-enabling
@@ -5026,12 +5088,21 @@ def api_conversation_config_patch(conversation_id: str):
         manager.write()
 
         _invalidate_conversations_cache()
+        config_response = _conversation_config_response(chat_config, conversation_id)
         response_payload = {
             "status": "ok",
             "message": "Chat config updated",
-            "config": _conversation_config_response(chat_config, conversation_id),
+            "config": config_response,
             "tools": [t.name for t in tools],
         }
+        # Other tabs and devices with this conversation open keep the old name
+        # and settings until they hear about the change.
+        changed_event: ConfigChangedEvent = {
+            "type": "config_changed",
+            "config": config_response,
+            "changed_fields": changed_fields,
+        }
+        SessionManager.add_event(conversation_id, changed_event)
 
     # Re-enabling watch_autowake or setting a model on an idle conversation
     # should deliver events that were deferred under the previous config.

@@ -106,6 +106,30 @@ def test_transient_poll_error_is_retried(exc):
     save.assert_called_once()
 
 
+@pytest.mark.parametrize("status", [500, 502, 503])
+def test_server_error_does_not_end_the_login(status):
+    result, post, _, save = _login(
+        [
+            _resp(status),
+            _resp(200, AUTHORIZE),
+            _resp(status, {"error": "internal"}),
+            _resp(200, {"access_token": "tok"}),
+        ]
+    )
+    assert result.exit_code == 0, result.output
+    assert post.call_count == 4
+    save.assert_called_once()
+
+
+def test_authorize_gives_up_on_a_lasting_server_error():
+    bad = _resp(503)
+    bad.raise_for_status.side_effect = requests.exceptions.HTTPError(response=bad)
+    result, post, _, _ = _login([bad, bad, bad])
+    assert result.exit_code == 1
+    assert "Authorization request failed: 503" in result.output
+    assert post.call_count == 3
+
+
 def test_authorize_timeout_exits_cleanly():
     result, _, _, _ = _login([requests.exceptions.Timeout("slow")])
     assert result.exit_code == 1

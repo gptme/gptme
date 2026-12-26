@@ -1,17 +1,7 @@
-import {
-  PenSquare,
-  Plus,
-  Filter,
-  Upload,
-  Clock,
-  CheckCircle,
-  XCircle,
-  RefreshCw,
-  GitBranch,
-  Search,
-} from 'lucide-react';
+import { PenSquare, Plus, Filter, Upload, GitBranch, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ConversationList } from './ConversationList';
+import { TaskStateIcon } from './TaskState';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { matchesAgent } from '@/utils/workspaceUtils';
 
@@ -47,19 +37,6 @@ const TaskListItem: FC<{ task: Task; isSelected: boolean; onClick: () => void }>
   isSelected,
   onClick,
 }) => {
-  const getStatusIcon = (status: Task['status']) => {
-    switch (status) {
-      case 'pending':
-        return <Clock className="h-3 w-3 text-yellow-500" />;
-      case 'active':
-        return <RefreshCw className="h-3 w-3 animate-spin text-blue-500" />;
-      case 'completed':
-        return <CheckCircle className="h-3 w-3 text-green-700 dark:text-green-400" />;
-      case 'failed':
-        return <XCircle className="h-3 w-3 text-red-500" />;
-    }
-  };
-
   return (
     <div
       role="button"
@@ -77,7 +54,7 @@ const TaskListItem: FC<{ task: Task; isSelected: boolean; onClick: () => void }>
       }}
     >
       <div className="flex items-start gap-2">
-        {getStatusIcon(task.status)}
+        <TaskStateIcon task={task} className="mt-0.5 h-3 w-3" />
         <div className="flex-1 overflow-hidden">
           <p className="line-clamp-2 text-xs font-medium">{task.content}</p>
           <p className="text-xs text-muted-foreground">

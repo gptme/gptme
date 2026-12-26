@@ -18,6 +18,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
+from xml.parsers.expat import ExpatError
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +57,9 @@ def detect_service_manager() -> ServiceManagerType:
 class ServiceManager(ABC):
     """Abstract base class for service managers."""
 
+    # How long a run that was asked for may take to start.
+    start_seconds = 1.0
+
     @abstractmethod
     def install(
         self,
@@ -90,6 +94,11 @@ class ServiceManager(ABC):
     @abstractmethod
     def run(self, name: str) -> bool:
         """Trigger an immediate one-time run of the agent."""
+        ...
+
+    @abstractmethod
+    def launcher(self, name: str) -> tuple[Path, Path] | None:
+        """The agent's workspace and the script its service starts."""
         ...
 
     @abstractmethod
@@ -224,7 +233,6 @@ WantedBy=default.target
         if schedule:
             timer_content = f"""[Unit]
 Description=Timer for gptme agent: {name}
-Requires=gptme-agent-{name}.service
 
 [Timer]
 OnCalendar={schedule}
@@ -316,6 +324,19 @@ WantedBy=timers.target
         )
         return result.returncode == 0
 
+    def launcher(self, name: str) -> tuple[Path, Path] | None:
+        """Ask systemd, because a drop-in can name another script."""
+        output = self._run_systemctl(
+            "show",
+            f"gptme-agent-{name}.service",
+            "--property=WorkingDirectory,ExecStart",
+        ).stdout
+        workspace = re.search(r"^WorkingDirectory=(/.*)$", output, re.MULTILINE)
+        script = re.search(r"^ExecStart=\{ path=(.*?) ; ", output, re.MULTILINE)
+        if not workspace or not script:
+            return None
+        return Path(workspace[1]), Path(script[1])
+
     def status(self, name: str) -> ServiceStatus | None:
         """Get status of the agent service."""
         # Check service
@@ -337,7 +358,7 @@ WantedBy=timers.target
         timer_result = self._run_systemctl(
             "show",
             f"gptme-agent-{name}.timer",
-            "--property=ActiveState,NextElapseUSecRealtime,LastTriggerUSecRealtime",
+            "--property=ActiveState,NextElapseUSecRealtime,LastTriggerUSec",
         )
         timer_props = {}
         if timer_result.returncode == 0:
@@ -359,7 +380,9 @@ WantedBy=timers.target
             running=running,
             enabled=enabled,
             pid=int(props.get("MainPID", 0)) or None,
-            last_run=timer_props.get("LastTriggerUSecRealtime"),
+            # Runs by hand count too; only the timer's time survives a reboot
+            last_run=props.get("ExecMainExitTimestamp")
+            or timer_props.get("LastTriggerUSec"),
             next_run=timer_props.get("NextElapseUSecRealtime"),
             exit_code=int(props.get("ExecMainStatus", 0)) or None,
         )
@@ -502,6 +525,9 @@ def _build_launchd_plist(
 class LaunchdManager(ServiceManager):
     """Launchd service manager for macOS."""
 
+    # launchd leaves ten seconds between two starts of a job.
+    start_seconds = 11.0
+
     def __init__(self):
         self.agents_dir = Path.home() / "Library" / "LaunchAgents"
         self.agents_dir.mkdir(parents=True, exist_ok=True)
@@ -630,6 +656,14 @@ class LaunchdManager(ServiceManager):
             return False
         result = self._run_launchctl("start", self._label(name))
         return result.returncode == 0
+
+    def launcher(self, name: str) -> tuple[Path, Path] | None:
+        """Read both from the plist."""
+        try:
+            plist = plistlib.loads(self._plist_path(name).read_bytes())
+            return Path(plist["WorkingDirectory"]), Path(plist["ProgramArguments"][0])
+        except (OSError, ValueError, ExpatError, LookupError):
+            return None
 
     def status(self, name: str) -> ServiceStatus | None:
         """Get status of the agent."""

@@ -277,6 +277,16 @@ def log_warn_once(msg: str):
     logger.warning(msg)
 
 
+def log_debug_once(msg: str, *args: object):
+    """Like `log_warn_once`, but at debug level; dedups on the formatted message."""
+    key = "debug:" + (msg % args if args else msg)
+    with _logged_warnings_lock:
+        if key in _logged_warnings:
+            return
+        _logged_warnings.add(key)
+    logger.debug(msg, *args)
+
+
 def _get_custom_provider_config(provider_name: str):
     """Get custom provider config by name, returns None if not found."""
     from ...config import get_config  # fmt: skip
@@ -381,6 +391,37 @@ def _find_closest_model_properties(
     if found is None:
         return None
     return found[1]
+
+
+def _find_vendor_properties(model_name: str) -> "_ModelDictMeta | None":
+    """Properties of ``vendor/model`` from the vendor's own list.
+
+    For gateways that keep the vendors' names. Our short list for the gateway
+    would lend a neighbour's context and price instead (Sonnet 4.5 as Haiku 5.5).
+    A name the vendor's list lacks takes that list's closest model, as it does
+    with the vendor's own key.
+    """
+    vendor, _, name = model_name.split("@")[0].partition("/")
+    if vendor == "google" and name.startswith("gemini-"):  # not Gemma
+        vendor = "gemini"
+    provider = cast("Provider", vendor)
+    models = MODELS.get(provider)
+    if not name or not models:
+        return None
+    found = models.get(name) or _find_base_model_properties(provider, name)
+    if not found:
+        closest = _find_closest_model(provider, name)
+        if not closest:
+            return None
+        borrowed, found = closest
+        log_warn_once(
+            f"Unknown model requesty/{model_name}: "
+            f"using metadata from {vendor}/{borrowed}"
+        )
+    props = cast("_ModelDictMeta", dict(found))
+    props.pop("context_budget", None)  # validated for the vendor's API only
+    props["default_tool_format"] = "tool"
+    return props
 
 
 # Providers that resell or proxy other vendors' models. A bare model name
@@ -557,6 +598,11 @@ def _resolve_model(model: str) -> ModelMeta:
                         e,
                     )
 
+            if provider == "requesty" and (
+                vendor_props := _find_vendor_properties(lookup_model_name)
+            ):
+                return ModelMeta(provider, model_name, **vendor_props)
+
             # Unknown model, try to find base model properties (for variants with date suffixes)
             base_props = _find_base_model_properties(provider, lookup_model_name)
             if base_props:
@@ -586,7 +632,7 @@ def _resolve_model(model: str) -> ModelMeta:
             # server serving fewer tokens than we assume truncates without gptme ever
             # compacting, so name it at debug level instead of warning every start.
             if provider == "local":
-                logger.debug(
+                log_debug_once(
                     "Unknown local model %s: assuming %d token context; "
                     'set [models."%s/%s"] context_budget to override',
                     model_name,

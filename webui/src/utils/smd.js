@@ -8,6 +8,8 @@ https://github.com/thetarnav/streaming-markdown
 import {
   block_marker_state,
   equation_line_start,
+  equation_continues,
+  display_next,
   is_digit,
   underscore_flanking,
 } from './smdHelpers';
@@ -228,6 +230,7 @@ export function attr_to_html_attr(type) {
  * @property {number      } table_state
  * @property {boolean     } line_has_text   - Text was already flushed on the current line
  * @property {string      } eq_literal      - Opener of the open equation, if it began after text
+ * @property {number      } eq_display      - Open `$$` or `\\[` alone on its line (a blank line stays in it): 2; `$$` still on its line: 1; else 0
  * @property {number      } thinking_state  - For thinking block parsing
  * @property {boolean     } parsing_thinking_tag
  * @property {string      } thinking_tag_buffer
@@ -271,6 +274,7 @@ export function parser(renderer) {
     table_state: 0,
     line_has_text: false,
     eq_literal: '',
+    eq_display: 0,
     thinking_state: 0,
     parsing_thinking_tag: false,
     thinking_tag_buffer: '',
@@ -328,6 +332,7 @@ function add_token(p, token, literal) {
   // A token opened inside an open equation (a code span) must not forget its opener.
   if (literal !== undefined || (p.token !== EQUATION_BLOCK && p.token !== EQUATION_INLINE))
     p.eq_literal = (p.line_has_text && literal) || '';
+  if (literal !== undefined) p.eq_display = p.eq_literal ? 0 : { $$: 1, '\\[': 2 }[literal] || 0;
   /*
 	 If a list doesn't start with a list item
 	 it means that there was a newline after the list:
@@ -517,6 +522,7 @@ export function parser_write(p, chunk) {
   }
   for (const char of chunk) {
     if (p.pending[0] === '\n') p.line_has_text = false;
+    p.eq_display = display_next(p, char);
     const pending_with_char = p.pending + char;
     // pending holds the lookahead character. Keep its left context even when
     // add_text flushes at a chunk boundary (p.text may then be empty).
@@ -1498,12 +1504,7 @@ export function parser_write(p, chunk) {
         continue;
       /* Newline */
       case '\n':
-        // A `$` equation ends with its line; `\(` and `$$` blocks end at a blank line, as in TeX.
-        if (
-          (p.token === EQUATION_BLOCK || (p.token === EQUATION_INLINE && p.dollar_len !== p.len)) &&
-          char !== '\n'
-        )
-          break;
+        if (equation_continues(p, char)) break;
 
         add_text(p);
         // An unclosed `$HOME` or `$$` must not take the paragraphs after it along.
@@ -1630,7 +1631,7 @@ export function parser_write(p, chunk) {
         break;
 
       case '$':
-        if (p.token === IMAGE || p.token === STRIKE) break;
+        if (p.token === IMAGE || p.token === STRIKE || p.eq_display === 2) break;
 
         const delimiters = [' ', ':', ';', ')', '', ',', '!', '.', '?', ']', '\n'];
 

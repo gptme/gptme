@@ -407,7 +407,9 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_reasoning": True,
             "preferred_edit_format": "diff",
         },
+        # Shut down on 2026-03-09: https://ai.google.dev/gemini-api/docs/deprecations
         "gemini-3-pro-preview": {
+            "deprecated": True,
             "context": 1_000_000,
             "max_output": 64_000,
             "price_input": 2,
@@ -435,7 +437,9 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_vision": True,
             "preferred_edit_format": "whole",
         },
+        # No longer on Google's lists of models and shutdowns (2026-12-26).
         "gemini-1.5-flash-latest": {
+            "deprecated": True,
             "context": 1_048_576,
             "max_output": 8192,
             "price_input": 0.15,
@@ -443,7 +447,9 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_vision": True,
             "preferred_edit_format": "whole",
         },
+        # No longer on Google's lists of models and shutdowns (2026-12-26).
         "gemini-2.0-flash-thinking-exp-01-21": {
+            "deprecated": True,
             "context": 1_048_576,
             "max_output": 8192,
             "price_input": 0.15,
@@ -452,7 +458,9 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_reasoning": True,
             "preferred_edit_format": "diff",
         },
+        # Shut down on 2026-06-01, see gemini-2.0-flash.
         "gemini-2.0-flash-lite": {
+            "deprecated": True,
             "context": 1_048_576,
             "max_output": 8192,
             "price_input": 0.075,
@@ -460,7 +468,9 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_vision": True,
             "preferred_edit_format": "whole",
         },
+        # No longer on Google's lists of models and shutdowns (2026-12-26).
         "gemini-2.5-flash-preview-04-17": {
+            "deprecated": True,
             "context": 1_048_576,
             "max_output": 8192,
             "price_input": 0.15,
@@ -470,7 +480,9 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_reasoning": True,
             "preferred_edit_format": "diff",
         },
+        # Shut down on 2025-12-02: https://ai.google.dev/gemini-api/docs/deprecations
         "gemini-2.5-pro-preview-05-06": {
+            "deprecated": True,
             "context": 1_048_576,
             "max_output": 65_536,
             # NOTE: at >200k context price is 2x for input and 1.5x for output
@@ -1058,12 +1070,34 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
     # Requesty — OpenAI-compatible LLM gateway, provider/model naming.
     # Model keys use the full sub-provider/model path (everything after "requesty/").
     "requesty": {
+        # https://router.requesty.ai/v1/models (verified 2026-12-25)
+        "anthropic/claude-haiku-5-5": {
+            "context": 1_000_000,
+            "max_output": 128_000,
+            "price_input": 0.1,
+            "price_output": 0.5,
+            "price_cache_read": 0.01,
+            "price_tiers": (
+                PriceTier(
+                    min_prompt_tokens=100_000,
+                    price_input=0.5,
+                    price_output=2.5,
+                    price_cache_read=0.05,
+                ),
+            ),
+            "supports_vision": True,
+            "supports_reasoning": True,
+            "supports_parallel_tool_calls": True,
+            "preferred_edit_format": "diff",
+        },
+        # OpenAI shuts it down 2027-01-14
         "openai/gpt-4o-mini": {
             "context": 128_000,
             "price_input": 0.15,
             "price_output": 0.6,
             "supports_vision": True,
             "preferred_edit_format": "whole",
+            "deprecated": True,
         },
     },
     # gptme managed service — proxies to multiple providers

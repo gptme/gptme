@@ -646,6 +646,16 @@ def init_tools(
         loaded_tools = _get_loaded_tools()
         config = get_config()
 
+        # `complete` ends a turn, so it belongs to autonomous sessions only. The
+        # current frontend's mode is authoritative: a resumed conversation can
+        # carry a stale `interactive=False` from the run that created it (e.g.
+        # resuming an autonomous chat in the TUI), which must not enable it.
+        frontend_interactive = interactive
+        if frontend_interactive is None:
+            frontend_interactive = (
+                config.chat.interactive if config.chat is not None else True
+            )
+
         if allowlist is None:
             env_allowlist = config.get_env("TOOL_ALLOWLIST")
             if env_allowlist:
@@ -654,6 +664,9 @@ def init_tools(
                 allowlist = tools_from_setting(
                     env_allowlist,
                     lambda: get_toolchain(None, strict=False, include_mcp=include_mcp),
+                    # Without a chat the defaults get neither watch nor complete.
+                    interactive=frontend_interactive if config.chat else None,
+                    include_mcp=include_mcp,
                 )
             elif config.chat and config.chat.tools is not None:
                 allowlist = config.chat.tools
@@ -711,15 +724,6 @@ def init_tools(
         # When file paths are present, only load explicitly named built-in tools
         # (file_paths + no names = only file tools; file_paths + names = both)
         name_allowlist = tool_names if (tool_names or file_paths) else allowlist
-        # `complete` ends a turn, so it belongs to autonomous sessions only. The
-        # current frontend's mode is authoritative: a resumed conversation can
-        # carry a stale `interactive=False` from the run that created it (e.g.
-        # resuming an autonomous chat in the TUI), which must not enable it.
-        frontend_interactive = interactive
-        if frontend_interactive is None:
-            frontend_interactive = (
-                config.chat.interactive if config.chat is not None else True
-            )
         default_completion = (
             allowlist is None and config.chat is not None and not frontend_interactive
         )
@@ -844,21 +848,28 @@ def unavailable_tools(
 
     A plain name that no tool has here (``todoread``, which 0.31 renamed to
     ``todo``, or a plugin tool whose plugin is not installed) is included too: it
-    is as little use to the conversation as an unavailable one. File paths, presets, hint patterns, globs and dotted MCP
-    names are left out, since they may match something that needs live discovery.
+    is as little use to the conversation as an unavailable one. So are a tool file
+    that was deleted and, once MCP servers were asked, an MCP tool that none of them
+    has. Presets, hint patterns and globs are left out.
     """
     available = get_available_tools(include_mcp=include_mcp)
     by_name = {tool.name: tool for tool in available}
     matches: dict[str, list[ToolSpec]] = {}
     unavailable: dict[str, str] = {}
     for name in names:
-        if is_tool_file_path(name) or is_hint_pattern(name):
+        if is_tool_file_path(name):
+            if not Path(name).expanduser().exists():
+                unavailable[name] = f"Tool file '{name}' does not exist anymore."
+            continue
+        if is_hint_pattern(name):
             continue
         matched = matching_allowlist_tools(name, available)
         if matched:
             matches[name] = matched
         elif _PLAIN_TOOL_NAME.fullmatch(name):
             unavailable[name] = f"Tool '{name}' is not known here."
+        elif include_mcp and "." in name and not any(c in name for c in "*?["):
+            unavailable[name] = f"No MCP server here has the tool '{name}'."
 
     skipped: set[str] = set()
     for name, matched in matches.items():

@@ -78,6 +78,11 @@ describe('parseExtensionStreamLine', () => {
         pending_tools: [{ tool_id: 't1', tooluse: load }],
       })
     ).toMatchObject({ pendingTools: [tool] });
+    // Why the guardrails call it risky.
+    const read = { tool: 'shell', content: 'cat ~/.ssh/id_rsa', guardrail_warning: 'Secret path' };
+    expect(line({ type: 'tool_pending', tool_id: 't1', tooluse: read })).toMatchObject({
+      tool: { body: 'cat ~/.ssh/id_rsa', warning: 'Secret path' },
+    });
     expect(line({ type: 'tool_pending', tool_id: 't1', auto_confirm: true })).toEqual({
       type: 'tool_running',
       toolId: 't1',

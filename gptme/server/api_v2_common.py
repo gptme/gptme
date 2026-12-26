@@ -2,9 +2,11 @@
 Common types and utilities for the gptme server API.
 """
 
+import json
 import logging
 import os
 import re
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypedDict
@@ -25,6 +27,7 @@ from ..config import (
 from ..config.chat import require_workspace_exists
 from ..config.models import MCP_SECRET_KEY_RE
 from ..config.user import InvalidConfigError
+from ..dirs import get_logs_dir
 from ..logmanager import LogManager
 from ..logmanager.locking import held_by_another_process
 from ..message import Message
@@ -214,8 +217,8 @@ _CONTENT_EDITABLE_TOOLS = frozenset(
 )
 
 
-def _tool_edit_error(tooluse: "ToolUse") -> tuple[flask.Response, int] | None:
-    """Refuse an edit that would report success and then run the original call.
+def tool_edit_refusal(tooluse: "ToolUse") -> str | None:
+    """Why a confirm "edit" cannot be applied to this call, or ``None`` if it can.
 
     An edit replaces only ``content``. Native tool calls keep their arguments in
     kwargs, and tools read kwargs before content; tools outside
@@ -227,7 +230,13 @@ def _tool_edit_error(tooluse: "ToolUse") -> tuple[flask.Response, int] | None:
         kind = f"{tooluse.tool} calls"
     else:
         return None
-    error = f"edit is not supported for {kind}; skip the call instead"
+    return f"edit is not supported for {kind}; skip the call instead"
+
+
+def _tool_edit_error(tooluse: "ToolUse") -> tuple[flask.Response, int] | None:
+    """Refuse an edit that would report success and then run the original call."""
+    if (error := tool_edit_refusal(tooluse)) is None:
+        return None
     return flask.jsonify({"error": error}), 400
 
 
@@ -675,6 +684,8 @@ class ToolUseDict(TypedDict):
     content: str | None
     kwargs: NotRequired[dict[str, str] | None]
     confirmation_header: NotRequired[str | None]
+    # False when POST /tool/confirm would refuse action "edit" for this call.
+    editable: NotRequired[bool]
     guardrail_warning: NotRequired[str | None]
 
 
@@ -704,6 +715,7 @@ class BaseEvent(TypedDict):
         "error",
         "config_changed",
         "conversation_edited",
+        "conversation_deleted",
         "watch_event",
     ]
 
@@ -883,6 +895,10 @@ class ConversationEditedEvent(BaseEvent):
     branches: dict
 
 
+class ConversationDeletedEvent(BaseEvent):
+    """Last event of a stream whose conversation was deleted."""
+
+
 # Union type for all possible events
 EventType = (
     ConnectedEvent
@@ -904,7 +920,19 @@ EventType = (
     | ErrorEvent
     | ConfigChangedEvent
     | ConversationEditedEvent
+    | ConversationDeletedEvent
 )
+
+
+def _deleted_notice(conversation_id: str) -> Iterator[str]:
+    """Tell a stream that lost its session if the conversation was deleted.
+
+    Deleting removes the sessions, so the news cannot travel as a session event.
+    Without it the client reconnects to a 404 and never learns why.
+    """
+    if not (get_logs_dir() / conversation_id).exists():
+        event: ConversationDeletedEvent = {"type": "conversation_deleted"}
+        yield f"data: {json.dumps(event)}\n\n"
 
 
 def client_file_hashes(

@@ -1089,15 +1089,38 @@ def classify_generation_error(error_message: str) -> str:
     return error_message
 
 
+# The web UI recognizes this text and offers to set up a provider.
+NO_MODEL_ERROR = "No model specified and no default model set"
+
+
 def _persist_generation_error(
     manager: LogManager,
     session: ConversationSession,
     error_message: str,
 ) -> None:
-    """Persist a visible generation error message and notify SSE clients."""
+    """Persist a visible generation error message and notify SSE clients.
+
+    For the user only: a model that reads an old refusal ("allowance used up")
+    believes it still holds, and declines to go on with the task.
+    """
     message = classify_generation_error(error_message)
-    _append_and_notify(manager, session, Message("system", f"Error: {message}"))
+    _append_and_notify(
+        manager, session, Message("system", f"Error: {message}", ui_only=True)
+    )
     manager.write()
+
+
+def _persist_no_model_error(
+    conversation_id: str, session: ConversationSession, branch: str
+) -> None:
+    """Keep the reason an unanswered message got no reply, also after a reload."""
+    try:
+        manager = LogManager.load(conversation_id, branch=branch, lock=False)
+        # Once per message: a retry would only repeat it.
+        if manager.log.messages and manager.log.messages[-1].role == "user":
+            _persist_generation_error(manager, session, NO_MODEL_ERROR)
+    except Exception:
+        logger.warning("Could not save the error to the conversation", exc_info=True)
 
 
 def _auto_name_and_notify(
@@ -3363,6 +3386,11 @@ def refresh_guardrail_warnings(
         if changed:
             from .api_v2_sessions import _publish_tool_state
 
+            # A session dropped during the check no longer owns the record, and
+            # saving without it would delete the calls a restore still needs.
+            owners = SessionManager.get_sessions_for_conversation(conversation_id)
+            if any(owner is session for owner in owners):
+                save_pending_approvals(conversation_id)
             # Not another tool_pending: clients ring and notify for each of those.
             _publish_tool_state(conversation_id)
 

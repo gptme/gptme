@@ -638,8 +638,26 @@ def _setup_venv_paths(env_only: bool = False) -> None:
         logger.info("Added user venv site-packages to sys.path: %s", sp_resolved)
 
 
+def _load_ipython() -> None:
+    """Import IPython, all of it or none.
+
+    Ctrl+C during the first call can stop the import halfway. The modules that
+    were done stay loaded, the next import then runs in another order and fails
+    on IPython's circular imports, for as long as gptme runs.
+    """
+    before = set(sys.modules)
+    try:
+        import IPython.core.interactiveshell  # noqa: F401
+    except BaseException:
+        for name in set(sys.modules) - before:
+            if name.partition(".")[0] == "IPython":
+                sys.modules.pop(name, None)
+        raise
+
+
 def _new_ipython():
     """Build a fresh in-process IPython shell with the registered functions."""
+    _load_ipython()
     from IPython.core.displayhook import DisplayHook
     from IPython.core.interactiveshell import InteractiveShell  # fmt: skip
 
@@ -1546,7 +1564,7 @@ def init() -> ToolSpec:
 Available functions:
 {get_functions()}"""
 
-    # Concise function list for tool format (stays within OpenAI's 1024-char limit, see #1697)
+    # Concise function list for tool format (names only, to keep the description short)
     if docker_mode:
         _appendix_concise = (
             "Fresh Docker container; self-contained standard Python only"
@@ -1579,7 +1597,7 @@ Available functions:
     # create a copy with the updated instructions:
     # - instructions: short base text (shared across formats)
     # - instructions_format: format-specific appendices (full signatures for markdown/xml,
-    #   concise names only for tool to stay within OpenAI's 1024-char limit)
+    #   names only for tool, to keep the description short)
     return dataclasses.replace(
         tool,
         instructions=_instructions(),

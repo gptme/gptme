@@ -22,6 +22,7 @@ import type {
 import type { ConversationSummary, GenerationRetry, Message, ToolUse } from '@/types/conversation';
 import type { PendingElicitation } from '@/stores/conversations';
 import { getApiBaseUrl } from '@/utils/connectionConfig';
+import { CLOUD_SIGN_IN_ENDED, cloudSignInExpired } from '@/utils/cloudSession';
 import { isTauriAndroid } from '@/utils/tauri';
 import { getTargetAddressSpace, isLocalUrl, withLocalAddressSpace } from '@/utils/addressSpace';
 import {
@@ -959,6 +960,8 @@ export class ApiClient {
   /** Short-lived instance-scoped token used specifically for EventSource ?token= (gptme-cloud#1076). */
   public sseToken: string | null = null;
   public readonly isConnected$: Observable<boolean> = observable(false);
+  /** The gptme.ai sign-in ran out. Stays set: signing in again makes a new client. */
+  public readonly signInEnded$: Observable<boolean> = observable(false);
   public readonly lastConnectionResult$: Observable<ConnectionProbeResult | null> =
     observable<ConnectionProbeResult | null>(null);
   public readonly compatibilityWarning$: Observable<ApiCompatibilityWarning | null> =
@@ -1185,6 +1188,9 @@ export class ApiClient {
     conversationId: string,
     { timeoutMs = 15_000, signal }: { timeoutMs?: number; signal?: AbortSignal } = {}
   ): Promise<string> {
+    // Before the cached id: a chat that was connected keeps its session id, and a
+    // request with it would go out with the token that was refused.
+    if (this.signInEnded$.get()) throw new ApiClientError(CLOUD_SIGN_IN_ENDED, 401);
     const existing = this.sessions$.get(conversationId).get();
     if (existing) return existing;
 
@@ -1202,6 +1208,7 @@ export class ApiClient {
     while (Date.now() < deadline) {
       if (signal?.aborted)
         throw new DOMException('Aborted while waiting for session', 'AbortError');
+      if (this.signInEnded$.get()) throw new ApiClientError(CLOUD_SIGN_IN_ENDED, 401);
       const sessionId = this.sessions$.get(conversationId).get();
       if (sessionId) return sessionId;
       await new Promise((resolve) => setTimeout(resolve, 100));
@@ -1401,6 +1408,10 @@ export class ApiClient {
     );
 
     if (!response.ok) {
+      if ([401, 403].includes(response.status) && cloudSignInExpired(this)) {
+        this.signInEnded$.set(true);
+        throw new ApiClientError(CLOUD_SIGN_IN_ENDED, 401); // not the gateway's "invalid or expired token"
+      }
       // Try to extract error message from response body (may be non-JSON, e.g. proxy HTML)
       const errorData = await parseErrorJson(response);
       if (isApiErrorResponse(errorData)) {
@@ -1629,9 +1640,17 @@ export class ApiClient {
       ) {
         // Chrome is not blocking, so either nothing answers or it is CORS.
         if (await isAnswering(url)) {
+          // A no-cors answer is opaque: a proxy's 502 for a stopped server, a
+          // network login page or another program on the port look the same
+          // as gptme-server without --cors-origin, so name them all.
+          const origin = window.location.origin;
           reason = 'cors';
           blocker = 'cross_origin';
-          message = `The server does not allow requests from ${window.location.origin}. Restart it with --cors-origin='${window.location.origin}'.`;
+          message =
+            `Something answers at ${this.baseUrl}, but it does not allow requests from ${origin}. ` +
+            `If that is gptme-server, restart it with --cors-origin='${origin}'. ` +
+            'If it is a proxy, a network login page or another program, check that gptme-server ' +
+            'is running and reachable there.';
         } else {
           reason = 'network';
           message = url.startsWith('https:')
@@ -1699,6 +1718,7 @@ export class ApiClient {
       onInterrupted: (message?: Message) => void;
       onError: (error: string) => void;
       onConfigChanged?: (config: ChatConfig, changedFields: string[]) => void;
+      onConversationDeleted?: () => void;
       onConnected?: () => void;
       onConnectionState?: (state: EventStreamConnectionState) => void;
       onToolState?: (state: {
@@ -1789,6 +1809,11 @@ export class ApiClient {
     // callbacks: this is a (re)subscription, not the app giving up on it).
     this.teardownEventStream(conversationId);
     this.eventCallbacks.set(conversationId, callbacks);
+    // Every retry, slow or on wake, comes through here: none can succeed any more.
+    if (this.signInEnded$.get()) {
+      callbacks.onConnectionState?.({ status: 'disconnected', message: CLOUD_SIGN_IN_ENDED });
+      return;
+    }
     callbacks.onConnectionState?.(
       reconnectAttempt > 0
         ? {
@@ -2132,6 +2157,12 @@ export class ApiClient {
             }
             break;
 
+          case 'conversation_deleted':
+            // Nothing is left to reconnect to.
+            this.closeEventStream(conversationId);
+            if (!this.deletedHere.has(conversationId)) callbacks.onConversationDeleted?.();
+            break;
+
           case 'watch_event': {
             console.log(`[ApiClient] Watch event:`, data);
             const watch = data as {
@@ -2179,6 +2210,12 @@ export class ApiClient {
       }
       eventSource.close();
       this.eventSources.delete(conversationId);
+
+      // The error carries no status. Ask with a normal request, whose refusal
+      // sets signInEnded$ (fetchJson) and so ends the retries scheduled below.
+      if (cloudSignInExpired(this)) {
+        this.fetchJson(`${this.baseUrl}/api/v2/user`).catch(() => {});
+      }
 
       // Decide whether to skip the sseToken on the next retry.
       // Never clear this.sseToken: the ApiClient is pooled and clearing it would
@@ -2263,6 +2300,9 @@ export class ApiClient {
     this.installWakeListeners();
   }
 
+  // Conversations this page deleted itself; their own echo needs no notice.
+  private deletedHere = new Set<string>();
+
   /** The app no longer wants events for this conversation. */
   closeEventStream(conversationId: string): void {
     this.eventCallbacks.delete(conversationId);
@@ -2313,11 +2353,15 @@ export class ApiClient {
     return info;
   }
 
+  /** Server --default-workspace from the last getServerInfo(), if any. */
+  private serverDefaultWorkspace: string | undefined;
+
   async getServerInfo(): Promise<ServerInfo> {
     if (!this.isConnected) {
       throw new ApiClientError('Not connected to API');
     }
     const data = await this.fetchJson<ServerInfo>(`${this.baseUrl}/api/v2`);
+    this.serverDefaultWorkspace = data.default_workspace?.path;
     return data;
   }
 
@@ -2500,9 +2544,15 @@ export class ApiClient {
       throw new ApiClientError('Not connected to API');
     }
     try {
+      // '.' is the selector's unset choice: send no workspace so the server
+      // applies its default (--default-workspace, else @log), as text sends do.
+      const chat = config?.chat && {
+        ...config.chat,
+        workspace: requestWorkspace(config.chat.workspace),
+      };
       const request: CreateConversationRequest = {
         messages,
-        ...(config && { config }),
+        ...(config && { config: { ...config, ...(chat && { chat }) } }),
       };
       const response = await this.fetchJson<{
         status: string;
@@ -2674,6 +2724,11 @@ export class ApiClient {
     const lastAtStart = logAtStart[logAtStart.length - 1];
     const lengthAtStart = logAtStart.length;
     const pendingAtStart = logAtStart.filter((message) => message._status === 'pending');
+    // Only the rows before a prompt tell where the server has it. The last page alone may
+    // not reach back to them, and the prompt would then be kept behind that page for good.
+    const unconfirmed = logAtStart.some(
+      (message) => message._status !== 'sent' && message._retry?.persistence === 'unknown'
+    );
     const offsetAtStart = state.logOffset.peek();
     // The resync has its own cancellation, independent of `step()`: a stalled
     // history request would otherwise block every later reconnect (they wait
@@ -2689,7 +2744,7 @@ export class ApiClient {
     try {
       data = await this.getConversation(
         conversationId,
-        full ? undefined : { limit: RECONNECT_RESYNC_LIMIT },
+        full || unconfirmed ? undefined : { limit: RECONNECT_RESYNC_LIMIT },
         { detached: true, signal: abort.signal }
       );
     } catch (error) {
@@ -2819,7 +2874,8 @@ export class ApiClient {
         log: [message],
         logfile: conversationId,
         branches: {},
-        workspace: requestWorkspace(options?.workspace) ?? '@log',
+        // Unset workspace: the server applies its --default-workspace, else @log.
+        workspace: requestWorkspace(options?.workspace) ?? this.serverDefaultWorkspace ?? '@log',
       },
       {
         needsInitialStep: true,
@@ -3548,13 +3604,20 @@ export class ApiClient {
       throw new ApiClientError('Not connected to API');
     }
 
-    await this.fetchJson<{ status: string }>(
-      `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}`,
-      {
-        method: 'DELETE',
-        signal: this.controller?.signal,
-      }
-    );
+    this.deletedHere.add(logfile);
+    try {
+      await this.fetchJson<{ status: string }>(
+        `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}`,
+        {
+          method: 'DELETE',
+          signal: this.controller?.signal,
+        }
+      );
+    } catch (error) {
+      // Refused: a later delete on another device is news again.
+      this.deletedHere.delete(logfile);
+      throw error;
+    }
   }
 
   async createAgent(agentData: CreateAgentRequest): Promise<CreateAgentResponse> {

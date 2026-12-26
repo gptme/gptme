@@ -1225,6 +1225,30 @@ describe('ApiProvider mobile auto-connect', () => {
     expect(toastText).toContain(window.location.origin);
   });
 
+  it('CORS stop toast keeps the probe message when something answered for the server', async () => {
+    setActiveServerBaseUrl('https://bob.example.com');
+    const message =
+      'Something answers at https://bob.example.com; if it is a proxy, check gptme-server.';
+
+    mockCheckConnection.mockImplementation(async () => {
+      lastConnectionResult$.set({
+        ok: false,
+        url: 'https://bob.example.com/api/v2',
+        reason: 'cors',
+        blocker: 'cross_origin',
+        message,
+      });
+      return false;
+    });
+
+    renderProvider();
+
+    await waitFor(() => {
+      expect(mockToastError).toHaveBeenCalledTimes(1);
+    });
+    expect(mockToastError.mock.calls[0][0]).toBe(message);
+  });
+
   it.each([
     ['network failures', { reason: 'network', message: 'Could not reach server' }],
     ["a page that isn't from gptme", { reason: 'parse_error', message: 'Not JSON' }], // Wi-Fi sign-in
@@ -1620,6 +1644,37 @@ describe('ApiProvider mobile auto-connect', () => {
       );
     }
   });
+
+  it.each(['Not allowed from this page.', 'Not allowed from this page'])(
+    'ends the message of a failed connect in one full stop: %s',
+    async (message) => {
+      mockCheckConnection.mockImplementation(async () => {
+        lastConnectionResult$.set({
+          ok: false,
+          url: 'https://bob.example.com/api/v2/user',
+          reason: 'cors',
+          message,
+        });
+        return false;
+      });
+      let connect!: ReturnType<typeof useApi>['connect'];
+      function ConnectProbe() {
+        connect = useApi().connect;
+        return null;
+      }
+      render(
+        <ApiProvider queryClient={new QueryClient()}>
+          <ConnectProbe />
+        </ApiProvider>
+      );
+      await act(async () => {
+        await connect().catch(() => {});
+      });
+      expect(mockToastError).toHaveBeenLastCalledWith(
+        expect.stringMatching(/ Not allowed from this page\.$/)
+      );
+    }
+  );
 
   it.each([true, false])(
     'ends the exhausted budget immediately (last retry manual: %s)',

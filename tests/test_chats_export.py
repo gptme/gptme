@@ -46,6 +46,20 @@ class TestExportMarkdown:
         assert "Hello, how are you?" in content
         assert "I'm doing well, thanks!" in content
 
+    def test_unpaired_surrogate(self, tmp_path: Path) -> None:
+        log = _make_log(
+            _make_msg("user", "before \U0001f600"),
+            _make_msg("assistant", "cut \ud83d emoji"),
+            _make_msg("user", "after"),
+        )
+        output = tmp_path / "chat.md"
+        export_chat_to_markdown("test-chat", log, output)
+
+        content = output.read_text(encoding="utf-8")
+        assert "before \U0001f600" in content
+        assert r"cut \ud83d emoji" in content
+        assert "after" in content
+
     def test_timestamp_formatting(self, tmp_path: Path):
         """Test that timestamps are formatted correctly."""
         log = _make_log(_make_msg("user", "Hello"))

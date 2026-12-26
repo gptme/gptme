@@ -17,6 +17,7 @@ test(
     const shortfalls = await page.evaluate(async () => {
       const { addMessage, replaceLog } = await import('/src/stores/conversations.ts');
       const id = 'introduction';
+      const viewport = () => document.querySelector('[data-testid="message-scroll-viewport"]')!;
       const frames = async (count: number) => {
         for (let i = 0; i < count; i++) {
           await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
@@ -28,11 +29,15 @@ test(
       for (let gap = 0; gap <= 6; gap++) {
         replaceLog(id, [{ role: 'user', content: 'Hello', timestamp }]);
         await frames(20);
+        // Start each gap as a reader at the end. Swapping the log can look like the
+        // user scrolling up while the demo chat is still opening, and this short
+        // page has no scroll range left to start following again by itself.
+        viewport().dispatchEvent(new Event('scroll'));
         addMessage(id, { role: 'user', content: long, timestamp });
         await frames(gap);
         addMessage(id, { role: 'system', content: 'Error: the message is too long', timestamp });
         await frames(20);
-        const el = document.querySelector('[data-testid="message-scroll-viewport"]')!;
+        const el = viewport();
         result[`${gap} frames`] = Math.round(el.scrollHeight - el.scrollTop - el.clientHeight);
       }
       return result;

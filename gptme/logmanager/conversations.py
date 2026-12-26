@@ -807,6 +807,27 @@ def get_conversation_meta_direct(
     return _meta_from_file(conv_fn, detail=detail)
 
 
+def iter_visible_rows_reversed(conv_id: str) -> Generator[dict[str, Any], None, None]:
+    """Yield a conversation's visible log rows, newest first, from the log's end.
+
+    System rows are included, unlike in ``ConversationMeta.last_message_role``.
+    """
+    conv_dir = _conversation_dir(get_logs_dir(), conv_id)
+    if conv_dir is None:
+        return
+    path = Path(conv_dir) / "conversation.jsonl"
+    if not path.is_file():
+        return
+    with open(path, "rb") as f:
+        for line in _read_tail_lines(f, path.stat().st_size):
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and not row.get("hide"):
+                yield row
+
+
 def get_conversations(
     *, detail: bool = True, include_test: bool = True
 ) -> Generator[ConversationMeta, None, None]:

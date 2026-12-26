@@ -116,6 +116,23 @@ it('shows what the server says about the call before it can be approved', async 
   expect(card).toHaveTextContent('load files');
 });
 
+it('warns about a risky call, and follows the server when the warning changes', async () => {
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'read it' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  const tool = { toolId: 't1', title: 'shell', body: 'cat key' };
+  const state = { type: 'TOOL_STATE', runningTools: [], generating: false };
+
+  await worker({ type: 'TOOL_PENDING', tool });
+  const card = screen.getByRole('group', { name: 'Approve shell' });
+  expect(card).not.toHaveTextContent('Warning');
+  await worker({ ...state, pendingTools: [{ ...tool, warning: 'Secret path access' }] });
+  expect(card).toHaveTextContent('Warning: Secret path access');
+  await worker({ ...state, pendingTools: [tool] });
+  expect(card).not.toHaveTextContent('Warning');
+});
+
 it('asks again about a call left waiting when the panel reopens', async () => {
   Object.assign(chrome.runtime, {
     sendMessage: async (msg: Record<string, unknown>) => {

@@ -1,7 +1,6 @@
 import logging
 import platform
 import shlex
-import subprocess
 from collections.abc import Generator
 from pathlib import Path
 from xml.sax.saxutils import escape as xml_escape
@@ -428,6 +427,15 @@ def _get_project_dir() -> Path | None:
 _subfolder_logged: set[Path] = set()
 
 
+def _quote_path(path: str) -> str:
+    """Quote a path for a command that the user can paste into their shell."""
+    if platform.system() != "Windows":
+        return shlex.quote(path)
+    # cmd.exe does not know single quotes, and would split at a bare "&".
+    # A backslash before the closing quote (D:\) would escape it, so double it.
+    return f'"{path}\\"' if path.endswith("\\") else f'"{path}"'
+
+
 def _get_prompt_config(projectdir: Path | None) -> ProjectConfig | None:
     """The project config for the prompt options, and a word when only those apply.
 
@@ -441,27 +449,40 @@ def _get_prompt_config(projectdir: Path | None) -> ProjectConfig | None:
 
     chat = get_config().chat
     agent_dir = chat.agent if chat else None
-    if (
-        # --agent-path loads the root's files and context_cmd as well
-        (agent_dir is not None and agent_dir.resolve() == projectdir.resolve())
-        # Two configs are in use: announce both
-        or get_project_config(workspace, quiet=True) is not None
-    ):
+    # --agent-path loads the root's files and context_cmd as well
+    if agent_dir is not None and agent_dir.resolve() == projectdir.resolve():
         return get_project_config(projectdir)
 
     config = get_project_config(projectdir, quiet=True)
-    if config is not None and workspace not in _subfolder_logged:
+    own = get_project_config(workspace, quiet=True)
+    if config is None:
+        if (
+            own
+            and (own.prompt or own.base_prompt)
+            and workspace not in _subfolder_logged
+        ):
+            _subfolder_logged.add(workspace)
+            root = path_with_tilde(projectdir)
+            logger.info(
+                "prompt and base_prompt in the workspace's gptme.toml are not used: "
+                "in a git repository they are read from its top folder, %s, which "
+                "has no gptme.toml. To use them, put them in a gptme.toml there.",
+                root,
+            )
+    elif workspace not in _subfolder_logged:
         _subfolder_logged.add(workspace)
-        path = str(projectdir)
-        # cmd.exe does not know single quotes
-        windows = platform.system() == "Windows"
-        quoted = subprocess.list2cmdline([path]) if windows else shlex.quote(path)
-        logger.info(
-            "The workspace is a subfolder of %s: the lessons, skills and most "
-            "gptme.toml settings there are not loaded. To load them: gptme -w %s",
-            path_with_tilde(projectdir),
-            quoted,
-        )
+        if own is not None:
+            message = (
+                "The workspace is a subfolder of %s and has its own gptme.toml, "
+                "which is used, but prompt and base_prompt come from the parent's. "
+                "To use the parent's settings: gptme -w %s"
+            )
+        else:
+            message = (
+                "The workspace is a subfolder of %s: the lessons, skills and most "
+                "gptme.toml settings there are not loaded. To load them: gptme -w %s"
+            )
+        logger.info(message, path_with_tilde(projectdir), _quote_path(str(projectdir)))
     return config
 
 

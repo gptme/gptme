@@ -48,6 +48,7 @@ import { InlineElicitation } from './InlineElicitation';
 import { MessageSearchBar } from './MessageSearchBar';
 import { InlineToolExecution } from './InlineToolExecution';
 import { OpenConversationPathButton } from './OpenConversationPathButton';
+import { CloudSignInEndedBanner } from './CloudSignInEndedBanner';
 import { observable } from '@legendapp/state';
 import { Memo, use$, useObservable, useObserveEffect } from '@legendapp/state/react';
 import { useApi } from '@/contexts/ApiContext';
@@ -124,6 +125,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // Use the conversation's server client when serverId is provided, not the primary.
   const serverClient = serverId ? getClient(serverId) : api;
   const isConnected = use$(serverClient.isConnected$);
+  const signInEnded = use$(serverClient.signInEnded$);
   const lastConnectionResult = use$(serverClient.lastConnectionResult$);
   const serverConnectionStatus = useConnectionStatus(serverClient);
   const [isRetryingConnection, setIsRetryingConnection] = useState(false);
@@ -1237,7 +1239,9 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // states show nothing, so opening a conversation no longer flashes the banner
   // during the normal idle → connecting → connected handshake.
   const showConnectionBanner =
-    !isReadOnly && (connectionStatus === 'reconnecting' || connectionStatus === 'disconnected');
+    !isReadOnly &&
+    !signInEnded &&
+    (connectionStatus === 'reconnecting' || connectionStatus === 'disconnected');
 
   // Top-of-view banner when the API server itself is unreachable (not in intentional demo mode).
   // This is distinct from the SSE-level reconnect banner above which fires after a successful
@@ -1258,9 +1262,10 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   const disconnectedDesc = (() => {
     if (!lastConnectionResult || lastConnectionResult.ok) return null;
     const { reason, url, blocker, message } = lastConnectionResult;
-    if (blocker === 'insecure_content') return message;
+    // Both carry a message that names what the probe could and could not tell.
+    if (blocker === 'insecure_content' || blocker === 'cross_origin') return message;
     if (reason === 'cors') {
-      return blocker !== 'cross_origin' && isLikelyChromeCorsPna(url)
+      return isLikelyChromeCorsPna(url)
         ? 'Chrome blocked this connection (Local Network Access). Allow the permission prompt, then retry.'
         : `The server rejected cross-origin requests from this page. Restart it with --cors-origin='${window.location.origin}' to allow this page.`;
     }
@@ -1830,6 +1835,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         <div className="mx-auto max-w-2xl p-4">
           {/* In flow, not absolute: an overlay covered the queued-message badge and
               its inline editor and swallowed clicks on Save while reconnecting. */}
+          {signInEnded && !isReadOnly && <CloudSignInEndedBanner />}
           {showConnectionBanner && (
             <div className="mb-2 rounded-md border border-border bg-background/95 px-3 py-2 text-sm shadow-sm">
               {connectionStatus === 'reconnecting' ? (

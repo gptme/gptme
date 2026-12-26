@@ -135,10 +135,12 @@ class TestHandleResponse:
         result = _decide("no", "content", True, True, self._make_tool())
         assert result.action == ConfirmAction.SKIP
 
-    def test_unknown_response_skips(self):
-        result = _decide("xyz", "content", True, True, self._make_tool())
-        assert result.action == ConfirmAction.SKIP
-        assert "Unknown" in (result.message or "")
+    @pytest.mark.parametrize("answer", ["zzz", "/tokens", "[bold]"])
+    def test_unknown_response_asks_again(self, answer, capsys):
+        """A typing error is not a decision: the tool must not be skipped."""
+        result = _handle_response(answer, "content", True, True, self._make_tool())
+        assert result is None
+        assert answer in capsys.readouterr().out
 
     @patch("gptme.hooks.cli_confirm.copy", return_value=True)
     def test_copy_response(self, mock_copy):
@@ -155,9 +157,7 @@ class TestHandleResponse:
 
     def test_copy_when_not_copiable(self):
         # When not copiable, 'c' should be treated as unknown
-        result = _decide("c", "content", True, False, self._make_tool())
-        assert result.action == ConfirmAction.SKIP
-        assert "Unknown" in (result.message or "")
+        assert _handle_response("c", "content", True, False, self._make_tool()) is None
 
     @patch("gptme.hooks.cli_confirm.edit_text_with_editor", return_value="edited")
     def test_edit_response_with_changes(self, mock_edit):
@@ -173,9 +173,7 @@ class TestHandleResponse:
 
     def test_edit_when_not_editable(self):
         # When not editable, 'e' should be treated as unknown
-        result = _decide("e", "content", False, True, self._make_tool())
-        assert result.action == ConfirmAction.SKIP
-        assert "Unknown" in (result.message or "")
+        assert _handle_response("e", "content", False, True, self._make_tool()) is None
 
     def test_auto_confirm_infinite(self):
         result = _decide("a", "content", True, True, self._make_tool())

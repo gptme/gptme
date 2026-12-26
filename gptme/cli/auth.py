@@ -40,6 +40,13 @@ _NO_BROWSER_HELP = (
 )
 
 
+# ChatGPT sign-in has a device code for these hosts, and --no-browser turns it off.
+_NO_BROWSER_HELP_OPENAI = (
+    "Print the sign-in URL instead of opening a browser. Over SSH and on Linux "
+    "without a display, a device code is used unless you pass this."
+)
+
+
 def _is_headless() -> bool:
     """True when a browser launched here wouldn't reach the user.
 
@@ -131,8 +138,9 @@ def _poll_device_authorization(
 
     ``poll`` returns ``None`` while authorization is pending, ``_SlowDown`` to
     back off, or the final result. It raises ``_DeviceAuthError`` for terminal
-    failures. Network errors are retried until the deadline: the device code
-    stays valid, so a blip during browser approval shouldn't abort the login.
+    failures. Network and server errors (5xx) are retried until the deadline: the
+    device code stays valid, so a blip during browser approval shouldn't abort
+    the login.
     """
     import requests  # lazy: ~40 ms, only needed once a flow actually starts
 
@@ -150,6 +158,7 @@ def _poll_device_authorization(
         except (
             requests.exceptions.ConnectionError,
             requests.exceptions.Timeout,
+            requests.exceptions.HTTPError,
         ) as e:
             last_network_error = e
             console.print("[dim]![/dim]", end="")
@@ -171,7 +180,7 @@ def _poll_device_authorization(
     console.print("  The code has expired. Start the sign-in again to get a new one.")
     if last_network_error is not None:
         console.print(
-            f"  The token endpoint was unreachable at the end: {escape(str(last_network_error))}"
+            f"  The token endpoint was unavailable at the end: {escape(str(last_network_error))}"
         )
     sys.exit(1)
 
@@ -232,7 +241,13 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
 
     # Step 1: Request device authorization
     try:
-        resp = requests.post(authorize_url, json={"client_id": "gptme-cli"}, timeout=15)
+        for wait in (1, 3, None):
+            resp = requests.post(
+                authorize_url, json={"client_id": "gptme-cli"}, timeout=15
+            )
+            if resp.status_code < 500 or wait is None:
+                break
+            time.sleep(wait)  # a server restarting behind its proxy
         resp.raise_for_status()
     except requests.exceptions.Timeout:
         console.print(f"[red]✗ Timed out connecting to {escape(auth_base)}[/red]")
@@ -286,6 +301,11 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
             except (json.JSONDecodeError, KeyError) as e:
                 raise _DeviceAuthError(f"Unexpected token response: {e}") from e
             return token_data
+
+        if poll_resp.status_code >= 500:
+            raise requests.exceptions.HTTPError(
+                f"HTTP {poll_resp.status_code}", response=poll_resp
+            )
 
         try:
             error_data = poll_resp.json()
@@ -408,7 +428,7 @@ def auth_status(url: str):
 
 
 @main.command("openai-subscription")
-@click.option("--no-browser", is_flag=True, default=False, help=_NO_BROWSER_HELP)
+@click.option("--no-browser", is_flag=True, default=False, help=_NO_BROWSER_HELP_OPENAI)
 def auth_openai_subscription(no_browser: bool):
     """Authenticate with OpenAI using your ChatGPT Plus/Pro subscription.
 
@@ -438,9 +458,10 @@ def auth_openai_subscription(no_browser: bool):
 
     console.print("\n[green bold]✓ Authentication successful![/green bold]")
     console.print(f"  Account ID: {escape(str(auth.account_id[:20]))}...")
-    console.print(
-        "\nYou can now use models like: [cyan]openai-subscription/gpt-5.2[/cyan]"
-    )
+    from ..llm.models import get_recommended_model  # slow to import
+
+    model = f"openai-subscription/{get_recommended_model('openai-subscription')}"
+    console.print(f"\nYou can now use models like: [cyan]{model}[/cyan]")
 
 
 def openai_subscription_login(no_browser: bool = False) -> "SubscriptionAuth":

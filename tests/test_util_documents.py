@@ -602,8 +602,11 @@ def test_read_tool_attaches_a_scan(tmp_path):
 
     path = _scan(tmp_path / "scan.pdf")
     (msg,) = list(execute_read(None, None, {"path": str(path)}))
-    assert "no text layer" in msg.content
+    assert "scanned PDF" in msg.content
     assert msg.files == [path]
+    # The embed step adds the text once; the tool message must not carry it too.
+    embedded = embed_attached_file_content(msg).content
+    assert embedded.count("no text layer") == 1
 
 
 def test_convert_without_output_shows_the_document(tmp_path):
@@ -617,7 +620,10 @@ def test_convert_without_output_shows_the_document(tmp_path):
     assert "2026-09-30" in msg.content
     assert list(tmp_path.iterdir()) == [tmp_path / "costs.xlsx"]
     scan = _scan(tmp_path / "scan.pdf")
-    assert show(scan).files == [scan]
+    shown = show(scan)
+    assert shown.files == [scan]
+    assert "no text layer" not in shown.content
+    assert embed_attached_file_content(shown).content.count("no text layer") == 1
     (tmp_path / "a.png").write_bytes(b"x")
     assert "`output_path` is required" in show(tmp_path / "a.png").content
 
@@ -939,3 +945,120 @@ def test_convert_scanned_pdf_without_pdftotext_does_not_claim_to_try_it(
     assert not result.success
     assert "trying pdftotext" not in (result.error or "")
     assert "pdftotext" in (result.error or "")
+
+
+def test_convert_to_text_reports_a_truncated_spreadsheet(tmp_path, monkeypatch):
+    from gptme.tools import convert
+
+    monkeypatch.setattr(documents, "MAX_CELLS", 2)
+    monkeypatch.setattr(convert, "get_availability", convert.ToolAvailability)
+    dest = tmp_path / "out.txt"
+    result = convert.DocumentToTextConverter()._convert(
+        _xlsx(tmp_path / "costs.xlsx"), dest
+    )
+    assert result.success
+    assert any("cut off" in w for w in result.warnings)
+    assert "stopped after 2 cells" in dest.read_text()
+
+
+def test_convert_to_text_has_no_warning_for_a_whole_spreadsheet(tmp_path, monkeypatch):
+    from gptme.tools import convert
+
+    monkeypatch.setattr(convert, "get_availability", convert.ToolAvailability)
+    result = convert.DocumentToTextConverter()._convert(
+        _xlsx(tmp_path / "costs.xlsx"), tmp_path / "out.txt"
+    )
+    assert result.success
+    assert result.warnings == []
+
+
+def _three_page_pdf(path: Path) -> Path:
+    from pypdf import PdfReader, PdfWriter
+
+    one = _minimal_pdf(path.with_name("one.pdf"), "Hello")
+    w = PdfWriter()
+    for _ in range(3):
+        w.add_page(PdfReader(one).pages[0])
+    with path.open("wb") as f:
+        w.write(f)
+    return path
+
+
+def test_convert_pdf_stopped_early_finishes_with_pdftotext(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
+
+    from gptme.tools import convert
+
+    monkeypatch.setattr(documents, "MAX_PAGES", 1)
+    avail = convert.ToolAvailability()
+    avail.pypdf, avail.pdftotext = True, True
+    monkeypatch.setattr(convert, "get_availability", lambda: avail)
+
+    def fake_run(cmd, **kwargs):
+        Path(cmd[-1]).write_text("ALL THREE PAGES", encoding="utf-8")
+        return MagicMock(returncode=0, stderr=b"")
+
+    monkeypatch.setattr(convert.subprocess, "run", fake_run)
+    dest = tmp_path / "out.txt"
+    result = convert.PDFToTextConverter()._convert(
+        _three_page_pdf(tmp_path / "three.pdf"), dest
+    )
+    assert result.success
+    assert dest.read_text() == "ALL THREE PAGES"
+    assert result.warnings == ["pypdf stopped early; pdftotext wrote all the text"]
+    assert list(tmp_path.glob("tmp*")) == []  # staging directory is gone
+
+
+def test_convert_pdf_stopped_early_keeps_pypdf_text_if_pdftotext_fails(
+    tmp_path, monkeypatch
+):
+    from unittest.mock import MagicMock
+
+    from gptme.tools import convert
+
+    monkeypatch.setattr(documents, "MAX_PAGES", 1)
+    avail = convert.ToolAvailability()
+    avail.pypdf, avail.pdftotext = True, True
+    monkeypatch.setattr(convert, "get_availability", lambda: avail)
+    monkeypatch.setattr(
+        convert.subprocess,
+        "run",
+        lambda cmd, **kw: MagicMock(returncode=1, stderr=b"boom"),
+    )
+    dest = tmp_path / "out.txt"
+    result = convert.PDFToTextConverter()._convert(
+        _three_page_pdf(tmp_path / "three.pdf"), dest
+    )
+    assert result.success
+    assert "Hello" in dest.read_text()
+    assert any("Read 1 of 3 pages" in w for w in result.warnings)
+    assert any("boom" in w for w in result.warnings)
+
+
+def test_documents_left_out_of_the_budget_are_named(tmp_path, monkeypatch):
+    from gptme.message import Message
+    from gptme.util import context
+    from gptme.util.context import document_as_codeblock, include_paths
+
+    monkeypatch.delenv("GPTME_DISABLE_PATH_INCLUDE", raising=False)
+    monkeypatch.delenv("GPTME_FRESH", raising=False)
+    first, second = _docx(tmp_path / "first.docx"), _docx(tmp_path / "second.docx")
+    block = document_as_codeblock(first, str(first))
+    monkeypatch.setattr(context, "INCLUDE_PATHS_MAX_CONTENT", len(block) + 10)
+    msg = include_paths(Message("user", f"total of @{first} and @{second}?"))
+    assert "Invoice 42" in msg.content
+    assert "Not included" in msg.content
+    assert str(second) in msg.content.split("Not included")[1]
+    assert str(first) not in msg.content.split("Not included")[1]
+
+
+def test_documents_within_the_budget_need_no_note(tmp_path, monkeypatch):
+    from gptme.message import Message
+    from gptme.util.context import include_paths
+
+    monkeypatch.delenv("GPTME_DISABLE_PATH_INCLUDE", raising=False)
+    monkeypatch.delenv("GPTME_FRESH", raising=False)
+    path = _docx(tmp_path / "first.docx")
+    msg = include_paths(Message("user", f"read @{path}"))
+    assert "Invoice 42" in msg.content
+    assert "Not included" not in msg.content

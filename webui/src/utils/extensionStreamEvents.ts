@@ -32,6 +32,7 @@ type ToolPendingEvent = {
     content?: string | null;
     kwargs?: Record<string, string> | null;
     confirmation_header?: string | null;
+    guardrail_warning?: string | null;
   };
 };
 
@@ -72,6 +73,8 @@ export interface PendingToolCall {
   body: string;
   /** What the server needs shown before approval, e.g. what an MCP load will launch. */
   header?: string;
+  /** Why the server's guardrails call this risky, e.g. it reads a secret. */
+  warning?: string;
 }
 
 export type ParsedExtensionStreamEvent =
@@ -104,7 +107,14 @@ function describeToolCall(
   toolId: string,
   event: Pick<ToolPendingEvent, 'tooluse'>
 ): PendingToolCall {
-  const { tool = 'tool', args, content, kwargs, confirmation_header } = event.tooluse ?? {};
+  const {
+    tool = 'tool',
+    args,
+    content,
+    kwargs,
+    confirmation_header,
+    guardrail_warning,
+  } = event.tooluse ?? {};
   const header = args?.join(' ') ?? '';
   return {
     toolId,
@@ -112,6 +122,7 @@ function describeToolCall(
     // Tools read kwargs before content, so show whichever will actually be used.
     body: kwargs ? JSON.stringify(kwargs, null, 2) : (content ?? ''),
     ...(confirmation_header ? { header: confirmation_header } : {}),
+    ...(guardrail_warning ? { warning: guardrail_warning } : {}),
   };
 }
 

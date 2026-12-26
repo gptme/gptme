@@ -9,6 +9,7 @@ import pytest
 
 from gptme.hooks import HookType, get_hooks, register_hook, unregister_hook
 from gptme.hooks.confirm import ConfirmationResult
+from gptme.hooks.types import ToolExecutePreData
 from gptme.message import Message
 from gptme.tools.base import ToolSpec, ToolUse
 
@@ -578,9 +579,6 @@ class TestPreExecutionSeam:
 
     def test_read_secret_path_denied_end_to_end(self, tmp_path, monkeypatch):
         """A real ``read`` call never runs on a secret path."""
-        from gptme.tools import load_tool
-
-        load_tool("read")  # not in the default tool set
         secret = tmp_path / ".env"
         secret.write_text("TOKEN=unique-synthetic-value\n")
         self._register_guardrails(monkeypatch, "enforce")
@@ -596,13 +594,71 @@ class TestPreExecutionSeam:
         assert "[policy-block]" in contents
         assert "Secret path access blocked" in contents
 
-    def test_read_safe_path_still_reads(self, tmp_path, monkeypatch):
-        from gptme.tools import load_tool
+    def test_read_secret_path_denied_in_shadow_mode(self, tmp_path, monkeypatch):
+        """``read`` has no confirm step, so shadow mode must not let it through."""
+        secret = tmp_path / ".env"
+        secret.write_text("TOKEN=unique-synthetic-value\n")
+        self._register_guardrails(monkeypatch, "shadow")
+        try:
+            msgs = list(
+                ToolUse(tool="read", args=[str(secret)], content=None).execute()
+            )
+        finally:
+            self._unregister_guardrails()
 
-        load_tool("read")
+        contents = "\n".join(m.content for m in msgs)
+        assert "unique-synthetic-value" not in contents
+        assert "Secret path access blocked" in contents
+
+    def test_read_secret_path_denied_in_shadow_at_confirm_seam(
+        self, tmp_path, monkeypatch
+    ):
+        """Direct executors (MCP) police ``read`` through TOOL_CONFIRM."""
+        from gptme.hooks.confirm import ConfirmAction
+        from gptme.hooks.guardrails import guardrail_hook
+
+        monkeypatch.setenv("GPTME_GUARDRAILS", "shadow")
+        result = guardrail_hook(
+            ToolUse(tool="read", args=[str(tmp_path / ".env")], content=None)
+        )
+        assert result is not None and result.action == ConfirmAction.SKIP
+
+    @pytest.mark.parametrize("batch", [False, True])
+    def test_read_dot_slash_tilde_denied_in_shadow_mode(
+        self, tmp_path, monkeypatch, batch
+    ):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        (tmp_path / ".netrc").write_text("unique-synthetic-value\n")
+        use = (
+            ToolUse("read", [], "notes.txt\n  ./~/.netrc\n")
+            if batch
+            else ToolUse("read", ["./~/.netrc"], None)
+        )
+        self._register_guardrails(monkeypatch, "shadow")
+        try:
+            contents = "\n".join(m.content for m in use.execute())
+        finally:
+            self._unregister_guardrails()
+        assert "unique-synthetic-value" not in contents
+        assert "Secret path access blocked" in contents
+
+    def test_read_secret_path_allowed_when_off(self, tmp_path, monkeypatch):
+        """``GPTME_GUARDRAILS=off`` stays the explicit opt-out."""
+        from gptme.hooks.guardrails import guardrail_hook
+
+        monkeypatch.setenv("GPTME_GUARDRAILS", "off")
+        assert (
+            guardrail_hook(
+                ToolUse(tool="read", args=[str(tmp_path / ".env")], content=None)
+            )
+            is None
+        )
+
+    @pytest.mark.parametrize("mode", ["enforce", "shadow"])
+    def test_read_safe_path_still_reads(self, tmp_path, monkeypatch, mode):
         notes = tmp_path / "notes.txt"
         notes.write_text("ordinary notes\n")
-        self._register_guardrails(monkeypatch, "enforce")
+        self._register_guardrails(monkeypatch, mode)
         try:
             msgs = list(ToolUse(tool="read", args=[str(notes)], content=None).execute())
         finally:
@@ -887,6 +943,48 @@ class TestFileToolSecretPaths:
         assert "Secret path access blocked" in out
         assert not target.exists()
 
+    def test_shadow_warns_once_per_call(self, tmp_path, monkeypatch, caplog):
+        """Both hooks check a file tool; one call gives one warning, the next another."""
+        target = tmp_path / ".env"
+
+        for n in (1, 2):
+            use = ToolUse("save", [str(target)], f"A={n}\n")
+            self._execute(monkeypatch, use, mode="shadow")
+            assert target.read_text() == f"A={n}\n"
+            assert caplog.text.count("Guardrail warning: ") == n
+
+    def test_shadow_warns_when_only_the_confirm_hook_runs(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        """The confirm hook on its own still warns, also after an equal call."""
+        from gptme.hooks.guardrails import guardrail_hook
+
+        target = str(tmp_path / ".env")
+        self._execute(monkeypatch, ToolUse("save", [target], "x\n"), mode="shadow")
+        caplog.clear()
+
+        assert guardrail_hook(ToolUse("save", [target], "x\n")) is None
+        assert caplog.text.count("Guardrail warning: ") == 1
+
+    def test_shadow_warns_again_when_the_call_was_edited(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        """Editing a patch to write another secret file gives a warning of its own."""
+        from gptme.hooks.guardrails import guardrail_hook, guardrail_pre_hook
+
+        monkeypatch.setenv("GPTME_GUARDRAILS", "shadow")
+        patch = "<<<<<<< ORIGINAL\na\n=======\nb\n>>>>>>> UPDATED"
+        env, key = tmp_path / ".env", tmp_path / ".ssh" / "id_rsa"
+        use = ToolUse("patch_many", [str(env)], patch)
+
+        list(guardrail_pre_hook(ToolExecutePreData(tool_use=use, workspace=tmp_path)))
+        assert guardrail_hook(use, f"=== PATH: {env} ===\n{patch}") is None
+        assert caplog.text.count("Guardrail warning: ") == 1
+
+        assert guardrail_hook(use, f"=== PATH: {key} ===\n{patch}") is None
+        assert caplog.text.count("Guardrail warning: ") == 2
+        assert "id_rsa" in caplog.text
+
     def test_append_secret_path_denied(self, tmp_path, monkeypatch):
         target = tmp_path / ".env"
         target.write_text("A=1\n")
@@ -931,10 +1029,19 @@ class TestFileToolSecretPaths:
         assert "Secret path access blocked" in out
         assert not target.exists()
 
-    def test_read_through_symlink_denied(self, tmp_path, monkeypatch):
-        from gptme.tools import load_tool
+    @pytest.mark.parametrize("path", ["./~/.netrc", ".//~/.netrc", "././~/.netrc"])
+    @pytest.mark.parametrize("tool", ["read", "save", "append", "patch"])
+    def test_dot_slash_tilde_reaches_home(self, tmp_path, monkeypatch, tool, path):
+        """``Path`` drops the ``./``, so these tools then expand ``~`` to home."""
+        from gptme.hooks.guardrails import guardrail_hook
 
-        load_tool("read")  # not in the default tool set
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        content = None if tool == "read" else "new\n"
+        assert guardrail_hook(ToolUse(tool, [path], content)) is not None
+        assert guardrail_hook(ToolUse(tool, None, content, {"path": path})) is not None
+
+    def test_read_through_symlink_denied(self, tmp_path, monkeypatch):
         monkeypatch.setenv("HOME", str(tmp_path))
         secret = tmp_path / ".ssh" / "id_rsa"
         secret.parent.mkdir()
@@ -1016,7 +1123,6 @@ class TestFileToolSecretPaths:
         self, tmp_path, monkeypatch, tool, relative
     ):
         from gptme.hooks.guardrails import guardrail_hook
-        from gptme.tools import load_tool
         from gptme.util.workspace import workspace_scope
 
         monkeypatch.setenv("HOME", str(tmp_path))
@@ -1033,8 +1139,6 @@ class TestFileToolSecretPaths:
             path = str(workspace / path)
         assert (workspace / path).resolve() == secret
         monkeypatch.chdir(tmp_path)
-        if tool == "read":
-            load_tool("read")
         use = ToolUse(tool, [path], "new\n" if tool != "read" else None)
         with workspace_scope(workspace):
             assert guardrail_hook(use) is not None
@@ -1055,7 +1159,6 @@ class TestFileToolSecretPaths:
         follow a CLI ``cd`` — anchoring there checks a different file.
         """
         from gptme.hooks.guardrails import guardrail_hook
-        from gptme.tools import load_tool
         from gptme.util.workspace import workspace_scope
 
         monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
@@ -1066,8 +1169,6 @@ class TestFileToolSecretPaths:
         secret = sub / ".env"
         secret.write_text("old\n")
         (sub / "notes.txt").symlink_to(secret)
-        if tool == "read":
-            load_tool("read")
         use = ToolUse(tool, ["notes.txt"], None if tool == "read" else "new\n")
         # ``cd sub`` happened; the caller still holds the initial workspace.
         with workspace_scope(sub):

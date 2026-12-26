@@ -522,7 +522,8 @@ def providers_add():
     """Interactively add a custom OpenAI-compatible provider.
 
     Prompts for provider name, base URL, API key, and default model, then
-    writes the configuration to gptme.toml.
+    writes them to config.toml in your user config folder (~/.config/gptme), or
+    to config.local.toml there if you enter an API key.
 
     Example providers: Ollama (http://localhost:11434/v1), LM Studio
     (http://localhost:1234/v1), vLLM, or any OpenAI-compatible relay.

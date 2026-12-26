@@ -13,6 +13,8 @@ export interface ServerInfo {
   api_version?: number;
   contract_revision?: number;
   capabilities?: Record<string, boolean>;
+  /** Workspace for new conversations that name none (server --default-workspace). */
+  default_workspace?: { path: string; agent_name?: string | null } | null;
 }
 
 // GET /api/v2/voice — realtime voice availability, as configured on the server
