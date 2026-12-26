@@ -15,8 +15,9 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 
-from ._credential_output import _SHELLS, _command_string, _unwrap
-from ._credential_words import _split_words, argument_word
+from ._credential_captured_stdin import hoisted_operands
+from ._credential_output import _SHELLS, _command_string, _last_command, _unwrap
+from ._credential_words import _hoisted_words, _split_words, argument_word
 
 _LIMIT = 256
 # Names a command's globs may list after the entry budget runs out. Every
@@ -107,18 +108,25 @@ def _parse_grep(
     *,
     ripgrep: bool = False,
     node: object | None = None,
+    extra_args: list[object] | None = None,
     workspace: Path | None = None,
 ) -> _Grep:
     result = _Grep(ripgrep=ripgrep)
     operands: list[tuple[str, str]] = []
     raw_by_word: dict[str, list[str]] = {}
-    if node is not None:
-        for child in node.children_by_field_name("argument"):  # type: ignore[attr-defined]
-            raw = (child.text or b"").decode()
-            try:
-                raw_by_word.setdefault(argument_word(child), []).append(raw)
-            except (ValueError, IndexError):
-                continue
+    arg_nodes = (
+        list(node.children_by_field_name("argument"))  # type: ignore[attr-defined]
+        if node is not None
+        else []
+    )
+    if extra_args:
+        arg_nodes.extend(extra_args)
+    for child in arg_nodes:
+        raw = (child.text or b"").decode()
+        try:
+            raw_by_word.setdefault(argument_word(child), []).append(raw)
+        except (ValueError, IndexError):
+            continue
     # Keep each occurrence's quoting, including identical decoded arguments.
     raw_args = [
         (arg, raw_by_word[arg].pop(0) if raw_by_word.get(arg) else arg) for arg in args
@@ -545,19 +553,16 @@ def _expand_grep_patterns(grep: _Grep) -> list[str]:
     return extra_files
 
 
-def _stdin_redirect_raws(node: object) -> list[str]:
-    """Return raw stdin file-redirect destinations for a command node."""
-    parent = getattr(node, "parent", None)
-    if parent is None or parent.type != "redirected_statement":
-        return []
+def _stdin_redirect_raws(redirects: list[object]) -> list[str]:
+    """Return raw stdin file-redirect destinations for a command's redirects."""
     raws: list[str] = []
-    for child in parent.named_children:
-        if child.type != "file_redirect":
+    for child in redirects:
+        if getattr(child, "type", None) != "file_redirect":
             continue
         descriptor = None
         operator = ""
-        dest = child.child_by_field_name("destination")
-        for part in child.children:
+        dest = child.child_by_field_name("destination")  # type: ignore[attr-defined]
+        for part in child.children:  # type: ignore[attr-defined]
             text = (part.text or b"").decode()
             if part.type == "file_descriptor":
                 descriptor = text
@@ -999,9 +1004,21 @@ def find_secret_reach(
         return os.path.join(workspace, path) if workspace is not None else path
 
     pending = [_parse_bash(command.encode())]
+    redirected: dict[tuple[int, int, str], list[object]] = {}
     while pending:
         node = pending.pop()
         pending.extend(node.named_children)
+        if node.type == "redirected_statement":
+            body = node.child_by_field_name("body")
+            redirect_nodes = [
+                c for c in node.named_children if c.type.endswith("_redirect")
+            ]
+            if body is not None and redirect_nodes:
+                target = _last_command(body)
+                redirected.setdefault(
+                    (target.start_byte, target.end_byte, target.type), []
+                ).extend(redirect_nodes)
+            continue
         if node.type != "command":
             continue
         # One budget per command. A shallow recursive scan in an unrelated
@@ -1010,11 +1027,14 @@ def find_secret_reach(
         # `cat docs/*.md` as an unresolved operand. Within a command the budget
         # stays shared so no operand can starve another.
         budget = _Budget()
-        raw_words = _split_words(node)
-        if raw_words is None:
+        hoisted = redirected.get((node.start_byte, node.end_byte, node.type), [])
+        extra_arg_nodes = hoisted_operands(hoisted)  # type: ignore[arg-type]
+        node_words = _split_words(node)
+        if node_words is None:
             # Not `[]`: an unsplittable command would pass unchecked, and so
             # would any secret operand beside the word that defeated the split.
             return (node.text or b"").decode(errors="replace")
+        raw_words = [*node_words, *_hoisted_words(hoisted)]  # type: ignore[arg-type]
         words = _unwrap(raw_words)
         if not words:
             continue
@@ -1028,7 +1048,13 @@ def find_secret_reach(
         if name not in _READERS:
             continue
         grep = (
-            _parse_grep(words[1:], ripgrep=name == "rg", node=node, workspace=workspace)
+            _parse_grep(
+                words[1:],
+                ripgrep=name == "rg",
+                node=node,
+                extra_args=extra_arg_nodes,  # type: ignore[arg-type]
+                workspace=workspace,
+            )
             if name in {"grep", "egrep", "fgrep", "rg"}
             else None
         )
@@ -1061,7 +1087,7 @@ def find_secret_reach(
         # expansion. Glob them directly: reparsing would expand literal $/quotes
         # from variable values a second time, unlike the shell.
         patterns: dict[str, list[str]] = {word: [word] for word in extra_files}
-        for child in node.children_by_field_name("argument"):
+        for child in [*node.children_by_field_name("argument"), *extra_arg_nodes]:
             raw = (child.text or b"").decode()
             # Quoted metacharacters are literal filenames too. Include them so
             # the lexical scanner's glob/substitution skip cannot hide a read.
@@ -1074,7 +1100,8 @@ def find_secret_reach(
                 except (ValueError, IndexError):
                     pass
         stdin_operands: set[str] = set()
-        for raw in _stdin_redirect_raws(node):
+        own_redirects = [c for c in node.named_children if c.type.endswith("_redirect")]
+        for raw in _stdin_redirect_raws([*own_redirects, *hoisted]):
             try:
                 word = shlex.split(raw)[0]
             except (ValueError, IndexError):
