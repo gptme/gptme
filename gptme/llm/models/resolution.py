@@ -369,10 +369,12 @@ def _find_vendor_properties(model_name: str) -> "_ModelDictMeta | None":
     with the vendor's own key.
     """
     vendor, _, name = model_name.split("@")[0].partition("/")
-    models = MODELS.get(cast("Provider", vendor))
+    if vendor == "google" and name.startswith("gemini-"):  # not Gemma
+        vendor = "gemini"
+    provider = cast("Provider", vendor)
+    models = MODELS.get(provider)
     if not name or not models:
         return None
-    provider = cast("Provider", vendor)
     found = models.get(name) or _find_base_model_properties(provider, name)
     if not found:
         closest = _find_closest_model(provider, name)
