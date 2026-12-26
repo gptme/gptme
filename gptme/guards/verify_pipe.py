@@ -295,6 +295,9 @@ def _may_mask_known_check(command: str) -> bool:
         ):
             if pipefail is None or start < pipefail.end():
                 return _could_be_relevant(text if reordered else text[start:])
+            # Publication in a sibling pipeline stage runs concurrently.
+            if _could_be_relevant(last):
+                return True
             # With pipefail the check stops a pure `&&` chain. `set -e` is no proof
             # for more: bash ignores it in conditions and before `&&` or `||`.
             chain = re.compile(r"[;\n]|\|\||(?<![&<>|])&(?![&>])").search(text, start)
@@ -531,7 +534,11 @@ def evaluate(command: str) -> str | None:
         if _may_mask_known_check(command):
             return UNSUPPORTED_REASON
         # `time` and `[[` change nothing about the commands around them.
-        if all(stage[0].value in {"time", "[["} for stage in outside.values()):
+        if all(
+            stage[0].value in {"time", "[["}
+            or stage[0].value in {"echo", "printf", "ls"}
+            for stage in outside.values()
+        ):
             masked = _masked(pipelines, _pipefail_before(pipelines))
             if masked:
                 return UNSUPPORTED_REASON
