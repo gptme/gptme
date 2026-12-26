@@ -9,6 +9,7 @@ import os
 import re
 import time
 from collections.abc import Generator, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from functools import lru_cache, wraps
 from itertools import takewhile
 from threading import Lock
@@ -69,6 +70,7 @@ from .openai_responses import (
     served_model_from,
 )
 from .provider_plugins import is_plugin_provider
+from .request_cancel import RequestAborted, owned_provider_client, request_aborted
 from .request_limits import (
     bounded_attempts,
     bounded_client,
@@ -1066,6 +1068,13 @@ def _handle_openai_transient_error(
     - Connection errors: Network issues, timeouts
     - httpx transport/protocol errors: Incomplete reads, server disconnects mid-stream
     """
+    # A thread-mode cancel must not be classified as a transient connection
+    # error. The SDK, this backoff, and recovery would otherwise send it again.
+    if isinstance(e, RequestAborted):
+        raise e
+    if request_aborted():
+        raise RequestAborted("Subagent cancelled during provider request") from e
+
     from openai import (
         APIConnectionError,
         APIError,
@@ -1245,7 +1254,9 @@ def _handle_openai_transient_error(
         f"OpenAI API transient error (status {status_code}), "
         f"retrying in {delay}s (attempt {attempt + 1}/{max_retries})"
     )
-    if backoff_wait(delay, generation):
+    if backoff_wait(delay, generation, abort=request_aborted):
+        if request_aborted():
+            raise RequestAborted("Subagent cancelled during provider retry") from e
         logger.warning("Retry backoff aborted, re-raising original error")
         raise e
 
@@ -1347,9 +1358,19 @@ def retry_on_openai_error(
             attempt = 0
             affordable_retried = False
             while attempt < attempts:
+                # A thread-mode cancel must not start another request after the
+                # in-flight one was aborted, including during retry backoff.
+                if request_aborted():
+                    raise RequestAborted("Subagent cancelled before provider request")
                 try:
                     return func(*args, **kwargs)
+                except RequestAborted:
+                    raise
                 except Exception as e:
+                    if request_aborted():
+                        raise RequestAborted(
+                            "Subagent cancelled during provider request"
+                        ) from e
                     if _retry_at_affordable_size(e, kwargs, affordable_retried):
                         affordable_retried = True
                         continue
@@ -1494,6 +1515,46 @@ def _max_tokens_param_name(provider: Provider, api_model: str) -> str:
     return "max_tokens"
 
 
+def _sdk_client(client: Any) -> Any:
+    """The real SDK client, materializing a lazy proxy without copying it."""
+    if isinstance(client, _LazyClient):
+        return client._materialize()
+    return client
+
+
+@contextmanager
+def _cancellable_caller(send_client: Any, shared_client: Any) -> Iterator[Any]:
+    """Yield the client for one non-streaming send.
+
+    ``http_client`` is the shared provider client's HTTP client. The helper
+    owns the replace-or-keep decision: an SDK default wrapper is rebuilt in
+    that SDK's client class, and a user-supplied client is not replaced.
+    Timeout and redirects come from the client that will send, so a bounded
+    deadline and redirect policy are kept. SDK retries are pinned off on the
+    private send so a socket abort is not replayed inside the SDK.
+    """
+    sdk = _sdk_client(send_client)
+    http = getattr(sdk, "_client", None)
+    follow = getattr(http, "follow_redirects", True)
+    follow_redirects = follow if isinstance(follow, bool) else True
+    timeout = getattr(sdk, "timeout", None)
+    if (
+        timeout is None
+        or isinstance(timeout, bool)
+        or type(timeout).__name__ == "NotGiven"
+    ):
+        timeout = None
+    with owned_provider_client(
+        timeout,
+        follow_redirects=follow_redirects,
+        http_client=getattr(_sdk_client(shared_client), "_client", None),
+    ) as owned:
+        if owned is None:
+            yield sdk
+            return
+        yield sdk.with_options(http_client=owned, max_retries=SDK_MAX_RETRIES)
+
+
 @retry_on_openai_error()
 def chat(
     messages: list[Message],
@@ -1559,7 +1620,8 @@ def chat(
 
             reserve_request(send_client, str(provider), response_kwargs)
             reserve_recovery_request()
-            response = send_client.responses.create(**response_kwargs)
+            with _cancellable_caller(send_client, client) as caller:
+                response = caller.responses.create(**response_kwargs)
         # Match the streaming path: an incomplete response (e.g. it hit the
         # output token limit) still counts usage but is not a success.
         incomplete = _obj_get(response, "status", None) == "incomplete"
@@ -1668,18 +1730,19 @@ def chat(
             from .recovery import reserve_recovery_request
 
             reserve_recovery_request()
-            return send_client.chat.completions.with_raw_response.create(
-                model=api_model.split("@")[0],
-                messages=cast(list, messages_dicts),
-                extra_headers=extra_headers(provider, send_client),
-                extra_body=extra_body(
-                    provider,
-                    model_meta,
-                    max_tokens=max_tokens,
-                    relaxed_privacy=relaxed_privacy,
-                ),
-                **optional_kwargs,
-            )
+            with _cancellable_caller(send_client, client) as caller:
+                return caller.chat.completions.with_raw_response.create(
+                    model=api_model.split("@")[0],
+                    messages=cast(list, messages_dicts),
+                    extra_headers=extra_headers(provider, caller),
+                    extra_body=extra_body(
+                        provider,
+                        model_meta,
+                        max_tokens=max_tokens,
+                        relaxed_privacy=relaxed_privacy,
+                    ),
+                    **optional_kwargs,
+                )
 
     # Strict request bounds reject relaxed routing, so the memo must not apply
     # to them: a bounded selector call may still succeed strict even when a
@@ -1692,7 +1755,11 @@ def chat(
     _used_relaxed_fallback = False
     try:
         raw_response = _chat_create(relaxed_privacy=_start_relaxed)
+    except RequestAborted:
+        raise
     except Exception as _e:
+        if request_aborted():
+            raise RequestAborted("Subagent cancelled during provider request") from _e
         if (
             not _start_relaxed
             and not strict_request_bounds_active()
@@ -3640,6 +3707,13 @@ def _get_openai_compatible_models(
         return []
 
 
+def _positive_int(value: object) -> int | None:
+    """Listings are untrusted: accept only a positive int (bool is an int subclass)."""
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
 def _openai_compatible_model_to_modelmeta(
     model_data: dict, provider_name: str
 ) -> ModelMeta:
@@ -3647,7 +3721,7 @@ def _openai_compatible_model_to_modelmeta(
 
     model_id = model_data.get("id") or model_data.get("name") or "unknown"
 
-    context = model_data.get("context_length") or 128_000
+    context = _positive_int(model_data.get("context_length")) or 128_000
 
     # Use CustomProvider for non-builtin providers, "local" for local provider
     provider: Provider
@@ -3667,7 +3741,7 @@ def _openai_compatible_model_to_modelmeta(
         input_side = modality.split("->")[0] if "->" in modality else ""
         supports_vision = "image" in input_side
 
-    max_output = model_data.get("max_completion_tokens")
+    max_output = _positive_int(model_data.get("max_completion_tokens"))
 
     return ModelMeta(
         provider=provider,
@@ -3743,9 +3817,11 @@ def openrouter_model_to_modelmeta(
     return ModelMeta(
         provider="openrouter",
         model=model_id,
-        context=model_data.get("context_length") or 128_000,
-        max_output=model_data.get("max_completion_tokens")
-        or (model_data.get("top_provider") or {}).get("max_completion_tokens"),
+        context=_positive_int(model_data.get("context_length")) or 128_000,
+        max_output=_positive_int(model_data.get("max_completion_tokens"))
+        or _positive_int(
+            (model_data.get("top_provider") or {}).get("max_completion_tokens")
+        ),
         supports_streaming=True,  # Most OpenRouter models support streaming
         supports_vision=vision,
         supports_reasoning="reasoning" in parameters

@@ -11,6 +11,7 @@ from pathlib import Path
 import flask
 from flask_compress import Compress
 from flask_cors import CORS
+from werkzeug.security import safe_join
 
 from ..config.trust import disable_prompts
 
@@ -183,6 +184,11 @@ def create_app(
 
     static_folder = _resolve_static_folder(webui_dir)
     app = flask.Flask(__name__, static_folder=static_folder)
+
+    # The deprecated ?token= fallback must not reach the access log.
+    from ..util.url_redaction import install_werkzeug_token_redaction
+
+    install_werkzeug_token_redaction()
     app.config["MAX_CONTENT_LENGTH"] = MAX_REQUEST_BYTES
     json_cap = max_json_request_bytes()
 
@@ -225,6 +231,13 @@ def create_app(
     # "no tools"; ``None`` means unrestricted.
     if tool_allowlist is not None:
         app.config["SERVER_TOOL_ALLOWLIST"] = list(tool_allowlist)
+    # Step threads have no app context. Always refresh, so a later create_app()
+    # in the same process doesn't inherit a previous app's allowlist.
+    from .session_models import SessionManager
+
+    SessionManager.set_server_tool_allowlist(
+        None if tool_allowlist is None else list(tool_allowlist)
+    )
 
     # Capture the server's default model from the startup context
     # This is needed because ContextVar doesn't propagate across request contexts
@@ -418,8 +431,11 @@ def create_app(
                     content_type="application/json",
                 )
             assert static_folder is not None  # guarded by webui_available
-            asset = static_folder / path
-            if asset.is_file():
+            # safe_join refuses ``..`` and absolute segments: this route is
+            # unauthenticated, so the status must not reveal files outside the
+            # web UI directory.
+            asset = safe_join(str(static_folder), path)
+            if asset is not None and Path(asset).is_file():
                 return app.send_static_file(path)
             return app.send_static_file("index.html")
 

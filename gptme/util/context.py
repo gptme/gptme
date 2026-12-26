@@ -36,7 +36,7 @@ from .gh import (
     parse_github_url,
     transform_github_url,
 )
-from .git_cmd import git_inspect_cmd
+from .git_cmd import git_inspect_cmd, git_inspect_env
 from .uri import URI
 
 logger = logging.getLogger(__name__)
@@ -517,6 +517,7 @@ def git_branch() -> str | None:
                 text=True,
                 check=True,
                 timeout=10,
+                env=git_inspect_env(),
             )
             return branch.stdout.strip()
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
@@ -573,22 +574,19 @@ def git_status() -> str | None:
     """Get git status if in a repository."""
     try:
         git_status = subprocess.run(
-            [*git_inspect_cmd(), "status"],
+            [*git_inspect_cmd("."), "status", "--ignore-submodules=dirty"],
             capture_output=True,
             text=True,
             check=True,
             timeout=10,
+            env=git_inspect_env(),
         )
         logger.debug("Including git status in context")
         output = git_status.stdout
         if len(output) > 10000:
             output = output[:10000] + "\n... (truncated)"
         return md_codeblock("git status", output)
-    except (
-        subprocess.CalledProcessError,
-        subprocess.TimeoutExpired,
-        FileNotFoundError,
-    ):
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
         logger.debug("Not in a git repository or git not available")
     return None
 
@@ -658,14 +656,21 @@ def get_changed_files() -> list[Path]:
     """Returns a list of changed files based on git diff."""
     try:
         p = subprocess.run(
-            [*git_inspect_cmd(), "diff", "--name-only", "HEAD"],
+            [
+                *git_inspect_cmd("."),
+                "diff",
+                "--name-only",
+                "--ignore-submodules=dirty",
+                "HEAD",
+            ],
             capture_output=True,
             text=True,
             check=True,
             timeout=10,
+            env=git_inspect_env(),
         )
         return [Path(f) for f in p.stdout.splitlines()]
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
         logger.debug(f"Error getting git diff files: {e}")
         return []
 
@@ -1437,6 +1442,7 @@ def _dir_to_listing(
             errors="replace",
             timeout=5,
             check=False,
+            env=git_inspect_env(),
         )
         if result.returncode == 0:
             git_entries = sorted(line for line in result.stdout.split("\n") if line)

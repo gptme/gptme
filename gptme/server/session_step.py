@@ -1598,7 +1598,7 @@ async def _acp_step(
         )
         prepare_execution_environment(
             workspace=workspace,
-            tools=chat_config.tools,
+            tools=SessionManager.clamp_to_server_tools(chat_config.tools),
             chat_config=chat_config,
             server=True,
         )
@@ -2091,7 +2091,7 @@ def step(
     effective_top_p = top_p if top_p is not None else chat_config.top_p
     prepare_execution_environment(
         workspace=workspace,
-        tools=chat_config.tools,
+        tools=SessionManager.clamp_to_server_tools(chat_config.tools),
         chat_config=chat_config,
         server=True,
     )
@@ -3247,9 +3247,15 @@ def start_tool_execution(
         continuation_seq: int | None = None
         try:
             # Prepare execution environment (config, tools, hooks, .env)
+            # Unrestricted servers keep loading every tool here; a restricted
+            # one never loads a tool outside its --tools allowlist.
             prepare_execution_environment(
                 workspace=chat_config.workspace,
-                tools=None,
+                tools=(
+                    SessionManager.clamp_to_server_tools(chat_config.tools)
+                    if SessionManager.restricts_tools()
+                    else None
+                ),
                 chat_config=chat_config,
                 server=True,
             )

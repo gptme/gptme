@@ -37,7 +37,7 @@ from gptme.tools.precommit import (
     tool,
     use_checks,
 )
-from gptme.util.git_cmd import GIT_CMD
+from gptme.util.git_cmd import GIT_CMD, git_inspect_env
 
 # ── Helpers ───────────────────────────────────────────────────────────────
 
@@ -338,6 +338,14 @@ class TestResolveCheckConfig:
 class TestGetModifiedFiles:
     """Tests for _get_modified_files — NUL-delimited git path parsing."""
 
+    @pytest.fixture(autouse=True)
+    def _inspect_prefix(self):
+        """Keep the filter lookup out of the mocked subprocess calls."""
+        with patch(
+            "gptme.tools.precommit.git_inspect_cmd", return_value=["inspect"]
+        ) as inspect:
+            yield inspect
+
     @patch("subprocess.run")
     def test_returns_modified_and_untracked(
         self, mock_run: MagicMock, tmp_path: Path
@@ -356,16 +364,18 @@ class TestGetModifiedFiles:
             "new_file.py",
             "staged.py",
         ]
+        submodules = "--ignore-submodules=dirty"
         assert [call.args[0] for call in mock_run.call_args_list] == [
-            [GIT_CMD, "diff", "--name-only", "-z"],
-            [GIT_CMD, "diff", "--cached", "--name-only", "-z"],
-            [GIT_CMD, "ls-files", "--others", "--exclude-standard", "-z"],
+            ["inspect", "diff", "--name-only", "-z", submodules],
+            ["inspect", "diff", "--cached", "--name-only", "-z", submodules],
+            ["inspect", "ls-files", "--others", "--exclude-standard", "-z"],
         ]
         for call in mock_run.call_args_list:
             assert call.kwargs == {
                 "cwd": tmp_path,
                 "capture_output": True,
                 "check": False,
+                "env": git_inspect_env(),
                 "timeout": 10,
             }
 

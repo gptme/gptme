@@ -53,7 +53,7 @@ from ..message import Message
 from ..util.context import md_codeblock
 from ..util.file_write import write_text_preserving_original
 from ..util.git_cmd import GIT_CMD
-from ..util.workspace import resolve_in_workspace
+from ..util.workspace import check_not_conversation_config, resolve_in_workspace
 from ._hashline_snapshot import lookup_snapshot, store_snapshot
 from .base import (
     Parameter,
@@ -1145,6 +1145,11 @@ def execute_hashline_edit(
 
     # Resolve and read the actual file
     resolved = resolve_in_workspace(path)
+    try:
+        check_not_conversation_config(resolved)
+    except ValueError as e:
+        yield Message("system", f"hashline_edit: {e}")
+        return
     if not resolved.exists():
         yield Message("system", f"hashline_edit: file not found: {resolved}")
         return

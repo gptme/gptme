@@ -46,6 +46,8 @@ _SECRET_HOME_DIRS: tuple[str, ...] = (
     "~/.config/hub",
     "~/.cargo/credentials.toml",
     "~/.cargo/credentials",
+    # Agent login tokens: only the file, the directory also holds settings.
+    "~/.grok/auth.json",
     "~/.config/gptme/config.toml",
     "~/.config/gptme/config.local.toml",
     "~/.config/gptme",
