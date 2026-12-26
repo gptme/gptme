@@ -39,6 +39,7 @@ def child_runner(monkeypatch):
             context_mode="full",
             context_include=None,
             workspace=workspace,
+            parent_allow_hosts=None,
         )
 
     return run

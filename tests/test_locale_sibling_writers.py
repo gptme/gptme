@@ -38,7 +38,7 @@ CASES = {
         def popen(*a, **k):
             piped.append(Path(k["stdin"].name).read_bytes())
         with patch("gptme.tools.subagent.execution.subprocess.Popen", side_effect=popen):
-            _run_subagent_subprocess("{TXT}", lg, None, ws)
+            _run_subagent_subprocess("{TXT}", lg, None, ws, parent_allow_hosts=None)
         # the child decodes stdin as UTF-8 (cli.main._read_stdin)
         assert piped and piped[0].decode("utf-8").startswith("{TXT}")
     """,

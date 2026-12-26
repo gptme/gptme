@@ -73,6 +73,7 @@ def _run_child(
                 fork_messages=fork_messages,
                 parent_tool_allowlist=allowlist,
                 fork_tool_schema=schema,
+                parent_allow_hosts=None,
                 **kwargs,
             )
         except BaseException as e:

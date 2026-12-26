@@ -139,7 +139,12 @@ def test_launcher_rejects_busy_lease_without_starting_child(
         try:
             with pytest.raises(BlockingIOError):
                 execution._run_subagent_subprocess(
-                    "continue", tmp_path, None, tmp_path, resume=True
+                    "continue",
+                    tmp_path,
+                    None,
+                    tmp_path,
+                    resume=True,
+                    parent_allow_hosts=None,
                 )
             assert not list(tmp_path.glob("gptme-prompt-*.txt"))
         finally:
@@ -170,7 +175,7 @@ def test_real_launcher_hands_lease_to_child(
 
     monkeypatch.setattr(execution.subprocess, "Popen", launch_stub)
     proc = execution._run_subagent_subprocess(
-        "continue", tmp_path, None, tmp_path, resume=True
+        "continue", tmp_path, None, tmp_path, resume=True, parent_allow_hosts=None
     )
     try:
         deadline = time.monotonic() + 5
@@ -206,7 +211,7 @@ def test_launcher_failure_releases_lease_and_prompt(
     monkeypatch.setattr(execution.subprocess, "Popen", fail_launch)
     with pytest.raises(OSError, match="launch failed"):
         execution._run_subagent_subprocess(
-            "continue", tmp_path, None, tmp_path, resume=True
+            "continue", tmp_path, None, tmp_path, resume=True, parent_allow_hosts=None
         )
     assert not _make_sa(tmp_path).is_running()
     assert not list(tmp_path.glob("gptme-prompt-*.txt"))
