@@ -835,7 +835,7 @@ helping the assistant understand context across conversation boundaries.</p>
 </dd>
 </dl>
 <p>Example output (interactive=True, model=’claude-sonnet-5-5’):</p>
-<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.40.2+44a1c230f, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
+<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.40.2+3e9a3dcee, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
 You are designed to help users with programming tasks, such as writing code, debugging, and learning new concepts.
 You can run code, execute terminal commands, and access the filesystem on the local machine.
 You will help the user with writing code, either from scratch or in existing projects.
@@ -879,7 +879,7 @@ If you could only check helper functions, simulate state by hand, or skip a step
 When a code block contains other fenced code blocks (Markdown with code examples, or a file you save or write that has them), fence the outer block with more backticks than any fence inside it: ````markdown around content with ``` blocks, and ````` around content with ```` blocks.
 </pre></div>
 </div>
-<p>Tokens: 816</p>
+<p>Tokens: 817</p>
 </dd></dl>
 
 <dl class="py function">
@@ -948,7 +948,7 @@ providers receive structured JSON tool schemas and text-format examples
 <p>For text-based formats (markdown/xml), examples are kept because they serve
 as syntax documentation in the system prompt.</p>
 </div></blockquote>
-<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x7f2b0f103060&gt;, tool_format=’markdown’):</p>
+<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x7fc6e5f839c0&gt;, tool_format=’markdown’):</p>
 <div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span><span class="gh"># Tools Overview</span>
 
 <span class="gu">## append</span>
@@ -2229,29 +2229,15 @@ The following Python functions are available:
 
 <span class="gu">## read</span>
 
-<span class="gs">**Description:**</span> Read the content of one or more files, or list directory contents
+<span class="gs">**Description:**</span> Read files or list directories
 
-<span class="gs">**Instructions:**</span> Read the content of one or more files, or list the contents of a directory.
-Paths can be relative or absolute.
-For files, output includes line numbers for easy reference.
-PDF, Word, Excel and PowerPoint files are read as their extracted text (by page, sheet or slide).
-For directories, output shows a flat listing of immediate files and subdirectories.
+<span class="gs">**Instructions:**</span> Read current file contents with line numbers, or list immediate directory entries.
+Paths may be relative or absolute. PDF, Word, Excel and PowerPoint files are read as
+their extracted text (by page, sheet or slide). For files over 1 MiB, supply start_line/end_line
+and paginate from the next unseen line. Large-file ranges cannot support
+hashline_edit; use patch or save instead.
 
-<span class="gu">### When to use read</span>
-
-Reading a file directly gives you its exact, current content with line numbers —
-eliminating guesswork from memory, file names, or comments. Prefer <span class="sb">`read`</span> over
-those shortcuts when the file itself is the source of truth.
-
-To read multiple files in a single call, put one path per line in the code block.
-Lines beginning with '#' are treated as comments and skipped.
-The line-range parameters (start_line, end_line) only apply when reading a single file.
-For files over 1 MiB, always supply start_line and end_line to read a section at a
-time; advance start_line to the next line after the shown range to paginate through
-the file. hashline_edit is not available for large-file ranged reads; use the save
-or patch tool to edit large files.
-
-Use a code block with the language tag: <span class="sb">`read &lt;path&gt;`</span> to read a file. For multiple files, place one path per line inside the code block.
+Use a code block with the language tag: <span class="sb">`read &lt;path&gt;`</span> to read a file. For multiple files, place one path per line inside the code block; blank lines and # comments are skipped. Line ranges apply to single files only.
 
 <span class="gu">### Examples</span>
 
@@ -3096,7 +3082,7 @@ Use vision when you have a local image file (screenshot, photo, diagram, chart,
 or plot) that needs visual inspection or analysis. Prefer vision over guessing
 from filenames — pass the actual pixels to the model.
 
-Do <span class="gs">**not**</span> use vision for images at a URL — fetch with <span class="sb">`read`</span> or visit with <span class="sb">`browser`</span> instead.
+Do <span class="gs">**not**</span> use vision for images at a URL — visit with <span class="sb">`browser`</span> instead.
 Do <span class="gs">**not**</span> use vision to take a new screenshot — use the <span class="sb">`screenshot`</span> tool, then pass the path to vision.
 
 Use the <span class="sb">`view_image`</span> Python function with <span class="sb">`ipython`</span> tool to view an image file.
@@ -3184,7 +3170,7 @@ state or Python libraries.
 <span class="ge">*End of Tools List.*</span>
 </pre></div>
 </div>
-<p>Tokens: 22148</p>
+<p>Tokens: 21982</p>
 </dd></dl>
 
 <dl class="py function">

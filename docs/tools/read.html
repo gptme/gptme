@@ -11,10 +11,10 @@
 <meta property="og:type" content="website" />
 <meta property="og:url" content="https://gptme.org/docs/tools/read.html" />
 <meta property="og:site_name" content="gptme" />
-<meta property="og:description" content="Read the contents of one or more files, or list the contents of a directory. Provides a sandboxed file reading capability that works without shell access. Useful for restricted tool sets (e.g.,--to..." />
+<meta property="og:description" content="Loaded by default. Use-t=-read to exclude it. Explicit tool lists and previously saved tool lists that omit read remain unchanged; add it with-t +read when needed by an explorer subagent. read neve..." />
 <meta property="og:image" content="https://gptme.org/media/logo.png" />
 <meta property="og:image:alt" content="gptme logo" />
-<meta name="description" content="Read the contents of one or more files, or list the contents of a directory. Provides a sandboxed file reading capability that works without shell access. Useful for restricted tool sets (e.g.,--to..." />
+<meta name="description" content="Loaded by default. Use-t=-read to exclude it. Explicit tool lists and previously saved tool lists that omit read remain unchanged; add it with-t +read when needed by an explorer subagent. read neve..." />
 
     <title>Read &#8212; gptme</title>
 
@@ -623,31 +623,23 @@
                   
   <section id="read">
 <h1>Read<a class="headerlink" href="#read" title="Link to this heading">#</a></h1>
+<p>Loaded by default. Use <code class="docutils literal notranslate"><span class="pre">-t=-read</span></code> to exclude it. Explicit tool lists and
+previously saved tool lists that omit <code class="docutils literal notranslate"><span class="pre">read</span></code> remain unchanged; add it with
+<code class="docutils literal notranslate"><span class="pre">-t</span> <span class="pre">+read</span></code> when needed by an explorer subagent.</p>
+<p><code class="docutils literal notranslate"><span class="pre">read</span></code> never asks for confirmation, so the guardrail denies reads of secret
+paths (<code class="docutils literal notranslate"><span class="pre">~/.ssh</span></code>, <code class="docutils literal notranslate"><span class="pre">.env</span></code>, <code class="docutils literal notranslate"><span class="pre">*.pem</span></code> and similar) even in the default
+<code class="docutils literal notranslate"><span class="pre">GPTME_GUARDRAILS=shadow</span></code> mode. Set <code class="docutils literal notranslate"><span class="pre">GPTME_GUARDRAILS=off</span></code> to opt out.</p>
 <p>Read the contents of one or more files, or list the contents of a directory.</p>
 <p>Provides a sandboxed file reading capability that works without shell access.
 Useful for restricted tool sets (e.g., <code class="docutils literal notranslate"><span class="pre">--tools</span> <span class="pre">read,patch,save</span></code>).</p>
 <p>Multiple paths can be passed in the code block (one per line) to read several
 files in a single tool call, reducing roundtrips when exploring a codebase.</p>
 <p class="rubric">Instructions</p>
-<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>Read the content of one or more files, or list the contents of a directory.
-Paths can be relative or absolute.
-For files, output includes line numbers for easy reference.
-PDF, Word, Excel and PowerPoint files are read as their extracted text (by page, sheet or slide).
-For directories, output shows a flat listing of immediate files and subdirectories.
-
-<span class="gu">### When to use read</span>
-
-Reading a file directly gives you its exact, current content with line numbers —
-eliminating guesswork from memory, file names, or comments. Prefer <span class="sb">`read`</span> over
-those shortcuts when the file itself is the source of truth.
-
-To read multiple files in a single call, put one path per line in the code block.
-Lines beginning with '#' are treated as comments and skipped.
-The line-range parameters (start_line, end_line) only apply when reading a single file.
-For files over 1 MiB, always supply start_line and end_line to read a section at a
-time; advance start_line to the next line after the shown range to paginate through
-the file. hashline_edit is not available for large-file ranged reads; use the save
-or patch tool to edit large files.
+<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>Read current file contents with line numbers, or list immediate directory entries.
+Paths may be relative or absolute. PDF, Word, Excel and PowerPoint files are read as
+their extracted text (by page, sheet or slide). For files over 1 MiB, supply start_line/end_line
+and paginate from the next unseen line. Large-file ranges cannot support
+hashline_edit; use patch or save instead.
 </pre></div>
 </div>
 <p class="rubric">Examples</p>

@@ -964,8 +964,7 @@ Keep a heading or lead-in inside the block that needs it: a heading outside
 the block is left dangling when no branch is taken.</p>
 <p><strong>Companion tools</strong> are declared with <code class="docutils literal notranslate"><span class="pre">requires_tools</span></code> on the <code class="docutils literal notranslate"><span class="pre">ToolSpec</span></code>.
 Enabling <code class="docutils literal notranslate"><span class="pre">hashline_edit</span></code> loads <code class="docutils literal notranslate"><span class="pre">read</span></code> as well (its edits are anchored to
-<code class="docutils literal notranslate"><span class="pre">read</span></code>’s snapshot tags), even though <code class="docutils literal notranslate"><span class="pre">read</span></code> is disabled by default on its
-own. A startup allowlist must include every required companion; otherwise
+<code class="docutils literal notranslate"><span class="pre">read</span></code>’s snapshot tags). A startup allowlist must include every required companion; otherwise
 initialization fails rather than widening the configured capability boundary.
 An explicit <code class="docutils literal notranslate"><span class="pre">/tools</span> <span class="pre">load</span></code> user action may load the requested tool and its
 companions together:</p>
