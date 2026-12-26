@@ -3241,46 +3241,50 @@ def _create_conversation(
 # The `client_id`s of the last messages saved, with the time each was saved at, so
 # that one sent again because its answer got lost or came late isn't saved twice.
 # Oldest first. A message since deleted or cut away no longer counts as saved. A
-# command leaves no message in the log, so its id has no time and always counts.
-_saved_client_ids: dict[tuple[str, str, str], datetime | None] = {}
+# command leaves no message in the log, so its id has no time and always counts. Once
+# it has run, its answer is kept instead: it says whether the model has to reply.
+_saved_client_ids: dict[tuple[str, str, str], datetime | dict | None] = {}
 _saved_client_ids_lock = threading.Lock()
 
 
 def _remember_client_id(
-    conversation_id: str, client_id: str | None, branch: str, msg: Message | None
+    conversation_id: str,
+    client_id: str | None,
+    branch: str,
+    saved: datetime | dict | None,
 ) -> None:
     if client_id is None:
         return
     with _saved_client_ids_lock:
-        _saved_client_ids[conversation_id, branch, client_id] = (
-            msg.timestamp if msg else None
-        )
+        _saved_client_ids[conversation_id, branch, client_id] = saved
         if len(_saved_client_ids) > 1000:
             del _saved_client_ids[next(iter(_saved_client_ids))]
 
 
-def _client_id_still_saved(
+def _answer_if_still_saved(
     logdir: Path, conversation_id: str, client_id: str, branch: str
-) -> bool:
-    """Whether the message sent with this id is still in the conversation."""
+) -> dict | None:
+    """The answer for a message that is sent again; None if it isn't saved (any more)."""
     key = (conversation_id, branch, client_id)
     with _saved_client_ids_lock:
         if key not in _saved_client_ids:
-            return False
+            return None
         saved_at = _saved_client_ids[key]
+    if isinstance(saved_at, dict):
+        return saved_at
     if saved_at is None:
-        return True
+        return {"status": "ok"}
     try:
         log = LogManager.load(logdir, branch=branch)
     except Exception:
         # Let the normal path report what is wrong with the conversation.
-        return False
+        return None
     # The full history: compaction hides a message without deleting it.
     if any(m.timestamp == saved_at for m in log.full_log.messages):
-        return True
+        return {"status": "ok"}
     with _saved_client_ids_lock:
         _saved_client_ids.pop(key, None)
-    return False
+    return None
 
 
 @v2_api.route("/api/v2/conversations/<string:conversation_id>", methods=["POST"])
@@ -3376,10 +3380,10 @@ def api_conversation_post(conversation_id: str):
                 404,
             )
 
-        if client_id and _client_id_still_saved(
-            logdir, conversation_id, client_id, branch
+        if client_id and (
+            answer := _answer_if_still_saved(logdir, conversation_id, client_id, branch)
         ):
-            return flask.jsonify({"status": "ok"})
+            return flask.jsonify(answer)
 
         # Current-epoch tools only: the WebUI posts the next message before
         # /step, so a tool revoked by /interrupt must not block it.
@@ -3477,7 +3481,7 @@ def api_conversation_post(conversation_id: str):
 
             append_steer_prompts(logdir, _append_steered, branch=log.current_branch)
             msg = log.append(msg)
-            _remember_client_id(conversation_id, client_id, branch, msg)
+            _remember_client_id(conversation_id, client_id, branch, msg.timestamp)
 
             # Notify all sessions that a new message was added
             SessionManager.add_event(
@@ -3572,23 +3576,23 @@ def api_conversation_post(conversation_id: str):
             )
         from ..chat import _should_prompt_for_input  # fmt: skip
 
-        return flask.jsonify(
-            {
-                "status": "ok",
-                "command": True,
-                "responses": len(responses),
-                # Clients call /step only if the command left something for the
-                # model to answer. The terminal's decision is not enough alone:
-                # /commit and /pre-commit remove their own line, so their work
-                # may be in a log with no user message left.
-                "awaiting_reply": not _should_prompt_for_input(log.log)
-                or bool(
-                    responses
-                    and responses[-1].role == "system"
-                    and not (responses[-1].metadata or {}).get("command_output")
-                ),
-            }
-        )
+        answer = {
+            "status": "ok",
+            "command": True,
+            "responses": len(responses),
+            # Clients call /step only if the command left something for the
+            # model to answer. The terminal's decision is not enough alone:
+            # /commit and /pre-commit remove their own line, so their work
+            # may be in a log with no user message left.
+            "awaiting_reply": not _should_prompt_for_input(log.log)
+            or bool(
+                responses
+                and responses[-1].role == "system"
+                and not (responses[-1].metadata or {}).get("command_output")
+            ),
+        }
+        _remember_client_id(conversation_id, client_id, branch, answer)
+        return flask.jsonify(answer)
     finally:
         command_log_lock.close()
         SessionManager.finish_command(conversation_id)

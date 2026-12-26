@@ -9183,6 +9183,18 @@ def test_v2_message_sent_again_is_saved_once(client: FlaskClient, content: str):
     assert post("b") == ["b"]  # the same words, but another message
 
 
+def test_v2_command_sent_again_gets_the_same_answer(client: FlaskClient):
+    """Without ``awaiting_reply`` the client asks the model for a reply to it."""
+    conv_id = create_conversation(client)["conversation_id"]
+    body = {"role": "user", "content": "/tokens", "client_id": "lost-answer"}
+    first, again = (
+        client.post(f"/api/v2/conversations/{conv_id}", json=body).get_json()
+        for _ in range(2)
+    )
+    assert first["awaiting_reply"] is False
+    assert again == first
+
+
 def test_v2_message_sent_again_after_it_was_deleted_is_saved_again(
     client: FlaskClient,
 ):
