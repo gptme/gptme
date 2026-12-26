@@ -492,6 +492,8 @@ def run_full_precommit_checks(
     try:
         from ..util import file_history
 
+        # Accepted trade-off: a file the user saves while the hooks run is
+        # indistinguishable from a formatter write, so it is adopted as gptme's.
         unmodified = file_history.unmodified_in_current_turn()
         # Run pre-commit checks only on modified files (not --all-files)
         success, failed_check_message = run_precommit_checks(all_files=False)

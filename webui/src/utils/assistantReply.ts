@@ -11,9 +11,12 @@ export function hasAssistantReplyAfter(
   continuationLen = 0
 ): boolean {
   if (index < 0) return false;
-  for (const m of log.slice(index + 1 + continuationLen)) {
-    if (m.role === 'user') return false;
-    if (m.role === 'assistant') return true;
+  // The recorded continuation can be stale after history edits, so it never
+  // hides a later prompt: rows inside it only skip the assistant check.
+  const rows = log.slice(index + 1);
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i].role === 'user') return false;
+    if (i >= continuationLen && rows[i].role === 'assistant') return true;
   }
   return false;
 }

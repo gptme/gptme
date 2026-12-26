@@ -759,6 +759,29 @@ describe('mergeReconnectSnapshot', () => {
       });
     });
 
+    it('does not let a stale continuation skip past a later prompt', () => {
+      const staleStep: Message = {
+        ...lostStep,
+        _retry: {
+          ...lostStep._retry!,
+          continuation: [
+            { role: 'system', content: 'Error: gone', timestamp: '2026-11-24T10:00:06Z' },
+          ],
+        },
+      };
+      const laterPrompt: Message = {
+        role: 'user',
+        content: 'second',
+        timestamp: '2026-11-24T10:00:07.000Z',
+      };
+      const { log } = mergeReconnectSnapshot(
+        [user, staleStep],
+        [user, savedPrompt, laterPrompt, laterReply],
+        opts
+      );
+      expect(log[1]).toMatchObject({ _status: 'failed' });
+    });
+
     it('keeps a real mid-turn error even when an assistant reply follows', () => {
       const { log } = mergeReconnectSnapshot(
         [user, midTurnError],

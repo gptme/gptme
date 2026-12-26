@@ -1435,7 +1435,7 @@ export function useConversation(conversationId: string, serverId?: string) {
       if (!messageSent) setRetryState(rejected ? 'rejected' : 'unknown');
       else if (!rejected) {
         if (!retryWithheld && isStepAlreadyAnswered(conversationId, userMessage)) return;
-        setRetryState('saved', true);
+        setRetryState('saved', retryWithheld ? undefined : true);
       }
       const { title, description } = getApiErrorPresentation(error, {
         fallbackTitle: 'Failed to send',
