@@ -89,7 +89,8 @@ def test_unbuffered_python_module_pytest_is_masked() -> None:
 
 
 def test_keyword_compound_publication_is_refused() -> None:
-    assert guard.evaluate("if true; then git push; fi | pytest") == UNSUPPORTED
+    command = "if true; then pytest; fi | tail; git push"
+    assert guard.evaluate(command) == UNSUPPORTED
 
 
 def test_backgrounded_pipefail_is_not_parent_state() -> None:
@@ -334,9 +335,22 @@ def test_allows(command: str) -> None:
         "sh -c 'pytest | tail && git push'",
         "eval 'pytest | tail' && git push",
         "pytest | tail && bash -c 'git push'",
-        "grep -rn eval src | head -5 && git commit -m x",
-        "pip list | grep bash; git push",
-        "ls | grep sh && git push",
+        "(cd web && npx vitest run 2>&1 | tail -5); git add a && git commit -m x",
+        "(pytest -q; ruff check .) 2>&1 | tail -3; git push",
+        "if [ -f x ]; then make test; fi | tail -3; git push",
+        "while ! git push; do pytest | tail -1; done",
+        'git commit -m "$(pytest | tail -1)"',
+        "D=$(pwd); .venv/bin/python -m pytest | tail -1; git push",
+        "D=$(pwd); find . -name 'test_*' -exec pytest {} + | tail; git push",
+        "D=$(pwd); npm --prefix web run test:unit | tail; git push",
+        # pipefail alone does not stop what follows a `;`.
+        "set -o pipefail; (pytest | tail -1); git push",
+        "set -euo pipefail; set +e; (pytest | tail -1); git push",
+        "D=$(pwd); set -euo pipefail; pytest | tail -1 && echo ok; git push",
+        # An unknown check in plain syntax, next to a keyword that changes nothing.
+        "./run-tests | tail -1; git push; [[ -f x ]] && echo y",
+        "time ls; ./run-tests | tail -1; git push",
+        "set -euo pipefail; if pytest | tail; then echo ok; fi; git push",
         "trap 'set +o pipefail' DEBUG; set -o pipefail; pytest | cat && git push",
         "set -o pipefail; time set +o pipefail; pytest | cat && git push",
     ],
@@ -360,6 +374,43 @@ def test_unsupported_syntax_without_a_masking_pipe_is_out_of_scope(
     command: str,
 ) -> None:
     assert guard.evaluate(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # No known check is piped, so the unread syntax hides nothing likely.
+        "ls | grep sh && git push",
+        "pip list | grep bash; git push",
+        "grep -rn eval src | head -5 && git commit -m x",
+        'B=$(git branch --show-current); git log | head -3; git push origin "$B"',
+        "for f in a b; do wc -l $f | cut -d' ' -f1; done; git push",
+        "(cd x && grep -rn pytest . | head); git push",
+        'gh pr create --title "$(cat t)" --body "run pytest" 2>&1 | tail -1',
+        "D=$(pwd); pytest -q; git log | head -1; git push",
+        "D=$(pwd); git diff --name-only | xargs ruff check && git push",
+        # A script written to a file or read by python is not this shell's code.
+        "python3 - <<'E'\nx = 'pytest | tail'\nE\nD=$(pwd); git push",
+        # Nothing is published after the check.
+        "git push; (pytest | tail -1)",
+        # The command handles the hidden status itself.
+        "pytest | tail -1; [ ${PIPESTATUS[0]} = 0 ] && git push",
+        "set -euo pipefail; (pytest | tail -1) && git push",
+        "set -o pipefail; (pytest | tail -1) && git push",
+    ],
+)
+def test_unread_syntax_is_refused_only_for_a_known_check(command: str) -> None:
+    assert guard.evaluate(command) is None
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["make ", "( ", ") | ", "$(", "`x` | ", "set -o ", "pytest $( | x; ", "a() { "],
+)
+def test_unread_syntax_is_judged_in_linear_time(unit: str) -> None:
+    start = time.perf_counter()
+    guard.evaluate(f"$(x) git status; {unit * 8000} | x; git push")
+    assert time.perf_counter() - start < 2
 
 
 def test_reasons_never_echo_the_command() -> None:

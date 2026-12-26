@@ -30,6 +30,10 @@ Rules
      - ``pytest | tail -1 && git commit``: the pipe hides a failed check from the
        ``git commit``, ``git push`` or ``gh pr create``/``merge`` after it. Run
        the check on its own, or start with ``set -o pipefail;``.
+       In shell syntax the rule cannot read (``if``, ``( ... )``, ``$(...)``), it
+       only refuses when it finds a known check such as ``pytest`` or ``npm test``
+       before a pipe and a later publication. Other unsupported commands are
+       allowed; this heuristic does not understand arbitrary shell programs.
    * - ``gh-body-quoting``
      - ``gh`` commands whose text the shell would expand, and ``gh`` commands
        using redirections, substitutions or wrappers. Use single quotes or
