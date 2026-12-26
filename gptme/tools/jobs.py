@@ -64,10 +64,13 @@ def job_wait(job_id: int, timeout: str | float | None = None) -> Message:
         timeout: Seconds, or a string such as ``"30s"``, ``"2m"`` or ``"1h"``.
             Without one, wait until the job ends.
     """
+    from .python import suspend_inprocess_session_cwd
     from .shell_background import execute_wait_command
 
     timeout_text = None if timeout is None else _timeout_text(timeout)
-    return _joined(execute_wait_command(str(int(job_id)), timeout_text))
+    # Other conversations on this server need the cell's lock to run Python.
+    with suspend_inprocess_session_cwd():
+        return _joined(execute_wait_command(str(int(job_id)), timeout_text))
 
 
 def job_stop(job_id: int) -> Message:

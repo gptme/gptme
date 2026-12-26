@@ -407,6 +407,48 @@ def test_blocking_helper_releases_cwd_lock_for_child_python(
     assert Path.cwd() == host
 
 
+def test_job_wait_does_not_block_python_in_other_conversations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While one conversation waits for a job, another one can run Python."""
+    from gptme.message import Message
+    from gptme.tools import jobs, shell_background
+
+    host, waiting_ws, other_ws = (tmp_path / n for n in ("host", "waiting", "other"))
+    for path in (host, waiting_ws, other_ws):
+        path.mkdir()
+    monkeypatch.chdir(host)
+    waiting = threading.Event()
+    other_done = threading.Event()
+    done_during_wait: list[bool] = []
+
+    def wait_for_job(job_id: str, timeout: str | None) -> Iterator[Message]:
+        waiting.set()
+        done_during_wait.append(other_done.wait(timeout=5))
+        yield Message("system", "job finished")
+
+    monkeypatch.setattr(shell_background, "execute_wait_command", wait_for_job)
+    python_tool.register_function(jobs.job_wait, tool_name="jobs")
+
+    def other() -> None:
+        assert waiting.wait(timeout=10)
+        _in_server_session(
+            "conv-other",
+            other_ws,
+            lambda: _execute("open('other.txt', 'w').write('ok')"),
+        )
+        other_done.set()
+
+    thread = threading.Thread(target=other)
+    thread.start()
+    _in_server_session("conv-waiting", waiting_ws, lambda: _execute("job_wait(1)"))
+    thread.join(timeout=10)
+    assert not thread.is_alive()
+    assert done_during_wait == [True]
+    assert (other_ws / "other.txt").read_text() == "ok"
+    assert Path.cwd() == host
+
+
 @pytest.mark.slow
 def test_suspend_restores_the_cell_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
