@@ -163,6 +163,18 @@ describe('a steer whose answer was lost', () => {
     expect(result.current.text).toBe('');
   });
 
+  it('leaves the composer of another pane when a retry is answered', async () => {
+    steerConversation.mockRejectedValueOnce(lost).mockResolvedValue(undefined);
+    const { result } = renderComposer();
+    await act(() => result.current.submitSteer('be brief', options, steer));
+    expect(result.current.text).toBe('be brief');
+    // The same text sent again from a second pane is answered.
+    await act(async () => {
+      await steer('be brief');
+    });
+    expect(result.current.text).toBe('');
+  });
+
   it('stops waiting for a message that never got to the server', async () => {
     jest.useFakeTimers();
     try {

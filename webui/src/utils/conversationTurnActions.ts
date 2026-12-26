@@ -50,7 +50,7 @@ export class SteerUnconfirmedError extends Error {
 }
 
 /** Steers whose answer was lost, by conversation and text: the same text sent again is that message. */
-const unconfirmedSteers = new Map<string, { id: string; forget: () => void }>();
+const unconfirmedSteers = new Map<string, { id: string; forget: (delivered?: boolean) => void }>();
 const steerKey = (conversationId: string, text: string) => `${conversationId}\0${text}`;
 
 /** After this, a message with the same text is taken for a new one. */
@@ -61,7 +61,7 @@ function watchUnconfirmedSteer(
   text: string,
   id: string,
   arrived: () => boolean,
-  slotAtStart?: { forget: () => void }
+  slotAtStart?: { forget: (delivered?: boolean) => void }
 ): Promise<void> {
   const key = steerKey(conversationId, text);
   const current = unconfirmedSteers.get(key);
@@ -72,9 +72,11 @@ function watchUnconfirmedSteer(
     let dispose = () => {};
     const entry = {
       id,
-      forget: () => {
+      // `delivered`: the server answered a retry, so the original send is settled too.
+      forget: (delivered = false) => {
         clearTimeout(timer);
         dispose();
+        if (delivered) resolve();
         // A newer send of this text may hold the slot by now; leave it alone.
         if (unconfirmedSteers.get(key) === entry) {
           unconfirmedSteers.delete(key);
@@ -116,7 +118,7 @@ export function conversationTurnActions(api: IApiClient, conversationId: string)
     const before = copies();
     try {
       await api.steerConversation(conversationId, message, id);
-      earlier?.forget();
+      earlier?.forget(true);
       return true;
     } catch (error) {
       removePendingSteer(conversationId, message);
