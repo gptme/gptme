@@ -155,7 +155,7 @@ def test_shell_cancellation_kills_command(executor, tmp_path):
         try:
             os.kill(pid, 0)
             # zombie children still answer kill(0); check state
-            state = Path(f"/proc/{pid}/stat").read_text().split()[2]
+            state = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").split()[2]
             if state == "Z":
                 break
         except (ProcessLookupError, FileNotFoundError):
@@ -282,7 +282,7 @@ def test_close_session_releases_the_executor_shell(executor):
     while True:
         try:
             os.kill(pid, 0)
-            state = Path(f"/proc/{pid}/stat").read_text().split()[2]
+            state = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").split()[2]
             if state == "Z":
                 break
         except (ProcessLookupError, FileNotFoundError):
