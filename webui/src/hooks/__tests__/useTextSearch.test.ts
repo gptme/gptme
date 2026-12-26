@@ -45,6 +45,15 @@ describe('useTextSearch', () => {
     });
   });
 
+  it('lists a conversation once when it changed and was searched again', async () => {
+    searchMessages.mockResolvedValueOnce({ hits: [hit('new')], next_cursor: 'c1' });
+    searchMessages.mockResolvedValueOnce({ hits: [hit('new'), hit('old')], next_cursor: null });
+    const { result } = renderHook(() => useTextSearch('boiler'));
+    await settle();
+    await act(async () => result.current.searchOlder());
+    expect(result.current.hits.map((h) => h.id)).toEqual(['new', 'old']);
+  });
+
   it('opens a hit on its searching server even when another server has the same id', async () => {
     const previous = serverRegistry$.activeServerId.peek();
     serverRegistry$.activeServerId.set('server-a');

@@ -221,6 +221,54 @@ class TestEndpoint:
         log = client.get("/api/v2/conversations/conv").get_json()["log"]
         assert "lantern" in log[page["hits"][0]["message_index"]]["content"]
 
-    @pytest.mark.parametrize("query", ["", "q=%20", "q=a&limit=0", "q=a&cursor=x"])
+    @pytest.mark.parametrize(
+        ("changing", "expected"),
+        [
+            # Not searched yet: found although it moved above the first page.
+            (["conv-2"], ["conv-2", "conv-1", "conv-3"]),
+            # Several, more than a page holds, each once.
+            (["conv-3", "conv-2"], ["conv-3", "conv-2", "conv-1"]),
+            # Already listed: searched again, the others still follow.
+            (["conv-0"], ["conv-0", "conv-1", "conv-2", "conv-3"]),
+        ],
+    )
+    def test_conversations_that_change_between_pages_are_found(
+        self, client, logs, changing, expected
+    ):
+        for i in range(4):
+            _conv(logs, f"conv-{i}", ("user", f"the lantern {i}"), age=10 + i)
+
+        def search(cursor=None):
+            query = {"q": "lantern", "limit": 1} | (
+                {"cursor": cursor} if cursor else {}
+            )
+            page = client.get("/api/v2/search/messages", query_string=query).get_json()
+            return [hit["id"] for hit in page["hits"]], page["next_cursor"]
+
+        found, cursor = search()
+        assert found == ["conv-0"]
+        for i, name in enumerate(changing):
+            changed_at = 1_800_000_000 + i
+            os.utime(logs / name / "conversation.jsonl", (changed_at, changed_at))
+        found = []
+        for _ in range(10):
+            hits, cursor = search(cursor)
+            found += hits
+            if not cursor:
+                break
+        assert cursor is None
+        assert found == expected
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "",
+            "q=%20",
+            "q=a&limit=0",
+            "q=a&cursor=x",
+            "q=a&cursor=1|a",
+            "q=a&cursor=1|a|x",
+        ],
+    )
     def test_bad_requests(self, client, logs, query):
         assert client.get(f"/api/v2/search/messages?{query}").status_code == 400

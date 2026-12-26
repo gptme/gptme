@@ -47,7 +47,12 @@ export function useTextSearch(rawQuery: string): TextSearch {
         const page = await apiRef.current.searchMessages(query, from);
         if (request !== requestRef.current) return;
         const ownedHits = page.hits.map((hit) => ({ ...hit, serverId }));
-        setHits((previous) => (from ? [...previous, ...ownedHits] : ownedHits));
+        setHits((previous) => {
+          if (!from) return ownedHits;
+          // One that changed since the last page is searched again.
+          const listed = new Set(previous.map((hit) => hit.id));
+          return [...previous, ...ownedHits.filter((hit) => !listed.has(hit.id))];
+        });
         setCursor(page.next_cursor);
       } catch (error) {
         if (request !== requestRef.current) return;
