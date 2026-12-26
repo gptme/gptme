@@ -22,6 +22,7 @@ from gptme.server.tasks_api import (
     Task,
     TaskStatus,
     _find_git_workspace,
+    _last_tool_in,
     determine_task_status,
     is_status_progression,
     list_tasks,
@@ -769,6 +770,39 @@ class TestTaskActivity:
         config.write_text('[chat]\ntools = ["complete"]\n')
         reply["content"] = "```complete\n```"
         assert activity("user", reply, "system") == "answered"
+
+    def test_polling_discovers_the_tools_once_per_reply(
+        self, activity, tmp_path, monkeypatch, caplog
+    ):
+        """The web UI polls: a reply that stays must not cost a discovery each time."""
+        import gptme.tools as tools_mod
+
+        discover, calls = tools_mod._discover_tools, []
+
+        def counted(modules: list[str]):
+            calls.append(modules)
+            return discover(modules)
+
+        monkeypatch.setattr(tools_mod, "_discover_tools", counted)
+        logdir = tmp_path / "logs" / "task-activity-0"
+        logdir.mkdir(parents=True)
+        (logdir / "config.toml").write_text('[chat]\ntools = ["shell", "gone-tool"]\n')
+
+        def discoveries(reply: str) -> tuple[int, int]:
+            calls.clear()
+            caplog.clear()
+            row = {"role": "assistant", "content": reply}
+            assert activity("user", row) == "unanswered"
+            assert activity("user", row) == "unanswered"
+            return len(calls), caplog.text.count("gone-tool")
+
+        _last_tool_in.cache_clear()
+        found, warned = discoveries("```shell\nls\n```")
+        assert found
+        assert warned == 1
+        # Kept for this reply, asked again for another one
+        assert discoveries("```shell\nls\n```") == (0, 0)
+        assert discoveries("```shell\npwd\n```") == (found, 1)
 
     def test_a_conversation_that_fails_to_load_keeps_the_list(self, activity):
         with patch(
