@@ -434,7 +434,8 @@ def _is_logdir_state_file(path: Path, logdir: Path) -> bool:
         return False
     if not rel.parts:
         return False
-    first = rel.parts[0]
+    # Case-folded: on a case-insensitive filesystem `CONFIG.TOML` is config.toml.
+    first = rel.parts[0].casefold()
     if len(rel.parts) == 1:
         return (
             first in _LOGDIR_STATE_FILES
@@ -1082,8 +1083,14 @@ def serve_conversation_file(conversation_id: str, filepath: str):
                 # (unusual config); fall through to 404
                 pass
             # The logdir can be the workspace (no `workspace` link in it):
-            # serve its ordinary files, but never gptme's own state.
-            if _is_logdir_state_file(path, logdir):
+            # then serve its ordinary files, but never gptme's own state.
+            # With a separate workspace, only the served subtrees stay open.
+            refuse = (
+                _is_logdir_state_file
+                if workspace.resolve() == logdir.resolve()
+                else _is_internal_logdir_file
+            )
+            if refuse(path, logdir):
                 return flask.jsonify({"error": "File not found"}), 404
 
         # An attachment snapshot is stored under its attach-time suffix, which
