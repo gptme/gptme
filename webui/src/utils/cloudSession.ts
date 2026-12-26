@@ -4,39 +4,32 @@ import { invokeTauri, isTauriEnvironment } from '@/utils/tauri';
 
 export const CLOUD_SIGN_IN_ENDED = 'Your gptme.ai sign-in has ended.';
 
-/**
- * When a gptme.ai token runs out, in unix seconds; null if it doesn't say.
- * The user token is a JWT (`exp`), the event stream token `payload.signature` (`e`).
- */
-function tokenExpiry(token: string | null | undefined): number | null {
+/** When a JWT runs out, in unix seconds; null if it doesn't say. */
+function tokenExpiry(token: string | undefined): number | null {
   const parts = token?.split('.') ?? [];
-  if (parts.length !== 2 && parts.length !== 3) return null;
+  if (parts.length !== 3) return null;
   try {
-    const payload = parts[parts.length - 2].replace(/-/g, '+').replace(/_/g, '/');
-    const { exp, e } = JSON.parse(atob(payload)) as { exp?: unknown; e?: unknown };
-    const expiry = parts.length === 3 ? exp : e;
-    return typeof expiry === 'number' ? expiry : null;
+    const payload = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const { exp } = JSON.parse(atob(payload)) as { exp?: unknown };
+    return typeof exp === 'number' ? exp : null;
   } catch {
     return null;
   }
 }
 
 /**
- * Whether a request to gptme.ai that just failed did so because the sign-in ran
- * out. Only in the app: on gptme.ai the site around the chat renews the tokens.
- * Ask after a failure only, because the clock of this computer may be wrong.
+ * Whether the gptme.ai sign-in is past its end by the clock of this computer.
+ * That clock may be wrong, so it only counts once the server has refused a
+ * request (401/403). Only in the app: on gptme.ai the site around the chat
+ * renews the tokens.
  */
 export function cloudSignInExpired(client: {
   baseUrl: string;
   authHeader: string | null;
-  sseToken: string | null;
 }): boolean {
   if (!isTauriEnvironment() || !isCloudApiBaseUrl(client.baseUrl)) return false;
-  const now = Date.now() / 1000;
-  return [client.authHeader?.replace(/^Bearer /, ''), client.sseToken].some((token) => {
-    const expiry = tokenExpiry(token);
-    return expiry !== null && expiry <= now;
-  });
+  const expiry = tokenExpiry(client.authHeader?.replace(/^Bearer /, ''));
+  return expiry !== null && expiry <= Date.now() / 1000;
 }
 
 /**

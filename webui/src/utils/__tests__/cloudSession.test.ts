@@ -48,12 +48,14 @@ describe('a gptme.ai sign-in that ran out', () => {
     return { last: states[states.length - 1], onError };
   }
 
-  it.each([
-    ['both tokens', jwt(-60), sse(-60)],
-    ['the user token', jwt(-60), sse(3600)],
-    ['the stream token', jwt(3600), sse(-60)],
-  ])('stops the stream for good when %s ran out', async (_name, token, streamToken) => {
-    const client = new ApiClient(CLOUD, `Bearer ${token}`, streamToken);
+  const answer = (status: number) =>
+    (global.fetch = jest
+      .fn()
+      .mockResolvedValue({ ok: status === 200, status, json: async () => ({}) }));
+
+  it('stops the stream for good once the server refuses the old token', async () => {
+    answer(401);
+    const client = new ApiClient(CLOUD, `Bearer ${jwt(-60)}`, sse(3600));
     const { last, onError } = await failStream(client);
     expect(client.signInEnded$.get()).toBe(true);
     expect(last).toEqual({ status: 'disconnected', message: 'Your gptme.ai sign-in has ended.' });
@@ -62,6 +64,33 @@ describe('a gptme.ai sign-in that ran out', () => {
     window.dispatchEvent(new Event('online'));
     await jest.advanceTimersByTimeAsync(3_600_000);
     expect(MockEventSource.instances).toHaveLength(1);
+  });
+
+  it.each([
+    ['the server still accepts the token: the clock here is fast', () => answer(200)],
+    [
+      'the network is down',
+      () => (global.fetch = jest.fn().mockRejectedValue(new TypeError('offline'))),
+    ],
+  ])('keeps retrying when %s', async (_name, mockServer) => {
+    mockServer();
+    const client = new ApiClient(CLOUD, `Bearer ${jwt(-60)}`, sse(-60));
+    await failStream(client);
+    expect(global.fetch).toHaveBeenCalled();
+    expect(client.signInEnded$.get()).toBe(false);
+    expect(MockEventSource.instances.length).toBeGreaterThan(1);
+  });
+
+  it('fails a send at once, with the reason, instead of waiting for the stream', async () => {
+    answer(401);
+    const client = new ApiClient(CLOUD, `Bearer ${jwt(-60)}`, sse(3600));
+    client.isConnected$.set(true);
+    await failStream(client);
+    const sent = client.step('c').catch((error: Error) => error.message);
+    await jest.advanceTimersByTimeAsync(200);
+    expect(await Promise.race([sent, Promise.resolve('still waiting')])).toBe(
+      'Your gptme.ai sign-in has ended.'
+    );
   });
 
   it.each([

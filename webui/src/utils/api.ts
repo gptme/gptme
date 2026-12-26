@@ -1205,6 +1205,7 @@ export class ApiClient {
     while (Date.now() < deadline) {
       if (signal?.aborted)
         throw new DOMException('Aborted while waiting for session', 'AbortError');
+      if (this.signInEnded$.get()) throw new ApiClientError(CLOUD_SIGN_IN_ENDED, 401);
       const sessionId = this.sessions$.get(conversationId).get();
       if (sessionId) return sessionId;
       await new Promise((resolve) => setTimeout(resolve, 100));
@@ -2191,10 +2192,10 @@ export class ApiClient {
       eventSource.close();
       this.eventSources.delete(conversationId);
 
+      // The error carries no status. Ask with a normal request, whose refusal
+      // sets signInEnded$ (fetchJson) and so ends the retries scheduled below.
       if (cloudSignInExpired(this)) {
-        this.signInEnded$.set(true);
-        callbacks.onConnectionState?.({ status: 'disconnected', message: CLOUD_SIGN_IN_ENDED });
-        return;
+        this.fetchJson(`${this.baseUrl}/api/v2/user`).catch(() => {});
       }
 
       // Decide whether to skip the sseToken on the next retry.
