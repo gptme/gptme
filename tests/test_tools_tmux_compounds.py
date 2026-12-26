@@ -2,6 +2,7 @@
 
 import pytest
 
+from gptme.constants import DECLINED_CONTENT
 from gptme.hooks import ConfirmationResult
 from gptme.message import Message
 from gptme.tools import tmux
@@ -147,7 +148,7 @@ def test_decline_still_prevents_dispatch(
     )
     assert dispatched == []
     assert len(messages) == 1
-    assert messages[0].content == tmux.DECLINED_CONTENT
+    assert messages[0].content == DECLINED_CONTENT
 
 
 def test_unicode_literal_keys_before_and_after_shell(dispatched: list[str]) -> None:

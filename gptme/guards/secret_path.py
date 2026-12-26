@@ -7,12 +7,15 @@ secret-path shell command checks without importing ``gptme.hooks`` or
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 import shlex
 import sys
+from collections.abc import Callable
+from contextvars import ContextVar
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 from urllib.parse import unquote, urlsplit
 
 if TYPE_CHECKING:
@@ -62,6 +65,36 @@ _AGENT_CREDENTIAL_ENV: tuple[tuple[str, str], ...] = (
 )
 
 
+# Result of ``_agent_credential_files`` shared by every spelling check of one
+# scan (see ``_credential_files_scoped``); ``None`` outside a scan.
+_credential_files_scan: ContextVar[list[str] | None] = ContextVar(
+    "_credential_files_scan", default=None
+)
+
+_F = TypeVar("_F", bound=Callable[..., object])
+
+
+def _credential_files_scoped(func: _F) -> _F:
+    """Compute ``_agent_credential_files`` once per call of ``func``.
+
+    A scan checks thousands of spellings, and each lookup costs a ``realpath``
+    per file. The list is not kept past the call: the environment, the cwd and
+    the symlinks it resolves can all change between two tool calls.
+    """
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        if _credential_files_scan.get() is not None:
+            return func(*args, **kwargs)
+        token = _credential_files_scan.set(_agent_credential_files())
+        try:
+            return func(*args, **kwargs)
+        finally:
+            _credential_files_scan.reset(token)
+
+    return wrapper  # type: ignore[return-value]
+
+
 def _agent_credential_files() -> list[str]:
     """Login files of agent CLIs, at the directory the environment points them to.
 
@@ -71,6 +104,9 @@ def _agent_credential_files() -> list[str]:
     tool workspace. Each file is listed as spelled, ``..``-collapsed and
     symlink-resolved, because targets are compared in their resolved form too.
     """
+    scanned = _credential_files_scan.get()
+    if scanned is not None:
+        return scanned
     files: list[str] = []
     for var, name in _AGENT_CREDENTIAL_ENV:
         raw = os.environ.get(var, "")
@@ -465,6 +501,7 @@ def _attached_short_values(word: str) -> Iterator[str]:
         yield glued
 
 
+@_credential_files_scoped
 def _find_secret_path_in_cmd(
     cmd: str, workspace: Path | None = None, exempt: Path | None = None
 ) -> str | None:

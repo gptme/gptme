@@ -8,6 +8,7 @@ subagent() function in api.py.
 """
 
 import contextlib
+import functools
 import logging
 import os
 import random
@@ -635,6 +636,24 @@ def _record_checkout_trust(messages: list[Message], workspace: Path) -> list[Mes
     return messages
 
 
+def _in_subagent_thread(fn):
+    """Mark the thread running a thread-mode subagent (see confirm.subagent_thread).
+
+    While marked, the subagent's own chat(interactive=False, no_confirm=True)
+    does not overwrite the recorded confirmation mode of its parent session.
+    """
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        from ...hooks.confirm import subagent_thread  # fmt: skip
+
+        with subagent_thread():
+            return fn(*args, **kwargs)
+
+    return wrapper
+
+
+@_in_subagent_thread
 def _create_subagent_thread(
     prompt: str,
     logdir: Path,
@@ -658,6 +677,8 @@ def _create_subagent_thread(
     resume: bool = False,
     parent_tool_allowlist: list[str] | None = None,
     fork_tool_schema: ForkToolSchema | None = None,
+    require_confirmation: bool | None = None,
+    server_read_checks: bool | None = None,
 ) -> None:
     """Shared function for running subagent threads.
 
@@ -779,6 +800,27 @@ def _create_subagent_thread(
     from ...hooks import HookType, register_hook  # fmt: skip
 
     register_hook("subagent-control", HookType.STEP_PRE, _subagent_control_hook, 0)
+
+    # The parent session asks the user before running tools: this child cannot
+    # prompt, so calls no higher-priority hook approves are skipped instead of
+    # auto-confirmed (#6729). prepare_execution_environment() above registered
+    # this thread's default hooks (guardrails, shell allowlist).
+    from ...hooks.confirm import (  # fmt: skip
+        inherit_confirmation_mode,
+        register_subagent_fail_closed_confirm,
+        session_requires_confirmation,
+        session_uses_server_read_checks,
+    )
+
+    # Prefer the mode captured by the spawning session at spawn time; a child
+    # thread does not inherit the parent's ContextVars (#6729).
+    if require_confirmation is None:
+        require_confirmation = session_requires_confirmation()
+    if server_read_checks is None:
+        server_read_checks = session_uses_server_read_checks()
+    inherit_confirmation_mode(require_confirmation, server=server_read_checks)
+    if require_confirmation:
+        register_subagent_fail_closed_confirm(server_read_checks=server_read_checks)
 
     # Get tools, filtered by profile if applicable
     if tool_allowlist is not None:
@@ -1177,6 +1219,8 @@ def _run_subagent_subprocess(
     parent_tool_allowlist: list[str] | None = None,
     tools_arg: str | None = None,
     parent_allow_hosts: list[str] | None = None,
+    require_confirmation: bool | None = None,
+    server_read_checks: bool | None = None,
 ) -> subprocess.Popen:
     """Run a subagent in a subprocess for output isolation.
 
@@ -1216,16 +1260,34 @@ def _run_subagent_subprocess(
     Returns:
         The subprocess.Popen object for monitoring
     """
+    from ...hooks.confirm import (  # fmt: skip
+        SUBAGENT_REQUIRE_CONFIRMATION_ENV,
+        session_requires_confirmation,
+    )
     from .hooks import _get_complete_instruction
 
+    # Children always run non-interactively (-n): their stdin is the prompt
+    # pipe, so they could never prompt. --no-confirm is only passed when the
+    # parent session does not require confirmation; otherwise the child is told
+    # through the environment to fail closed on calls that need confirmation,
+    # instead of auto-confirming them (#6729).
+    # Prefer the mode captured by the spawning session at spawn time; this may
+    # run in a launcher thread after waiting for a concurrency slot (#6729).
+    if require_confirmation is None:
+        require_confirmation = session_requires_confirmation()
+    if server_read_checks is None:
+        from ...hooks.confirm import session_uses_server_read_checks  # fmt: skip
+
+        server_read_checks = session_uses_server_read_checks()
     cmd = [
         sys.executable,
         "-m",
         "gptme",
         "-n",  # Non-interactive
-        "--no-confirm",
-        f"--name={logdir.name}",  # Just the folder name, not full path
     ]
+    if not require_confirmation:
+        cmd.append("--no-confirm")
+    cmd.append(f"--name={logdir.name}")  # Just the folder name, not full path
 
     if resume:
         cmd.append("--resume")
@@ -1360,6 +1422,11 @@ def _run_subagent_subprocess(
     # Environment for the subprocess: convey agent identity and progress channel.
     env = os.environ.copy()
     env["GPTME_SUBAGENT_AGENT_ID"] = logdir.name.removeprefix("subagent-")
+    if require_confirmation:
+        env[SUBAGENT_REQUIRE_CONFIRMATION_ENV] = "server" if server_read_checks else "1"
+    else:
+        # Never inherit a stale marker from this process's own environment.
+        env.pop(SUBAGENT_REQUIRE_CONFIRMATION_ENV, None)
     # The child decides which of the parent-sent tool names it can run (#5379).
     # Consumed once by the child and not inherited by anything it launches.
     env["GPTME_SUBAGENT_TOOL_DEFERRAL"] = "1"
@@ -2087,6 +2154,15 @@ def _run_planner(
     # Same for the web host allowlist: subprocess executors are launched from
     # fresh threads where it reads as None (unrestricted).
     parent_allow_hosts = _get_allow_hosts()
+    # Captured here, in the spawning session's context: executors are started
+    # by plain launcher threads that do not inherit ContextVars.
+    from ...hooks.confirm import (  # fmt: skip
+        session_requires_confirmation,
+        session_uses_server_read_checks,
+    )
+
+    require_confirmation = session_requires_confirmation()
+    server_read_checks = session_uses_server_read_checks()
     from gptme.cli.main import get_logdir
 
     from .types import (
@@ -2253,6 +2329,8 @@ def _run_planner(
                             return
                     try:
                         process = _run_subagent_subprocess(
+                            require_confirmation=require_confirmation,
+                            server_read_checks=server_read_checks,
                             tools_arg=_tools_arg,
                             parent_tool_allowlist=parent_tool_allowlist,
                             parent_allow_hosts=parent_allow_hosts,
@@ -2354,6 +2432,8 @@ def _run_planner(
                             return
                     try:
                         _create_subagent_thread(
+                            require_confirmation=require_confirmation,
+                            server_read_checks=server_read_checks,
                             parent_tool_allowlist=parent_tool_allowlist,
                             prompt=prompt,
                             logdir=log_dir,

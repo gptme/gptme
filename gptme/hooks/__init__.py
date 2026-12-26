@@ -13,13 +13,21 @@ Individual hook implementations live in their own modules (e.g., ``cwd_changed``
 """
 
 import logging
+import os
 
 # Re-export confirm and elicitation types
+from .confirm import SUBAGENT_FAIL_CLOSED_HOOK as SUBAGENT_FAIL_CLOSED_HOOK
+from .confirm import (
+    SUBAGENT_REQUIRE_CONFIRMATION_ENV as SUBAGENT_REQUIRE_CONFIRMATION_ENV,
+)
 from .confirm import ConfirmAction as ConfirmAction
 from .confirm import ConfirmationResult as ConfirmationResult
 from .confirm import ToolConfirmHook as ToolConfirmHook
 from .confirm import confirm as confirm
 from .confirm import get_confirmation as get_confirmation
+from .confirm import (
+    register_subagent_fail_closed_confirm as register_subagent_fail_closed_confirm,
+)
 from .elicitation import ElicitationHook as ElicitationHook
 from .elicitation import ElicitationRequest as ElicitationRequest
 from .elicitation import ElicitationResponse as ElicitationResponse
@@ -325,6 +333,22 @@ def init_hooks(
                 logger.warning(f"Failed to register hook '{hook_name}': {e}")
         else:
             logger.warning(f"Hook '{hook_name}' not found")
+
+    # A managed subprocess subagent whose parent asks the user before running
+    # tools cannot prompt (it runs with -n and its stdin is the prompt pipe).
+    # Fail closed instead of auto-confirming (#6729).
+    subagent_confirm_env = os.environ.get(SUBAGENT_REQUIRE_CONFIRMATION_ENV)
+    if (
+        managed_subprocess
+        and subagent_confirm_env in ("1", "server")
+        and not any(
+            h.name == SUBAGENT_FAIL_CLOSED_HOOK
+            for h in get_hooks(HookType.TOOL_CONFIRM)
+        )
+    ):
+        register_subagent_fail_closed_confirm(
+            server_read_checks=subagent_confirm_env == "server"
+        )
 
     # Register plugin hooks (scoped to current config)
     from ..plugins.registry import get_active_plugins

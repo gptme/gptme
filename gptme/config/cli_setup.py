@@ -18,6 +18,7 @@ from ..tools import (
     ToolSettingError,
     get_available_tools,
     get_toolchain,
+    interactive_default_tools,
     resolve_tool_allowlist_spec,
     unavailable_tools,
 )
@@ -28,6 +29,7 @@ from ..tools._allowlist import (
     is_hint_pattern,
     matching_allowlist_tools,
     parse_tool_specs,
+    reject_excluded_presets,
     relative_tool_selector,
     tool_allowlist_deferral,
 )
@@ -161,17 +163,82 @@ def _parse_tool_setting(value: str) -> str | None:
         raise ToolSettingError(f"Invalid TOOL_ALLOWLIST {value!r}: {e}") from e
 
 
+def _resolve_relative_allowlist(
+    spec: str,
+    default_tools: list[str],
+    *,
+    interactive: bool,
+    include_mcp: bool = True,
+) -> tuple[list[str], bool]:
+    """Resolve a ``+...`` or ``-...`` tool spec against ``default_tools``.
+
+    Returns ``(tools, implicit_watch)`` where ``implicit_watch`` records
+    whether ``watch`` was added as an interactive default (so a later
+    non-interactive resume can drop it without touching explicit ``watch``).
+    """
+    names = [t.strip() for t in spec[1:].split(",") if t.strip()]
+    if spec.startswith("+"):
+        resolved = list(dict.fromkeys([*default_tools, *names]))
+        excluded: list[str] = []
+    else:
+        reject_excluded_presets(names)
+        interactive_tools = (
+            interactive_default_tools(default_tools, include_mcp=include_mcp)
+            if interactive
+            else []
+        )
+        non_default = [
+            t
+            for t in names
+            if t not in default_tools + interactive_tools and t not in TOOL_PRESETS
+        ]
+        # Unknown exclusions warn like --tools does. Validating them here
+        # would force a plugin-discovery pass during config setup, which
+        # the TUI relies on not happening, and would turn a typo into a
+        # hard startup failure rather than the CLI flag's warning.
+        if non_default:
+            logger.warning(
+                "Tool(s) %s are not in the default toolset and cannot be excluded",
+                ", ".join(non_default),
+            )
+        resolved = [tool for tool in default_tools if tool not in names]
+        excluded = names
+
+    implicit_watch = False
+    if interactive:
+        # Recomputed after exclusion so that '-shell' drops watch too.
+        extra = [
+            tool
+            for tool in interactive_default_tools(resolved, include_mcp=include_mcp)
+            if tool not in excluded
+        ]
+        implicit_watch = "watch" in extra
+        resolved += extra
+    return resolved, implicit_watch
+
+
+def _add_noninteractive_complete(tools: list[str]) -> list[str]:
+    """Append ``complete`` if missing, without mutating ``tools``."""
+    return tools if "complete" in tools else [*tools, "complete"]
+
+
 def tools_from_setting(
     value: str,
     default_tools: "Callable[[], list[ToolSpec]]",
     *,
     keep_relative: bool = False,
+    interactive: bool | None = None,
+    include_mcp: bool = True,
 ) -> list[str] | None:
     """The tools a ``TOOL_ALLOWLIST`` value names, or None for the defaults.
 
-    ``default_tools`` is what ``+a`` adds to and ``-a`` removes from.
+    ``default_tools`` is what ``+a`` adds to and ``-a`` removes from. When
+    ``interactive`` is given, ``+``/``-`` specs also get the same mode-specific
+    defaults as :func:`setup_config_from_cli`: ``interactive_default_tools``
+    when ``True``, and ``complete`` when ``False``.
     With ``keep_relative`` a ``+a``/``-a`` value comes back as the one-element
-    spec ``["+a"]``, for a caller that expands it itself (see ``init_tools``).
+    spec ``["+a"]``, for a caller that expands it itself (see ``init_tools``);
+    ``interactive`` and ``include_mcp`` are not used then.
 
     For callers outside :func:`setup_config_from_cli`, which resolves the value
     itself. Raises :class:`ToolSettingError` for an invalid value.
@@ -183,23 +250,31 @@ def tools_from_setting(
         return None
     has_mode = spec.startswith(("+", "-"))
     if has_mode and keep_relative:
+        if spec.startswith("+"):
+            # The expansion is the defaults plus these names, so a preset among
+            # them is mixed with other tools; ``-preset`` was refused by the parse.
+            names = [t for t in spec[1:].split(",") if t]
+            try:
+                expand_tool_allowlist_presets(["<defaults>", *names])
+            except ValueError as e:
+                raise ToolSettingError(f"Invalid TOOL_ALLOWLIST {value!r}: {e}") from e
         return [spec]
-    names = [t for t in spec[has_mode:].split(",") if t]
     if has_mode:
         defaults = [t.name for t in default_tools()]
-        if spec.startswith("+"):
-            names = list(dict.fromkeys([*defaults, *names]))
-        else:
-            if unknown := [t for t in names if t not in defaults]:
-                logger.warning(
-                    "Tool(s) %s are not in the default toolset and cannot be excluded",
-                    ", ".join(unknown),
-                )
-            names = [t for t in defaults if t not in names]
+        names, _ = _resolve_relative_allowlist(
+            spec,
+            defaults,
+            interactive=bool(interactive),
+            include_mcp=include_mcp,
+        )
+    else:
+        names = [t for t in spec.split(",") if t]
     try:
         expand_tool_allowlist_presets(names)  # rejects a preset mixed with tools
     except ValueError as e:
         raise ToolSettingError(f"Invalid TOOL_ALLOWLIST {value!r}: {e}") from e
+    if has_mode and interactive is False:
+        names = _add_noninteractive_complete(names)
     return names
 
 
@@ -547,10 +622,8 @@ def setup_config_from_cli(
     # without turning that default into an operator boundary (which would
     # incorrectly disable ACP delegation). Only an explicit boundary is extended.
     if not interactive and not tool_preset_selected and config.chat.tools is not None:
-        tools = list(config.chat.tools)
-        if "complete" not in tools:
-            # Copy rather than mutate saved lists; preserve hint/glob filters.
-            tools.append("complete")
+        # Copy rather than mutate saved lists; preserve hint/glob filters.
+        tools = _add_noninteractive_complete(list(config.chat.tools))
         # Only remove a default we actually recorded adding. Saved lists with
         # no provenance predate this feature and remain explicit boundaries.
         if config.chat.implicit_watch:

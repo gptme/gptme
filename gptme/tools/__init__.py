@@ -730,6 +730,16 @@ def init_tools(
         loaded_tools = _get_loaded_tools()
         config = get_config()
 
+        # `complete` ends a turn, so it belongs to autonomous sessions only. The
+        # current frontend's mode is authoritative: a resumed conversation can
+        # carry a stale `interactive=False` from the run that created it (e.g.
+        # resuming an autonomous chat in the TUI), which must not enable it.
+        frontend_interactive = interactive
+        if frontend_interactive is None:
+            frontend_interactive = (
+                config.chat.interactive if config.chat is not None else True
+            )
+
         if allowlist is None:
             env_allowlist = config.get_env("TOOL_ALLOWLIST")
             if env_allowlist:
@@ -750,22 +760,18 @@ def init_tools(
         ):
             saved_tools = config.chat._saved_tools
 
-        # `complete` ends a turn, so it belongs to autonomous sessions only. The
-        # current frontend's mode is authoritative: a resumed conversation can
-        # carry a stale `interactive=False` from the run that created it (e.g.
-        # resuming an autonomous chat in the TUI), which must not enable it.
-        frontend_interactive = interactive
-        if frontend_interactive is None:
-            frontend_interactive = (
-                config.chat.interactive if config.chat is not None else True
-            )
-
         # Disk and callers may pass a persisted ``+x``/``-x`` selector. Expand
         # it before partitioning so ``+./tool.py`` is defaults plus the path.
         if spec := relative_tool_selector(allowlist):
             allowlist, _ = resolve_tool_allowlist_spec(
                 spec,
-                interactive=frontend_interactive,
+                # Without a chat the defaults get neither watch nor complete,
+                # unless the caller named the mode.
+                interactive=(
+                    interactive
+                    if interactive is not None
+                    else frontend_interactive and config.chat is not None
+                ),
                 include_mcp=include_mcp,
                 strict=False,
             )
