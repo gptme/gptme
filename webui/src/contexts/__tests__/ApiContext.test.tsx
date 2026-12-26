@@ -1570,7 +1570,6 @@ describe('ApiProvider mobile auto-connect', () => {
     { reason: 'http_error', status: 403, message: '403 Forbidden' },
     { reason: 'parse_error', message: 'Invalid JSON response' },
     { reason: 'cors', message: 'CORS/PNA error' },
-    { reason: 'cors', message: 'The server does not allow requests from this page.' },
     { reason: 'http_error', status: 401, message: 'Bearer token required' },
   ] as const)('reports a manual retry failure once: $message', async (failure) => {
     setActiveServerBaseUrl('https://bob.example.com');
@@ -1615,13 +1614,43 @@ describe('ApiProvider mobile auto-connect', () => {
       expect.stringContaining('https://bob.example.com/api/v2/user')
     );
     expect(mockToastError).toHaveBeenCalledWith(expect.stringContaining(failure.message));
-    expect(String(mockToastError.mock.calls[0][0])).not.toContain('..');
     if (failure.reason === 'http_error' && failure.status === 403) {
       expect(mockToastError).toHaveBeenCalledWith(
         expect.stringContaining('check auth token / permissions')
       );
     }
   });
+
+  it.each(['Not allowed from this page.', 'Not allowed from this page'])(
+    'ends the message of a failed connect in one full stop: %s',
+    async (message) => {
+      mockCheckConnection.mockImplementation(async () => {
+        lastConnectionResult$.set({
+          ok: false,
+          url: 'https://bob.example.com/api/v2/user',
+          reason: 'cors',
+          message,
+        });
+        return false;
+      });
+      let connect!: ReturnType<typeof useApi>['connect'];
+      function ConnectProbe() {
+        connect = useApi().connect;
+        return null;
+      }
+      render(
+        <ApiProvider queryClient={new QueryClient()}>
+          <ConnectProbe />
+        </ApiProvider>
+      );
+      await act(async () => {
+        await connect().catch(() => {});
+      });
+      expect(mockToastError).toHaveBeenLastCalledWith(
+        expect.stringMatching(/ Not allowed from this page\.$/)
+      );
+    }
+  );
 
   it.each([true, false])(
     'ends the exhausted budget immediately (last retry manual: %s)',
