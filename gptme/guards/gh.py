@@ -230,7 +230,7 @@ def _may_compute_gh(text: str) -> bool:
             word = word.lstrip("`")  # starts a program, like `$(`
             if word.rsplit("/", 1)[-1] == "gh":
                 break  # a visible call, which _only_reads judges itself
-            if computed and word in _GH_OBJECTS:
+            if computed and (word in _GH_OBJECTS or ("{" in word and "}" in word)):
                 return True
             if "$" in word or "`" in word:
                 if computed:
@@ -470,6 +470,28 @@ def _sudo_runs_other_program(words: tuple[Word, ...]) -> bool:
     return base != "gh" and base not in _TRANSPARENT
 
 
+def _dynamic_gh_object(args: tuple[Word, ...]) -> bool:
+    """Whether *args* after a dynamic head looks like a gh object with arguments.
+
+    Skips only gh's own top-level ``-R``/``--repo`` flags so other programs'
+    flags (``$PYTHON -m pytest -k api``, ``$CC -o repo repo.c``) and bare
+    single-word targets (``$MAKE release``) do not trigger false denials.
+    """
+    i = 0
+    while i < len(args):
+        val = args[i].value
+        if val in ("-R", "--repo"):
+            i += 2
+            continue
+        if val.startswith(("--repo=", "-R")):
+            i += 1
+            continue
+        if val.startswith("-"):
+            return False
+        return (val in _GH_OBJECTS or ("{" in val and "}" in val)) and i + 1 < len(args)
+    return False
+
+
 def _segment_reason(
     words: tuple[Word, ...],
     redirect_targets: tuple[Word, ...] = (),
@@ -490,11 +512,7 @@ def _segment_reason(
     # naming gh (``env > gh``) is not a signal. A *dynamic* target (``> gh*``,
     # ``> $OUT``) is content this guard cannot read, so it is treated like an
     # unverifiable word: with a wrapper or dynamic head, fail closed.
-    if (
-        gh_context
-        and head.dynamic
-        and any(word.value in _GH_OBJECTS for word in words[lead + 1 :])
-    ):
+    if gh_context and head.dynamic and _dynamic_gh_object(words[lead + 1 :]):
         return WRAPPER_REASON
     if not any(_mentions_gh(word) for word in words) and not any(
         word.dynamic and _mentions_gh(word) for word in redirect_targets

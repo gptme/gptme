@@ -135,6 +135,9 @@ ALLOWED_READS = [
     "$MAKE release",
     '"$PYTHON" -m pytest -k api',
     "$CC -o repo repo.c",
+    'gh pr view 1 && "$PYTHON" -m pytest -k api',
+    "git commit -m 'gh: fix' && $MAKE release",
+    "gh pr list; $CC -o repo repo.c",
     'if gh auth status; then gh search prs --author "$ME"; fi',
 ]
 
@@ -153,6 +156,7 @@ NOT_ONLY_READS = [
     'gh pr view 1; g$()h pr comment 1 --body "$(cmd)"',
     # The write does not look like gh.
     'gh pr view 1; $GH pr comment 1 -b "$(cmd)"',
+    'gh pr view 1; $GH {pr,} comment 1 -b "$(cmd)"',
     'gh pr view 1; $GH secret set TOKEN -b "$(cmd)"',
     'gh pr view 1; $GH variable set TOKEN -b "$(cmd)"',
     """gh pr view 1; g$'h' pr comment 1 -b "$(cmd)\"""",
