@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
+from typing import Any
 
 from ._credential_captured_stdin import hoisted_operands
 from ._credential_output import _SHELLS, _command_string, _last_command, _unwrap
@@ -1003,11 +1004,14 @@ def find_secret_reach(
         # before filesystem discovery, without changing cwd or resolving symlinks.
         return os.path.join(workspace, path) if workspace is not None else path
 
-    pending = [_parse_bash(command.encode())]
-    redirected: dict[tuple[int, int, str], list[object]] = {}
+    # Each script brings its own redirect table: byte offsets start at 0 in every
+    # parsed tree, so a shared one would hand a command another script's redirects.
+    pending: list[tuple[Any, dict[tuple[int, int, str], list[object]]]] = [
+        (_parse_bash(command.encode()), {})
+    ]
     while pending:
-        node = pending.pop()
-        pending.extend(node.named_children)
+        node, redirected = pending.pop()
+        pending.extend((child, redirected) for child in node.named_children)
         if node.type == "redirected_statement":
             body = node.child_by_field_name("body")
             redirect_nodes = [
@@ -1043,7 +1047,7 @@ def find_secret_reach(
             # `bash -c 'cat .env'`: the script is judged like the outer command.
             # Each nested script is shorter than its parent, so this ends.
             if script := _command_string(words[1:], wrapper=name):
-                pending.append(_parse_bash(script.encode()))
+                pending.append((_parse_bash(script.encode()), {}))
             continue
         if name not in _READERS:
             continue

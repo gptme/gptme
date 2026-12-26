@@ -21,6 +21,8 @@ from gptme.tools.shell_validation import is_allowlisted
         "cat < a.txt *",
         "grep -r SECRET < a.txt *",
         "cat <<EOF *\nhello\nEOF",
+        # Two nested scripts whose commands have the same byte offsets.
+        "bash -c 'grep -r SECRET s'; bash -c 'cat aaaaaaaaaaaa < /dev/null -l'",
     ],
 )
 def test_redirect_and_heredoc_operands_reach_secrets(
