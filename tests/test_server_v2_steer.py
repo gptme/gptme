@@ -414,3 +414,26 @@ def test_queued_steer_without_a_turn_is_handed_back(
 
     assert not client_id_is_queued(logdir, lost)
     assert [m.content for m in drain_steer_prompts(logdir)] == ["another"]
+
+
+def test_blank_client_id_is_not_kept(setup_conversation, auth_headers):
+    """A blank id would be dropped on delivery, so no copy could ever recognise it."""
+    from gptme.server import api_v2
+
+    real = api_v2.queue_prompt
+    queued: list[str | None] = []
+
+    def spy(*args, **kwargs):
+        queued.append(kwargs.get("client_id"))
+        return real(*args, **kwargs)
+
+    with unittest.mock.patch.object(api_v2, "queue_prompt", spy):
+        _run_turn(
+            setup_conversation,
+            auth_headers,
+            ["First answer.", "Second answer."],
+            lambda: _steer(
+                setup_conversation, auth_headers, "again", client_id="  "
+            ).raise_for_status(),
+        )
+    assert queued == [None]

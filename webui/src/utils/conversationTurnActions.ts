@@ -59,9 +59,13 @@ function watchUnconfirmedSteer(
   conversationId: string,
   text: string,
   id: string,
-  arrived: () => boolean
+  arrived: () => boolean,
+  retryOf?: { forget: () => void }
 ): Promise<void> {
-  unconfirmedSteers.get(conversationId)?.forget();
+  const current = unconfirmedSteers.get(conversationId);
+  // An older retry that fails late does not displace a newer message.
+  const yields = !!retryOf && !!current && current !== retryOf;
+  if (!yields) current?.forget();
   return new Promise((resolve) => {
     let dispose = () => {};
     const entry = {
@@ -78,7 +82,7 @@ function watchUnconfirmedSteer(
     };
     const forget = entry.forget;
     const timer = setTimeout(forget, UNCONFIRMED_STEER_MS);
-    unconfirmedSteers.set(conversationId, entry);
+    if (!yields) unconfirmedSteers.set(conversationId, entry);
     dispose = observe((event) => {
       if (!arrived()) return;
       event.cancel = true; // It may have arrived before the request failed.
@@ -124,7 +128,13 @@ export function conversationTurnActions(api: IApiClient, conversationId: string)
         again?.forget();
         return false;
       }
-      const delivered = watchUnconfirmedSteer(conversationId, message, id, () => copies() > before);
+      const delivered = watchUnconfirmedSteer(
+        conversationId,
+        message,
+        id,
+        () => copies() > before,
+        again
+      );
       throw new SteerUnconfirmedError(error, delivered);
     }
   };

@@ -74,6 +74,22 @@ describe('a steer whose answer was lost', () => {
     expect(ids()[3]).toBe(ids()[2]);
   });
 
+  it('keeps the id of a newer message when an older retry fails late', async () => {
+    let fail!: () => void;
+    steerConversation
+      .mockRejectedValueOnce(lost) // A
+      .mockReturnValueOnce(new Promise<void>((_, reject) => (fail = () => reject(lost)))) // A again
+      .mockRejectedValueOnce(lost) // B, while A's retry is in flight
+      .mockResolvedValue(undefined);
+    await expect(steer('A')).rejects.toThrow();
+    const retry = steer('A');
+    await expect(steer('B')).rejects.toThrow();
+    fail();
+    await expect(retry).rejects.toThrow();
+    await steer('B');
+    expect(ids()[3]).toBe(ids()[2]);
+  });
+
   it('forgets the id when the server says it has not queued it', async () => {
     steerConversation
       .mockRejectedValueOnce(lost)

@@ -3958,7 +3958,12 @@ def api_conversation_steer(conversation_id: str):
     if is_message_command(content):
         return flask.jsonify({"error": "Commands cannot steer a running turn"}), 400
     client_id = req_json.get("client_id")
-    if not isinstance(client_id, str) or not 0 < len(client_id) <= 100:
+    # A blank id would not survive the queue-to-transcript conversion.
+    if (
+        not isinstance(client_id, str)
+        or not 0 < len(client_id) <= 100
+        or not client_id.strip()
+    ):
         client_id = None
 
     logdir = get_logs_dir() / conversation_id
