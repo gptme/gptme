@@ -50,7 +50,10 @@
     },
     "windows": {
       "digestAlgorithm": "sha256",
-      "timestampUrl": "http://timestamp.sectigo.com"
+      "timestampUrl": "http://timestamp.sectigo.com",
+      "nsis": {
+        "installerHooks": "./windows/hooks.nsh"
+      }
     },
     "createUpdaterArtifacts": false
   },
