@@ -131,11 +131,12 @@ def _log_fatal_error(e: BaseException, *, verbose: bool) -> None:
     hint = _missing_model_hint(e)
     if verbose:
         logger.error(e, exc_info=e)
-    else:
-        logger.error(_format_fatal_error(e))
+        if hint:
+            logger.error(hint)
+        return
+    # The text already ends with the hint, for the same errors as ``hint``.
+    logger.error(_format_fatal_error(e))
     if hint:
-        logger.error(hint)
-    if hint or verbose:
         return
     # Last call site in gptme code, for context
     gptme_dir = Path(__file__).parent.parent.resolve()

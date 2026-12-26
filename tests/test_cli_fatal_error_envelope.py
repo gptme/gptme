@@ -1292,6 +1292,42 @@ def test_other_errors_get_no_model_hint(saved_model: Path) -> None:
     assert _missing_model_hint(ValueError("gpt-4o-mini is confusing")) is None
 
 
+def test_retired_model_hint_reaches_the_user_of_a_provider_reply(
+    saved_model: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A 404 the provider sent is the user's to fix, and still says what to use."""
+    from gptme.cli.fatal_error import _log_fatal_error
+    from gptme.llm.models import get_recommended_model
+
+    gone = _NotFound("Error code: 404 - The model `gpt-4o-mini` does not exist")
+    gone._gptme_from_llm_reply = True  # type: ignore[attr-defined]
+    for verbose in (False, True):
+        caplog.clear()
+        with caplog.at_level("ERROR"):
+            _log_fatal_error(gone, verbose=verbose)
+        text = caplog.text
+        assert text.count("may have retired gpt-4o-mini") == 1
+        assert f"gptme -m openai/{get_recommended_model('openai')}" in text
+        assert str(saved_model) in text
+    # A crash in gptme is not the user's to fix, and says where it happened.
+    assert "Fatal error occurred" in text
+
+
+def test_retired_model_hint_in_a_chat_failure(saved_model: Path) -> None:
+    """An interactive chat shows ``describe_provider_failure``, not the CLI error."""
+    from gptme.llm.credential_errors import describe_provider_failure
+    from gptme.llm.models import get_recommended_model
+
+    gone = _NotFound("Error code: 404 - The model `gpt-4o-mini` does not exist")
+    message = describe_provider_failure(gone)
+    assert message.startswith("Error code: 404 - The model `gpt-4o-mini`")
+    assert f"Try: gptme -m openai/{get_recommended_model('openai')}" in message
+    # Other failures stay as they were.
+    assert describe_provider_failure(_NotFound("404 page not found")) == (
+        "404 page not found"
+    )
+
+
 @pytest.mark.parametrize("name", ["ALL_PROXY", "https_proxy"])
 def test_socks_proxy_error_names_the_variable(monkeypatch, name):
     """GNOME sets socks://, and httpx's error did not say where it came from."""

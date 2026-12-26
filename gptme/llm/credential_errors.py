@@ -276,10 +276,26 @@ def describe_unsendable_request(error: BaseException) -> str | None:
 
 def describe_provider_failure(error: BaseException) -> str:
     """The text to show a user for a failed LLM request."""
-    return (
+    text = (
         describe_connection_failure(error)
         or describe_unsendable_request(error)
         or describe_rejected_credentials(error)
         or _describe_serialized_body(error)
         or str(error)
     )
+    hint = _missing_model_hint_or_none(error)
+    return f"{text}\n{hint}" if hint else text
+
+
+def _missing_model_hint_or_none(error: BaseException) -> str | None:
+    """What to use instead when the provider no longer has the model in use.
+
+    Showing a failure must not fail, so a problem finding the hint is none.
+    """
+    # The hint lives with the CLI's other fatal-error text; import it late.
+    from ..cli.fatal_error import _missing_model_hint
+
+    try:
+        return _missing_model_hint(error)
+    except Exception:
+        return None
