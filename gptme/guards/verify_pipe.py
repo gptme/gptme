@@ -582,7 +582,10 @@ def rewrite(command: str) -> str | None:
     ``{ ( set -o pipefail; P ) || exit $?; }``. The braces run in the current shell,
     so ``exit`` ends the whole call. The stages of ``P`` run in subshells anyway, so
     the parentheses change nothing but keep ``pipefail`` from the rest, which runs as
-    written after a success. None when more than that would change.
+    written if every stage succeeds. A consumer can fail after a check that passed
+    (``grep`` without a match, a check cut off by ``head``). The call then ends there,
+    with the check's output already shown: cheaper than a denial, after which the
+    check has to run again. None when more than that would change.
     """
     if evaluate(command) != MASKED_REASON:
         return None

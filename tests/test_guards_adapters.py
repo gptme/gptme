@@ -99,6 +99,20 @@ def test_claude_runs_a_corrected_command_instead_of_a_denial(tmp_path):
     assert "permissionDecision" not in output
 
 
+def test_claude_monitor_commands_are_judged_and_corrected(tmp_path):
+    def respond(**tool_input):
+        payload = {"tool_name": "Monitor", "tool_input": tool_input}
+        return adapters.respond("claude", {**payload, "cwd": str(tmp_path)})
+
+    denied = respond(command="tmux kill-server", description="x")
+    assert denied["hookSpecificOutput"]["permissionDecision"] == "deny"
+    fixed = respond(command="pytest | tail -1; git push", timeout_ms=5)
+    updated = fixed["hookSpecificOutput"]["updatedInput"]
+    assert updated["command"].startswith("{ ( set -o pipefail; pytest")
+    assert updated["timeout_ms"] == 5
+    assert respond(ws={"url": "wss://x"}) is None  # no shell command
+
+
 def test_claude_correction_does_not_skip_the_other_rules(tmp_path):
     # tmux-server runs after verify-pipe, so its denial is not in the first result.
     output = _claude("pytest | tail -1; git push; tmux kill-server", tmp_path)

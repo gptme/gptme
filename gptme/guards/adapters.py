@@ -46,7 +46,10 @@ def _shell_call(fmt: str, payload: Any) -> tuple[str, str | None] | None:
         command, cwd = args.get("CommandLine"), args.get("Cwd") or cwd
     else:
         args = payload.get("tool_input")
-        if payload.get("tool_name") != "Bash" or not isinstance(args, dict):
+        # Claude Code's Monitor runs a shell command too, named as such when the
+        # hook's matcher includes it.
+        tools = ("Bash", "Monitor") if fmt == "claude" else ("Bash",)
+        if payload.get("tool_name") not in tools or not isinstance(args, dict):
             return None
         command = args.get("command")
     if not isinstance(command, str):
@@ -92,8 +95,8 @@ def _claude_rewrite(
 ) -> dict[str, Any] | None:
     """Run the masked check so that its failure stops the call, instead of denying.
 
-    No ``permissionDecision``: Claude Code applies ``updatedInput`` without one
-    (seen live on 2026-12-26), and still asks as it would have.
+    No ``permissionDecision``: Claude Code documents ``updatedInput`` without one,
+    checks its permission rules against the new input and still asks as it would have.
     """
     try:
         command = verify_pipe.rewrite(tool_input["command"])
