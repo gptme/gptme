@@ -15,17 +15,13 @@ import json
 import logging
 import os
 import secrets
+import sys
 import threading
 import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
-
-try:
-    import fcntl
-except ImportError:  # Windows: only the threads of one process are serialized
-    fcntl = None  # type: ignore[assignment]
 
 from ..dirs import get_data_dir
 
@@ -63,9 +59,15 @@ def _locked() -> Iterator[None]:
         lock_path = get_devices_file().with_name("devices.lock")
         handle = None
         try:
-            if fcntl is not None:
-                lock_path.parent.mkdir(parents=True, exist_ok=True)
-                handle = open(lock_path, "a", encoding="utf-8")
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            handle = open(lock_path, "a", encoding="utf-8")
+            if sys.platform == "win32":  # pragma: no cover
+                import msvcrt
+
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)  # waits ~10 s
+            else:
+                import fcntl
+
                 fcntl.flock(handle, fcntl.LOCK_EX)
         except OSError as e:
             logger.warning(f"Could not lock {lock_path}: {e}")
