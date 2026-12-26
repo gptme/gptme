@@ -459,6 +459,23 @@ def test_cmd_tools_load_replaces_relative_selector(tmp_path):
     assert NEW_DEFAULT not in (resumed.chat.tools or [])
 
 
+def test_resume_of_saved_selector_tolerates_unloadable_default(tmp_path):
+    """A saved +x resumes when a default tool's companion is missing, like init_tools."""
+    _setup(tmp_path, "+read", True)
+    clear_tools()
+    real = get_toolchain
+
+    def strict_blind(allowlist=None, **kwargs):
+        if allowlist is None and kwargs.get("strict", True):
+            raise UnknownToolError("companion unavailable")
+        return real(allowlist, **kwargs)
+
+    with patch("gptme.tools.get_toolchain", strict_blind):
+        resumed = _setup(tmp_path, None, True)
+    assert resumed.chat
+    assert "read" in (resumed.chat.tools or [])
+
+
 def test_cmd_tools_load_tolerates_unloadable_default(tmp_path):
     """The provenance lookup skips a default whose companion is missing, like init_tools."""
     _setup(tmp_path, "+read", True)

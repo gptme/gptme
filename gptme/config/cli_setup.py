@@ -331,7 +331,7 @@ def setup_config_from_cli(
             _init_plugins()
         implicit_watch = False
         resolved_tool_allowlist, implicit_watch = resolve_tool_allowlist_spec(
-            allowlist_spec, interactive=interactive
+            allowlist_spec, interactive=interactive, strict=not resumed_selector
         )
         if allowlist_spec.startswith(("+", "-")):
             persist_relative_spec = canonicalize_relative_spec(allowlist_spec)
