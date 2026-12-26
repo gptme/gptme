@@ -22,6 +22,7 @@ import type {
 import type { ConversationSummary, GenerationRetry, Message, ToolUse } from '@/types/conversation';
 import type { PendingElicitation } from '@/stores/conversations';
 import { getApiBaseUrl } from '@/utils/connectionConfig';
+import { CLOUD_SIGN_IN_ENDED, cloudSignInExpired } from '@/utils/cloudSession';
 import { isTauriAndroid } from '@/utils/tauri';
 import { getTargetAddressSpace, isLocalUrl, withLocalAddressSpace } from '@/utils/addressSpace';
 import {
@@ -959,6 +960,8 @@ export class ApiClient {
   /** Short-lived instance-scoped token used specifically for EventSource ?token= (gptme-cloud#1076). */
   public sseToken: string | null = null;
   public readonly isConnected$: Observable<boolean> = observable(false);
+  /** The gptme.ai sign-in ran out. Stays set: signing in again makes a new client. */
+  public readonly signInEnded$: Observable<boolean> = observable(false);
   public readonly lastConnectionResult$: Observable<ConnectionProbeResult | null> =
     observable<ConnectionProbeResult | null>(null);
   public readonly compatibilityWarning$: Observable<ApiCompatibilityWarning | null> =
@@ -1401,6 +1404,9 @@ export class ApiClient {
     );
 
     if (!response.ok) {
+      if ([401, 403].includes(response.status) && cloudSignInExpired(this)) {
+        this.signInEnded$.set(true);
+      }
       // Try to extract error message from response body (may be non-JSON, e.g. proxy HTML)
       const errorData = await parseErrorJson(response);
       if (isApiErrorResponse(errorData)) {
@@ -1789,6 +1795,11 @@ export class ApiClient {
     // callbacks: this is a (re)subscription, not the app giving up on it).
     this.teardownEventStream(conversationId);
     this.eventCallbacks.set(conversationId, callbacks);
+    // Every retry, slow or on wake, comes through here: none can succeed any more.
+    if (this.signInEnded$.get()) {
+      callbacks.onConnectionState?.({ status: 'disconnected', message: CLOUD_SIGN_IN_ENDED });
+      return;
+    }
     callbacks.onConnectionState?.(
       reconnectAttempt > 0
         ? {
@@ -2179,6 +2190,12 @@ export class ApiClient {
       }
       eventSource.close();
       this.eventSources.delete(conversationId);
+
+      if (cloudSignInExpired(this)) {
+        this.signInEnded$.set(true);
+        callbacks.onConnectionState?.({ status: 'disconnected', message: CLOUD_SIGN_IN_ENDED });
+        return;
+      }
 
       // Decide whether to skip the sseToken on the next retry.
       // Never clear this.sseToken: the ApiClient is pooled and clearing it would
