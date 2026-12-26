@@ -93,14 +93,16 @@ import select
 import socket
 import threading
 import time
-from typing import TYPE_CHECKING, Any
+from contextlib import ExitStack
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import parse_qsl, urlencode
 
 import flask
 import requests as req_lib
+from werkzeug.wsgi import ClosingIterator
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterable, Iterator
 
 from ..util.url_redaction import redact_preview_tickets
 from .auth import require_auth, validate_websocket_origin
@@ -900,14 +902,20 @@ def preview_proxy_with_ticket(
         response = _json_error("a preview ticket only allows GET and HEAD", 405)
         response.headers["Allow"] = "GET, HEAD"
         return response
-    with preview_tickets.use(ticket, port) as valid:
-        if not valid:
+    with ExitStack() as in_use:
+        if not in_use.enter_context(preview_tickets.use(ticket, port)):
             return _json_error("invalid or expired preview ticket", 401)
         if err := _check_port(port):
             return _json_error(err, 400)
         if _is_websocket_upgrade(flask.request):
             return _websocket_tunnel(port, subpath, flask.request.environ)
         response = _http_stream_proxy(port, subpath)
+        if response.direct_passthrough and flask.request.method == "GET":
+            # The body is still to be sent, and an event stream can take hours. The
+            # server closes the body itself: such a response gets no call_on_close.
+            response.response = ClosingIterator(
+                cast("Iterable[bytes]", response.response), in_use.pop_all().close
+            )
     # Module scripts and fonts are CORS requests, and the page has no origin to
     # name. Nothing here depends on who asks, so any origin may read the answer.
     response.headers["Access-Control-Allow-Origin"] = "*"

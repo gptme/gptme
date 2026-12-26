@@ -1131,6 +1131,19 @@ def test_ticket_needs_a_login_and_an_allowed_port(ticket_app):
     assert client.post("/api/v2/preview/5900/ticket", headers=auth).status_code == 400
 
 
+def test_ticket_is_in_use_until_the_answer_was_sent(ticket_app, tickets):
+    """A page can hold an event stream open for longer than a ticket may idle."""
+    client, _ = ticket_app
+    with _loopback_http_server(b"code") as port:
+        path = _mint(client, port)
+        entry = tickets._tickets[path.split("/")[-2]]
+        resp = client.get(path, buffered=False)
+        assert entry.in_use == 1
+        assert resp.data == b"code"
+        resp.close()
+        assert entry.in_use == 0
+
+
 def test_failed_request_does_not_log_the_ticket(ticket_app, monkeypatch, caplog):
     client, _ = ticket_app
     path = _mint(client, 6080)
