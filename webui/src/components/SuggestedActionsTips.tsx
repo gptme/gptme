@@ -9,10 +9,19 @@ interface SuggestedActionsTipsProps {
 
 const SuggestedActionsTips: FC<SuggestedActionsTipsProps> = ({ task }) => {
   const getTipMessage = () => {
+    if (task.activity === 'working') {
+      return 'gptme is working on this. Open the conversation to watch.';
+    }
+    if (task.activity === 'waiting') {
+      return 'gptme asks you something before it goes on. Open the conversation to answer.';
+    }
     switch (task.status) {
       case 'pending':
         if (task.git?.pr_url) {
           return 'Task work is complete. The PR is open and waiting for review or merge.';
+        }
+        if (task.activity === 'answered') {
+          return 'gptme has answered. Open the conversation to read it, or to send a message and go on.';
         }
         if (task.conversation_ids?.length) {
           // The status doesn't tell whether anything is running

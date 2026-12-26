@@ -424,10 +424,31 @@ def test_approval_the_terminal_dealt_with_while_the_server_was_down_is_not_offer
 
 
 def test_a_terminal_that_went_on_leaves_no_card_after_a_restart(client):
+    from gptme.server.pending_approvals import _record_path, has_saved_approvals
+
     conversation_id = _waiting(client)
     _restart(conversation_id)
+    assert has_saved_approvals(conversation_id)
     _terminal(conversation_id, Message("user", "forget it"))
+    # The task list asks before anybody opens the conversation: the record is still there
+    assert _record_path(conversation_id).is_file()
+    assert not has_saved_approvals(conversation_id)
     assert _connect(client, conversation_id)["pending_tools"] == []
+
+
+@pytest.mark.parametrize("broken", ["{", '{"calls": [{}]}'])
+def test_looking_at_a_broken_record_does_not_warn(client, caplog, broken):
+    """The task list looks every few seconds; the restore warns, and only once."""
+    from gptme.server.pending_approvals import _record_path, has_saved_approvals
+
+    conversation_id = _waiting(client)
+    _restart(conversation_id)
+    _record_path(conversation_id).write_text(broken)
+    caplog.clear()
+    assert not has_saved_approvals(conversation_id)
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+    assert _connect(client, conversation_id)["pending_tools"] == []
+    assert "Could not restore" in caplog.text
 
 
 def test_a_terminal_that_only_looked_leaves_the_cards(client):
