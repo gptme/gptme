@@ -1092,6 +1092,23 @@ def test_commands_in_turn_before_init_tools(manager, monkeypatch):
     assert cmds == ["touch out.txt", "open('b.txt', 'w').write('x')"]
 
 
+def test_commands_in_turn_before_init_tools_ignores_native_tool_prose(
+    manager, monkeypatch
+):
+    """Fenced examples in a native tool-call reply are prose, not executed calls."""
+    monkeypatch.setattr("gptme.tools.get_tools", lambda: [])
+    monkeypatch.setattr("gptme.tools.get_tool_for_langtag", lambda _tag: None)
+    manager.append(
+        Message(
+            "assistant",
+            "Try this:\n```shell\ntouch out.txt\n```\nor\n```ipython\nx = 1\n```",
+            metadata={"tool_format": "tool"},
+        )
+    )
+    cmds = file_history.commands_in_turn(manager.log.messages, current_turn(manager))
+    assert cmds == []
+
+
 def test_precommit_formatting_does_not_mark_changed_since(
     manager, tmp_path, monkeypatch
 ):

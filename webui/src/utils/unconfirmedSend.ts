@@ -1,6 +1,7 @@
 import { conversations$, replaceLogWindow } from '@/stores/conversations';
 import type { Message } from '@/types/conversation';
 import { ApiClientError, SAVED_BUT_UNFINISHED } from '@/utils/api';
+import { hasAssistantReplyAfter } from '@/utils/assistantReply';
 
 /** Time for a save that is still under way when its answer gets lost. */
 export const CONFIRM_SAVE_DELAY_MS = 3000;
@@ -46,15 +47,6 @@ export function adoptOwnPrompt(conversationId: string, message: Message, sendId:
     );
   }
   return true;
-}
-
-/** Whether `log` already has an assistant reply after `index` (past any prior continuation). */
-export function hasAssistantReplyAfter(
-  log: Message[],
-  index: number,
-  continuationLen = 0
-): boolean {
-  return index >= 0 && log.slice(index + 1 + continuationLen).some((m) => m.role === 'assistant');
 }
 
 export function isStepAlreadyAnswered(conversationId: string, prompt: Message): boolean {

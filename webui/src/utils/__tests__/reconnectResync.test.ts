@@ -741,6 +741,24 @@ describe('mergeReconnectSnapshot', () => {
       });
     });
 
+    it('keeps the red row when the only reply answers a later prompt', () => {
+      const laterPrompt: Message = {
+        role: 'user',
+        content: 'second',
+        timestamp: '2026-11-24T10:00:07.000Z',
+      };
+      const { log } = mergeReconnectSnapshot(
+        [user, lostStep],
+        [user, savedPrompt, laterPrompt, laterReply],
+        opts
+      );
+      expect(log[1]).toMatchObject({
+        _status: 'failed',
+        _error: 'Failed to fetch',
+        _retry: { persistence: 'saved', stepUnconfirmed: true },
+      });
+    });
+
     it('keeps a real mid-turn error even when an assistant reply follows', () => {
       const { log } = mergeReconnectSnapshot(
         [user, midTurnError],

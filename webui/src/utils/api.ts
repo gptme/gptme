@@ -21,6 +21,7 @@ import type {
 } from '@/types/api';
 import type { ConversationSummary, GenerationRetry, Message, ToolUse } from '@/types/conversation';
 import type { PendingElicitation } from '@/stores/conversations';
+import { hasAssistantReplyAfter } from '@/utils/assistantReply';
 import { getApiBaseUrl } from '@/utils/connectionConfig';
 import { CLOUD_SIGN_IN_ENDED, cloudSignInExpired } from '@/utils/cloudSession';
 import { isTauriAndroid } from '@/utils/tauri';
@@ -159,9 +160,7 @@ function mergeAuthoritativeLogPrefix(conversationId: string, snapshot: Message[]
       const stepAnswered =
         previous._status === 'failed' &&
         previous._retry?.stepUnconfirmed &&
-        snapshot
-          .slice(snapshotIndex + 1 + (previous._retry.continuation?.length ?? 0))
-          .some((saved) => saved.role === 'assistant');
+        hasAssistantReplyAfter(snapshot, snapshotIndex, previous._retry.continuation?.length ?? 0);
       const retry =
         stepAnswered && previous._retry
           ? (({ stepUnconfirmed: _drop, ...rest }) => rest)(previous._retry)
@@ -251,9 +250,7 @@ function settleUnconfirmedPrompts(
       );
       if (at < 0) return entry;
       const continuationLen = entry._retry.continuation?.length ?? 0;
-      const answered = snapshot
-        .slice(at + 1 + continuationLen)
-        .some((saved) => saved.role === 'assistant');
+      const answered = hasAssistantReplyAfter(snapshot, at, continuationLen);
       if (!answered) return entry;
       const { stepUnconfirmed: _drop, ...retry } = entry._retry;
       return {

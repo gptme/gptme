@@ -1248,6 +1248,8 @@ export function useConversation(conversationId: string, serverId?: string) {
     sendSource: hostAnalytics.UserMessageSource = options?.sendSource ?? 'composer'
   ) => {
     const resumingSavedMessage = messageSent;
+    // Set when Retry itself is withheld: that failure is not a lost /step answer.
+    let retryWithheld = false;
     const checkRetryTurn = () => {
       showMainForLiveEvent(conversationId); // validate main's log, not a backup browsed during 409 backoff or a parked step
       // step() always uses current history, not the message selected for Retry.
@@ -1294,6 +1296,7 @@ export function useConversation(conversationId: string, serverId?: string) {
               refusalDiagnostics.includes(normalizeDiagnostic(message.content))
           );
       if (resumingSavedMessage && !onlyRefusalDiagnostics && !sameRefusedTurn) {
+        retryWithheld = true;
         throw new Error(
           'Conversation has moved on. Resend this prompt as a new message, or use Edit and regenerate to explicitly rerun the earlier turn.'
         );
@@ -1431,7 +1434,7 @@ export function useConversation(conversationId: string, serverId?: string) {
       }
       if (!messageSent) setRetryState(rejected ? 'rejected' : 'unknown');
       else if (!rejected) {
-        if (isStepAlreadyAnswered(conversationId, userMessage)) return;
+        if (!retryWithheld && isStepAlreadyAnswered(conversationId, userMessage)) return;
         setRetryState('saved', true);
       }
       const { title, description } = getApiErrorPresentation(error, {

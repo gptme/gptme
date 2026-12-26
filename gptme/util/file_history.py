@@ -178,7 +178,7 @@ def _tool_uses_in_turn(
             if (
                 not tools_loaded
                 and not any(u._format == "markdown" for u in uses)
-                and made_in in (None, "markdown", "tool")
+                and made_in in (None, "markdown")
                 and m.content.count("`") >= 6
             ):
                 for cb in Codeblock.iter_from_markdown(m.content):
