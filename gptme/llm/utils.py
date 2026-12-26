@@ -327,11 +327,15 @@ def process_image_file(
     # .png, and again on every later turn, because the file stays in the chat.
     media_type = _image_media_type(data_bytes)
     if media_type is None:
-        logger.warning("%s was not sent: it is not a picture, or damaged", f.name)
+        logger.warning(
+            "%s was not sent: it is empty or not really a PNG, JPEG, GIF or WebP picture",
+            f.name,
+        )
         content_parts.append(
             {
                 "type": "text",
-                "text": f"{f.name} can't be shown: the file is empty, damaged or not a picture.",
+                "text": f"{f.name} can't be shown: it is empty or, whatever its name says, "
+                "no PNG, JPEG, GIF or WebP picture. Convert other pictures to PNG or JPEG.",
             }
         )
         return None
