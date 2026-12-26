@@ -281,13 +281,13 @@ def _runs_known_check(text: str) -> bool:
 
 
 def _substitution_spans(text: str) -> list[tuple[int, int]]:
-    """Start and end of each outermost `$(...)` in *text*, in order."""
+    """Start and end of each outermost `$(...)`, `<(...)` or `>(...)`, in order."""
     spans: list[tuple[int, int]] = []
     opened: list[bool] = []  # per open parenthesis: does it start such a span
     begin = -1
-    for match in re.finditer(r"\$\(|\(|\)", text):
+    for match in re.finditer(r"[$<>]\(|\(|\)", text):
         if match[0] != ")":
-            outermost = match[0] == "$(" and begin < 0
+            outermost = len(match[0]) == 2 and begin < 0
             opened.append(outermost)
             if outermost:
                 begin = match.start()
@@ -351,16 +351,17 @@ def _may_mask_known_check(command: str) -> bool:
         ]
         if gating:
             # `git commit -m "$(pytest | tail)"`: the status of a substitution does
-            # not stop the command around it, so judge from where that one starts.
-            # A check outside every substitution decides first; otherwise the first
-            # check, which may precede a later pipe outside the substitution.
-            pipe = next((p for p in gating if _span_at(spans, p) < 0), gating[0])
-            span = _span_at(spans, pipe)
-            if span >= 0:
+            # not stop the command around it, so judge from where each one starts.
+            inner = [p for p in gating if _span_at(spans, p) >= 0]
+            for pipe in inner:
+                span = _span_at(spans, pipe)
                 before = _LIST_OPERATOR_RE.split(text[: spans[span][0]])[-1]
-                return _could_be_relevant(
+                if _could_be_relevant(
                     text if reordered else text[spans[span][0] - len(before) :]
-                )
+                ):
+                    return True
+            if len(inner) == len(gating):
+                return False
             if (
                 pipefail is None
                 or start < pipefail.end()
