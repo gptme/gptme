@@ -194,6 +194,20 @@ export function isAuthGatedPreviewSrc(
 }
 
 /**
+ * Split a resolved panel `src` on the connected server's `/preview/{port}/` route.
+ * Null for any other URL, and for one that already carries a ticket.
+ */
+export function previewRoute(
+  src: string,
+  apiBaseUrl?: string | null
+): { base: string; port: string; rest: string } | null {
+  const base = (apiBaseUrl ?? '').trim().replace(/\/+$/, '');
+  if (!src.startsWith(`${base}/preview/`)) return null;
+  const match = /^\/preview\/(\d+)(?:\/(?!~ticket\/)(.*))?$/.exec(src.slice(base.length));
+  return match && { base, port: match[1], rest: match[2] ?? '' };
+}
+
+/**
  * Resolve the origin an iframe `src` will load from, for strict postMessage
  * origin checks. Server-relative paths resolve against the host window origin.
  * Returns null when the origin cannot be determined.

@@ -16,12 +16,14 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FC } from 'react';
+import { Button } from '@/components/ui/button';
 import type { GptmeIframeMessage, IframePanelDescriptor } from '@/types/panel';
 import { isGptmeIframeMessage } from '@/types/panel';
 import {
   iframeSrcOrigin,
   isAllowedIframeSrc,
   isAuthGatedPreviewSrc,
+  previewRoute,
   resolvePanelSrc,
   resolveSandbox,
   sandboxHasOpaqueOrigin,
@@ -35,13 +37,83 @@ interface Props {
   apiBaseUrl?: string;
   /** True when the connection authenticates with a bearer token (never sent by iframes). */
   bearerAuth?: boolean;
+  /** `Authorization` header of that connection, used to ask for a preview ticket. */
+  authHeader?: string | null;
 }
 
-export const SandboxedIframePanel: FC<Props> = ({
+/**
+ * The page of a sandboxed frame has no origin, so the browser sends no login cookie
+ * with its scripts and styles. With login on, a `/preview/{port}/` app therefore needs
+ * a ticketed path. Without login the plain path stays: it also allows POST.
+ */
+export const SandboxedIframePanel: FC<Props> = (props) => {
+  const { descriptor, apiBaseUrl, bearerAuth, authHeader } = props;
+  // Server-relative srcs (e.g. "/preview/5173/") belong to the instance server,
+  // which may be a different origin than the page rendering this panel.
+  const src = resolvePanelSrc(descriptor.src, apiBaseUrl);
+  const route = authHeader ? previewRoute(src, apiBaseUrl) : null;
+  if (!route || !authHeader || isAuthGatedPreviewSrc(src, apiBaseUrl, bearerAuth)) {
+    return <PanelFrame {...props} src={src} />;
+  }
+  return <TicketedPanel key={src} {...props} src={src} route={route} authHeader={authHeader} />;
+};
+
+type FrameProps = Props & { src: string };
+
+const TicketedPanel: FC<
+  FrameProps & { route: NonNullable<ReturnType<typeof previewRoute>>; authHeader: string }
+> = ({ route, ...props }) => {
+  const { src, authHeader } = props;
+  const { base, port, rest } = route;
+  const [ticketedSrc, setTicketedSrc] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const open = async () => {
+      setTicketedSrc(null);
+      setError(null);
+      try {
+        const resp = await fetch(`${base}/api/v2/preview/${port}/ticket`, {
+          method: 'POST',
+          headers: { Authorization: authHeader },
+          signal: controller.signal,
+        });
+        // An older server has no tickets to give.
+        const noTickets = resp.status === 404 || resp.status === 405;
+        if (!resp.ok && !noTickets) throw new Error(`HTTP ${resp.status}`);
+        const path = resp.ok ? (await resp.json()).path : null;
+        if (!controller.signal.aborted) setTicketedSrc(path ? `${base}${path}${rest}` : src);
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        setError(err instanceof Error ? err.message : 'Request failed');
+      }
+    };
+    void open();
+    return () => controller.abort();
+  }, [base, port, rest, src, authHeader, attempt]);
+
+  if (error) {
+    return (
+      <div className="p-4 text-center text-sm" role="alert">
+        <p className="mb-3 text-muted-foreground">Could not open the preview: {error}</p>
+        <Button variant="outline" size="sm" onClick={() => setAttempt((n) => n + 1)}>
+          Try again
+        </Button>
+      </div>
+    );
+  }
+  if (!ticketedSrc) return <p className="p-2 text-xs text-muted-foreground">Opening preview…</p>;
+  return <PanelFrame {...props} src={ticketedSrc} />;
+};
+
+const PanelFrame: FC<FrameProps> = ({
   descriptor,
   conversationId,
   apiBaseUrl,
   bearerAuth = false,
+  src,
 }) => {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const bootstrappedRef = useRef(false);
@@ -49,9 +121,6 @@ export const SandboxedIframePanel: FC<Props> = ({
   const bootstrappedSrcRef = useRef<string | null>(null);
   const [autoHeight, setAutoHeight] = useState<number | null>(null);
 
-  // Server-relative srcs (e.g. "/preview/5173/") belong to the instance server,
-  // which may be a different origin than the page rendering this panel.
-  const src = resolvePanelSrc(descriptor.src, apiBaseUrl);
   const apiOrigin = urlOrigin(apiBaseUrl);
   const allowed = isAllowedIframeSrc(src, apiOrigin);
   const authGated = allowed && isAuthGatedPreviewSrc(src, apiBaseUrl, bearerAuth);

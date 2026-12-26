@@ -2,6 +2,7 @@ import {
   iframeSrcOrigin,
   isAllowedIframeSrc,
   isAuthGatedPreviewSrc,
+  previewRoute,
   resolvePanelSrc,
   resolveSandbox,
   sandboxHasOpaqueOrigin,
@@ -249,5 +250,29 @@ describe('isAuthGatedPreviewSrc', () => {
   it('only matches under the instance base path', () => {
     expect(isAuthGatedPreviewSrc('https://fleet.gptme.ai/preview/5173/', base, true)).toBe(false);
     expect(isAuthGatedPreviewSrc(`${base}/foo/preview/5173/`, base, true)).toBe(false);
+  });
+});
+
+describe('previewRoute', () => {
+  const base = 'http://127.0.0.1:5700/instances/a';
+
+  it('splits a preview URL of the connected server', () => {
+    expect(previewRoute(`${base}/preview/5173/docs/a.html?x=1`, `${base}/`)).toEqual({
+      base,
+      port: '5173',
+      rest: 'docs/a.html?x=1',
+    });
+    expect(previewRoute(`${base}/preview/5173`, base)).toEqual({ base, port: '5173', rest: '' });
+    expect(previewRoute('/preview/5173/')).toEqual({ base: '', port: '5173', rest: '' });
+  });
+
+  it.each([
+    'http://127.0.0.1:5700/preview/5173/',
+    'http://localhost:5173/',
+    `${base}/api/v2/conversations`,
+    `${base}/preview/x/`,
+    `${base}/preview/5173/~ticket/abc/`,
+  ])('leaves %s alone', (src) => {
+    expect(previewRoute(src, base)).toBeNull();
   });
 });
