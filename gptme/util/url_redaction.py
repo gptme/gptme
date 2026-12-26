@@ -1,0 +1,77 @@
+"""Keep the server token out of request logs and telemetry.
+
+``require_auth`` still accepts the token as a ``?token=`` query parameter (SSE
+from a cross-origin UI). Request URLs reach the werkzeug access log and, with
+Flask instrumentation, ``http.target``/``http.url`` span attributes. The
+instrumentation re-sets those after any request hook, so spans are redacted at
+export instead (:class:`~gptme.util._telemetry_privacy.ErrorSafeOTLPSpanExporter`).
+"""
+
+import logging
+import re
+from typing import Any
+from urllib.parse import unquote_plus
+
+# The key of a ``?key=value`` pair (``url.query`` starts without the ``?``). It is
+# compared after percent-decoding because the server decodes it too (``%74oken`` is
+# the ``token`` parameter). A key stops at the next ``?``, so a long row of them is
+# scanned once and not once for each.
+_QUERY_KEY = re.compile(r"(?:^|[?&;])([^=?&;#\s\"']*)=")
+# A value ends where the server ends it. A token may hold ``;`` or quotes: the
+# access log decodes the address before it is written.
+_QUERY_VALUE = re.compile(r"[^&#\s]*")
+REDACTED = "REDACTED"
+
+# Span attributes that can carry the request URL or its query string.
+_URL_ATTRIBUTES = ("http.target", "http.url", "url.query", "url.full")
+
+
+def redact_url_token(text: str) -> str:
+    """Replace the value of any ``token=`` query parameter in ``text``."""
+
+    parts: list[str] = []
+    pos = 0
+    for match in _QUERY_KEY.finditer(text):
+        if match.start() < pos or unquote_plus(match[1]).lower() != "token":
+            continue
+        parts += [text[pos : match.end()], REDACTED]
+        value = _QUERY_VALUE.match(text, match.end())
+        pos = value.end() if value else match.end()
+    return "".join(parts) + text[pos:]
+
+
+def _redact_arg(arg: Any) -> Any:
+    return redact_url_token(arg) if isinstance(arg, str) else arg
+
+
+class QueryTokenFilter(logging.Filter):
+    """Redact ``token=`` values from the message and arguments of a record."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.msg, str):
+            record.msg = redact_url_token(record.msg)
+        if isinstance(record.args, tuple):
+            record.args = tuple(_redact_arg(a) for a in record.args)
+        elif isinstance(record.args, dict):
+            record.args = {k: _redact_arg(v) for k, v in record.args.items()}
+        return True
+
+
+def install_werkzeug_token_redaction() -> None:
+    """Attach :class:`QueryTokenFilter` to the werkzeug access logger (idempotent)."""
+    log = logging.getLogger("werkzeug")
+    if not any(isinstance(f, QueryTokenFilter) for f in log.filters):
+        log.addFilter(QueryTokenFilter())
+
+
+def redact_url_attributes(attributes: Any) -> dict[str, Any] | None:
+    """Return a copy of span ``attributes`` with tokens removed from URL values.
+
+    None when nothing needed redacting, so callers can keep the original span.
+    """
+    changed: dict[str, Any] = {}
+    for key in _URL_ATTRIBUTES:
+        value = (attributes or {}).get(key)
+        if isinstance(value, str) and (redacted := redact_url_token(value)) != value:
+            changed[key] = redacted
+    return {**attributes, **changed} if changed else None

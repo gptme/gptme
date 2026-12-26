@@ -28,9 +28,10 @@ from ..message import Message
 from ..prompts import get_prompt
 from ..tools import get_toolchain
 from ..util.file_write import fsync_directory
-from ..util.git_cmd import GIT_CMD
+from ..util.git_cmd import GIT_CMD, git_inspect_cmd, git_inspect_env
 from .auth import require_auth
 from .openapi_docs import ErrorResponse, StatusResponse, api_doc_simple
+from .session_models import SessionManager
 
 logger = logging.getLogger(__name__)
 
@@ -472,12 +473,13 @@ def get_git_status(workspace_path: Path) -> dict[str, Any]:
 
         # Check if it's a git repository
         result = subprocess.run(
-            [GIT_CMD, "rev-parse", "--git-dir"],
+            [*git_inspect_cmd(), "rev-parse", "--git-dir"],
             cwd=workspace_path,
             capture_output=True,
             text=True,
             check=False,
             timeout=30,
+            env=git_inspect_env(),
         )
 
         if result.returncode != 0:
@@ -486,12 +488,13 @@ def get_git_status(workspace_path: Path) -> dict[str, Any]:
 
         # Get current branch
         branch_result = subprocess.run(
-            [GIT_CMD, "branch", "--show-current"],
+            [*git_inspect_cmd(), "branch", "--show-current"],
             cwd=workspace_path,
             capture_output=True,
             text=True,
             check=False,
             timeout=30,
+            env=git_inspect_env(),
         )
 
         current_branch = (
@@ -501,12 +504,18 @@ def get_git_status(workspace_path: Path) -> dict[str, Any]:
 
         # Get status
         status_result = subprocess.run(
-            [GIT_CMD, "status", "--porcelain"],
+            [
+                *git_inspect_cmd(workspace_path),
+                "status",
+                "--porcelain",
+                "--ignore-submodules=dirty",
+            ],
             cwd=workspace_path,
             capture_output=True,
             text=True,
             check=False,
             timeout=30,
+            env=git_inspect_env(),
         )
 
         files = []
@@ -517,12 +526,13 @@ def get_git_status(workspace_path: Path) -> dict[str, Any]:
         upstream_branch = None
         for candidate in ["origin/main", "origin/master", "origin/develop"]:
             check_result = subprocess.run(
-                [GIT_CMD, "rev-parse", "--verify", candidate],
+                [*git_inspect_cmd(), "rev-parse", "--verify", candidate],
                 cwd=workspace_path,
                 capture_output=True,
                 text=True,
                 check=False,
                 timeout=30,
+                env=git_inspect_env(),
             )
             if check_result.returncode == 0:
                 upstream_branch = candidate
@@ -532,12 +542,13 @@ def get_git_status(workspace_path: Path) -> dict[str, Any]:
         diff_stats = {"files_changed": 0, "lines_added": 0, "lines_removed": 0}
         if upstream_branch:
             diff_stat_result = subprocess.run(
-                [GIT_CMD, "diff", "--stat", upstream_branch, "HEAD"],
+                [*git_inspect_cmd(), "diff", "--stat", upstream_branch, "HEAD"],
                 cwd=workspace_path,
                 capture_output=True,
                 text=True,
                 check=False,
                 timeout=60,
+                env=git_inspect_env(),
             )
 
             # Parse diff stats
@@ -569,12 +580,13 @@ def get_git_status(workspace_path: Path) -> dict[str, Any]:
         commits = []
         if upstream_branch:
             log_result = subprocess.run(
-                [GIT_CMD, "log", "--oneline", f"{upstream_branch}..HEAD"],
+                [*git_inspect_cmd(), "log", "--oneline", f"{upstream_branch}..HEAD"],
                 cwd=workspace_path,
                 capture_output=True,
                 text=True,
                 check=False,
                 timeout=30,
+                env=git_inspect_env(),
             )
 
             if log_result.returncode == 0 and log_result.stdout.strip():
@@ -582,12 +594,13 @@ def get_git_status(workspace_path: Path) -> dict[str, Any]:
         else:
             # Fallback: show recent commits if no upstream found
             log_result = subprocess.run(
-                [GIT_CMD, "log", "--oneline", "-5"],
+                [*git_inspect_cmd(), "log", "--oneline", "-5"],
                 cwd=workspace_path,
                 capture_output=True,
                 text=True,
                 check=False,
                 timeout=30,
+                env=git_inspect_env(),
             )
 
             if log_result.returncode == 0 and log_result.stdout.strip():
@@ -595,12 +608,13 @@ def get_git_status(workspace_path: Path) -> dict[str, Any]:
 
         # Try to get remote info for PR detection
         remote_result = subprocess.run(
-            [GIT_CMD, "config", "--get", "remote.origin.url"],
+            [*git_inspect_cmd(), "config", "--get", "remote.origin.url"],
             cwd=workspace_path,
             capture_output=True,
             text=True,
             check=False,
             timeout=30,
+            env=git_inspect_env(),
         )
 
         remote_url = (
@@ -686,9 +700,13 @@ def create_task_conversation(task: Task, workspace: Path | None = None) -> str:
     if workspace is None:
         workspace = setup_task_workspace(task.id, task.target_repo)
 
+    # The server's --tools allowlist bounds this conversation (None when
+    # unrestricted), so /config and the prompt show what a step will load.
+    tools = SessionManager.clamp_to_server_tools(None)
     chat_config = ChatConfig(
         name=task.content[:50] + "..." if len(task.content) > 50 else task.content,
         workspace=workspace,
+        tools=tools,
         _logdir=logdir,
     )
 
@@ -696,11 +714,15 @@ def create_task_conversation(task: Task, workspace: Path | None = None) -> str:
     if task.target_type == "pr" and task.target_repo:
         task_prompt += f"\n\nTarget: Create a PR in {task.target_repo}"
 
-    from .api_v2 import _effective_model, _resolve_prompt_tool_format
+    from .api_v2 import (
+        _effective_model,
+        _invalidate_conversations_cache,
+        _resolve_prompt_tool_format,
+    )
 
     # Create initial system messages
     messages = get_prompt(
-        tools=list(get_toolchain(None)),
+        tools=list(get_toolchain(tools, strict=False)),
         interactive=True,
         tool_format=_resolve_prompt_tool_format(chat_config),
         model=_effective_model(chat_config),
@@ -718,6 +740,7 @@ def create_task_conversation(task: Task, workspace: Path | None = None) -> str:
 
     # Save chat config
     chat_config.save()
+    _invalidate_conversations_cache()
 
     return conversation_id
 

@@ -13,6 +13,7 @@ import shlex
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import unquote, urlsplit
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -45,6 +46,8 @@ _SECRET_HOME_DIRS: tuple[str, ...] = (
     "~/.config/hub",
     "~/.cargo/credentials.toml",
     "~/.cargo/credentials",
+    # Agent login tokens: only the file, the directory also holds settings.
+    "~/.grok/auth.json",
     "~/.config/gptme/config.toml",
     "~/.config/gptme/config.local.toml",
     "~/.config/gptme",
@@ -70,7 +73,7 @@ def _agent_credential_files() -> list[str]:
     """
     files: list[str] = []
     for var, name in _AGENT_CREDENTIAL_ENV:
-        raw = os.environ.get(var, "").strip()
+        raw = os.environ.get(var, "")
         if not raw:
             continue
         directory = os.path.expanduser(raw)
@@ -113,8 +116,8 @@ _SECRET_EXTENSIONS: tuple[str, ...] = (
 )
 
 
-def _normalize_path_token(path: str) -> str:
-    """Expand ``~``, ``$HOME``, ``${HOME}``, and env vars; collapse no-op separators.
+def _normalize_path_token(path: str, *, decode_file_uri: bool = True) -> str:
+    """Normalize file URIs or expand shell paths; collapse no-op separators.
 
     Shell commands reach this scanner *before* the shell expands them, so a
     literal ``$HOME/.ssh/id_rsa`` token must be treated as the same path as
@@ -123,18 +126,41 @@ def _normalize_path_token(path: str) -> str:
     spellings against ``Path.home()``.
     """
     token = path.strip().strip("'\"")
-    home = str(Path.home())
-    if token.startswith("${HOME}"):
-        token = home + token[len("${HOME}") :]
-    elif token.startswith("$HOME"):
-        token = home + token[len("$HOME") :]
-    token = os.path.expandvars(token)
-    token = os.path.expanduser(token)
+    if decode_file_uri and token.lower().startswith("file:"):
+        try:
+            uri = urlsplit(token)
+        except ValueError:
+            return token
+        # Any authority may name this machine (its hostname or an address), so
+        # check the path whatever the authority says.
+        if not uri.path.startswith("/"):
+            return token
+        # URI paths are literal: decode once, without expanding filenames
+        # that happen to contain environment-variable or home syntax.
+        token = unquote(uri.path)
+    else:
+        home = str(Path.home())
+        if token.startswith("${HOME}"):
+            token = home + token[len("${HOME}") :]
+        elif token.startswith("$HOME"):
+            token = home + token[len("$HOME") :]
+        token = os.path.expandvars(token)
+        token = os.path.expanduser(token)
     while "//" in token:
         token = token.replace("//", "/")
     while "/./" in token:
         token = token.replace("/./", "/")
     return token
+
+
+def _path_token_interpretations(path: str) -> set[str]:
+    literal = _normalize_path_token(path, decode_file_uri=False)
+    return {
+        path,
+        literal,
+        _normalize_path_token(path),
+        _normalize_path_token(os.path.expandvars(path)),
+    }
 
 
 def _path_has_prefix(path: str, prefix: str) -> bool:
@@ -184,13 +210,15 @@ def _is_secret_path(
     system prefixes (see :func:`_is_secret_spelling`) is ``exempt`` if given,
     otherwise ``workspace``.
     """
-    expanded = _normalize_path_token(path)
+    # URI-aware and filesystem consumers interpret the same token differently.
+    # Keep both interpretations: decoding must not replace the literal path.
+    expanded = _path_token_interpretations(path)
     root = exempt if exempt is not None else workspace
     exempt_under = str(root) if root is not None else None
     # A quoted shell operand may name a literal '$' rather than an expansion.
     return any(
         _is_secret_spelling(s, exempt_under)
-        for token in {expanded, path.strip().strip("'\"")}
+        for token in expanded
         for s in _path_spellings(token, workspace)
     )
 
@@ -292,7 +320,7 @@ def _links_to_secret(operand: str, workspace: Path | None = None) -> bool:
     # ``$``); an unquoted one is expanded first. Check both spellings.
     return any(
         _spelling_links_to_secret(spelling, workspace)
-        for spelling in {operand, _normalize_path_token(operand)}
+        for spelling in _path_token_interpretations(operand)
         if spelling
     )
 
@@ -535,7 +563,7 @@ def _find_secret_path_in_cmd(
     return find_secret_reach(
         cmd,
         lambda path: _is_secret_path(path, workspace, exempt),
-        _normalize_path_token,
+        lambda path: _normalize_path_token(path, decode_file_uri=False),
         links_to_secret=lambda path: _spelling_links_to_secret(path, base),
         workspace=base,
     )

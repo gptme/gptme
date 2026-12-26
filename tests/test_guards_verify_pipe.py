@@ -128,7 +128,6 @@ def test_backgrounded_pipefail_is_not_parent_state() -> None:
         "/usr/bin/cat f | cat && git push",
         "./run-tests | cat && git push",
         "$RUNNER | cat && git push",
-        "git -C repo status | cat && git push",
         "pytest | cat && env git push",
         "pytest | cat && $GIT push",
         "pytest | cat && g'i't pu\\sh",
@@ -450,3 +449,23 @@ def test_screen_is_linear_in_the_command_length(unit: str) -> None:
     start = time.perf_counter()
     guard._could_be_relevant(command)
     assert time.perf_counter() - start < 2
+
+
+@pytest.mark.parametrize("options", ["", "-C repo", "--no-pager", "-C repo --no-pager"])
+@pytest.mark.parametrize("subcommand", ["log", "status", "show"])
+def test_read_only_git_display_options_are_benign(
+    options: str, subcommand: str
+) -> None:
+    assert guard.evaluate(f"git {options} {subcommand} | head; git push") is None
+
+
+@pytest.mark.parametrize("options", ["", "-C repo", "--no-pager", "-C repo --no-pager"])
+def test_git_display_options_preserve_verification_flags(options: str) -> None:
+    assert guard.evaluate(f"git {options} diff --check | cat && git push") == MASKED
+
+
+@pytest.mark.parametrize(
+    "options", ["-c color.ui=always", "--unknown-option", "-C $REPO"]
+)
+def test_unknown_git_global_options_remain_conservative(options: str) -> None:
+    assert guard.evaluate(f"git {options} log | head; git push") is not None

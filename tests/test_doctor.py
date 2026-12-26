@@ -415,6 +415,18 @@ class TestCheckTools:
             assert r.status in (CheckStatus.WARNING, CheckStatus.OK)
 
     @patch("shutil.which")
+    def test_missing_vips_hint_is_not_apt_brew_only(self, mock_which):
+        """The vips hint must point somewhere usable on Windows too."""
+        mock_which.side_effect = lambda t: (
+            f"/usr/bin/{t}" if t in ("python3", "git") else None
+        )
+
+        vips = next(r for r in _check_tools() if r.name == "Tool: vips")
+
+        assert vips.fix_hint is not None
+        assert "https://www.libvips.org/install.html" in vips.fix_hint
+
+    @patch("shutil.which")
     def test_missing_required_tool_error(self, mock_which):
         """Test that missing required tools produce errors."""
 
