@@ -478,7 +478,10 @@ def rewrite(command: str) -> str | None:
     The braces run in the current shell,
     so ``exit`` ends the whole call. The stages of ``P`` run in subshells anyway, so
     the parentheses change nothing but keep ``pipefail`` from the rest, which runs as
-    written if every stage succeeds. A consumer can fail after a check that passed
+    written if every stage succeeds with ordinary pipeline subshell behavior.
+    Calls mentioning ``lastpipe`` are not rewritten: its final stage can run in
+    the current shell, which the wrapper cannot preserve. A consumer can fail
+    after a check that passed
     (``grep`` without a match, a check cut off by ``head``). The call then ends there,
     with the check's output already shown: cheaper than a denial, after which the
     check has to run again. None when more than that would change.
@@ -491,6 +494,7 @@ def rewrite(command: str) -> str | None:
         not all(masked.values())
         # The wrapper resets both statuses.
         or "pipestatus" in command.lower()
+        or "lastpipe" in command.lower()
         or any("$?" in command[slice(*pipelines[idx].span)] for idx in masked)
         or any(_has_fallback(pipelines, idx) for idx in masked)
         or any(any(pipelines[idx].heredoc_bodies) for idx in masked)

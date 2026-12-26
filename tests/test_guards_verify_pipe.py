@@ -529,6 +529,7 @@ def test_rewrite_changes_only_what_happens_after_a_failure(
     "command",
     [
         "pytest -q; git push",  # nothing is hidden
+        'shopt -s lastpipe; check | read -r v; git push; echo "$v"',
         "pytest | git commit -F -",  # publishes next to the check
         "pytest | tail -1; for x in a; do git push; done",  # not understood
         "pytest | tail -1; echo $PIPESTATUS; git push",
