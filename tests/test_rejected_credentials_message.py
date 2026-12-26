@@ -335,6 +335,7 @@ def test_401_from_outside_a_reply_is_not_blamed_on_a_key() -> None:
 
 @pytest.mark.parametrize("credential", ["API key", "sign-in"])
 def test_the_server_log_still_calls_it_an_authentication_failure(credential):
+    pytest.importorskip("flask", reason="the server extra is not installed")
     from gptme.server.session_step import classify_generation_error
 
     message = f"openai rejected the {credential} (401: nope).\nThe key comes from X."

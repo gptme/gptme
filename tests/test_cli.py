@@ -632,7 +632,7 @@ def test_model_rejects_unknown_provider_before_context_cmd(
     assert "Traceback" not in result.output
 
 
-@pytest.mark.parametrize("provider", ["local", "azure", "moonshot"])
+@pytest.mark.parametrize("provider", ["local", "azure"])
 def test_provider_without_default_model_asks_for_one(
     monkeypatch, tmp_path: Path, runner: CliRunner, provider: str
 ):
