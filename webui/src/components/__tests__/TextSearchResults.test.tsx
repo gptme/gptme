@@ -41,3 +41,13 @@ it('lists a conversation once: a text hit replaces its title row, even when the 
     withoutTextHits(rows, { ...search, hits: [hit, { ...hit, id: 'b' }] }).map((c) => c.id)
   ).toEqual(['c']);
 });
+
+it('keeps a matching title row on another server when a text hit shares its id', () => {
+  const rows = [
+    { id: 'letter', serverId: 'server-a', name: 'Letter on A' },
+    { id: 'letter', serverId: 'server-b', name: 'Letter on B' },
+  ] as ConversationSummary[];
+  expect(
+    withoutTextHits(rows, { hits: [{ ...hit, serverId: 'server-a' }] }).map((c) => c.serverId)
+  ).toEqual(['server-b']);
+});
