@@ -98,8 +98,8 @@ viewer session is not completion evidence. Operators must verify a stopped task
 before explicitly releasing its retained reservation with
 ``gptme-server a2a-repair <task-id> [--grant-id <grant-id>]``. There is no
 automatic TTL release of active reservations. Released rows have a retention
-bound: rows inactive for more than 30 days, and older released rows beyond
-10,000, are pruned during writes, while active reservations are never
+bound: rows inactive for more than 30 days, and a grant's older released rows
+beyond 10,000, are pruned during writes, while active reservations are never
 auto-pruned. A pruned task loses its A2A ownership record and is denied through
 A2A (fail closed), while the owner retains normal API access. Missing/corrupt
 ownership records deny A2A access for both peers and the instance owner rather

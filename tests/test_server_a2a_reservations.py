@@ -381,21 +381,24 @@ def test_released_rows_have_age_and_count_retention_bound(
     assert store.is_active("active")
     assert store.owner("new") == "grant-new"
 
-    # A small count bound keeps only the newest released rows.
+    # A small count bound keeps only the newest released rows of each grant.
     monkeypatch.setattr(a2a_reservations.time, "time", lambda: 1_000_100.0)
     bounded = PeerTaskStore(
         tmp_path / "count", retention_seconds=10_000, max_released_rows=2
     )
     assert bounded.reserve("active", "grant-active", 1)
+    assert bounded.reserve("other", "grant-other", 1)
+    bounded.release("other", "grant-other")
     for index in range(4):
         monkeypatch.setattr(
             a2a_reservations.time, "time", lambda value=1_000_100 + index: float(value)
         )
-        assert bounded.reserve(f"r{index}", f"grant-{index}", 1)
-        bounded.release(f"r{index}", f"grant-{index}")
+        assert bounded.reserve(f"r{index}", "grant-busy", 1)
+        bounded.release(f"r{index}", "grant-busy")
     assert bounded.owner("r0") is None
     assert bounded.owner("r1") is None
-    assert bounded.owner("r2") == "grant-2"
-    assert bounded.owner("r3") == "grant-3"
+    assert bounded.owner("r2") == "grant-busy"
+    assert bounded.owner("r3") == "grant-busy"
+    assert bounded.owner("other") == "grant-other"
     assert bounded.owner("active") == "grant-active"
     assert bounded.is_active("active")

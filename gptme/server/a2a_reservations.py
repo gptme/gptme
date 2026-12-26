@@ -89,7 +89,11 @@ class PeerTaskStore:
         )
 
     def _prune(self, connection: sqlite3.Connection) -> None:
-        """Bound released rows; active reservations are never auto-pruned."""
+        """Bound released rows; active reservations are never auto-pruned.
+
+        The count bound is per grant, so a busy peer cannot push out the
+        ownership of another peer's finished tasks.
+        """
         cutoff = int(time.time()) - self._retention_seconds
         connection.execute(
             "DELETE FROM peer_tasks WHERE active = 0 AND updated_at < ?",
@@ -100,8 +104,9 @@ class PeerTaskStore:
             return
         connection.execute(
             "DELETE FROM peer_tasks WHERE active = 0 AND task_id NOT IN ("
-            "SELECT task_id FROM peer_tasks WHERE active = 0 "
-            "ORDER BY updated_at DESC, task_id DESC LIMIT ?)",
+            "SELECT task_id FROM (SELECT task_id, ROW_NUMBER() OVER ("
+            "PARTITION BY grant_id ORDER BY updated_at DESC, task_id DESC) AS place "
+            "FROM peer_tasks WHERE active = 0) WHERE place <= ?)",
             (self._max_released_rows,),
         )
 
