@@ -152,7 +152,8 @@ When you start gptme, the model is resolved in this priority order. The layers
 run from most specific (this one command) to most general (your global config):
 
 1. ``--model`` / ``-m`` CLI flag (highest priority, per-session)
-2. Per-chat model saved with ``/model`` — persists across session resumes
+2. Model saved with the chat: the one it started with, or the last one set with
+   ``/model`` or ``-m``. A resumed chat keeps it when the settings below change
 3. ``MODEL`` / ``GPTME_MODEL`` env var set in your shell
 4. ``[env].MODEL`` in the chat's own config
 5. ``[env].MODEL`` in the project's ``gptme.toml``
