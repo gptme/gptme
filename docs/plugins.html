@@ -252,6 +252,7 @@
 </details></li>
 <li class="toctree-l1"><a class="reference internal" href="commands.html">Commands</a></li>
 <li class="toctree-l1"><a class="reference internal" href="automation.html">Automation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="docker.html">Docker</a></li>
 <li class="toctree-l1"><a class="reference internal" href="security.html">Security</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Interfaces</span></p>
@@ -719,7 +720,10 @@ plugins can load them even if your user config has <code class="docutils literal
 lines, remove <code class="docutils literal notranslate"><span class="pre">enabled</span></code> to keep loading all plugins. While both lines are
 present, gptme names the plugins it doesn’t load at startup.</p>
 </div>
-<p>Project-level plugin paths are relative to the workspace root.</p>
+<p>Project-level plugin paths are relative to the workspace root. gptme
+asks once, in an interactive session, before it loads plugins from a project’s
+<code class="docutils literal notranslate"><span class="pre">gptme.toml</span></code>. Until you approve the project, <code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">tools</span> <span class="pre">list</span></code> does not
+show them.</p>
 <p>Plugin-owned config lives under <code class="docutils literal notranslate"><span class="pre">[plugin.&lt;name&gt;]</span></code>. For example:</p>
 <div class="highlight-toml notranslate"><div class="highlight"><pre><span></span><span class="k">[plugin.my_plugin]</span>
 <span class="n">api_base</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"https://example.com"</span>
@@ -813,7 +817,13 @@ touch<span class="w"> </span>~/.config/gptme/plugins/my_plugin/tools/__init__.py
 </section>
 <section id="use-your-plugin">
 <h3>3. Use Your Plugin<a class="headerlink" href="#use-your-plugin" title="Link to this heading">#</a></h3>
-<p>Start gptme and your plugin tools will be automatically discovered and available:</p>
+<p>Add the plugin directory to <code class="docutils literal notranslate"><span class="pre">~/.config/gptme/config.toml</span></code>. gptme does not search it
+by default:</p>
+<div class="highlight-toml notranslate"><div class="highlight"><pre><span></span><span class="k">[plugins]</span>
+<span class="n">paths</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"~/.config/gptme/plugins"</span><span class="p">]</span>
+</pre></div>
+</div>
+<p>Check that gptme finds the tool with <code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">tools</span> <span class="pre">list</span></code>, then use it:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>$<span class="w"> </span>gptme<span class="w"> </span><span class="s2">"use the hello tool"</span>
 &gt;<span class="w"> </span>Using<span class="w"> </span>tool:<span class="w"> </span>hello
 Hello<span class="w"> </span>from<span class="w"> </span>my<span class="w"> </span>plugin!
@@ -903,12 +913,12 @@ Hello<span class="w"> </span>from<span class="w"> </span>my<span class="w"> </sp
 <p>Create individual hook modules without <code class="docutils literal notranslate"><span class="pre">hooks/__init__.py</span></code>:</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="c1"># my_plugin/hooks/logging_hook.py</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">gptme.hooks</span><span class="w"> </span><span class="kn">import</span> <span class="n">HookType</span><span class="p">,</span> <span class="n">register_hook</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">gptme.message</span><span class="w"> </span><span class="kn">import</span> <span class="n">Message</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">gptme.hooks.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">ToolExecutePreData</span>
 
-<span class="k">def</span><span class="w"> </span><span class="nf">log_tool_execution</span><span class="p">(</span><span class="n">log</span><span class="p">,</span> <span class="n">workspace</span><span class="p">,</span> <span class="n">tool_use</span><span class="p">):</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">log_tool_execution</span><span class="p">(</span><span class="n">data</span><span class="p">:</span> <span class="n">ToolExecutePreData</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Log tool executions."""</span>
-    <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Executing tool: </span><span class="si">{</span><span class="n">tool_use</span><span class="o">.</span><span class="n">tool</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
-    <span class="k">yield</span>  <span class="c1"># Hooks must be generators</span>
+    <span class="k">if</span> <span class="n">data</span><span class="o">.</span><span class="n">tool_use</span><span class="p">:</span>
+        <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Executing tool: </span><span class="si">{</span><span class="n">data</span><span class="o">.</span><span class="n">tool_use</span><span class="o">.</span><span class="n">tool</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
 
 <span class="k">def</span><span class="w"> </span><span class="nf">register</span><span class="p">():</span>
 <span class="w">    </span><span class="sd">"""Register hooks from this module."""</span>
@@ -1020,19 +1030,20 @@ Why<span class="w"> </span>did<span class="w"> </span>the<span class="w"> </span
 <p>A complete example of a plugin that logs tool executions:</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="c1"># my_logging_plugin/hooks/tool_logger.py</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">gptme.hooks</span><span class="w"> </span><span class="kn">import</span> <span class="n">HookType</span><span class="p">,</span> <span class="n">register_hook</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">gptme.hooks.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">ToolExecutePostData</span><span class="p">,</span> <span class="n">ToolExecutePreData</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">logging</span>
 
 <span class="n">logger</span> <span class="o">=</span> <span class="n">logging</span><span class="o">.</span><span class="n">getLogger</span><span class="p">(</span><span class="vm">__name__</span><span class="p">)</span>
 
-<span class="k">def</span><span class="w"> </span><span class="nf">log_tool_pre</span><span class="p">(</span><span class="n">log</span><span class="p">,</span> <span class="n">workspace</span><span class="p">,</span> <span class="n">tool_use</span><span class="p">):</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">log_tool_pre</span><span class="p">(</span><span class="n">data</span><span class="p">:</span> <span class="n">ToolExecutePreData</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Log before tool execution."""</span>
-    <span class="n">logger</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Executing tool: </span><span class="si">{</span><span class="n">tool_use</span><span class="o">.</span><span class="n">tool</span><span class="si">}</span><span class="s2"> with args: </span><span class="si">{</span><span class="n">tool_use</span><span class="o">.</span><span class="n">args</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
-    <span class="k">yield</span>  <span class="c1"># Hooks must be generators</span>
+    <span class="k">if</span> <span class="n">data</span><span class="o">.</span><span class="n">tool_use</span><span class="p">:</span>
+        <span class="n">logger</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Executing tool: </span><span class="si">{</span><span class="n">data</span><span class="o">.</span><span class="n">tool_use</span><span class="o">.</span><span class="n">tool</span><span class="si">}</span><span class="s2"> with args: </span><span class="si">{</span><span class="n">data</span><span class="o">.</span><span class="n">tool_use</span><span class="o">.</span><span class="n">args</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
 
-<span class="k">def</span><span class="w"> </span><span class="nf">log_tool_post</span><span class="p">(</span><span class="n">log</span><span class="p">,</span> <span class="n">workspace</span><span class="p">,</span> <span class="n">tool_use</span><span class="p">,</span> <span class="n">result</span><span class="p">):</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">log_tool_post</span><span class="p">(</span><span class="n">data</span><span class="p">:</span> <span class="n">ToolExecutePostData</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Log after tool execution."""</span>
-    <span class="n">logger</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Tool </span><span class="si">{</span><span class="n">tool_use</span><span class="o">.</span><span class="n">tool</span><span class="si">}</span><span class="s2"> completed"</span><span class="p">)</span>
-    <span class="k">yield</span>
+    <span class="k">if</span> <span class="n">data</span><span class="o">.</span><span class="n">tool_use</span><span class="p">:</span>
+        <span class="n">logger</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Tool </span><span class="si">{</span><span class="n">data</span><span class="o">.</span><span class="n">tool_use</span><span class="o">.</span><span class="n">tool</span><span class="si">}</span><span class="s2"> completed"</span><span class="p">)</span>
 
 <span class="k">def</span><span class="w"> </span><span class="nf">register</span><span class="p">():</span>
     <span class="n">register_hook</span><span class="p">(</span><span class="s2">"tool_logger.pre"</span><span class="p">,</span> <span class="n">HookType</span><span class="o">.</span><span class="n">TOOL_EXECUTE_PRE</span><span class="p">,</span> <span class="n">log_tool_pre</span><span class="p">)</span>
@@ -1275,8 +1286,7 @@ assuming the hook runs first.</p>
 <h2>Example: Weather Plugin<a class="headerlink" href="#example-weather-plugin" title="Link to this heading">#</a></h2>
 <p>A complete example of a weather information plugin:</p>
 <p><strong>my_weather/tools/weather.py:</strong></p>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">gptme.tools.base</span><span class="w"> </span><span class="kn">import</span> <span class="n">ToolSpec</span><span class="p">,</span> <span class="n">ToolUse</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">requests</span>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">gptme.tools.base</span><span class="w"> </span><span class="kn">import</span> <span class="n">ToolSpec</span>
 
 <span class="k">def</span><span class="w"> </span><span class="nf">get_weather</span><span class="p">(</span><span class="n">location</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Get weather for a location."""</span>

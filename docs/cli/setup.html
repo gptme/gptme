@@ -252,6 +252,7 @@
 </details></li>
 <li class="toctree-l1"><a class="reference internal" href="../commands.html">Commands</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../automation.html">Automation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../docker.html">Docker</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../security.html">Security</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Interfaces</span></p>
@@ -761,9 +762,14 @@ OAuth flow to obtain tokens stored at ~/.config/gptme/oauth/grok_subscription.js
 <section id="gptme-auth-openai-subscription">
 <h3>openai-subscription<a class="headerlink" href="#gptme-auth-openai-subscription" title="Link to this heading">#</a></h3>
 <p>Authenticate with OpenAI using your ChatGPT Plus/Pro subscription.</p>
-<p>This opens a browser for you to log in with your OpenAI account (or, over
-SSH or without a display, prints the URL to open elsewhere).
+<p>By default this opens a browser for you to log in with your OpenAI
+account. On SSH/headless hosts (no DISPLAY), it uses device code login
+instead: open the printed URL on any device and enter the code
+(set GPTME_HEADLESS=1 to use it on a desktop too). If device code login
+is not enabled for the account, it falls back to the browser login.
 After successful login, tokens are stored locally for future use.</p>
+<p>With –no-browser (browser login), if the browser can’t reach this
+host’s localhost:1455 callback, paste the final URL into the terminal.</p>
 <p class="rubric">Usage</p>
 <div class="highlight-shell notranslate"><div class="highlight"><pre><span></span>gptme-auth<span class="w"> </span>openai-subscription<span class="w"> </span><span class="o">[</span>OPTIONS<span class="o">]</span>
 </pre></div>

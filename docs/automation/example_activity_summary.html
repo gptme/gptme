@@ -252,6 +252,7 @@
 </details></li>
 <li class="toctree-l1"><a class="reference internal" href="../commands.html">Commands</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../automation.html">Automation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../docker.html">Docker</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../security.html">Security</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Interfaces</span></p>
@@ -662,7 +663,7 @@ generate_daily_summary<span class="o">()</span><span class="w"> </span><span cla
 <span class="s2">    </span><span class="nv">$aw_report</span>
 
 <span class="s2">    Please format the summary in a clear, easy-to-read structure.</span>
-<span class="s2">    Save the summary to this file: </span><span class="nv">$summary_file</span><span class="s2">"</span>
+<span class="s2">    Save the summary to this file: </span><span class="nv">$summary_file</span><span class="s2">"</span><span class="w"> </span>&gt;<span class="p">&amp;</span><span class="m">2</span><span class="w">  </span><span class="c1"># stdout is only for the path</span>
 
 <span class="w">    </span><span class="c1"># Return the path to the summary file</span>
 <span class="w">    </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"</span><span class="nv">$summary_file</span><span class="s2">"</span>

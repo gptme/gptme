@@ -63,7 +63,7 @@
     <link rel="index" title="Index" href="genindex.html" />
     <link rel="search" title="Search" href="search.html" />
     <link rel="next" title="CLI" href="cli.html" />
-    <link rel="prev" title="Automation" href="automation.html" />
+    <link rel="prev" title="Docker" href="docker.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="" />
@@ -252,6 +252,7 @@
 </details></li>
 <li class="toctree-l1"><a class="reference internal" href="commands.html">Commands</a></li>
 <li class="toctree-l1"><a class="reference internal" href="automation.html">Automation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="docker.html">Docker</a></li>
 <li class="toctree-l1 current active"><a class="current reference internal" href="#">Security</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Interfaces</span></p>
@@ -759,7 +760,7 @@ get looser.</p>
 <h3>Blast radius<a class="headerlink" href="#blast-radius" title="Link to this heading">#</a></h3>
 <p>Your laptop is a high-stakes place for an unsupervised agent: it holds SSH keys,
 cloud credentials, password managers, logged-in browser sessions, and personal
-files. A dedicated environment, such as a container or VM holding only the
+files. A dedicated environment, such as a <a class="reference internal" href="docker.html"><span class="doc">container</span></a> or VM holding only the
 repositories, tools, and scoped credentials the agent needs, can be let loose far
 more safely. gptme’s own autonomous agents, like <a class="reference external" href="https://github.com/TimeToBuildBob">Bob</a>
 (an autonomous agent that helps develop gptme; see <a class="reference internal" href="agents.html"><span class="doc">Agents</span></a>), run this way: in their own
@@ -880,6 +881,14 @@ config.</p>
 <p>The same approval covers <code class="docutils literal notranslate"><span class="pre">[lessons]</span> <span class="pre">dirs</span></code> entries that lead outside the
 workspace, including through a symlink. Until then they are ignored; entries
 inside the workspace always load.</p>
+<p>To see which directories you approved, and to take an approval back:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>gptme-util<span class="w"> </span>trust<span class="w"> </span>list
+gptme-util<span class="w"> </span>trust<span class="w"> </span>revoke<span class="w"> </span>path/to/project
+</pre></div>
+</div>
+<p>gptme then asks again the next time you start it there. A session that is already
+running keeps the settings it started with, such as environment variables, plugins
+and MCP servers. End it if you no longer trust the project.</p>
 <p><code class="docutils literal notranslate"><span class="pre">[plugin.*]</span></code> tables, <code class="docutils literal notranslate"><span class="pre">base_prompt</span></code> / <code class="docutils literal notranslate"><span class="pre">prompt</span></code>, and
 <code class="docutils literal notranslate"><span class="pre">context.scout_model</span></code> shape the model prompt rather than executing code, so
 they are not gated as shell commands. Review them with the rest of
@@ -941,12 +950,12 @@ for details.</p>
                   
 <div class="prev-next-area">
     <a class="left-prev"
-       href="automation.html"
+       href="docker.html"
        title="previous page">
       <i class="fa-solid fa-angle-left"></i>
       <div class="prev-next-info">
         <p class="prev-next-subtitle">previous</p>
-        <p class="prev-next-title">Automation</p>
+        <p class="prev-next-title">Docker</p>
       </div>
     </a>
     <a class="right-next"

@@ -252,6 +252,7 @@
 </details></li>
 <li class="toctree-l1"><a class="reference internal" href="commands.html">Commands</a></li>
 <li class="toctree-l1"><a class="reference internal" href="automation.html">Automation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="docker.html">Docker</a></li>
 <li class="toctree-l1"><a class="reference internal" href="security.html">Security</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Interfaces</span></p>
@@ -796,6 +797,12 @@ gptme<span class="w"> </span>--tools<span class="w"> </span>none<span class="w">
 gptme<span class="w"> </span>--tools<span class="w"> </span>read-only<span class="w"> </span><span class="s2">"summarise this repo"</span>
 </pre></div>
 </div>
+<p>In <code class="docutils literal notranslate"><span class="pre">gptme-server</span></code>, <code class="docutils literal notranslate"><span class="pre">TOOL_ALLOWLIST</span></code> sets the tools a new conversation starts
+with (from the environment or your user config, not a project’s), and a client can
+still pick others. A value that cannot be parsed, or names an unknown tool, stops
+the server at startup with an error, not a fallback to the defaults. If you edit
+the value while the server runs, a new conversation takes the tools it names and
+leaves out one it does not know.</p>
 <p>Glob patterns (<code class="docutils literal notranslate"><span class="pre">*</span></code>, <code class="docutils literal notranslate"><span class="pre">?</span></code>, <code class="docutils literal notranslate"><span class="pre">[...]</span></code>) are also supported, matched against tool
 names with <a class="reference external" href="https://docs.python.org/3/library/fnmatch.html#fnmatch.fnmatchcase" title="(in Python v3.15)"><code class="xref py py-func docutils literal notranslate"><span class="pre">fnmatch.fnmatchcase()</span></code></a>.</p>
 <p><code class="docutils literal notranslate"><span class="pre">read-only</span></code> is a named preset, not a hint pattern. It expands to the built-in

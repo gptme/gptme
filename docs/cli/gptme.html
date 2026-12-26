@@ -252,6 +252,7 @@
 </details></li>
 <li class="toctree-l1"><a class="reference internal" href="../commands.html">Commands</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../automation.html">Automation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../docker.html">Docker</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../security.html">Security</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Interfaces</span></p>
@@ -629,11 +630,11 @@ PROMPTS can be chained with the ‘-’ separator.</p>
 <div class="line">Examples:</div>
 <div class="line-block">
 <div class="line">gptme “hello”                              Start a conversation</div>
-<div class="line">gptme “fix TODOs” main.py                  Include file or URL in context</div>
-<div class="line">gptme “review” github.com/org/repo/pull/1  Include a GitHub PR in context</div>
+<div class="line">gptme “fix TODOs” &#64;main.py                 Include a file in context</div>
+<div class="line">gptme “review” <a class="github reference external" href="https://github.com/org/repo/pull/1">org/repo#1</a>  Include a URL or GitHub PR</div>
 <div class="line">gptme –tools none “what is 2+2”           No tools, just chat</div>
 <div class="line">gptme -t read-only “summarize this repo”   Read files only; no writes or execution</div>
-<div class="line">gptme -t patch,save “fix typo” main.py     Only specific tools (comma-separated)</div>
+<div class="line">gptme -t patch,save “fix typo” &#64;main.py    Only specific tools (comma-separated)</div>
 <div class="line">gptme -t +subagent “plan a refactor”       Default tools + subagent</div>
 <div class="line">gptme -t=-browser “summarize code”         Default tools minus browser</div>
 <div class="line">gptme –context files “do task”             Skip context_cmd, keep project files</div>
@@ -669,7 +670,7 @@ PROMPTS can be chained with the ‘-’ separator.</p>
 <div class="line">gptme chats rename      Rename a conversation</div>
 <div class="line">gptme models list       List available models</div>
 <div class="line">gptme snapshot list     List workspace snapshots outside a session</div>
-<div class="line">gptme context index     Index project files for RAG</div>
+<div class="line">gptme context index DIR Index project files for RAG</div>
 <div class="line">gptme llm generate      Direct LLM generation without chat</div>
 </div>
 </div>

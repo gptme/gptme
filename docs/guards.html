@@ -11,10 +11,10 @@
 <meta property="og:type" content="website" />
 <meta property="og:url" content="https://gptme.org/docs/guards.html" />
 <meta property="og:site_name" content="gptme" />
-<meta property="og:description" content="gptme.guards judges a shell command before it runs, for gptme and for other agent harnesses. The rules catch common mistakes. They are not a sandbox: tmux or gh hidden behind bash -c, eval or an al..." />
+<meta property="og:description" content="gptme.guards judges a shell command before it runs, for gptme and for other agent harnesses. The rules catch common mistakes. They are not a sandbox: a command hidden behind bash -c, eval or an ali..." />
 <meta property="og:image" content="https://gptme.org/media/logo.png" />
 <meta property="og:image:alt" content="gptme logo" />
-<meta name="description" content="gptme.guards judges a shell command before it runs, for gptme and for other agent harnesses. The rules catch common mistakes. They are not a sandbox: tmux or gh hidden behind bash -c, eval or an al..." />
+<meta name="description" content="gptme.guards judges a shell command before it runs, for gptme and for other agent harnesses. The rules catch common mistakes. They are not a sandbox: a command hidden behind bash -c, eval or an ali..." />
 
     <title>Command Guards &#8212; gptme</title>
 
@@ -252,6 +252,7 @@
 </details></li>
 <li class="toctree-l1"><a class="reference internal" href="commands.html">Commands</a></li>
 <li class="toctree-l1"><a class="reference internal" href="automation.html">Automation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="docker.html">Docker</a></li>
 <li class="toctree-l1"><a class="reference internal" href="security.html">Security</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Interfaces</span></p>
@@ -637,7 +638,8 @@
 <h1>Command Guards<a class="headerlink" href="#command-guards" title="Link to this heading">#</a></h1>
 <p><code class="docutils literal notranslate"><span class="pre">gptme.guards</span></code> judges a shell command before it runs, for gptme and for other
 agent harnesses. The rules catch common mistakes. They are <strong>not a sandbox</strong>:
-tmux or gh hidden behind <code class="docutils literal notranslate"><span class="pre">bash</span> <span class="pre">-c</span></code>, <code class="docutils literal notranslate"><span class="pre">eval</span></code> or an alias is out of scope.</p>
+a command hidden behind <code class="docutils literal notranslate"><span class="pre">bash</span> <span class="pre">-c</span></code>, <code class="docutils literal notranslate"><span class="pre">eval</span></code> or an alias, or spelled differently
+to get around a rule, is out of scope.</p>
 <section id="rules">
 <h2>Rules<a class="headerlink" href="#rules" title="Link to this heading">#</a></h2>
 <div class="pst-scrollable-table-container"><table class="table">
@@ -651,25 +653,45 @@ tmux or gh hidden behind <code class="docutils literal notranslate"><span class=
 </tr>
 </thead>
 <tbody>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">tmux-kill-server</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">shell-denylist</span></code></p></td>
+<td><p>Bulk git staging (<code class="docutils literal notranslate"><span class="pre">git</span> <span class="pre">add</span> <span class="pre">.</span></code>/<code class="docutils literal notranslate"><span class="pre">-A</span></code>, <code class="docutils literal notranslate"><span class="pre">git</span> <span class="pre">commit</span> <span class="pre">-a</span></code>), destructive git
+(<code class="docutils literal notranslate"><span class="pre">reset</span> <span class="pre">--hard</span></code>, <code class="docutils literal notranslate"><span class="pre">clean</span> <span class="pre">-f</span></code>, force-push without <code class="docutils literal notranslate"><span class="pre">--force-with-lease</span></code>,
+<code class="docutils literal notranslate"><span class="pre">filter-branch</span></code>), <code class="docutils literal notranslate"><span class="pre">rm</span> <span class="pre">-rf</span></code> of <code class="docutils literal notranslate"><span class="pre">/</span></code> or <code class="docutils literal notranslate"><span class="pre">*</span></code>, <code class="docutils literal notranslate"><span class="pre">chmod</span> <span class="pre">777</span></code>,
+<code class="docutils literal notranslate"><span class="pre">pkill</span></code>/<code class="docutils literal notranslate"><span class="pre">killall</span></code>, and piping into <code class="docutils literal notranslate"><span class="pre">bash</span></code>/<code class="docutils literal notranslate"><span class="pre">sh</span></code> (or into
+<code class="docutils literal notranslate"><span class="pre">python</span></code>, <code class="docutils literal notranslate"><span class="pre">perl</span></code>, <code class="docutils literal notranslate"><span class="pre">ruby</span></code> or <code class="docutils literal notranslate"><span class="pre">node</span></code> when the pipe would be the
+program).</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">secret-path</span></code></p></td>
+<td><p>Shell commands that read secret locations: <code class="docutils literal notranslate"><span class="pre">~/.ssh</span></code>, <code class="docutils literal notranslate"><span class="pre">~/.aws</span></code>,
+<code class="docutils literal notranslate"><span class="pre">~/.gnupg</span></code>, <code class="docutils literal notranslate"><span class="pre">~/.kube</span></code>, <code class="docutils literal notranslate"><span class="pre">~/.config/gh</span></code>, <code class="docutils literal notranslate"><span class="pre">~/.config/gptme</span></code>,
+<code class="docutils literal notranslate"><span class="pre">/etc/shadow</span></code> and similar, plus <code class="docutils literal notranslate"><span class="pre">.pem</span></code>/<code class="docutils literal notranslate"><span class="pre">.key</span></code>-style files and globs
+that expand to them.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">credential-output</span></code></p></td>
+<td><p>Commands that print credentials: shell xtrace (<code class="docutils literal notranslate"><span class="pre">bash</span> <span class="pre">-x</span></code>, <code class="docutils literal notranslate"><span class="pre">set</span> <span class="pre">-x</span></code>),
+environment dumps (<code class="docutils literal notranslate"><span class="pre">env</span></code>, <code class="docutils literal notranslate"><span class="pre">printenv</span></code>, bare <code class="docutils literal notranslate"><span class="pre">set</span></code>/<code class="docutils literal notranslate"><span class="pre">export</span> <span class="pre">-p</span></code>) and
+<code class="docutils literal notranslate"><span class="pre">echo</span></code>/<code class="docutils literal notranslate"><span class="pre">printf</span></code> of variables named like KEY, TOKEN, SECRET or PASSWORD.
+Literal <code class="docutils literal notranslate"><span class="pre">printenv</span> <span class="pre">NAME</span></code> of a non-secret name is allowed.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">tmux-kill-server</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">tmux</span> <span class="pre">kill-server</span></code> without <code class="docutils literal notranslate"><span class="pre">-L</span></code>/<code class="docutils literal notranslate"><span class="pre">-S</span></code> (or with one that still reaches
 your server), and <code class="docutils literal notranslate"><span class="pre">pkill</span></code>/<code class="docutils literal notranslate"><span class="pre">killall</span></code> of tmux. <code class="docutils literal notranslate"><span class="pre">TMUX_TMPDIR</span></code> does not
 help, because <code class="docutils literal notranslate"><span class="pre">$TMUX</span></code> takes precedence over it.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">shell-denylist</span></code>, <code class="docutils literal notranslate"><span class="pre">credential-output</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">shell-denylist</span></code>, <code class="docutils literal notranslate"><span class="pre">credential-output</span></code></p></td>
 <td><p>Destructive commands, and commands that print tokens or the environment.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">secret-path</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">secret-path</span></code></p></td>
 <td><p>Reads of keys, <code class="docutils literal notranslate"><span class="pre">.env</span></code> files, <code class="docutils literal notranslate"><span class="pre">config.local.toml</span></code> and credential
 directories, also inside <code class="docutils literal notranslate"><span class="pre">bash</span> <span class="pre">-c</span> <span class="pre">'...'</span></code>. A recursive search is denied
 only if it would print a value from such a file.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">verify-pipe</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">verify-pipe</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">pytest</span> <span class="pre">|</span> <span class="pre">tail</span> <span class="pre">-1</span> <span class="pre">&amp;&amp;</span> <span class="pre">git</span> <span class="pre">commit</span></code>: the pipe hides a failed check from the
 <code class="docutils literal notranslate"><span class="pre">git</span> <span class="pre">commit</span></code>, <code class="docutils literal notranslate"><span class="pre">git</span> <span class="pre">push</span></code> or <code class="docutils literal notranslate"><span class="pre">gh</span> <span class="pre">pr</span> <span class="pre">create</span></code>/<code class="docutils literal notranslate"><span class="pre">merge</span></code> after it. Run
 the check on its own, or start with <code class="docutils literal notranslate"><span class="pre">set</span> <span class="pre">-o</span> <span class="pre">pipefail;</span></code>.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">gh-body-quoting</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">gh-body-quoting</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">gh</span></code> commands whose text the shell would expand, and <code class="docutils literal notranslate"><span class="pre">gh</span></code> commands
 using redirections, substitutions or wrappers. Use single quotes or
 <code class="docutils literal notranslate"><span class="pre">--body-file</span></code>.</p></td>
@@ -682,7 +704,8 @@ using redirections, substitutions or wrappers. Use single quotes or
 <h2>Inside gptme<a class="headerlink" href="#inside-gptme" title="Link to this heading">#</a></h2>
 <p>These rules are part of the <a class="reference internal" href="hooks.html#guardrails-hook"><span class="std std-ref">guardrail hook</span></a>, so
 <code class="docutils literal notranslate"><span class="pre">GPTME_GUARDRAILS</span></code> selects <code class="docutils literal notranslate"><span class="pre">shadow</span></code> (default, warn only), <code class="docutils literal notranslate"><span class="pre">enforce</span></code> or
-<code class="docutils literal notranslate"><span class="pre">off</span></code>.</p>
+<code class="docutils literal notranslate"><span class="pre">off</span></code>. Every rule above is part of <code class="docutils literal notranslate"><span class="pre">gptme.guards</span></code>, so other harnesses get
+the same rules gptme does.</p>
 </section>
 <section id="other-harnesses">
 <h2>Other harnesses<a class="headerlink" href="#other-harnesses" title="Link to this heading">#</a></h2>

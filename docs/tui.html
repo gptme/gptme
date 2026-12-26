@@ -252,6 +252,7 @@
 </details></li>
 <li class="toctree-l1"><a class="reference internal" href="commands.html">Commands</a></li>
 <li class="toctree-l1"><a class="reference internal" href="automation.html">Automation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="docker.html">Docker</a></li>
 <li class="toctree-l1"><a class="reference internal" href="security.html">Security</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Interfaces</span></p>
@@ -698,7 +699,7 @@ not redirected to the child.</p>
 <section id="installation">
 <h2>Installation<a class="headerlink" href="#installation" title="Link to this heading">#</a></h2>
 <p>The TUI requires the <code class="docutils literal notranslate"><span class="pre">tui</span></code> extra:</p>
-<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">pipx</span> <span class="n">install</span> <span class="s1">'gptme[tui]'</span>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">pipx</span> <span class="n">install</span> <span class="o">--</span><span class="n">force</span> <span class="s1">'gptme[tui]'</span>
 </pre></div>
 </div>
 </section>
@@ -730,7 +731,7 @@ so they can be opened interchangeably: start in the TUI, resume in the CLI
 <h2>Run an ACP agent<a class="headerlink" href="#run-an-acp-agent" title="Link to this heading">#</a></h2>
 <p>Use <code class="docutils literal notranslate"><span class="pre">--acp</span></code> to run the TUI as an <a class="reference internal" href="acp.html"><span class="doc">ACP client</span></a>. Install both
 extras and start a session with gptme or another installed agent:</p>
-<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">pipx</span> <span class="n">install</span> <span class="s1">'gptme[tui,acp]'</span>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">pipx</span> <span class="n">install</span> <span class="o">--</span><span class="n">force</span> <span class="s1">'gptme[tui,acp]'</span>
 <span class="n">gptme</span><span class="o">-</span><span class="n">tui</span> <span class="o">--</span><span class="n">acp</span>
 <span class="n">gptme</span><span class="o">-</span><span class="n">tui</span> <span class="o">--</span><span class="n">acp</span> <span class="o">--</span> <span class="s2">"Explain the project structure"</span>
 <span class="n">gptme</span><span class="o">-</span><span class="n">tui</span> <span class="o">--</span><span class="n">acp</span> <span class="s2">"opencode acp"</span> <span class="o">-</span><span class="n">w</span> <span class="o">~/</span><span class="n">project</span>

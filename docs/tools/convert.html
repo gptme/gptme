@@ -252,6 +252,7 @@
 </details></li>
 <li class="toctree-l1"><a class="reference internal" href="../commands.html">Commands</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../automation.html">Automation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../docker.html">Docker</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../security.html">Security</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Interfaces</span></p>
@@ -672,7 +673,7 @@ graceful degradation when specific converters are unavailable.</p>
 <li><p>PDF → PNG/JPEG (Poppler/pdftoppm, ImageMagick fallback)</p></li>
 <li><p>Image → Image: PNG ↔ JPEG ↔ WebP (FFmpeg primary, ImageMagick fallback).
 PNG/JPEG output selects the first frame of animated input.</p></li>
-<li><p>DOCX → text/markdown (python-docx, LibreOffice headless fallback)</p></li>
+<li><p>DOCX → text/markdown (built in, LibreOffice headless fallback)</p></li>
 <li><p>MP4/video → JPEG thumbnail (FFmpeg)</p></li>
 <li><p>PDF → text (pypdf, Poppler/pdftotext fallback)</p></li>
 </ul>
@@ -707,7 +708,7 @@ resolved path is the target and it is re-validated before publishing.</p>
 <dl class="py class">
 <dt class="sig sig-object py">
 <em class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></em><span class="sig-prename descclassname"><span class="pre">gptme.tools.convert.</span></span><span class="sig-name descname"><span class="pre">DocumentToTextConverter</span></span></dt>
-<dd><p>DOCX/ODT/etc. → plain text or markdown via python-docx or LibreOffice.</p>
+<dd><p>Word, Excel, PowerPoint and OpenDocument → text; DOC via LibreOffice.</p>
 </dd></dl>
 
 <dl class="py class">
@@ -746,10 +747,10 @@ the package is cheap to load. Non-ZIP documents retain backend-owned handling.</
 <dl class="py class">
 <dt class="sig sig-object py">
 <em class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></em><span class="sig-prename descclassname"><span class="pre">gptme.tools.convert.</span></span><span class="sig-name descname"><span class="pre">ToolAvailability</span></span></dt>
-<dd><p>ToolAvailability(ffmpeg: ‘bool’ = &lt;factory&gt;, imagemagick: ‘bool’ = &lt;factory&gt;, pdftoppm: ‘bool’ = &lt;factory&gt;, pdftotext: ‘bool’ = &lt;factory&gt;, libreoffice: ‘bool’ = &lt;factory&gt;, tesseract: ‘bool’ = &lt;factory&gt;, python_magic: ‘bool’ = &lt;factory&gt;, python_docx: ‘bool’ = &lt;factory&gt;, pypdf: ‘bool’ = &lt;factory&gt;)</p>
+<dd><p>ToolAvailability(ffmpeg: ‘bool’ = &lt;factory&gt;, imagemagick: ‘bool’ = &lt;factory&gt;, pdftoppm: ‘bool’ = &lt;factory&gt;, pdftotext: ‘bool’ = &lt;factory&gt;, libreoffice: ‘bool’ = &lt;factory&gt;, tesseract: ‘bool’ = &lt;factory&gt;, python_magic: ‘bool’ = &lt;factory&gt;, pypdf: ‘bool’ = &lt;factory&gt;)</p>
 <dl class="py method">
 <dt class="sig sig-object py">
-<span class="sig-name descname"><span class="pre">__init__</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">ffmpeg:</span> <span class="pre">bool</span> <span class="pre">=</span> <span class="pre">&lt;factory&gt;</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">imagemagick:</span> <span class="pre">bool</span> <span class="pre">=</span> <span class="pre">&lt;factory&gt;</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">pdftoppm:</span> <span class="pre">bool</span> <span class="pre">=</span> <span class="pre">&lt;factory&gt;</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">pdftotext:</span> <span class="pre">bool</span> <span class="pre">=</span> <span class="pre">&lt;factory&gt;</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">libreoffice:</span> <span class="pre">bool</span> <span class="pre">=</span> <span class="pre">&lt;factory&gt;</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">tesseract:</span> <span class="pre">bool</span> <span class="pre">=</span> <span class="pre">&lt;factory&gt;</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">python_magic:</span> <span class="pre">bool</span> <span class="pre">=</span> <span class="pre">&lt;factory&gt;</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">python_docx:</span> <span class="pre">bool</span> <span class="pre">=</span> <span class="pre">&lt;factory&gt;</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">pypdf:</span> <span class="pre">bool</span> <span class="pre">=</span> <span class="pre">&lt;factory&gt;</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span></span></dt>
+<span class="sig-name descname"><span class="pre">__init__</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">ffmpeg:</span> <span class="pre">bool</span> <span class="pre">=</span> <span class="pre">&lt;factory&gt;</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">imagemagick:</span> <span class="pre">bool</span> <span class="pre">=</span> <span class="pre">&lt;factory&gt;</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">pdftoppm:</span> <span class="pre">bool</span> <span class="pre">=</span> <span class="pre">&lt;factory&gt;</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">pdftotext:</span> <span class="pre">bool</span> <span class="pre">=</span> <span class="pre">&lt;factory&gt;</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">libreoffice:</span> <span class="pre">bool</span> <span class="pre">=</span> <span class="pre">&lt;factory&gt;</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">tesseract:</span> <span class="pre">bool</span> <span class="pre">=</span> <span class="pre">&lt;factory&gt;</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">python_magic:</span> <span class="pre">bool</span> <span class="pre">=</span> <span class="pre">&lt;factory&gt;</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">pypdf:</span> <span class="pre">bool</span> <span class="pre">=</span> <span class="pre">&lt;factory&gt;</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span></span></dt>
 <dd></dd></dl>
 
 </dd></dl>

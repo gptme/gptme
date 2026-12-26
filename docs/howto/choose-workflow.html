@@ -252,6 +252,7 @@
 </details></li>
 <li class="toctree-l1"><a class="reference internal" href="../commands.html">Commands</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../automation.html">Automation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../docker.html">Docker</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../security.html">Security</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Interfaces</span></p>
@@ -687,7 +688,7 @@ syntax.</p>
 <h2>Copy-paste starting points<a class="headerlink" href="#copy-paste-starting-points" title="Link to this heading">#</a></h2>
 <section id="low-stakes-answer">
 <h3>Low-stakes answer<a class="headerlink" href="#low-stakes-answer" title="Link to this heading">#</a></h3>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>gptme<span class="w"> </span>--tools<span class="w"> </span><span class="s2">""</span><span class="w"> </span><span class="se">\</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>gptme<span class="w"> </span>--tools<span class="w"> </span>none<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span><span class="s2">"Explain the difference between a process and a thread in five bullets."</span>
 </pre></div>
 </div>
@@ -697,7 +698,7 @@ production behavior, it is no longer low-stakes: ask for evidence and verify it.
 </section>
 <section id="research">
 <h3>Research<a class="headerlink" href="#research" title="Link to this heading">#</a></h3>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>gptme<span class="w"> </span>--tools<span class="w"> </span><span class="s2">"browser,rag,chats,read"</span><span class="w"> </span><span class="se">\</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>gptme<span class="w"> </span>--tools<span class="w"> </span><span class="s2">"browser,chats,read"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span><span class="s2">"Compare three maintained Python task queues. Cite primary sources, state the tradeoffs, and save nothing. Use the browser only to read and search; do not interact with pages."</span>
 </pre></div>
 </div>

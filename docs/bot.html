@@ -252,6 +252,7 @@
 </details></li>
 <li class="toctree-l1"><a class="reference internal" href="commands.html">Commands</a></li>
 <li class="toctree-l1"><a class="reference internal" href="automation.html">Automation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="docker.html">Docker</a></li>
 <li class="toctree-l1"><a class="reference internal" href="security.html">Security</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Interfaces</span></p>
@@ -664,7 +665,12 @@
 <span class="w">  </span><span class="nt">issue_comment</span><span class="p">:</span>
 <span class="w">    </span><span class="nt">types</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">created</span><span class="p p-Indicator">]</span>
 
-<span class="nt">permissions</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">write-all</span>
+<span class="nt">permissions</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">contents</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">write</span>
+<span class="w">  </span><span class="nt">issues</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">write</span>
+<span class="w">  </span><span class="nt">pull-requests</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">write</span>
+<span class="w">  </span><span class="nt">checks</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">read</span>
+<span class="w">  </span><span class="nt">statuses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">read</span>
 
 <span class="nt">jobs</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">run-bot</span><span class="p">:</span>
@@ -676,13 +682,23 @@
 <span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">actions/checkout@v4</span>
 <span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">gptme/gptme/.github/actions/bot@master</span>
 <span class="w">        </span><span class="nt">with</span><span class="p">:</span>
-<span class="w">          </span><span class="nt">openai_api_key</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">${{ secrets.OPENAI_API_KEY }}</span>
 <span class="w">          </span><span class="nt">anthropic_api_key</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">${{ secrets.ANTHROPIC_API_KEY }}</span>
 <span class="w">          </span><span class="nt">github_token</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">${{ secrets.GITHUB_TOKEN }}</span>
 <span class="w">          </span><span class="nt">allowlist</span><span class="p">:</span><span class="w"> </span><span class="s">"your-username"</span>
 </pre></div>
 </div>
-<p>Then comment <code class="docutils literal notranslate"><span class="pre">&#64;gptme</span> <span class="pre">&lt;prompt&gt;</span></code> on any issue or PR!</p>
+<p>Then:</p>
+<ol class="arabic simple">
+<li><p>Add your API key as the repository secret <code class="docutils literal notranslate"><span class="pre">ANTHROPIC_API_KEY</span></code>. To use OpenAI
+instead, pass <code class="docutils literal notranslate"><span class="pre">openai_api_key</span></code> and set <code class="docutils literal notranslate"><span class="pre">model</span></code> (the default model is
+Anthropic’s), see <a class="reference internal" href="#example-with-custom-model"><span class="xref myst">below</span></a>.</p></li>
+<li><p>Replace <code class="docutils literal notranslate"><span class="pre">your-username</span></code> with your GitHub username.</p></li>
+<li><p>Turn on <em>Settings → Actions → General → Allow GitHub Actions to create and
+approve pull requests</em>. It is off by default, and the bot can’t open a PR
+without it.</p></li>
+</ol>
+<p>Then comment <code class="docutils literal notranslate"><span class="pre">&#64;gptme</span> <span class="pre">&lt;prompt&gt;</span></code> on any issue or PR. The comment must start with
+<code class="docutils literal notranslate"><span class="pre">&#64;gptme</span></code> and a space.</p>
 </section>
 <section id="how-it-works">
 <h2>How It Works<a class="headerlink" href="#how-it-works" title="Link to this heading">#</a></h2>
@@ -786,7 +802,7 @@ repository itself uses only the label trigger.</p>
 </tbody>
 </table>
 </div>
-<p>*At least one API key is required.</p>
+<p>*The key of the model’s provider is required.</p>
 <section id="example-with-custom-model">
 <h3>Example with Custom Model<a class="headerlink" href="#example-with-custom-model" title="Link to this heading">#</a></h3>
 <div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">gptme/gptme/.github/actions/bot@master</span>
@@ -838,9 +854,10 @@ repository itself uses only the label trigger.</p>
 <h2>Security Considerations<a class="headerlink" href="#security-considerations" title="Link to this heading">#</a></h2>
 <ol class="arabic simple">
 <li><p><strong>Allowlist</strong> - Only users on the allowlist can trigger the bot</p></li>
-<li><p><strong>Permissions</strong> - The bot has <code class="docutils literal notranslate"><span class="pre">write-all</span></code> permissions, so protect your allowlist</p></li>
+<li><p><strong>Permissions</strong> - The bot can push branches and write to issues and PRs, so protect your allowlist</p></li>
 <li><p><strong>API Keys</strong> - Store API keys as repository secrets, never in code</p></li>
 <li><p><strong>Review Changes</strong> - Always review bot-created PRs before merging</p></li>
+<li><p><strong>Text from strangers</strong> - The allowlist decides who can start the bot, not whose text it reads. It reads the whole issue or PR, including comments and the diff, and it can run commands with the workflow’s token and API keys. Someone else’s comment can contain instructions meant for the bot, so read the thread before you trigger it on a public repository</p></li>
 </ol>
 </section>
 <section id="troubleshooting">

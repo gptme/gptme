@@ -252,6 +252,7 @@
 </details></li>
 <li class="toctree-l1"><a class="reference internal" href="commands.html">Commands</a></li>
 <li class="toctree-l1"><a class="reference internal" href="automation.html">Automation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="docker.html">Docker</a></li>
 <li class="toctree-l1"><a class="reference internal" href="security.html">Security</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Interfaces</span></p>
@@ -802,7 +803,7 @@ gptme-agent<span class="w"> </span>run
 <h2>Automation<a class="headerlink" href="#automation" title="Link to this heading">#</a></h2>
 <p>gptme runs in scripts, cron jobs, and CI/CD pipelines with <code class="docutils literal notranslate"><span class="pre">--non-interactive</span></code>:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>git<span class="w"> </span>diff<span class="w"> </span><span class="p">|</span><span class="w"> </span>gptme<span class="w"> </span>--non-interactive<span class="w"> </span><span class="s1">'review this diff for bugs and security issues'</span>
-gptme<span class="w"> </span>--non-interactive<span class="w"> </span>--model<span class="w"> </span><span class="s1">'sonnet'</span><span class="w"> </span><span class="s1">'generate a changelog to CHANGELOG.md from these commits'</span><span class="w"> </span><span class="o">&lt;&lt;&lt;</span><span class="w"> </span><span class="s2">"</span><span class="k">$(</span>git<span class="w"> </span>log<span class="w"> </span>--oneline<span class="w"> </span>v1.0..HEAD<span class="k">)</span><span class="s2">"</span>
+gptme<span class="w"> </span>--non-interactive<span class="w"> </span>--model<span class="w"> </span>anthropic/claude-sonnet-5-5<span class="w"> </span><span class="s1">'generate a changelog to CHANGELOG.md from these commits'</span><span class="w"> </span><span class="o">&lt;&lt;&lt;</span><span class="w"> </span><span class="s2">"</span><span class="k">$(</span>git<span class="w"> </span>log<span class="w"> </span>--oneline<span class="w"> </span>v1.0..HEAD<span class="k">)</span><span class="s2">"</span>
 </pre></div>
 </div>
 <p>See <a class="reference internal" href="automation.html"><span class="doc">Automation</span></a> for code review bots, scheduled summaries, and composable shell pipelines, and <a class="reference internal" href="bot.html"><span class="doc">GitHub Bot</span></a> to run gptme from GitHub issues and pull requests.</p>

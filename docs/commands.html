@@ -252,6 +252,7 @@
 </details></li>
 <li class="toctree-l1 current active"><a class="current reference internal" href="#">Commands</a></li>
 <li class="toctree-l1"><a class="reference internal" href="automation.html">Automation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="docker.html">Docker</a></li>
 <li class="toctree-l1"><a class="reference internal" href="security.html">Security</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Interfaces</span></p>
@@ -748,6 +749,16 @@ tools stay changed.</p>
 /undo 3    # Undo last 3 messages
 </pre></div>
 </div>
+<p>If the undone turns changed files with gptme’s own file tools (save, append,
+patch, morph, hashline edit), <code class="docutils literal notranslate"><span class="pre">/undo</span></code> names them and offers to take them back
+too; without a terminal it only names them. A file you changed since is not
+overwritten unless you say so, a file gptme created is removed, and shell
+commands that may have changed files are named, because they can’t be taken back.</p>
+<p>In the web UI and the desktop app, the line under an answer says how many files
+it changed, shows the differences, and has “Take back” and “Put back”.</p>
+<p>Which one to use: <code class="docutils literal notranslate"><span class="pre">/undo</span></code> takes back one turn’s file edits in any folder;
+<code class="docutils literal notranslate"><span class="pre">/checkpoint</span></code> returns a clean git repository to a commit; <code class="docutils literal notranslate"><span class="pre">/snapshot</span></code> (a
+plugin) records the whole folder, including what commands changed.</p>
 </section>
 <section id="rename">
 <h4>/rename<a class="headerlink" href="#rename" title="Link to this heading">#</a></h4>
@@ -952,6 +963,9 @@ wizard to add or change a provider (Anthropic, OpenAI, OpenRouter, etc.).</p>
 /skills read &lt;name&gt;         # Read a skill or lesson without invoking it
 </pre></div>
 </div>
+<p>The output of <code class="docutils literal notranslate"><span class="pre">/skills</span></code>, <code class="docutils literal notranslate"><span class="pre">/lesson</span></code>, <code class="docutils literal notranslate"><span class="pre">/mcp</span></code> and <code class="docutils literal notranslate"><span class="pre">/compact</span></code> stays in the
+conversation, but the model does not reply to it. Your next
+message can refer to it.</p>
 </section>
 <section id="skill-name">
 <h4>/skill:&lt;name&gt;<a class="headerlink" href="#skill-name" title="Link to this heading">#</a></h4>
@@ -1202,7 +1216,8 @@ and <code class="docutils literal notranslate"><span class="pre">summarize</span
 </section>
 <section id="pre-commit-precommit">
 <h3>/pre-commit (precommit)<a class="headerlink" href="#pre-commit-precommit" title="Link to this heading">#</a></h3>
-<p>Manually run pre-commit checks on the repository.</p>
+<p>Manually run pre-commit checks on the repository. Needs <code class="docutils literal notranslate"><span class="pre">pre-commit</span></code> or
+<code class="docutils literal notranslate"><span class="pre">prek</span></code> on your <code class="docutils literal notranslate"><span class="pre">PATH</span></code>; without either, the command does not exist.</p>
 <div class="highlight-text notranslate"><div class="highlight"><pre><span></span>/pre-commit
 </pre></div>
 </div>
@@ -1272,7 +1287,8 @@ a <code class="docutils literal notranslate"><span class="pre">.pre-commit-confi
 <td><p>Insert a newline without executing (for multi-line input)</p></td>
 </tr>
 <tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">Ctrl+C</span></code></p></td>
-<td><p>Cancel current input or interrupt running operation</p></td>
+<td><p>Cancel current input or interrupt running operation
+(the text of a stopped reply stays in the conversation)</p></td>
 </tr>
 <tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">Ctrl+D</span></code></p></td>
 <td><p>Exit gptme (same as <code class="docutils literal notranslate"><span class="pre">/exit</span></code>)</p></td>

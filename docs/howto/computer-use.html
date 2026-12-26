@@ -252,6 +252,7 @@
 </details></li>
 <li class="toctree-l1"><a class="reference internal" href="../commands.html">Commands</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../automation.html">Automation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../docker.html">Docker</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../security.html">Security</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Interfaces</span></p>
@@ -965,8 +966,9 @@ on the right, so you can watch the agent work and take over when needed:</p>
 <li><p><strong>Chat only:</strong> <a class="reference external" href="http://localhost:8080">http://localhost:8080</a></p></li>
 <li><p><strong>Desktop only:</strong> <a class="reference external" href="http://localhost:6080/vnc.html">http://localhost:6080/vnc.html</a></p></li>
 </ul>
+<p>The chat asks for a token: the container prints it when it starts.</p>
 <p>The desktop toggles between view-only and interactive, and the screen is scaled
-for vision models. It needs Docker with X11 support and ports 6080 and 8080 free.
+for vision models. Ports 6080 and 8080 must be free.
 Use <code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">computer</span> <span class="pre">record</span></code> inside the container to capture what the agent does.</p>
 </section>
 <section id="backend-selection-cheat-sheet">

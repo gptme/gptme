@@ -252,6 +252,7 @@
 </details></li>
 <li class="toctree-l1"><a class="reference internal" href="../commands.html">Commands</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../automation.html">Automation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../docker.html">Docker</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../security.html">Security</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Interfaces</span></p>
@@ -704,6 +705,9 @@ Available programs:
 <span class="k">-</span><span class="w"> </span>docker
 <span class="k">-</span><span class="w"> </span>git
 <span class="k">-</span><span class="w"> </span>hyperfine
+
+Missing Python package (one-off task)?
+<span class="sb">`python3 -m venv ~/.cache/gptme/venv &amp;&amp; ~/.cache/gptme/venv/bin/pip install NAME`</span>, then use its <span class="sb">`bin/python`</span>
 
 Use <span class="sb">`background: true`</span> for long work: a separate shell inherits
 Python parent's cwd and environment, not foreground exports/variables.

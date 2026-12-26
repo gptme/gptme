@@ -48,6 +48,7 @@ Where to start
    tools
    commands
    automation
+   docker
    security
 
 .. toctree::
@@ -173,7 +174,7 @@ If ``uv`` is not installed, you can install it using pip, pipx, or your system p
    To install the gptme desktop app on Windows, download and run the
    ``gptme_<version>_x64-setup.exe`` installer from the
    `latest GitHub release <https://github.com/gptme/gptme/releases/latest>`__.
-   For command-line use on Windows, you can run gptme in WSL or Docker.
+   For command-line use on Windows, you can run gptme in WSL or :doc:`Docker <docker>`.
 
 .. tip::
 
@@ -430,15 +431,18 @@ Add extras in brackets when installing:
 
 .. code-block:: bash
 
-    # Specific extras
-    pipx install "gptme[server,tui]"
+    # Specific extras (pipx needs --force if gptme is already installed)
+    pipx install --force "gptme[server,tui]"
     uv tool install "gptme[browser]"
 
     # Everything commonly needed (see below for what "all" covers)
-    pipx install "gptme[all]"
+    pipx install --force "gptme[all]"
 
     # With the one-line installer (default extras: browser)
     curl -sSf https://gptme.ai/install.sh | sh -s -- --extras browser,tui
+
+Name every extra you want in one command, because a second one replaces the list:
+uv drops the other extras at once, pipx the next time it reinstalls gptme.
 
 .. list-table::
    :header-rows: 1
@@ -461,8 +465,7 @@ Add extras in brackets when installing:
        separately, see `Browser binaries`_)
      - :doc:`tools/browser`
    * - ``docs``
-     - ``lxml`` and ``pypdf`` for more robust XML/HTML parsing and PDF text
-       extraction
+     - ``lxml`` for more robust XML/HTML parsing
      -
    * - ``datascience``
      - matplotlib, pandas, and numpy for the Python tool
@@ -521,13 +524,13 @@ To install the latest development version from git:
 .. code-block:: bash
 
     # Using pipx
-    pipx install "git+https://github.com/gptme/gptme.git"
+    pipx install --force "git+https://github.com/gptme/gptme.git"
 
     # Using uv
     uv tool install "git+https://github.com/gptme/gptme.git"
 
     # With extras
-    pipx install "gptme[server,browser] @ git+https://github.com/gptme/gptme.git"
+    pipx install --force "gptme[server,browser] @ git+https://github.com/gptme/gptme.git"
 
 If you have cloned the repository locally and want an editable install (changes to code take effect immediately):
 
@@ -538,13 +541,13 @@ If you have cloned the repository locally and want an editable install (changes 
     cd gptme
 
     # Using pipx (editable)
-    pipx install -e .
+    pipx install --force -e .
 
     # Using uv (editable)
     uv tool install -e .
 
     # Editable with extras
-    pipx install -e ".[server,browser]"
+    pipx install --force -e ".[server,browser]"
 
 System packages
 ---------------
@@ -574,7 +577,7 @@ These are picked up automatically when present on your ``PATH``.
      - Text-only browser fallback when Playwright is not installed
      - ``apt install lynx`` / ``brew install lynx``
    * - ``pdftotext``
-     - PDF text extraction when ``pypdf`` (``docs`` extra) is not installed
+     - Second try when ``convert`` finds no text in a PDF
      - ``apt install poppler-utils`` / ``brew install poppler``
    * - ``wl-clipboard`` or ``xclip``
      - Clipboard support on Linux (Wayland or X11)
@@ -970,12 +973,20 @@ directories attach a bounded file listing, not every file's contents.
 
     gptme 'review this' @src/main.py @README.md
     gptme 'what do you see?' @image.png
+    gptme 'how much do I pay in total?' @invoice-1.pdf @invoice-2.pdf
     gptme 'summarize this' '@my notes.txt'
 
 On the command line, quote a name with spaces as for any other command, or let
-the shell complete it. Inside a chat, wrap the reference in backticks:
-```@my notes.txt```. Clipboard image paste in the CLI inserts an explicit
-attachment.
+the shell complete it.
+
+PDF, Word, Excel and PowerPoint files (and their OpenDocument twins) are
+attached as their text: a PDF by page, a spreadsheet by sheet with dates shown
+as dates, a presentation by slide. Nothing extra needs installing. A scanned PDF
+has no text layer; gptme says so instead of sending an empty page. The ``read``
+tool reads the same files the same way.
+
+Inside a chat, wrap the reference in backticks: ```@my notes.txt```. Clipboard
+image paste in the CLI inserts an explicit attachment.
 Ordinary pasted text follows the same rules as typed text.
 
 The CLI, TUI, queued prompts, and in-turn steering share this policy.
@@ -1155,15 +1166,15 @@ You can ask the assistant to create new files or modify existing ones:
 Making Changes
 ^^^^^^^^^^^^^^
 
-You can start chats and request changes directly from the command line. The contents of any mentioned text files will be included as context, and the assistant will generate patches to apply the requested changes:
+You can start chats and request changes directly from the command line. Attach the file with ``@`` to include its contents as context, and the assistant will generate patches to apply the requested changes:
 
 .. code-block:: bash
 
-   gptme 'make improvements to life.py so dead cells fade out over time'
+   gptme 'make improvements to @life.py so dead cells fade out over time'
 
 .. chat::
 
-   User: make improvements to life.py so dead cells fade out over time
+   User: make improvements to @life.py so dead cells fade out over time
    ```life.py
    ...
    ```
@@ -1298,7 +1309,8 @@ Machine-readable output
 
 Pair ``--non-interactive`` with ``--output-format json`` when stdout needs to
 be consumed by another program. In JSON mode, gptme emits one JSON object per
-line on stdout (JSONL):
+line on stdout (JSONL). Everything else, such as the live output of a command,
+goes to stderr:
 
 .. code-block:: bash
 
@@ -1602,7 +1614,7 @@ gptme runs in scripts, cron jobs, and CI/CD pipelines with ``--non-interactive``
 .. code-block:: bash
 
     git diff | gptme --non-interactive 'review this diff for bugs and security issues'
-    gptme --non-interactive --model 'sonnet' 'generate a changelog to CHANGELOG.md from these commits' <<< "$(git log --oneline v1.0..HEAD)"
+    gptme --non-interactive --model anthropic/claude-sonnet-5-5 'generate a changelog to CHANGELOG.md from these commits' <<< "$(git log --oneline v1.0..HEAD)"
 
 See :doc:`automation` for code review bots, scheduled summaries, and composable shell pipelines, and :doc:`bot` to run gptme from GitHub issues and pull requests.
 
@@ -1810,7 +1822,7 @@ syntax.
 ### Low-stakes answer
 
 ```bash
-gptme --tools "" \
+gptme --tools none \
   "Explain the difference between a process and a thread in five bullets."
 ```
 
@@ -1821,7 +1833,7 @@ production behavior, it is no longer low-stakes: ask for evidence and verify it.
 ### Research
 
 ```bash
-gptme --tools "browser,rag,chats,read" \
+gptme --tools "browser,chats,read" \
   "Compare three maintained Python task queues. Cite primary sources, state the tradeoffs, and save nothing. Use the browser only to read and search; do not interact with pages."
 ```
 
@@ -2439,8 +2451,10 @@ on the right, so you can watch the agent work and take over when needed:
 - **Chat only:** <http://localhost:8080>
 - **Desktop only:** <http://localhost:6080/vnc.html>
 
+The chat asks for a token: the container prints it when it starts.
+
 The desktop toggles between view-only and interactive, and the screen is scaled
-for vision models. It needs Docker with X11 support and ports 6080 and 8080 free.
+for vision models. Ports 6080 and 8080 must be free.
 Use `gptme-util computer record` inside the container to capture what the agent does.
 
 ## Backend selection cheat sheet
@@ -2561,7 +2575,7 @@ in its Python (`ipython`) tool so the agent can call them.
 A plugin that lets gptme query a local SQLite database:
 
 ```python
-# my_gptme_plugin/__init__.py
+# my_gptme_plugin/my_gptme_plugin/__init__.py
 import sqlite3
 from gptme.tools.base import ToolSpec
 from gptme.plugins.plugin import GptmePlugin
@@ -2602,7 +2616,7 @@ plugin = GptmePlugin(
 ## Register the entry point
 
 ```toml
-# pyproject.toml (in the plugin package)
+# my_gptme_plugin/pyproject.toml
 [project]
 name = "my-gptme-plugin"
 version = "0.1.0"
@@ -2695,7 +2709,7 @@ Useful pattern: tell gptme to run the test multiple times and look for patterns.
 ## Fix a type error found by mypy
 
 ```bash
-mypy src/ 2>&1 | gptme 'fix all type errors' src/
+mypy src/ 2>&1 | gptme 'fix all type errors'
 ```
 
 ## Tips
@@ -2995,7 +3009,7 @@ Use gptme to rename symbols, extract functions, and restructure code across mult
 ## Rename a function or variable everywhere
 
 ```bash
-gptme 'rename the function `parse_config` to `load_config` across all Python files in src/' src/
+gptme 'rename the function `parse_config` to `load_config` across all Python files in src/'
 ```
 
 gptme will search, edit, and verify the rename is consistent.
@@ -3006,7 +3020,7 @@ When the rename comes with a signature change:
 
 ```bash
 gptme 'rename UserRecord to User and change its constructor to take keyword arguments only' \
-  src/models.py src/api.py tests/test_models.py
+  @src/models.py @src/api.py @tests/test_models.py
 ```
 
 ## Extract a helper function
@@ -3025,13 +3039,13 @@ gptme 'this file is too large; split it into utils.py (pure helpers), models.py 
 
 ```bash
 gptme 'change the Database.query() method to be async; update all callers' \
-  src/db.py src/api.py src/worker.py tests/
+  @src/db.py @src/api.py @src/worker.py @tests/
 ```
 
 ## Remove deprecated code
 
 ```bash
-gptme 'remove all code marked with the TODO: deprecated comment and update callers accordingly' src/
+gptme 'remove all code in src/ marked with the TODO: deprecated comment and update callers accordingly'
 ```
 
 ## Add a new parameter to a function with a default
@@ -3134,8 +3148,9 @@ without breaking others, and you can't reuse the steps elsewhere.
 Instead, keep detailed conventions in focused sub-skills and sequence them in a
 workflow skill. Three focused sub-skills, each in its own `SKILL.md`:
 
+`skills/release-check-tests/SKILL.md`:
+
 ```markdown
-# skills/release-check-tests/SKILL.md
 ---
 name: release-check-tests
 description: Verify the test suite passes before any release action
@@ -3149,8 +3164,9 @@ Always run the full test suite before any release action:
 If any test fails, STOP and fix it before proceeding.
 ```
 
+`skills/release-update-changelog/SKILL.md`:
+
 ```markdown
-# skills/release-update-changelog/SKILL.md
 ---
 name: release-update-changelog
 description: Changelog update convention for releases
@@ -3162,8 +3178,9 @@ Always add the new version block at the TOP of CHANGELOG.md, above previous vers
 Never delete old entries.
 ```
 
+`skills/release-tag-and-push/SKILL.md`:
+
 ```markdown
-# skills/release-tag-and-push/SKILL.md
 ---
 name: release-tag-and-push
 description: Git tagging and push convention for releases
@@ -3179,8 +3196,9 @@ Do not push without a passing CI run on master.
 
 A workflow skill that chains all three:
 
+`skills/release-workflow/SKILL.md`:
+
 ```markdown
-# skills/release-workflow/SKILL.md
 ---
 name: release-workflow
 description: Full release pipeline — test, changelog, tag, push
@@ -3489,7 +3507,9 @@ The recommended approach is to use ``[models].default`` in your config:
 
 ``summary`` selects the model for conversation titles and shared summary-model
 consumers (such as tool-output pruning). Without it, gptme uses the main
-provider's summary recommendation, or the main model if none is defined.
+provider's summary recommendation, or the main model if none is defined. A free
+OpenRouter main model (``openrouter/openrouter/free`` or an ID ending in ``:free``)
+is also used for summaries, so they cost nothing either.
 A provider-only value for ``default`` follows recommendations when gptme is
 updated; an explicit model ID pins your choice. ``summary`` requires a full
 ``provider/model`` ID.
@@ -3944,8 +3964,9 @@ Besides the configuration files, gptme supports several environment variables to
 - ``GPTME_AUTO_INCLUDE_PATHS`` - Restore legacy implicit local-path inclusion in prompts (default: false). Otherwise use explicit ``@path`` attachments; see :ref:`prompt-attachments`.
 - ``GPTME_DISABLE_PATH_INCLUDE`` - Disable all text-discovered local paths and URLs, including explicit ``@path`` attachments (default: false). Overrides ``GPTME_AUTO_INCLUDE_PATHS``; configured prompt files and existing message attachments remain independent.
 - ``GPTME_FRESH`` - Enable fresh context mode (default: false). Overrides ``[context] enabled`` in the user config, but not in ``gptme.toml``.
+- ``GPTME_CHECK_CLAIMS`` - When a final answer says tests pass, names a file it saved or shows an output, and the tool results do not back it, the model gets one correction step. Set to ``0`` to turn this off. A tool result that the model writes itself is always removed.
 - ``GPTME_BREAK_ON_TOOLUSE`` - Interrupt generation when tool use occurs in stream. Default is model-dependent: ``false`` for capable models that support parallel tool calls (e.g. claude-sonnet-4-6, gpt-4o), ``true`` for others. Set to ``0`` to force parallel tool calls, ``1`` to force single tool call per response.
-- ``GPTME_PATCH_RECOVERY`` - Return file content in error for non-matching patches (default: false)
+- ``GPTME_PATCH_RECOVERY`` - Return the whole file in the error for a non-matching patch, instead of the closest lines (default: false)
 - ``GPTME_SUGGEST_LLM`` - Enable LLM-powered prompt completion (default: false)
 - ``GPTME_TUI_DISPLAY_THINKING`` - Show model thinking in the :doc:`TUI <tui>` at startup (default: false; toggle at runtime with ``/display thinking``). Display only; does not affect reasoning.
 - ``GPTME_TUI_DISPLAY_HIDDEN`` - Show hidden messages (sent to the model but normally not displayed, e.g. token/time notices) in the :doc:`TUI <tui>` at startup (default: false; toggle at runtime with ``/display hidden``)
@@ -4525,7 +4546,7 @@ IDs and custom provider configurations continue to resolve unchanged.
 
 For OpenRouter, use ``openrouter/minimax/minimax-m3.1-flash:free`` or
 ``openrouter/minimax/minimax-m3``. The ordinary model list shows these current
-MiniMax text choices; ``gptme-util models --include-deprecated`` also shows legacy
+MiniMax text choices; ``gptme-util models list --include-deprecated`` also shows legacy
 choices. Flash uses adaptive reasoning with ``max`` effort by default.
 ``GPTME_THINKING_EFFORT`` accepts ``low``, ``medium``, ``high``, ``xhigh``, or
 ``max`` for this OpenRouter route; disabling reasoning is not supported.
@@ -4949,6 +4970,12 @@ Authenticate using the OAuth command (opens browser for login):
 
     gptme-auth openai-subscription
 
+On an SSH or headless host (no ``DISPLAY``), this uses device code login instead:
+open the printed URL on any device (phone, laptop) and enter the one-time code.
+Set ``GPTME_HEADLESS=1`` to use it on a desktop too, or pass ``--no-browser`` to
+use the browser login with its localhost callback instead. If device code login
+is not enabled for your account, the command falls back to the browser login.
+
 This stores credentials locally at ``~/.config/gptme/oauth/openai_subscription.json``.
 Access tokens are automatically refreshed before expiry, so you only need to authenticate once.
 
@@ -5170,6 +5197,8 @@ Then: ``gptme 'hello' -m ollama/llama3.2:3b``
 | ("read only 2,050 of      | small and cut off gptme's        | serve``, or the setting in the app       |
 | about 11,000 tokens")     | instructions                     |                                          |
 +---------------------------+----------------------------------+------------------------------------------+
+| "does not support tools"  | Model has no native tool calls   | ``gptme --tool-format markdown``         |
++---------------------------+----------------------------------+------------------------------------------+
 | Tool use fails or loops   | Window too small (see above), or | Use 7B+ (e.g. ``llama3.1:8b``, Mistral)  |
 |                           | model too small for tool format  |                                          |
 +---------------------------+----------------------------------+------------------------------------------+
@@ -5317,6 +5346,11 @@ named ``[[providers]]`` entry.
 
     OPENAI_BASE_URL="http://localhost:8000/v1" \
       gptme 'hello' -m local/meta-llama/Llama-3.1-8B-Instruct
+
+vLLM rejects tool calls unless it is started with ``--enable-auto-tool-choice`` and the
+``--tool-call-parser`` for your model
+(`vLLM docs <https://docs.vllm.ai/en/latest/features/tool_calling.html>`__). Without
+them, add ``--tool-format markdown`` to the ``gptme`` command.
 
 **Example (llama.cpp):**
 
@@ -6119,7 +6153,7 @@ behaviour silently:
 
 **How well populated is this?** Unevenly, and it is worth being explicit about:
 
-- ``default_tool_format`` is set to ``tool`` on 123 of the 150 models in the
+- ``default_tool_format`` is set to ``tool`` on 124 of the 151 models in the
   bundled registry. This is stamped **per provider**, not per model: every
   provider that talks the OpenAI-compatible function-calling API gets it
   (``openai``, ``openai-subscription``, ``gemini``, ``xai``, ``groq``,
@@ -6388,6 +6422,13 @@ Pass a comma-separated list of tool names to ``--tools`` (CLI) or set the
     # Strict audit mode: only the built-in read tool, no writes or execution
     gptme --tools read-only "summarise this repo"
 
+In ``gptme-server``, ``TOOL_ALLOWLIST`` sets the tools a new conversation starts
+with (from the environment or your user config, not a project's), and a client can
+still pick others. A value that cannot be parsed, or names an unknown tool, stops
+the server at startup with an error, not a fallback to the defaults. If you edit
+the value while the server runs, a new conversation takes the tools it names and
+leaves out one it does not know.
+
 Glob patterns (``*``, ``?``, ``[...]``) are also supported, matched against tool
 names with :func:`fnmatch.fnmatchcase`.
 
@@ -6576,34 +6617,37 @@ Read
 Save
 ====
 
-Save stages a complete replacement beside the destination before publishing it
-(except for existing files on Windows and macOS, see below). A failed staged
-write or close leaves the original intact. Existing permission bits and
-symlink targets are preserved; hard-linked destinations are refused rather than
-silently splitting aliases. Replacement requires a writable parent directory.
-On POSIX, staging requires a parent owned by the current user with no group or
-other write bits (including sticky shared directories); otherwise another user
-could substitute the staging name. This check applies to new files too. It does
-not protect against same-user concurrent writers or hostile ancestor changes.
-Replacement creates a new inode. Files with extended metadata (including POSIX
-ACLs), inherited default ACLs on an existing target's parent, or ownership that
-cannot be retained are refused rather than silently losing security metadata.
-On Windows and macOS an existing file is rewritten in place on its current
-inode instead of being replaced: Python's permission-bit APIs cannot preserve a
-Windows security descriptor (and staging under the parent's inherited DACL could
-expose restricted contents), and macOS ACLs are not reliably visible through
-``listxattr()``. Writing in place keeps the security descriptor, ACLs, extended
-attributes and hard-link aliases, and requires both read and write access because
-the original bytes are read before writing. The content is encoded before the
-file is opened, so an encoding error cannot truncate it; if writing fails partway
-(for example a full disk), the original bytes are written back before the error
-is reported. That restore is best effort: a failure that also prevents it can
-leave the file damaged. New files are staged and published as on other platforms.
-On Linux, a filesystem reporting unsupported extended attributes is treated as
-having none; permission and I/O errors during inspection still fail closed.
-Platforms without an extended-attribute inspection API refuse existing-file
-replacement. This is not a power-loss durability or concurrent-writer guarantee.
-Append retains its separate in-place behavior.
+Save normally stages a complete replacement beside the destination and then
+publishes it with a rename, so a failed write or close leaves the original intact.
+Existing permission bits and symlink targets are preserved, and the parent directory
+must be writable. Hard-linked destinations are refused rather than silently
+splitting aliases, except where the file is rewritten in place (see below), which
+updates all linked names.
+
+Without a staging file, an existing file is rewritten in place and a new one is
+created directly. gptme does this where a staged replacement is not safe:
+
+- In a directory that group or others can write to, or that belongs to another
+  user, somebody else could swap the staging file. Ubuntu's default umask makes
+  every new directory group-writable.
+- When a new inode would lose metadata: extended attributes (POSIX ACLs, and the
+  SELinux label every file has on Fedora), another owner, or a default ACL on the
+  parent directory.
+- On Windows and macOS, for every existing file. Python's permission-bit APIs
+  cannot preserve a Windows security descriptor, and macOS ACLs are not reliably
+  visible through ``listxattr()``.
+
+Writing in place keeps the owner, ACLs, labels and extended attributes. It needs
+read and write access, because the original bytes are read first. The content is
+encoded before the file is opened, so an encoding error cannot truncate it; if
+writing fails partway (for example on a full disk), the original bytes are written
+back before the error is reported. That restore is best effort: a failure that also
+prevents it can leave the file damaged.
+
+A Linux filesystem without extended attributes is treated as having none; other
+errors while inspecting them still refuse the write. This is not a power-loss
+durability or concurrent-writer guarantee. Append retains its separate in-place
+behavior.
 
 .. automodule:: gptme.tools.save
     :members:
@@ -6615,24 +6659,12 @@ Append retains its separate in-place behavior.
 Patch
 =====
 
-Single-file patches use the same writer as :doc:`save`. Where a replacement is
-staged, failed writes leave the original intact, permission bits and symlink
-targets are kept, and hard-linked destinations are refused. On Windows and macOS
-existing files are instead rewritten in place: hard-linked aliases all see the
-change, and a failed write is rolled back only on a best-effort basis. Staged
-writes require a writable parent directory.
-POSIX staging also requires that parent to be owned by the current user with no
-group or other write bits, including sticky shared directories, so another user
-cannot substitute the staging name. Same-user writers and hostile ancestor
-changes remain outside this guarantee.
-Replacement creates a new inode. As with save, extended metadata, inherited
-default ACLs and ownership that cannot be retained cause a safe refusal instead
-of silent metadata loss. On Windows and macOS, where a replacement inode could
-drop the security descriptor or ACLs, an existing file is rewritten in place
-instead, as described in :doc:`save`. Platforms without extended-attribute
-inspection fail closed too. Linux filesystems that report unsupported extended
-attributes remain supported; other metadata inspection errors still refuse the
-write. No power-loss durability or concurrent-writer guarantee is implied.
+Single-file patches use the same writer as :doc:`save`: a staged replacement where
+that is safe, and a rewrite in place where it is not, for example in a
+group-writable directory, for a file with ACLs or labels, and on Windows and macOS.
+Failed staged writes leave the original intact; a failed write in place is rolled
+back on a best-effort basis. Hard-linked destinations are refused where they would
+be replaced.
 
 .. automodule:: gptme.tools.patch
     :members:
@@ -6962,7 +6994,7 @@ filling, and scrolling.
 
 .. code-block:: bash
 
-    pipx install "gptme[browser]"
+    pipx install --force "gptme[browser]"
     # or
     uv tool install "gptme[browser]"
 
@@ -7848,6 +7880,19 @@ tools stay changed.
    /undo      # Undo last message
    /undo 3    # Undo last 3 messages
 
+If the undone turns changed files with gptme's own file tools (save, append,
+patch, morph, hashline edit), ``/undo`` names them and offers to take them back
+too; without a terminal it only names them. A file you changed since is not
+overwritten unless you say so, a file gptme created is removed, and shell
+commands that may have changed files are named, because they can't be taken back.
+
+In the web UI and the desktop app, the line under an answer says how many files
+it changed, shows the differences, and has "Take back" and "Put back".
+
+Which one to use: ``/undo`` takes back one turn's file edits in any folder;
+``/checkpoint`` returns a clean git repository to a commit; ``/snapshot`` (a
+plugin) records the whole folder, including what commands changed.
+
 /rename
 ^^^^^^^
 
@@ -8099,6 +8144,10 @@ Browse and read the skills and lessons available in the current workspace.
    /skills list                # List available skills
    /skills all                 # List skills and lessons together
    /skills read <name>         # Read a skill or lesson without invoking it
+
+The output of ``/skills``, ``/lesson``, ``/mcp`` and ``/compact`` stays in the
+conversation, but the model does not reply to it. Your next
+message can refer to it.
 
 /skill:<name>
 ^^^^^^^^^^^^^
@@ -8396,7 +8445,8 @@ For more on lessons, see :doc:`lessons`.
 /pre-commit (precommit)
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-Manually run pre-commit checks on the repository.
+Manually run pre-commit checks on the repository. Needs ``pre-commit`` or
+``prek`` on your ``PATH``; without either, the command does not exist.
 
 .. code-block:: text
 
@@ -8470,6 +8520,7 @@ These shortcuts work in the interactive prompt:
      - Insert a newline without executing (for multi-line input)
    * - ``Ctrl+C``
      - Cancel current input or interrupt running operation
+       (the text of a stopped reply stays in the conversation)
    * - ``Ctrl+D``
      - Exit gptme (same as ``/exit``)
    * - ``Tab``
@@ -8539,30 +8590,54 @@ separators (each ``-`` starts a new turn that triggers another assistant respons
 Capturing Output
 ~~~~~~~~~~~~~~~~
 
-gptme's non-interactive mode writes assistant responses to stdout:
+By default stdout is a log to read: startup lines, your prompt, tool output and the
+answer.
 
 .. code-block:: bash
 
-   # Save the output to a file
-   gptme -n "summarize this codebase in 3 bullet points" @README.md > summary.txt
+   gptme -n "summarize this codebase in 3 bullet points" @README.md >> gptme.log 2>&1
 
-   # Let the assistant discover and read files through tools
-   gptme -n "find Python files and extract all TODO comments" | tee todos.txt
+A script usually wants only the answer. This function prints it, and needs ``jq``:
 
-   # Exit code reflects success (0) or failure (non-zero)
-   if gptme -n "run the tests and report pass/fail"; then
-       echo "Tests passed"
-   fi
+.. code-block:: bash
 
-   # --output-format json gives structured output (one JSON object per message)
-   gptme -n "check the logs" @app.log --output-format json
+   set -o pipefail  # keep gptme's exit code
+
+   ask() {
+       gptme -n --stop-on-answer --output-format json "$@" |
+           jq -Rrn '[inputs | fromjson? | select(.role? == "assistant") | .content |
+               sub("(?s)^(\\s*<think[^>]*>.*?</think[^>]*>)+\\s*"; "")] | last // empty'
+   }
+
+   ask "summarize this codebase in 3 bullet points" @README.md > summary.txt
+
+``--output-format json`` prints one JSON object per message, and ``--stop-on-answer``
+ends the run at the first answer without a tool call. ``sub`` leaves out the model's
+thinking, which comes first in the message.
 
 Exit Codes
 ~~~~~~~~~~
 
-- ``0``: Task completed successfully
-- ``1``: Task failed (error during execution)
+- ``0``: gptme finished
+- ``1``: Failed, for example no provider is configured or the server had an error
 - ``2``: Invalid arguments
+- ``75``: Rate limit or quota reached, try again later
+- ``76``: The provider rejected the key or its permissions
+- ``77``: Model or service not available
+- ``130``: Stopped with Ctrl-C (SIGINT) in a non-interactive run
+
+While the provider has an outage or a rate limit, gptme retries for about 5 minutes
+before it exits. Set ``GPTME_LLM_MAX_RETRIES=1`` to fail at once.
+
+``0`` does not say how the work went: if gptme runs your tests and they fail, it
+still exits with ``0``. Check the result itself:
+
+.. code-block:: bash
+
+   gptme -n "fix the failing tests"
+   if pytest; then
+       echo "Tests passed"
+   fi
 
 CI/CD Integration
 -----------------
@@ -8586,6 +8661,9 @@ Run gptme as a step in your GitHub Actions workflow:
    jobs:
      review:
        runs-on: ubuntu-latest
+       permissions:
+         contents: read
+         pull-requests: write  # to post the comment
        steps:
          - uses: actions/checkout@v4
            with:
@@ -8599,8 +8677,16 @@ Run gptme as a step in your GitHub Actions workflow:
              ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
              GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
            run: |
+             set -o pipefail
+             # Fetch it first: gptme only waits a second for input
              diff=$(gh pr diff ${{ github.event.pull_request.number }})
-             review=$(echo "$diff" | gptme -n "Review this PR diff for bugs, code quality issues, and security concerns. Be concise.")
+             # No tools: the diff is text from somebody else
+             review=$(printf '%s\n' "$diff" |
+               gptme -n -t none --stop-on-answer --output-format json \
+                 "Review this PR diff for bugs, code quality issues, and security concerns. Be concise." |
+               jq -Rrn '[inputs | fromjson? | select(.role? == "assistant") | .content |
+                   sub("(?s)^(\\s*<think[^>]*>.*?</think[^>]*>)+\\s*"; "")] | last // empty')
+             [ -n "$review" ] || { echo "gptme gave no answer" >&2; exit 1; }
              body="## AI Code Review"$'\n'"$review"$'\n'"*Generated by gptme*"
              gh pr comment ${{ github.event.pull_request.number }} --body "$body"
 
@@ -8609,6 +8695,9 @@ Run gptme as a step in your GitHub Actions workflow:
    Store your API key (e.g. ``ANTHROPIC_API_KEY``) as a GitHub secret.
    Never hard-code keys in workflow files.
 
+   GitHub gives pull requests from forks no secrets and a read-only token, so this
+   workflow only works for branches in your own repository.
+
 Pre-commit Hook
 ~~~~~~~~~~~~~~~
 
@@ -8616,18 +8705,27 @@ Use gptme as a pre-commit hook to catch issues before they land:
 
 .. code-block:: bash
 
-   # .git/hooks/pre-commit
    #!/bin/bash
-   set -e
+   # .git/hooks/pre-commit
+   set -eo pipefail
 
-   # Only run on staged Python files
-   mapfile -t staged < <(git diff --cached --name-only --diff-filter=ACM | grep '\.py$')
-   [ ${#staged[@]} -eq 0 ] && exit 0
+   # Only run when Python files are staged
+   git diff --cached --quiet --diff-filter=ACM -- '*.py' && exit 0
 
    echo "Running AI review on staged files..."
-   issues=$(gptme -n "List any bugs or serious issues in these files. Output nothing if clean." "${staged[@]}")
+   export GPTME_LLM_MAX_RETRIES=1  # don't hold up the commit during an outage
+   if ! issues=$(git diff --cached --diff-filter=ACM -- '*.py' |
+       gptme -n -t none --stop-on-answer --output-format json \
+           "List any bugs or serious issues in this diff. Answer only OK if there are none." |
+       jq -Rrn '[inputs | fromjson? | select(.role? == "assistant") | .content |
+           sub("(?s)^(\\s*<think[^>]*>.*?</think[^>]*>)+\\s*"; "")] | last // empty'); then
+       echo "gptme could not review this commit, continuing without it"
+       exit 0
+   fi
+   [ -n "$issues" ] || { echo "gptme gave no answer, continuing without it"; exit 0; }
 
-   if [ -n "$issues" ]; then
+   # Compare only the letters, so that "OK." and "**OK**" pass too
+   if ! echo "$issues" | tr -cd '[:alpha:]' | grep -qix "ok"; then
        echo "⚠️  Potential issues found:"
        echo "$issues"
        echo ""
@@ -8697,7 +8795,7 @@ Here's an example of how to use gptme to generate a daily summary based on Activ
        $aw_report
 
        Please format the summary in a clear, easy-to-read structure.
-       Save the summary to this file: $summary_file"
+       Save the summary to this file: $summary_file" >&2  # stdout is only for the path
 
        # Return the path to the summary file
        echo "$summary_file"
@@ -8721,6 +8819,9 @@ This automation will provide you with daily insights into your computer usage an
 Scheduled Automation
 --------------------
 
+cron and systemd don't use your shell's ``PATH``, so the examples say where gptme is.
+``command -v gptme`` prints yours.
+
 cron
 ~~~~
 
@@ -8731,11 +8832,15 @@ Run gptme on a schedule using cron:
    # Edit your crontab
    crontab -e
 
+   # An API key that you export in your shell profile is missing here: put it in
+   # gptme's config file.
+   PATH=/home/you/.local/bin:/usr/local/bin:/usr/bin:/bin
+
    # Run a daily summary every day at 8 AM
-   0 8 * * * cd /path/to/project && gptme -n "summarize yesterday's git activity and open issues" >> /var/log/gptme-daily.log 2>&1
+   0 8 * * * cd /path/to/project && gptme -n "summarize yesterday's git activity and open issues" >> ~/gptme-daily.log 2>&1
 
    # Weekly dependency audit every Monday at 9 AM
-   0 9 * * 1 cd /path/to/project && gptme -n "check for outdated dependencies and security advisories. Output a summary." >> /var/log/gptme-weekly.log 2>&1
+   0 9 * * 1 cd /path/to/project && gptme -n "check for outdated dependencies and security advisories. Output a summary." >> ~/gptme-weekly.log 2>&1
 
 systemd Timer
 ~~~~~~~~~~~~~
@@ -8752,7 +8857,7 @@ For more robust scheduling, use systemd user timers:
    Type=oneshot
    WorkingDirectory=%h/myproject
    Environment=ANTHROPIC_API_KEY=<your-key>
-   ExecStart=gptme -n "summarize today's commits and open issues"
+   ExecStart=%h/.local/bin/gptme -n "summarize today's commits and open issues"
    StandardOutput=append:%h/logs/gptme-daily.log
 
 .. code-block:: ini
@@ -8772,7 +8877,9 @@ Enable with:
 
 .. code-block:: bash
 
+   mkdir -p ~/logs  # systemd doesn't create it
    systemctl --user enable --now gptme-daily.timer
+   loginctl enable-linger   # on a server: keep the timer running when you log out
 
 Multi-Step Pipelines
 --------------------
@@ -8820,15 +8927,16 @@ For tighter integration, use the gptme Python API directly:
 
    # Run gptme non-interactively and capture structured output
    result = subprocess.run(
-       ["gptme", "-n", "--output-format", "json",
+       ["gptme", "-n", "--stop-on-answer", "--output-format", "json",
         "List the files in the current directory"],
        capture_output=True,
        text=True,
    )
    for line in result.stdout.splitlines():
-       if not line.strip():
-           continue
-       msg = json.loads(line)
+       try:
+           msg = json.loads(line)
+       except json.JSONDecodeError:
+           continue  # startup lines
        if msg.get("role") == "assistant":
            print(msg.get("content", ""))
 
@@ -8940,25 +9048,89 @@ Instead of "fix issues", try "fix the type error in ``src/user.py`` line 42".
 **Use ``-n`` / ``--non-interactive`` explicitly**: When running in scripts,
 pass ``-n`` to ensure non-interactive mode is always active.
 
-**Limit tool access**: Use ``TOOL_ALLOWLIST`` to restrict which tools
-gptme can use in automated contexts:
+**Limit tool access**: Use ``--tools`` (``-t``) or ``TOOL_ALLOWLIST`` to restrict
+which tools gptme can use. With ``shell`` in the list it can still change files:
 
 .. code-block:: bash
 
-   TOOL_ALLOWLIST=read,shell gptme -n "audit the codebase for security issues"
+   gptme -n -t read-only "audit the codebase for security issues"
 
 **Log everything**: Redirect stdout and stderr to log files so you
 can review what gptme did:
 
 .. code-block:: bash
 
-   gptme -n "task" >> /var/log/gptme.log 2>&1
+   gptme -n "task" >> ~/gptme.log 2>&1
 
 **Test your prompts interactively first**: Run the prompt interactively
 to verify it works before automating it.
 
 **Handle errors**: Always check exit codes in scripts.
-gptme exits non-zero if it cannot complete the task.
+A non-zero code means that gptme itself failed; check the result of the work separately.
+
+
+:audience: user
+
+Docker
+======
+
+Run gptme in a container when you want it to work on one folder without
+reaching the rest of your machine. In the folder it should work on:
+
+.. code-block:: bash
+
+    mkdir -p ~/.gptme-docker
+    docker run --rm -it \
+        --user "$(id -u):$(id -g)" \
+        -v "$HOME/.gptme-docker:/gptme" -e HOME=/gptme \
+        -v "$PWD:/workspace" \
+        -e ANTHROPIC_API_KEY \
+        ghcr.io/gptme/gptme:latest
+
+- The current folder is ``/workspace`` in the container. gptme can change
+  everything in it, so use a git checkout.
+- ``--user`` makes new files belong to you. Without it they belong to user ID
+  1000, and if yours is a different one, gptme can't write to the folder.
+- Settings and conversations are kept in ``~/.gptme-docker``. Create it first,
+  or Docker creates it as root and gptme can't write to it.
+- ``-e ANTHROPIC_API_KEY`` passes the key on from your shell. Use the variable
+  of your :doc:`provider <providers>`, or leave it out and gptme asks on the
+  first start.
+
+Add options and a prompt at the end, as after ``gptme``:
+
+.. code-block:: bash
+
+    docker run ... ghcr.io/gptme/gptme:latest "write tests for utils.py"
+
+What the container keeps out
+----------------------------
+
+gptme sees the two folders you mount and the variables you pass, and nothing
+else of your files. It still has the network, so it can send away the API key and
+whatever is in those folders. Mount only what it needs, not your home folder, and
+not ``/var/run/docker.sock``: with that socket it controls the whole machine. See
+:doc:`security` for more.
+
+Images
+------
+
+.. list-table::
+   :header-rows: 1
+
+   * - Image
+     - For
+   * - ``ghcr.io/gptme/gptme``
+     - The command line, as above. About 1 GB.
+   * - Built by ``docker compose up --build``
+     - The server with the web UI, see :ref:`server:Self-Hosting with Docker Compose`.
+   * - Built by ``make build-docker-computer``
+     - A desktop for the agent that you can watch, see :doc:`howto/computer-use`.
+   * - ``ghcr.io/gptme/gptme-eval``
+     - :doc:`evals`
+
+``latest`` changes with every update. For a fixed version use its tag, for example
+``ghcr.io/gptme/gptme:v0.40.0``.
 
 
 :audience: user
@@ -9075,7 +9247,7 @@ Blast radius
 
 Your laptop is a high-stakes place for an unsupervised agent: it holds SSH keys,
 cloud credentials, password managers, logged-in browser sessions, and personal
-files. A dedicated environment, such as a container or VM holding only the
+files. A dedicated environment, such as a :doc:`container <docker>` or VM holding only the
 repositories, tools, and scoped credentials the agent needs, can be let loose far
 more safely. gptme's own autonomous agents, like `Bob <https://github.com/TimeToBuildBob>`__
 (an autonomous agent that helps develop gptme; see :doc:`agents`), run this way: in their own
@@ -9208,6 +9380,17 @@ config.
 The same approval covers ``[lessons] dirs`` entries that lead outside the
 workspace, including through a symlink. Until then they are ignored; entries
 inside the workspace always load.
+
+To see which directories you approved, and to take an approval back:
+
+.. code-block:: bash
+
+    gptme-util trust list
+    gptme-util trust revoke path/to/project
+
+gptme then asks again the next time you start it there. A session that is already
+running keeps the settings it started with, such as environment variables, plugins
+and MCP servers. End it if you no longer trust the project.
 
 ``[plugin.*]`` tables, ``base_prompt`` / ``prompt``, and
 ``context.scout_model`` shape the model prompt rather than executing code, so
@@ -9767,7 +9950,7 @@ Installation
 
 The TUI requires the ``tui`` extra::
 
-    pipx install 'gptme[tui]'
+    pipx install --force 'gptme[tui]'
 
 Usage
 -----
@@ -9801,7 +9984,7 @@ Run an ACP agent
 Use ``--acp`` to run the TUI as an :doc:`ACP client <acp>`. Install both
 extras and start a session with gptme or another installed agent::
 
-    pipx install 'gptme[tui,acp]'
+    pipx install --force 'gptme[tui,acp]'
     gptme-tui --acp
     gptme-tui --acp -- "Explain the project structure"
     gptme-tui --acp "opencode acp" -w ~/project
@@ -9999,8 +10182,9 @@ Install
 Download the build for your platform from the
 `latest release <https://github.com/gptme/gptme/releases/latest>`__:
 
-- **macOS, Windows, and Linux** (AppImage and ``.deb``): once installed, the app
-  checks the releases for updates and updates itself.
+- **macOS, Windows, and Linux** (AppImage, ``.deb`` and ``.rpm``): once installed,
+  the app checks the releases for updates and updates itself. Make the AppImage
+  executable before you start it: ``chmod +x gptme_*.AppImage``.
 - **Android**: install the APK from the release. It doesn't update itself; install
   newer releases the same way.
 
@@ -10013,7 +10197,12 @@ How it connects
   protected by a bearer token shared only with the app window.
 - **Android:** the app can't run a local ``gptme-server``. In its setup wizard,
   sign in to :doc:`gptme.ai <cloud>`, or connect to your own ``gptme-server`` by
-  entering its URL and auth token.
+  entering its URL and auth token. The server needs an ``https`` address with a
+  certificate the phone trusts (the app refuses plain ``http``, also on a local
+  network), for example through the :ref:`reverse proxy <server-https>` setup, and
+  must allow the app's origin::
+
+      gptme-server --cors-origin 'http://tauri.localhost'
 
 Window title and activity tracking
 ----------------------------------
@@ -10207,7 +10396,9 @@ so you can reopen a thread after restarting the client.
 When you reopen a thread, the client receives the visible user and assistant
 messages in order. The replay excludes hidden messages, system prompts, and
 tool output. Cancelling a turn stops further generation and tool calls.
-It does not undo changes a tool has already made.
+It does not undo changes a tool has already made. Your next message continues
+the same conversation. If the stopped command is still running, gptme waits
+for it to end first.
 
 Use gptme as a Python client
 ----------------------------
@@ -10289,6 +10480,8 @@ For ACP client developers, the main requests and notifications are:
 ``session/cancel``
     Interrupts the current turn. The pending prompt returns ``cancelled``.
     The worker checks for cancellation between tokens, tool calls, and steps.
+    The session stays usable: the next ``session/prompt`` continues it with the
+    same folder, MCP servers, mode, and remembered permissions.
 
 Troubleshooting
 ---------------
@@ -10369,7 +10562,12 @@ on:
   issue_comment:
     types: [created]
 
-permissions: write-all
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  checks: read
+  statuses: read
 
 jobs:
   run-bot:
@@ -10381,13 +10579,23 @@ jobs:
       - uses: actions/checkout@v4
       - uses: gptme/gptme/.github/actions/bot@master
         with:
-          openai_api_key: ${{ secrets.OPENAI_API_KEY }}
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
           allowlist: "your-username"
 ```
 
-Then comment `@gptme <prompt>` on any issue or PR!
+Then:
+
+1. Add your API key as the repository secret `ANTHROPIC_API_KEY`. To use OpenAI
+   instead, pass `openai_api_key` and set `model` (the default model is
+   Anthropic's), see [below](#example-with-custom-model).
+2. Replace `your-username` with your GitHub username.
+3. Turn on *Settings → Actions → General → Allow GitHub Actions to create and
+   approve pull requests*. It is off by default, and the bot can't open a PR
+   without it.
+
+Then comment `@gptme <prompt>` on any issue or PR. The comment must start with
+`@gptme` and a space.
 
 ## How It Works
 
@@ -10466,7 +10674,7 @@ repository itself uses only the label trigger.
 | `github_token` | GitHub token for API access | Yes | - |
 | `allowlist` | Comma-separated usernames allowed to trigger | Yes | `ErikBjare` |
 
-\*At least one API key is required.
+\*The key of the model's provider is required.
 
 ### Example with Custom Model
 
@@ -10513,9 +10721,10 @@ repository itself uses only the label trigger.
 ## Security Considerations
 
 1. **Allowlist** - Only users on the allowlist can trigger the bot
-2. **Permissions** - The bot has `write-all` permissions, so protect your allowlist
+2. **Permissions** - The bot can push branches and write to issues and PRs, so protect your allowlist
 3. **API Keys** - Store API keys as repository secrets, never in code
 4. **Review Changes** - Always review bot-created PRs before merging
+5. **Text from strangers** - The allowlist decides who can start the bot, not whose text it reads. It reads the whole issue or PR, including comments and the diff, and it can run commands with the workflow's token and API keys. Someone else's comment can contain instructions meant for the bot, so read the thread before you trigger it on a public repository
 
 ## Troubleshooting
 
@@ -10803,7 +11012,8 @@ To use gptme's server capabilities, install with server extras:
 
 .. code-block:: bash
 
-    pipx install 'gptme[server]'
+    # --force also adds the extra to an existing install
+    pipx install --force 'gptme[server]'
 
 Start the server, then open http://localhost:5700:
 
@@ -10989,6 +11199,9 @@ gptme + the ``server`` extra only — no Node/agent tooling) and runs
    # Build and start the server
    docker compose up --build
 
+Building the web UI takes about 1 GB of memory. On a server with no more than
+that, add swap first.
+
 The server listens on http://localhost:5700.
 
 The modern web UI is bundled at the same origin — just open
@@ -11001,10 +11214,37 @@ setup needs it.
 
 Key ``.env`` settings:
 
-- ``OPENAI_API_KEY`` / ``ANTHROPIC_API_KEY`` / ``OPENROUTER_API_KEY`` — at least one is required.
+- ``OPENAI_API_KEY`` / ``ANTHROPIC_API_KEY`` / ``OPENROUTER_API_KEY`` / ``REQUESTY_API_KEY`` — at least one is required. For another provider, add its key under ``environment:`` in an override file (see below); a key that is only in ``.env`` does not reach the container.
+- ``MODEL`` — default model, for example ``openrouter/anthropic/claude-sonnet-5.5``.
 - ``GPTME_SERVER_TOKEN`` — auth token. The server enables auth by default when bound to ``0.0.0.0`` (as in the container), so set this and configure the web UI with the same value. If left blank, a token is auto-generated at startup — find it with ``docker compose logs``.
 - ``CORS_ORIGIN`` — only needed for a separately hosted web UI; uncomment the Compose ``command`` and set this to that UI's origin.
-- ``GPTME_SERVER_PORT`` — host port to publish (the container always listens on 5700).
+- ``GPTME_SERVER_PORT`` — host port to publish (the container always listens on 5700). ``127.0.0.1:5700`` publishes it on loopback only.
+
+Config, credentials and conversations (with their default workspaces) are in the
+two named volumes and survive an update. Anything else the agent writes in the
+container, such as a repository cloned to ``~/projects``, is gone when the
+container is recreated. To keep it, create a directory that belongs to uid 1000, the
+container's user (``mkdir projects && sudo chown 1000:1000 projects``), and mount it.
+Compose reads your own additions from ``docker-compose.override.yml``, so
+``docker-compose.yml`` stays unchanged for updates:
+
+.. code-block:: yaml
+
+   services:
+     gptme-server:
+       environment:
+         GEMINI_API_KEY: ${GEMINI_API_KEY}   # a provider not listed above
+       volumes:
+         - ./projects:/home/gptme/projects
+
+To update, pull and rebuild:
+
+.. code-block:: bash
+
+   git pull
+   docker compose up --build -d
+
+.. _server-https:
 
 Production Deployment: nginx Reverse Proxy
 ------------------------------------------
@@ -11017,13 +11257,11 @@ example below uses nginx with a Let's Encrypt certificate.
 .. warning::
 
    Do **not** expose the raw ``5700`` port to the internet. Bind the published
-   port to loopback so only the proxy can reach it. In ``.env`` (or
-   ``docker-compose.yml``) set the publish address to ``127.0.0.1``:
+   port to loopback so only the proxy can reach it. In ``.env``:
 
-   .. code-block:: yaml
+   .. code-block:: bash
 
-      ports:
-        - "127.0.0.1:5700:5700"
+      GPTME_SERVER_PORT=127.0.0.1:5700
 
    Also set ``GPTME_SERVER_TOKEN`` to a strong value — the proxy handles TLS,
    but the token is what authenticates each request.
@@ -11046,6 +11284,13 @@ example below uses nginx with a Let's Encrypt certificate.
 
 .. code-block:: nginx
 
+   # Pass WebSocket upgrades on (voice calls); other requests keep an empty
+   # Connection header.
+   map $http_upgrade $connection_upgrade {
+       default upgrade;
+       ""      "";
+   }
+
    server {
        listen 80;
        server_name gptme.example.com;
@@ -11065,6 +11310,10 @@ example below uses nginx with a Let's Encrypt certificate.
        ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384;
        ssl_prefer_server_ciphers off;
 
+       # nginx refuses request bodies over 1 MB by default, which is less than
+       # most photos. gptme-server has its own limit of 256 MiB for uploads.
+       client_max_body_size 256m;
+
        location / {
            proxy_pass http://127.0.0.1:5700;
            proxy_set_header Host              $host;
@@ -11079,8 +11328,9 @@ example below uses nginx with a Let's Encrypt certificate.
            proxy_buffering    off;
            proxy_cache        off;
            proxy_read_timeout 3600s;
-           proxy_set_header   Connection "";
            proxy_http_version 1.1;
+           proxy_set_header   Upgrade    $http_upgrade;
+           proxy_set_header   Connection $connection_upgrade;
        }
    }
 
@@ -11156,14 +11406,18 @@ Caddy:
     }
 
 nginx (the trailing slashes on ``location`` and ``proxy_pass`` strip the prefix;
-keep the streaming settings from the example above):
+``$connection_upgrade`` comes from the ``map`` block in the example above):
 
 .. code-block:: nginx
 
     location /chat/ {
         proxy_pass http://127.0.0.1:5700/;
+        client_max_body_size 256m;
         proxy_buffering off;
         proxy_read_timeout 3600s;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
         proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_cookie_path /api/ /chat/api/;
@@ -11217,6 +11471,26 @@ Set ``GPTME_SERVER_TOKEN`` in the env file to a stable secret so clients have a
 persistent credential across restarts. This is **required for persistent
 deployments**: if omitted the server generates a new random token at each startup,
 invalidating any client already configured with the previous token.
+
+The unit makes the file system read-only for the agent, except for gptme's own
+directories (which hold the default workspaces) and a private ``/tmp``. A command
+that writes elsewhere, such as ``git clone`` into ``~/projects``, fails with
+"Read-only file system". Allow the directories it should work in:
+
+.. code-block:: bash
+
+    sudo -u gptme mkdir -p /home/gptme/projects
+    sudo systemctl edit gptme-server
+    # [Service]
+    # ReadWritePaths=/home/gptme/projects
+    sudo systemctl restart gptme-server
+
+To update:
+
+.. code-block:: bash
+
+    sudo -u gptme pipx upgrade gptme
+    sudo systemctl restart gptme-server
 
 Security
 --------
@@ -12960,7 +13234,7 @@ Use the utility CLI to see what the current workspace already knows about:
 
     gptme-util skills list
     gptme-util skills list --all
-    gptme-util skills show python-repl
+    gptme-util skills show <name>
     gptme-util skills dirs
 
 ``skills list`` shows skill names and descriptions. ``--all`` includes regular
@@ -13633,8 +13907,9 @@ worktree's project ``memory/``. No automatic migration or merging is performed.
 Saving is not the same as startup delivery: gptme loads the layered indexes
 within its shared prompt budget, not every full entry. Claude Code's native
 auto-load covers its project CC index, not an arbitrary user root; configure
-the recall hook below to search the other layers. Codex requires explicit
-recall instructions or an exported index in ``AGENTS.md`` as described below.
+the recall hook below to search the other layers. Codex loads no index: give it
+the hook, recall instructions, or an exported index in ``AGENTS.md`` as
+described below.
 A policy-managed entry may remain recall-only until selected for the index.
 
 Persistent index selection and budget
@@ -13724,6 +13999,23 @@ through the lenient read fallback. ``audit`` exits non-zero for malformed
 entries, duplicate names, dangling targets, or asymmetric links, making
 ``audit --quiet`` suitable for lifecycle hooks.
 
+Forgetting a memory
+~~~~~~~~~~~~~~~~~~~
+
+.. code-block:: console
+
+   $ gptme-util memory delete old-server-name
+
+This shows the memory, asks, and deletes its file, its line in ``MEMORY.md`` and
+its place in ``.memory-index.json``. It cannot be undone. Scripts and agents pass
+``--yes``. When several memories have that name, it lists their files and deletes
+nothing; pass the path of the one you mean.
+
+In a chat, "forget that ..." works too: the agent runs this command.
+
+If a memory replaced another one, delete the replaced one first. To keep the old
+text for reference, use ``supersede`` instead.
+
 Recall
 ~~~~~~
 
@@ -13738,6 +14030,11 @@ With ``gptme-rag`` and its ``lexical`` extra installed, ``--backend auto`` uses
 its TF-IDF index. A minimal gptme installation falls back to a stdlib
 token-overlap scorer. Output always reports the backend that actually ran; use
 ``--backend tfidf`` when fallback would be unacceptable.
+
+The overlap scorer returns entries that share at least two words with the query,
+or one word when no entry shares two. A plural "s" makes no difference. With
+``--prompt``, as in a hook, two words are always required, so that a common word
+in a prompt does not inject a memory.
 
 Text search
 ~~~~~~~~~~~
@@ -13873,6 +14170,7 @@ out of it.
 .. code-block:: console
 
    $ gptme-util hooks install --global
+   $ gptme-util hooks install --codex     # Codex: ~/.codex/hooks.json; then approve with /hooks
    $ gptme-util hooks status
 
 Do not add a ``memory match`` hook on top of it: both would inject the same
@@ -13936,7 +14234,12 @@ second ``UserPromptSubmit`` hook next to ``memory recall``; with
 Codex / AGENTS.md integration
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Codex has no hook mechanism, so memory access is driven by instructions in
+**Hook.** ``gptme-util hooks install --codex`` installs the same hooks for Codex, into
+``~/.codex/hooks.json``; approve them with ``/hooks`` in Codex. The hook delivers
+memories that have keywords (and lessons) when a prompt matches them. ``codex exec``
+skips hooks you have not approved.
+
+**Instructions.** Everything else, saving included, is driven by instructions in
 ``AGENTS.md``. The gptme repository's own ``AGENTS.md`` already contains a
 ``## Memory`` section; copy or adapt it for any workspace that runs Codex
 sessions.
@@ -13959,6 +14262,16 @@ The two key patterns for Codex agents:
 
 Valid ``--type`` values match Claude Code's memory taxonomy: ``user``,
 ``feedback``, ``project``, ``reference``.
+
+Codex's sandbox lets commands write only inside the workspace, so this save fails
+with "Read-only file system" unless the project has a ``memory/`` directory. To
+save to the directory Claude Code reads, add the ``cc`` path that ``gptme-util
+memory roots`` prints to ``~/.codex/config.toml``, and create that directory:
+
+.. code-block:: toml
+
+   [sandbox_workspace_write]
+   writable_roots = ["~/.claude/projects/<workspace-hash>/memory"]
 
 The entry is written to project ``memory/`` when that directory exists,
 otherwise to ``~/.claude/projects/<workspace-hash>/memory/``. A registered
@@ -14541,7 +14854,10 @@ Plugins can be configured at two levels:
    lines, remove ``enabled`` to keep loading all plugins. While both lines are
    present, gptme names the plugins it doesn't load at startup.
 
-Project-level plugin paths are relative to the workspace root.
+Project-level plugin paths are relative to the workspace root. gptme
+asks once, in an interactive session, before it loads plugins from a project's
+``gptme.toml``. Until you approve the project, ``gptme-util tools list`` does not
+show them.
 
 Plugin-owned config lives under ``[plugin.<name>]``. For example:
 
@@ -14625,7 +14941,15 @@ Creating a Plugin
 3. Use Your Plugin
 ^^^^^^^^^^^^^^^^^^
 
-Start gptme and your plugin tools will be automatically discovered and available:
+Add the plugin directory to ``~/.config/gptme/config.toml``. gptme does not search it
+by default:
+
+.. code-block:: toml
+
+   [plugins]
+   paths = ["~/.config/gptme/plugins"]
+
+Check that gptme finds the tool with ``gptme-util tools list``, then use it:
 
 .. code-block:: bash
 
@@ -14724,12 +15048,12 @@ Create individual hook modules without ``hooks/__init__.py``:
 
    # my_plugin/hooks/logging_hook.py
    from gptme.hooks import HookType, register_hook
-   from gptme.message import Message
+   from gptme.hooks.types import ToolExecutePreData
 
-   def log_tool_execution(log, workspace, tool_use):
+   def log_tool_execution(data: ToolExecutePreData):
        """Log tool executions."""
-       print(f"Executing tool: {tool_use.tool}")
-       yield  # Hooks must be generators
+       if data.tool_use:
+           print(f"Executing tool: {data.tool_use.tool}")
 
    def register():
        """Register hooks from this module."""
@@ -14851,19 +15175,20 @@ A complete example of a plugin that logs tool executions:
 
    # my_logging_plugin/hooks/tool_logger.py
    from gptme.hooks import HookType, register_hook
+   from gptme.hooks.types import ToolExecutePostData, ToolExecutePreData
    import logging
 
    logger = logging.getLogger(__name__)
 
-   def log_tool_pre(log, workspace, tool_use):
+   def log_tool_pre(data: ToolExecutePreData):
        """Log before tool execution."""
-       logger.info(f"Executing tool: {tool_use.tool} with args: {tool_use.args}")
-       yield  # Hooks must be generators
+       if data.tool_use:
+           logger.info(f"Executing tool: {data.tool_use.tool} with args: {data.tool_use.args}")
 
-   def log_tool_post(log, workspace, tool_use, result):
+   def log_tool_post(data: ToolExecutePostData):
        """Log after tool execution."""
-       logger.info(f"Tool {tool_use.tool} completed")
-       yield
+       if data.tool_use:
+           logger.info(f"Tool {data.tool_use.tool} completed")
 
    def register():
        register_hook("tool_logger.pre", HookType.TOOL_EXECUTE_PRE, log_tool_pre)
@@ -14988,8 +15313,7 @@ A complete example of a weather information plugin:
 
 .. code-block:: python
 
-   from gptme.tools.base import ToolSpec, ToolUse
-   import requests
+   from gptme.tools.base import ToolSpec
 
    def get_weather(location: str) -> str:
        """Get weather for a location."""
@@ -15766,7 +16090,7 @@ You can also register hooks directly:
 .. code-block:: python
 
    from gptme.hooks import register_hook, HookType
-   from gptme.hooks.confirm import ConfirmationResult
+   from gptme.message import Message
 
    def my_hook_function(manager):
        """Custom hook function."""
@@ -15792,8 +16116,8 @@ Hook functions receive different arguments depending on the hook type:
    def turn_hook(manager):
        pass
 
-   # Tool hooks
-   def tool_hook(log, workspace, tool_use):
+   # Tool hooks (data.tool_use, data.workspace, data.log)
+   def tool_hook(data):
        pass
 
    # File hooks
@@ -15977,6 +16301,11 @@ The ``anomaly_watchdog`` plugin enforces ``GPTME_ANOMALY_WATCHDOG=block`` at
 scope-escape, write-storm and novel-host blocks reach every tool, including
 ``browser`` and ``gh``. Its denials carry the ``[policy-block]`` marker, and the
 block budget counts them through the ``Tool execution denied:`` wrapper.
+
+The ``unseen_overwrite`` hook (priority 100) refuses the first ``save`` over an
+existing file that neither the user nor a tool result has mentioned, so that a
+scratch file cannot replace a file the model does not know about. A
+``save`` in a later reply goes through. ``disable_hook("unseen_overwrite")`` turns it off.
 
 .. _guardrails-hook:
 
@@ -16417,7 +16746,8 @@ Command Guards
 
 ``gptme.guards`` judges a shell command before it runs, for gptme and for other
 agent harnesses. The rules catch common mistakes. They are **not a sandbox**:
-tmux or gh hidden behind ``bash -c``, ``eval`` or an alias is out of scope.
+a command hidden behind ``bash -c``, ``eval`` or an alias, or spelled differently
+to get around a rule, is out of scope.
 
 Rules
 -----
@@ -16428,6 +16758,23 @@ Rules
 
    * - Rule id
      - Denies
+   * - ``shell-denylist``
+     - Bulk git staging (``git add .``/``-A``, ``git commit -a``), destructive git
+       (``reset --hard``, ``clean -f``, force-push without ``--force-with-lease``,
+       ``filter-branch``), ``rm -rf`` of ``/`` or ``*``, ``chmod 777``,
+       ``pkill``/``killall``, and piping into ``bash``/``sh`` (or into
+       ``python``, ``perl``, ``ruby`` or ``node`` when the pipe would be the
+       program).
+   * - ``secret-path``
+     - Shell commands that read secret locations: ``~/.ssh``, ``~/.aws``,
+       ``~/.gnupg``, ``~/.kube``, ``~/.config/gh``, ``~/.config/gptme``,
+       ``/etc/shadow`` and similar, plus ``.pem``/``.key``-style files and globs
+       that expand to them.
+   * - ``credential-output``
+     - Commands that print credentials: shell xtrace (``bash -x``, ``set -x``),
+       environment dumps (``env``, ``printenv``, bare ``set``/``export -p``) and
+       ``echo``/``printf`` of variables named like KEY, TOKEN, SECRET or PASSWORD.
+       Literal ``printenv NAME`` of a non-secret name is allowed.
    * - ``tmux-kill-server``
      - ``tmux kill-server`` without ``-L``/``-S`` (or with one that still reaches
        your server), and ``pkill``/``killall`` of tmux. ``TMUX_TMPDIR`` does not
@@ -16452,7 +16799,8 @@ Inside gptme
 
 These rules are part of the :ref:`guardrail hook <guardrails-hook>`, so
 ``GPTME_GUARDRAILS`` selects ``shadow`` (default, warn only), ``enforce`` or
-``off``.
+``off``. Every rule above is part of ``gptme.guards``, so other harnesses get
+the same rules gptme does.
 
 Other harnesses
 ---------------
@@ -17114,7 +17462,7 @@ guarantee trust or reproducibility. Docker tags are mutable, even version-like
 ones; only a full ``@sha256:`` digest is immutable. Git sources should name a full
 commit hash, not a branch.
 
-``gptme-util doctor`` checks stdio servers launched with ``npx``, ``uvx``,
+``gptme-doctor`` checks stdio servers launched with ``npx``, ``uvx``,
 ``uv tool run``, ``pipx run``, ``pnpm dlx``, or ``docker``/``podman``/``nerdctl``
 ``run`` or ``create``. It warns about unpinned launches: ``@latest``, no version,
 ranges such as ``^1.2`` or ``>=``, branch refs, and all image tags (including
@@ -17372,7 +17720,7 @@ Install
 
 You can now start ``gptme`` from your development environment using the regular commands.
 
-You can also install it in editable mode with ``pipx`` using ``pipx install -e .`` which will let you use your development version of gptme regardless of venv.
+You can also install it in editable mode with ``pipx`` using ``pipx install --force -e .`` which will let you use your development version of gptme regardless of venv.
 
 Verify your development setup
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -18948,10 +19296,15 @@ However, we recommend running it in Docker to improve isolation and reproducibil
 .. code-block:: bash
 
     make build-docker
-    docker run \
+    mkdir -p eval_results
+    docker run --rm \
+        --user "$(id -u):$(id -g)" -e HOME=/tmp \
         -e "ANTHROPIC_API_KEY=<your api key>" \
-        -v $(pwd)/eval_results:/app/eval_results \
+        -v "$(pwd)/eval_results:/app/eval_results" \
         gptme-eval hello --model anthropic/claude-sonnet-4-6
+
+Create ``eval_results`` first: if Docker creates it, it belongs to root and the
+results can't be saved after the run.
 
 Policy-governed sandboxes
 -------------------------
@@ -23029,7 +23382,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 376,808 source lines · 576,508 test lines · generated 2026-12-26T04:57:01+00:00
+Profile: **monorepo** · 388,303 source lines · 595,770 test lines · generated 2026-12-26T05:55:30+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23037,63 +23390,63 @@ Counts exclude prose and configuration files.
 
 | Lines | File | Group | Changes |
 |---:|---|---|---:|
-| 6,621 | `gptme/server/api_v2.py` | Server | 84 |
-| 5,991 | `gptme/tui/app.py` | Core | 72 |
-| 4,480 | `gptme/tools/shell.py` | Tools | 46 |
-| 4,275 | `gptme/server/session_step.py` | Server | 82 |
-| 3,932 | `gptme/llm/llm_openai.py` | LLM | 64 |
-| 3,778 | `gptme/logmanager/manager.py` | Core | 67 |
-| 3,351 | `webui/src/utils/api.ts` | Web UI | 32 |
-| 3,159 | `gptme/tools/subagent/api.py` | Tools | 41 |
-| 2,999 | `gptme/tools/computer.py` | Tools | 6 |
-| 2,831 | `gptme/cli/doctor.py` | Core | 24 |
-| 2,651 | `gptme/tools/shell_background.py` | Tools | 24 |
-| 2,644 | `gptme/acp/agent.py` | Core | 21 |
-| 2,414 | `gptme/tools/subagent/execution.py` | Tools | 37 |
-| 2,346 | `gptme/llm/llm_anthropic.py` | LLM | 42 |
-| 2,326 | `gptme/cli/util.py` | Core | 25 |
+| 6,722 | `gptme/server/api_v2.py` | Server | 85 |
+| 6,081 | `gptme/tui/app.py` | Core | 73 |
+| 4,970 | `gptme/tools/shell.py` | Tools | 47 |
+| 4,482 | `gptme/server/session_step.py` | Server | 83 |
+| 3,977 | `gptme/llm/llm_openai.py` | LLM | 65 |
+| 3,815 | `gptme/logmanager/manager.py` | Core | 68 |
+| 3,753 | `webui/src/utils/api.ts` | Web UI | 33 |
+| 3,170 | `gptme/tools/subagent/api.py` | Tools | 42 |
+| 3,016 | `gptme/tools/computer.py` | Tools | 7 |
+| 2,867 | `gptme/cli/doctor.py` | Core | 25 |
+| 2,735 | `gptme/acp/agent.py` | Core | 22 |
+| 2,668 | `gptme/tools/shell_background.py` | Tools | 25 |
+| 2,446 | `gptme/tools/subagent/execution.py` | Tools | 38 |
+| 2,371 | `gptme/cli/util.py` | Core | 26 |
+| 2,355 | `gptme/llm/llm_anthropic.py` | LLM | 43 |
 
 # Over threshold
 
-- **≥ 1,500 lines** (49): `gptme/server/api_v2.py` (6,621), `gptme/tui/app.py` (5,991), `gptme/tools/shell.py` (4,480), `gptme/server/session_step.py` (4,275), `gptme/llm/llm_openai.py` (3,932), `gptme/logmanager/manager.py` (3,778), `webui/src/utils/api.ts` (3,351), `gptme/tools/subagent/api.py` (3,159), `gptme/tools/computer.py` (2,999), `gptme/cli/doctor.py` (2,831), `gptme/tools/shell_background.py` (2,651), `gptme/acp/agent.py` (2,644), `gptme/tools/subagent/execution.py` (2,414), `gptme/llm/llm_anthropic.py` (2,346), `gptme/cli/util.py` (2,326), `gptme/cli/cmd_computer.py` (2,196), `gptme/guards/_credential_output.py` (1,999), `gptme/codeblock.py` (1,998), `gptme/server/api_v2_sessions.py` (1,998), `webui/src/components/ChatInput.tsx` (1,998), `webui/src/utils/smd.js` (1,998), `webui/src/hooks/useConversation.ts` (1,997), `gptme/mcp/imports.py` (1,996), `gptme/tools/mcp_adapter.py` (1,993), `gptme/chat.py` (1,985), `gptme/cli/main.py` (1,982), `tauri/src-tauri/src/lib.rs` (1,980), `gptme/config/user.py` (1,978), `gptme/util/gh.py` (1,970), `gptme/tools/base.py` (1,933), `gptme/tools/autocompact/resume.py` (1,876), `webui/src/components/ConversationContent.tsx` (1,784), `gptme/mcp/client.py` (1,764), `gptme/server/openapi_docs.py` (1,692), `gptme/util/context.py` (1,652), `gptme/hooks/workspace_agents.py` (1,648), `gptme/server/session_models.py` (1,634), `gptme/tools/gh.py` (1,630), `gptme/tools/browser.py` (1,619), `gptme/llm/__init__.py` (1,601), `gptme/tools/python.py` (1,601), `gptme/tools/_browser_playwright.py` (1,584), `gptme/tools/convert.py` (1,581), `gptme/tools/subagent/batch.py` (1,552), `gptme/eval/leaderboard.py` (1,531), `gptme/tools/__init__.py` (1,527), `gptme/hooks/guardrails.py` (1,523), `webui/src/components/SetupWizard.tsx` (1,517), `gptme/util/review.py` (1,514)
-- **≥ 3,000 lines** (8): `gptme/server/api_v2.py` (6,621), `gptme/tui/app.py` (5,991), `gptme/tools/shell.py` (4,480), `gptme/server/session_step.py` (4,275), `gptme/llm/llm_openai.py` (3,932), `gptme/logmanager/manager.py` (3,778), `webui/src/utils/api.ts` (3,351), `gptme/tools/subagent/api.py` (3,159)
+- **≥ 1,500 lines** (49): `gptme/server/api_v2.py` (6,722), `gptme/tui/app.py` (6,081), `gptme/tools/shell.py` (4,970), `gptme/server/session_step.py` (4,482), `gptme/llm/llm_openai.py` (3,977), `gptme/logmanager/manager.py` (3,815), `webui/src/utils/api.ts` (3,753), `gptme/tools/subagent/api.py` (3,170), `gptme/tools/computer.py` (3,016), `gptme/cli/doctor.py` (2,867), `gptme/acp/agent.py` (2,735), `gptme/tools/shell_background.py` (2,668), `gptme/tools/subagent/execution.py` (2,446), `gptme/cli/util.py` (2,371), `gptme/llm/llm_anthropic.py` (2,355), `gptme/cli/cmd_computer.py` (2,196), `gptme/guards/_credential_output.py` (1,999), `gptme/codeblock.py` (1,998), `webui/src/utils/smd.js` (1,998), `gptme/mcp/imports.py` (1,996), `gptme/tools/mcp_adapter.py` (1,992), `webui/src/hooks/useConversation.ts` (1,988), `gptme/cli/main.py` (1,983), `tauri/src-tauri/src/lib.rs` (1,980), `gptme/chat.py` (1,979), `gptme/config/user.py` (1,978), `gptme/util/gh.py` (1,970), `gptme/server/api_v2_sessions.py` (1,956), `gptme/tools/base.py` (1,946), `webui/src/components/ConversationContent.tsx` (1,882), `gptme/tools/autocompact/resume.py` (1,876), `gptme/mcp/client.py` (1,810), `gptme/server/session_models.py` (1,795), `webui/src/components/ChatInput.tsx` (1,794), `gptme/util/context.py` (1,726), `gptme/server/openapi_docs.py` (1,697), `gptme/llm/__init__.py` (1,678), `gptme/hooks/workspace_agents.py` (1,654), `gptme/tools/__init__.py` (1,639), `gptme/tools/gh.py` (1,630), `gptme/tools/browser.py` (1,619), `gptme/tools/python.py` (1,615), `gptme/tools/_browser_playwright.py` (1,603), `gptme/tools/convert.py` (1,603), `gptme/tools/subagent/batch.py` (1,552), `gptme/eval/leaderboard.py` (1,531), `gptme/hooks/guardrails.py` (1,523), `webui/src/components/SetupWizard.tsx` (1,518), `gptme/util/review.py` (1,514)
+- **≥ 3,000 lines** (9): `gptme/server/api_v2.py` (6,722), `gptme/tui/app.py` (6,081), `gptme/tools/shell.py` (4,970), `gptme/server/session_step.py` (4,482), `gptme/llm/llm_openai.py` (3,977), `gptme/logmanager/manager.py` (3,815), `webui/src/utils/api.ts` (3,753), `gptme/tools/subagent/api.py` (3,170), `gptme/tools/computer.py` (3,016)
 
 # Hotspots (size × churn)
 
 | Score | Lines | Changes | File |
 |---:|---:|---:|---|
-| 61043 | 6,621 | 84 | `gptme/server/api_v2.py` |
-| 51187 | 5,991 | 72 | `gptme/tui/app.py` |
-| 38947 | 4,275 | 82 | `gptme/server/session_step.py` |
-| 31701 | 3,932 | 64 | `gptme/llm/llm_openai.py` |
-| 31154 | 3,778 | 67 | `gptme/logmanager/manager.py` |
-| 30713 | 4,480 | 46 | `gptme/tools/shell.py` |
-| 20473 | 3,159 | 41 | `gptme/tools/subagent/api.py` |
-| 19250 | 3,351 | 32 | `webui/src/utils/api.ts` |
-| 15384 | 2,346 | 42 | `gptme/llm/llm_anthropic.py` |
-| 14952 | 1,998 | 55 | `gptme/server/api_v2_sessions.py` |
-| 14881 | 2,414 | 37 | `gptme/tools/subagent/execution.py` |
-| 14155 | 2,831 | 24 | `gptme/cli/doctor.py` |
-| 13255 | 2,651 | 24 | `gptme/tools/shell_background.py` |
-| 13017 | 1,985 | 42 | `gptme/chat.py` |
-| 12605 | 1,993 | 39 | `gptme/tools/mcp_adapter.py` |
+| 62337 | 6,722 | 85 | `gptme/server/api_v2.py` |
+| 52311 | 6,081 | 73 | `gptme/tui/app.py` |
+| 41078 | 4,482 | 83 | `gptme/server/session_step.py` |
+| 34433 | 4,970 | 47 | `gptme/tools/shell.py` |
+| 32309 | 3,977 | 65 | `gptme/llm/llm_openai.py` |
+| 31690 | 3,815 | 68 | `gptme/logmanager/manager.py` |
+| 21884 | 3,753 | 33 | `webui/src/utils/api.ts` |
+| 20787 | 3,170 | 42 | `gptme/tools/subagent/api.py` |
+| 15621 | 2,355 | 43 | `gptme/llm/llm_anthropic.py` |
+| 15275 | 2,446 | 38 | `gptme/tools/subagent/execution.py` |
+| 14767 | 1,956 | 56 | `gptme/server/api_v2_sessions.py` |
+| 14619 | 2,867 | 25 | `gptme/cli/doctor.py` |
+| 13604 | 2,668 | 25 | `gptme/tools/shell_background.py` |
+| 13127 | 1,979 | 43 | `gptme/chat.py` |
+| 13117 | 2,735 | 22 | `gptme/acp/agent.py` |
 
 # By group
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 140,672 | 11,741 | 8% | 2026-12-26 |
-| Tools | 67,820 | 0 | 0% | 2026-12-26 |
-| Web UI | 64,880 | 71,754 | 52% | 2026-12-26 |
-| Eval | 33,467 | 153 | 0% | 2026-12-23 |
-| Server | 31,189 | 0 | 0% | 2026-12-26 |
-| LLM | 18,827 | 0 | 0% | 2026-12-26 |
-| scripts | 11,948 | 0 | 0% | 2026-12-26 |
-| Desktop | 3,751 | 267 | 7% | 2026-12-25 |
-| site | 3,437 | 353 | 9% | 2026-12-22 |
-| docs | 729 | 0 | 0% | 2026-12-26 |
+| Core | 146,084 | 11,776 | 8% | 2026-12-26 |
+| Tools | 69,035 | 0 | 0% | 2026-12-26 |
+| Web UI | 67,117 | 75,609 | 53% | 2026-12-26 |
+| Eval | 33,468 | 153 | 0% | 2026-12-26 |
+| Server | 32,696 | 0 | 0% | 2026-12-26 |
+| LLM | 19,744 | 0 | 0% | 2026-12-26 |
+| scripts | 12,134 | 0 | 0% | 2026-12-26 |
+| Desktop | 3,769 | 267 | 7% | 2026-12-26 |
+| site | 3,437 | 353 | 9% | 2026-12-26 |
+| docs | 731 | 0 | 0% | 2026-12-26 |
 | .github | 88 | 0 | 0% | 2026-12-26 |
-| Tests | 0 | 492,240 | 100% | 2026-12-26 |
+| Tests | 0 | 507,612 | 100% | 2026-12-26 |
 
 # Trend (weekly git samples)
 
@@ -23106,7 +23459,7 @@ Counts exclude prose and configuration files.
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
-| 2026-W52 | 0f6f332dae | 376,808 | 576,508 | `gptme/server/api_v2.py` (6,621) |
+| 2026-W52 | f32a497c14 | 388,303 | 595,770 | `gptme/server/api_v2.py` (6,722) |
 
 
    :parser: myst_parser.parsers.docutils_
@@ -30984,7 +31337,7 @@ Here's an example of how to use gptme to generate a daily summary based on Activ
        $aw_report
 
        Please format the summary in a clear, easy-to-read structure.
-       Save the summary to this file: $summary_file"
+       Save the summary to this file: $summary_file" >&2  # stdout is only for the path
 
        # Return the path to the summary file
        echo "$summary_file"
@@ -31005,95 +31358,43 @@ To automate this process to run every day at 8 AM, you could set up a cron job. 
 This automation will provide you with daily insights into your computer usage and productivity patterns from the previous day, leveraging the power of gptme to analyze and summarize the data collected by ActivityWatch.
 
 
-.. rubric:: Example: Automated Code Review
+.. rubric:: Example: Review a Pull Request from Your Terminal
 
-This example demonstrates a simple and composable approach to automated code review using gptme and shell scripting.
+This script reviews a pull request and posts the review as a comment. To run it for
+every pull request, use the GitHub Actions workflow above.
 
-1. Create a script called `review_pr.sh`:
+.. code-block:: bash
 
-   .. code-block:: bash
+   #!/bin/bash
+   # Usage: ./review_pr.sh <repo> <pr_number>
+   set -eo pipefail
 
-      #!/bin/bash
-      # Usage: ./review_pr.sh <repo> <pr_number>
+   repo=$1
+   pr_number=$2
 
-      repo=$1
-      pr_number=$2
+   # Fetch it first: gptme only waits a second for input
+   diff=$(gh pr diff "$pr_number" --repo "$repo")
 
-      # Fetch PR diff
-      diff=$(gh pr view $pr_number --repo $repo --json diffUrl -q .diffUrl | xargs curl -s)
+   # No tools: the diff is text from somebody else
+   review=$(printf '%s\n' "$diff" |
+       gptme -n -t none --stop-on-answer --output-format json \
+           "Review this pull request diff and provide constructive feedback:
+           1. Identify potential bugs or issues.
+           2. Suggest improvements for code quality and readability.
+           3. Highlight any security concerns.
 
-      # Generate review using gptme
-      review=$(gptme --non-interactive "Review this pull request diff and provide constructive feedback:
-      1. Identify potential bugs or issues.
-      2. Suggest improvements for code quality and readability.
-      3. Check for adherence to best practices.
-      4. Highlight any security concerns.
+           Format your review as a markdown list with clear, concise points." |
+       jq -Rrn '[inputs | fromjson? | select(.role? == "assistant") | .content |
+           sub("(?s)^(\\s*<think[^>]*>.*?</think[^>]*>)+\\s*"; "")] | last // empty')
+   [ -n "$review" ] || { echo "gptme gave no answer" >&2; exit 1; }
 
-      Pull Request Diff:
-      $diff
+   gh pr comment "$pr_number" --repo "$repo" --body "## Automated Code Review
 
-      Format your review as a markdown list with clear, concise points.")
+   $review
 
-      # Post review comment
-      gh pr comment $pr_number --repo $repo --body "## Automated Code Review
+   *This review was generated automatically by gptme.*"
 
-      $review
-
-      *This review was generated automatically by gptme.*"
-
-2. Make the script executable:
-
-   .. code-block:: bash
-
-      chmod +x review_pr.sh
-
-3. Set up a GitHub Actions workflow (`.github/workflows/code_review.yml`):
-
-   .. code-block:: yaml
-
-      name: Automated Code Review
-      on:
-        pull_request:
-          types: [opened, synchronize]
-
-      jobs:
-        review:
-          runs-on: ubuntu-latest
-          steps:
-            - uses: actions/checkout@v2
-            - name: Install gptme and GitHub CLI
-              run: |
-                pip install gptme
-                gh auth login --with-token <<< "${{ secrets.GITHUB_TOKEN }}"
-            - name: Run code review
-              env:
-                GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-              run: |
-                ./review_pr.sh ${{ github.repository }} ${{ github.event.pull_request.number }}
-
-This setup provides automated code reviews for your pull requests using gptme. It demonstrates how powerful automation can be achieved with minimal code and high composability.
-
-Key points:
-
-- Uses shell scripting for simplicity and ease of understanding
-- Leverages gptme's non-interactive mode for automation
-- Utilizes GitHub CLI (`gh`) for seamless GitHub integration
-- Integrates with GitHub Actions for automated workflow
-
-Benefits of this approach:
-
-- Easily customizable: Adjust the gptme prompt to focus on specific aspects of code review
-- Composable: The shell script can be extended or combined with other tools
-- Minimal dependencies: Relies on widely available tools (bash, curl, gh)
-- Quick setup: Can be implemented in any GitHub repository with minimal configuration
-
-To customize this for your specific needs:
-
-1. Modify the gptme prompt in `review_pr.sh` to focus on your project's coding standards
-2. Add additional checks or integrations to the shell script as needed
-3. Adjust the GitHub Actions workflow to fit your CI/CD pipeline
-
-This example serves as a starting point for integrating gptme into your development workflow, demonstrating its potential for automating code review tasks.
+Change the prompt to match your project's coding standards.
 
 
 :orphan:

@@ -252,6 +252,7 @@
 </details></li>
 <li class="toctree-l1"><a class="reference internal" href="commands.html">Commands</a></li>
 <li class="toctree-l1"><a class="reference internal" href="automation.html">Automation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="docker.html">Docker</a></li>
 <li class="toctree-l1"><a class="reference internal" href="security.html">Security</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Interfaces</span></p>
@@ -981,6 +982,11 @@ It also allows only 100 requests a day, and every step gptme takes is one.</p>
 <div class="highlight-sh notranslate"><div class="highlight"><pre><span></span>gptme-auth<span class="w"> </span>openai-subscription
 </pre></div>
 </div>
+<p>On an SSH or headless host (no <code class="docutils literal notranslate"><span class="pre">DISPLAY</span></code>), this uses device code login instead:
+open the printed URL on any device (phone, laptop) and enter the one-time code.
+Set <code class="docutils literal notranslate"><span class="pre">GPTME_HEADLESS=1</span></code> to use it on a desktop too, or pass <code class="docutils literal notranslate"><span class="pre">--no-browser</span></code> to
+use the browser login with its localhost callback instead. If device code login
+is not enabled for your account, the command falls back to the browser login.</p>
 <p>This stores credentials locally at <code class="docutils literal notranslate"><span class="pre">~/.config/gptme/oauth/openai_subscription.json</span></code>.
 Access tokens are automatically refreshed before expiry, so you only need to authenticate once.</p>
 <p><strong>Usage:</strong></p>

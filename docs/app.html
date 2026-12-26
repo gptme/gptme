@@ -252,6 +252,7 @@
 </details></li>
 <li class="toctree-l1"><a class="reference internal" href="commands.html">Commands</a></li>
 <li class="toctree-l1"><a class="reference internal" href="automation.html">Automation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="docker.html">Docker</a></li>
 <li class="toctree-l1"><a class="reference internal" href="security.html">Security</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Interfaces</span></p>
@@ -642,22 +643,30 @@ macOS, Windows, Linux, and Android. It is built with
 <p>Download the build for your platform from the
 <a class="reference external" href="https://github.com/gptme/gptme/releases/latest">latest release</a>:</p>
 <ul class="simple">
-<li><p><strong>macOS, Windows, and Linux</strong> (AppImage and <code class="docutils literal notranslate"><span class="pre">.deb</span></code>): once installed, the app
-checks the releases for updates and updates itself.</p></li>
+<li><p><strong>macOS, Windows, and Linux</strong> (AppImage, <code class="docutils literal notranslate"><span class="pre">.deb</span></code> and <code class="docutils literal notranslate"><span class="pre">.rpm</span></code>): once installed,
+the app checks the releases for updates and updates itself. Make the AppImage
+executable before you start it: <code class="docutils literal notranslate"><span class="pre">chmod</span> <span class="pre">+x</span> <span class="pre">gptme_*.AppImage</span></code>.</p></li>
 <li><p><strong>Android</strong>: install the APK from the release. It doesn’t update itself; install
 newer releases the same way.</p></li>
 </ul>
 </section>
 <section id="how-it-connects">
 <h2>How it connects<a class="headerlink" href="#how-it-connects" title="Link to this heading">#</a></h2>
-<ul class="simple">
+<ul>
 <li><p><strong>Desktop:</strong> on launch, the app starts its bundled <code class="docutils literal notranslate"><span class="pre">gptme-server</span></code> on
 localhost, or reuses a <code class="docutils literal notranslate"><span class="pre">gptme-server</span></code> that is already running, and opens the
 web UI in a native window. You don’t need Python installed. The server is
 protected by a bearer token shared only with the app window.</p></li>
 <li><p><strong>Android:</strong> the app can’t run a local <code class="docutils literal notranslate"><span class="pre">gptme-server</span></code>. In its setup wizard,
 sign in to <a class="reference internal" href="cloud.html"><span class="doc">gptme.ai</span></a>, or connect to your own <code class="docutils literal notranslate"><span class="pre">gptme-server</span></code> by
-entering its URL and auth token.</p></li>
+entering its URL and auth token. The server needs an <code class="docutils literal notranslate"><span class="pre">https</span></code> address with a
+certificate the phone trusts (the app refuses plain <code class="docutils literal notranslate"><span class="pre">http</span></code>, also on a local
+network), for example through the <a class="reference internal" href="server.html#server-https"><span class="std std-ref">reverse proxy</span></a> setup, and
+must allow the app’s origin:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">gptme</span><span class="o">-</span><span class="n">server</span> <span class="o">--</span><span class="n">cors</span><span class="o">-</span><span class="n">origin</span> <span class="s1">'http://tauri.localhost'</span>
+</pre></div>
+</div>
+</li>
 </ul>
 </section>
 <section id="window-title-and-activity-tracking">

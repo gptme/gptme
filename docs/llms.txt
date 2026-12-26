@@ -70,6 +70,7 @@
 - [MCP](https://gptme.org/docs/_sources/tools/mcp.rst)
 - [Commands](https://gptme.org/docs/_sources/commands.rst)
 - [Automation](https://gptme.org/docs/_sources/automation.rst)
+- [Docker](https://gptme.org/docs/_sources/docker.rst)
 - [Security](https://gptme.org/docs/_sources/security.rst)
 - [CLI](https://gptme.org/docs/_sources/cli.rst)
 - [gptme](https://gptme.org/docs/_sources/cli/gptme.rst)

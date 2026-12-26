@@ -252,6 +252,7 @@
 </details></li>
 <li class="toctree-l1"><a class="reference internal" href="commands.html">Commands</a></li>
 <li class="toctree-l1"><a class="reference internal" href="automation.html">Automation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="docker.html">Docker</a></li>
 <li class="toctree-l1"><a class="reference internal" href="security.html">Security</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Interfaces</span></p>
@@ -800,7 +801,9 @@ wins over <code class="docutils literal notranslate"><span class="pre">[env].MOD
 </div>
 <p><code class="docutils literal notranslate"><span class="pre">summary</span></code> selects the model for conversation titles and shared summary-model
 consumers (such as tool-output pruning). Without it, gptme uses the main
-provider’s summary recommendation, or the main model if none is defined.
+provider’s summary recommendation, or the main model if none is defined. A free
+OpenRouter main model (<code class="docutils literal notranslate"><span class="pre">openrouter/openrouter/free</span></code> or an ID ending in <code class="docutils literal notranslate"><span class="pre">:free</span></code>)
+is also used for summaries, so they cost nothing either.
 A provider-only value for <code class="docutils literal notranslate"><span class="pre">default</span></code> follows recommendations when gptme is
 updated; an explicit model ID pins your choice. <code class="docutils literal notranslate"><span class="pre">summary</span></code> requires a full
 <code class="docutils literal notranslate"><span class="pre">provider/model</span></code> ID.</p>
@@ -1200,8 +1203,9 @@ without a continuation.</p>
 <li><p><code class="docutils literal notranslate"><span class="pre">GPTME_AUTO_INCLUDE_PATHS</span></code> - Restore legacy implicit local-path inclusion in prompts (default: false). Otherwise use explicit <code class="docutils literal notranslate"><span class="pre">&#64;path</span></code> attachments; see <a class="reference internal" href="usage.html#prompt-attachments"><span class="std std-ref">Attaching Files and URLs</span></a>.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">GPTME_DISABLE_PATH_INCLUDE</span></code> - Disable all text-discovered local paths and URLs, including explicit <code class="docutils literal notranslate"><span class="pre">&#64;path</span></code> attachments (default: false). Overrides <code class="docutils literal notranslate"><span class="pre">GPTME_AUTO_INCLUDE_PATHS</span></code>; configured prompt files and existing message attachments remain independent.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">GPTME_FRESH</span></code> - Enable fresh context mode (default: false). Overrides <code class="docutils literal notranslate"><span class="pre">[context]</span> <span class="pre">enabled</span></code> in the user config, but not in <code class="docutils literal notranslate"><span class="pre">gptme.toml</span></code>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">GPTME_CHECK_CLAIMS</span></code> - When a final answer says tests pass, names a file it saved or shows an output, and the tool results do not back it, the model gets one correction step. Set to <code class="docutils literal notranslate"><span class="pre">0</span></code> to turn this off. A tool result that the model writes itself is always removed.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">GPTME_BREAK_ON_TOOLUSE</span></code> - Interrupt generation when tool use occurs in stream. Default is model-dependent: <code class="docutils literal notranslate"><span class="pre">false</span></code> for capable models that support parallel tool calls (e.g. claude-sonnet-4-6, gpt-4o), <code class="docutils literal notranslate"><span class="pre">true</span></code> for others. Set to <code class="docutils literal notranslate"><span class="pre">0</span></code> to force parallel tool calls, <code class="docutils literal notranslate"><span class="pre">1</span></code> to force single tool call per response.</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">GPTME_PATCH_RECOVERY</span></code> - Return file content in error for non-matching patches (default: false)</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">GPTME_PATCH_RECOVERY</span></code> - Return the whole file in the error for a non-matching patch, instead of the closest lines (default: false)</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">GPTME_SUGGEST_LLM</span></code> - Enable LLM-powered prompt completion (default: false)</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">GPTME_TUI_DISPLAY_THINKING</span></code> - Show model thinking in the <a class="reference internal" href="tui.html"><span class="doc">TUI</span></a> at startup (default: false; toggle at runtime with <code class="docutils literal notranslate"><span class="pre">/display</span> <span class="pre">thinking</span></code>). Display only; does not affect reasoning.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">GPTME_TUI_DISPLAY_HIDDEN</span></code> - Show hidden messages (sent to the model but normally not displayed, e.g. token/time notices) in the <a class="reference internal" href="tui.html"><span class="doc">TUI</span></a> at startup (default: false; toggle at runtime with <code class="docutils literal notranslate"><span class="pre">/display</span> <span class="pre">hidden</span></code>)</p></li>

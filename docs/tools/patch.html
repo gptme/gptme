@@ -11,10 +11,10 @@
 <meta property="og:type" content="website" />
 <meta property="og:url" content="https://gptme.org/docs/tools/patch.html" />
 <meta property="og:site_name" content="gptme" />
-<meta property="og:description" content="Single-file patches use the same writer as Save. Where a replacement is staged, failed writes leave the original intact, permission bits and symlink targets are kept, and hard-linked destinations a..." />
+<meta property="og:description" content="Single-file patches use the same writer as Save: a staged replacement where that is safe, and a rewrite in place where it is not, for example in a group-writable directory, for a file with ACLs or ..." />
 <meta property="og:image" content="https://gptme.org/media/logo.png" />
 <meta property="og:image:alt" content="gptme logo" />
-<meta name="description" content="Single-file patches use the same writer as Save. Where a replacement is staged, failed writes leave the original intact, permission bits and symlink targets are kept, and hard-linked destinations a..." />
+<meta name="description" content="Single-file patches use the same writer as Save: a staged replacement where that is safe, and a rewrite in place where it is not, for example in a group-writable directory, for a file with ACLs or ..." />
 
     <title>Patch &#8212; gptme</title>
 
@@ -252,6 +252,7 @@
 </details></li>
 <li class="toctree-l1"><a class="reference internal" href="../commands.html">Commands</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../automation.html">Automation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../docker.html">Docker</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../security.html">Security</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Interfaces</span></p>
@@ -622,24 +623,12 @@
                   
   <section id="patch">
 <h1>Patch<a class="headerlink" href="#patch" title="Link to this heading">#</a></h1>
-<p>Single-file patches use the same writer as <a class="reference internal" href="save.html"><span class="doc">Save</span></a>. Where a replacement is
-staged, failed writes leave the original intact, permission bits and symlink
-targets are kept, and hard-linked destinations are refused. On Windows and macOS
-existing files are instead rewritten in place: hard-linked aliases all see the
-change, and a failed write is rolled back only on a best-effort basis. Staged
-writes require a writable parent directory.
-POSIX staging also requires that parent to be owned by the current user with no
-group or other write bits, including sticky shared directories, so another user
-cannot substitute the staging name. Same-user writers and hostile ancestor
-changes remain outside this guarantee.
-Replacement creates a new inode. As with save, extended metadata, inherited
-default ACLs and ownership that cannot be retained cause a safe refusal instead
-of silent metadata loss. On Windows and macOS, where a replacement inode could
-drop the security descriptor or ACLs, an existing file is rewritten in place
-instead, as described in <a class="reference internal" href="save.html"><span class="doc">Save</span></a>. Platforms without extended-attribute
-inspection fail closed too. Linux filesystems that report unsupported extended
-attributes remain supported; other metadata inspection errors still refuse the
-write. No power-loss durability or concurrent-writer guarantee is implied.</p>
+<p>Single-file patches use the same writer as <a class="reference internal" href="save.html"><span class="doc">Save</span></a>: a staged replacement where
+that is safe, and a rewrite in place where it is not, for example in a
+group-writable directory, for a file with ACLs or labels, and on Windows and macOS.
+Failed staged writes leave the original intact; a failed write in place is rolled
+back on a best-effort basis. Hard-linked destinations are refused where they would
+be replaced.</p>
 <p>Gives the LLM agent the ability to patch text files, by using a adapted version git conflict markers.</p>
 <dl class="simple">
 <dt>Environment Variables:</dt><dd><dl class="simple">

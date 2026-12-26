@@ -252,6 +252,7 @@
 </details></li>
 <li class="toctree-l1"><a class="reference internal" href="commands.html">Commands</a></li>
 <li class="toctree-l1"><a class="reference internal" href="automation.html">Automation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="docker.html">Docker</a></li>
 <li class="toctree-l1"><a class="reference internal" href="security.html">Security</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Interfaces</span></p>
@@ -640,17 +641,19 @@ Python extras or system packages — install them only for the features you use.
 <section id="python-extras">
 <h2>Python extras<a class="headerlink" href="#python-extras" title="Link to this heading">#</a></h2>
 <p>Add extras in brackets when installing:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Specific extras</span>
-pipx<span class="w"> </span>install<span class="w"> </span><span class="s2">"gptme[server,tui]"</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Specific extras (pipx needs --force if gptme is already installed)</span>
+pipx<span class="w"> </span>install<span class="w"> </span>--force<span class="w"> </span><span class="s2">"gptme[server,tui]"</span>
 uv<span class="w"> </span>tool<span class="w"> </span>install<span class="w"> </span><span class="s2">"gptme[browser]"</span>
 
 <span class="c1"># Everything commonly needed (see below for what "all" covers)</span>
-pipx<span class="w"> </span>install<span class="w"> </span><span class="s2">"gptme[all]"</span>
+pipx<span class="w"> </span>install<span class="w"> </span>--force<span class="w"> </span><span class="s2">"gptme[all]"</span>
 
 <span class="c1"># With the one-line installer (default extras: browser)</span>
 curl<span class="w"> </span>-sSf<span class="w"> </span>https://gptme.ai/install.sh<span class="w"> </span><span class="p">|</span><span class="w"> </span>sh<span class="w"> </span>-s<span class="w"> </span>--<span class="w"> </span>--extras<span class="w"> </span>browser,tui
 </pre></div>
 </div>
+<p>Name every extra you want in one command, because a second one replaces the list:
+uv drops the other extras at once, pipx the next time it reinstalls gptme.</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <colgroup>
 <col style="width: 18.0%" />
@@ -682,8 +685,7 @@ separately, see <a class="reference internal" href="#browser-binaries">Browser b
 <td><p><a class="reference internal" href="tools/browser.html"><span class="doc">Browser</span></a></p></td>
 </tr>
 <tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">docs</span></code></p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">lxml</span></code> and <code class="docutils literal notranslate"><span class="pre">pypdf</span></code> for more robust XML/HTML parsing and PDF text
-extraction</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">lxml</span></code> for more robust XML/HTML parsing</p></td>
 <td></td>
 </tr>
 <tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">datascience</span></code></p></td>
@@ -744,13 +746,13 @@ version, for example:</p>
 <h2>Installing from source<a class="headerlink" href="#installing-from-source" title="Link to this heading">#</a></h2>
 <p>To install the latest development version from git:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Using pipx</span>
-pipx<span class="w"> </span>install<span class="w"> </span><span class="s2">"git+https://github.com/gptme/gptme.git"</span>
+pipx<span class="w"> </span>install<span class="w"> </span>--force<span class="w"> </span><span class="s2">"git+https://github.com/gptme/gptme.git"</span>
 
 <span class="c1"># Using uv</span>
 uv<span class="w"> </span>tool<span class="w"> </span>install<span class="w"> </span><span class="s2">"git+https://github.com/gptme/gptme.git"</span>
 
 <span class="c1"># With extras</span>
-pipx<span class="w"> </span>install<span class="w"> </span><span class="s2">"gptme[server,browser] @ git+https://github.com/gptme/gptme.git"</span>
+pipx<span class="w"> </span>install<span class="w"> </span>--force<span class="w"> </span><span class="s2">"gptme[server,browser] @ git+https://github.com/gptme/gptme.git"</span>
 </pre></div>
 </div>
 <p>If you have cloned the repository locally and want an editable install (changes to code take effect immediately):</p>
@@ -759,13 +761,13 @@ git<span class="w"> </span>clone<span class="w"> </span>https://github.com/gptme
 <span class="nb">cd</span><span class="w"> </span>gptme
 
 <span class="c1"># Using pipx (editable)</span>
-pipx<span class="w"> </span>install<span class="w"> </span>-e<span class="w"> </span>.
+pipx<span class="w"> </span>install<span class="w"> </span>--force<span class="w"> </span>-e<span class="w"> </span>.
 
 <span class="c1"># Using uv (editable)</span>
 uv<span class="w"> </span>tool<span class="w"> </span>install<span class="w"> </span>-e<span class="w"> </span>.
 
 <span class="c1"># Editable with extras</span>
-pipx<span class="w"> </span>install<span class="w"> </span>-e<span class="w"> </span><span class="s2">".[server,browser]"</span>
+pipx<span class="w"> </span>install<span class="w"> </span>--force<span class="w"> </span>-e<span class="w"> </span><span class="s2">".[server,browser]"</span>
 </pre></div>
 </div>
 </section>
@@ -806,7 +808,7 @@ pipx<span class="w"> </span>install<span class="w"> </span>-e<span class="w"> </
 <td><p><code class="docutils literal notranslate"><span class="pre">apt</span> <span class="pre">install</span> <span class="pre">lynx</span></code> / <code class="docutils literal notranslate"><span class="pre">brew</span> <span class="pre">install</span> <span class="pre">lynx</span></code></p></td>
 </tr>
 <tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">pdftotext</span></code></p></td>
-<td><p>PDF text extraction when <code class="docutils literal notranslate"><span class="pre">pypdf</span></code> (<code class="docutils literal notranslate"><span class="pre">docs</span></code> extra) is not installed</p></td>
+<td><p>Second try when <code class="docutils literal notranslate"><span class="pre">convert</span></code> finds no text in a PDF</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">apt</span> <span class="pre">install</span> <span class="pre">poppler-utils</span></code> / <code class="docutils literal notranslate"><span class="pre">brew</span> <span class="pre">install</span> <span class="pre">poppler</span></code></p></td>
 </tr>
 <tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">wl-clipboard</span></code> or <code class="docutils literal notranslate"><span class="pre">xclip</span></code></p></td>

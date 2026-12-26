@@ -13,7 +13,7 @@
     <title>README · gptme</title><meta name="description" content="The gptme README: features, demos, getting started and the ecosystem."/><link rel="canonical" href="https://gptme.org/readme/"/><meta property="og:title" content="README · gptme"/><meta property="og:description" content="The gptme README: features, demos, getting started and the ecosystem."/><meta property="og:image" content="https://gptme.org/media/logo.png"/><meta property="og:type" content="website"/><script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebSite","name":"gptme","url":"https://gptme.org/","description":"The gptme README: features, demos, getting started and the ecosystem.","publisher":{"@type":"Organization","name":"Superuser Labs","url":"https://superuserlabs.org/"}}]}</script>
     <!-- Cloudflare Web Analytics: cookieless page views for gptme.org -->
     <script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "eda0bf4f83cc4d48817a028cdede9a51"}'></script>
-    <script type="module" crossorigin src="/assets/index-JP5cgWfo.js"></script>
+    <script type="module" crossorigin src="/assets/index-D8sj_ETq.js"></script>
     <link rel="stylesheet" crossorigin href="/assets/index-BjC5Ib2_.css">
   </head>
   <body>
@@ -91,7 +91,7 @@ development.
   <details>
   <summary>Features</summary>
   <ul>
-    <li> Textual-based <code>gptme-tui</code> (<code>pipx install 'gptme[tui]'</code>)
+    <li> Textual-based <code>gptme-tui</code> (<code>pipx install --force 'gptme[tui]'</code>)
     </li><li> Queue prompts while the agent is working
     </li><li> Collapsible tool output
     </li><li> Status bar with model, token usage, and agent state
@@ -340,7 +340,7 @@ gptme-mcp-server --tools shell,ipython,save,read
 <p>The server keeps shell and Python state across tool calls. See the <a href="https://gptme.org/docs/mcp.html">MCP docs</a>
 for a ready-to-paste Claude Desktop configuration and MCP client setup.</p>
 <p><strong><a href="https://gptme.org/docs/acp.html">ACP (Agent Client Protocol)</a></strong> — connect a terminal UI, editor, or script to gptme.</p>
-<pre><code class="language-sh">pipx install 'gptme[acp]'
+<pre><code class="language-sh">pipx install --force 'gptme[acp]'
 </code></pre>
 <p>Configure your client to launch <code>gptme-acp</code> to stream replies and review tool calls. To drive gptme or another ACP agent from Python, install <code>gptme[acp]</code> in your project environment and follow the <a href="https://gptme.org/docs/acp.html#use-gptme-as-a-python-client">Python client example</a>.</p>
 <h3 id="-autonomous-agents" class="group relative"><a class="absolute -left-[1.1em] font-normal text-muted opacity-0 group-hover:opacity-100" href="#-autonomous-agents" aria-hidden="true" tabindex="-1">#</a>🤖 Autonomous Agents</h3>
@@ -456,13 +456,14 @@ pipx install gptme
 # With uv
 uv tool install gptme
 
-# With optional extras
-pipx install 'gptme[browser]'  # Playwright for web browsing
-pipx install 'gptme[all]'      # Everything
+# With optional extras (--force also covers an existing install)
+pipx install --force 'gptme[browser]'  # Playwright for web browsing
+pipx install --force 'gptme[all]'      # Everything
 
 # Latest from git with all extras
 uv tool install 'git+https://github.com/gptme/gptme.git[all]'
 </code></pre>
+<p>To keep gptme away from the rest of your machine, <a href="https://gptme.org/docs/docker.html">run it in Docker</a>.</p>
 <h3 id="quick-start" class="group relative"><a class="absolute -left-[1.1em] font-normal text-muted opacity-0 group-hover:opacity-100" href="#quick-start" aria-hidden="true" tabindex="-1">#</a>Quick Start</h3>
 <pre><code class="language-sh">gptme
 </code></pre>
@@ -524,7 +525,8 @@ gptme -y 'run the tests and fix them'   # auto-approve tool calls, stay in the l
 gptme -n 'summarize the git diff'       # fully non-interactive, for scripts and CI
 gptme -r                                # resume the most recent conversation
 </code></pre>
-<p>Use <code>@path</code> to attach a local file or directory. Ordinary path mentions stay as
+<p>Use <code>@path</code> to attach a local file or directory; PDF, Word, Excel and PowerPoint
+files are attached as their text. Ordinary path mentions stay as
 text; for spaces, enclose the reference in backticks (<code>`@my notes.txt`</code>).
 Set <code>GPTME_AUTO_INCLUDE_PATHS=1</code> to restore legacy implicit path inclusion.
 See the <a href="https://gptme.org/docs/usage.html#prompt-attachments">attachment guide</a>

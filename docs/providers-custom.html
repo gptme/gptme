@@ -252,6 +252,7 @@
 </details></li>
 <li class="toctree-l1"><a class="reference internal" href="commands.html">Commands</a></li>
 <li class="toctree-l1"><a class="reference internal" href="automation.html">Automation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="docker.html">Docker</a></li>
 <li class="toctree-l1"><a class="reference internal" href="security.html">Security</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Interfaces</span></p>
@@ -711,7 +712,11 @@ instructions</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">OLLAMA_CONTEXT_LENGTH=32768</span> <span class="pre">ollama</span>
 <span class="pre">serve</span></code>, or the setting in the app</p></td>
 </tr>
-<tr class="row-odd"><td><p>Tool use fails or loops</p></td>
+<tr class="row-odd"><td><p>“does not support tools”</p></td>
+<td><p>Model has no native tool calls</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">gptme</span> <span class="pre">--tool-format</span> <span class="pre">markdown</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p>Tool use fails or loops</p></td>
 <td><p>Window too small (see above), or
 model too small for tool format</p></td>
 <td><p>Use 7B+ (e.g. <code class="docutils literal notranslate"><span class="pre">llama3.1:8b</span></code>, Mistral)</p></td>
@@ -839,6 +844,10 @@ named <code class="docutils literal notranslate"><span class="pre">[[providers]]
 <span class="w">  </span>gptme<span class="w"> </span><span class="s1">'hello'</span><span class="w"> </span>-m<span class="w"> </span>local/meta-llama/Llama-3.1-8B-Instruct
 </pre></div>
 </div>
+<p>vLLM rejects tool calls unless it is started with <code class="docutils literal notranslate"><span class="pre">--enable-auto-tool-choice</span></code> and the
+<code class="docutils literal notranslate"><span class="pre">--tool-call-parser</span></code> for your model
+(<a class="reference external" href="https://docs.vllm.ai/en/latest/features/tool_calling.html">vLLM docs</a>). Without
+them, add <code class="docutils literal notranslate"><span class="pre">--tool-format</span> <span class="pre">markdown</span></code> to the <code class="docutils literal notranslate"><span class="pre">gptme</span></code> command.</p>
 <p><strong>Example (llama.cpp):</strong></p>
 <div class="highlight-sh notranslate"><div class="highlight"><pre><span></span><span class="c1"># -c is the context window: gptme's instructions alone take about 11,000 tokens</span>
 llama-server<span class="w"> </span>-m<span class="w"> </span>model.gguf<span class="w"> </span>-c<span class="w"> </span><span class="m">32768</span><span class="w"> </span>--port<span class="w"> </span><span class="m">8080</span>

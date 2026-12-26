@@ -252,6 +252,7 @@
 </details></li>
 <li class="toctree-l1"><a class="reference internal" href="commands.html">Commands</a></li>
 <li class="toctree-l1"><a class="reference internal" href="automation.html">Automation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="docker.html">Docker</a></li>
 <li class="toctree-l1"><a class="reference internal" href="security.html">Security</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Interfaces</span></p>
@@ -651,7 +652,8 @@ running and hosting it; see <a class="reference internal" href="webui.html"><spa
 <section id="installation">
 <h2>Installation<a class="headerlink" href="#installation" title="Link to this heading">#</a></h2>
 <p>To use gptme’s server capabilities, install with server extras:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pipx<span class="w"> </span>install<span class="w"> </span><span class="s1">'gptme[server]'</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># --force also adds the extra to an existing install</span>
+pipx<span class="w"> </span>install<span class="w"> </span>--force<span class="w"> </span><span class="s1">'gptme[server]'</span>
 </pre></div>
 </div>
 <p>Start the server, then open <a class="reference external" href="http://localhost:5700">http://localhost:5700</a>:</p>
@@ -820,6 +822,8 @@ cp<span class="w"> </span>.env.example<span class="w"> </span>.env
 docker<span class="w"> </span>compose<span class="w"> </span>up<span class="w"> </span>--build
 </pre></div>
 </div>
+<p>Building the web UI takes about 1 GB of memory. On a server with no more than
+that, add swap first.</p>
 <p>The server listens on <a class="reference external" href="http://localhost:5700">http://localhost:5700</a>.</p>
 <p>The modern web UI is bundled at the same origin — just open
 <a class="reference external" href="http://localhost:5700">http://localhost:5700</a> in a browser. Being same-origin, it needs no CORS setup
@@ -829,14 +833,35 @@ Compose <code class="docutils literal notranslate"><span class="pre">command</sp
 setup needs it.</p>
 <p>Key <code class="docutils literal notranslate"><span class="pre">.env</span></code> settings:</p>
 <ul class="simple">
-<li><p><code class="docutils literal notranslate"><span class="pre">OPENAI_API_KEY</span></code> / <code class="docutils literal notranslate"><span class="pre">ANTHROPIC_API_KEY</span></code> / <code class="docutils literal notranslate"><span class="pre">OPENROUTER_API_KEY</span></code> — at least one is required.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">OPENAI_API_KEY</span></code> / <code class="docutils literal notranslate"><span class="pre">ANTHROPIC_API_KEY</span></code> / <code class="docutils literal notranslate"><span class="pre">OPENROUTER_API_KEY</span></code> / <code class="docutils literal notranslate"><span class="pre">REQUESTY_API_KEY</span></code> — at least one is required. For another provider, add its key under <code class="docutils literal notranslate"><span class="pre">environment:</span></code> in an override file (see below); a key that is only in <code class="docutils literal notranslate"><span class="pre">.env</span></code> does not reach the container.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">MODEL</span></code> — default model, for example <code class="docutils literal notranslate"><span class="pre">openrouter/anthropic/claude-sonnet-5.5</span></code>.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">GPTME_SERVER_TOKEN</span></code> — auth token. The server enables auth by default when bound to <code class="docutils literal notranslate"><span class="pre">0.0.0.0</span></code> (as in the container), so set this and configure the web UI with the same value. If left blank, a token is auto-generated at startup — find it with <code class="docutils literal notranslate"><span class="pre">docker</span> <span class="pre">compose</span> <span class="pre">logs</span></code>.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">CORS_ORIGIN</span></code> — only needed for a separately hosted web UI; uncomment the Compose <code class="docutils literal notranslate"><span class="pre">command</span></code> and set this to that UI’s origin.</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">GPTME_SERVER_PORT</span></code> — host port to publish (the container always listens on 5700).</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">GPTME_SERVER_PORT</span></code> — host port to publish (the container always listens on 5700). <code class="docutils literal notranslate"><span class="pre">127.0.0.1:5700</span></code> publishes it on loopback only.</p></li>
 </ul>
+<p>Config, credentials and conversations (with their default workspaces) are in the
+two named volumes and survive an update. Anything else the agent writes in the
+container, such as a repository cloned to <code class="docutils literal notranslate"><span class="pre">~/projects</span></code>, is gone when the
+container is recreated. To keep it, create a directory that belongs to uid 1000, the
+container’s user (<code class="docutils literal notranslate"><span class="pre">mkdir</span> <span class="pre">projects</span> <span class="pre">&amp;&amp;</span> <span class="pre">sudo</span> <span class="pre">chown</span> <span class="pre">1000:1000</span> <span class="pre">projects</span></code>), and mount it.
+Compose reads your own additions from <code class="docutils literal notranslate"><span class="pre">docker-compose.override.yml</span></code>, so
+<code class="docutils literal notranslate"><span class="pre">docker-compose.yml</span></code> stays unchanged for updates:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">services</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">gptme-server</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">environment</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">GEMINI_API_KEY</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">${GEMINI_API_KEY}</span><span class="w">   </span><span class="c1"># a provider not listed above</span>
+<span class="w">    </span><span class="nt">volumes</span><span class="p">:</span>
+<span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">./projects:/home/gptme/projects</span>
+</pre></div>
+</div>
+<p>To update, pull and rebuild:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>git<span class="w"> </span>pull
+docker<span class="w"> </span>compose<span class="w"> </span>up<span class="w"> </span>--build<span class="w"> </span>-d
+</pre></div>
+</div>
 </section>
 <section id="production-deployment-nginx-reverse-proxy">
-<h2>Production Deployment: nginx Reverse Proxy<a class="headerlink" href="#production-deployment-nginx-reverse-proxy" title="Link to this heading">#</a></h2>
+<span id="server-https"></span><h2>Production Deployment: nginx Reverse Proxy<a class="headerlink" href="#production-deployment-nginx-reverse-proxy" title="Link to this heading">#</a></h2>
 <p>The docker-compose setup above publishes the server on a plain HTTP port
 (<code class="docutils literal notranslate"><span class="pre">5700</span></code> by default). For a public-facing deployment you should put it behind a
 reverse proxy that terminates TLS and forwards requests to the container. The
@@ -844,10 +869,8 @@ example below uses nginx with a Let’s Encrypt certificate.</p>
 <div class="admonition warning">
 <p class="admonition-title">Warning</p>
 <p>Do <strong>not</strong> expose the raw <code class="docutils literal notranslate"><span class="pre">5700</span></code> port to the internet. Bind the published
-port to loopback so only the proxy can reach it. In <code class="docutils literal notranslate"><span class="pre">.env</span></code> (or
-<code class="docutils literal notranslate"><span class="pre">docker-compose.yml</span></code>) set the publish address to <code class="docutils literal notranslate"><span class="pre">127.0.0.1</span></code>:</p>
-<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">ports</span><span class="p">:</span>
-<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="s">"127.0.0.1:5700:5700"</span>
+port to loopback so only the proxy can reach it. In <code class="docutils literal notranslate"><span class="pre">.env</span></code>:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">GPTME_SERVER_PORT</span><span class="o">=</span><span class="m">127</span>.0.0.1:5700
 </pre></div>
 </div>
 <p>Also set <code class="docutils literal notranslate"><span class="pre">GPTME_SERVER_TOKEN</span></code> to a strong value — the proxy handles TLS,
@@ -866,7 +889,14 @@ itself, so you do <strong>not</strong> need to stop nginx first (unlike
 when nginx is already running).</p>
 </div>
 <p><strong>2. nginx site config</strong> (<code class="docutils literal notranslate"><span class="pre">/etc/nginx/sites-available/gptme</span></code>):</p>
-<div class="highlight-nginx notranslate"><div class="highlight"><pre><span></span><span class="k">server</span><span class="w"> </span><span class="p">{</span>
+<div class="highlight-nginx notranslate"><div class="highlight"><pre><span></span><span class="c1"># Pass WebSocket upgrades on (voice calls); other requests keep an empty</span>
+<span class="c1"># Connection header.</span>
+<span class="k">map</span><span class="w"> </span><span class="nv">$http_upgrade</span><span class="w"> </span><span class="nv">$connection_upgrade</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="kn">default</span><span class="w"> </span><span class="s">upgrade</span><span class="p">;</span>
+<span class="w">    </span><span class="kn">""</span><span class="w">      </span><span class="s">""</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">server</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="kn">listen</span><span class="w"> </span><span class="mi">80</span><span class="p">;</span>
 <span class="w">    </span><span class="kn">server_name</span><span class="w"> </span><span class="s">gptme.example.com</span><span class="p">;</span>
 <span class="w">    </span><span class="c1"># Redirect all HTTP to HTTPS</span>
@@ -885,6 +915,10 @@ when nginx is already running).</p>
 <span class="w">    </span><span class="kn">ssl_ciphers</span><span class="w"> </span><span class="s">ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384</span><span class="p">;</span>
 <span class="w">    </span><span class="kn">ssl_prefer_server_ciphers</span><span class="w"> </span><span class="no">off</span><span class="p">;</span>
 
+<span class="w">    </span><span class="c1"># nginx refuses request bodies over 1 MB by default, which is less than</span>
+<span class="w">    </span><span class="c1"># most photos. gptme-server has its own limit of 256 MiB for uploads.</span>
+<span class="w">    </span><span class="kn">client_max_body_size</span><span class="w"> </span><span class="mi">256m</span><span class="p">;</span>
+
 <span class="w">    </span><span class="kn">location</span><span class="w"> </span><span class="s">/</span><span class="w"> </span><span class="p">{</span>
 <span class="w">        </span><span class="kn">proxy_pass</span><span class="w"> </span><span class="s">http://127.0.0.1:5700</span><span class="p">;</span>
 <span class="w">        </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">Host</span><span class="w">              </span><span class="nv">$host</span><span class="p">;</span>
@@ -899,8 +933,9 @@ when nginx is already running).</p>
 <span class="w">        </span><span class="kn">proxy_buffering</span><span class="w">    </span><span class="no">off</span><span class="p">;</span>
 <span class="w">        </span><span class="kn">proxy_cache</span><span class="w">        </span><span class="no">off</span><span class="p">;</span>
 <span class="w">        </span><span class="kn">proxy_read_timeout</span><span class="w"> </span><span class="s">3600s</span><span class="p">;</span>
-<span class="w">        </span><span class="kn">proxy_set_header</span><span class="w">   </span><span class="s">Connection</span><span class="w"> </span><span class="s">""</span><span class="p">;</span>
 <span class="w">        </span><span class="kn">proxy_http_version</span><span class="w"> </span><span class="mi">1</span><span class="s">.1</span><span class="p">;</span>
+<span class="w">        </span><span class="kn">proxy_set_header</span><span class="w">   </span><span class="s">Upgrade</span><span class="w">    </span><span class="nv">$http_upgrade</span><span class="p">;</span>
+<span class="w">        </span><span class="kn">proxy_set_header</span><span class="w">   </span><span class="s">Connection</span><span class="w"> </span><span class="nv">$connection_upgrade</span><span class="p">;</span>
 <span class="w">    </span><span class="p">}</span>
 <span class="p">}</span>
 </pre></div>
@@ -965,11 +1000,15 @@ non-default port such as <code class="docutils literal notranslate"><span class=
 </pre></div>
 </div>
 <p>nginx (the trailing slashes on <code class="docutils literal notranslate"><span class="pre">location</span></code> and <code class="docutils literal notranslate"><span class="pre">proxy_pass</span></code> strip the prefix;
-keep the streaming settings from the example above):</p>
+<code class="docutils literal notranslate"><span class="pre">$connection_upgrade</span></code> comes from the <code class="docutils literal notranslate"><span class="pre">map</span></code> block in the example above):</p>
 <div class="highlight-nginx notranslate"><div class="highlight"><pre><span></span><span class="k">location</span><span class="w"> </span><span class="s">/chat/</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="kn">proxy_pass</span><span class="w"> </span><span class="s">http://127.0.0.1:5700/</span><span class="p">;</span>
+<span class="w">    </span><span class="kn">client_max_body_size</span><span class="w"> </span><span class="mi">256m</span><span class="p">;</span>
 <span class="w">    </span><span class="kn">proxy_buffering</span><span class="w"> </span><span class="no">off</span><span class="p">;</span>
 <span class="w">    </span><span class="kn">proxy_read_timeout</span><span class="w"> </span><span class="s">3600s</span><span class="p">;</span>
+<span class="w">    </span><span class="kn">proxy_http_version</span><span class="w"> </span><span class="mi">1</span><span class="s">.1</span><span class="p">;</span>
+<span class="w">    </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">Upgrade</span><span class="w"> </span><span class="nv">$http_upgrade</span><span class="p">;</span>
+<span class="w">    </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">Connection</span><span class="w"> </span><span class="nv">$connection_upgrade</span><span class="p">;</span>
 <span class="w">    </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">Host</span><span class="w"> </span><span class="nv">$http_host</span><span class="p">;</span>
 <span class="w">    </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">X-Forwarded-Proto</span><span class="w"> </span><span class="nv">$scheme</span><span class="p">;</span>
 <span class="w">    </span><span class="kn">proxy_cookie_path</span><span class="w"> </span><span class="s">/api/</span><span class="w"> </span><span class="s">/chat/api/</span><span class="p">;</span>
@@ -1019,6 +1058,22 @@ Set <code class="docutils literal notranslate"><span class="pre">GPTME_SERVER_TO
 persistent credential across restarts. This is <strong>required for persistent
 deployments</strong>: if omitted the server generates a new random token at each startup,
 invalidating any client already configured with the previous token.</p>
+<p>The unit makes the file system read-only for the agent, except for gptme’s own
+directories (which hold the default workspaces) and a private <code class="docutils literal notranslate"><span class="pre">/tmp</span></code>. A command
+that writes elsewhere, such as <code class="docutils literal notranslate"><span class="pre">git</span> <span class="pre">clone</span></code> into <code class="docutils literal notranslate"><span class="pre">~/projects</span></code>, fails with
+“Read-only file system”. Allow the directories it should work in:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sudo<span class="w"> </span>-u<span class="w"> </span>gptme<span class="w"> </span>mkdir<span class="w"> </span>-p<span class="w"> </span>/home/gptme/projects
+sudo<span class="w"> </span>systemctl<span class="w"> </span>edit<span class="w"> </span>gptme-server
+<span class="c1"># [Service]</span>
+<span class="c1"># ReadWritePaths=/home/gptme/projects</span>
+sudo<span class="w"> </span>systemctl<span class="w"> </span>restart<span class="w"> </span>gptme-server
+</pre></div>
+</div>
+<p>To update:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sudo<span class="w"> </span>-u<span class="w"> </span>gptme<span class="w"> </span>pipx<span class="w"> </span>upgrade<span class="w"> </span>gptme
+sudo<span class="w"> </span>systemctl<span class="w"> </span>restart<span class="w"> </span>gptme-server
+</pre></div>
+</div>
 </section>
 <section id="security">
 <h2>Security<a class="headerlink" href="#security" title="Link to this heading">#</a></h2>

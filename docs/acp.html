@@ -252,6 +252,7 @@
 </details></li>
 <li class="toctree-l1"><a class="reference internal" href="commands.html">Commands</a></li>
 <li class="toctree-l1"><a class="reference internal" href="automation.html">Automation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="docker.html">Docker</a></li>
 <li class="toctree-l1"><a class="reference internal" href="security.html">Security</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Interfaces</span></p>
@@ -719,7 +720,9 @@ so you can reopen a thread after restarting the client.</p>
 <p>When you reopen a thread, the client receives the visible user and assistant
 messages in order. The replay excludes hidden messages, system prompts, and
 tool output. Cancelling a turn stops further generation and tool calls.
-It does not undo changes a tool has already made.</p>
+It does not undo changes a tool has already made. Your next message continues
+the same conversation. If the stopped command is still running, gptme waits
+for it to end first.</p>
 </section>
 <section id="use-gptme-as-a-python-client">
 <h2>Use gptme as a Python client<a class="headerlink" href="#use-gptme-as-a-python-client" title="Link to this heading">#</a></h2>
@@ -790,7 +793,9 @@ and carries the tool’s output. The prompt response includes a stop reason.</p>
 <dt><code class="docutils literal notranslate"><span class="pre">session/request_permission</span></code></dt><dd><p>Sent by the agent to ask the client to approve or reject a tool call.</p>
 </dd>
 <dt><code class="docutils literal notranslate"><span class="pre">session/cancel</span></code></dt><dd><p>Interrupts the current turn. The pending prompt returns <code class="docutils literal notranslate"><span class="pre">cancelled</span></code>.
-The worker checks for cancellation between tokens, tool calls, and steps.</p>
+The worker checks for cancellation between tokens, tool calls, and steps.
+The session stays usable: the next <code class="docutils literal notranslate"><span class="pre">session/prompt</span></code> continues it with the
+same folder, MCP servers, mode, and remembered permissions.</p>
 </dd>
 </dl>
 </section>

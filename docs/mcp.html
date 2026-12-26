@@ -252,6 +252,7 @@
 </details></li>
 <li class="toctree-l1"><a class="reference internal" href="commands.html">Commands</a></li>
 <li class="toctree-l1"><a class="reference internal" href="automation.html">Automation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="docker.html">Docker</a></li>
 <li class="toctree-l1"><a class="reference internal" href="security.html">Security</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Interfaces</span></p>
@@ -1196,7 +1197,7 @@ name. Its transitive dependencies are not locked, and an exact version does not
 guarantee trust or reproducibility. Docker tags are mutable, even version-like
 ones; only a full <code class="docutils literal notranslate"><span class="pre">&#64;sha256:</span></code> digest is immutable. Git sources should name a full
 commit hash, not a branch.</p>
-<p><code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">doctor</span></code> checks stdio servers launched with <code class="docutils literal notranslate"><span class="pre">npx</span></code>, <code class="docutils literal notranslate"><span class="pre">uvx</span></code>,
+<p><code class="docutils literal notranslate"><span class="pre">gptme-doctor</span></code> checks stdio servers launched with <code class="docutils literal notranslate"><span class="pre">npx</span></code>, <code class="docutils literal notranslate"><span class="pre">uvx</span></code>,
 <code class="docutils literal notranslate"><span class="pre">uv</span> <span class="pre">tool</span> <span class="pre">run</span></code>, <code class="docutils literal notranslate"><span class="pre">pipx</span> <span class="pre">run</span></code>, <code class="docutils literal notranslate"><span class="pre">pnpm</span> <span class="pre">dlx</span></code>, or <code class="docutils literal notranslate"><span class="pre">docker</span></code>/<code class="docutils literal notranslate"><span class="pre">podman</span></code>/<code class="docutils literal notranslate"><span class="pre">nerdctl</span></code>
 <code class="docutils literal notranslate"><span class="pre">run</span></code> or <code class="docutils literal notranslate"><span class="pre">create</span></code>. It warns about unpinned launches: <code class="docutils literal notranslate"><span class="pre">&#64;latest</span></code>, no version,
 ranges such as <code class="docutils literal notranslate"><span class="pre">^1.2</span></code> or <code class="docutils literal notranslate"><span class="pre">&gt;=</span></code>, branch refs, and all image tags (including

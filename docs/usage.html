@@ -252,6 +252,7 @@
 </details></li>
 <li class="toctree-l1"><a class="reference internal" href="commands.html">Commands</a></li>
 <li class="toctree-l1"><a class="reference internal" href="automation.html">Automation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="docker.html">Docker</a></li>
 <li class="toctree-l1"><a class="reference internal" href="security.html">Security</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Interfaces</span></p>
@@ -665,13 +666,19 @@ assistant can read them through tools when needed. In the default context mode,
 directories attach a bounded file listing, not every file’s contents.</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>gptme<span class="w"> </span><span class="s1">'review this'</span><span class="w"> </span>@src/main.py<span class="w"> </span>@README.md
 gptme<span class="w"> </span><span class="s1">'what do you see?'</span><span class="w"> </span>@image.png
+gptme<span class="w"> </span><span class="s1">'how much do I pay in total?'</span><span class="w"> </span>@invoice-1.pdf<span class="w"> </span>@invoice-2.pdf
 gptme<span class="w"> </span><span class="s1">'summarize this'</span><span class="w"> </span><span class="s1">'@my notes.txt'</span>
 </pre></div>
 </div>
 <p>On the command line, quote a name with spaces as for any other command, or let
-the shell complete it. Inside a chat, wrap the reference in backticks:
-<code class="docutils literal notranslate"><span class="pre">`&#64;my</span> <span class="pre">notes.txt`</span></code>. Clipboard image paste in the CLI inserts an explicit
-attachment.
+the shell complete it.</p>
+<p>PDF, Word, Excel and PowerPoint files (and their OpenDocument twins) are
+attached as their text: a PDF by page, a spreadsheet by sheet with dates shown
+as dates, a presentation by slide. Nothing extra needs installing. A scanned PDF
+has no text layer; gptme says so instead of sending an empty page. The <code class="docutils literal notranslate"><span class="pre">read</span></code>
+tool reads the same files the same way.</p>
+<p>Inside a chat, wrap the reference in backticks: <code class="docutils literal notranslate"><span class="pre">`&#64;my</span> <span class="pre">notes.txt`</span></code>. Clipboard
+image paste in the CLI inserts an explicit attachment.
 Ordinary pasted text follows the same rules as typed text.</p>
 <p>The CLI, TUI, queued prompts, and in-turn steering share this policy.
 <code class="docutils literal notranslate"><span class="pre">GPTME_AUTO_INCLUDE_PATHS=1</span></code> restores legacy automatic inclusion of local
@@ -832,8 +839,8 @@ from matplotlib.animation import FuncAnimation
 </table></section>
 <section id="making-changes">
 <h3>Making Changes<a class="headerlink" href="#making-changes" title="Link to this heading">#</a></h3>
-<p>You can start chats and request changes directly from the command line. The contents of any mentioned text files will be included as context, and the assistant will generate patches to apply the requested changes:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>gptme<span class="w"> </span><span class="s1">'make improvements to life.py so dead cells fade out over time'</span>
+<p>You can start chats and request changes directly from the command line. Attach the file with <code class="docutils literal notranslate"><span class="pre">&#64;</span></code> to include its contents as context, and the assistant will generate patches to apply the requested changes:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>gptme<span class="w"> </span><span class="s1">'make improvements to @life.py so dead cells fade out over time'</span>
 </pre></div>
 </div>
 <table class="chat-example" style="width: 100%; margin-bottom: 1em">
@@ -841,7 +848,7 @@ from matplotlib.animation import FuncAnimation
 <tr>
   <td style="text-align: right; padding: 0 1em 0 1em; width: 0.1%; font-weight: bold; color: #5555cc;">User</td>
   <td>
-    <pre style="margin-right: 1em; padding: 5px; margin-bottom: 0.5em; white-space: pre-wrap;">make improvements to life.py so dead cells fade out over time<div style="opacity: 0.8;"><div style="display: inline-block; margin-bottom: -.5px; margin-top: 1em; border: 0 #888 solid; border-width: 1px 1px 0 1px; border-radius: 3px 3px 0 0; padding: 0.3em 0.6em; font-size: 0.7em; background-color: #000; color: #FFF">life.py</div>
+    <pre style="margin-right: 1em; padding: 5px; margin-bottom: 0.5em; white-space: pre-wrap;">make improvements to @life.py so dead cells fade out over time<div style="opacity: 0.8;"><div style="display: inline-block; margin-bottom: -.5px; margin-top: 1em; border: 0 #888 solid; border-width: 1px 1px 0 1px; border-radius: 3px 3px 0 0; padding: 0.3em 0.6em; font-size: 0.7em; background-color: #000; color: #FFF">life.py</div>
 <pre style="background-color: #000; color: #ccc; margin-right: 1em; margin-top: 0; padding: 5px; margin-bottom: 0.5em; overflow: scroll;">...
 </pre></div></pre>
   </td>
@@ -957,7 +964,8 @@ prompt files, or dynamic <code class="docutils literal notranslate"><span class=
 <h3>Machine-readable output<a class="headerlink" href="#machine-readable-output" title="Link to this heading">#</a></h3>
 <p>Pair <code class="docutils literal notranslate"><span class="pre">--non-interactive</span></code> with <code class="docutils literal notranslate"><span class="pre">--output-format</span> <span class="pre">json</span></code> when stdout needs to
 be consumed by another program. In JSON mode, gptme emits one JSON object per
-line on stdout (JSONL):</p>
+line on stdout (JSONL). Everything else, such as the live output of a command,
+goes to stderr:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>gptme<span class="w"> </span>--non-interactive<span class="w"> </span>--output-format<span class="w"> </span>json<span class="w"> </span><span class="s1">'summarize this repository'</span>
 </pre></div>
 </div>

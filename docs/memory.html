@@ -252,6 +252,7 @@
 </details></li>
 <li class="toctree-l1"><a class="reference internal" href="commands.html">Commands</a></li>
 <li class="toctree-l1"><a class="reference internal" href="automation.html">Automation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="docker.html">Docker</a></li>
 <li class="toctree-l1"><a class="reference internal" href="security.html">Security</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Interfaces</span></p>
@@ -626,6 +627,7 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#choosing-scope-in-the-memory-tool">Choosing scope in the memory tool</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#persistent-index-selection-and-budget">Persistent index selection and budget</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#supersession-and-audit">Supersession and audit</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#forgetting-a-memory">Forgetting a memory</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#recall">Recall</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#text-search">Text search</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#export">Export</a></li>
@@ -916,8 +918,9 @@ worktree’s project <code class="docutils literal notranslate"><span class="pre
 <p>Saving is not the same as startup delivery: gptme loads the layered indexes
 within its shared prompt budget, not every full entry. Claude Code’s native
 auto-load covers its project CC index, not an arbitrary user root; configure
-the recall hook below to search the other layers. Codex requires explicit
-recall instructions or an exported index in <code class="docutils literal notranslate"><span class="pre">AGENTS.md</span></code> as described below.
+the recall hook below to search the other layers. Codex loads no index: give it
+the hook, recall instructions, or an exported index in <code class="docutils literal notranslate"><span class="pre">AGENTS.md</span></code> as
+described below.
 A policy-managed entry may remain recall-only until selected for the index.</p>
 </section>
 <section id="persistent-index-selection-and-budget">
@@ -997,6 +1000,19 @@ through the lenient read fallback. <code class="docutils literal notranslate"><s
 entries, duplicate names, dangling targets, or asymmetric links, making
 <code class="docutils literal notranslate"><span class="pre">audit</span> <span class="pre">--quiet</span></code> suitable for lifecycle hooks.</p>
 </section>
+<section id="forgetting-a-memory">
+<h3>Forgetting a memory<a class="headerlink" href="#forgetting-a-memory" title="Link to this heading">#</a></h3>
+<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span>gptme-util<span class="w"> </span>memory<span class="w"> </span>delete<span class="w"> </span>old-server-name
+</pre></div>
+</div>
+<p>This shows the memory, asks, and deletes its file, its line in <code class="docutils literal notranslate"><span class="pre">MEMORY.md</span></code> and
+its place in <code class="docutils literal notranslate"><span class="pre">.memory-index.json</span></code>. It cannot be undone. Scripts and agents pass
+<code class="docutils literal notranslate"><span class="pre">--yes</span></code>. When several memories have that name, it lists their files and deletes
+nothing; pass the path of the one you mean.</p>
+<p>In a chat, “forget that …” works too: the agent runs this command.</p>
+<p>If a memory replaced another one, delete the replaced one first. To keep the old
+text for reference, use <code class="docutils literal notranslate"><span class="pre">supersede</span></code> instead.</p>
+</section>
 <section id="recall">
 <h3>Recall<a class="headerlink" href="#recall" title="Link to this heading">#</a></h3>
 <p>Recall searches all living entries across the layered roots:</p>
@@ -1008,6 +1024,10 @@ entries, duplicate names, dangling targets, or asymmetric links, making
 its TF-IDF index. A minimal gptme installation falls back to a stdlib
 token-overlap scorer. Output always reports the backend that actually ran; use
 <code class="docutils literal notranslate"><span class="pre">--backend</span> <span class="pre">tfidf</span></code> when fallback would be unacceptable.</p>
+<p>The overlap scorer returns entries that share at least two words with the query,
+or one word when no entry shares two. A plural “s” makes no difference. With
+<code class="docutils literal notranslate"><span class="pre">--prompt</span></code>, as in a hook, two words are always required, so that a common word
+in a prompt does not inject a memory.</p>
 </section>
 <section id="text-search">
 <h3>Text search<a class="headerlink" href="#text-search" title="Link to this heading">#</a></h3>
@@ -1120,6 +1140,7 @@ in the workspace <code class="docutils literal notranslate"><span class="pre">.c
 are installed. Set <code class="docutils literal notranslate"><span class="pre">GPTME_LESSONS_INCLUDE_MEMORIES=false</span></code> to leave memories
 out of it.</p>
 <div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span>gptme-util<span class="w"> </span>hooks<span class="w"> </span>install<span class="w"> </span>--global
+<span class="gp">$ </span>gptme-util<span class="w"> </span>hooks<span class="w"> </span>install<span class="w"> </span>--codex<span class="w">     </span><span class="c1"># Codex: ~/.codex/hooks.json; then approve with /hooks</span>
 <span class="gp">$ </span>gptme-util<span class="w"> </span>hooks<span class="w"> </span>status
 </pre></div>
 </div>
@@ -1178,7 +1199,11 @@ second <code class="docutils literal notranslate"><span class="pre">UserPromptSu
 </section>
 <section id="codex-agents-md-integration">
 <h3>Codex / AGENTS.md integration<a class="headerlink" href="#codex-agents-md-integration" title="Link to this heading">#</a></h3>
-<p>Codex has no hook mechanism, so memory access is driven by instructions in
+<p><strong>Hook.</strong> <code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">hooks</span> <span class="pre">install</span> <span class="pre">--codex</span></code> installs the same hooks for Codex, into
+<code class="docutils literal notranslate"><span class="pre">~/.codex/hooks.json</span></code>; approve them with <code class="docutils literal notranslate"><span class="pre">/hooks</span></code> in Codex. The hook delivers
+memories that have keywords (and lessons) when a prompt matches them. <code class="docutils literal notranslate"><span class="pre">codex</span> <span class="pre">exec</span></code>
+skips hooks you have not approved.</p>
+<p><strong>Instructions.</strong> Everything else, saving included, is driven by instructions in
 <code class="docutils literal notranslate"><span class="pre">AGENTS.md</span></code>. The gptme repository’s own <code class="docutils literal notranslate"><span class="pre">AGENTS.md</span></code> already contains a
 <code class="docutils literal notranslate"><span class="pre">##</span> <span class="pre">Memory</span></code> section; copy or adapt it for any workspace that runs Codex
 sessions.</p>
@@ -1195,6 +1220,14 @@ sessions.</p>
 </div>
 <p>Valid <code class="docutils literal notranslate"><span class="pre">--type</span></code> values match Claude Code’s memory taxonomy: <code class="docutils literal notranslate"><span class="pre">user</span></code>,
 <code class="docutils literal notranslate"><span class="pre">feedback</span></code>, <code class="docutils literal notranslate"><span class="pre">project</span></code>, <code class="docutils literal notranslate"><span class="pre">reference</span></code>.</p>
+<p>Codex’s sandbox lets commands write only inside the workspace, so this save fails
+with “Read-only file system” unless the project has a <code class="docutils literal notranslate"><span class="pre">memory/</span></code> directory. To
+save to the directory Claude Code reads, add the <code class="docutils literal notranslate"><span class="pre">cc</span></code> path that <code class="docutils literal notranslate"><span class="pre">gptme-util</span>
+<span class="pre">memory</span> <span class="pre">roots</span></code> prints to <code class="docutils literal notranslate"><span class="pre">~/.codex/config.toml</span></code>, and create that directory:</p>
+<div class="highlight-toml notranslate"><div class="highlight"><pre><span></span><span class="k">[sandbox_workspace_write]</span>
+<span class="n">writable_roots</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"~/.claude/projects/&lt;workspace-hash&gt;/memory"</span><span class="p">]</span>
+</pre></div>
+</div>
 <p>The entry is written to project <code class="docutils literal notranslate"><span class="pre">memory/</span></code> when that directory exists,
 otherwise to <code class="docutils literal notranslate"><span class="pre">~/.claude/projects/&lt;workspace-hash&gt;/memory/</span></code>. A registered
 linked git worktree uses the main checkout’s hash, so gptme and Claude Code
@@ -1289,6 +1322,7 @@ instead. Invalid JSON, a non-object, or a reserved key fails before writing.</p>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#choosing-scope-in-the-memory-tool">Choosing scope in the memory tool</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#persistent-index-selection-and-budget">Persistent index selection and budget</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#supersession-and-audit">Supersession and audit</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#forgetting-a-memory">Forgetting a memory</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#recall">Recall</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#text-search">Text search</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#export">Export</a></li>

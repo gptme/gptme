@@ -252,6 +252,7 @@
 </details></li>
 <li class="toctree-l1"><a class="reference internal" href="../commands.html">Commands</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../automation.html">Automation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../docker.html">Docker</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../security.html">Security</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Interfaces</span></p>
@@ -694,8 +695,8 @@ A single monolithic prompt for this is brittle — it’s hard to update one ste
 without breaking others, and you can’t reuse the steps elsewhere.</p>
 <p>Instead, keep detailed conventions in focused sub-skills and sequence them in a
 workflow skill. Three focused sub-skills, each in its own <code class="docutils literal notranslate"><span class="pre">SKILL.md</span></code>:</p>
-<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span><span class="gh"># skills/release-check-tests/SKILL.md</span>
----
+<p><code class="docutils literal notranslate"><span class="pre">skills/release-check-tests/SKILL.md</span></code>:</p>
+<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>---
 name: release-check-tests
 <span class="gu">description: Verify the test suite passes before any release action</span>
 <span class="gu">---</span>
@@ -708,8 +709,8 @@ Always run the full test suite before any release action:
 If any test fails, STOP and fix it before proceeding.
 </pre></div>
 </div>
-<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span><span class="gh"># skills/release-update-changelog/SKILL.md</span>
----
+<p><code class="docutils literal notranslate"><span class="pre">skills/release-update-changelog/SKILL.md</span></code>:</p>
+<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>---
 name: release-update-changelog
 <span class="gu">description: Changelog update convention for releases</span>
 <span class="gu">---</span>
@@ -720,8 +721,8 @@ Always add the new version block at the TOP of CHANGELOG.md, above previous vers
 Never delete old entries.
 </pre></div>
 </div>
-<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span><span class="gh"># skills/release-tag-and-push/SKILL.md</span>
----
+<p><code class="docutils literal notranslate"><span class="pre">skills/release-tag-and-push/SKILL.md</span></code>:</p>
+<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>---
 name: release-tag-and-push
 <span class="gu">description: Git tagging and push convention for releases</span>
 <span class="gu">---</span>
@@ -735,8 +736,8 @@ Do not push without a passing CI run on master.
 </pre></div>
 </div>
 <p>A workflow skill that chains all three:</p>
-<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span><span class="gh"># skills/release-workflow/SKILL.md</span>
----
+<p><code class="docutils literal notranslate"><span class="pre">skills/release-workflow/SKILL.md</span></code>:</p>
+<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>---
 name: release-workflow
 <span class="gu">description: Full release pipeline — test, changelog, tag, push</span>
 <span class="gu">---</span>

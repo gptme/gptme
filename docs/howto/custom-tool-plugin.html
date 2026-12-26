@@ -252,6 +252,7 @@
 </details></li>
 <li class="toctree-l1"><a class="reference internal" href="../commands.html">Commands</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../automation.html">Automation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../docker.html">Docker</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../security.html">Security</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Interfaces</span></p>
@@ -647,7 +648,7 @@ in its Python (<code class="docutils literal notranslate"><span class="pre">ipyt
 <section id="write-the-tool">
 <h2>Write the tool<a class="headerlink" href="#write-the-tool" title="Link to this heading">#</a></h2>
 <p>A plugin that lets gptme query a local SQLite database:</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="c1"># my_gptme_plugin/__init__.py</span>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="c1"># my_gptme_plugin/my_gptme_plugin/__init__.py</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">sqlite3</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">gptme.tools.base</span><span class="w"> </span><span class="kn">import</span> <span class="n">ToolSpec</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">gptme.plugins.plugin</span><span class="w"> </span><span class="kn">import</span> <span class="n">GptmePlugin</span>
@@ -690,7 +691,7 @@ in its Python (<code class="docutils literal notranslate"><span class="pre">ipyt
 </section>
 <section id="register-the-entry-point">
 <h2>Register the entry point<a class="headerlink" href="#register-the-entry-point" title="Link to this heading">#</a></h2>
-<div class="highlight-toml notranslate"><div class="highlight"><pre><span></span><span class="c1"># pyproject.toml (in the plugin package)</span>
+<div class="highlight-toml notranslate"><div class="highlight"><pre><span></span><span class="c1"># my_gptme_plugin/pyproject.toml</span>
 <span class="k">[project]</span>
 <span class="n">name</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"my-gptme-plugin"</span>
 <span class="n">version</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"0.1.0"</span>

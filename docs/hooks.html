@@ -252,6 +252,7 @@
 </details></li>
 <li class="toctree-l1"><a class="reference internal" href="commands.html">Commands</a></li>
 <li class="toctree-l1"><a class="reference internal" href="automation.html">Automation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="docker.html">Docker</a></li>
 <li class="toctree-l1"><a class="reference internal" href="security.html">Security</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Interfaces</span></p>
@@ -835,7 +836,7 @@ The compatibility export <code class="docutils literal notranslate"><span class=
 <h3>Registering Hooks Programmatically<a class="headerlink" href="#registering-hooks-programmatically" title="Link to this heading">#</a></h3>
 <p>You can also register hooks directly:</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">gptme.hooks</span><span class="w"> </span><span class="kn">import</span> <span class="n">register_hook</span><span class="p">,</span> <span class="n">HookType</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">gptme.hooks.confirm</span><span class="w"> </span><span class="kn">import</span> <span class="n">ConfirmationResult</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">gptme.message</span><span class="w"> </span><span class="kn">import</span> <span class="n">Message</span>
 
 <span class="k">def</span><span class="w"> </span><span class="nf">my_hook_function</span><span class="p">(</span><span class="n">manager</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Custom hook function."""</span>
@@ -859,8 +860,8 @@ The compatibility export <code class="docutils literal notranslate"><span class=
 <span class="k">def</span><span class="w"> </span><span class="nf">turn_hook</span><span class="p">(</span><span class="n">manager</span><span class="p">):</span>
     <span class="k">pass</span>
 
-<span class="c1"># Tool hooks</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">tool_hook</span><span class="p">(</span><span class="n">log</span><span class="p">,</span> <span class="n">workspace</span><span class="p">,</span> <span class="n">tool_use</span><span class="p">):</span>
+<span class="c1"># Tool hooks (data.tool_use, data.workspace, data.log)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">tool_hook</span><span class="p">(</span><span class="n">data</span><span class="p">):</span>
     <span class="k">pass</span>
 
 <span class="c1"># File hooks</span>
@@ -1029,6 +1030,10 @@ Both registrations share one hook name, so <code class="docutils literal notrans
 scope-escape, write-storm and novel-host blocks reach every tool, including
 <code class="docutils literal notranslate"><span class="pre">browser</span></code> and <code class="docutils literal notranslate"><span class="pre">gh</span></code>. Its denials carry the <code class="docutils literal notranslate"><span class="pre">[policy-block]</span></code> marker, and the
 block budget counts them through the <code class="docutils literal notranslate"><span class="pre">Tool</span> <span class="pre">execution</span> <span class="pre">denied:</span></code> wrapper.</p>
+<p>The <code class="docutils literal notranslate"><span class="pre">unseen_overwrite</span></code> hook (priority 100) refuses the first <code class="docutils literal notranslate"><span class="pre">save</span></code> over an
+existing file that neither the user nor a tool result has mentioned, so that a
+scratch file cannot replace a file the model does not know about. A
+<code class="docutils literal notranslate"><span class="pre">save</span></code> in a later reply goes through. <code class="docutils literal notranslate"><span class="pre">disable_hook(&quot;unseen_overwrite&quot;)</span></code> turns it off.</p>
 </section>
 <section id="built-in-credential-output-policy">
 <span id="guardrails-hook"></span><h3>Built-in Credential-Output Policy<a class="headerlink" href="#built-in-credential-output-policy" title="Link to this heading">#</a></h3>
