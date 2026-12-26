@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 import flask
 from flask import jsonify, request
 
+from . import devices
 from .openapi_docs import OkMessageResponse, api_doc
 
 logger = logging.getLogger(__name__)
@@ -422,15 +423,36 @@ def _make_auth_cookie(server_token: str, scope: str) -> str:
     return f"{expires}.{_sign_auth_cookie(server_token, scope, expires)}"
 
 
+def _make_device_cookie(device: dict, scope: str) -> str:
+    """Like :func:`_make_auth_cookie`, signed with the device's own key.
+
+    Removing the device therefore ends the cookie at its next request.
+    """
+    expires = str(int(time.time()) + AUTH_COOKIE_MAX_AGE)
+    return f"{device['id']}:{expires}.{_sign_auth_cookie(device['key_hash'], scope, expires)}"
+
+
 def _is_valid_auth_cookie(value: str, server_token: str) -> bool:
     """Whether *value* is an unexpired cookie issued for the requested path."""
+    device_id, is_device, value = value.rpartition(":")
+    secret = server_token
+    if is_device:
+        device = devices.get_device(device_id)
+        if device is None:
+            return False
+        secret = device["key_hash"]
     expires, _, signature = value.partition(".")
     if not (expires.isascii() and expires.isdigit() and signature.isascii()):
         return False
     scope = "/preview/" if request.path.startswith("/preview/") else "/api/"
-    expected = _sign_auth_cookie(server_token, scope, expires)
+    expected = _sign_auth_cookie(secret, scope, expires)
     # Check the signature first: it bounds ``expires`` to values we issued.
-    return secrets.compare_digest(signature, expected) and time.time() < int(expires)
+    if not (secrets.compare_digest(signature, expected) and time.time() < int(expires)):
+        return False
+    if is_device:
+        flask.g.device_id = device_id
+        devices.touch_device(device_id)
+    return True
 
 
 # Set while is_authenticated() probes a request that stays reachable without a
@@ -542,6 +564,24 @@ def require_auth(f):
 
         # compare_digest only accepts ASCII when comparing strings.
         if not any(secrets.compare_digest(token_bytes, value) for value in expected):
+            # A paired device has a key of its own.
+            device, was_removed = devices.find_device(token)
+            if device is not None:
+                flask.g.device_id = device["id"]
+                devices.touch_device(device["id"])
+                return f(*args, **kwargs)
+            if was_removed:
+                logger.warning("Request from a removed device")
+                return (
+                    jsonify(
+                        {
+                            "error": "This device was removed from this server. "
+                            "Pair it again to use it.",
+                            "code": "device_removed",
+                        }
+                    ),
+                    401,
+                )
             logger.warning("Invalid or expired token")
             return jsonify({"error": "Invalid or expired token"}), 401
 
@@ -626,6 +666,7 @@ def init_auth(host: str = "127.0.0.1", display: bool = True) -> str | None:
             logger.info("See warning above for the generated token.")
         logger.info("")
         logger.info("Retrieve current token: gptme-server token")
+        logger.info("Pair a phone or another browser: gptme-server pair")
         logger.info("=" * 60)
 
     return token
@@ -663,11 +704,14 @@ def set_auth_cookie():
     if not server_token:
         return jsonify({"error": "Authentication system error"}), 500
 
+    device = devices.get_device(flask.g.get("device_id", ""))
     response = jsonify({"ok": True, "message": "Auth cookie set"})
     for cookie_path in AUTH_COOKIE_PATHS:
         response.set_cookie(
             AUTH_COOKIE_NAME,
-            _make_auth_cookie(server_token, cookie_path),
+            _make_device_cookie(device, cookie_path)
+            if device
+            else _make_auth_cookie(server_token, cookie_path),
             max_age=AUTH_COOKIE_MAX_AGE,
             httponly=True,
             samesite="Lax",
@@ -701,3 +745,82 @@ def clear_auth_cookie():
         )
     logger.info("Auth cookie cleared for client")
     return response
+
+
+@auth_api.route("/api/v2/auth/pairing-code", methods=["POST"])
+@require_auth
+@api_doc(
+    summary="Make a pairing code",
+    description=(
+        "Make a short code (valid five minutes, usable once) that pairs one "
+        "more device. Only a request that already has access can ask for it."
+    ),
+    tags=["auth"],
+)
+def make_pairing_code():
+    if flask.g.get("authenticated_by_cookie"):
+        return jsonify({"error": "Making a pairing code requires the token"}), 403
+    try:
+        code, ttl = devices.create_pairing_code()
+    except OSError as e:
+        return jsonify({"error": str(e)}), 500
+    return jsonify({"code": devices.format_code(code), "expires_in": ttl})
+
+
+@auth_api.route("/api/v2/auth/pair", methods=["POST"])
+@api_doc(
+    summary="Pair a device",
+    description=(
+        "Trade a pairing code for a key that belongs to this device alone. "
+        "Five wrong codes void every pending code."
+    ),
+    tags=["auth"],
+)
+def pair_device():
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or not isinstance(body.get("code"), str):
+        return jsonify({"error": "Send a JSON body with the pairing code"}), 400
+    name = body.get("name")
+    paired = devices.redeem_pairing_code(
+        body["code"], name if isinstance(name, str) else ""
+    )
+    if paired is None:
+        logger.warning("Pairing refused: wrong or expired code")
+        return (
+            jsonify(
+                {
+                    "error": "That code is wrong or has expired. "
+                    "Ask for a new one on the computer.",
+                    "code": "pairing_refused",
+                }
+            ),
+            401,
+        )
+    device_id, key = paired
+    logger.info("Device paired: %s", device_id)
+    return jsonify({"device_id": device_id, "key": key})
+
+
+@auth_api.route("/api/v2/auth/devices", methods=["GET"])
+@require_auth
+@api_doc(
+    summary="List paired devices",
+    description="The devices paired with this server and when each was last here.",
+    tags=["auth"],
+)
+def list_paired_devices():
+    return jsonify({"devices": devices.list_devices()})
+
+
+@auth_api.route("/api/v2/auth/devices/<device_id>", methods=["DELETE"])
+@require_auth
+@api_doc(
+    summary="Remove a paired device",
+    description="End a device: its next request is refused.",
+    tags=["auth"],
+)
+def remove_paired_device(device_id: str):
+    if not devices.remove_device(device_id):
+        return jsonify({"error": "No such device"}), 404
+    logger.info("Device removed: %s", device_id)
+    return jsonify({"ok": True})
