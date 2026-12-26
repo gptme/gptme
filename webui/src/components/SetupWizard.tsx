@@ -846,7 +846,12 @@ export function SetupWizard() {
       }
       normalizedBaseUrl = parsedUrl.toString().replace(/\/+$/, '');
     } catch (error) {
-      setConnectError(error instanceof Error ? error.message : 'Enter a valid server URL.');
+      // new URL() throws a TypeError whose browser text ("Failed to construct 'URL'") means nothing to a user.
+      setConnectError(
+        error instanceof Error && !(error instanceof TypeError)
+          ? error.message
+          : 'That is not a server address. It looks like https://gptme.example.com'
+      );
       return;
     }
 
