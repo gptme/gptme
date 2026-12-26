@@ -226,7 +226,9 @@ def test_environment_token_still_works(client):
     assert client.get("/api/v2/auth/devices", headers=server).status_code == 200
 
 
-def test_removed_device_loses_the_stream_it_holds_open(monkeypatch, server_state_home):
+def test_removed_device_loses_the_stream_it_holds_open(
+    monkeypatch, server_state_home, data_dir
+):
     import gptme.server.auth as auth
     from gptme.server.app import create_app
     from gptme.server.session_models import SessionManager
@@ -417,3 +419,46 @@ def test_an_empty_secret_file_is_replaced_not_used(data_dir):
     assert path.read_text() == secret
     assert devices.cookie_secret() == secret
     assert stat.S_IMODE(path.stat().st_mode) == 0o600 or os.name == "nt"
+
+
+def test_preview_http_response_stops_when_its_device_is_removed(data_dir, monkeypatch):
+    import flask
+
+    from gptme.server import preview_proxy_api as proxy
+
+    code, _ = devices.create_pairing_code()
+    device_id, _key = devices.redeem_pairing_code(code) or ("", "")
+
+    class Upstream:
+        status_code = 200
+        headers = {"Content-Type": "text/event-stream"}
+
+        def iter_content(self, chunk_size):
+            for _ in range(50):
+                yield b"data: more\n\n"
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(proxy.req_lib, "request", lambda **_: Upstream())
+    app = flask.Flask(__name__)
+    with app.test_request_context("/preview/1234/"):
+        flask.g.device_id = device_id
+        body = iter(proxy._http_stream_proxy(1234, "").response)  # type: ignore[arg-type]
+        assert next(body) == b"data: more\n\n"
+        devices.remove_device(device_id)
+        assert list(body) == []
+
+
+def test_a_device_seen_a_moment_ago_is_not_looked_up_under_the_lock(
+    data_dir, monkeypatch
+):
+    code, _ = devices.create_pairing_code()
+    device_id, _key = devices.redeem_pairing_code(code) or ("", "")
+    devices.get_device(device_id)  # fill the cache
+
+    def no_lock():
+        raise AssertionError("took the lock")
+
+    monkeypatch.setattr(devices, "_locked", no_lock)
+    devices.touch_device(device_id)

@@ -774,9 +774,13 @@ def _http_stream_proxy(port: int, subpath: str) -> flask.Response:
     response_headers.extend(_isolation_headers(content_type))
     response_headers.append(("Cache-Control", PREVIEW_CACHE_CONTROL))
 
+    device_id = flask.g.get("device_id")  # not readable once the response streams
+
     def _generate() -> Iterator[bytes]:
         try:
             for chunk in upstream.iter_content(chunk_size=65536):
+                if device_id and get_device(device_id) is None:
+                    break  # the device was removed: no more of the response
                 if chunk:
                     yield chunk
         finally:

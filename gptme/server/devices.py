@@ -290,6 +290,13 @@ def get_device(device_id: str) -> dict[str, Any] | None:
 def touch_device(device_id: str) -> None:
     """Note that the device was just here (written at most once a minute)."""
     now = time.time()
+    for device in _load()["devices"]:  # no lock, no re-read, unless a write is due
+        if device["id"] == device_id and not device["removed_at"]:
+            if now - device["last_seen"] < _LAST_SEEN_INTERVAL:
+                return
+            break
+    else:
+        return
     with _locked():
         data = _load()
         for device in data["devices"]:
