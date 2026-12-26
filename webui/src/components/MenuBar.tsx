@@ -90,7 +90,7 @@ export const MenuBar: FC<MenuBarProps> = ({ showSidebarToggle = false }) => {
         <Button
           variant="ghost"
           size="icon"
-          className="h-7 w-7 md:hidden"
+          className="h-7 w-7 coarse:h-11 coarse:w-11 md:hidden"
           onClick={() => toggleLeftSidebar()}
           aria-label={leftSidebarOpen ? 'Close navigation' : 'Open navigation'}
         >
@@ -175,7 +175,7 @@ export const MenuBar: FC<MenuBarProps> = ({ showSidebarToggle = false }) => {
               <Button
                 variant="ghost"
                 size="icon"
-                className="h-7 w-7 sm:hidden"
+                className="h-7 w-7 coarse:h-11 coarse:w-11 sm:hidden"
                 onClick={() => commandPaletteOpen$.set(true)}
                 aria-label="Search"
               >
@@ -192,7 +192,7 @@ export const MenuBar: FC<MenuBarProps> = ({ showSidebarToggle = false }) => {
                 <Button
                   variant="ghost"
                   size="icon"
-                  className="h-7 w-7"
+                  className="hidden h-7 w-7 sm:inline-flex"
                   onClick={() => shortcutsDialogOpen$.set(true)}
                   aria-label="Keyboard shortcuts"
                 >

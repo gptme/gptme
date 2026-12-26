@@ -405,7 +405,8 @@ def test_revoked_native_call_is_answered_before_the_next_turn(
         ("assistant", None),
         ("system", None),
     ]
-    assert ("late failure" if fails else "late success") in turn[-1].content
+    # A stop wins over a success that arrives after it (stopped call: no result).
+    assert ("late failure" if fails else "Stopped by the user") in turn[-1].content
     assert not session._revoked_tools
     assert not session._executing_tool_branches
 

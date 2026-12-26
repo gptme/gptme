@@ -1623,6 +1623,12 @@ class TestSensitiveArgs:
             "~/.config/hub",
             "~/.cargo/credentials.toml",
             "~/.cargo/credentials",
+            "~/.pgpass",
+            "~/.my.cnf",
+            "~/.vault-token",
+            "~/.claude/.credentials.json",
+            "~/.codex/auth.json",
+            "~/.grok/auth.json",
         ],
     )
     def test_cli_token_files_not_allowlisted(self, reader: str, path: str):
@@ -1678,8 +1684,6 @@ class TestSensitiveArgs:
             "c*ls",
             "i*_ed25519",
             "*sa",
-            "*",
-            "**",
             "[w]eb.key",
             "[S]erver.pem",
             "ID_RS[A]",
@@ -1937,6 +1941,12 @@ class TestSensitiveArgs:
         """Only the two config files are sensitive, not the whole ~/.config/gptme dir."""
         assert is_allowlisted("ls ~/.config/gptme")
         assert is_allowlisted("cat ~/.config/gptme/SOUL.md")
+
+    @pytest.mark.parametrize(
+        "path", ["~/.claude/CLAUDE.md", "~/.codex/config.toml", "~/.pgpass.example"]
+    )
+    def test_files_next_to_agent_tokens_still_allowlisted(self, path: str):
+        assert is_allowlisted(f"cat {path}")
 
     def test_gptme_config_local_sibling_still_allowlisted(self):
         """Prefix boundary: config.local.toml.bak is not the secrets overlay."""
@@ -2972,10 +2982,8 @@ class TestSharedSecretCheck:
             'cat <<EOF && head "$INPUT"\nplain text\nEOF',
         ],
     )
-    def test_unresolved_reader_words_are_visited(self, cmd: str):
-        from gptme.tools.shell_validation import _has_unresolved_word
-
-        assert _has_unresolved_word(cmd)
+    def test_unresolved_reader_words_ask(self, project: Path, cmd: str):
+        assert not is_allowlisted(cmd, cwd=project)
 
     @pytest.mark.parametrize(
         "cmd",
@@ -3002,6 +3010,24 @@ class TestSharedSecretCheck:
     def test_asks(self, project: Path, cmd: str):
         assert not is_allowlisted(cmd, cwd=project)
 
+    @pytest.mark.parametrize("name", ["server.pem", "id_rsa", "prod.env"])
+    @pytest.mark.parametrize(
+        "cmd", ["cat *", "cat **", "grep -r KEY *", "cat * | sort -u", "cat < *"]
+    )
+    def test_bare_star_asks_only_beside_a_secret(
+        self, project: Path, name: str, cmd: str
+    ):
+        assert is_allowlisted(cmd, cwd=project)  # ``*`` skips the hidden .env
+        (project / name).write_text("KEY=synthetic\n")
+        assert not is_allowlisted(cmd, cwd=project)
+
+    @pytest.mark.parametrize("cmd", ["cat *", "cat * | sort -u", "cat < *"])
+    def test_bare_star_after_cd_asks(self, project: Path, cmd: str):
+        """The directory listing does not follow ``cd``."""
+        (project / "server.pem").write_text("KEY=synthetic\n")
+        assert not is_allowlisted(f"cd {project} && {cmd}", cwd=project / "src")
+        assert not is_allowlisted(f"cd ..\n{cmd}", cwd=project / "src")
+
     def test_variable_is_not_resolved_from_our_environment(
         self, project: Path, monkeypatch: pytest.MonkeyPatch
     ):
@@ -3021,8 +3047,6 @@ class TestSharedSecretCheck:
             "grep -rn .env src",
             "grep '$HOME' notes.txt",
             "grep 'KEY$' notes.txt",
-            r"grep $'\t' notes.txt",
-            "ls $SOME_DIR",
             'echo "$PATH"',
             "cat $HOME/notes.txt",
             "cat <<EOF\n$USER\nEOF",
@@ -3032,3 +3056,103 @@ class TestSharedSecretCheck:
     )
     def test_does_not_ask(self, project: Path, cmd: str):
         assert is_allowlisted(cmd, cwd=project)
+
+
+# ── ANSI-C and locale strings ────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "cat $'/etc/shadow'",
+        'cat $"/etc/shadow"',
+        r"cat $'\x2fetc\x2fshadow'",
+        r"cat $'\057etc\057shadow'",
+        r"cat $'\u002fetc\u002fshadow'",
+        "cat /e$'t'c/shadow",
+        "head -n 5 $'/etc/shadow'",
+        r"grep root $'\x2fetc\x2fshadow'",
+        r"cat $'\x2fetc\x2fshadow' | head -1",
+        "cat $\\\n'/etc/shadow'",
+        "ls $'/root/'",
+    ],
+)
+def test_ansi_c_and_locale_strings_are_not_auto_approved(cmd):
+    """Bash decodes $'...' and $"..." before running; the checks read raw text."""
+    assert not is_allowlisted(cmd)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "cat README.md",
+        "echo '$\"literal\"'",
+        'echo "cost: $"',
+        "grep -n 'foo' README.md",
+        "cat README.md # $'/etc/shadow'",
+    ],
+)
+def test_plain_commands_still_auto_approved(cmd):
+    assert is_allowlisted(cmd)
+
+
+# ── Words the shell still fills in ───────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        # An unset variable is empty, so these all read the protected file.
+        "cat /etc$ZZZ/shadow",
+        'head -n1 "/etc$ZZZ/shadow"',
+        "cat $ZZZ/etc/shadow",
+        "cat /et$9c/shadow",
+        "cat /et$@c/shadow",
+        "cat ~/.ssh${ZZZ}/id_rsa",
+        "cat $HOME/.ssh$ZZZ/id_rsa",
+        "grep --file=/etc$ZZZ/shadow notes.txt",
+        "cat < /etc$ZZZ/shadow",
+        "echo x < /etc$ZZZ/shadow",
+        # Variables with a value.
+        "cat /home/$USER/.ssh/id_rsa",
+        "cat /$HOME/.ssh/id_rsa",
+        "cat x$IFS/etc/shadow",
+        "cat $KUBECONFIG",
+        "cd ~ && cat $PWD/.ssh/id_rsa",
+        # $_ is the last word of the previous command, split at its spaces.
+        "echo etc/shadow; cat /$_",
+        "echo 'x -exec id {} +'; find . -name $_",
+        "echo 'x -delete'; find . -path $_ -print",
+        "echo '-o out.txt'; sort $_ notes.txt",
+        # Bash joins continued lines before it reads the name: $HOMEX.
+        "cat $HOME\\\nX/etc/shadow",
+        "cat $\\\nHOME/.ssh/id_rsa",
+    ],
+)
+def test_words_the_shell_fills_in_are_not_auto_approved(cmd, tmp_path):
+    assert not is_allowlisted(cmd, cwd=tmp_path)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "cat $HOME/project/a.txt",
+        'cat "$HOME/project/a.txt"',
+        'wc -l < "$HOME"/project/a.txt',
+        "grep --file=$HOME/project/words.txt notes.txt",
+        # Not parameters: an end-of-line anchor, quoted and escaped dollars.
+        "grep -n 'foo$' a.py",
+        'grep -nE "^foo$" a.py',
+        "grep -n 'price: $5' a.md",
+        "rg '\\$USER' docs",
+        "cat a.txt # $USER",
+        "cat <<EOF\n$USER\nEOF",
+        # These commands do not open what their arguments name.
+        "echo $USER",
+        'cat a.txt; echo "exit: $?"',
+        "which $SHELL",
+        "cd $SOMEWHERE",
+    ],
+)
+def test_harmless_dollars_still_auto_approved(cmd, tmp_path):
+    assert is_allowlisted(cmd, cwd=tmp_path)

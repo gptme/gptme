@@ -1,12 +1,18 @@
 """WIDTH/HEIGHT env handling in the computer tool's API resolution."""
 
 import logging
+import os
+import subprocess
 from unittest import mock
 
 import pytest
 
 from gptme.tools import computer as computer_mod
-from gptme.tools.computer import _get_api_resolution, computer
+from gptme.tools.computer import (
+    _get_api_resolution,
+    _get_display_resolution,
+    computer,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -104,3 +110,59 @@ def test_api_resolution_uses_defaults_when_env_unset(_mock_display, monkeypatch)
     monkeypatch.delenv("WIDTH", raising=False)
     monkeypatch.delenv("HEIGHT", raising=False)
     assert _get_api_resolution() == (1366, 768)
+
+
+@mock.patch("gptme.tools.computer.IS_MACOS", False)
+def test_get_display_resolution_uses_default_display_when_unset():
+    """xrandr asks the same display as xdotool and scrot: $DISPLAY, else :1."""
+    xrandr_output = "   1280x800     60.00*+\n"
+    env = {k: v for k, v in os.environ.items() if k != "DISPLAY"}
+    with (
+        mock.patch.dict("os.environ", env, clear=True),
+        mock.patch("subprocess.check_output", return_value=xrandr_output) as check,
+    ):
+        assert _get_display_resolution() == (1280, 800)
+        assert check.call_args.kwargs["env"]["DISPLAY"] == ":1"
+        assert _get_display_resolution(":7") == (1280, 800)
+        assert check.call_args.kwargs["env"]["DISPLAY"] == ":7"
+
+
+@mock.patch("gptme.tools.computer.IS_MACOS", False)
+def test_get_display_resolution_failure_names_display():
+    with (
+        mock.patch.dict("os.environ", {"DISPLAY": ":5"}),
+        mock.patch(
+            "subprocess.check_output",
+            side_effect=subprocess.CalledProcessError(1, "xrandr"),
+        ),
+        pytest.raises(RuntimeError, match=r"DISPLAY=:5 .*xvfb-run"),
+    ):
+        _get_display_resolution()
+
+
+@mock.patch("gptme.tools.computer.IS_MACOS", False)
+def test_get_display_resolution_parse_error_has_no_display_hint():
+    """xrandr ran fine; unexpected output must not send the user to xvfb-run."""
+    with (
+        mock.patch("subprocess.check_output", return_value="   weird*\n"),
+        pytest.raises(RuntimeError) as exc,
+    ):
+        _get_display_resolution(":1")
+    assert "xvfb-run" not in str(exc.value)
+
+
+@pytest.mark.parametrize(("display", "used"), [("", ":1"), (":7", ":7")])
+@mock.patch("gptme.tools.computer.IS_MACOS", False)
+def test_xdotool_uses_the_same_display_as_xrandr(display, used):
+    """An empty $DISPLAY counts as unset for both."""
+    with (
+        mock.patch.dict(
+            "os.environ",
+            {"DISPLAY": display, "GPTME_COMPUTER_CONFIRM_SENSITIVE": "0"},
+        ),
+        mock.patch("gptme.tools.computer.get_transport", return_value=None),
+        mock.patch("gptme.tools.computer._get_display_resolution", return_value=(8, 8)),
+        mock.patch("gptme.tools.computer._run_xdotool", return_value="") as xdotool,
+    ):
+        computer("key", text="Return")
+    assert used in (*xdotool.call_args.args, *xdotool.call_args.kwargs.values())

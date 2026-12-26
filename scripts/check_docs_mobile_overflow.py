@@ -130,7 +130,8 @@ def main() -> int:
         for p in root.rglob("*.html")
         if not p.relative_to(root).parts[0].startswith("_")
         # redirect stubs for moved pages navigate away on load
-        and 'http-equiv="refresh"' not in p.read_text(errors="replace")
+        and 'http-equiv="refresh"'
+        not in p.read_text(errors="replace", encoding="utf-8")
     )
     if not pages:
         print(f"no pages under {root}", file=sys.stderr)

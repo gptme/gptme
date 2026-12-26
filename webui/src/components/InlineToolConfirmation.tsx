@@ -10,6 +10,7 @@ import {
   Settings,
   ChevronDown,
   ChevronsRight,
+  ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
 import { type Observable, observable } from '@legendapp/state';
@@ -195,7 +196,15 @@ export function InlineToolConfirmation({
       if (isActivePane && !isActivePane()) return;
       // Preview controls (copy, disclosure, wrapping) must not approve a tool
       // when activated from the keyboard.
+      // The empty composer is where the focus is after sending a message, so
+      // Enter there does approve; it must not also type a newline.
+      const inEmptyComposer =
+        e.target instanceof HTMLTextAreaElement &&
+        e.target.matches('[data-chat-composer]') &&
+        !e.target.value.trim();
+      if (inEmptyComposer && pendingTool && e.key === 'Enter' && !e.shiftKey) e.preventDefault();
       if (
+        !inEmptyComposer &&
         e.target instanceof Element &&
         e.target.closest('[data-tool-preview], button, input, textarea, summary, a')
       )
@@ -360,7 +369,7 @@ export function InlineToolConfirmation({
                   </code>
                   ?
                 </h3>
-                <span className="ml-auto text-xs text-amber-600 dark:text-amber-400">
+                <span className="ml-auto text-xs text-amber-600 coarse:hidden dark:text-amber-400">
                   Press Enter to execute
                 </span>
               </div>
@@ -369,6 +378,15 @@ export function InlineToolConfirmation({
                 {pendingTool.tooluse.confirmation_header && (
                   <div className="whitespace-pre-wrap break-words text-sm text-amber-800 dark:text-amber-200">
                     {pendingTool.tooluse.confirmation_header}
+                  </div>
+                )}
+
+                {pendingTool.tooluse.guardrail_warning && (
+                  <div className="flex items-start gap-1.5 text-sm font-medium text-red-700 dark:text-red-300">
+                    <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+                    <span className="min-w-0 whitespace-pre-wrap break-words">
+                      Warning: {pendingTool.tooluse.guardrail_warning}
+                    </span>
                   </div>
                 )}
 
@@ -419,7 +437,7 @@ export function InlineToolConfirmation({
                             size="sm"
                             onClick={() => setIsEditing(!isEditing)}
                             disabled={confirmLoading}
-                            className="h-7 px-2 text-xs"
+                            className="h-7 px-2 text-xs coarse:h-11"
                           >
                             <Edit className="mr-1 h-3.5 w-3.5" />
                             {isEditing ? 'Cancel' : 'Edit'}
@@ -430,7 +448,7 @@ export function InlineToolConfirmation({
                           size="sm"
                           onClick={handleSkip}
                           disabled={confirmLoading}
-                          className="h-7 px-2 text-xs"
+                          className="h-7 px-2 text-xs coarse:h-11"
                         >
                           <SkipForward className="mr-1 h-3.5 w-3.5" />
                           Skip
@@ -445,7 +463,7 @@ export function InlineToolConfirmation({
                             size="sm"
                             onClick={handleAcceptAll}
                             disabled={confirmLoading}
-                            className="h-7 px-2 text-xs text-amber-700 hover:bg-amber-100 dark:text-amber-300 dark:hover:bg-amber-900/30"
+                            className="h-7 px-2 text-xs text-amber-700 hover:bg-amber-100 coarse:h-11 dark:text-amber-300 dark:hover:bg-amber-900/30"
                             title="Auto-accept the remaining tool confirmations until you send the next message"
                           >
                             <ChevronsRight className="mr-1 h-3.5 w-3.5" />
@@ -460,7 +478,7 @@ export function InlineToolConfirmation({
                             size="sm"
                             onClick={handleAcceptSession}
                             disabled={confirmLoading}
-                            className="h-7 px-2 text-xs text-amber-700 hover:bg-amber-100 dark:text-amber-300 dark:hover:bg-amber-900/30"
+                            className="h-7 px-2 text-xs text-amber-700 hover:bg-amber-100 coarse:h-11 dark:text-amber-300 dark:hover:bg-amber-900/30"
                             title="Auto-accept tool confirmations in this conversation on every turn until you choose Ask again"
                           >
                             <ShieldCheck className="mr-1 h-3.5 w-3.5" />
@@ -474,7 +492,7 @@ export function InlineToolConfirmation({
                             onClick={isEditing ? handleEdit : handleConfirm}
                             disabled={confirmLoading}
                             size="sm"
-                            className="h-7 rounded-r-none border-r-0 bg-amber-600 px-2 text-xs text-white hover:bg-amber-700"
+                            className="h-7 rounded-r-none border-r-0 bg-amber-600 px-2 text-xs text-white hover:bg-amber-700 coarse:h-11"
                           >
                             {confirmLoading && (
                               <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
@@ -489,7 +507,7 @@ export function InlineToolConfirmation({
                                 <Button
                                   disabled={confirmLoading}
                                   size="sm"
-                                  className="h-7 rounded-l-none border-l border-amber-500 bg-amber-600 px-1.5 text-white hover:bg-amber-700"
+                                  className="h-7 rounded-l-none border-l border-amber-500 bg-amber-600 px-1.5 text-white hover:bg-amber-700 coarse:h-11 coarse:min-w-11"
                                   title="Auto-confirm multiple tools"
                                 >
                                   <ChevronDown className="h-3.5 w-3.5" />
@@ -521,13 +539,13 @@ export function InlineToolConfirmation({
                                         onChange={(e) =>
                                           setCustomCount(parseInt(e.target.value, 10) || 1)
                                         }
-                                        className="h-6 w-14 px-1 text-xs"
+                                        className="h-6 w-14 px-1 text-xs coarse:h-11 coarse:w-16"
                                         autoFocus
                                       />
                                       <Button
                                         size="sm"
                                         variant="ghost"
-                                        className="h-6 px-2 text-xs"
+                                        className="h-6 px-2 text-xs coarse:h-11"
                                         onClick={() => {
                                           handleAuto(customCount);
                                           setShowCustomInput(false);
@@ -543,6 +561,13 @@ export function InlineToolConfirmation({
                           )}
                         </div>
                       </div>
+                      {!isEditing && !confirmLoading && (
+                        <p role="status" className="w-full text-xs text-muted-foreground">
+                          Waiting for your answer. Each tool waits here, also with the tab closed.
+                          {onAcceptSession &&
+                            ' Accept for this session lets the job go on without you.'}
+                        </p>
+                      )}
                     </>
                   )}
                 </div>

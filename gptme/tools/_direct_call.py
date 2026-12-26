@@ -28,8 +28,8 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ..constants import DECLINED_CONTENT
 from ..hooks import ConfirmAction, get_confirmation
+from ..hooks.confirm import decline_messages
 from ..message import Message
 from ..util.context import md_codeblock
 from .base import Parameter, ToolFunction, ToolSpec, ToolUse
@@ -202,7 +202,7 @@ def make_direct_call_tool(tool: ToolSpec) -> ToolSpec:
 
         confirm = get_confirmation()
         if confirm.action != ConfirmAction.CONFIRM:
-            yield Message("system", DECLINED_CONTENT)
+            yield from decline_messages(confirm)
             return
         yield from _run(tf, call_args, call_kwargs)
 

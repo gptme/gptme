@@ -678,7 +678,8 @@ def test_explicit_disable_requires_global_consent(
     if project:
         monkeypatch.setattr("gptme.config.trust._launcher_trusts_all", True)
         Path("gptme.toml").write_text(
-            '[[mcp.servers]]\nname = "project"\ncommand = "/bin/false"\n'
+            '[[mcp.servers]]\nname = "project"\ncommand = "/bin/false"\n',
+            encoding="utf-8",
         )
     reload_config()
     before = Config.from_workspace(Path.cwd())
@@ -715,7 +716,7 @@ def test_global_consent_controls_connection_with_project_enabled(
     path = home.parent / layer
     path.write_text("[mcp]\nenabled = false\n")
     monkeypatch.setattr("gptme.config.trust._launcher_trusts_all", True)
-    Path("gptme.toml").write_text("[mcp]\nenabled = true\n")
+    Path("gptme.toml").write_text("[mcp]\nenabled = true\n", encoding="utf-8")
     reload_config()
     assert Config.from_workspace(Path.cwd()).mcp.enabled
 

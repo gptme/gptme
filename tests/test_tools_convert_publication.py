@@ -46,6 +46,40 @@ def test_legacy_converter_override_remains_usable(tmp_path, entry):
     assert set(tmp_path.iterdir()) == {source, destination}
 
 
+def test_legacy_converter_override_ignores_baseline_kwarg(tmp_path):
+    """A confirmed conversion must not inject ``baseline`` into a legacy override."""
+
+    class LegacyConverter(conversion.Converter):
+        name = "legacy"
+        supported = [("text/plain", "md")]
+
+        def is_available(self, avail):
+            return True
+
+        def convert(self, src, dest, quality="medium", **kwargs):
+            assert kwargs == {"custom_option": "retained"}
+            dest.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+            return conversion.ConversionResult(True, dest, self.name)
+
+    source, destination = tmp_path / "source.txt", tmp_path / "output.md"
+    source.write_text("legacy converter å", encoding="utf-8")
+    converter = LegacyConverter()
+    baseline = conversion._DestinationBaseline.capture(destination)
+    with (
+        patch.object(conversion, "_CONVERTERS", [converter]),
+        patch.object(conversion, "_detect_mime", return_value="text/plain"),
+    ):
+        result = conversion.convert_file(
+            source,
+            destination,
+            quality="high",
+            baseline=baseline,
+            custom_option="retained",
+        )
+    assert result.success, result.error
+    assert destination.read_bytes() == source.read_bytes()
+
+
 @pytest.mark.parametrize("existing", [False, True])
 @pytest.mark.parametrize("entry", ["router", "direct"])
 def test_real_docx_write_failure_preserves_destination(tmp_path, existing, entry):
@@ -69,7 +103,7 @@ from gptme.tools import convert as conversion
 signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
 resource.setrlimit(resource.RLIMIT_FSIZE, (128, 128))
 source, destination = map(Path, sys.argv[1:3])
-avail = conversion.ToolAvailability(python_docx=True, python_magic=False, libreoffice=False)
+avail = conversion.ToolAvailability(python_magic=False, libreoffice=False)
 with patch.object(conversion, 'get_availability', return_value=avail):
     call = conversion.convert_file if sys.argv[3] == 'router' else conversion.DocumentToTextConverter().convert
     result = call(source, destination)
@@ -357,7 +391,7 @@ def test_real_docx_success_and_private_mode(tmp_path, extension, existing):
         destination.write_bytes(b"sentinel")
         destination.chmod(0o600)
     with patch.object(
-        conversion, "get_availability", return_value=availability("python_docx")
+        conversion, "get_availability", return_value=availability("pypdf")
     ):
         result = conversion.convert_file(source, destination)
     assert result.success, result.error
@@ -385,7 +419,8 @@ def test_pypdf_partial_write_is_not_published(tmp_path, existing):
     from types import SimpleNamespace
 
     reader = SimpleNamespace(
-        pages=[SimpleNamespace(extract_text=lambda: "complete extracted text")]
+        is_encrypted=False,
+        pages=[SimpleNamespace(extract_text=lambda: "complete extracted text")],
     )
     with (
         patch.object(

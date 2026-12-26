@@ -181,7 +181,7 @@ def test_env_file_contains_expected_content():
         if isinstance(cmd, list) and "--env-file" in cmd:
             idx = cmd.index("--env-file")
             if idx + 1 < len(cmd):
-                with open(cmd[idx + 1]) as f:
+                with open(cmd[idx + 1], encoding="utf-8") as f:
                     env_file_content = f.read()
         mock_result = MagicMock()
         mock_result.returncode = 0

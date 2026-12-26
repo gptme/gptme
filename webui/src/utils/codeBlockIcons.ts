@@ -1,7 +1,6 @@
-import { createElement } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
 import { Terminal, Code, FileText, FileCode, Globe, Eye, Flag, SquareTerminal } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
+import { iconHtml } from '@/utils/iconHtml';
 
 /**
  * Shared icon vocabulary for code blocks. This is intentionally just a glyph
@@ -75,8 +74,7 @@ function escapeHtml(s: string): string {
  * inline label, marked-based parseMarkdownContent).
  */
 export function codeBlockLabelHtml(langtag: string, fallbackText = 'Code'): string {
-  const Icon = iconForLangtag(langtag);
-  const svg = renderToStaticMarkup(createElement(Icon, { size: 14 }));
+  const svg = iconHtml(iconForLangtag(langtag));
   const text = langtag ? escapeHtml(displayLangtag(langtag)) : fallbackText;
   return `<span class="codeblock-icon">${svg}</span><span class="codeblock-label-text">${text}</span>`;
 }

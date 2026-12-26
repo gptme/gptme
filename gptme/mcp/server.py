@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import threading
 from io import TextIOWrapper
 from typing import IO, TYPE_CHECKING, Any
 
@@ -33,10 +34,17 @@ from mcp.server.lowlevel import Server
 
 from ..__version__ import __version__
 from ..tools import init_tools
+from ..util.interrupt import (
+    clear_pending,
+    kill_processes,
+    raise_in_thread,
+    start_tracking,
+    stop_tracking,
+)
 from .agent_tools import AGENT_TOOLS
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Callable, Generator
 
     from ..tools.base import ToolSpec
     from ..tools.shell import ShellSession
@@ -57,6 +65,9 @@ PROFILES: dict[str, list[str]] = {
 
 # Tools that should never be exposed via MCP regardless of user request.
 _EXCLUDED_TOOLS = {"subagent", "mcp"}
+
+# How long a cancelled call may take to stop before the next one can start.
+_STOP_TIMEOUT_S = 5.0
 
 _PARAM_TYPE_MAP: dict[str, str] = {
     "string": "string",
@@ -113,6 +124,52 @@ def _collect_tool_output(gen: Generator[Any, None, None]) -> str:
     return "\n".join(msg.content for msg in gen if msg.content)
 
 
+class _InterruptibleCall:
+    """Runs a tool on an executor thread, where a cancelled call can stop it.
+
+    Cancelling the awaiting task alone leaves the thread running: the command
+    goes on, and the next call has to wait for it.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._thread_id: int | None = None
+        self._interrupted = False
+        self._processes: set[int] = set()
+
+    def run(self, tool: Callable[[], str]) -> str:
+        # Before _thread_id is set, so that no interrupt can land in here.
+        self._processes = start_tracking()
+        try:
+            with self._lock:
+                if self._interrupted:
+                    return ""
+                self._thread_id = threading.get_ident()
+            return tool()
+        except KeyboardInterrupt:
+            return "Interrupted"  # nobody is waiting for the result
+        finally:
+            while True:
+                # The interrupt can still land here, in a reused thread.
+                try:
+                    with self._lock:
+                        self._thread_id = None
+                        clear_pending(threading.get_ident())
+                    break
+                except KeyboardInterrupt:
+                    continue
+            stop_tracking(self._processes)
+
+    def interrupt(self) -> None:
+        with self._lock:
+            self._interrupted = True
+            if self._thread_id is None:
+                return
+            raise_in_thread(self._thread_id, KeyboardInterrupt)
+            processes = set(self._processes)
+        kill_processes(processes)
+
+
 class GptmeMCPServer:
     """Session-backed MCP server that exposes gptme tools to MCP clients.
 
@@ -148,6 +205,8 @@ class GptmeMCPServer:
         # Serialize tool calls to prevent concurrent access to stateful tools
         # (shell subprocess, IPython REPL) from racing on shared session state.
         self._tool_call_lock = asyncio.Lock()
+        # Cancelled calls that did not stop in time, by tool name.
+        self._unstopped: dict[str, asyncio.Future[str]] = {}
         self._setup_handlers()
 
     def _get_or_create_shell_session(self) -> ShellSession:
@@ -157,7 +216,8 @@ class GptmeMCPServer:
         into the thread's ContextVar copy so that subsequent get_shell() calls in
         that thread return the same subprocess instead of spawning a fresh one.
         """
-        if self._shell_session is None:
+        # An interrupted command that does not stop takes its shell down with it.
+        if self._shell_session is None or self._shell_session._closed:
             from ..tools.shell import ShellSession
 
             self._shell_session = ShellSession(cwd=self._workspace)
@@ -264,10 +324,29 @@ class GptmeMCPServer:
             # Serialize tool calls to prevent concurrent access to stateful tools
             # (shell subprocess, IPython REPL) which share session state.
             async with self._tool_call_lock:
+                # A second call would share the first one's state (the Python
+                # tool has one interpreter).
+                if (old := self._unstopped.get(name)) and not old.done():
+                    raise RuntimeError(
+                        f"The cancelled {name} call is still running. "
+                        "Try again when it has ended."
+                    )
                 # Run in a thread executor to avoid blocking the event loop during
                 # long-running operations (bash commands, Python REPL, etc.)
                 loop = asyncio.get_event_loop()
-                output = await loop.run_in_executor(None, _run_tool)
+                call = _InterruptibleCall()
+                future = loop.run_in_executor(None, call.run, _run_tool)
+                try:
+                    output = await asyncio.shield(future)
+                except asyncio.CancelledError:
+                    # The client cancelled the call or is gone. Hold the lock
+                    # until the tool has stopped: the next call uses its shell.
+                    with anyio.CancelScope(shield=True):
+                        await asyncio.to_thread(call.interrupt)
+                        await asyncio.wait([future], timeout=_STOP_TIMEOUT_S)
+                    if not future.done():
+                        self._unstopped[name] = future
+                    raise
 
             return [types.TextContent(type="text", text=output or "(no output)")]
 

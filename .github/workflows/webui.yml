@@ -8,6 +8,9 @@ on:
     # earlier commit's failure here would go unseen at a later docs-only HEAD.
   pull_request:
     branches: [ master, 'dev/*' ]
+    # ready_for_review is not in the default pull_request types; it starts the
+    # jobs that drafts skip.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'webui/**'
       - 'media/chime.wav'
@@ -67,28 +70,37 @@ jobs:
       run: npm run knip
 
     - name: Test
+      if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
       run: npm test
 
     - name: Build
+      if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
       run: npm run build
 
     - name: Install extension dependencies
+      if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
       working-directory: webui/extension
       run: npm ci
 
     - name: Typecheck browser extension
+      if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
       working-directory: webui/extension
       run: npm run typecheck
 
     - name: Build browser extension
+      if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
       working-directory: webui/extension
       run: npm run build
 
-    - uses: astral-sh/setup-uv@v7
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
       with:
         python-version: '3.12'
+        version: latest-known
+        prune-cache: true
 
     - name: Verify release package includes the built webui
+      if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
       working-directory: .
       run: |
         make bundle-webui
@@ -140,6 +152,7 @@ jobs:
     # 35m leaves room without letting a hung stable pass cancel the job.
     timeout-minutes: 35
     needs: build
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     steps:
     - uses: actions/checkout@v7
       with:
@@ -153,9 +166,11 @@ jobs:
         cache: 'npm'
         cache-dependency-path: webui/package-lock.json
 
-    - uses: astral-sh/setup-uv@v7
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         python-version: '3.11'
+        version: latest-known
+        prune-cache: true
 
     - name: Install frontend dependencies
       run: npm ci
@@ -339,7 +354,7 @@ jobs:
   # when visual changes are detected.  No gptme server is needed — the webui
   # runs in demo mode via `npm run dev`.
   screenshots:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 15
 

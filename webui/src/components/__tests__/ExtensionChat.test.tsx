@@ -8,6 +8,7 @@ const sent: Record<string, unknown>[] = [];
 const portPosted: Record<string, unknown>[] = [];
 let fromWorker: Listener;
 let fromDisconnect: () => void;
+let onSettings: (changes: Record<string, unknown>) => void;
 let confirmResp: Record<string, unknown> | Promise<Record<string, unknown>> = { ok: true };
 
 beforeEach(() => {
@@ -18,7 +19,14 @@ beforeEach(() => {
   Element.prototype.scrollIntoView = jest.fn();
   Object.assign(globalThis, {
     chrome: {
+      storage: {
+        onChanged: {
+          addListener: (fn: typeof onSettings) => void (onSettings = fn),
+          removeListener: jest.fn(),
+        },
+      },
       runtime: {
+        openOptionsPage: jest.fn(),
         onMessage: { addListener: jest.fn(), removeListener: jest.fn() },
         sendMessage: async (msg: Record<string, unknown>) => {
           sent.push(msg);
@@ -87,6 +95,25 @@ it('holds the turn for a tool decision, then streams the follow-up', async () =>
   // An idle stream dropping later is not an error worth showing.
   await worker({ type: 'ERROR', error: 'SSE connection lost' });
   expect(screen.queryByText(/SSE connection lost/)).not.toBeInTheDocument();
+});
+
+it('shows what the server says about the call before it can be approved', async () => {
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'load it' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  await worker({
+    type: 'TOOL_PENDING',
+    tool: {
+      toolId: 't1',
+      title: 'mcp',
+      body: 'load files',
+      header: "Load MCP server 'files'?\nCommand: npx files-server",
+    },
+  });
+  const card = screen.getByRole('group', { name: 'Approve mcp' });
+  expect(card).toHaveTextContent('Command: npx files-server');
+  expect(card).toHaveTextContent('load files');
 });
 
 it('asks again about a call left waiting when the panel reopens', async () => {
@@ -242,7 +269,7 @@ it('holds the composer if the worker dies while a reply is streaming', async () 
   fireEvent.click(screen.getByRole('button', { name: 'Send' }));
 
   await worker({ type: 'TOKEN', token: 'Hel' });
-  await worker({ type: 'TOKEN', token: 'lo' });
+  await worker({ type: 'TOKEN', token: 'lo there' });
   expect(screen.getByText(/Hello/)).toBeInTheDocument();
   expect(screen.getByRole('textbox')).toBeDisabled();
 
@@ -255,7 +282,7 @@ it('holds the composer if the worker dies while a reply is streaming', async () 
   expect(screen.getByRole('textbox')).toBeDisabled();
 
   await worker({ type: 'SNAPSHOT', pendingTools: [], generating: false });
-  expect(screen.getByText('Hello')).toBeInTheDocument();
+  expect(screen.getByText('Hello there')).toBeInTheDocument();
   expect(screen.getByRole('textbox')).toBeEnabled();
 });
 
@@ -380,7 +407,7 @@ it('does not let a slow log reload overwrite a stream that resumed', async () =>
 
   // The server picks up again before the saved log arrives.
   await worker({ type: 'GENERATING' });
-  await worker({ type: 'TOKEN', token: 'More' });
+  await worker({ type: 'TOKEN', token: 'More text' });
   await act(async () =>
     releaseLog({ ok: true, conversation: { id: 'c', log: [{ role: 'user', content: 'old log' }] } })
   );
@@ -928,4 +955,503 @@ it('reports a final drop and offers Reconnect when the server is busy but no str
   await act(async () => fromDisconnect());
   expect(screen.getAllByText(/Lost the extension connection/)).toHaveLength(4);
   expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
+});
+
+describe('first use', () => {
+  let answers: Record<string, Record<string, unknown>>;
+  beforeEach(() => {
+    jest.useFakeTimers();
+    answers = {};
+    Object.assign(chrome.runtime, {
+      sendMessage: async (msg: Record<string, unknown>) => {
+        sent.push(msg);
+        return answers[String(msg.type)] ?? { ok: true, conversations: [] };
+      },
+    });
+  });
+  afterEach(() => jest.useRealTimers());
+
+  it('connects by itself once the server is started', async () => {
+    answers.PING = { ok: false };
+    render(<ExtensionChat />);
+    expect(await screen.findByText(/Server offline — run `gptme-server`/)).toBeInTheDocument();
+
+    delete answers.PING;
+    await act(async () => jest.advanceTimersByTimeAsync(3000));
+    expect(screen.getByText('● Connected')).toBeInTheDocument();
+  });
+
+  it('keeps trying when the server fails to start a conversation', async () => {
+    answers.CREATE_CONV = { ok: false, error: 'Failed to fetch' };
+    render(<ExtensionChat />);
+    expect(await screen.findByText(/Server error — Failed to fetch/)).toBeInTheDocument();
+
+    delete answers.CREATE_CONV;
+    await act(async () => jest.advanceTimersByTimeAsync(3000));
+    expect(screen.getByText('● Connected')).toBeInTheDocument();
+  });
+
+  it('asks for the token, links to the settings, and connects once it is saved', async () => {
+    answers.LIST_CONVS = { ok: false, error: 'getConversations failed: 401' };
+    answers.CREATE_CONV = { ok: false, error: 'createConversation failed: 401' };
+    render(<ExtensionChat />);
+    expect(await screen.findByText(/Token needed — run `gptme-server token`/)).toBeInTheDocument();
+    expect(screen.queryByText(/401/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    expect(chrome.runtime.openOptionsPage).toHaveBeenCalled();
+
+    answers = {};
+    onSettings({ apiKey: { newValue: 'tok' } });
+    await act(async () => jest.advanceTimersByTimeAsync(200));
+    expect(screen.getByText('● Connected')).toBeInTheDocument();
+  });
+
+  it('sends a selection once, and not at all after it is dismissed', async () => {
+    answers.GET_SELECTION = { lastSelection: 'line one\n\nline two' };
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    const input = screen.getByRole('textbox');
+    const ask = async (value: string) => {
+      fireEvent.change(input, { target: { value } });
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+      await worker({ type: 'STARTED' });
+      await worker({ type: 'REPLY', content: 'ok' });
+      await worker({ type: 'STEP_COMPLETE' });
+      return portPosted.filter((m) => m.type === 'SEND_AND_STEP').at(-1)?.content;
+    };
+    expect(await ask('explain')).toBe(
+      '[Page context]\nSelected text:\n> line one\n> \n> line two\n\nexplain'
+    );
+    // The worker clears its own copy when the server has the question.
+    expect(sent).not.toContainEqual({ type: 'SELECTION', selection: '' });
+    expect(await ask('and now?')).toBe('and now?');
+
+    const update = (chrome.runtime.onMessage.addListener as jest.Mock).mock.calls[0][0];
+    act(() => update({ type: 'SELECTION_UPDATE', selection: 'other' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Ask without the selection' }));
+    expect(await ask('third')).toBe('third');
+  });
+
+  it('clears the selection that went out, and keeps a newer one', async () => {
+    answers.GET_SELECTION = { lastSelection: 'eat fish' };
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    const update = (chrome.runtime.onMessage.addListener as jest.Mock).mock.calls[0][0];
+    act(() => update({ type: 'SELECTION_UPDATE', selection: 'newer' }));
+    // Another panel's question used up the old text: the newer one is not touched.
+    act(() => update({ type: 'SELECTION_UPDATE', selection: '', used: 'eat fish' }));
+    expect(screen.getByRole('button', { name: 'Ask without the selection' })).toBeInTheDocument();
+    act(() => update({ type: 'SELECTION_UPDATE', selection: '', used: 'newer' }));
+    expect(
+      screen.queryByRole('button', { name: 'Ask without the selection' })
+    ).not.toBeInTheDocument();
+  });
+
+  it('sends the open page once, when asked to, and hides it on reopening', async () => {
+    const page = {
+      title: 'Heron\nfacts',
+      url: 'http://x/a',
+      text: 'Herons\n\neat fish',
+      cut: true,
+    };
+    const sendMessage = jest.fn(async () => page);
+    Object.assign(chrome, { tabs: { query: async () => [{ id: 7 }], sendMessage } });
+    const { unmount } = render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    const ask = async (value: string) => {
+      fireEvent.change(screen.getByRole('textbox'), { target: { value } });
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+      await worker({ type: 'STARTED' });
+      await worker({ type: 'REPLY', content: 'ok' });
+      await worker({ type: 'STEP_COMPLETE' });
+      return portPosted.filter((m) => m.type === 'SEND_AND_STEP').at(-1)?.content;
+    };
+    const add = () =>
+      act(async () => fireEvent.click(screen.getByRole('button', { name: 'Add this page' })));
+
+    expect(await ask('hi')).toBe('hi');
+    expect(sendMessage).not.toHaveBeenCalled();
+
+    await add();
+    expect(sendMessage).toHaveBeenCalledWith(7, { type: 'GET_PAGE' });
+    expect(screen.getByText(/^Page: Heron/)).toBeInTheDocument();
+    expect(screen.getByText('(only the beginning)')).toBeInTheDocument();
+    const content = await ask('what is it about?');
+    expect(content).toBe(
+      '[Page context]\nPage: Heron facts\nURL: http://x/a\nPage text (only the beginning):\n' +
+        '> Herons\n> \n> eat fish\n\nwhat is it about?'
+    );
+    expect(await ask('more')).toBe('more');
+
+    await add();
+    fireEvent.click(screen.getByRole('button', { name: 'Ask without the page' }));
+    expect(await ask('without')).toBe('without');
+
+    sendMessage.mockRejectedValue(new Error('Receiving end does not exist'));
+    await add();
+    expect(screen.getByRole('alert')).toHaveTextContent("Can't read this page");
+    unmount();
+
+    answers.GET_SELECTION = { lastConversationId: 'c1' };
+    const log = [{ role: 'user', content }];
+    answers.LOAD_CONV = { ok: true, conversation: { id: 'c1', log } };
+    render(<ExtensionChat />);
+    expect(await screen.findByText('what is it about?')).toBeInTheDocument();
+  });
+
+  it('reopens a conversation without its prompt and quoted selection', async () => {
+    answers.GET_SELECTION = { lastConversationId: 'c1' };
+    const log = [
+      { role: 'system', content: 'Output format: web interface' },
+      { role: 'user', content: '[Page context]\nSelected text:\n> one\n> \n> two\n\nexplain' },
+      { role: 'assistant', content: 'It means one' },
+      { role: 'system', content: 'Saved to a.txt' },
+      // Older versions quoted only the first line of a selection.
+      {
+        role: 'user',
+        content: '[Page context]\nSelected text:\n> old one\nold two\n\nold question',
+      },
+      { role: 'user', content: '[Page context]\nSelected text:\n> foo\n\n> my own quote\n\nwhy?' },
+    ];
+    answers.LOAD_CONV = { ok: true, conversation: { id: 'c1', log } };
+    render(<ExtensionChat />);
+    expect(await screen.findByText('explain')).toBeInTheDocument();
+    expect(screen.queryByText(/Output format/)).not.toBeInTheDocument();
+    expect(screen.getByText('Saved to a.txt')).toBeInTheDocument();
+    expect(screen.getByText('old question')).toBeInTheDocument();
+    expect(screen.queryByText(/old two/)).not.toBeInTheDocument();
+    // A question that itself starts with a quote keeps it.
+    expect(screen.getByText(/my own quote/)).toBeInTheDocument();
+    expect(screen.queryByText(/foo/)).not.toBeInTheDocument();
+  });
+
+  it('waits for the page before sending, so it reaches this question', async () => {
+    let answerPage: (page: unknown) => void = () => {};
+    const sendMessage = jest.fn(() => new Promise((resolve) => (answerPage = resolve)));
+    Object.assign(chrome, { tabs: { query: async () => [{ id: 7 }], sendMessage } });
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Add this page' })));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'what is it?' } });
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+    expect(portPosted.filter((m) => m.type === 'SEND_AND_STEP')).toHaveLength(0);
+
+    await act(async () => answerPage({ title: 'T', url: 'http://x', text: 'body', cut: false }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(portPosted.filter((m) => m.type === 'SEND_AND_STEP').at(-1)?.content).toBe(
+      '[Page context]\nPage: T\nURL: http://x\nPage text:\n> body\n\nwhat is it?'
+    );
+  });
+
+  it('applies changed settings after the answer, not during it', async () => {
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'hi' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await worker({ type: 'REPLY', content: 'partial' });
+    const pings = () => sent.filter((m) => m.type === 'PING').length;
+    const before = pings();
+
+    // A new token for the same server.
+    onSettings({ apiKey: { oldValue: 'old', newValue: 'new' } });
+    await act(async () => jest.advanceTimersByTimeAsync(200));
+    expect(pings()).toBe(before);
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+
+    await worker({ type: 'STEP_COMPLETE' });
+    await act(async () => jest.advanceTimersByTimeAsync(0));
+    expect(pings()).toBe(before + 1);
+  });
+
+  it('leaves a turn that waits for approval on the old server when another one is saved', async () => {
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    await send('save it');
+    await worker({ type: 'REPLY' });
+    await worker({ type: 'TOOL_PENDING', tool: { toolId: 't1', title: 'save a.txt', body: 'b' } });
+    await worker({ type: 'STEP_COMPLETE' });
+    expect(screen.getByRole('group', { name: 'Approve save a.txt' })).toBeInTheDocument();
+    const pings = () => sent.filter((m) => m.type === 'PING').length;
+    const before = pings();
+
+    onSettings({ serverUrl: { oldValue: 'http://one:5700', newValue: 'http://other:5700' } });
+    await act(async () => jest.advanceTimersByTimeAsync(200));
+    // Run and Skip would go to the new server, which has never heard of the call.
+    expect(pings()).toBe(before + 1);
+    expect(screen.queryByRole('group', { name: 'Approve save a.txt' })).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox')).toBeEnabled();
+  });
+
+  it('leaves the old turn when the first custom address is saved, but not for the default one', async () => {
+    const pendingTool = async () => {
+      await send('save it');
+      await worker({ type: 'REPLY' });
+      await worker({
+        type: 'TOOL_PENDING',
+        tool: { toolId: 't1', title: 'save a.txt', body: 'b' },
+      });
+      await worker({ type: 'STEP_COMPLETE' });
+    };
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    await pendingTool();
+    const pings = () => sent.filter((m) => m.type === 'PING').length;
+    const before = pings();
+
+    // Saved the default address: the same server, so the approval stays.
+    onSettings({ serverUrl: { newValue: 'http://localhost:5700' } });
+    await act(async () => jest.advanceTimersByTimeAsync(200));
+    expect(pings()).toBe(before);
+    expect(screen.getByRole('group', { name: 'Approve save a.txt' })).toBeInTheDocument();
+
+    // Never saved before: Chrome gives no old value, and the old server was the default.
+    onSettings({ serverUrl: { newValue: 'http://other:5700' } });
+    await act(async () => jest.advanceTimersByTimeAsync(200));
+    expect(pings()).toBe(before + 1);
+    expect(screen.queryByRole('group', { name: 'Approve save a.txt' })).not.toBeInTheDocument();
+  });
+
+  it('drops the context once the server has the question, also if the stream then fails', async () => {
+    answers.GET_SELECTION = { lastSelection: 'eat fish' };
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    await send('why?');
+    expect(portPosted.at(-1)).toMatchObject({ type: 'SEND_AND_STEP', selection: 'eat fish' });
+    await worker({ type: 'ACCEPTED' });
+    // The worker clears its own copy before ACCEPTED; a second write could erase a newer selection.
+    expect(sent).not.toContainEqual({ type: 'SELECTION', selection: '' });
+    expect(screen.queryByText(/eat fish/)).not.toBeInTheDocument();
+    await worker({ type: 'ERROR', error: 'SSE connection lost' });
+    expect(screen.queryByText(/eat fish/)).not.toBeInTheDocument();
+  });
+
+  it('does not let a reconnect that is still loading replace a question sent meanwhile', async () => {
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    // Saved while idle: the reconnect starts, and the user types before it has answered.
+    await act(async () => {
+      onSettings({ apiKey: { oldValue: 'a', newValue: 'b' } });
+      jest.advanceTimersByTime(200);
+      await send('typed meanwhile');
+    });
+    await worker({ type: 'STARTED' });
+    expect(screen.getByText('typed meanwhile')).toBeInTheDocument();
+    expect(portPosted.filter((m) => m.type === 'SEND_AND_STEP')).toHaveLength(1);
+  });
+
+  it('holds the question back while the panel switches to another server', async () => {
+    let holdPing = false;
+    let answerHeldPing: (resp: unknown) => void = () => {};
+    Object.assign(chrome.runtime, {
+      sendMessage: (msg: Record<string, unknown>) => {
+        sent.push(msg);
+        if (msg.type === 'PING' && holdPing) {
+          return new Promise((resolve) => (answerHeldPing = resolve));
+        }
+        return Promise.resolve(answers[String(msg.type)] ?? { ok: true, conversations: [] });
+      },
+    });
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    holdPing = true;
+    // Saved while idle: the panel starts looking for the new address.
+    await act(async () => {
+      onSettings({ serverUrl: { oldValue: 'http://one:5700', newValue: 'http://other:5700' } });
+      jest.advanceTimersByTime(200);
+    });
+    // The open conversation belongs to the old server, and the new one has not
+    // answered yet, so a question now would reach a conversation it never made.
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'are you there?' } });
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+    expect(portPosted.filter((m) => m.type === 'SEND_AND_STEP')).toHaveLength(0);
+
+    // Once the new server answers, the question goes to the conversation it made.
+    await act(async () => {
+      holdPing = false;
+      answerHeldPing({ ok: true });
+    });
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
+    await send('are you there?');
+    expect(portPosted.filter((m) => m.type === 'SEND_AND_STEP')).toHaveLength(1);
+  });
+
+  it('lets a question go out on the new server after one was still waiting on the old', async () => {
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    // Sent, but the old server has not accepted it yet (no STARTED).
+    await send('first');
+    onSettings({ serverUrl: { oldValue: 'http://one:5700', newValue: 'http://other:5700' } });
+    await act(async () => jest.advanceTimersByTimeAsync(200));
+    await screen.findByText('● Connected');
+    await send('second');
+    expect(portPosted.filter((m) => m.type === 'SEND_AND_STEP')).toHaveLength(2);
+  });
+
+  it('lets a question go out when the new address serves the same conversation', async () => {
+    answers.GET_SELECTION = { lastConversationId: 'c1' };
+    answers.LOAD_CONV = { ok: true, conversation: { id: 'c1', log: [] } };
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    await send('first');
+    onSettings({ serverUrl: { oldValue: 'http://one:5700', newValue: 'http://127.0.0.1:5700' } });
+    await act(async () => jest.advanceTimersByTimeAsync(200));
+    await screen.findByText('● Connected');
+    await send('second');
+    expect(portPosted.filter((m) => m.type === 'SEND_AND_STEP')).toHaveLength(2);
+  });
+
+  it('does not let a connect started for the old address reconnect the panel', async () => {
+    const held: ((resp: unknown) => void)[] = [];
+    Object.assign(chrome.runtime, {
+      sendMessage: (msg: Record<string, unknown>) => {
+        sent.push(msg);
+        if (msg.type === 'PING') return new Promise((resolve) => held.push(resolve));
+        return Promise.resolve(answers[String(msg.type)] ?? { ok: true, conversations: [] });
+      },
+    });
+    render(<ExtensionChat />);
+    await act(async () => jest.advanceTimersByTimeAsync(0));
+    // The first connect is still waiting for its PING when the address changes.
+    onSettings({ serverUrl: { oldValue: 'http://one:5700', newValue: 'http://other:5700' } });
+    // It is answered before the new connect has started (the 200 ms settle).
+    await act(async () => {
+      held[0]({ ok: true });
+      await jest.advanceTimersByTimeAsync(50);
+    });
+    expect(screen.queryByText('● Connected')).not.toBeInTheDocument();
+    await act(async () => jest.advanceTimersByTimeAsync(200));
+    await act(async () => {
+      held[1]({ ok: true });
+      await jest.advanceTimersByTimeAsync(50);
+    });
+    expect(screen.getByText('● Connected')).toBeInTheDocument();
+  });
+
+  it('does not offer Run or Skip on a turn left on an unreachable server', async () => {
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    await send('save it');
+    await worker({ type: 'REPLY' });
+    await worker({ type: 'TOOL_PENDING', tool: { toolId: 't1', title: 'save a.txt', body: 'b' } });
+    await worker({ type: 'STEP_COMPLETE' });
+    expect(screen.getByRole('group', { name: 'Approve save a.txt' })).toBeInTheDocument();
+
+    answers.PING = { ok: false, error: 'Failed to fetch' };
+    onSettings({ serverUrl: { oldValue: 'http://one:5700', newValue: 'http://other:5700' } });
+    await act(async () => jest.advanceTimersByTimeAsync(200));
+    // The new server never heard of the call, so neither button may send it there.
+    expect(screen.getByRole('button', { name: 'Run' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Skip' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    expect(sent.filter((m) => m.type === 'CONFIRM_TOOL')).toHaveLength(0);
+  });
+
+  it('keeps the selection and the page when the question did not arrive', async () => {
+    const page = { title: 'Heron', url: 'http://x/a', text: 'Herons eat fish', cut: false };
+    Object.assign(chrome, {
+      tabs: { query: async () => [{ id: 7 }], sendMessage: async () => page },
+    });
+    answers.GET_SELECTION = { lastSelection: 'eat fish' };
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Add this page' })));
+    await send('why?');
+    await worker({ type: 'ERROR', error: 'postMessage failed: 500' });
+    // The panel re-attaches once; an idle server snapshot releases the composer.
+    await worker({ type: 'SNAPSHOT', pendingTools: [], runningTools: [], generating: false });
+    // Nothing was cleared in the worker either.
+    expect(sent).not.toContainEqual({ type: 'SELECTION', selection: '' });
+
+    await send('why?');
+    const content = String(portPosted.filter((m) => m.type === 'SEND_AND_STEP').at(-1)?.content);
+    expect(content).toContain('> eat fish');
+    expect(content).toContain('Page: Heron');
+    await worker({ type: 'STARTED' });
+    expect(sent).not.toContainEqual({ type: 'SELECTION', selection: '' });
+    expect(screen.queryByText(/^Page: Heron/)).not.toBeInTheDocument();
+  });
+
+  it("shows the panel's own notices as typed, not as Markdown", async () => {
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    await send('go');
+    await worker({
+      type: 'TOOL_PENDING',
+      tool: { toolId: 't1', title: 'save __init__.py', body: 'b' },
+    });
+    await worker({ type: 'STEP_COMPLETE' });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Run' })));
+    await worker({ type: 'TOOL_OUTPUT', output: '# not a heading\n* not a list' });
+    expect(screen.getByText('Approved: save __init__.py')).toBeInTheDocument();
+    expect(screen.getByText(/# not a heading/)).toHaveTextContent('* not a list');
+    expect(document.querySelector('h1, strong, li')).toBeNull();
+  });
+});
+
+describe('Markdown', () => {
+  const reply = async (content: string) => {
+    await worker({ type: 'REPLY', content });
+    await worker({ type: 'STEP_COMPLETE' });
+  };
+  beforeEach(async () => {
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    await send('**mine** stays as typed');
+  });
+
+  it('renders an answer while it streams and when it is done', async () => {
+    expect(screen.getByText('**mine** stays as typed')).toBeInTheDocument();
+    await worker({ type: 'TOKEN', token: 'It is **bo' });
+    await worker({ type: 'TOKEN', token: 'ld** and more' });
+    expect(screen.getByText('bold').tagName).toBe('STRONG');
+
+    const content =
+      'It is **bold**\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```python\nx = 1\ny = 2\nz = 3\n```\n';
+    await reply(content);
+    expect(screen.getByText('bold').tagName).toBe('STRONG');
+    expect(screen.getByRole('table')).toHaveTextContent('1');
+    expect(document.querySelector('pre code')).toHaveTextContent('x = 1 y = 2 z = 3');
+    expect(document.body).not.toHaveTextContent('```');
+  });
+
+  it('starts over when a nested fence rewrites the opening line', async () => {
+    await worker({ type: 'TOKEN', token: '```markdown\nbefore\n' });
+    await worker({ type: 'TOKEN', token: '```python\nx = 1\n```\nafter\n' });
+    await worker({ type: 'TOKEN', token: '```\nthe end of it' });
+    expect(document.querySelectorAll('pre')).toHaveLength(1);
+    expect(document.querySelector('pre')).toHaveTextContent('before ```python x = 1 ``` after');
+  });
+
+  it('shows HTML as code, without the live preview of the web UI', async () => {
+    const html = '<script>alert(1)</script>\n<b>x</b>\n<i>y</i>';
+    await reply('```html\n' + html + '\n```\n');
+    expect(document.querySelector('pre code')).toHaveTextContent('<b>x</b>');
+    expect(document.querySelector('iframe, script, pre b')).toBeNull();
+    expect(screen.queryByRole('tab')).not.toBeInTheDocument();
+  });
+
+  it('loads no remote image and runs no script from an answer', async () => {
+    await reply(
+      '![x](https://evil.example/?d=1) [go](javascript:alert(1)) <img src=x onerror=alert(1)>'
+    );
+    expect(document.querySelector('img')).toBeNull();
+    expect(screen.getByRole('button', { name: /remote image from evil/ })).toBeInTheDocument();
+    expect(screen.getByText('go')).not.toHaveAttribute('href');
+  });
+});
+
+it('does not send on the Enter that accepts an IME candidate', async () => {
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  const input = screen.getByRole('textbox');
+  fireEvent.change(input, { target: { value: 'こんにちは' } });
+
+  fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+  fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 }); // WebKit
+  expect(input).toHaveValue('こんにちは');
+
+  await act(async () => void fireEvent.keyDown(input, { key: 'Enter', keyCode: 13 }));
+  expect(input).toHaveValue('');
 });

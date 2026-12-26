@@ -12,7 +12,10 @@ from gptme.message import Message
 
 
 def _contents(path: Path) -> list[str]:
-    return [json.loads(line)["content"] for line in path.read_text().splitlines()]
+    return [
+        json.loads(line)["content"]
+        for line in path.read_text(encoding="utf-8").splitlines()
+    ]
 
 
 @pytest.mark.parametrize("as_log", [False, True])
@@ -385,7 +388,7 @@ def test_replacement_with_no_parseable_rows_is_not_an_undo(tmp_path: Path) -> No
 
 def _contents_lenient(path: Path) -> list[str]:
     out = []
-    for line in path.read_text().splitlines():
+    for line in path.read_text(encoding="utf-8").splitlines():
         try:
             out.append(json.loads(line)["content"])
         except (ValueError, KeyError):

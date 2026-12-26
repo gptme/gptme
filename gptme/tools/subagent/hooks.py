@@ -870,7 +870,7 @@ def _subagent_cancel_checkpoint(
         return
 
     try:
-        content = control_file.read_text()
+        content = control_file.read_text(encoding="utf-8")
     except OSError:
         return
 
