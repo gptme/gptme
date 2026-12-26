@@ -67,14 +67,12 @@ function ProfileForm({ short = false }: { short?: boolean }) {
     };
   }, [request]);
 
-  // The setup asks only what it can save; it can be skipped anyway.
-  if (error) return short ? null : <p className="text-sm text-destructive">{error}</p>;
-  if (!saved || !draft) {
-    return short ? null : <p className="text-sm text-muted-foreground">Loading…</p>;
-  }
-
-  const changed = (Object.keys(draft) as (keyof Profile)[]).filter((k) => draft[k] !== saved[k]);
+  const changed =
+    saved && draft
+      ? (Object.keys(draft) as (keyof Profile)[]).filter((k) => draft[k] !== saved[k])
+      : [];
   const save = async () => {
+    if (!draft) return;
     setIsSaving(true);
     try {
       const change = Object.fromEntries(changed.map((k) => [k, draft[k]]));
@@ -88,6 +86,22 @@ function ProfileForm({ short = false }: { short?: boolean }) {
       setIsSaving(false);
     }
   };
+  // In the setup nothing has to be saved by hand: leaving the questions does it,
+  // also when Escape closes the dialog, which sends no blur.
+  const leave = useRef(() => {});
+  useEffect(() => {
+    leave.current = () => {
+      if (short && changed.length > 0 && !isSaving) void save();
+    };
+  });
+  useEffect(() => () => leave.current(), []);
+
+  // The setup asks only what it can save; it can be skipped anyway.
+  if (error) return short ? null : <p className="text-sm text-destructive">{error}</p>;
+  if (!saved || !draft) {
+    return short ? null : <p className="text-sm text-muted-foreground">Loading…</p>;
+  }
+
   const edit = (key: keyof Profile) => (e: { target: { value: string } }) =>
     setDraft({ ...draft, [key]: e.target.value });
 
@@ -99,9 +113,7 @@ function ProfileForm({ short = false }: { short?: boolean }) {
         void save();
       }}
       onBlur={(e) => {
-        // In the setup nothing has to be saved by hand: leaving the questions does it.
-        const left = !e.currentTarget.contains(e.relatedTarget);
-        if (short && left && changed.length > 0 && !isSaving) void save();
+        if (!e.currentTarget.contains(e.relatedTarget)) leave.current();
       }}
     >
       {short ? (

@@ -125,3 +125,21 @@ it('saves the setup questions when they are left', async () => {
   await waitFor(() => expect(sent).toHaveLength(1));
   expect(sent[0].body).toEqual({ about: 'I bake.' });
 });
+
+it('saves the setup questions when Escape closes the dialog', async () => {
+  const { unmount } = render(<ProfileQuestions />);
+  fireEvent.change(await screen.findByLabelText('What you do'), { target: { value: 'I bake.' } });
+  unmount();
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0].body).toEqual({ about: 'I bake.' });
+});
+
+it('saves the setup questions once when Start closes the dialog', async () => {
+  const { unmount } = render(<ProfileQuestions />);
+  const about = await screen.findByLabelText('What you do');
+  fireEvent.change(about, { target: { value: 'I bake.' } });
+  fireEvent.blur(about, { relatedTarget: document.body });
+  unmount();
+  await waitFor(() => expect(mockSuccess).toHaveBeenCalled());
+  expect(sent).toHaveLength(1);
+});
