@@ -1393,6 +1393,7 @@ describe('Model selector (gptme#3440)', () => {
       const onEditSave = jest.fn();
       render(composer(true, { editMode: true, value: 'edited', onChange: jest.fn(), onEditSave }));
       expect(screen.getByRole('button', { name: 'Save & Re-run' })).toBeDisabled();
+      expect(screen.getByText(reason)).toBeVisible();
       fireEvent.click(screen.getByRole('button', { name: 'Save' }));
       expect(onEditSave).toHaveBeenCalledWith('edited', [], [], false);
     });

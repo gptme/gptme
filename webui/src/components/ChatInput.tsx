@@ -842,7 +842,9 @@ export const ChatInput: FC<Props> = ({
   // A queued message goes to the model it was written for.
   const queueBlocked = !!hostBlockFor(messageQueue[0]?.options.model ?? effectiveModel);
   // Text for a live voice call does not go through the refused server request.
-  const sendBlocked = !!hostBlock && !editMode && !(voiceCallHere && attachedFiles.length === 0);
+  const shownBlock = voiceCallHere && attachedFiles.length === 0 ? undefined : hostBlock;
+  // Saving an edit sends nothing; only its re-run waits.
+  const sendBlocked = !!shownBlock && !editMode;
 
   // Focus the textarea when autoFocus is true and component is interactive
   useEffect(() => {
@@ -1527,9 +1529,9 @@ export const ChatInput: FC<Props> = ({
             ))}
           </div>
         )}
-        {sendBlocked && (
+        {shownBlock && (
           <p id={blockedId} className="px-3 text-xs text-muted-foreground">
-            {hostBlock}
+            {shownBlock}
           </p>
         )}
         <div className="flex">
@@ -1571,7 +1573,7 @@ export const ChatInput: FC<Props> = ({
                   onPaste={handlePaste}
                   placeholder={editMode ? 'Edit message...' : placeholder}
                   aria-label={editMode ? 'Edit message' : 'Chat message'}
-                  aria-describedby={sendBlocked ? `${inputHelpId} ${blockedId}` : inputHelpId}
+                  aria-describedby={shownBlock ? `${inputHelpId} ${blockedId}` : inputHelpId}
                   className={
                     editMode
                       ? 'max-h-[min(42vh,300px)] min-h-[60px] resize-none overflow-y-auto pb-12 coarse:pb-14 sm:pb-8 coarse:sm:pb-14'
@@ -1613,7 +1615,6 @@ export const ChatInput: FC<Props> = ({
                         variant="secondary"
                         className="h-6 px-2 text-xs coarse:h-11"
                         onClick={() => void handleEditSave(true)}
-                        title={hostBlock}
                         disabled={
                           isDisabled ||
                           !!hostBlock ||
