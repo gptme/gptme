@@ -337,7 +337,7 @@ _SET_PIPEFAIL_RE = re.compile(
     r"-(?:e|u)*o[ \t]+pipefail[ \t]*(?=[;\n]|&&)"
 )
 _OPTION_CHANGE_RE = re.compile(
-    r"\+\w*[eo]|(?<![\w.\-])(?:shopt|eval|trap|source)(?![\w.\-])|(?:^|[;\n|&()])[ \t]*\.(?=[ \t])"
+    r"\+(?:\w*[eo]|\$)|(?<![\w.\-])(?:shopt|eval|trap|source)(?![\w.\-])|(?:^|[;\n|&()])[ \t]*\.(?=[ \t])"
 )
 
 
