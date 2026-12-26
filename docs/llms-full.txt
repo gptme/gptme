@@ -3464,7 +3464,8 @@ When you start gptme, the model is resolved in this priority order. The layers
 run from most specific (this one command) to most general (your global config):
 
 1. ``--model`` / ``-m`` CLI flag (highest priority, per-session)
-2. Per-chat model saved with ``/model`` — persists across session resumes
+2. Model saved with the chat: the one it started with, or the last one set with
+   ``/model`` or ``-m``. A resumed chat keeps it when the settings below change
 3. ``MODEL`` / ``GPTME_MODEL`` env var set in your shell
 4. ``[env].MODEL`` in the chat's own config
 5. ``[env].MODEL`` in the project's ``gptme.toml``
@@ -3502,7 +3503,7 @@ Alternatively, set ``MODEL`` once in the ``[env]`` section — but do **not** ad
 
 **Auto-detection when no model is set:**
 
-If no model is configured, gptme will scan your API keys and pick the first available provider in this order:
+If no model is configured, gptme will scan your API keys and pick the first available provider in the order below. The model it picks is saved with the conversation, so a resumed conversation stays on it when you add another key. Use ``/model`` or ``-m`` to change it.
 
 .. list-table::
    :header-rows: 1
@@ -3536,6 +3537,7 @@ If no model is configured, gptme will scan your API keys and pick the first avai
 
 So if you have both ``ANTHROPIC_API_KEY`` and ``GROQ_API_KEY`` set, gptme will
 use Anthropic (earlier in the list) unless you override with ``MODEL`` or ``--model``.
+A resumed conversation keeps the model it started with, so use ``-m`` or ``/model`` there.
 ``requesty``, ``nvidia`` and ``azure`` have no recommended model:
 if one of them is picked, startup stops with "Provider 'X' requires specifying a
 model", so set ``MODEL`` or ``--model`` to a full ``provider/model`` ID as well.
@@ -23030,7 +23032,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 376,579 source lines · 576,176 test lines · generated 2026-12-26T03:57:22+00:00
+Profile: **monorepo** · 376,733 source lines · 576,326 test lines · generated 2026-12-26T04:06:02+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23083,7 +23085,7 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 140,518 | 11,741 | 8% | 2026-12-26 |
+| Core | 140,672 | 11,741 | 8% | 2026-12-26 |
 | Tools | 67,820 | 0 | 0% | 2026-12-26 |
 | Web UI | 64,805 | 71,572 | 52% | 2026-12-26 |
 | Eval | 33,467 | 153 | 0% | 2026-12-23 |
@@ -23094,7 +23096,7 @@ Counts exclude prose and configuration files.
 | site | 3,437 | 353 | 9% | 2026-12-22 |
 | docs | 729 | 0 | 0% | 2026-12-26 |
 | .github | 88 | 0 | 0% | 2026-12-25 |
-| Tests | 0 | 492,090 | 100% | 2026-12-26 |
+| Tests | 0 | 492,240 | 100% | 2026-12-26 |
 
 # Trend (weekly git samples)
 
@@ -23107,7 +23109,7 @@ Counts exclude prose and configuration files.
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
-| 2026-W52 | fb3dc33d12 | 376,579 | 576,176 | `gptme/server/api_v2.py` (6,621) |
+| 2026-W52 | ad172f2178 | 376,733 | 576,326 | `gptme/server/api_v2.py` (6,621) |
 
 
    :parser: myst_parser.parsers.docutils_
