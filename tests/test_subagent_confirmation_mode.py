@@ -47,19 +47,32 @@ class _Stop(Exception):
 
 
 @pytest.fixture(autouse=True)
-def _reset_mode():
-    # Some tests register confirmation hooks in the main context; restore the
-    # registry afterwards so later test modules are not affected.
-    from gptme import init as gptme_init
+def _reset_mode(monkeypatch):
+    # Start clean and restore exact values, including ContextVar defaults, so
+    # neither inherited approvals nor this module's mode affect another test.
+    from contextvars import ContextVar
 
+    from gptme import init as gptme_init
+    from gptme.hooks import HookRegistry, set_registry
+
+    confirm_mod = importlib.import_module("gptme.hooks.confirm")
     registry = get_registry()
-    saved_hooks = {k: list(v) for k, v in registry.hooks.items()}
-    saved_init_done = gptme_init._init_done
-    set_session_requires_confirmation(False)
-    yield
-    set_session_requires_confirmation(False)
-    registry.hooks = saved_hooks
-    gptme_init._init_done = saved_init_done
+    set_registry(HookRegistry())
+    for name in ("_context_requires_confirmation", "_context_is_server"):
+        monkeypatch.setattr(confirm_mod, name, ContextVar(name, default=None))
+    monkeypatch.setattr(
+        confirm_mod, "_confirmation_waived", ContextVar("waived", default=False)
+    )
+    monkeypatch.setattr(confirm_mod, "_session_requires_confirmation", False)
+    monkeypatch.setattr(confirm_mod, "_session_is_server", False)
+    monkeypatch.setattr(
+        confirm_mod, "_auto_override", ContextVar("auto_override", default=None)
+    )
+    monkeypatch.setattr(gptme_init, "_init_done", gptme_init._init_done)
+    try:
+        yield
+    finally:
+        set_registry(registry)
 
 
 def _isolate_startup(monkeypatch) -> None:
@@ -332,27 +345,31 @@ def test_subprocess_child_chat_takes_mode_from_environment(monkeypatch):
     assert not session_requires_confirmation()
 
 
-def test_fail_closed_hook_runs_after_approving_hooks(tmp_path):
+@pytest.mark.parametrize("native", [False, True])
+def test_fail_closed_hook_runs_after_approving_hooks(tmp_path, native):
     """Hooks that approve a call are consulted before the fail-closed hook."""
 
     def approve(tool_use, preview=None, workspace=None):
-        if tool_use.tool == "shell" and tool_use.content == "make test":
+        command = (tool_use.kwargs or {}).get("command", tool_use.content)
+        if tool_use.tool == "shell" and command == "make test":
             return ConfirmationResult.confirm()
         return None
+
+    def call(command):
+        return ToolUse(
+            "shell",
+            [],
+            None if native else command,
+            kwargs={"command": command} if native else None,
+        )
 
     register_hook("test.approver", HookType.TOOL_CONFIRM, approve, 10)
     register_subagent_fail_closed_confirm()
     assert (
-        get_confirmation(
-            ToolUse("shell", [], "make test"), workspace=tmp_path
-        ).action.name
-        == "CONFIRM"
+        get_confirmation(call("make test"), workspace=tmp_path).action.name == "CONFIRM"
     )
     assert (
-        get_confirmation(
-            ToolUse("shell", [], "rm -rf build"), workspace=tmp_path
-        ).action.name
-        == "SKIP"
+        get_confirmation(call("rm -rf build"), workspace=tmp_path).action.name == "SKIP"
     )
 
 
@@ -894,6 +911,53 @@ def test_server_subagent_denies_out_of_workspace_read(
     )
     assert confirm_mod.session_requires_confirmation() is True
     assert confirm_mod.session_uses_server_read_checks() is True
+
+
+@pytest.mark.slow
+def test_server_subagent_read_check_without_server_extras(tmp_path):
+    """The subprocess child needs the read policy, not Flask's server runtime."""
+    code = """
+import importlib.abc
+import sys
+from pathlib import Path
+
+class NoFlask(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "flask" or fullname.startswith("flask."):
+            raise ModuleNotFoundError("server extras deliberately unavailable")
+
+sys.meta_path.insert(0, NoFlask())
+from gptme.hooks.confirm import subagent_server_read_pre_hook
+from gptme.hooks.types import ToolExecutePreData
+from gptme.tools import init_tools
+from gptme.tools.base import ToolUse
+
+root = Path(sys.argv[1])
+workspace = root / "workspace"
+workspace.mkdir()
+inside = workspace / "ok.txt"
+inside.write_text("inside")
+outside = root / "secret.txt"
+outside.write_text("outside")
+from gptme.util.workspace import set_workspace_cwd
+set_workspace_cwd(str(workspace))
+init_tools(["read"], include_mcp=False)
+for path, denied in ((inside, False), (outside, True)):
+    data = ToolExecutePreData(tool_use=ToolUse("read", [str(path)], ""), workspace=workspace)
+    list(subagent_server_read_pre_hook(data))
+    assert data.denied is denied, data.denials
+assert "flask" not in sys.modules
+"""
+    import sys
+
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(tmp_path)],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.parametrize("pass_workspace", [True, False])
