@@ -294,8 +294,6 @@ def queue_prompt(
 
 
 def _has_client_id(line: str, client_id: str, branch: str) -> bool:
-    if client_id not in line:
-        return False
     try:
         record = json.loads(line)
     except (ValueError, RecursionError):

@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { useState } from 'react';
 import { useSteerSubmission } from '@/hooks/useSteerSubmission';
-import { conversations$, initConversation } from '@/stores/conversations';
+import { conversations$, initConversation, prependLogPage } from '@/stores/conversations';
 import { conversationTurnActions } from '@/utils/conversationTurnActions';
 import { ApiClientError, type IApiClient } from '@/utils/api';
 
@@ -67,6 +67,19 @@ describe('a steer whose answer was lost', () => {
     await expect(steer('be brief')).resolves.toBe(false);
     await steer('be brief');
     expect(ids()[2]).not.toBe(ids()[0]);
+  });
+
+  it('stays in the composer when older history has the same text', async () => {
+    steerConversation.mockRejectedValue(lost);
+    conversations$.get('steer-chat')!.logOffset.set(1);
+    const { result } = renderComposer();
+    await act(() => result.current.submitSteer('be brief', options, steer));
+    await act(async () =>
+      prependLogPage('steer-chat', [{ role: 'user', content: 'be brief' }], 0, false)
+    );
+    expect(result.current.text).toBe('be brief');
+    await act(async () => arrive('be brief'));
+    expect(result.current.text).toBe('');
   });
 
   it('leaves the composer once the message shows up in the conversation', async () => {

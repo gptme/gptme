@@ -92,10 +92,15 @@ export function conversationTurnActions(api: IApiClient, conversationId: string)
     const again = earlier?.text === message ? earlier : undefined;
     const id = again?.id ?? crypto.randomUUID();
     // The server stores the message trimmed. A deleted conversation has no log.
-    const copies = () =>
-      conversation$?.data.log
-        .get()
-        ?.filter((row) => row.role === 'user' && row.content.trim() === message.trim()).length ?? 0;
+    // Older history loaded later is not this message arriving.
+    const start = conversation$?.logOffset.peek() ?? 0;
+    const copies = () => {
+      const older = Math.max(0, start - (conversation$?.logOffset.get() ?? 0));
+      const log = conversation$?.data.log.get() ?? [];
+      return log
+        .slice(older)
+        .filter((row) => row.role === 'user' && row.content.trim() === message.trim()).length;
+    };
     const before = copies();
     try {
       await api.steerConversation(conversationId, message, id);

@@ -395,16 +395,17 @@ def test_queued_steer_without_a_turn_is_handed_back(
 
     _, conversation_id, _ = setup_conversation
     logdir = get_logs_dir() / conversation_id
-    queue_prompt(logdir, "lost answer", steer=True, client_id="lost")
+    lost = 'é"lost'  # Escaped in the queue file.
+    queue_prompt(logdir, "lost answer", steer=True, client_id=lost)
     queue_prompt(logdir, "another", steer=True, client_id="other")
     if cached:
-        api_v2._accepted_steers.append((conversation_id, "lost"))
+        api_v2._accepted_steers.append((conversation_id, lost))
 
     for _ in range(2):  # The 409 can be lost as well.
         response = _steer(
-            setup_conversation, auth_headers, "lost answer", client_id="lost"
+            setup_conversation, auth_headers, "lost answer", client_id=lost
         )
         assert response.status_code == 409
 
-    assert not client_id_is_queued(logdir, "lost")
+    assert not client_id_is_queued(logdir, lost)
     assert [m.content for m in drain_steer_prompts(logdir)] == ["another"]
