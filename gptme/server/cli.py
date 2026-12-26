@@ -586,7 +586,7 @@ def show_token():
     "--host", default="127.0.0.1", show_default=True, help="Address of the server"
 )
 @click.option("--port", default=5700, show_default=True, help="Port of the server")
-def pair_device(host: str, port: int):
+def pair_device(host: str, port: int) -> None:
     """Show a code that pairs one more device (valid five minutes, used once).
 
     The device keeps working after the server restarts, until you remove it
@@ -608,7 +608,7 @@ def pair_device(host: str, port: int):
 
 @main.group("devices", invoke_without_command=True)
 @click.pass_context
-def devices_group(ctx: click.Context):
+def devices_group(ctx: click.Context) -> None:
     """List the devices paired with this server, or remove one."""
     if ctx.invoked_subcommand is not None:
         return
@@ -631,7 +631,7 @@ def devices_group(ctx: click.Context):
 
 @devices_group.command("remove")
 @click.argument("device_id")
-def remove_device(device_id: str):
+def remove_device(device_id: str) -> None:
     """End a device: its next request is refused."""
     from . import devices
 
