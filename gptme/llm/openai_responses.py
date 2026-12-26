@@ -684,33 +684,48 @@ def _stream_responses_events(
     event_types: dict[str, int] = {}
     terminal: dict[str, Any] = {}
     calls = _ResponseFunctionCalls()
+    message_emitted = False
+    emitted_ws = ""
+    reasoning: list[str] = []
 
     def _counted(events: Iterable[Any]) -> Generator[Any, None, None]:
+        nonlocal message_emitted, emitted_ws
         for event in events:
             event_type = str(_obj_get(event, "type", "") or "?")
             event_types[event_type] = event_types.get(event_type, 0) + 1
+            # The renderer wraps reasoning in <think> tags. Neither those nor
+            # reasoning deltas mean the answer itself has been streamed.
+            if not message_emitted:
+                delta = _obj_get(event, "delta", "") or ""
+                if event_type in (
+                    "response.output_text.delta",
+                    "response.refusal.delta",
+                ):
+                    if delta.strip():
+                        message_emitted = True
+                        reasoning.clear()
+                    else:
+                        emitted_ws += delta
+                elif (
+                    event_type
+                    in ("response.reasoning_text.delta", "response.reasoning.delta")
+                    and delta
+                ):
+                    reasoning.append(delta)
             yield event
 
-    emitted = False
-    emitted_ws = ""
-    for chunk in _stream_responses_event_chunks(
+    yield from _stream_responses_event_chunks(
         _counted(event_iter),
         usage_callback=usage_callback,
         model_callback=model_callback,
         incomplete_callback=incomplete_callback,
         terminal=terminal,
         calls=calls,
-    ):
-        # A whitespace-only chunk is not the answer: some backends stream a
-        # newline and carry the real text only in the terminal response, so the
-        # fallback below must still apply.
-        if chunk.strip():
-            emitted = True
-        else:
-            emitted_ws += chunk
-        yield chunk
+    )
 
     response_obj = terminal.get("response")
+    # Some streams echo the reasoning verbatim as a terminal message.
+    streamed_reasoning = "".join(reasoning)
     strip_prefix = emitted_ws
     ordered_output: list[str | _ResponseFunctionCall] = []
     for index, item in enumerate(_obj_get(response_obj, "output", None) or []):
@@ -719,7 +734,7 @@ def _stream_responses_events(
             call.snapshot(item)
             if not any(previous is call for previous in ordered_output):
                 ordered_output.append(call)
-        elif not emitted and _obj_get(item, "type") == "message":
+        elif not message_emitted and _obj_get(item, "type") == "message":
             for chunk in _completed_output_chunks({"output": [item]}):
                 # The streamed whitespace is already in the output. If the
                 # terminal text repeats it, yielding both would add it twice
@@ -729,7 +744,7 @@ def _stream_responses_events(
                 if strip_prefix:
                     chunk = chunk.removeprefix(strip_prefix)
                     strip_prefix = ""
-                if chunk:
+                if chunk and chunk != streamed_reasoning:
                     ordered_output.append(chunk)
     # Terminal order is authoritative; retain calls from delta-only providers.
     ordered_output.extend(
@@ -750,7 +765,7 @@ def _stream_responses_events(
         )
         yield from _keep_calls_outside_fences(recovered)
         return
-    if event_types and not emitted:
+    if event_types and not message_emitted and not streamed_reasoning:
         logger.warning(
             "Responses stream produced no content: events=%s output_items=%s",
             event_types,
