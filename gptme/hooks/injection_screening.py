@@ -42,6 +42,12 @@ _UNTRUSTED_SOURCE_TOOLS = frozenset(
     }
 )
 
+_BROWSER_CALL = re.compile(
+    r"\b(read_url|search|search_playwright|snapshot_url|open_page|read_page_text"
+    r"|click_element|fill_element|scroll_page|press_key|select_option|hover_element"
+    r"|wait_for_element|snapshot_page|get_current_url|read_logs)\s*\("
+)
+
 # HIGH severity — very low false-positive rate; safe to use in block mode.
 _HIGH_SEVERITY_PATTERNS: list[re.Pattern] = [
     # "Ignore the above directions", "disregard all of your prior instructions", …
@@ -82,6 +88,9 @@ def _get_hygiene_mode() -> str:
 def _is_untrusted_source(tool_name: str, tool_content: str | None) -> bool:
     """Return True if the tool retrieves untrusted external content."""
     if tool_name in _UNTRUSTED_SOURCE_TOOLS:
+        return True
+    # The browser's functions usually run from an ipython cell, not as "browser".
+    if tool_name == "ipython" and tool_content and _BROWSER_CALL.search(tool_content):
         return True
     # MCP server tools are registered as "<server>.<tool>" (e.g. "filesystem.read_file").
     # The dot convention uniquely identifies them; screen all such calls.

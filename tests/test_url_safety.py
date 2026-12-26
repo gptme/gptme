@@ -305,6 +305,9 @@ def test_request_allowlisted_validates_every_redirect_hop(monkeypatch):
         def raise_for_status(self):
             pass
 
+        def close(self):
+            pass
+
     def fake_request(method, url, timeout=None, allow_redirects=False):
         assert allow_redirects is False
         requested_urls.append(url)
@@ -341,6 +344,9 @@ def test_request_allowlisted_follows_allowed_redirects(monkeypatch):
             self.is_permanent_redirect = False
 
         def raise_for_status(self):
+            pass
+
+        def close(self):
             pass
 
     urls = ["https://a.example.com/start", "https://b.example.com/end"]
@@ -381,6 +387,9 @@ def test_request_allowlisted_preserves_cookies_across_hops(monkeypatch):
             self.url = url
             self.status_code = 302 if redirect_to else 200
             self.headers = {"Location": redirect_to} if redirect_to else {}
+
+        def close(self):
+            pass
 
     class FakeCookies:
         def __init__(self):
@@ -423,6 +432,9 @@ def test_request_allowlisted_tenth_hop_response_is_checked(monkeypatch):
             self.url = url
             self.status_code = 302 if redirect_to else 200
             self.headers = {"Location": redirect_to} if redirect_to else {}
+
+        def close(self):
+            pass
 
     class FakeSession:
         def request(self, method, url, timeout=None, allow_redirects=False):

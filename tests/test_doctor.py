@@ -46,7 +46,9 @@ from gptme.cli.doctor import (
 )
 from gptme.config import Config, MCPConfig, MCPServerConfig, ModelsConfig, UserConfig
 from gptme.credentials import STORED_CREDENTIALS_SOURCE
-from gptme.util.install import get_browser_install_command
+from gptme.util.install import (
+    get_browser_install_command,
+)
 
 
 def _details_blob(details: str | list[str] | None) -> str:

@@ -13,13 +13,36 @@ content, take screenshots, and interact with web pages.
 Backends
 --------
 
+Without a browser
+~~~~~~~~~~~~~~~~~
+
+Nothing to install. ``read_url`` fetches pages itself and turns them into
+text (PDFs also need the ``docs`` extra). Text that a page builds with JavaScript is not there, and there is no
+clicking or screenshots. The session's ``--allow-hosts`` rules apply to every
+redirect.
+
+``search`` uses the first of these that is set up: Perplexity
+(``PERPLEXITY_API_KEY`` or ``OPENROUTER_API_KEY``), a browser backend, then the
+web search of Anthropic, OpenAI or Gemini through ``ANTHROPIC_API_KEY``,
+``OPENAI_API_KEY`` or ``GEMINI_API_KEY``. That last way makes one call to the
+provider's small model, billed to that key, and returns its answer with the
+pages it cites.
+
 Playwright (recommended)
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
 Full browser automation with screenshots, ARIA snapshots, clicking, form
 filling, and scrolling.
 
-**Installation:**
+**Installation:** one command adds the ``browser`` extra, downloads the
+browser, installs the system libraries it needs on Linux (with ``sudo`` if
+they are missing), and starts the browser once to check that it works:
+
+.. code-block:: bash
+
+    gptme-util tools setup browser
+
+To do it by hand:
 
 .. code-block:: bash
 
