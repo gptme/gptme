@@ -478,3 +478,100 @@ def test_stop_reaps_subprocesses_in_parallel(tmp_path):
                 process.kill()
             process.wait(5)
         release.set()
+
+
+@pytest.mark.slow
+def test_server_stop_after_a_compaction_checkpoint(client, tmp_path):
+    from gptme.server.session_models import SessionManager
+
+    url = f"/api/v2/conversations/test-stop-checkpoint-{time.time_ns()}"
+    response = client.put(
+        url,
+        json={"prompt": "none", "messages": [{"role": "user", "content": "go"}]},
+    )
+    body = {"session_id": response.get_json()["session_id"]}
+    session = SessionManager.get_session(body["session_id"])
+    assert session is not None
+    session.generating = True
+    session.generating_branch = "main"
+    session.woken_at = time.time()
+    manager = LogManager.load(url.rsplit("/", 1)[1], lock=False)
+    release = threading.Event()
+    child = _add_child(tmp_path, "checkpoint-child", release, manager.logdir)
+    manager.append(
+        Message("user", "checkpoint", metadata={"compaction_checkpoint_view": "main"})
+    )
+    manager.write()
+    try:
+        assert client.post(f"{url}/interrupt", json=body).status_code == 200
+        assert _wait_for(lambda: child.status().status == "cancelled", 2)
+    finally:
+        release.set()
+
+
+@pytest.mark.slow
+def test_stop_waits_for_thread_child_process_escalation(tmp_path):
+    import subprocess
+
+    from gptme.tools.subagent.stop import stop_turn_subagents
+    from gptme.util.interrupt import stoppable_worker
+
+    manager = LogManager([], logdir=tmp_path / "parent", lock=False)
+    ready = tmp_path / "ready"
+    processes = []
+
+    def run():
+        try:
+            with stoppable_worker():
+                code = (
+                    "import subprocess, sys\n"
+                    "subprocess.run([sys.executable, '-c', "
+                    + repr(
+                        "import signal, time; from pathlib import Path; "
+                        "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                        f"Path({str(ready)!r}).touch(); time.sleep(60)"
+                    )
+                    + "])"
+                )
+                message = Message("assistant", f"```ipython\n{code}\n```")
+                list(execute_msg(message, manager.log))
+        except KeyboardInterrupt:
+            pass
+
+    # Keep the actual Popen handle so poll() also reaps a killed child.
+    real_popen = subprocess.Popen.__init__
+
+    def record(process, *args, **kwargs):
+        real_popen(process, *args, **kwargs)
+        if threading.current_thread() is worker:
+            processes.append(process)
+
+    from contextvars import copy_context
+    from unittest.mock import patch
+
+    context = copy_context()
+    worker = threading.Thread(target=lambda: context.run(run), daemon=True)
+    child_dir = tmp_path / "child"
+    child_dir.mkdir()
+    child = Subagent(
+        "escalate", "p", worker, child_dir, None, parent_logdir=manager.logdir
+    )
+    with _subagents_lock:
+        _subagents.append(child)
+    with patch.object(subprocess.Popen, "__init__", record):
+        worker.start()
+        try:
+            assert _wait_for(ready.exists, 5)
+            stop_turn_subagents(manager, 0)
+            assert processes
+            # SIGKILL has been sent; allow the kernel to schedule and reap it.
+            # This is shorter than the asynchronous SIGTERM grace period.
+            processes[0].wait(timeout=0.1)
+            with pytest.raises(ProcessLookupError):
+                os.kill(processes[0].pid, 0)
+        finally:
+            for process in processes:
+                if process.poll() is None:
+                    process.kill()
+                process.wait(5)
+            worker.join(5)

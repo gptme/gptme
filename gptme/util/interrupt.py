@@ -230,7 +230,7 @@ class ToolInterrupt:
                 continue
         stop_tracking(self._processes)
 
-    def interrupt(self) -> None:
+    def interrupt(self, *, wait: bool = False) -> None:
         with self._lock:
             if self._thread_id is None:
                 return
@@ -238,8 +238,13 @@ class ToolInterrupt:
             processes = set(self._processes)
         if os.name == "nt":  # kill_processes needs POSIX process groups
             return
-        # Unblocks a tool that waits for a process. Takes a moment, so not here.
-        threading.Thread(target=kill_processes, args=(processes,), daemon=True).start()
+        # A stopping headless parent must finish escalation before it exits.
+        if wait:
+            kill_processes(processes)
+        else:
+            threading.Thread(
+                target=kill_processes, args=(processes,), daemon=True
+            ).start()
 
 
 # Chat loops on worker threads whose running tool another thread may stop
@@ -285,7 +290,7 @@ def stop_worker_tool(thread: threading.Thread) -> None:
     if worker is None or worker[1].is_set():
         return
     worker[1].set()
-    worker[0].interrupt()
+    worker[0].interrupt(wait=True)
 
 
 _real_sleep = time.sleep

@@ -23,7 +23,9 @@ def last_prompt_at(messages: Iterable[Message]) -> float:
         metadata = msg.metadata or {}
         # Neither starts a turn: a hook wrote the one, the other joined midway.
         if msg.role == "user" and not (
-            metadata.get("harness_nudge") or metadata.get("steer")
+            metadata.get("harness_nudge")
+            or metadata.get("steer")
+            or "compaction_checkpoint_view" in metadata
         ):
             return msg.timestamp.timestamp()
     return 0.0
