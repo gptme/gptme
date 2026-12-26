@@ -65,16 +65,6 @@ HEAVY_THIRD_PARTY = (
 # (all extras) and 3.15.
 # Ratchet: the test also fails when an entry is no longer loaded, so remove it.
 BUDGET: dict[str, tuple[str, ...]] = {
-    "gptme": (
-        "gptme.llm",
-        "gptme.tools",
-        "gptme.config",
-        "gptme.server",
-        "tomlkit",
-        "yaml",
-        "rich",
-        "pygments",
-    ),
     "gptme-acp": (
         "gptme.llm",
         "gptme.tools",
