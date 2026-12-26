@@ -1,3 +1,4 @@
+import type { ProjectPermission } from '@/components/settings/ProjectPermissions';
 import { type CreateAgentResponse, type CreateAgentRequest } from '@/components/CreateAgentDialog';
 import type {
   ActiveSession,
@@ -3564,6 +3565,34 @@ export class ApiClient {
         signal: this.controller?.signal,
       }
     );
+  }
+
+  /** Keep "don't ask again" for a waiting call. It still has to be confirmed. */
+  async rememberPermission(conversationId: string, toolId: string, label: string): Promise<void> {
+    await this.fetchJson(
+      `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(conversationId)}/project-permissions`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ tool_id: toolId, label }),
+        signal: this.controller?.signal,
+      }
+    );
+  }
+
+  async getProjectPermissions(): Promise<ProjectPermission[]> {
+    const { projects } = await this.fetchJson<{ projects: ProjectPermission[] }>(
+      `${this.baseUrl}/api/v2/project-permissions`,
+      { signal: this.controller?.signal }
+    );
+    return projects;
+  }
+
+  async removeProjectPermission(project: string, rule: string[] | null): Promise<void> {
+    await this.fetchJson(`${this.baseUrl}/api/v2/project-permissions`, {
+      method: 'DELETE',
+      body: JSON.stringify({ project, rule }),
+      signal: this.controller?.signal,
+    });
   }
 
   async patchConversationMetadata(

@@ -182,6 +182,20 @@ def remember(root: Path, offer: Offer) -> None:
     _save(root, Permissions(old.rules | set(offer.rules), old.edits or offer.edits))
 
 
+def load_all() -> list[tuple[Path, Permissions]]:
+    """Every project that is still there and has something allowed."""
+    found = []
+    for file in _store_path(Path.cwd()).parent.glob("*.json"):
+        try:
+            root = Path(json.loads(file.read_text(encoding="utf-8"))["project"]["path"])
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            continue
+        permissions = load(root)
+        if _store_path(root) == file and permissions != Permissions():
+            found.append((root, permissions))
+    return sorted(found, key=lambda entry: str(entry[0]))
+
+
 def describe(permissions: Permissions) -> list[tuple[Rule | None, str]]:
     """The list to show, in a stable order. ``None`` stands for file changes."""
     entries: list[tuple[Rule | None, str]] = [

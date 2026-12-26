@@ -96,6 +96,8 @@ export interface ToolUse {
   editable?: boolean;
   // Why the guardrail warns about this call, in words for the user
   guardrail_warning?: string | null;
+  // What "Don't ask again" would cover, e.g. `pytest`; absent if it isn't offered
+  remember?: string;
 }
 
 export interface ConversationSummary {
