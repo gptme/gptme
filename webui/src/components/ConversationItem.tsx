@@ -25,7 +25,7 @@ import {
   ContextMenuTrigger,
 } from '@/components/ui/context-menu';
 import { getRelativeTimeString } from '@/utils/time';
-import { computeConversationCost, formatCost, formatTokens } from '@/utils/conversationCost';
+import { computeStoredConversationCost, formatCost, formatTokens } from '@/utils/conversationCost';
 import { displayNameFromId } from '@/utils/conversationId';
 import { demoConversations } from '@/democonversations';
 import type { ConversationSummary } from '@/types/conversation';
@@ -277,7 +277,7 @@ const ConversationItemInner: FC<ConversationItemProps> = ({
                       (entry?.serverId ?? null) === (conv.serverId ?? null) ? entry : undefined;
                     const isLoaded = (storeConv?.data?.log?.length ?? 0) > 0;
                     if (isLoaded) {
-                      const cost = computeConversationCost(storeConv!.data!.log);
+                      const cost = computeStoredConversationCost(storeConv!);
                       if (cost.hasData) return null;
                     }
                     const summaryTokens =
@@ -329,7 +329,7 @@ const ConversationItemInner: FC<ConversationItemProps> = ({
                       (entry?.serverId ?? null) === (conv.serverId ?? null) ? entry : undefined;
                     const isLoaded = (storeConv?.data?.log?.length ?? 0) > 0;
                     if (!isLoaded) return null;
-                    const cost = computeConversationCost(storeConv!.data!.log);
+                    const cost = computeStoredConversationCost(storeConv!);
                     if (!cost.hasData) return null;
                     return (
                       <Tooltip>
