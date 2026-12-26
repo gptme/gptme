@@ -2,8 +2,7 @@ import type { FC } from 'react';
 import { use$ } from '@legendapp/state/react';
 import { Coins } from 'lucide-react';
 import { conversations$ } from '@/stores/conversations';
-import { computeConversationCost, formatCost, formatTokens } from '@/utils/conversationCost';
-import type { Message } from '@/types/conversation';
+import { computeStoredConversationCost, formatCost, formatTokens } from '@/utils/conversationCost';
 
 interface SessionCostSummaryProps {
   conversationId: string;
@@ -18,12 +17,12 @@ interface SessionCostSummaryProps {
  * demo conversations).
  */
 export const SessionCostSummary: FC<SessionCostSummaryProps> = ({ conversationId }) => {
-  const messages = use$(
-    () => (conversations$.get(conversationId)?.data.log.get() as Message[] | undefined) ?? []
-  );
-
-  const summary = computeConversationCost(messages);
-  if (!summary.hasData) return null;
+  const summary = use$(() => {
+    const conv = conversations$.get(conversationId);
+    const data = conv?.data.get();
+    return data && computeStoredConversationCost({ data, logOffset: conv.logOffset.get() });
+  });
+  if (!summary?.hasData) return null;
 
   return (
     <div className="rounded-lg border bg-muted/30 p-3 text-sm">
