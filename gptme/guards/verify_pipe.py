@@ -294,7 +294,8 @@ def _may_mask_known_check(command: str) -> bool:
             if pipefail is None or start < pipefail.end():
                 return _could_be_relevant(text if reordered else text[start:])
             # With pipefail the check stops a pure `&&` chain, with `set -e` all.
-            if "e" in pipefail["flags"]:
+            flags = pipefail["flags"].split()
+            if "errexit" in flags or any(w[0] == "-" and "e" in w for w in flags):
                 return False
             chain = re.compile(r"[;\n]|\|\||(?<![&<>|])&(?![&>])").search(text, start)
             return chain is not None and _could_be_relevant(text[chain.end() :])
