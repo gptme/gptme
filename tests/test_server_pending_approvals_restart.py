@@ -394,6 +394,21 @@ def test_a_terminal_that_went_on_leaves_no_card_after_a_restart(client):
     assert _connect(client, conversation_id)["pending_tools"] == []
 
 
+@pytest.mark.parametrize("broken", ["{", '{"calls": [{}]}'])
+def test_looking_at_a_broken_record_does_not_warn(client, caplog, broken):
+    """The task list looks every few seconds; the restore warns, and only once."""
+    from gptme.server.pending_approvals import _record_path, has_saved_approvals
+
+    conversation_id = _waiting(client)
+    _restart(conversation_id)
+    _record_path(conversation_id).write_text(broken)
+    caplog.clear()
+    assert not has_saved_approvals(conversation_id)
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+    assert _connect(client, conversation_id)["pending_tools"] == []
+    assert "Could not restore" in caplog.text
+
+
 def test_a_terminal_that_only_looked_leaves_the_cards(client):
     conversation_id = _waiting(client)
     _restart(conversation_id)

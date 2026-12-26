@@ -297,3 +297,20 @@ it('keeps the list up to date while the user looks at it', async () => {
   await new Promise((resolve) => setTimeout(resolve, 3300));
   expect(requests.length).toBe(3);
 }, 15000);
+
+it('loads a stale list once when the user opens it', async () => {
+  const { client, wrapper } = setup();
+  client.setDefaultOptions({ queries: { retry: false, staleTime: 0 } });
+  renderHook(() => useTasksQuery(true), { wrapper });
+  await waitFor(() => expect(requests.length).toBe(1));
+  await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+  expect(requests.length).toBe(1);
+
+  act(() => requests[0].respond({ tasks: [task('cached')] }));
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  // A second view mounts over the cached, stale list
+  renderHook(() => useTasksQuery(true), { wrapper });
+  await waitFor(() => expect(requests.length).toBe(2));
+  await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+  expect(requests.length).toBe(2);
+});

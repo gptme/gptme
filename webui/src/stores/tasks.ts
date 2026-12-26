@@ -41,9 +41,11 @@ export function useTasksQuery(live = false) {
     enabled: isConnected && !isDemoMode(),
     refetchInterval: (query) => (live && query.state.data ? 3000 : false),
   });
-  // After useQuery: only a query that is already in use is loaded again
+  // After useQuery: only a query that is already in use is loaded again, and a
+  // load that the mount has just started is enough
   useEffect(() => {
-    if (live) void queryClient.invalidateQueries({ queryKey: tasksKey(owner) });
+    if (live)
+      void queryClient.invalidateQueries({ queryKey: tasksKey(owner) }, { cancelRefetch: false });
   }, [live, owner, queryClient]);
   return query;
 }

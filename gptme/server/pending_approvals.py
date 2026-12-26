@@ -15,7 +15,8 @@ A restored call always needs its own click. The saved session policy, risk
 approval and a sibling's approval do not cover it, so a reconnect never starts
 a command by itself.
 
-Every function here expects the caller to hold ``conversation_lock``.
+Every function here expects the caller to hold ``conversation_lock``, except
+``has_saved_approvals``.
 """
 
 from __future__ import annotations
@@ -171,9 +172,13 @@ def has_saved_approvals(conversation_id: str) -> bool:
 
     A record can outlive its calls, e.g. when a terminal answered them, so the
     log decides as it does for a restore. This only looks and changes nothing.
+
+    Needs no lock: the record is replaced in one piece, and the task list, which
+    asks every few seconds, must not wait for a busy conversation. For the same
+    reason a broken record is no warning here; the restore gives it once.
     """
     return _record_path(conversation_id).is_file() and bool(
-        _read_record(conversation_id, _recorded_reply)
+        _read_record(conversation_id, _recorded_reply, log_level=logging.DEBUG)
     )
 
 
@@ -330,7 +335,10 @@ def _restore_call(
 
 
 def _read_record(
-    conversation_id: str, read: Callable[[dict, list[Message]], T | None]
+    conversation_id: str,
+    read: Callable[[dict, list[Message]], T | None],
+    *,
+    log_level: int = logging.WARNING,
 ) -> list[T]:
     """What ``read`` makes of each recorded call and its log, without broken ones."""
     # Losing an approval is what happened before; losing the stream is worse.
@@ -341,8 +349,11 @@ def _read_record(
             ]
         )
     except Exception:
-        logger.warning(
-            "Could not restore pending approvals of %s", conversation_id, exc_info=True
+        logger.log(
+            log_level,
+            "Could not restore pending approvals of %s",
+            conversation_id,
+            exc_info=True,
         )
         records = []
     logs: dict[str, list[Message]] = {}
@@ -357,7 +368,8 @@ def _read_record(
             if (result := read(record, logs[branch])) is not None:
                 found.append(result)
         except Exception:
-            logger.warning(
+            logger.log(
+                log_level,
                 "Could not restore a pending approval of %s",
                 conversation_id,
                 exc_info=True,
