@@ -66,7 +66,7 @@ class ModelNameMapper:
         if base_model.startswith("openai/"):
             return "gpt-5"
         if "gemini" in base_model or base_model.startswith("google/"):
-            return "google/gemini-3-pro-preview"
+            return "gemini/gemini-4-neon"  # LiteLLM has no "google/" provider
         return ModelNameMapper.to_dspy_format(base_model)
 
 
