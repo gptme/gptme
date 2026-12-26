@@ -17,6 +17,12 @@ from gptme.prompt_queue import (
     drain_prompt_queue,
     get_prompt_queue_path,
 )
+from gptme.tools.chats import _search_codex_session
+from gptme.tools.subagent.control import (
+    CONTROL_FILENAME,
+    discard_control_ops,
+    drain_control_ops,
+)
 from gptme.util.context_savings import (
     CONTEXT_SAVINGS_FILENAME,
     summarize_context_savings,
@@ -123,3 +129,50 @@ def test_summarize_context_savings(tmp_path, sep):
     assert summary.entries == 1
     assert summary.total_saved_tokens == 42
     assert summary.saved_tokens_by_source == {f"shell{sep}tool": 42}
+
+
+@separators
+def test_search_codex_session(tmp_path, sep):
+    path = _write(
+        tmp_path / "codex.jsonl",
+        _row(
+            type="response_item",
+            payload={
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": f"needle a{sep}b"}],
+            },
+        ),
+    )
+
+    hits = _search_codex_session(path, "needle")
+
+    assert [h["content"] for h in hits] == [f"needle a{sep}b"]
+
+
+@separators
+def test_knowledge_load_entries(tmp_path, monkeypatch, sep):
+    from gptme import knowledge
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    entry = knowledge.knowledge_save("problem", "resolution")
+    entry["problem"] = f"a{sep}b"
+    _write(knowledge._entries_file(), _row(**entry))
+
+    assert [e["problem"] for e in knowledge._load_entries()] == [f"a{sep}b"]
+
+
+@separators
+def test_drain_control_ops(tmp_path, sep):
+    _write(tmp_path / CONTROL_FILENAME, _row(op="message", text=f"a{sep}b"))
+
+    assert drain_control_ops(tmp_path) == [{"op": "message", "text": f"a{sep}b"}]
+
+
+@separators
+def test_discard_control_ops_keeps_other_row(tmp_path, sep):
+    keep = _row(op="message", text=f"a{sep}b")
+    path = _write(tmp_path / CONTROL_FILENAME, _row(op="cancel"), keep)
+
+    assert discard_control_ops(tmp_path, "cancel") == 1
+    assert path.read_text(encoding="utf-8") == f"{keep}\n"
