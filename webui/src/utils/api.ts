@@ -1248,7 +1248,7 @@ export class ApiClient {
     this.ungreetedStreams.set(conversationId, seen);
     if (seen.held) return;
     try {
-      const response = await this.fetchWithTimeout(`${this.baseUrl}/api/v2`, {}, 3000);
+      const response = await this.fetchWithTimeout(`${this.baseUrl}/api/v2`, {}, 3000, 0);
       // Greeted, refused or closed while we asked: the entry is gone.
       if (!response.ok || this.ungreetedStreams.get(conversationId) !== seen) return;
       seen.held = true;

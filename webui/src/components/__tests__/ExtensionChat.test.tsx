@@ -1019,6 +1019,28 @@ describe('first use', () => {
     expect(screen.getByText('hello')).toBeInTheDocument();
   });
 
+  it.each([undefined, null])(
+    'keeps polling after a missing worker response (%s)',
+    async (missing) => {
+      render(<ExtensionChat />);
+      await screen.findByText('● Connected');
+      const originalSend = chrome.runtime.sendMessage;
+      Object.assign(chrome.runtime, {
+        sendMessage: async (msg: Record<string, unknown>) =>
+          msg.type === 'PING' ? missing : originalSend(msg),
+      });
+
+      await act(async () => jest.advanceTimersByTimeAsync(3000));
+      expect(screen.getByText('● Connected')).toBeInTheDocument();
+      await act(async () => jest.advanceTimersByTimeAsync(3000));
+      expect(screen.getByText(/Server offline/)).toBeInTheDocument();
+
+      Object.assign(chrome.runtime, { sendMessage: originalSend });
+      await act(async () => jest.advanceTimersByTimeAsync(3000));
+      expect(screen.getByText('● Connected')).toBeInTheDocument();
+    }
+  );
+
   it.each([0, 3000])('does not add up missed answers around a turn of %d ms', async (length) => {
     render(<ExtensionChat />);
     expect(await screen.findByText('● Connected')).toBeInTheDocument();

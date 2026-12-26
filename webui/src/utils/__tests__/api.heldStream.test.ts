@@ -96,6 +96,33 @@ describe('a stream whose greeting never comes', () => {
     client.dispose();
   });
 
+  it('does not retry a timed-out probe and blame a proxy on a late answer', async () => {
+    const { client, callbacks } = await setup(answers);
+    const fetch = global.fetch as jest.Mock;
+    fetch.mockImplementationOnce(
+      (_url: string, { signal }: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          signal!.addEventListener('abort', () => reject(signal!.reason));
+        })
+    );
+    await wait(5000); // First silent stream: start the normal-request probe.
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await wait(3000); // The probe's own deadline, not another stream timeout.
+    await wait(500); // Previously started a retry that would answer successfully.
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(callbacks.onConnectionState).not.toHaveBeenCalledWith(
+      expect.objectContaining({ message: held })
+    );
+
+    // A later stream timeout may make its own fresh, promptly answered probe.
+    await wait(6500);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(callbacks.onConnectionState).toHaveBeenLastCalledWith(
+      expect.objectContaining({ status: 'reconnecting', attempt: 2, message: held })
+    );
+    client.dispose();
+  });
+
   it('does not blame a proxy once the greeting came while it asked', async () => {
     let answer!: (value: unknown) => void;
     const { client, callbacks } = await setup(() => new Promise((r) => (answer = r)));

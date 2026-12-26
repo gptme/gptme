@@ -933,7 +933,7 @@ export default function ExtensionChat() {
       if (run !== missesRun) misses = 0;
       missesRun = run;
       const ok = await sendToBg({ type: 'PING' }).then(
-        (resp) => Boolean(resp.ok),
+        (resp) => Boolean(resp?.ok),
         () => false
       );
       asking = false;
