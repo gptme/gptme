@@ -355,6 +355,7 @@ export function createDemoApiClient(baseUrl: string = DEMO_BASE_URL): IApiClient
       }
       return results;
     },
+    searchMessages: async () => ({ hits: [], next_cursor: null }),
     getConversationsPaginated: async () => ({
       conversations: [
         DEMO_CONV_SUMMARY,

@@ -1927,7 +1927,7 @@ export function useConversation(conversationId: string, serverId?: string) {
     setRetryNonce((n) => n + 1);
   }, [conversationId]);
 
-  const loadOlderMessages = async () => {
+  const loadOlderMessages = async (downTo?: number) => {
     const conv$ = conversations$.get(conversationId);
     if (!conv$) return;
     const logOffset = conv$.logOffset.peek();
@@ -1938,7 +1938,7 @@ export function useConversation(conversationId: string, serverId?: string) {
     const revision = conv$.logRevision.peek();
     try {
       const data = await api.getConversation(conversationId, {
-        limit: 50,
+        limit: Math.max(50, logOffset - (downTo ?? logOffset)),
         before: logOffset,
       });
       // A reconnect resync or edit replaced the window while this page was in
@@ -1984,5 +1984,6 @@ export function useConversation(conversationId: string, serverId?: string) {
     interruptGeneration,
     isLoadingOlderMessages,
     loadOlderMessages,
+    loadNewerMessages: () => api.resyncLogAfterReconnect(conversationId),
   };
 }

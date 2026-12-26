@@ -10,7 +10,7 @@ import { StrictMode } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { observable } from '@legendapp/state';
 import type { Message } from '@/types/conversation';
-import type { ExecutingTool, PendingElicitation } from '@/stores/conversations';
+import { makeConversationState } from '@/test-utils/conversationContentState';
 import {
   rightSidebarActiveTab$,
   rightSidebarVisible$,
@@ -109,47 +109,6 @@ const secondaryLastConnectionResult$ = observable<null | {
 }>(null);
 const secondaryCheckConnection = jest.fn().mockResolvedValue(true);
 
-// Minimal ConversationState observable for the component to reach the banner
-function makeConversationState() {
-  return observable({
-    loadError: null as string | null,
-    data: {
-      log: [] as Message[],
-      logdir: 'demo/test',
-      name: 'Test',
-      id: 'demo/test',
-      logfile: 'demo/test',
-      branches: {},
-      workspace: '/demo',
-      agent: {},
-    },
-    connectionStatus: 'connected',
-    reconnectAttempt: null,
-    reconnectMaxAttempts: null,
-    reconnectRetryInMs: null,
-    reconnectRetryStartedAt: null,
-    connectionError: null as string | null,
-    hasMoreBefore: false,
-    isConnected: true,
-    isGenerating: false,
-    pendingTool: null,
-    pendingElicitation: null as PendingElicitation | null,
-    executingTool: null as ExecutingTool | null,
-    lastCompletedTool: null,
-    showInitialSystem: false,
-    chatConfig: null,
-    needsInitialStep: false,
-    currentBranch: 'main',
-    logRevision: 0,
-    logOffset: 0,
-    isWindowHydrated: true,
-    lastMessage: undefined,
-    maxTokens: undefined,
-    temperature: undefined,
-    topP: undefined,
-  });
-}
-
 const mockConversation$ = makeConversationState();
 // Per-conversationId overrides, so a test can put one split pane in an error view.
 const mockConversationOverrides: Record<string, ReturnType<typeof makeConversationState>> = {};
@@ -178,11 +137,13 @@ jest.mock('@/utils/connectionConfig', () => ({
   isDemoMode: () => mockIsDemoMode(),
 }));
 
+const mockLocation: { key: string; state?: unknown } = { key: 'initial' };
 jest.mock('react-router-dom', () => {
   const actual = jest.requireActual('react-router-dom');
   return {
     ...actual,
     useNavigate: () => mockNavigate,
+    useLocation: () => mockLocation,
     useSearchParams: () => [new URLSearchParams(), jest.fn()],
   };
 });
@@ -276,6 +237,7 @@ jest.mock('@/hooks/useConversation', () => ({
     interruptGeneration: jest.fn(),
     isLoadingOlderMessages: false,
     loadOlderMessages: jest.fn(),
+    loadNewerMessages: jest.fn(),
   }),
 }));
 
@@ -1248,6 +1210,41 @@ describe('virtual message list', () => {
 
     expect(document.querySelectorAll('[data-index]')).toHaveLength(2);
     expect(document.querySelectorAll('[data-message-index]')).toHaveLength(2);
+  });
+
+  it('reveals the inline tool call containing a text-search hit', async () => {
+    jest.useFakeTimers();
+    mockStepRoles = new Map([
+      [1, { type: 'group-start', groupId: 1, count: 1, tools: ['shell'] }],
+      [2, { type: 'tool-result', groupId: 1 }],
+      [3, { type: 'response' }],
+    ]);
+    mockConversation$.data.log.set([
+      message('user', 'Find the light'),
+      message('assistant', '@shell(light): {"command":"echo lantern"}'),
+      { ...message('system', 'lantern'), call_id: 'light', metadata: { tool: 'shell' } },
+      message('assistant', 'Done'),
+    ]);
+    mockLocation.state = {
+      openAt: {
+        id: 'tool-hit',
+        conversationId: 'demo/test',
+        messageIndex: 1,
+        query: 'lantern',
+      },
+    };
+    try {
+      renderComponent();
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(100);
+      });
+      const target = document.querySelector('[data-message-index="1"]');
+      expect(target).toHaveTextContent('echo lantern');
+      expect(target?.querySelector('[data-testid="chat-message"]')).not.toBeNull();
+    } finally {
+      delete mockLocation.state;
+      jest.useRealTimers();
+    }
   });
 
   it('retries search highlighting until a virtual row mounts', () => {

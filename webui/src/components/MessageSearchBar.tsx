@@ -13,6 +13,7 @@ interface Props {
   onNext: () => void;
   onPrev: () => void;
   onClose: () => void;
+  autoFocus?: boolean;
 }
 
 export const MessageSearchBar: FC<Props> = ({
@@ -23,11 +24,14 @@ export const MessageSearchBar: FC<Props> = ({
   onNext,
   onPrev,
   onClose,
+  autoFocus = true,
 }) => {
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    inputRef.current?.focus();
+    if (autoFocus) inputRef.current?.focus();
+    // Only when the bar appears.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {

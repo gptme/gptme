@@ -7,6 +7,7 @@ import type { ConversationSummary } from '@/types/conversation';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { MemoryRouter } from 'react-router-dom';
 import { conversations$ } from '@/stores/conversations';
+import * as textSearch from '@/hooks/useTextSearch';
 
 // Mock the ApiContext
 const mockDeleteConversation = jest.fn().mockResolvedValue(undefined);
@@ -365,6 +366,47 @@ describe('ConversationList', () => {
     expect(screen.queryByText(END_MESSAGE)).not.toBeInTheDocument();
     fireEvent.click(screen.getByLabelText('Show all conversations'));
     expect(screen.getByText(END_MESSAGE)).toBeInTheDocument();
+  });
+
+  it('does not search the messages while only starred ones are shown', () => {
+    const search = jest.spyOn(textSearch, 'useTextSearch');
+    renderWithProviders(<ConversationList {...defaultProps} />, { initialSearch: 'boiler' });
+    expect(search).toHaveBeenLastCalledWith('boiler');
+    fireEvent.click(screen.getByLabelText('Show starred only'));
+    expect(search).toHaveBeenLastCalledWith('');
+    search.mockRestore();
+  });
+
+  it('lists a conversation once when its title and a message both match', () => {
+    const conv = createConversation({ id: 'boiler', name: 'Boiler manual' });
+    const search = jest.spyOn(textSearch, 'useTextSearch').mockReturnValue({
+      query: 'boiler',
+      hits: [
+        {
+          id: 'boiler',
+          name: 'Boiler manual',
+          modified: conv.modified,
+          message_index: 1,
+          role: 'user',
+          before: 'The ',
+          match: 'boiler',
+          after: ' is broken',
+        },
+      ],
+      isSearching: false,
+      hasOlder: false,
+      searchOlder: jest.fn(),
+    });
+    try {
+      renderWithProviders(<ConversationList {...defaultProps} conversations={[conv]} />, {
+        initialSearch: 'boiler',
+      });
+      expect(screen.queryAllByTestId('conversation-title')).toHaveLength(0);
+      expect(screen.getAllByText(/Boiler manual/)).toHaveLength(1);
+      expect(screen.getByText('boiler').tagName).toBe('MARK');
+    } finally {
+      search.mockRestore();
+    }
   });
 
   it('hides end-of-list message while more pages exist', () => {

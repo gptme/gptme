@@ -20,7 +20,10 @@ import {
   Download,
   Clipboard,
 } from 'lucide-react';
+import { FOUND_IN_TEXT, SEARCH_OLDER, TextHitLines, withoutTextHits } from './TextSearchResults';
 import { useApi } from '@/contexts/ApiContext';
+import { useTextSearch } from '@/hooks/useTextSearch';
+import { openHit } from '@/utils/openAtMessage';
 import type { ConversationSummary } from '@/types/conversation';
 import { use$ } from '@legendapp/state/react';
 import { conversations$, selectedConversation$ } from '@/stores/conversations';
@@ -57,7 +60,10 @@ interface CopyTrajectoryOptions {
 export function CommandPalette() {
   const [open, setOpenState] = useState(false);
   const [search, setSearch] = useState('');
-  const [conversationResults, setConversationResults] = useState<ConversationSummary[]>([]);
+  const [conversationSearch, setConversationSearch] = useState<{
+    query: string;
+    results: ConversationSummary[];
+  }>({ query: '', results: [] });
   const [isSearching, setIsSearching] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
@@ -117,11 +123,16 @@ export function CommandPalette() {
     return () => document.removeEventListener('keydown', down);
   }, [navigate, setOpen]);
 
+  const textSearch = useTextSearch(open ? search : '');
+  const currentConversationResults =
+    conversationSearch.query === search ? conversationSearch.results : [];
+  const titleResults = withoutTextHits(currentConversationResults, textSearch);
+
   // Reset search when closing
   useEffect(() => {
     if (!open) {
       setSearch('');
-      setConversationResults([]);
+      setConversationSearch({ query: '', results: [] });
       setIsSearching(false);
     }
   }, [open]);
@@ -133,7 +144,7 @@ export function CommandPalette() {
     }
 
     if (!search || search.length < 2) {
-      setConversationResults([]);
+      setConversationSearch({ query: '', results: [] });
       setIsSearching(false);
       return;
     }
@@ -145,11 +156,11 @@ export function CommandPalette() {
       try {
         const results = await api.searchConversations(currentSearch, 10);
         if (!cancelled) {
-          setConversationResults(results);
+          setConversationSearch({ query: currentSearch, results });
         }
       } catch {
         if (!cancelled) {
-          setConversationResults([]);
+          setConversationSearch({ query: currentSearch, results: [] });
         }
       } finally {
         if (!cancelled) {
@@ -429,20 +440,24 @@ export function CommandPalette() {
   }, []);
 
   return (
-    <CommandDialog open={open} onOpenChange={setOpen}>
+    // The lists below are already filtered. A second filter here would drop the
+    // conversations that the server found by their text.
+    <CommandDialog open={open} onOpenChange={setOpen} shouldFilter={false}>
       <CommandInput
         placeholder="Type a command or search conversations..."
         value={search}
         onValueChange={setSearch}
       />
       <CommandList>
-        <CommandEmpty>{isSearching ? 'Searching...' : 'No results found.'}</CommandEmpty>
+        <CommandEmpty>
+          {isSearching || textSearch.isSearching ? 'Searching...' : 'No results found.'}
+        </CommandEmpty>
 
         {/* Conversation search results */}
-        {conversationResults.length > 0 && (
+        {titleResults.length > 0 && (
           <>
             <CommandGroup heading="Conversations">
-              {conversationResults.map((conv) => (
+              {titleResults.map((conv) => (
                 <CommandItem
                   key={`conv-${conv.id}`}
                   value={`conv-${conv.id} ${conv.name}`}
@@ -460,6 +475,36 @@ export function CommandPalette() {
                   </div>
                 </CommandItem>
               ))}
+            </CommandGroup>
+            {groupedActions.length > 0 && <CommandSeparator />}
+          </>
+        )}
+
+        {(textSearch.hits.length > 0 || textSearch.hasOlder) && (
+          <>
+            <CommandGroup heading={FOUND_IN_TEXT}>
+              {textSearch.hits.map((hit) => (
+                <CommandItem
+                  key={`text-${hit.id}`}
+                  value={`text-${hit.id}`}
+                  onSelect={() => {
+                    openHit(navigate, hit, textSearch.query);
+                    setOpen(false);
+                  }}
+                >
+                  <MessageSquare className="mr-2 h-4 w-4" />
+                  <TextHitLines hit={hit} />
+                </CommandItem>
+              ))}
+              {textSearch.hasOlder && (
+                <CommandItem
+                  value="text-search-older"
+                  disabled={textSearch.isSearching}
+                  onSelect={textSearch.searchOlder}
+                >
+                  {textSearch.isSearching ? 'Searching...' : SEARCH_OLDER}
+                </CommandItem>
+              )}
             </CommandGroup>
             {groupedActions.length > 0 && <CommandSeparator />}
           </>

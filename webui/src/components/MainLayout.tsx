@@ -241,7 +241,8 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
       return;
     const params = new URLSearchParams(location.search);
     params.set('server', currentConversation.serverId);
-    navigate(`${location.pathname}?${params}`, { replace: true });
+    // Keep the state: it can say at which message to open the conversation.
+    navigate(`${location.pathname}?${params}`, { replace: true, state: location.state });
   }, [
     conversationId,
     isLoading,
@@ -255,6 +256,7 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     splitParam,
     location.pathname,
     location.search,
+    location.state,
     navigate,
   ]);
 
