@@ -47,6 +47,8 @@ function announceTool({ tooluse }: NonNullable<ConversationState['pendingTool']>
   Object.entries(others).forEach(([key, value]) => add(value, `${key}: `));
   return [
     `Run ${tooluse.tool}?`,
+    // The scope or destination the card shows above the arguments. Never cut.
+    tooluse.confirmation_header && escapeInvisibleChars(tooluse.confirmation_header.trim(), true),
     tooluse.guardrail_warning && `Warning: ${tooluse.guardrail_warning}`,
     ...spoken,
     'Press Enter to execute, or Shift+Tab for the other choices.',
@@ -80,11 +82,16 @@ export const ChatAnnouncer: FC<{ conversation$: Observable<ConversationState> | 
   // A reconnect delivers the same pending tool again as a new object: go by the ids.
   const toolId = pendingTool?.id;
   const questionId = question?.id;
+  // The request already spoken: `running` can change while it still waits.
+  const spokenFor = useRef<string | null>(null);
   useEffect(() => {
+    const request = pendingTool ? `tool ${toolId}` : question ? `question ${questionId}` : null;
+    const isNew = request !== spokenFor.current;
+    spokenFor.current = request;
     if (pendingTool) {
-      announce(announceTool(pendingTool));
+      if (isNew) announce(announceTool(pendingTool));
     } else if (question) {
-      announce(`Question: ${question.prompt}`);
+      if (isNew) announce(`Question: ${question.prompt}`);
     } else if (running) {
       // Emptied, so that the same answer twice in a row is announced twice.
       setText('');

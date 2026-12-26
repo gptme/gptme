@@ -122,3 +122,28 @@ it('announces a second approval that reads the same as the first', () => {
   expect(region().textContent).not.toBe(first);
   expect(region().textContent!.replace('\u200b', '')).toBe(first);
 });
+
+it('says a waiting approval once, also when generation starts or stops meanwhile', () => {
+  generating(true);
+  act(() => setPendingTool(id, 'tool-1', { tool: 'shell', args: [], content: 'ls' }));
+  const first = region().textContent;
+  expect(first).toContain('Run shell? ls');
+  generating(false);
+  expect(region().textContent).toBe(first);
+  generating(true);
+  expect(region().textContent).toBe(first);
+});
+
+it('says the header the card shows above the arguments', () => {
+  act(() =>
+    setPendingTool(id, 'tool-1', {
+      tool: 'memory',
+      args: [],
+      content: 'Likes tea',
+      confirmation_header: 'Memory scope: user — /home/user/memory/preference.md',
+    })
+  );
+  expect(region()).toHaveTextContent(
+    'Run memory? Memory scope: user — /home/user/memory/preference.md Likes tea Press Enter'
+  );
+});
