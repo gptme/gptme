@@ -582,7 +582,11 @@ def show_token():
 
 
 @main.command("pair")
-def pair_device():
+@click.option(
+    "--host", default="127.0.0.1", show_default=True, help="Address of the server"
+)
+@click.option("--port", default=5700, show_default=True, help="Port of the server")
+def pair_device(host: str, port: int):
     """Show a code that pairs one more device (valid five minutes, used once).
 
     The device keeps working after the server restarts, until you remove it
@@ -594,9 +598,12 @@ def pair_device():
         code, ttl = devices.create_pairing_code()
     except OSError as e:
         raise click.ClickException(str(e)) from e
-    click.echo(f"Pairing code: {devices.format_code(code)}")
+    if ":" in host:
+        host = f"[{host}]"
+    shown = devices.format_code(code)
+    click.echo(f"Pairing code: {shown}")
+    click.echo(f"Or open:      http://{host}:{port}/#pair={shown}")
     click.echo(f"Valid for {ttl // 60} minutes and for one device.")
-    click.echo("Enter it in the app, the extension or the web UI under Servers.")
 
 
 @main.group("devices", invoke_without_command=True)

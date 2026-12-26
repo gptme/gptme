@@ -253,6 +253,56 @@ function getExchangeUrl(): string {
 }
 
 /**
+ * Trade a pairing code (`#pair=CODE`, from `gptme-server pair` or a QR code) for
+ * a key that belongs to this device alone. The key outlives server restarts; the
+ * code is single-use and worthless afterwards, so a link left in history is safe.
+ */
+async function pairWithCode(code: string, hash?: string): Promise<ConnectionConfig> {
+  const params = new URLSearchParams(hash || '');
+  const explicitBaseUrl = params.get('baseUrl');
+  let baseUrl =
+    sameOriginServer$.peek() ??
+    (!isTauriEnvironment() ? getBundledServerUrl() : null) ??
+    getActiveServer()?.baseUrl ??
+    getEnvVar('VITE_GPTME_API_URL') ??
+    DEFAULT_API_URL;
+  if (explicitBaseUrl && explicitBaseUrl !== baseUrl) {
+    // Same rule as a link that names a server: ask unless it is already added.
+    const approved = findServerByUrl(explicitBaseUrl)
+      ? explicitBaseUrl
+      : confirmUnregisteredBaseUrl(explicitBaseUrl);
+    if (!approved) {
+      return keepCurrentServer();
+    }
+    baseUrl = approved;
+  }
+  baseUrl = trimTrailingSlash(baseUrl);
+
+  let response: Response;
+  try {
+    response = await fetch(`${baseUrl}/api/v2/auth/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code, name: 'This browser' }),
+    });
+  } catch {
+    throw new Error(`Cannot reach ${baseUrl} to pair. Check that the server is running.`);
+  } finally {
+    // Used or not, the code does not stay in the address bar.
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  }
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error || `Pairing failed (${response.status}).`);
+  }
+  const { key } = (await response.json()) as { key: string };
+  const server = findOrCreateServerByUrl(baseUrl, { authToken: key, useAuthToken: true });
+  connectServer(server.id);
+  setActiveServer(server.id);
+  return { baseUrl: server.baseUrl, authToken: key, useAuthToken: true };
+}
+
+/**
  * Ask the user to trust a server named by a link. The raw decoded value may
  * hold newlines that forge extra lines under the real host, and a non-http(s)
  * scheme could never be a gptme server, so only a parsed http(s) URL is shown
@@ -423,6 +473,11 @@ export function describeError(error: unknown): string {
  * @returns ConnectionConfig after processing (may involve async exchange)
  */
 export async function processConnectionFromHash(hash?: string): Promise<ConnectionConfig> {
+  const pairCode = new URLSearchParams(hash || '').get('pair');
+  if (pairCode) {
+    return pairWithCode(pairCode, hash);
+  }
+
   const authCodeParams = getAuthCodeParams(hash);
 
   if (authCodeParams) {

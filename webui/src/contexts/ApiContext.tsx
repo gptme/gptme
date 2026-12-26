@@ -79,7 +79,7 @@ const ApiContext = createContext<ApiContextType | null>(null);
 // Check if hash contains auth code (sync check)
 function hasAuthCodeInHash(hash: string): boolean {
   const params = new URLSearchParams(hash);
-  return Boolean(params.get('code'));
+  return Boolean(params.get('code') || params.get('pair'));
 }
 
 // Process initial hash (legacy direct token flow — registers into server registry)

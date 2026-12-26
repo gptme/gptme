@@ -41,6 +41,7 @@ const lastConnectionResult$ = observable<null | {
   url: string;
   reason: 'network' | 'http_error' | 'parse_error' | 'timeout' | 'cors';
   message: string;
+  status?: number;
 }>(null);
 let mockBaseUrl = 'http://localhost:5700';
 // Controls whether isLikelyChromeCorsPna() classifies the last probe URL as PNA.
@@ -696,6 +697,28 @@ describe('WelcomeView', () => {
     expect(screen.queryByText(/No gptme server connected/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/start a local gptme server/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/installing a local server/i)).not.toBeInTheDocument();
+  });
+
+  it('says the server refused the key when it answered with 401', () => {
+    mockBaseUrl = 'http://my-server.example.com:5700';
+    isConnected$.set(false);
+    lastConnectionResult$.set({
+      ok: false,
+      url: 'http://my-server.example.com:5700/api/v2/conversations',
+      reason: 'http_error',
+      status: 401,
+      message: 'Server is running but requires a bearer token.',
+    });
+
+    render(
+      <SettingsProvider>
+        <WelcomeView />
+      </SettingsProvider>
+    );
+
+    expect(screen.queryByText(/Cannot reach/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/no longer accepts this device/i)).toBeInTheDocument();
+    expect(screen.getByText(/gptme-server pair/i)).toBeInTheDocument();
   });
 
   it('shows docs link (but not install step) when a non-default server is disconnected', () => {
