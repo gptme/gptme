@@ -979,3 +979,24 @@ def test_the_files_of_a_native_patch_many_call_are_named(manager, as_text):
     assert file_history.edits_without_history(
         manager.logdir, manager.log.messages, current_turn(manager)
     ) == ["patch_many a.txt b.txt"]
+
+
+def test_a_file_grown_past_the_limit_is_not_replaced(manager, tmp_path, monkeypatch):
+    """Its current bytes can't be kept, so "Overwrite" would lose them for good."""
+    f = tmp_path / "data.csv"
+    f.write_text("old")
+    write(f, "new\n")
+    turn = current_turn(manager)
+    f.write_text("grown by a command")
+    monkeypatch.setattr(file_history, "MAX_FILE_BYTES", 10)
+
+    done = file_history.take_back(manager.logdir, turn, force=True)
+
+    assert done.failed == [f.resolve()]
+    assert not done.changed
+    assert f.read_text() == "grown by a command"
+    assert not list((manager.logdir / file_history.HISTORY_DIR).glob("*-back-*"))
+    # Small again: the turn is still on offer.
+    f.write_text("small")
+    assert file_history.take_back(manager.logdir, turn, force=True).changed
+    assert f.read_text() == "old"

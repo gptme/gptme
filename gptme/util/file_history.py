@@ -470,6 +470,9 @@ def take_back(
             if not force and (entry.get("edited") or current != entry.get("after")):
                 done.changed_since.append(path)
                 continue
+            # A command may have grown it since. Without a copy, replacing it is final.
+            if current is not None and path.stat().st_size > MAX_FILE_BYTES:
+                raise ValueError("it is now too large to keep a copy of")
             undo: dict = {"existed": current is not None, "kept": True}
             back_dir.mkdir(mode=0o700, exist_ok=True)  # only when needed
             if current is not None:
