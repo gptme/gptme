@@ -464,7 +464,9 @@ def _may_mask_known_check(command: str) -> bool:
                 chain = re.compile(r"[;\n]|\|\||(?<![&<>|])&(?![&>])").search(
                     text, start
                 )
-                if chain is not None and _could_be_relevant(text[chain.end() :]):
+                if chain is not None and _could_be_relevant(
+                    text if reordered else text[chain.end() :]
+                ):
                     return True
                 gated_by_first = True
             # This check gates what follows; a later one may not.

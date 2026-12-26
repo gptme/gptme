@@ -373,6 +373,8 @@ def test_allows(command: str) -> None:
         "time ls; ./run-tests | tail -1; git push",
         "time ./run-tests | tail -1 && git push",
         "{ ./run-tests | cat; } && git push",
+        # A loop can run the publication before the check, then again after it.
+        "set -o pipefail; until git push; do pytest | tail; done",
         "{ ./run-tests | cat; }; git push",
         "set -euo pipefail; if pytest | tail; then echo ok; fi; git push",
         "trap 'set +o pipefail' DEBUG; set -o pipefail; pytest | cat && git push",
