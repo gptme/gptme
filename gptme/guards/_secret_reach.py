@@ -758,7 +758,13 @@ def _matching_names(parent: str, component: str, budget: _Budget) -> list[str] |
     if names is None:
         names = []
         try:
-            with os.scandir(parent) as entries:
+            listing = os.scandir(parent)
+        except OSError:
+            # The shell finds no matches under a parent it cannot open (a
+            # plain file, a dangling link, an unreadable directory).
+            return []
+        try:
+            with listing as entries:
                 while budget.names_remaining > 0:
                     entry = next(entries, None)
                     if entry is None:

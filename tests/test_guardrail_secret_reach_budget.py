@@ -47,6 +47,26 @@ def test_glob_match_scan_budget_is_shared_per_match(
     assert found is not None and found.endswith("zz.pem")
 
 
+@pytest.mark.parametrize("command", ["cat */*.md", "grep TODO */*.md"])
+def test_parent_that_cannot_be_opened_is_not_a_truncated_glob(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    # More root entries than the listing budget makes the next glob component
+    # try each root entry as a parent. A plain file cannot be opened as a
+    # directory; the shell finds no matches there, so that must not fail closed.
+    monkeypatch.chdir(tmp_path)
+    for index in range(300):
+        (tmp_path / f"plain{index:03d}").write_text("plain\n")
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    (tmp_path / "a" / "x.md").write_text("TODO nothing\n")
+    (tmp_path / "b" / "x.md").write_text("TODO nothing\n")
+    (tmp_path / "a" / "k.pem").write_text("TOKEN=synthetic\n")
+
+    assert _find_secret_path_in_cmd(command) is None
+    assert _find_secret_path_in_cmd("cat */*.pem") is not None
+
+
 def test_leftover_entries_keep_going_back_to_earlier_scans(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
