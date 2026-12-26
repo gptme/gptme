@@ -217,6 +217,10 @@ def _may_compute_gh(text: str) -> bool:
             if computed and word in _GH_OBJECTS:
                 return True
             if "$" in word or "`" in word:
+                if computed:
+                    # The object/subcommand can be computed too; a visible read
+                    # cannot vouch for a second invocation we cannot identify.
+                    return True
                 computed, option = True, False
             elif word.startswith("-"):
                 option = True
@@ -230,14 +234,15 @@ def _may_compute_gh(text: str) -> bool:
 def _may_hide_api_flags(command: str) -> bool:
     """Whether an argument of a ``gh api`` call is only an expansion.
 
-    ``gh api URL $ARGS`` posts if ``$ARGS`` holds ``-f body=...``. The endpoint and
-    the value of an option may be computed: they are not read as flags.
+    ``gh api URL $ARGS`` posts if ``$ARGS`` holds ``-f body=...``. A computed
+    endpoint can also hold options: its quoting is lost by this tokenizer, so
+    leave it to the ordinary parser. An option's value is not read as flags.
     """
     tokens = tokenize(command)
     if tokens is None:
         return True
     for argv in simple_commands(tokens):
-        value = endpoint = api = False
+        value = api = False
         for i, word in enumerate(argv):
             if not api:
                 api = word == "api" and "gh" in [w.rsplit("/", 1)[-1] for w in argv[:i]]
@@ -250,10 +255,8 @@ def _may_hide_api_flags(command: str) -> bool:
                 value = False
             elif word.startswith("-"):
                 value = word in _API_READ_VALUE_OPTIONS
-            elif word[:1] in ("$", "`") and (endpoint or "@" in word):
+            elif "$" in word or "`" in word:
                 return True
-            else:
-                endpoint = True
     return False
 
 
