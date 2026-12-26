@@ -5,6 +5,7 @@ import importlib.util
 import os
 import shlex
 import shutil
+from collections.abc import Sequence
 from pathlib import Path
 
 from rich.markup import escape
@@ -18,6 +19,7 @@ from ..config import config_path, get_config, save_provider_config, set_config_v
 from ..config.models import ProviderConfig
 from ..config.user import get_user_config_paths
 from ..llm import get_model_from_api_key, list_available_providers
+from ..llm.local_discovery import DiscoveryResult, discover_local_providers
 from ..llm.models import PROVIDERS, get_default_model, get_recommended_model
 from ..util import console, path_with_tilde
 from ..util.install import get_browser_setup_commands
@@ -685,6 +687,10 @@ def _setup_custom_provider(
     # Keep retained inline secrets out of the shareable main config.
     local = bool(api_key) or existing is not None
     save_provider_config(provider, local=local)
+    if provider.default_model and (
+        require_default_model or not get_config().user.models.default
+    ):
+        set_config_value("models.default", f"{name}/{provider.default_model}")
 
     _, local_path = get_user_config_paths()
     shown_path = str(local_path) if local else config_path
@@ -695,21 +701,78 @@ def _setup_custom_provider(
             border_style="green",
         )
     )
-    return name, provider.api_key or ""
+    selected = f"{name}/{provider.default_model}" if provider.default_model else name
+    return selected, provider.api_key or ""
 
 
-def _choose_first_run_auth() -> str:
-    """Ask which authentication path a first-run user wants."""
-    console.print(
-        "[bold]How would you like to connect?[/bold]\n"
-        "  1. ChatGPT Plus/Pro subscription [dim](browser sign-in, no API key)[/dim]\n"
-        "  2. Grok SuperGrok subscription [dim](browser sign-in, no API key)[/dim]\n"
-        "  3. OpenRouter [dim](browser sign-in, access 300+ models, no API key required)[/dim]\n"
-        "  4. gptme.ai [dim](device sign-in, hosted service)[/dim]\n"
-        "  5. Provider API key [dim](OpenAI, Anthropic, OpenRouter, Gemini, Groq)[/dim]\n"
-        "  6. Custom OpenAI-compatible provider"
+def _setup_local_provider(
+    result: DiscoveryResult,
+) -> tuple[str, str]:  # pragma: no cover
+    """Configure a discovered local OpenAI-compatible provider and persist it."""
+    models = result.models
+    if len(models) == 1:
+        chosen_model = models[0]
+    else:
+        lines = [
+            f"[bold]Which {result.candidate.display_name} model would you like to use?[/bold]"
+        ]
+        for idx, model_name in enumerate(models, start=1):
+            lines.append(f"  {idx}. {model_name}")
+        console.print("\n".join(lines))
+        choices = [str(i) for i in range(1, len(models) + 1)]
+        picked = Prompt.ask("Model", choices=choices, default="1")
+        chosen_model = models[int(picked) - 1]
+
+    name = result.candidate.name
+    existing = next((p for p in get_config().user.providers if p.name == name), None)
+    provider = ProviderConfig(
+        name=name,
+        base_url=result.candidate.base_url,
+        api_key=existing.api_key if existing else None,
+        api_key_env=existing.api_key_env if existing else None,
+        default_model=chosen_model,
     )
-    return Prompt.ask("Connection", choices=["1", "2", "3", "4", "5", "6"], default="1")
+    local = existing is not None
+    save_provider_config(provider, local=local)
+    full_model = f"{name}/{chosen_model}"
+    set_config_value("models.default", full_model)
+    console.print(
+        f"[green]✅ {result.candidate.display_name} connected ({full_model})[/green]"
+    )
+    return full_model, ""
+
+
+def _choose_first_run_auth(
+    local_providers: Sequence[DiscoveryResult] = (),
+) -> str:
+    """Ask which authentication path a first-run user wants."""
+    lines = ["[bold]How would you like to connect?[/bold]"]
+    idx = 1
+    for res in local_providers:
+        shown_models = ", ".join(res.models[:3])
+        if len(res.models) > 3:
+            shown_models += f", +{len(res.models) - 3} more"
+        lines.append(
+            f"  {idx}. {res.candidate.display_name} (local) — {shown_models} "
+            "[dim](running on this computer, no API key)[/dim]"
+        )
+        idx += 1
+
+    cloud_options = [
+        "ChatGPT Plus/Pro subscription [dim](browser sign-in, no API key)[/dim]",
+        "Grok SuperGrok subscription [dim](browser sign-in, no API key)[/dim]",
+        "OpenRouter [dim](browser sign-in, access 300+ models, no API key required)[/dim]",
+        "gptme.ai [dim](device sign-in, hosted service)[/dim]",
+        "Provider API key [dim](OpenAI, Anthropic, OpenRouter, Gemini, Groq)[/dim]",
+        "Custom OpenAI-compatible provider",
+    ]
+    for opt in cloud_options:
+        lines.append(f"  {idx}. {opt}")
+        idx += 1
+
+    console.print("\n".join(lines))
+    choices = [str(i) for i in range(1, idx)]
+    return Prompt.ask("Connection", choices=choices, default="1")
 
 
 def _show_api_key_sources() -> None:  # pragma: no cover
@@ -823,7 +886,7 @@ def _setup_gptme_ai() -> tuple[str, str]:  # pragma: no cover
 
 
 def ask_for_api_key(require_default_model: bool = False):  # pragma: no cover
-    """Interactively configure subscription, API-key, or custom provider auth."""
+    """Interactively configure local, subscription, API-key, or custom provider auth."""
     console.print(
         Panel.fit(
             Text("🔑 Provider Setup", style="bold green"),
@@ -832,16 +895,26 @@ def ask_for_api_key(require_default_model: bool = False):  # pragma: no cover
         )
     )
 
-    choice = _choose_first_run_auth()
-    if choice == "1":
+    local_up = [
+        r
+        for r in discover_local_providers(configured=get_config().user.providers)
+        if r.is_up and r.models
+    ]
+    choice = _choose_first_run_auth(local_up)
+    choice_idx = int(choice)
+    if choice_idx <= len(local_up):
+        return _setup_local_provider(local_up[choice_idx - 1])
+
+    cloud_choice = str(choice_idx - len(local_up))
+    if cloud_choice == "1":
         return _setup_openai_subscription()
-    if choice == "2":
+    if cloud_choice == "2":
         return _setup_grok_subscription()
-    if choice == "3":
+    if cloud_choice == "3":
         return _setup_openrouter_oauth()
-    if choice == "4":
+    if cloud_choice == "4":
         return _setup_gptme_ai()
-    if choice == "6":
+    if cloud_choice == "6":
         return _setup_custom_provider(require_default_model=require_default_model)
 
     _show_api_key_sources()

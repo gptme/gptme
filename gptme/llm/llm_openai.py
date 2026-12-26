@@ -462,9 +462,10 @@ def _warn_if_prompt_was_cut(
 ) -> None:
     """Say so when a local server read less than gptme's own instructions.
 
-    Ollama cuts a prompt that exceeds its context window from the start, where the
-    instructions are, and answers what is left without an error. Its default window is
-    4096 tokens below 24 GB of VRAM; gptme's first message takes about 11000.
+    Older Ollama versions cut a prompt that exceeds its context window from the start,
+    where the instructions are, and answer what is left without an error (newer versions
+    refuse it with HTTP 400). Its default window is 4096 tokens below 24 GB of VRAM;
+    gptme's first message takes about 11000.
 
     llama.cpp drops the tool descriptions, also without an error, when the model's chat
     template has no place for them.

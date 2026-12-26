@@ -410,6 +410,7 @@ _CONTEXT_LENGTH_ERROR_PHRASES = (
     "exceeds the available context size",  # llama.cpp
     "greater than the context length",  # LM Studio
     "exceeded max context length",  # Ollama
+    "longer than the context length currently available",  # Ollama
     "longer than the maximum model length",  # vLLM
     "longer than the model's context length",  # Together AI
     "exceeds the context window",  # OpenAI
@@ -627,7 +628,10 @@ def _reply_after_hooks(
         )
     json_mode = is_output_json()
     if not json_mode and not is_output_quiet():
-        rprint(f"{prompt_assistant(agent_name)}: Thinking...", end="\r")
+        rprint(
+            f"{prompt_assistant(agent_name)}: {_waiting_status_message(model, generation_msgs)}",
+            end="\r",
+        )
     try:
         response, metadata = _chat_complete(
             generation_msgs,
@@ -1047,7 +1051,10 @@ def _reply_stream(
     quiet_mode = is_output_quiet()
     display_enabled = not json_mode and not quiet_mode
     if display_enabled:
-        rprint(f"{prompt_assistant(agent_name)}: Thinking...", end="\r")
+        rprint(
+            f"{prompt_assistant(agent_name)}: {_waiting_status_message(model, messages)}",
+            end="\r",
+        )
 
     def print_clear(length: int = 0):
         if not display_enabled:
@@ -1616,6 +1623,13 @@ def list_available_providers(
             available.append((CustomProvider(plugin_name), env_var))
             seen.add(plugin_name)
 
+    # Include configured custom OpenAI-compatible providers (e.g. Ollama/LM Studio
+    # saved without an API key).
+    for custom in config.user.providers:
+        if custom.base_url and custom.name not in seen:
+            available.append((CustomProvider(custom.name), "config"))
+            seen.add(custom.name)
+
     # Note: "mock" is intentionally absent here. It requires no credentials and
     # is always usable when explicitly requested (e.g. "mock/echo"). Surfacing it
     # in credential discovery would make it a candidate for auto-selection in
@@ -1631,11 +1645,38 @@ def guess_provider_from_config() -> Provider | None:
     """
     available = list_available_providers()
     if available:
-        provider, _ = available[0]  # Return first available provider
+        provider, auth_source = available[0]  # Return first available provider
         if not is_output_json():
-            console.log(f"Found {provider} API key, using {provider} provider")
+            if auth_source == "config":
+                console.log(f"Found configured {provider} provider, using {provider}")
+            else:
+                console.log(f"Found {provider} API key, using {provider} provider")
         return provider
     return None
+
+
+def _waiting_status_message(model: str, msgs: list[Message]) -> str:
+    """Return the status line shown while waiting for the first token."""
+    if not any(m.role == "assistant" for m in msgs):
+        provider = model.split("/", 1)[0] if "/" in model else ""
+        if _is_local_model_provider(provider):
+            return "The model is reading gptme's instructions, this happens once..."
+    return "Thinking..."
+
+
+def _is_local_model_provider(provider: str) -> bool:
+    """Return True when provider points at a loopback/local server."""
+    if provider == "local":
+        return True
+    if not provider or not is_custom_provider(provider):
+        return False
+    from urllib.parse import urlparse
+
+    for custom in get_config().user.providers:
+        if custom.name == provider and custom.base_url:
+            host = (urlparse(custom.base_url).hostname or "").lower()
+            return host in {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
+    return False
 
 
 def get_model_from_api_key(api_key: str) -> tuple[str, Provider, str] | None:
