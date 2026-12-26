@@ -27,7 +27,8 @@ export interface TextSearch {
 export function useTextSearch(rawQuery: string): TextSearch {
   const { api } = useApi();
   const isConnected = use$(api.isConnected$);
-  // The client is swapped on a credential refresh; the results belong to the server.
+  // The client is swapped on a credential refresh; the results belong to the server,
+  // as the sidebar list does (MainLayout keeps it through the same swap).
   const serverId = use$(serverRegistry$.activeServerId);
   const query = rawQuery.trim();
   const [hits, setHits] = useState(NO_HITS);
