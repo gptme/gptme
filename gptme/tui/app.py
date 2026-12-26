@@ -1742,7 +1742,7 @@ TUI_COMMANDS: dict[str, list[list[str]]] = {
 
 def _complete_shell_path(text: str) -> list[str]:
     """`complete_path` for a ``!command`` line. Not inside quotes."""
-    match = re.search(r"(?:\\.|[^\s\\])*$", text[1:])
+    match = re.search(r"(?:\\.|[^\s\\])*$", text.lstrip()[1:])
     word = match.group() if match else ""
     if not word:
         return []
@@ -1789,7 +1789,7 @@ def complete_path(text: str) -> list[str]:
     In a ``!command`` line the shell reads the names, and backticks would run
     them, so there special characters get a backslash instead.
     """
-    if is_shell_shortcut(text):
+    if is_shell_shortcut(text.lstrip()):  # submitting strips it too
         return _complete_shell_path(text)
     quoted = text.count("`") % 2 == 1  # completing inside an open `...
     seg = text[text.rindex("`") + 1 :] if quoted else re.split(r"\s", text)[-1]
@@ -2144,7 +2144,7 @@ class ChatInput(TextArea):
             quoted = (
                 before.count("`") % 2
                 and after.startswith("`")
-                and not is_shell_shortcut(self.text)
+                and not is_shell_shortcut(self.text.lstrip())
             )
             self._tab_suffix = after[1:] if quoted else ""
             if quoted:

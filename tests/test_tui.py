@@ -495,6 +495,7 @@ def test_complete_input_paths(tmp_path, monkeypatch):
     [
         ("hello world.txt", "!cat hel"),
         ("hello world.txt", "!cat hello\\ wo"),
+        ("hello world.txt", "  !cat hel"),
         ("a`touch ran`.txt", "!cat a"),
         ("a$(touch ran);b&'\".txt", "!cat a"),
         ("~tilde", "!cat ~t"),
@@ -512,7 +513,10 @@ def test_completed_shell_shortcut_names_the_file(tmp_path, monkeypatch, name, ty
     (tmp_path / name).write_text("content", encoding="utf-8")
     [completed] = complete_input(typed)
     result = subprocess.run(
-        ["bash", "-c", completed[1:]], capture_output=True, text=True, check=False
+        ["bash", "-c", completed.lstrip()[1:]],
+        capture_output=True,
+        text=True,
+        check=False,
     )
     assert (result.returncode, result.stdout) == (0, "content")
     assert not (tmp_path / "ran").exists()
