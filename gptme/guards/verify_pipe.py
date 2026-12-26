@@ -164,37 +164,26 @@ _HEREDOC_CODE_CONSUMERS = _NESTED_SHELLS | {
 }
 
 
-def _header_words(match: re.Match[str]) -> set[str]:
-    """Basenames of the words on a heredoc's header line.
-
-    They name its consumer: `env bash`, `sudo sh -s`, `source /dev/stdin`, a
-    trailing `| bash`.
-    """
-    line_start = match.string.rfind("\n", 0, match.start()) + 1
-    line = match.string[line_start : match.start()] + match.group("head")
-    return {
-        w.strip("'\"").rsplit("/", 1)[-1]
-        for w in re.split(r"[\s;&|()]+", line.replace("<<", " "))
-    }
-
-
 def _heredoc_data_only(match: re.Match[str]) -> str:
     """Drop a quoted heredoc body only when it is message text for git/gh."""
-    words = _header_words(match)
-    if _HEREDOC_DATA_CONSUMERS & words and not _HEREDOC_CODE_CONSUMERS & words:
-        return match.group("head")
+    head = match.group("head")
+    # The header line around `<<` names the consumer (`env bash`, `sudo sh -s`,
+    # `source /dev/stdin`, a trailing `| bash`).
+    line_start = match.string.rfind("\n", 0, match.start()) + 1
+    line = match.string[line_start : match.start()] + head
+    words = [
+        w.strip("'\"").rsplit("/", 1)[-1]
+        for w in re.split(r"[\s;&|()]+", line.replace("<<", " "))
+    ]
+    if _HEREDOC_DATA_CONSUMERS & set(words) and not _HEREDOC_CODE_CONSUMERS & set(
+        words
+    ):
+        return head
     return match.group(0)
 
 
-def _heredoc_unless_code(match: re.Match[str]) -> str:
-    """Drop a quoted heredoc body unless its header line names a shell."""
-    if _HEREDOC_CODE_CONSUMERS & _header_words(match):
-        return match.group(0)
-    return match.group("head")
-
-
-def _live_text(command: str) -> str:
-    """*command* without text that is plainly data.
+def _has_pipe(command: str) -> bool:
+    """Whether *command* may contain a real pipe.
 
     Quoted heredoc bodies and message text given to a data option are not a
     pipeline: ``-m 'a | b'`` or a PR body table must not trip the guard.
@@ -203,103 +192,10 @@ def _live_text(command: str) -> str:
     # Strip a span only where it starts outside any quote: inside one it could
     # swallow live code (`echo " -m '"; (a | b) && git push; echo "'"`).
     quote_at = _quote_state_at(text)
-    return _DATA_OPTION_TEXT_RE.sub(
+    text = _DATA_OPTION_TEXT_RE.sub(
         lambda m: m.group(0) if quote_at[m.start()] else "", text
     )
-
-
-_PIPE_RE = re.compile(r"(?<!\|)\|(?!\|)")
-
-
-def _has_pipe(command: str) -> bool:
-    """Whether *command* may contain a real pipe."""
-    return _PIPE_RE.search(_live_text(command)) is not None
-
-
-# Programs whose exit status is the point of running them, some only with a
-# subcommand. Used only on syntax the grammar cannot read, where refusing every
-# piped program would refuse mostly harmless commands.
-_KNOWN_CHECKS = frozenset(
-    {
-        "pytest", "py.test", "unittest", "tox", "nox", "ruff", "flake8", "pylint",
-        "mypy", "pyright", "prek", "pre-commit", "shellcheck", "tsc", "eslint",
-        "vitest", "jest", "ctest",
-    },
-)  # fmt: skip
-_CHECK_RUNNERS = frozenset(
-    {"make", "just", "npm", "pnpm", "yarn", "bun", "deno", "cargo", "go"}
-)
-_CHECK_TARGET_RE = re.compile(
-    r"(?:test|lint|typecheck|check|ci|clippy|nextest|vet|build)(?:[-_:]\S*)?"
-)
-_LIST_OPERATOR_RE = re.compile(r"[;\n]|&&|\|\||(?<![&<>|])&(?![&>])")
-# Text that can run in another order than it is written, or more than once.
-_REORDERING_RE = re.compile(
-    r"(?<![\w.\-/])(?:for|while|until|select|function|trap|alias)(?![\w.\-/=])"
-    r"|\w[ \t]*\([ \t]*\)"
-)
-_SUBSTITUTION_RE = re.compile(r"\$\([^()]*\)|\$\{[^{}]*\}")
-_COMPOUND_END_RE = re.compile(r"\)|(?<!\S)(?:\}|fi|done|esac)(?!\S)")
-_SET_PIPEFAIL_RE = re.compile(
-    r"(?:^|[;\n]|&&)[ \t]*set[ \t]+-[\w \t\-]*o[ \t]+pipefail[ \t]*(?=[;\n]|&&)"
-)
-_OPTION_CHANGE_RE = re.compile(r"\+\w*[eo]|(?<![\w.\-])(?:shopt|eval|trap)(?![\w.\-])")
-
-
-def _runs_known_check(text: str) -> bool:
-    """Whether a program in *text*, which holds no list operator, is a known check."""
-    for part in re.split(r"[(`]", text):
-        words = [word.rsplit("/", 1)[-1] for word in part.split()]
-        head = next(
-            (w for w in words if w not in _KEYWORDS and not _ASSIGNMENT_RE.match(w)),
-            "",
-        )
-        # `grep pytest log` and `gh pr create --title "run pytest"` run no check.
-        if head in {"git", "gh"} or (head in _BENIGN_PRODUCERS and head != "find"):
-            continue
-        runner = False
-        for word in words:
-            name = word.rstrip(")")
-            if name in _KNOWN_CHECKS or (runner and _CHECK_TARGET_RE.fullmatch(name)):
-                return True
-            runner = runner or name in _CHECK_RUNNERS
-    return False
-
-
-def _may_mask_known_check(command: str) -> bool:
-    """Judge a command the grammar cannot read by its text alone.
-
-    True if a known check stands before a pipe and a publication follows. Order
-    and nesting are only guessed at.
-    """
-    if "PIPESTATUS" in command:
-        return False  # reads the status that the pipe hides
-    text = _live_text(_QUOTED_HEREDOC_RE.sub(_heredoc_unless_code, command))
-    text = text.replace("\\\n", "").translate(str.maketrans("", "", "'\"\\"))
-    reordered = _REORDERING_RE.search(text) is not None
-    pipefail = None if _OPTION_CHANGE_RE.search(text) else _SET_PIPEFAIL_RE.search(text)
-    checked = False  # a known check ran earlier, maybe in a group that is piped
-    start = 0
-    for operator in [*_LIST_OPERATOR_RE.finditer(text), None]:
-        end = operator.start() if operator else len(text)
-        *producers, last = _PIPE_RE.split(text[start:end])
-        if any(map(_runs_known_check, producers)) or (
-            checked
-            # `(pytest; ruff check .) | tail`, `if ...; fi | tail`
-            and any(
-                _COMPOUND_END_RE.search(_SUBSTITUTION_RE.sub("", stage))
-                for stage in producers
-            )
-        ):
-            if pipefail is None or start < pipefail.end():
-                return _could_be_relevant(text if reordered else text[start:])
-            # With pipefail the check stops a pure `&&` chain. `set -e` is no proof
-            # for more: bash ignores it in conditions and before `&&` or `||`.
-            chain = re.compile(r"[;\n]|\|\||(?<![&<>|])&(?![&>])").search(text, start)
-            return chain is not None and _could_be_relevant(text[chain.end() :])
-        checked = checked or _runs_known_check(last)
-        start = operator.end() if operator else end
-    return False
+    return re.search(r"(?<!\|)\|(?!\|)", text) is not None
 
 
 def _basename(word: Word) -> str:
@@ -516,28 +412,17 @@ def evaluate(command: str) -> str | None:
     try:
         pipelines = split_pipelines(command, redirects=True, heredocs=True)
     except Exception:
-        # Unsupported syntax or a tokenizer fault.
-        return UNSUPPORTED_REASON if _may_mask_known_check(command) else None
+        # Unsupported syntax or a tokenizer fault: without a pipe nothing can be
+        # masked; with one, refuse rather than recover order from flat text.
+        return UNSUPPORTED_REASON if _has_pipe(command) else None
 
-    outside = {
-        idx: stage
-        for idx, pipeline in enumerate(pipelines)
-        for stage in pipeline.stages
-        if _outside_grammar(stage, "<<" in command)
-    }
-    if _has_pipe(command) and outside:
-        if _may_mask_known_check(command):
-            return UNSUPPORTED_REASON
-        # `time` and `[[` change nothing about the commands around them.
-        if all(stage[0].value in {"time", "[["} for stage in outside.values()):
-            masked = _masked(pipelines, _pipefail_before(pipelines))
-            if masked.keys() - outside.keys():
-                return UNSUPPORTED_REASON
-        return None
+    stages = [stage for pipeline in pipelines for stage in pipeline.stages]
+    if _has_pipe(command) and any(
+        _outside_grammar(stage, "<<" in command) for stage in stages
+    ):
+        return UNSUPPORTED_REASON
 
-    if _masked(pipelines, _pipefail_before(pipelines)):
-        return MASKED_REASON
-    return None
+    return MASKED_REASON if _masked(pipelines, _pipefail_before(pipelines)) else None
 
 
 def _masked(pipelines: Sequence[Pipeline], pipefail: Sequence[bool]) -> dict[int, bool]:

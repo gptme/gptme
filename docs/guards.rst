@@ -31,9 +31,6 @@ Rules
        ``git commit``, ``git push`` or ``gh pr create``/``merge`` after it. Run
        the check on its own, or start with ``set -o pipefail;``. Claude Code gets
        the corrected command instead of a denial where one can be built.
-       In shell syntax the rule cannot read (``if``, ``( ... )``, ``$(...)``), it
-       only looks for a known check such as ``pytest`` or ``npm test`` before a
-       pipe, and other commands run.
    * - ``gh-body-quoting``
      - ``gh`` commands whose text the shell would expand, and ``gh`` commands
        using redirections, substitutions or wrappers. Use single quotes or
