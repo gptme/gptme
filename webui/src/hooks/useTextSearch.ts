@@ -49,9 +49,11 @@ export function useTextSearch(rawQuery: string): TextSearch {
         const ownedHits = page.hits.map((hit) => ({ ...hit, serverId }));
         setHits((previous) => {
           if (!from) return ownedHits;
-          // One that changed since the last page is searched again.
-          const listed = new Set(previous.map((hit) => hit.id));
-          return [...previous, ...ownedHits.filter((hit) => !listed.has(hit.id))];
+          // One that changed since the last page is searched again: its new hit
+          // takes the old one's place, as the message may have moved.
+          const byId = new Map(previous.map((hit) => [hit.id, hit]));
+          for (const hit of ownedHits) byId.set(hit.id, hit);
+          return [...byId.values()];
         });
         setCursor(page.next_cursor);
       } catch (error) {

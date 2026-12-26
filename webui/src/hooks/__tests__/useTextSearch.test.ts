@@ -45,13 +45,14 @@ describe('useTextSearch', () => {
     });
   });
 
-  it('lists a conversation once when it changed and was searched again', async () => {
+  it('replaces the hit of a conversation that changed and was searched again', async () => {
+    const moved = { ...hit('new'), message_index: 1 };
     searchMessages.mockResolvedValueOnce({ hits: [hit('new')], next_cursor: 'c1' });
-    searchMessages.mockResolvedValueOnce({ hits: [hit('new'), hit('old')], next_cursor: null });
+    searchMessages.mockResolvedValueOnce({ hits: [moved, hit('old')], next_cursor: null });
     const { result } = renderHook(() => useTextSearch('boiler'));
     await settle();
     await act(async () => result.current.searchOlder());
-    expect(result.current.hits.map((h) => h.id)).toEqual(['new', 'old']);
+    expect(result.current.hits).toMatchObject([moved, hit('old')]);
   });
 
   it('opens a hit on its searching server even when another server has the same id', async () => {

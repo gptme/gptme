@@ -222,18 +222,20 @@ class TestEndpoint:
         assert "lantern" in log[page["hits"][0]["message_index"]]["content"]
 
     @pytest.mark.parametrize(
-        ("changing", "expected"),
+        ("changing", "step", "expected"),
         [
             # Not searched yet: found although it moved above the first page.
-            (["conv-2"], ["conv-2", "conv-1", "conv-3"]),
+            (["conv-2"], 1, ["conv-2", "conv-1", "conv-3"]),
             # Several, more than a page holds, each once.
-            (["conv-3", "conv-2"], ["conv-3", "conv-2", "conv-1"]),
+            (["conv-3", "conv-2"], 1, ["conv-3", "conv-2", "conv-1"]),
+            # At the same moment, the order is the one of their ids.
+            (["conv-3", "conv-2"], 0, ["conv-2", "conv-3", "conv-1"]),
             # Already listed: searched again, the others still follow.
-            (["conv-0"], ["conv-0", "conv-1", "conv-2", "conv-3"]),
+            (["conv-0"], 1, ["conv-0", "conv-1", "conv-2", "conv-3"]),
         ],
     )
     def test_conversations_that_change_between_pages_are_found(
-        self, client, logs, changing, expected
+        self, client, logs, changing, step, expected
     ):
         for i in range(4):
             _conv(logs, f"conv-{i}", ("user", f"the lantern {i}"), age=10 + i)
@@ -248,7 +250,7 @@ class TestEndpoint:
         found, cursor = search()
         assert found == ["conv-0"]
         for i, name in enumerate(changing):
-            changed_at = 1_800_000_000 + i
+            changed_at = 1_800_000_000 + i * step
             os.utime(logs / name / "conversation.jsonl", (changed_at, changed_at))
         found = []
         for _ in range(10):
@@ -267,7 +269,7 @@ class TestEndpoint:
             "q=a&limit=0",
             "q=a&cursor=x",
             "q=a&cursor=1|a",
-            "q=a&cursor=1|a|x",
+            "q=a&cursor=1|a|x|b",
         ],
     )
     def test_bad_requests(self, client, logs, query):
