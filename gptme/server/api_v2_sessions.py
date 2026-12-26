@@ -82,6 +82,7 @@ from .openapi_docs import (
 from .pending_approvals import (
     _discard_pending_approvals,
     _has_queued_execution,
+    drop_if_answered_elsewhere,
     restore_pending_approvals,
     save_pending_approvals,
 )
@@ -1070,6 +1071,11 @@ def api_conversation_tool_confirm(conversation_id: str):
         tool_exec = session.pending_tools.get(tool_id) if session else None
         if session is None or tool_exec is None:
             return flask.jsonify({"error": f"Tool not found: {tool_id}"}), 404
+        if drop_if_answered_elsewhere(conversation_id, session, tool_exec):
+            _publish_tool_state(conversation_id)
+            return flask.jsonify(
+                {"error": "This call was already answered in another gptme process."}
+            ), 409
 
     # Refuse an edit the tool would ignore, before resolving any hook confirmation.
     if action == "edit" and (edit_error := _tool_edit_error(tool_exec.tooluse)):

@@ -15,6 +15,8 @@ import pytest
 
 pytest.importorskip("flask", reason="flask not installed; install -E server")
 
+from test_server_conversation_open_elsewhere import other_process
+
 from gptme.config import ChatConfig
 from gptme.logmanager import LogManager
 from gptme.message import Message
@@ -91,8 +93,8 @@ def _connect(client, conversation_id: str) -> dict:
     raise AssertionError("no connected event")
 
 
-def _run(client, conversation_id: str, connected: dict, tool_id: str):
-    """Confirm one tool; return (response, commands that ran)."""
+def _run(client, conversation_id: str, connected: dict, tool_id: str, action="confirm"):
+    """Answer one tool; return (response, commands that ran)."""
     ran: list[str] = []
     threads: list[threading.Thread] = []
 
@@ -118,7 +120,7 @@ def _run(client, conversation_id: str, connected: dict, tool_id: str):
             json={
                 "session_id": connected["session_id"],
                 "tool_id": tool_id,
-                "action": "confirm",
+                "action": action,
             },
         )
         for thread in threads:
@@ -439,6 +441,52 @@ def test_a_terminal_is_refused_while_a_call_waits_and_let_in_after(client, monke
             )
             assert response.status_code == 200, response.json
     assert _can_open(logdir)
+
+
+@pytest.mark.parametrize("answered", [True, False])
+@pytest.mark.parametrize("action", ["confirm", "skip"])
+def test_a_call_answered_in_a_terminal_is_not_run_again(
+    client, monkeypatch, answered, action
+):
+    """The terminal had the conversation first, answered the calls and closed."""
+    from gptme.dirs import get_logs_dir
+    from gptme.server import pending_approvals
+
+    conversation_id = _waiting(client)
+    connected = _connect(client, conversation_id)
+    tool_ids = [tool["tool_id"] for tool in connected["pending_tools"]]
+    logdir = get_logs_dir() / conversation_id
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")  # it turns the log lock off
+    pending_approvals._holds.pop(conversation_id).close()
+    with other_process(logdir):
+        with SessionManager.conversation_lock(conversation_id):
+            pending_approvals.save_pending_approvals(conversation_id)
+        assert conversation_id not in pending_approvals._holds
+        response, ran = _run(client, conversation_id, connected, tool_ids[0])
+        assert response.status_code == 409
+        assert not ran
+        if answered:
+            manager = LogManager.load(conversation_id, lock=False)
+            for call_id in ("call_a", "call_b"):
+                manager.append(Message("system", "ran there", call_id=call_id))
+            manager.append(Message("assistant", "Done."))
+            manager.write()
+
+    log = (logdir / "conversation.jsonl").read_bytes()
+    for tool_id in tool_ids if answered else tool_ids[:1]:
+        response, ran = _run(client, conversation_id, connected, tool_id, action)
+        if answered:
+            assert response.status_code == 409
+            assert "already answered" in response.json["error"]
+            assert not ran
+            assert (logdir / "conversation.jsonl").read_bytes() == log
+        else:  # nobody answered it there, so the card still counts
+            assert response.status_code == 200, response.json
+            assert bool(ran) == (action == "confirm")
+    if answered:
+        assert not _connect(client, conversation_id)["pending_tools"]
+        assert conversation_id not in pending_approvals._holds
+        assert conversation_id not in pending_approvals._opened_elsewhere
 
 
 def test_the_last_waiting_call_keeps_the_hold_while_its_record_stays(client):
