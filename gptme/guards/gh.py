@@ -194,10 +194,26 @@ _API_READ_VALUE_OPTIONS = frozenset(
         "--hostname", "--jq", "--method", "--preview", "--raw-field", "--template",
     }
 )  # fmt: skip
+# Top-level gh commands that can send text or key material to GitHub, so that a
+# program named by an expansion followed by one of them is treated as gh. Left
+# out: commands with no remote write (status, search, config, alias, browse, ...).
 _GH_OBJECTS = frozenset(
     {
+        "agent-task",
         "api",
+        "attestation",
+        "auth",
+        "cache",
+        "codespace",
+        "copilot",
         "discussion",
+        "extension",
+        "gpg-key",
+        "org",
+        "ruleset",
+        "run",
+        "skill",
+        "ssh-key",
         "secret",
         "variable",
         "gist",
