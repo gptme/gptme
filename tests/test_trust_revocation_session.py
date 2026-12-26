@@ -659,6 +659,40 @@ def test_refused_lookup_leaves_the_config_alone(two_workspaces):
     clients[0].call_tool.assert_not_called()
 
 
+def test_unowned_server_loaded_elsewhere_is_not_borrowed(two_workspaces):
+    """ws_a loaded the name from its user config, so no project owns it."""
+    ws_a, ws_b, clients = two_workspaces
+    name = "revokable_proj_mcp"
+    user_config = Config()
+    user_config.user = replace(
+        user_config.user,
+        mcp=MCPConfig(enabled=True, servers=[MCPServerConfig(name=name, command="x")]),
+    )
+    set_config(user_config)
+    set_discovery_workspace(ws_a)
+    assert "Successfully loaded" in load_mcp_server(name)
+    assert name not in _project_mcp_servers
+    assert "served-by-1" in _ping(_enter(ws_b))
+    clients[0].call_tool.assert_not_called()
+
+
+def test_conversation_that_switches_mcp_on_can_use_project_servers(two_workspaces):
+    ws_a, _ws_b, clients = two_workspaces
+    toml = ws_a / "gptme.toml"
+    text = toml.read_text(encoding="utf-8")
+    assert "[mcp]\nenabled = true\n" in text
+    toml.write_text(text.replace("[mcp]\nenabled = true\n", "[mcp]\n"), "utf-8")
+    _trust_workspace(ws_a)
+    config = Config.from_workspace(ws_a)
+    config.user = replace(config.user, mcp=MCPConfig(enabled=False, servers=[]))
+    config.chat = ChatConfig(workspace=ws_a, mcp=MCPConfig(enabled=True, servers=[]))
+    set_config(config)
+    set_discovery_workspace(ws_a)
+    for _ in range(2):
+        assert "served-by-0" in _ping(create_mcp_tools(config))
+    assert len(clients) == 1
+
+
 def test_unload_closes_the_client_the_session_sees(two_workspaces):
     """A project client hidden by this chat is not what `/mcp unload` was asked for."""
     ws_a, _ws_b, clients = two_workspaces

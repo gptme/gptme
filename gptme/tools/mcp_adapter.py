@@ -510,6 +510,7 @@ def create_mcp_tools(
         return tool_specs
 
     from ..mcp.client import MCPClient
+    from ..mcp.imports import load_workspace
 
     client_config = config
     if servers is not None:
@@ -537,6 +538,7 @@ def create_mcp_tools(
             clients is None
             and server_config.name in _dynamic_servers
             and project_server_visible(server_config.name)
+            and not load_workspace.refuse(server_config.name)
         )
         # A disabled server stays configured (so `/mcp load` can start it on
         # demand) but must not connect at startup. Explicitly supplied servers

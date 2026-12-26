@@ -140,12 +140,10 @@ def _project_enables(config: Config, name: str) -> bool:
     if mcp is None:
         return False
     # A project that doesn't say whether MCP is on inherits the user's setting.
+    # A conversation may also switch it on for itself.
     decides = mcp if mcp.enabled_declared else config.user.mcp
-    return (
-        decides is not None
-        and decides.enabled
-        and any(s.name == name and s.enabled for s in mcp.servers)
-    )
+    enabled = config.mcp.enabled or (decides is not None and decides.enabled)
+    return enabled and any(s.name == name and s.enabled for s in mcp.servers)
 
 
 def _owner_for(
