@@ -15,6 +15,7 @@ import importlib
 import os
 import stat
 import subprocess
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -487,6 +488,8 @@ def test_tui_resume_workspace_flag(
     monkeypatch.setattr(tui_main, "init_logging", lambda *args, **kwargs: None)
     monkeypatch.setattr(tui_main, "set_output_format", lambda *args: None)
     monkeypatch.setattr(tui_main, "_finish_session", lambda *args: None)
+    # It replaces the process-wide SIGINT handler and would leave it to later tests.
+    monkeypatch.setattr(tui_main, "_quiet_sigint_during_shutdown", nullcontext)
     ran_in: list[tuple[Path, Path]] = []
     monkeypatch.setattr(
         GptmeApp,
