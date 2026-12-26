@@ -64,13 +64,21 @@ function watchUnconfirmedSteer(
   unconfirmedSteers.get(conversationId)?.forget();
   return new Promise((resolve) => {
     let dispose = () => {};
-    const forget = () => {
-      clearTimeout(timer);
-      dispose();
-      unconfirmedSteers.delete(conversationId);
+    const entry = {
+      text,
+      id,
+      forget: () => {
+        clearTimeout(timer);
+        dispose();
+        // A newer steer may hold the slot by now; leave it alone.
+        if (unconfirmedSteers.get(conversationId) === entry) {
+          unconfirmedSteers.delete(conversationId);
+        }
+      },
     };
+    const forget = entry.forget;
     const timer = setTimeout(forget, UNCONFIRMED_STEER_MS);
-    unconfirmedSteers.set(conversationId, { text, id, forget });
+    unconfirmedSteers.set(conversationId, entry);
     dispose = observe((event) => {
       if (!arrived()) return;
       event.cancel = true; // It may have arrived before the request failed.

@@ -425,14 +425,18 @@ def message_in_transcript(logdir: Path, branch: str, message: Message) -> bool:
 def client_id_in_transcript(
     logdir: Path, client_id: str, *, branch: str = "main"
 ) -> bool:
-    """Whether a prompt queued with this ``client_id`` was already delivered."""
+    """Whether a prompt queued with this ``client_id`` was already delivered.
+
+    Reads the full history: a turn compacted out of the active view was still
+    delivered and must not be queued again.
+    """
     try:
         from .logmanager import LogManager
 
         manager = LogManager.load(logdir, branch=branch, lock=False)
         return any(
             (m.metadata or {}).get("client_id") == client_id
-            for m in manager.log.messages
+            for m in manager.history_log.messages
         )
     except Exception:
         logger.exception("Could not look for a prompt sent again in the transcript")
