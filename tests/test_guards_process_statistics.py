@@ -20,6 +20,7 @@ from gptme.guards import check
         "cat /sys/fs/cgroup/memory.max",
         "cat /sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/cpu.stat",
         "ls /sys/fs/cgroup/",
+        "cat /sys/fs/cgroup/cpu,cpuacct/cpu.stat",  # cgroup v1
     ],
 )
 def test_statistics_are_not_secret(command: str, tmp_path: Path) -> None:
@@ -46,6 +47,7 @@ def test_statistics_are_not_secret(command: str, tmp_path: Path) -> None:
         "cat /sys/fs/cgroup/../../firmware/efi/efivars/x",
         "cat /sys/firmware/efi/efivars/x",
         "cat /sys/fs/cgroup/server.key",
+        "cat /sys/fs/cgroup/{cpu,../../firmware/efi/efivars}/x",
     ],
 )
 def test_other_files_stay_secret(command: str, tmp_path: Path) -> None:

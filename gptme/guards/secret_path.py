@@ -146,7 +146,7 @@ _STATISTICS_FILE = re.compile(
     r"|vmstat|pressure/(?:cpu|io|memory))"
     r"|/proc/(?:(?:\d+|self|\$\w+|\$\{\w+\})/)?"
     r"(?:cgroup|comm|exe|io|limits|oom_score|oom_score_adj|schedstat|stat|statm|status)"
-    r"|/sys/fs/cgroup(?:/(?!\.\.?(?:/|\Z))[\w.@:\\-]+)*/?",
+    r"|/sys/fs/cgroup(?:/(?!\.\.?(?:/|\Z))[\w.@:,\\-]+)*/?",
     re.ASCII,
 )
 
