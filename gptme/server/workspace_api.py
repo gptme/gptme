@@ -409,6 +409,42 @@ def _is_internal_logdir_file(path: Path, logdir: Path) -> bool:
     return bool(rel.parts) and rel.parts[0] not in _SERVED_LOGDIR_DIRS
 
 
+# Files gptme itself keeps at the top of a conversation's log folder.
+_LOGDIR_STATE_FILES = {
+    "config.toml",
+    "conversation.jsonl",
+    "lossless.jsonl",
+    "prompt-queue.jsonl",
+    "prompt-queue-closed",
+    "control.jsonl",
+    "progress.jsonl",
+}
+_LOGDIR_STATE_DIRS = {"branches", "branch-archives"}
+
+
+def _is_logdir_state_file(path: Path, logdir: Path) -> bool:
+    """True for gptme's own state in *logdir*: config, log, branches, locks.
+
+    Narrower than `_is_internal_logdir_file`: it leaves ordinary files alone,
+    for a conversation whose workspace is its log folder.
+    """
+    try:
+        rel = path.relative_to(logdir.resolve())
+    except ValueError:
+        return False
+    if not rel.parts:
+        return False
+    # Case-folded: on a case-insensitive filesystem `CONFIG.TOML` is config.toml.
+    first = rel.parts[0].casefold()
+    if len(rel.parts) == 1:
+        return (
+            first in _LOGDIR_STATE_FILES
+            or first in _LOGDIR_STATE_DIRS
+            or (first.startswith(".") and first.endswith(".lock"))
+        )
+    return first in _LOGDIR_STATE_DIRS
+
+
 def safe_workspace_path(workspace: Path, path: str | None = None) -> Path:
     """
     Safely resolve a path within a workspace.
@@ -1046,8 +1082,15 @@ def serve_conversation_file(conversation_id: str, filepath: str):
                 # filepath is valid within logdir but escapes workspace
                 # (unusual config); fall through to 404
                 pass
-            # The logdir can be the workspace (no `workspace` link in it).
-            if _is_internal_logdir_file(path, logdir):
+            # The logdir can be the workspace (no `workspace` link in it):
+            # then serve its ordinary files, but never gptme's own state.
+            # With a separate workspace, only the served subtrees stay open.
+            refuse = (
+                _is_logdir_state_file
+                if workspace.resolve() == logdir.resolve()
+                else _is_internal_logdir_file
+            )
+            if refuse(path, logdir):
                 return flask.jsonify({"error": "File not found"}), 404
 
         # An attachment snapshot is stored under its attach-time suffix, which
