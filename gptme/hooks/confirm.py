@@ -554,11 +554,14 @@ def subagent_server_read_pre_hook(data: Any) -> Generator[Any, None, None]:
 
     ``read`` never calls ``TOOL_CONFIRM``, so a subagent spawned by a confirming
     server session would otherwise read files outside the workspace without the
-    parent's approval check.
+    parent's approval check. A shell command is checked as well: the CLI
+    allowlist (priority 10) approves ``cat ../secret.txt`` before the
+    fail-closed hook is consulted, while the web UI would ask (#7359).
     """
     tool_use = getattr(data, "tool_use", None)
-    if tool_use is None or tool_use.tool != "read":
+    if tool_use is None or tool_use.tool not in ("read", "shell"):
         return
+    name = tool_use.tool
 
     # The hook runner logs an exception and goes on, which would let the read
     # through unchecked: a check that fails must deny it here.
@@ -572,17 +575,18 @@ def subagent_server_read_pre_hook(data: Any) -> Generator[Any, None, None]:
         workspace = getattr(data, "workspace", None) or get_session_workspace() or cwd
         allowed = assess_tool_risk(tool_use, workspace, cwd=cwd) is not None
     except Exception:
-        logger.exception("Could not check a subagent's read; denying it")
+        logger.exception("Could not check a subagent's %s; denying it", name)
         data.deny(
-            "Skipped read: the check whether this read requires confirmation "
-            "failed, and subagents cannot prompt. Run it in the main session."
+            f"Skipped {name}: the check whether this {name} requires "
+            "confirmation failed, and subagents cannot prompt. Run it in the "
+            "main session."
         )
         return
     if not allowed:
         data.deny(
-            "Skipped read: this read requires confirmation, and the parent "
-            "server session asks the user before reading outside the "
-            "workspace. Subagents cannot prompt, so unconfirmed reads are "
+            f"Skipped {name}: this {name} requires confirmation, and the parent "
+            "server session asks the user before reaching outside the "
+            "workspace. Subagents cannot prompt, so unconfirmed calls are "
             "not run."
         )
     return

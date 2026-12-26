@@ -914,6 +914,37 @@ def test_server_subagent_denies_out_of_workspace_read(
     assert confirm_mod.session_uses_server_read_checks() is True
 
 
+def test_server_subagent_denies_allowlisted_shell_outside_workspace(
+    monkeypatch, tmp_path, _clean_approvals
+):
+    """An allowlisted ``cat ../secret.txt`` is not run where the web UI asks (#7359)."""
+    from gptme.hooks import HookType, clear_hooks, trigger_hook
+    from gptme.hooks.types import ToolExecutePreData
+    from gptme.tools import init_tools
+
+    init_tools(["shell"])
+    confirm_mod = importlib.import_module("gptme.hooks.confirm")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "ok.txt").write_text("inside")
+    (tmp_path / "secret.txt").write_text("outside")
+    monkeypatch.chdir(workspace)
+    clear_hooks()
+    confirm_mod.register_subagent_fail_closed_confirm(server_read_checks=True)
+
+    def denials(cmd: str) -> list[str]:
+        data = ToolExecutePreData(
+            tool_use=ToolUse("shell", [], cmd), workspace=workspace
+        )
+        list(trigger_hook(HookType.TOOL_EXECUTE_PRE, data))
+        return data.denials
+
+    assert not denials("cat ok.txt")
+    assert any("requires confirmation" in r for r in denials("cat ../secret.txt"))
+    assert denials(f"cat {tmp_path / 'secret.txt'}")
+    assert denials("ls ..")
+
+
 @pytest.mark.parametrize(
     "broken",
     [
