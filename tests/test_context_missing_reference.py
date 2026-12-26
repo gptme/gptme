@@ -21,6 +21,9 @@ def _no_network(prompt: str, **kwargs):
 def folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("GPTME_DISABLE_PATH_INCLUDE", raising=False)
+    monkeypatch.delenv("GPTME_AUTO_INCLUDE_PATHS", raising=False)
+    # Not deleted: the variable also overrides the user's own config
+    monkeypatch.setenv("GPTME_FRESH", "0")
     monkeypatch.setattr("gptme.util.context._resource_to_codeblock", _no_network)
     (tmp_path / "notes.txt").write_text("the heating is broken")
     return tmp_path
