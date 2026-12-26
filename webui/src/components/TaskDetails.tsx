@@ -4,13 +4,11 @@ import {
   GitBranch,
   Folder,
   Calendar,
-  Clock,
   ExternalLink,
   Terminal,
   AlertCircle,
   CheckCircle,
   RefreshCw,
-  XCircle,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -19,8 +17,9 @@ import { Progress } from '@/components/ui/progress';
 import { Separator } from '@/components/ui/separator';
 import { SuggestedActionsPanel } from '@/components/SuggestedActionsPanel';
 import { SuggestedActionsTips } from '@/components/SuggestedActionsTips';
+import { TaskStateIcon, taskState } from '@/components/TaskState';
 import { chatRoute } from '@/utils/routes';
-import type { Task, TaskStatus } from '@/types/task';
+import type { Task } from '@/types/task';
 
 interface Props {
   task: Task;
@@ -29,31 +28,7 @@ interface Props {
 const TaskDetails: FC<Props> = ({ task }) => {
   const navigate = useNavigate();
 
-  const getStatusIcon = (status: TaskStatus) => {
-    switch (status) {
-      case 'pending':
-        return <Clock className="h-5 w-5 text-yellow-500" />;
-      case 'active':
-        return <RefreshCw className="h-5 w-5 animate-spin text-blue-500" />;
-      case 'completed':
-        return <CheckCircle className="h-5 w-5 text-green-700 dark:text-green-400" />;
-      case 'failed':
-        return <XCircle className="h-5 w-5 text-red-500" />;
-    }
-  };
-
-  const getStatusColor = (status: TaskStatus) => {
-    switch (status) {
-      case 'pending':
-        return 'text-yellow-600';
-      case 'active':
-        return 'text-blue-600';
-      case 'completed':
-        return 'text-green-700 dark:text-green-400';
-      case 'failed':
-        return 'text-red-600';
-    }
-  };
+  const state = taskState(task);
 
   const formatDate = (dateString: string) => {
     const date = new Date(dateString);
@@ -105,11 +80,11 @@ const TaskDetails: FC<Props> = ({ task }) => {
             <div className="flex items-start justify-between">
               <div className="space-y-2">
                 <div className="flex items-center gap-3">
-                  {getStatusIcon(task.status)}
+                  <TaskStateIcon task={task} className="h-5 w-5" />
                   <h1 className="text-2xl font-bold">Task Details</h1>
                 </div>
-                <Badge variant="outline" className={`capitalize ${getStatusColor(task.status)}`}>
-                  {task.status}
+                <Badge variant="outline" className={state.color}>
+                  {state.label}
                 </Badge>
               </div>
 
@@ -278,7 +253,7 @@ const TaskDetails: FC<Props> = ({ task }) => {
                       </div>
                       <div className="flex items-center gap-2">
                         <div className="mr-2 h-4 w-4" />
-                        <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">
+                        <code className="min-w-0 break-all rounded bg-muted px-1 py-0.5 font-mono text-xs">
                           {task.workspace}
                         </code>
                       </div>
@@ -381,7 +356,7 @@ const TaskDetails: FC<Props> = ({ task }) => {
                   )}
 
                   {/* Git Status */}
-                  {task.git && (
+                  {task.git && !task.git.error && (
                     <div className="flex items-center gap-2 text-sm">
                       <CheckCircle
                         className={`h-4 w-4 ${task.git.clean ? 'text-green-700 dark:text-green-400' : 'text-yellow-500'}`}

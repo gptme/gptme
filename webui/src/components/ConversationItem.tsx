@@ -174,6 +174,7 @@ const ConversationItemInner: FC<ConversationItemProps> = ({
               {isRenaming ? (
                 <input
                   data-testid="conversation-rename-input"
+                  dir="auto"
                   className="mb-1 w-full rounded border border-input bg-background px-1 text-sm outline-none focus:ring-1 focus:ring-ring"
                   value={renameValue}
                   onChange={(e) => setRenameValue(e.target.value)}
@@ -197,13 +198,8 @@ const ConversationItemInner: FC<ConversationItemProps> = ({
                     data-conversation-open
                     data-testid="conversation-title"
                     aria-pressed={isSelected}
-                    className="min-w-0 flex-1 overflow-hidden whitespace-nowrap text-left text-[13px] font-medium leading-snug focus-visible:outline-none"
-                    style={{
-                      maskImage:
-                        'linear-gradient(to right, black 0%, black calc(100% - 2rem), transparent 100%)',
-                      WebkitMaskImage:
-                        'linear-gradient(to right, black 0%, black calc(100% - 2rem), transparent 100%)',
-                    }}
+                    dir="auto"
+                    className="title-fade min-w-0 flex-1 whitespace-nowrap text-start text-[13px] font-medium leading-snug focus-visible:outline-none"
                   >
                     {highlightText(
                       convName || conv.name || stripDate(displayNameFromId(conv.id)),

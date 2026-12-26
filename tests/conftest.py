@@ -406,6 +406,18 @@ def restore_root_log_handlers() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def fresh_rich_console(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let each test create rich's global console itself.
+
+    ``rich.print`` keeps one console per process and decides about colours when
+    it is created. A test that printed first with colours on left them on for
+    every later test on the same xdist worker, so assertions on plain output
+    failed depending on run order.
+    """
+    monkeypatch.setattr("rich._console", None)
+
+
+@pytest.fixture(autouse=True)
 def clear_session_deadline_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep the host's session-deadline configuration out of every test.
 

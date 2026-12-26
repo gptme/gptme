@@ -61,6 +61,24 @@ def test_delete_asks_first(roots):
     assert not path.exists()
 
 
+def test_delete_shows_a_disguised_file_name_as_it_is(roots):
+    """U+202E turns the rest of the line around, so another name would be read."""
+    near, _ = roots
+    save(near, "note")
+    disguised = near / "a\u202edm.md"
+    disguised.write_text("---\nname: other\ndescription: x\n---\n", encoding="utf-8")
+
+    result = run("delete", "other", input="n\n")
+    assert "\\u202e" in result.output and "\u202e" not in result.output
+    assert disguised.exists()
+
+    # The error for a name in two files quotes both file names.
+    disguised.write_text("---\nname: note\ndescription: x\n---\n", encoding="utf-8")
+    result = run("delete", "note", "--yes")
+    assert result.exit_code == 1
+    assert "\\u202e" in result.output and "\u202e" not in result.output
+
+
 def test_delete_refuses_a_name_that_is_not_exact(roots):
     path = save(roots[0], "C++ tips")
     result = run("delete", "C# tips", "--yes")

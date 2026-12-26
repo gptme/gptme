@@ -23,7 +23,7 @@ import { useEmbeddedContext } from '@/contexts/EmbeddedContext';
 import { ObservableHint, type Observable } from '@legendapp/state';
 import { Computed, Memo, useObservable, useObserveEffect, use$ } from '@legendapp/state/react';
 import * as smd from '@/utils/smd';
-import { customRenderer, type CustomRenderer } from '@/utils/markdownRenderer';
+import { customRenderer, withTextDirection, type CustomRenderer } from '@/utils/markdownRenderer';
 import { attachToolBlockPanelOpener } from '@/utils/toolBlockPanel';
 import { processNestedCodeBlocks } from '@/utils/markdownUtils';
 import { renderNativeToolCalls } from '@/utils/nativeToolCalls';
@@ -397,7 +397,9 @@ const ChatMessageComponent: FC<Props> = ({
       if (!node) return;
       detachToolBlockOpener.current = attachToolBlockPanelOpener(node, () => toolBlockCtx.current);
 
-      const renderer = customRenderer(node, false, true, settings.blocksDefaultOpen);
+      const renderer = withTextDirection(
+        customRenderer(node, false, true, settings.blocksDefaultOpen)
+      );
       renderer$.set(ObservableHint.opaque(renderer));
       const newParser = smd.parser(renderer);
       parser$.set(ObservableHint.opaque(newParser));
@@ -487,11 +489,8 @@ const ChatMessageComponent: FC<Props> = ({
           }
         }
         contentRef.current.innerHTML = '';
-        const renderer = customRenderer(
-          contentRef.current,
-          false,
-          true,
-          settings.blocksDefaultOpen
+        const renderer = withTextDirection(
+          customRenderer(contentRef.current, false, true, settings.blocksDefaultOpen)
         );
         renderer$.set(ObservableHint.opaque(renderer));
         const newParser = smd.parser(renderer);

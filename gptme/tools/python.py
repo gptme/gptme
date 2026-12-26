@@ -41,13 +41,13 @@ from logging import getLogger
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from ..constants import DECLINED_CONTENT
 from ..hooks import (
     ConfirmAction,
     StopPropagation,
     current_conversation_id,
     get_confirmation,
 )
+from ..hooks.confirm import decline_messages
 from ..message import Message
 from ..util.context import md_codeblock
 from ..util.interrupt import (
@@ -1209,8 +1209,7 @@ def execute_python(
         confirmation_tool_use = ToolUse(tool=owner, args=[], content=code)
     confirm_result = get_confirmation(tool_use=confirmation_tool_use)
     if confirm_result.action != ConfirmAction.CONFIRM:
-        # early return - use DECLINED_CONTENT so chat loop detects declined execution
-        yield Message("system", DECLINED_CONTENT)
+        yield from decline_messages(confirm_result)
         return
 
     from ..util.sound import get_tool_sound_for_tool, play_tool_start
@@ -1547,7 +1546,7 @@ def init() -> ToolSpec:
 Available functions:
 {get_functions()}"""
 
-    # Concise function list for tool format (stays within OpenAI's 1024-char limit, see #1697)
+    # Concise function list for tool format (names only, to keep the description short)
     if docker_mode:
         _appendix_concise = (
             "Fresh Docker container; self-contained standard Python only"
@@ -1580,7 +1579,7 @@ Available functions:
     # create a copy with the updated instructions:
     # - instructions: short base text (shared across formats)
     # - instructions_format: format-specific appendices (full signatures for markdown/xml,
-    #   concise names only for tool to stay within OpenAI's 1024-char limit)
+    #   names only for tool, to keep the description short)
     return dataclasses.replace(
         tool,
         instructions=_instructions(),

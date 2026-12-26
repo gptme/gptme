@@ -40,6 +40,13 @@ _NO_BROWSER_HELP = (
 )
 
 
+# ChatGPT sign-in has a device code for these hosts, and --no-browser turns it off.
+_NO_BROWSER_HELP_OPENAI = (
+    "Print the sign-in URL instead of opening a browser. Over SSH and on Linux "
+    "without a display, a device code is used unless you pass this."
+)
+
+
 def _is_headless() -> bool:
     """True when a browser launched here wouldn't reach the user.
 
@@ -408,7 +415,7 @@ def auth_status(url: str):
 
 
 @main.command("openai-subscription")
-@click.option("--no-browser", is_flag=True, default=False, help=_NO_BROWSER_HELP)
+@click.option("--no-browser", is_flag=True, default=False, help=_NO_BROWSER_HELP_OPENAI)
 def auth_openai_subscription(no_browser: bool):
     """Authenticate with OpenAI using your ChatGPT Plus/Pro subscription.
 
@@ -438,9 +445,10 @@ def auth_openai_subscription(no_browser: bool):
 
     console.print("\n[green bold]✓ Authentication successful![/green bold]")
     console.print(f"  Account ID: {escape(str(auth.account_id[:20]))}...")
-    console.print(
-        "\nYou can now use models like: [cyan]openai-subscription/gpt-5.2[/cyan]"
-    )
+    from ..llm.models import get_recommended_model  # slow to import
+
+    model = f"openai-subscription/{get_recommended_model('openai-subscription')}"
+    console.print(f"\nYou can now use models like: [cyan]{model}[/cyan]")
 
 
 def openai_subscription_login(no_browser: bool = False) -> "SubscriptionAuth":
