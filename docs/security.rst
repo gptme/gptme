@@ -44,6 +44,15 @@ reading. Many power users run with ``--no-confirm`` most of the time. That is a
 reasonable choice *when the rest of this page is in place*, and a risky one when
 it isn't.
 
+A subagent cannot ask you anything. When its parent session asks before running
+tools, the subagent runs only what would be approved without asking (read-only
+tools and allowlisted shell commands) and skips the rest, telling the model why.
+To let subagents edit files and run other commands, start gptme with
+``--no-confirm``, or approve everything in the parent session (answer ``a`` in
+the terminal, or choose "Accept for this session" in the web UI). Approving a
+single call, or the next few, does not carry over. A subagent can still read
+files outside the workspace, also where the web UI would ask you first.
+
 .. note::
 
    gptme has an OS-level sandbox for the shell and Python tools
