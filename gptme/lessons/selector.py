@@ -116,6 +116,27 @@ def is_protected_lesson(
     )
 
 
+def budget_order(
+    matches: list[MatchResult], is_guard: Callable[[Lesson, set[str]], bool]
+) -> list[MatchResult]:
+    """Order matches by what a lesson budget must cut last.
+
+    Guards and critical lessons first, then always-apply rules, then the rest by
+    score. A cloned repository can hold any number of always-apply rules, so
+    those never go before the user's own guards, whatever priority they claim.
+    """
+    guards = configured_guards()
+
+    def rank(lesson: Lesson) -> int:
+        if is_guard(lesson, guards):
+            return 0
+        if lesson.metadata.always_apply:
+            return 1
+        return 0 if (lesson.metadata.priority or "").lower() == "critical" else 2
+
+    return sorted(matches, key=lambda match: rank(match.lesson))
+
+
 def refine_matches(
     matches: list[MatchResult],
     manager: LogManager,

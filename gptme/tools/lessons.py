@@ -36,6 +36,7 @@ from ..lessons.commands import lesson
 from ..lessons.index import active_matches
 from ..lessons.selector import (
     _selector_env,
+    budget_order,
     configured_guards,
     is_protected_lesson,
     refine_matches,
@@ -649,6 +650,7 @@ def _auto_include_lessons(
     ]
     # Drop inactive manifest stubs before the budgets, so they take no slot.
     new_matches = active_matches(index, new_matches)
+    new_matches = budget_order(new_matches, _is_holdout_lesson)
 
     # Limit to remaining session budget
     remaining_budget = max_lessons - len(stats.unique_lessons)

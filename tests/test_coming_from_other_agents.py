@@ -150,6 +150,29 @@ class TestOtherAgentFilesNotice:
             "Agent files: not loaded: .cursor/rules"
         )
 
+    @pytest.mark.parametrize(
+        "name", ["link/SKILL.md", ".trash/a/SKILL.md", "README.md", "a/template.md"]
+    )
+    def test_skills_the_index_leaves_out_are_not_used(self, tmp_path: Path, name: str):
+        proj = tmp_path / "proj"
+        skill = proj / ".claude" / "skills" / name
+        skill.parent.mkdir(parents=True)
+        text = "---\nname: a\ndescription: a skill\n---\n# a\n"
+        if name.startswith("link"):
+            (tmp_path / "SKILL.md").write_text(text, encoding="utf-8")
+            skill.symlink_to(tmp_path / "SKILL.md")
+        else:
+            skill.write_text(text, encoding="utf-8")
+        assert format_other_agent_files_notice(proj) == (
+            "Agent files: not loaded: .claude/skills"
+        )
+        own = proj / ".claude" / "skills" / "b" / "SKILL.md"
+        own.parent.mkdir()
+        own.write_text(text, encoding="utf-8")
+        assert format_other_agent_files_notice(proj) == (
+            "Agent files: using .claude/skills"
+        )
+
 
 class TestProjectSkillsDiscovery:
     def test_discovers_project_claude_and_agents_skills(
@@ -230,6 +253,8 @@ class TestBangShellShortcut:
             ("!!bang", False),
             ("![shot](a.png) what is wrong here?", False),
             ("hello!", False),
+            ("!ls\n", True),
+            ("! look at this log:\nERROR foo\nrm build/cache", False),
         ],
     )
     def test_is_shell_shortcut(self, text: str, expected: bool):

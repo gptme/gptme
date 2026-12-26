@@ -96,8 +96,9 @@ What you type by habit
    * - ``!command``
      - Runs that exact command with the shell tool. The assistant sees the output
        but does not reply until you write something; with ``/shell command`` it
-       replies at once. Commands that change something still ask first. Only in
-       the terminal; elsewhere a message that starts with ``!`` is text.
+       replies at once. Commands that change something still ask first. Only for
+       a single line in the terminal; anything else that starts with ``!`` is
+       text.
    * - ``# remember this``
      - Goes to the model as text and is not kept. Put lasting rules in
        ``AGENTS.md``.

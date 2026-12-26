@@ -752,15 +752,6 @@ class TestAlwaysApply:
         assert [r.lesson.title for r in results] == ["Reply in Chinese"]
         assert results[0].matched_by == ["always_apply"]
 
-    def test_comes_before_higher_scoring_keyword_matches(self, sample_lessons):
-        results = LessonMatcher().match(
-            [*sample_lessons, self._rule()],
-            MatchContext(message="patch the file, edit it"),
-        )
-        assert results[0].lesson.title == "Reply in Chinese"
-        assert results[1].lesson.title == "Patch Lesson"
-        assert results[1].score > results[0].score
-
     @pytest.mark.parametrize(
         ("value", "expected"),
         [("true", True), ('"true"', True), ("false", False), ('"false"', False)]

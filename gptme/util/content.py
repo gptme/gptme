@@ -2,13 +2,14 @@ def is_shell_shortcut(content: str) -> bool:
     """Whether a line somebody typed means "run this in the shell", like ``!ls``.
 
     Only for text typed at a prompt: anywhere else (a queued prompt, an API
-    request, a command-line argument) a leading ``!`` is prose. ``!!`` and a
-    Markdown image (``![alt](url)``) are never a shell command.
+    request, a command-line argument) a leading ``!`` is prose. ``!!``, a
+    Markdown image (``![alt](url)``) and text of several lines, such as a pasted
+    log, are never a shell command.
     """
     return (
         content.startswith("!")
         and not content.startswith(("!!", "!["))
-        and bool(content[1:].strip())
+        and len(content[1:].strip().splitlines()) == 1
     )
 
 

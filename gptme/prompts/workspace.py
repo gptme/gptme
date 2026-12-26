@@ -28,6 +28,7 @@ _LARGE_INSTRUCTION_FILE_BYTES = 256 * 1024
 _MEMORY_PROMPT_BUDGET_ENV = "GPTME_MEMORY_PROMPT_BUDGET"
 
 if TYPE_CHECKING:
+    from ..lessons.parser import Lesson
     from ..message import MessageMetadata
     from ..util.uri import FilePath
 
@@ -1371,27 +1372,13 @@ def _dir_has_entries(path: Path) -> bool:
         return False
 
 
-def _loads_by_itself(rule: Path, root: str) -> bool:
-    """Whether a Cursor rule can reach the model without being asked for.
-
-    Leaves out what the lesson index leaves out: templates, hidden directories
-    and links out of the workspace (*root*, resolved).
-    """
+def _loaded_lessons(workspace: Path, name: str) -> "list[Lesson]":
+    """What the lesson index loads from one directory of *workspace*."""
     from ..lessons.index import LessonIndex
-    from ..lessons.parser import parse_lesson
+    from ..util.workspace import current_workspace, workspace_scope
 
-    cursor_dir = Path(root) / ".cursor"
-    if (
-        "template" in rule.name.lower()
-        or LessonIndex._is_in_hidden_subdir(cursor_dir, rule)
-        or not Path(os.path.realpath(rule)).is_relative_to(root)
-    ):
-        return False
-    try:
-        metadata = parse_lesson(rule).metadata
-    except Exception:  # an unreadable rule is not loaded either
-        return False
-    return bool(metadata.always_apply or metadata.globs)
+    with workspace_scope(workspace):
+        return LessonIndex([current_workspace() / name]).lessons
 
 
 def format_other_agent_files_notice(
@@ -1415,20 +1402,21 @@ def format_other_agent_files_notice(
             (used if inside(filename) else skipped).append(filename)
     via_lessons = used if lessons_loaded else skipped
 
-    cursor_rules = Path(root) / ".cursor" / "rules"
-    try:
-        if cursor_rules.is_dir() and (rules := list(cursor_rules.rglob("*.mdc"))):
-            # Manual rules (neither alwaysApply nor globs) are only listed by path.
-            loaded = inside(".cursor") and any(
-                _loads_by_itself(rule, root) for rule in rules
-            )
-            (via_lessons if loaded else skipped).append(".cursor/rules")
-    except OSError:
-        pass
+    # Ask the index: it leaves out templates, hidden directories and links out
+    # of the workspace, and the line must not claim a file that never loads.
+    if _dir_has_entries(workspace / ".cursor/rules"):
+        # Manual rules (neither alwaysApply nor globs) are only listed by path.
+        loaded = any(
+            rule.path.suffix == ".mdc"
+            and (rule.metadata.always_apply or rule.metadata.globs)
+            for rule in _loaded_lessons(workspace, ".cursor")
+        )
+        (via_lessons if loaded else skipped).append(".cursor/rules")
 
     for skills_rel in (".claude/skills", ".agents/skills"):
         if _dir_has_entries(workspace / skills_rel):
-            (via_lessons if inside(skills_rel) else skipped).append(skills_rel)
+            loaded = bool(_loaded_lessons(workspace, skills_rel))
+            (via_lessons if loaded else skipped).append(skills_rel)
 
     skipped.extend(
         rel_file

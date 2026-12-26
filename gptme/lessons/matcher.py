@@ -223,11 +223,8 @@ class LessonMatcher:
                     MatchResult(lesson=lesson, score=score, matched_by=matched_by)
                 )
 
-        # Sort by score, descending; always-apply rules first, so that a
-        # lesson budget never cuts them
-        results.sort(
-            key=lambda r: (r.lesson.metadata.always_apply, r.score), reverse=True
-        )
+        # Sort by score, descending
+        results.sort(key=lambda r: r.score, reverse=True)
         return results
 
     def match_keywords(
