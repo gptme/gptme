@@ -1904,14 +1904,13 @@ def credential_output_reason(
             elif reason := _command_reason(words, depth, shell, feeds_code):
                 return reason
             if extra := wrapper_secret_words(raw_words, words, _SHELLS):
-                if (
-                    _keeps_stdin(words)
-                    and _shell_options(PurePosixPath(words[0]).name, words[1:])[2]
-                    is not False
-                ):
+                runs, args = PurePosixPath(words[0]).name, words[1:]
+                if _keeps_stdin(words) and _shell_options(runs, args)[2] is not False:
                     # `exec -a "$KEY" bash [--noprofile] <<< 'echo $0'`
                     return _POSITIONAL_REASON
-                if reason := _command_reason([*words, *extra], depth, shell):
+                args = [*args, *extra]  # the script itself was already read above
+                _, scripts, code = _shell_options(runs, args)
+                if reason := positional_secret_reason(runs, args, scripts, code):
                     return reason
             # A find with several actions stays one `find` word; each action is
             # a command of its own, so `-exec echo "$API_KEY" \\; -exec true \\;`
