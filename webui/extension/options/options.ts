@@ -50,11 +50,46 @@ function normalizeServerUrl(input: string): string | null {
   }
 }
 
+/** Trade a pairing code for a key of this browser's own; returns an error text, or null on success. */
+async function pairWithCode(serverUrl: string, code: string): Promise<string | null> {
+  let response: Response;
+  try {
+    response = await fetch(`${serverUrl}/api/v2/auth/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code, name: 'Browser extension' }),
+    });
+  } catch {
+    return `Cannot reach ${serverUrl}. Check that the server is running.`;
+  }
+  const body = (await response.json().catch(() => ({}))) as { key?: string; error?: string };
+  if (!response.ok || !body.key) {
+    return body.error ?? `Pairing failed (${response.status}).`;
+  }
+  await chrome.storage.local.set({ apiKey: body.key });
+  el<HTMLInputElement>('apiKey').value = body.key;
+  return null;
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
   const data = await loadSettings();
 
   el<HTMLInputElement>('serverUrl').value = data.serverUrl ?? DEFAULT_URL;
   el<HTMLInputElement>('apiKey').value = data.apiKey ?? '';
+
+  el('pair-btn').addEventListener('click', async () => {
+    const result = el('paired');
+    const serverUrl = normalizeServerUrl(el<HTMLInputElement>('serverUrl').value);
+    const code = el<HTMLInputElement>('pairCode').value.trim();
+    if (!serverUrl || !code) {
+      result.textContent = 'Enter the server address and the pairing code.';
+      return;
+    }
+    await chrome.storage.sync.set({ serverUrl });
+    const error = await pairWithCode(serverUrl, code);
+    result.textContent = error ?? 'Paired ✓';
+    if (!error) el<HTMLInputElement>('pairCode').value = '';
+  });
 
   let hideSaved: ReturnType<typeof setTimeout> | undefined;
   el('save-btn').addEventListener('click', async () => {
