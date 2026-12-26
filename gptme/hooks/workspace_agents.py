@@ -864,7 +864,7 @@ def _program_args(cmdline: list[str]) -> list[str]:
     for arg in rest:
         if not shell and re.fullmatch(r"-\w*m", arg):
             return [cmdline[0], *islice(rest, 1)]  # python -m gptme
-        if re.fullmatch(r"-\w*c" if shell else r"-\w*[ce]|--eval", arg):
+        if re.fullmatch(r"-\w*c\w*" if shell else r"-\w*[ce]|--eval", arg):
             break  # inline code, no script
         if arg in _INTERPRETER_VALUE_FLAGS:
             next(rest, None)

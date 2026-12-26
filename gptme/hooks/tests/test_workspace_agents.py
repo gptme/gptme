@@ -103,17 +103,20 @@ class TestDetectRuntime:
     ) -> None:
         assert detect_runtime(cmd) == runtime
 
+    @pytest.mark.parametrize("shell", ["/bin/bash", "/bin/sh", "/bin/dash", "/bin/zsh"])
+    @pytest.mark.parametrize("flags", ["-ce", "-cx", "-ecx", "-xc"])
+    def test_shell_inline_code_is_not_an_agent(self, shell: str, flags: str) -> None:
+        assert detect_runtime([shell, flags, "/x/bin/claude -p hi"]) is None
+
     @pytest.mark.parametrize("flag", ["--model", "-m"])
     def test_model_of_gptme_started_as_a_module(self, flag: str) -> None:
         cmd = ["/usr/bin/python3", "-m", "gptme", flag, "opus", "-n"]
         assert _parse_gptme(1, cmd, "/x").model == "opus"
         assert _parse_gptme(1, cmd[:3], "/x").model is None
 
-    def test_macos_program_path_with_a_space(self, tmp_path: Path) -> None:
+    def test_macos_program_path_with_a_space(self) -> None:
         """`ps` prints no quotes; Claude's desktop app runs from such a path."""
-        program = tmp_path / "Application Support" / "Claude" / "claude"
-        program.parent.mkdir(parents=True)
-        program.touch()
+        program = "/Users/x/Library/Application Support/Claude/claude"
         with (
             patch(
                 "gptme.hooks.workspace_agents.platform.system", return_value="Darwin"
@@ -122,10 +125,14 @@ class TestDetectRuntime:
                 "gptme.hooks.workspace_agents.subprocess.check_output",
                 return_value=f"  12 {program} -p hi\n  13 tail -f {program}\n",
             ),
+            patch(
+                "gptme.hooks.workspace_agents.os.path.isfile",
+                side_effect=lambda path: path == program,
+            ),
         ):
             cmdlines = _get_all_cmdlines()
         assert cmdlines is not None
-        assert cmdlines[12] == [str(program), "-p", "hi"]
+        assert cmdlines[12] == [program, "-p", "hi"]
         assert detect_runtime(cmdlines[12]) == "claude-code"
         assert detect_runtime(cmdlines[13]) is None
 
