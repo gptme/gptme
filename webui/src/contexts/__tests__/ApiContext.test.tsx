@@ -1570,6 +1570,7 @@ describe('ApiProvider mobile auto-connect', () => {
     { reason: 'http_error', status: 403, message: '403 Forbidden' },
     { reason: 'parse_error', message: 'Invalid JSON response' },
     { reason: 'cors', message: 'CORS/PNA error' },
+    { reason: 'cors', message: 'The server does not allow requests from this page.' },
     { reason: 'http_error', status: 401, message: 'Bearer token required' },
   ] as const)('reports a manual retry failure once: $message', async (failure) => {
     setActiveServerBaseUrl('https://bob.example.com');
@@ -1614,6 +1615,7 @@ describe('ApiProvider mobile auto-connect', () => {
       expect.stringContaining('https://bob.example.com/api/v2/user')
     );
     expect(mockToastError).toHaveBeenCalledWith(expect.stringContaining(failure.message));
+    expect(String(mockToastError.mock.calls[0][0])).not.toContain('..');
     if (failure.reason === 'http_error' && failure.status === 403) {
       expect(mockToastError).toHaveBeenCalledWith(
         expect.stringContaining('check auth token / permissions')
