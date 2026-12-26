@@ -554,20 +554,47 @@ def subagent_server_read_pre_hook(data: Any) -> Generator[Any, None, None]:
 
     ``read`` never calls ``TOOL_CONFIRM``, so a subagent spawned by a confirming
     server session would otherwise read files outside the workspace without the
-    parent's approval check.
+    parent's approval check. A shell command is checked as well: the CLI
+    allowlist (priority 10) approves ``cat ../secret.txt`` before the
+    fail-closed hook is consulted, while the web UI would ask (#7359).
     """
     tool_use = getattr(data, "tool_use", None)
-    if tool_use is None or tool_use.tool != "read":
+    if tool_use is None or tool_use.tool not in ("read", "shell"):
         return
+    name = tool_use.tool
 
-    from ..server.risk_approval import assess_tool_risk
-    from ..util.workspace import current_workspace, get_session_workspace
+    # The hook runner logs an exception and goes on, which would let the read
+    # through unchecked: a check that fails must deny it here.
+    try:
+        from ..server.risk_approval import assess_tool_risk
+        from ..util.workspace import current_workspace, get_session_workspace
 
-    # Relative paths open in the session's live directory, which the child's
-    # shell may have moved out of the workspace.
-    cwd = current_workspace()
-    workspace = getattr(data, "workspace", None) or get_session_workspace() or cwd
-    if assess_tool_risk(tool_use, workspace, cwd=cwd) is None:
+        # Relative paths open in the session's live directory, which the child's
+        # shell may have moved out of the workspace.
+        cwd = current_workspace()
+        workspace = getattr(data, "workspace", None) or get_session_workspace() or cwd
+        allowed = assess_tool_risk(tool_use, workspace, cwd=cwd) is not None
+    except Exception:
+        logger.exception("Could not check a subagent's %s; denying it", name)
+        data.deny(
+            f"Skipped {name}: the check whether this {name} requires "
+            "confirmation failed, and subagents cannot prompt. Run it in the "
+            "main session."
+        )
+        return
+    if allowed:
+        return
+    if name == "shell":
+        # Most refused commands never leave the workspace (``make test``), so
+        # don't send the subagent looking for a path problem.
+        data.deny(
+            "Skipped shell: this command requires confirmation, and the parent "
+            "server session asks the user before running it. Without asking, "
+            "only allowlisted commands that stay inside the workspace run. "
+            "Subagents cannot prompt, so unconfirmed commands are not run. Run "
+            "it in the main session, or start gptme with --no-confirm."
+        )
+    else:
         data.deny(
             "Skipped read: this read requires confirmation, and the parent "
             "server session asks the user before reading outside the "
