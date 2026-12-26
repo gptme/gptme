@@ -2,7 +2,7 @@
 Pure helpers of the streaming markdown parser (smd.js).
 */
 
-import { EQUATION_BLOCK, EQUATION_INLINE } from './smd';
+import { EQUATION_BLOCK, EQUATION_INLINE, PARAGRAPH } from './smd';
 
 /**
  * @param {number} charcode
@@ -95,4 +95,34 @@ export function equation_line_start(p, char, write) {
   p.pending = '\n';
   write(p, held.slice(1));
   return true;
+}
+
+/**
+ * Display math is a `$$` or `\\[` alone on its line, in a plain paragraph: a blank
+ * line stays in it and only the closing delimiter ends it. `p.eq_display` is 0 (not
+ * display math), 1 (a `$$` whose line has not ended yet) or 2 (display math; a
+ * `\\[` always is). It drops to 0 once no such block is open, and a `$` inside
+ * display math is plain text.
+ * @param   {import('./smd').Parser} p
+ * @param   {string} char The character about to be processed
+ * @returns {number} The new `p.eq_display` */
+export function display_next(p, char) {
+  if (p.eq_display === 0) return 0;
+  const block = p.tokens.lastIndexOf(EQUATION_BLOCK, p.len);
+  if (block < 1 || p.tokens[block - 1] !== PARAGRAPH) return 0;
+  if (p.eq_display !== 1 || char === ' ' || char === '\t') return p.eq_display;
+  return char === '\n' ? 2 : 0;
+}
+
+/**
+ * At a newline: the equation stays open. A `$` equation ends with its line;
+ * `\\(` and `$$` blocks end at a blank line, as in TeX; display math does not.
+ * @param   {import('./smd').Parser} p
+ * @param   {string} char The character after the newline
+ * @returns {boolean} */
+export function equation_continues(p, char) {
+  if (p.token === EQUATION_BLOCK && p.eq_display === 2) return true;
+  const open =
+    p.token === EQUATION_BLOCK || (p.token === EQUATION_INLINE && p.dollar_len !== p.len);
+  return open && char !== '\n';
 }

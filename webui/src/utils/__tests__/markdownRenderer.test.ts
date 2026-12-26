@@ -863,6 +863,49 @@ describe('characters that are not markdown stay in the text', () => {
       }
     });
 
+    it(`a blank line stays inside display math alone on its line (${how})`, () => {
+      for (const [open, close] of [
+        ['$$', '$$'],
+        ['\\[', '\\]'],
+      ]) {
+        const div = parse(`${open}\na\n\nb\n${close}\nAfter **bold**`, streaming);
+        expect(div.querySelector('equation-block')?.textContent).toBe(`${open}\na\n\nb\n${close}`);
+        expect(div.querySelector('strong')).toHaveTextContent('bold');
+        expect(div.textContent).not.toContain('**');
+      }
+    });
+
+    it(`a $$ after a list marker, heading marker or table pipe is not display math (${how})`, () => {
+      for (const input of [
+        '- $$ is the pid\n\nafter **bold**',
+        '# $$ pid\n\nafter **bold**',
+        '| a |\n|---|\n| $$\n\nafter **bold**',
+      ]) {
+        const div = parse(input, streaming);
+        expect(div.querySelector('strong')).toHaveTextContent('bold');
+        expect(div.textContent).not.toContain('**');
+      }
+    });
+
+    it(`trailing whitespace after the opening $$ keeps it display math (${how})`, () => {
+      const div = parse('$$ \t\na\n\nb\n$$\nAfter **bold**', streaming);
+      expect(div.querySelectorAll('equation-block')).toHaveLength(1);
+      expect(div.querySelector('strong')).toHaveTextContent('bold');
+    });
+
+    it(`a $ inside display math does not end the block early (${how})`, () => {
+      const div = parse('$$\nP = \\$q\n\nb\n$$\nAfter **bold**', streaming);
+      expect(div.querySelectorAll('equation-block')).toHaveLength(1);
+      expect(div.querySelector('equation-block')?.textContent).toBe('$$\nP = \\$q\n\nb\n$$');
+      expect(div.querySelector('strong')).toHaveTextContent('bold');
+    });
+
+    it(`display math with a blank line ends at its closing delimiter, not the next equation (${how})`, () => {
+      const div = parse('$$\na\n\nb\n$$\n\nthen $$c$$ and **bold**', streaming);
+      expect(div.querySelectorAll('equation-block')).toHaveLength(2);
+      expect(div.querySelector('strong')).toHaveTextContent('bold');
+    });
+
     it(`a * after a space cannot close an emphasis (${how})`, () => {
       expect(parse('match *.py and *.js files', streaming).textContent).toBe(
         'match *.py and *.js files'
