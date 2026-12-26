@@ -57,13 +57,18 @@ export interface Message {
   _error?: string;
   /** Client-only: synthesized by the page (e.g. watch_event notices), never stored server-side. */
   _synthetic?: true;
+  /** Client-only: sent along with the message; the server echoes it in `message_added`. */
+  _sendId?: string;
+  /** Client-only: the server's own time of a message sent from here. */
+  _savedAt?: string;
   /** Client-only: persistence outcome and generation settings for explicit Retry. */
   _retry?: {
     /** Persisted system diagnostics belonging to attempts of this prompt. */
     diagnostics?: string[];
     /** Exact same-turn history at refusal; Retry must not include newer activity. */
     continuation?: Pick<Message, 'role' | 'content' | 'timestamp'>[];
-    persistence: 'saved' | 'rejected' | 'unknown';
+    /** `uncreated`: the first message of a chat whose creation failed. */
+    persistence: 'saved' | 'rejected' | 'unknown' | 'uncreated';
     options: {
       model?: string;
       reasoningEffort?: string;
@@ -87,6 +92,8 @@ export interface ToolUse {
   kwargs?: Record<string, unknown> | null;
   // Non-editable confirmation metadata, not part of the execution content
   confirmation_header?: string | null;
+  // Why the guardrail warns about this call, in words for the user
+  guardrail_warning?: string | null;
 }
 
 export interface ConversationSummary {
@@ -132,4 +139,13 @@ export interface GenerateCallbacks {
   onComplete?: (message: Message) => void;
   onToolOutput?: (message: Message) => void;
   onError?: (error: string) => void;
+}
+
+/** A failed model request that the server is about to attempt again. */
+export interface GenerationRetry {
+  attempt: number;
+  maxAttempts: number;
+  /** Seconds until the next attempt. */
+  delay: number;
+  reason: string;
 }

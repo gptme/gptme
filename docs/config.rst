@@ -152,7 +152,8 @@ When you start gptme, the model is resolved in this priority order. The layers
 run from most specific (this one command) to most general (your global config):
 
 1. ``--model`` / ``-m`` CLI flag (highest priority, per-session)
-2. Per-chat model saved with ``/model`` — persists across session resumes
+2. Model saved with the chat: the one it started with, or the last one set with
+   ``/model`` or ``-m``. A resumed chat keeps it when the settings below change
 3. ``MODEL`` / ``GPTME_MODEL`` env var set in your shell
 4. ``[env].MODEL`` in the chat's own config
 5. ``[env].MODEL`` in the project's ``gptme.toml``
@@ -176,7 +177,9 @@ The recommended approach is to use ``[models].default`` in your config:
 
 ``summary`` selects the model for conversation titles and shared summary-model
 consumers (such as tool-output pruning). Without it, gptme uses the main
-provider's summary recommendation, or the main model if none is defined.
+provider's summary recommendation, or the main model if none is defined. A free
+OpenRouter main model (``openrouter/openrouter/free`` or an ID ending in ``:free``)
+is also used for summaries, so they cost nothing either.
 A provider-only value for ``default`` follows recommendations when gptme is
 updated; an explicit model ID pins your choice. ``summary`` requires a full
 ``provider/model`` ID.
@@ -190,7 +193,7 @@ Alternatively, set ``MODEL`` once in the ``[env]`` section — but do **not** ad
 
 **Auto-detection when no model is set:**
 
-If no model is configured, gptme will scan your API keys and pick the first available provider in this order:
+If no model is configured, gptme will scan your API keys and pick the first available provider in the order below. The model it picks is saved with the conversation, so a resumed conversation stays on it when you add another key. Use ``/model`` or ``-m`` to change it.
 
 .. list-table::
    :header-rows: 1
@@ -224,7 +227,8 @@ If no model is configured, gptme will scan your API keys and pick the first avai
 
 So if you have both ``ANTHROPIC_API_KEY`` and ``GROQ_API_KEY`` set, gptme will
 use Anthropic (earlier in the list) unless you override with ``MODEL`` or ``--model``.
-``requesty``, ``moonshot``, ``nvidia`` and ``azure`` have no recommended model:
+A resumed conversation keeps the model it started with, so use ``-m`` or ``/model`` there.
+``requesty``, ``nvidia`` and ``azure`` have no recommended model:
 if one of them is picked, startup stops with "Provider 'X' requires specifying a
 model", so set ``MODEL`` or ``--model`` to a full ``provider/model`` ID as well.
 See :doc:`providers` for the full list and :doc:`models` for model recommendations.
@@ -238,7 +242,7 @@ in your config to change the permanent default:
 .. code-block:: bash
 
     # Use Groq for a specific session, regardless of default
-    gptme "explain this" -m groq/llama-3.3-70b-versatile
+    gptme "explain this" -m groq/openai/gpt-oss-120b
 
     # Use OpenRouter's model picker syntax
     gptme "hello" -m openrouter  # resolves the current provider recommendation
@@ -389,6 +393,8 @@ The project configuration file is intended to let the user configure how gptme w
 
 gptme will look for a ``gptme.toml`` file in the workspace root (this is the working directory if not overridden by the ``--workspace`` option). This file contains project-specific configuration options.
 
+Start gptme in that directory, not in a subfolder of it. In a subfolder of a git repository, only ``prompt`` and ``base_prompt`` are taken from the ``gptme.toml`` at the repository root. Its other settings and the root's ``lessons/`` and ``skills/`` are not loaded. To load them from anywhere, run ``gptme -w path/to/project``. If the root enables :ref:`rag`, its search functions are available in the subfolder, but context is not added automatically.
+
 Example ``gptme.toml``:
 
 .. code-block:: toml
@@ -484,7 +490,7 @@ This file currently supports a few options:
 
 - ``env``, a dictionary of environment variables to set for this project. These take precedence over global config but are overridden by shell environment variables.
 - ``mcp``, MCP server configuration for this project. See :ref:`mcp` for more information.
-- ``lessons``, extra lesson directories for this project. Relative paths are resolved against the active workspace. The CLI takes the workspace from ``--workspace`` or ``GPTME_WORKSPACE``, defaulting to the directory gptme is started from. The special value ``@log`` uses the chat log's ``workspace`` entry, which may be a symlink to an existing project workspace rather than a separate directory. A new chat uses the resulting path. A resumed chat keeps its saved workspace if the resulting path is the launch directory, including when you pass ``--workspace .``; otherwise it uses the resulting path. ``~`` is not expanded here, and missing directories are skipped silently. See :doc:`lessons` for the lesson format. Example:
+- ``lessons``, extra lesson directories for this project. Relative paths are resolved against the active workspace. The CLI takes the workspace from ``--workspace`` or ``GPTME_WORKSPACE``, defaulting to the directory gptme is started from. The special value ``@log`` uses the chat log's ``workspace`` entry, which may be a symlink to an existing project workspace rather than a separate directory. A new chat uses the resulting path. A resumed chat keeps its saved workspace unless you pass ``--workspace`` (``--workspace .`` moves it to the launch directory) or ``GPTME_WORKSPACE`` names another directory. ``~`` is not expanded here, and missing directories are skipped silently. A directory outside the workspace is ignored until you approve the project (see :doc:`security`). See :doc:`lessons` for the lesson format. Example:
 
   .. code-block:: toml
 
@@ -510,7 +516,7 @@ This file currently supports a few options:
   CLI/TUI sessions ignore this setting. Resolution order: the
   ``GPTME_SUBAGENT_DRAIN_TIMEOUT`` environment variable, then this setting.
 
-- ``context``, context management settings. ``budget`` sets when compaction triggers, as a fraction of the model context window (``0 < x <= 1``) or an absolute token count; see :doc:`context-compression` for how it layers with the CLI flag, environment variable, and per-model config. ``enabled`` turns on fresh context mode (default ``false``; it replaces ``GPTME_FRESH``, and takes precedence over it whenever a project config is present), ``[context.selector]`` tunes how relevant files are selected, and ``scout_model`` names a cheap model that picks relevant files before each user turn of at least 20 words (unset disables the pre-pass). In the default append-only context mode that count includes inline ``@path`` attachments, whose text is expanded into the message before the pre-turn hook runs, so ``Review @notes.txt`` can trigger a scout call when the file adds enough words. With fresh context mode enabled (``enabled = true``) the attachment stays a file reference and its text is added only when the request is sent, so only what is written in the message counts. Example:
+- ``context``, context management settings. ``budget`` sets when compaction triggers, as a fraction of the model context window (``0 < x <= 1``) or an absolute token count; see :doc:`context-compression` for how it layers with the CLI flag, environment variable, and per-model config. ``enabled`` turns on fresh context mode (default ``false``; set here, it takes precedence over ``GPTME_FRESH``, which in turn overrides ``[context] enabled`` in the user config), ``[context.selector]`` tunes how relevant files are selected, and ``scout_model`` names a cheap model that picks relevant files before each user turn of at least 20 words (unset disables the pre-pass). In the default append-only context mode that count includes inline ``@path`` attachments, whose text is expanded into the message before the pre-turn hook runs, so ``Review @notes.txt`` can trigger a scout call when the file adds enough words. With fresh context mode enabled (``enabled = true``) the attachment stays a file reference and its text is added only when the request is sent, so only what is written in the message counts. Example:
 
   .. code-block:: toml
 
@@ -629,9 +635,10 @@ Besides the configuration files, gptme supports several environment variables to
 - ``GPTME_BUDGET_WARN_PCT`` - Percentage of the configured session budget that triggers the warning (default: 80).
 - ``GPTME_AUTO_INCLUDE_PATHS`` - Restore legacy implicit local-path inclusion in prompts (default: false). Otherwise use explicit ``@path`` attachments; see :ref:`prompt-attachments`.
 - ``GPTME_DISABLE_PATH_INCLUDE`` - Disable all text-discovered local paths and URLs, including explicit ``@path`` attachments (default: false). Overrides ``GPTME_AUTO_INCLUDE_PATHS``; configured prompt files and existing message attachments remain independent.
-- ``GPTME_FRESH`` - Enable fresh context mode (default: false)
+- ``GPTME_FRESH`` - Enable fresh context mode (default: false). Overrides ``[context] enabled`` in the user config, but not in ``gptme.toml``.
+- ``GPTME_CHECK_CLAIMS`` - When a final answer says tests pass, names a file it saved or shows an output, and the tool results do not back it, the model gets one correction step. Set to ``0`` to turn this off. A tool result that the model writes itself is always removed.
 - ``GPTME_BREAK_ON_TOOLUSE`` - Interrupt generation when tool use occurs in stream. Default is model-dependent: ``false`` for capable models that support parallel tool calls (e.g. claude-sonnet-4-6, gpt-4o), ``true`` for others. Set to ``0`` to force parallel tool calls, ``1`` to force single tool call per response.
-- ``GPTME_PATCH_RECOVERY`` - Return file content in error for non-matching patches (default: false)
+- ``GPTME_PATCH_RECOVERY`` - Return the whole file in the error for a non-matching patch, instead of the closest lines (default: false)
 - ``GPTME_SUGGEST_LLM`` - Enable LLM-powered prompt completion (default: false)
 - ``GPTME_TUI_DISPLAY_THINKING`` - Show model thinking in the :doc:`TUI <tui>` at startup (default: false; toggle at runtime with ``/display thinking``). Display only; does not affect reasoning.
 - ``GPTME_TUI_DISPLAY_HIDDEN`` - Show hidden messages (sent to the model but normally not displayed, e.g. token/time notices) in the :doc:`TUI <tui>` at startup (default: false; toggle at runtime with ``/display hidden``)
@@ -646,7 +653,7 @@ Besides the configuration files, gptme supports several environment variables to
 - ``LLM_PROXY_API_KEY`` - API key for the proxy. When set, gptme sends it instead of the provider's own key (``OPENAI_API_KEY``, ``ANTHROPIC_API_KEY``, ...).
 - ``GPTME_MAX_TOKENS`` - Output token limit for ``openrouter/`` and ``gptme/`` models, which require one (default for OpenRouter: the model's maximum output, capped at 1/8 of its context window (but never capped below 16000, so a model with a smaller own limit gets that limit) and at 32000, or 16000 if unknown; the 32000 ceiling keeps the OpenRouter reasoning budget, which scales with ``max_tokens`` when ``GPTME_THINKING_EFFORT`` is set, from growing on ordinary calls, so set ``GPTME_MAX_TOKENS`` to go higher; for ``gptme/``, the model's maximum output, or 4096 if unknown). On OpenRouter, a key that cannot afford the default request is retried once at the size it can afford. An explicit ``GPTME_MAX_TOKENS`` or ``--max-tokens`` is not lowered. Must be a positive integer. Other providers ignore it.
 - ``GPTME_LLM_MAX_RETRIES`` - Number of attempts (including the first) for a failing LLM request (default: 11). Retries use exponential backoff capped at 60s per wait, giving a ~5 minute window so a brief upstream rate-limit or outage does not end a long session. Provider SDK-level retries are disabled so this is the only retry loop.
-- ``GPTME_THINKING_EFFORT`` - Named reasoning effort level for reasoning models (default: unset, the provider default applies). Case-insensitive. Accepted levels depend on the provider that serves the request: Anthropic ``low``, ``medium``, ``high``, ``xhigh``, ``max``; OpenAI ``none``, ``minimal``, ``low``, ``medium``, ``high``, ``xhigh``, ``max``; OpenRouter ``none``, ``minimal``, ``low``, ``medium``, ``high``, ``xhigh``, ``max``; Moonshot Kimi K3 ``low``, ``high``, ``max``. Non-reasoning models and other providers ignore it; a level the active provider does not accept raises an error before the request is sent. The applied level is recorded on each assistant message as ``metadata.reasoning_effort``. See :ref:`reasoning-effort`.
+- ``GPTME_THINKING_EFFORT`` - Named reasoning effort level for reasoning models (default: unset, the provider default applies). Case-insensitive. Accepted levels depend on the provider that serves the request: Anthropic ``low``, ``medium``, ``high``, ``xhigh``, ``max``; OpenAI ``none``, ``minimal``, ``low``, ``medium``, ``high``, ``xhigh``, ``max``; OpenRouter ``none``, ``minimal``, ``low``, ``medium``, ``high``, ``xhigh``, ``max``; Moonshot Kimi K3 ``low``, ``high``, ``max`` (K3.2 Flash also ``medium``, ``xhigh``). Non-reasoning models and other providers ignore it; a level the active provider does not accept raises an error before the request is sent. The applied level is recorded on each assistant message as ``metadata.reasoning_effort``. See :ref:`reasoning-effort`.
 - ``GPTME_REASONING_BUDGET`` - Anthropic extended-thinking budget in tokens (default: 16000). Ignored when ``GPTME_THINKING_EFFORT`` is set.
 - ``GPTME_REASONING`` - Force Anthropic extended thinking on (``1``) or off (``0``) regardless of the model default.
 - ``GPTME_ANTHROPIC_FAST_MODE`` - Enable Anthropic fast mode for the Anthropic provider (default: false). When enabled, requests set ``speed: "fast"`` for up to ~2.5x higher output tokens/sec at premium pricing — a research preview available on Claude Opus 4.8+. Requires an org with fast-mode access; otherwise the API returns an error. Off by default, so it never affects standard usage. Useful for latency-sensitive callers (e.g. gptme-voice).

@@ -34,7 +34,7 @@ def _control_lock(logdir: Path):
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     lock_path.touch(exist_ok=True)
 
-    with lock_path.open("r+") as fd:
+    with lock_path.open("r+", encoding="utf-8") as fd:
         if fcntl is not None:
             fcntl.flock(fd, fcntl.LOCK_EX)
         try:

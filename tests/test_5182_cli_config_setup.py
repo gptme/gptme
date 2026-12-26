@@ -1,4 +1,4 @@
-"""Regressions for gptme/gptme#5182 rows 1-3 (config/CLI setup).
+"""Regressions for gptme/gptme#5182 rows 1-4 (config/CLI setup).
 
 1. ``gptme init --template X --force`` failed on a non-empty directory because
    the template was cloned straight into it.
@@ -7,12 +7,15 @@
 3. ``tool_format`` was picked before ``init_model()`` auto-detected the
    provider, so key-only users got ``markdown`` while ``-m openai`` got
    ``tool`` for the same model.
+4. The auto-detected model was not saved, so adding another provider's API key
+   moved an existing conversation to that provider on resume.
 """
 
 import importlib
 import os
 import stat
 import subprocess
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,7 +23,8 @@ import pytest
 from click.testing import CliRunner
 
 import gptme.cli.cmd_init as cmd_init
-from gptme.config import setup_config_from_cli
+from gptme.config import ChatConfig, setup_config_from_cli
+from gptme.init import init_model
 
 
 @pytest.fixture(autouse=True)
@@ -461,6 +465,80 @@ def test_cli_resume_workspace_flag(
     assert (logs / "conv/workspace").resolve() == expected
 
 
+@pytest.mark.parametrize("explicit", [False, True])
+def test_tui_resume_workspace_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, explicit: bool
+) -> None:
+    """`gptme-tui -r conv` runs in the saved workspace; `-w .` moves it."""
+    pytest.importorskip("textual")
+    from gptme.tui import main as tui_main
+    from gptme.tui.app import GptmeApp
+
+    ws_a, ws_b = tmp_path / "a", tmp_path / "b"
+    ws_a.mkdir()
+    ws_b.mkdir()
+    logs = tmp_path / "logs"
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(logs))
+    os.chdir(ws_a)
+    setup_config_from_cli(workspace=ws_a, logdir=logs / "conv", model="openai/gpt-4o")
+    (logs / "conv/conversation.jsonl").write_text('{"role":"user","content":"hello"}\n')
+    os.chdir(ws_b)
+
+    monkeypatch.setattr(tui_main, "init", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tui_main, "init_logging", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tui_main, "set_output_format", lambda *args: None)
+    monkeypatch.setattr(tui_main, "_finish_session", lambda *args: None)
+    # It replaces the process-wide SIGINT handler and would leave it to later tests.
+    monkeypatch.setattr(tui_main, "_quiet_sigint_during_shutdown", nullcontext)
+    ran_in: list[tuple[Path, Path]] = []
+    monkeypatch.setattr(
+        GptmeApp,
+        "run",
+        lambda self, **kwargs: ran_in.append((self.workspace.resolve(), Path.cwd())),
+    )
+    result = CliRunner().invoke(
+        tui_main.main, ["--resume", "conv", *(["-w", "."] if explicit else [])]
+    )
+    assert result.exit_code == 0, result.output
+    expected = (ws_b if explicit else ws_a).resolve()
+    assert ran_in == [(expected, expected)]
+    assert ChatConfig.from_logdir(logs / "conv").workspace.resolve() == expected
+
+
+def test_tui_resume_missing_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deleted saved workspace is one clear error; a bad -w is never saved."""
+    pytest.importorskip("textual")
+    from gptme.tui import main as tui_main
+
+    ws = tmp_path / "gone"
+    ws.mkdir()
+    logs = tmp_path / "logs"
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(logs))
+    monkeypatch.setattr(tui_main, "init_logging", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tui_main, "set_output_format", lambda *args: None)
+    setup_config_from_cli(workspace=ws, logdir=logs / "conv", model="openai/gpt-4o")
+    (logs / "conv/conversation.jsonl").write_text('{"role":"user","content":"hello"}\n')
+
+    os.chdir(tmp_path)
+    result = CliRunner().invoke(tui_main.main, ["-r", "conv", "-w", "typo"])
+    assert result.exit_code == 2, result.output
+    assert "Workspace is not a directory" in result.output
+    assert ChatConfig.from_logdir(logs / "conv").workspace.resolve() == ws.resolve()
+
+    # A new conversation with a bad -w leaves no empty directory behind.
+    result = CliRunner().invoke(tui_main.main, ["-w", "typo"])
+    assert result.exit_code == 2, result.output
+    assert [p.name for p in logs.iterdir()] == ["conv"]
+
+    ws.rmdir()
+    result = CliRunner().invoke(tui_main.main, ["-r", "conv"])
+    assert result.exit_code == 1, result.output
+    assert "does not exist" in result.output
+    assert "pass -w DIR" in result.output
+
+
 def test_resume_honours_explicit_workspace_equal_to_cwd(tmp_path):
     ws_a = tmp_path / "a"
     ws_b = tmp_path / "b"
@@ -512,6 +590,50 @@ def test_autodetected_provider_gets_its_default_tool_format(tmp_path, monkeypatc
     assert auto.chat is not None
     assert auto.chat.model is None  # still left for init_model() to choose
     assert auto.chat.tool_format == explicit.chat.tool_format
+
+
+def test_autodetected_model_is_kept_on_resume(tmp_path, monkeypatch):
+    monkeypatch.setattr("gptme.init.init_llm", lambda provider: None)
+    monkeypatch.setattr("gptme.init.set_default_model", lambda model: None)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    logdir = tmp_path / "logs" / "conv"
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-not-real")
+    first = setup_config_from_cli(workspace=ws, logdir=logdir, interactive=False)
+    assert first.chat is not None
+    init_model(first.chat.model)
+    assert first.chat.model is not None
+    assert first.chat.model.startswith("anthropic/")
+
+    # openai comes before anthropic in the detection order.
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
+    resumed = setup_config_from_cli(workspace=ws, logdir=logdir, interactive=True)
+    assert resumed.chat is not None
+    assert resumed.chat.model == first.chat.model
+
+
+def test_saving_autodetected_model_keeps_saved_run_modes(tmp_path, monkeypatch):
+    """A conversation from before the model was saved, resumed in another mode."""
+    monkeypatch.setattr("gptme.init.init_llm", lambda provider: None)
+    monkeypatch.setattr("gptme.init.set_default_model", lambda model: None)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    logdir = tmp_path / "logs" / "conv"
+
+    setup_config_from_cli(workspace=ws, logdir=logdir, interactive=True)
+    resumed = setup_config_from_cli(
+        workspace=ws, logdir=logdir, interactive=False, no_confirm=True
+    )
+    assert resumed.chat is not None
+    init_model(resumed.chat.model)
+
+    saved = ChatConfig.from_logdir(logdir)
+    assert saved.model == resumed.chat.model
+    assert saved.model is not None
+    assert saved.interactive
+    assert not saved.no_confirm
 
 
 def test_no_credentials_falls_back_to_markdown(tmp_path):

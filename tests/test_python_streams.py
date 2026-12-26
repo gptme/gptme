@@ -2,15 +2,19 @@
 
 import io
 import sys
+import threading
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
+from queue import Queue
 from types import SimpleNamespace
 
 import pytest
 
-from gptme.hooks import ConfirmAction
+from gptme.hooks import ConfirmAction, current_conversation_id
 from gptme.message import Message
 from gptme.tools import python as python_tool
+from gptme.util.output_scope import detach_output
 
 
 @pytest.fixture(autouse=True)
@@ -194,3 +198,182 @@ def test_formatter_diagnostics_remain_visible() -> None:
     assert "FORMATTER_FAILURE" in out + err
     assert "FORMATTER_FAILURE" in messages[0].content
     assert "RESULT_AFTER_FORMATTER_FAILURE" in messages[0].content
+
+
+@pytest.fixture
+def gate() -> Iterator[SimpleNamespace]:
+    """Events the cell can use to wait for a thread of the test, and back."""
+    events = SimpleNamespace(started=threading.Event(), done=threading.Event())
+    python_tool.registered_functions["cell_started"] = events.started.set
+    python_tool.registered_functions["wait_for_others"] = lambda: (
+        events.done.wait(10),
+        None,
+    )[1]
+    yield events
+    events.done.set()
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_cell_does_not_record_other_threads(gate: SimpleNamespace, stream: str) -> None:
+    """In gptme-server, other threads are other people's chats and the request log."""
+
+    def other_chat() -> None:
+        gate.started.wait(10)
+        print("SECRET-of-other-chat", file=getattr(sys, stream))
+        gate.done.set()
+
+    other = threading.Thread(target=other_chat)
+    other.start()
+    messages, out, err = execute(
+        f"import sys\nprint('mine', file=sys.{stream})\ncell_started()\nwait_for_others()"
+    )
+    other.join()
+    assert "mine" in messages[0].content
+    assert "SECRET" not in messages[0].content
+    # It still reaches the place it was meant for.
+    assert "SECRET-of-other-chat\n" in (out if stream == "stdout" else err)
+
+
+def test_cell_records_the_threads_it_starts() -> None:
+    messages, _, _ = execute(
+        "import threading\n"
+        "from concurrent.futures import ThreadPoolExecutor\n"
+        "def outer():\n"
+        "    print('CHILD')\n"
+        "    t = threading.Thread(target=print, args=('GRANDCHILD',))\n"
+        "    t.start(); t.join()\n"
+        "t = threading.Thread(target=outer)\n"
+        "t.start(); t.join()\n"
+        "with ThreadPoolExecutor(1) as pool:\n"
+        "    pool.submit(print, 'POOL').result()"
+    )
+    for expected in ("CHILD", "GRANDCHILD", "POOL"):
+        assert expected in messages[0].content
+
+
+def test_thread_of_an_earlier_cell_prints_into_the_next_cell_of_its_chat(
+    gate: SimpleNamespace,
+) -> None:
+    """Start a worker in one cell, look at its output in the next."""
+    execute(
+        "import threading\ngo, went = threading.Event(), threading.Event()\n"
+        "def work():\n    go.wait(10); print('FROM-WORKER'); went.set()\n"
+        "threading.Thread(target=work, daemon=True).start()"
+    )
+    messages, _, _ = execute("go.set(); went.wait(10); None")
+    assert "FROM-WORKER" in messages[0].content
+
+
+def test_cell_does_not_record_a_subagent_it_starts() -> None:
+    """A subagent runs in a thread of the cell, but is a conversation of its own."""
+
+    def subagent() -> None:
+        def run() -> None:
+            current_conversation_id.set("subagent-1")
+            print("SUBAGENT")
+            helper = threading.Thread(target=print, args=("SUBAGENT-HELPER",))
+            helper.start()
+            helper.join()
+
+        thread = threading.Thread(target=run)
+        thread.start()
+        thread.join()
+
+    python_tool.registered_functions["start_subagent"] = subagent
+    messages, out, _ = execute("print('mine')\nstart_subagent()")
+    assert "mine" in messages[0].content
+    assert "SUBAGENT" not in messages[0].content
+    assert "SUBAGENT\nSUBAGENT-HELPER\n" in out
+
+
+def test_overlapping_captures_keep_apart_and_restore_the_stream() -> None:
+    """Direct tool calls in two chats overlap, and the first to start ends first."""
+    original = sys.stdout, sys.stderr
+    first_open, second_open = threading.Event(), threading.Event()
+    first_closed = threading.Event()
+    captured: dict[str, str] = {}
+
+    def first() -> None:
+        with python_tool.capture_and_display() as (out, _):
+            first_open.set()
+            assert second_open.wait(10)
+            print("FIRST")
+        captured["first"] = out.get_captured()
+        first_closed.set()
+
+    def second() -> None:
+        assert first_open.wait(10)
+        with python_tool.capture_and_display() as (out, _):
+            second_open.set()
+            assert first_closed.wait(10)
+            print("SECOND")
+        captured["second"] = out.get_captured()
+
+    threads = [threading.Thread(target=fn) for fn in (first, second)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert captured == {"first": "FIRST\n", "second": "SECOND\n"}
+    assert (sys.stdout, sys.stderr) == original
+
+
+def test_shared_pool_and_helper_threads_work_for_whoever_uses_them() -> None:
+    """A thread first used by one chat's cell may later work for another chat."""
+    pool = ThreadPoolExecutor(1)
+    jobs: Queue[str | None] = Queue()
+
+    def serve() -> None:
+        while (text := jobs.get()) is not None:
+            print(text)
+            jobs.task_done()
+
+    helper = threading.Thread(target=serve, daemon=True)
+
+    def start_both() -> None:
+        pool.submit(print, "POOL-FOR-A").result()
+        detach_output(helper)
+        helper.start()
+
+    def work_for_other_chat() -> None:
+        def run() -> None:
+            current_conversation_id.set("chat-b")
+            pool.submit(print, "POOL-FOR-B").result()
+            jobs.put("HELPER-FOR-B")
+            jobs.join()
+
+        # Another chat's step doesn't come from this cell.
+        thread = threading.Thread(target=run)
+        detach_output(thread)
+        thread.start()
+        thread.join()
+
+    python_tool.registered_functions["start_both"] = start_both
+    python_tool.registered_functions["work_for_other_chat"] = work_for_other_chat
+    try:
+        first, _, _ = execute("start_both()")
+        second, out, _ = execute("print('mine')\nwork_for_other_chat()")
+    finally:
+        pool.shutdown()
+        jobs.put(None)
+        helper.join(10)
+    assert "POOL-FOR-A" in first[0].content
+    assert "mine" in second[0].content
+    assert "FOR-B" not in second[0].content
+    assert "POOL-FOR-B\nHELPER-FOR-B\n" in out
+
+
+def test_ended_captures_do_not_pile_up_below_a_running_one() -> None:
+    """Calls that overlap without a pause must not grow the chain of streams."""
+    original = sys.stdout
+    running = python_tool.capture_and_display()
+    running.__enter__()
+    for _ in range(20):
+        following = python_tool.capture_and_display()
+        following.__enter__()
+        running.__exit__(None, None, None)
+        running = following
+        assert isinstance(sys.stdout, python_tool.TeeIO)
+        assert sys.stdout.original_stream is original
+    running.__exit__(None, None, None)
+    assert sys.stdout is original

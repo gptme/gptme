@@ -26,9 +26,12 @@ def reset_output_format() -> Generator[None, None, None]:
     if python_tool._ipython is not None:
         history_manager = python_tool._ipython.history_manager
         if history_manager is not None:
+            # IPython stops this thread for good when the process forks, as
+            # another test on the same worker may have done.
             history_thread = history_manager.save_thread
-            history_thread.stop()
-            history_thread.join(timeout=1)
+            if history_thread is not None:
+                history_thread.stop()
+                history_thread.join(timeout=1)
         python_tool._ipython = None
 
 

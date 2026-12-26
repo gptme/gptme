@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { customRenderer } from '../markdownRenderer';
+import { customRenderer, withTextDirection } from '../markdownRenderer';
 import { act, within } from '@testing-library/react';
 import * as smd from '@/utils/smd';
 import { parseMarkdownContent } from '../markdownUtils';
@@ -741,5 +741,323 @@ describe('brackets that are not links', () => {
     smd.parser_end(parser);
     expect(div.querySelector('a')).toHaveAttribute('href', 'http://example.com');
     expect(div.textContent).toBe('see docs now');
+  });
+});
+
+describe('characters that are not markdown stay in the text', () => {
+  for (const streaming of [false, true]) {
+    const how = streaming ? 'streaming' : 'in one write';
+
+    it.each([
+      'what is 17*23? and echo $(date) costs $5',
+      'one is $5, two are $10',
+      'export PATH=$HOME/bin:$PATH',
+      '$HOME and nothing else',
+      'the area is $a*b$ and **not** $$c$$',
+      'the area is \\(a*b\\) here',
+      '2*3*4 is 24',
+      'ls *.py and more',
+      'a **b that never ends',
+      'about ~~5 that never ends',
+    ])(`shows %j as typed (${how})`, (markdown) => {
+      const div = parse(markdown, streaming);
+      expect(div.textContent).toBe(markdown.replace('**not**', 'not'));
+    });
+
+    it.each([
+      ['*note: 2*3 = 6*', 'note: 2*3 = 6', 'em'],
+      ['**total 2*3 = 6**', 'total 2*3 = 6', 'strong'],
+      ['**Result: 2*3*4**', 'Result: 2*3*4', 'strong'],
+    ])(`keeps the * of %j inside emphasis (${how})`, (markdown, text, tag) => {
+      const div = parse(markdown, streaming);
+      expect(div.textContent).toBe(text);
+      expect(div.querySelector(tag)).toHaveTextContent(text);
+    });
+
+    it.each([
+      ['**a*b**', '<p><strong>a*b</strong></p>'],
+      ['**a*b** tail', '<p><strong>a*b</strong> tail</p>'],
+      ['**a*b**c*', '<p><strong>a*b</strong>c*</p>'],
+      ['**f(*args)** here', '<p><strong>f(*args)</strong> here</p>'],
+      ['**see *.py files** ok', '<p><strong>see *.py files</strong> ok</p>'],
+      ['***x**y*', '<p><strong><em>x</em></strong><em>y</em></p>'],
+    ])(`a * that the closing bold passes over stays a * (%j, ${how})`, (markdown, html) => {
+      expect(parse(markdown, streaming).innerHTML).toBe(html);
+    });
+
+    it(`keeps a wrapped \\(...\\) equation together (${how})`, () => {
+      const div = parse('\\(a\n*b*\\)', streaming);
+      expect(div.textContent).toBe('\\(a\n*b*\\)');
+      expect(div.querySelector('em')).toBeNull();
+    });
+
+    it(`a wrapped \\(...\\) equation is not block markdown (${how})`, () => {
+      const div = parse('\\(a\n# b\n- c\\)', streaming);
+      expect(div.textContent).toBe('\\(a\n# b\n- c\\)');
+      expect(div.querySelector('h1, ul')).toBeNull();
+    });
+
+    it(`keeps the ) after a closing $ (${how})`, () => {
+      expect(parse('the nodes ($n$) grow and ($x$)', streaming).textContent).toBe(
+        'the nodes ($n$) grow and ($x$)'
+      );
+    });
+
+    it(`an unclosed $ still ends with its line after inline code (${how})`, () => {
+      const div = parse('run $HOME `ls`\n*b* next', streaming);
+      expect(div.querySelector('em')).toHaveTextContent('b');
+    });
+
+    it(`an unclosed * stays in its table cell (${how})`, () => {
+      const div = parse('| ls *.py | x |\n|---|---|\n| a | b |', streaming);
+      expect(div.querySelectorAll('table')).toHaveLength(1);
+      expect([...div.querySelectorAll('th')].map((c) => c.textContent?.trim())).toEqual([
+        'ls *.py',
+        'x',
+      ]);
+    });
+
+    it(`an unclosed $ stays in its table cell (${how})`, () => {
+      const div = parse('| a | b |\n|---|---|\n| $HOME | x |\n', streaming);
+      expect(div.querySelectorAll('table')).toHaveLength(1);
+      expect([...div.querySelectorAll('td')].map((c) => c.textContent?.trim())).toEqual([
+        '$HOME',
+        'x',
+      ]);
+    });
+
+    it(`an unclosed $$ stays in its table cell (${how})`, () => {
+      const div = parse('| pid | x |\n|---|---|\n| $$ | y |\n| c | d |\n\nafter', streaming);
+      expect([...div.querySelectorAll('td')].map((c) => c.textContent?.trim())).toEqual([
+        '$$',
+        'y',
+        'c',
+        'd',
+      ]);
+      expect(div.querySelector('p')).toHaveTextContent('after');
+    });
+
+    it(`an escaped pipe stays inside a $ equation in a table cell (${how})`, () => {
+      const div = parse('| a | b |\n|---|---|\n| $x \\| y$ | z |\n', streaming);
+      expect([...div.querySelectorAll('td')].map((c) => c.textContent?.trim())).toEqual([
+        '$x \\| y$',
+        'z',
+      ]);
+    });
+
+    it(`an unpaired _ after a closing __ stays in the text (${how})`, () => {
+      expect(parse('__a _b__ c', streaming).textContent).toBe('a b_ c');
+    });
+
+    it(`text after " h" inside a $ equation or strikethrough is kept (${how})`, () => {
+      expect(parse('echo $HOME has it ok', streaming).textContent).toBe('echo $HOME has it ok');
+      expect(parse('~~strike has it ok~~', streaming).textContent).toBe('strike has it ok');
+    });
+
+    it(`an unclosed $$ or \\( ends at a blank line (${how})`, () => {
+      for (const open of ['$$', '\\(']) {
+        const div = parse(`echo ${open} is not math\n\n# Next\n\nthen **bold**`, streaming);
+        expect(div.textContent).toBe(`echo ${open} is not math` + 'Next' + 'then bold');
+        expect(div.querySelector('h1')).toHaveTextContent('Next');
+        expect(div.querySelector('strong')).toHaveTextContent('bold');
+      }
+    });
+
+    it(`a * after a space cannot close an emphasis (${how})`, () => {
+      expect(parse('match *.py and *.js files', streaming).textContent).toBe(
+        'match *.py and *.js files'
+      );
+      // Every glob stays literal: no emphasis nests, however many there are.
+      const globs = 'ls ' + Array.from({ length: 40 }, (_, i) => `*.x${i}`).join(' ') + ' end';
+      const div = parse(globs, streaming);
+      expect(div.textContent).toBe(globs);
+      expect(div.querySelector('em')).toBeNull();
+    });
+
+    it(`an unclosed delimiter ends with its paragraph (${how})`, () => {
+      const div = parse('rm *.log and $HOME\n\nthen **bold** and *italic*', streaming);
+      expect([...div.querySelectorAll('p')].map((p) => p.textContent)).toEqual([
+        'rm *.log and $HOME',
+        'then bold and italic',
+      ]);
+      expect(div.querySelector('strong')).toHaveTextContent('bold');
+      expect(div.querySelectorAll('em')).toHaveLength(1);
+    });
+
+    it(`still renders closed emphasis (${how})`, () => {
+      const div = parse('***both*** **b *i* b** ~~gone~~ *2 x 3*', streaming);
+      expect(div.textContent).toBe('both b i b gone 2 x 3');
+      expect(div.querySelectorAll('strong')).toHaveLength(2);
+      expect(div.querySelectorAll('em')).toHaveLength(3);
+      expect(div.querySelector('s')).toHaveTextContent('gone');
+    });
+  }
+});
+
+describe('a ** after a space cannot close a bold', () => {
+  for (const streaming of [false, true]) {
+    it(`keeps **kwargs inside a bold (${streaming ? 'streamed' : 'one write'})`, () => {
+      const div = parse('**Usage: f(*args, **kwargs)**', streaming);
+      expect(div.textContent).toBe('Usage: f(*args, **kwargs)');
+      expect(div.querySelector('strong')).toHaveTextContent('Usage: f(*args, **kwargs)');
+    });
+  }
+});
+
+describe('unwrapped emphasis resets parser depth markers', () => {
+  it('a mid-bold italic unwrapped at a link end does not leak into the next link', () => {
+    const html = parse('[**a *b] and [***x**y*](u)').innerHTML;
+    expect(html).toContain('<strong><em>x</em></strong><em>y</em>');
+  });
+});
+
+describe('an unclosed equation before a block marker', () => {
+  for (const streaming of [false, true]) {
+    const how = streaming ? 'streamed' : 'at once';
+    const items = (div: HTMLElement) => [...div.querySelectorAll('li')].map((li) => li.textContent);
+
+    it(`ends at the next list item (${how})`, () => {
+      const div = parse('- pid: $$\n- ppid: 42', streaming);
+      expect(items(div)).toEqual(['pid: $$', 'ppid: 42']);
+      expect(div.querySelector('equation-block')).toBeNull();
+    });
+
+    it(`ends at the next numbered or starred item (${how})`, () => {
+      expect(items(parse('* a $$\n* b', streaming))).toEqual(['a $$', 'b']);
+      const div = parse('a $$\n12. b', streaming);
+      expect(div.querySelector('p')?.textContent).toBe('a $$');
+      expect(div.querySelector('ol li')?.textContent).toBe('b');
+      expect(div.querySelector('equation-block')).toBeNull();
+    });
+
+    it(`ends a display equation opened with a bracket at the next list item (${how})`, () => {
+      const div = parse('- a \\[\n- b', streaming);
+      expect(items(div)).toEqual(['a \\[', 'b']);
+      expect(div.querySelector('equation-block')).toBeNull();
+    });
+
+    it(`keeps an equation line that starts with a number and a parenthesis (${how})`, () => {
+      const div = parse('so $$\n1) x + y\n$$\n\nnext', streaming);
+      expect(div.querySelector('equation-block')?.textContent).toBe('$$\n1) x + y\n$$');
+    });
+
+    it(`ends at an indented or tab-indented sub-item (${how})`, () => {
+      for (const sub of ['    - child', '\t- child']) {
+        const div = parse(`- pid: $$\n${sub}`, streaming);
+        expect(div.querySelector('equation-block')).toBeNull();
+        expect(div.querySelectorAll('li')).toHaveLength(2);
+      }
+    });
+
+    it(`reads a very long run of spaces in linear time (${how})`, () => {
+      const start = performance.now();
+      const div = parse(`a $$\n${' '.repeat(200_000)}x\n$$\n\nnext`, streaming);
+      expect(performance.now() - start).toBeLessThan(5_000);
+      expect(div.querySelector('equation-block')?.textContent?.replace(/\s+/g, ' ')).toBe(
+        '$$ x $$'
+      );
+      expect(div.textContent?.endsWith('next')).toBe(true);
+    });
+
+    it(`ends at the next quote line (${how})`, () => {
+      for (const next of ['> more', '>more']) {
+        const div = parse(`> echo $$\n${next}`, streaming);
+        expect(div.querySelectorAll('blockquote')).toHaveLength(1);
+        expect(div.querySelector('blockquote')?.textContent).toBe('echo $$more');
+        expect(div.querySelector('equation-block')).toBeNull();
+      }
+    });
+
+    it(`ends at a heading (${how})`, () => {
+      const div = parse('a $$\n## Title', streaming);
+      expect(div.querySelector('h2')?.textContent).toBe('Title');
+      expect(div.querySelector('equation-block')).toBeNull();
+    });
+
+    it(`keeps a wrapped \\(...\\) equation that continues with an operator (${how})`, () => {
+      const div = parse('the sum \\(x\n+ y\\) is', streaming);
+      expect(div.querySelector('equation-inline')?.textContent).toBe('\\(x\n+ y\\)');
+      expect(div.querySelector('li')).toBeNull();
+    });
+
+    it(`keeps a multi-line equation whose lines are not block markers (${how})`, () => {
+      const div = parse('so $$\nx = 1\n-2 + y\n1.5 z\n$$\n\nnext', streaming);
+      expect(div.querySelector('equation-block')?.textContent).toBe('$$\nx = 1\n-2 + y\n1.5 z\n$$');
+      expect(div.textContent?.endsWith('next')).toBe(true);
+    });
+
+    it(`keeps a later line that looks like a list item inside a closed equation (${how})`, () => {
+      const div = parse('so $$\nE = a\n+ b\n- c\n$$\n\nnext', streaming);
+      expect(div.querySelector('equation-block')?.textContent).toBe('$$\nE = a\n+ b\n- c\n$$');
+      expect(div.querySelector('li')).toBeNull();
+      expect(div.textContent?.endsWith('next')).toBe(true);
+    });
+
+    it(`still ends after a blank line before the next list item (${how})`, () => {
+      const div = parse('- a $$\n\n- b', streaming);
+      expect(items(div)).toEqual(['a $$', 'b']);
+      // A held `-` before the blank line is kept.
+      expect(parse('a $$\n-\n\nb', streaming).textContent).toBe('a $$\n-b');
+    });
+
+    it(`ends at the next list item with a $ equation inside the $$ (${how})`, () => {
+      const div = parse('- pid: $$ $PPID\n- ppid: 42', streaming);
+      expect(div.querySelector('equation-block, equation-inline')).toBeNull();
+      expect(items(div)).toEqual(['pid: $$ $PPID', 'ppid: 42']);
+    });
+
+    it(`ends a nested $ equation before a non-marker continuation (${how})`, () => {
+      for (const next of ['next *b*', '-2 + *b*', '1.5 *b*', '  next *b*']) {
+        const div = parse(`- pid: $$ and $PPID\n${next}`, streaming);
+        expect(div.querySelector('equation-inline')?.textContent).toBe('$PPID');
+        expect(div.querySelector('equation-inline + br')).not.toBeNull();
+        expect(div.textContent).toBe(`pid: $$ and $PPID${next.trimStart()}`);
+      }
+    });
+
+    it(`ends at the next list item after a code span in the equation (${how})`, () => {
+      const div = parse('- pid: $$ (see `ps`)\n- ppid: 42', streaming);
+      expect(div.querySelector('equation-block')).toBeNull();
+      expect(items(div)).toHaveLength(2);
+    });
+
+    it(`keeps a display equation that starts its own line (${how})`, () => {
+      const div = parse('- $$\n- x\n$$\n', streaming);
+      expect(div.querySelector('equation-block')?.textContent).toBe('$$\n- x\n$$');
+      expect(items(div)).toHaveLength(1);
+    });
+
+    it(`keeps a closed equation next to a list (${how})`, () => {
+      const div = parse('- $$x$$ here\n- b', streaming);
+      expect(div.querySelector('equation-block')?.textContent).toBe('$$x$$');
+      expect(items(div)).toEqual(['$$x$$ here', 'b']);
+    });
+  }
+});
+
+describe('withTextDirection', () => {
+  function directions(markdown: string) {
+    const div = document.createElement('div');
+    const parser = smd.parser(withTextDirection(customRenderer(div)));
+    smd.parser_write(parser, markdown);
+    smd.parser_end(parser);
+    return Array.from(div.querySelectorAll<HTMLElement>('[dir]'), (el) =>
+      [el.tagName, el.dir].join(' ')
+    );
+  }
+
+  // A nested `dir` would hide the text from the outer block's direction.
+  it.each([
+    ['one\n\n# two', ['P auto', 'H1 auto']],
+    ['- a\n  - b\n- c', ['UL auto']],
+    ['> quote', ['BLOCKQUOTE auto']],
+    ['| a |\n|---|\n| b |', ['TABLE auto']],
+    ['`a.txt` text', ['P auto', 'CODE ltr']],
+    ['```sh\nls\n```', []],
+    ['https://example.com text', ['P auto', 'A ltr']],
+    ['$x$ text', ['P auto', 'EQUATION-INLINE ltr']],
+    ['<thinking>why</thinking> text', ['P auto', 'DETAILS ltr', 'DIV auto']],
+  ])('marks only the outermost text block of %j', (markdown, expected) => {
+    expect(directions(markdown)).toEqual(expected);
   });
 });

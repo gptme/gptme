@@ -14,7 +14,9 @@ Usage:
 """
 
 import logging
+import shlex
 import sys
+import time
 from pathlib import Path
 
 import click
@@ -22,7 +24,12 @@ import click
 from ..cli.cmd_agents import run_scan
 from ..util.stdio import allow_unencodable_stdout
 from .doctor import run_doctor
-from .service import ServiceStatus, detect_service_manager, get_service_manager
+from .service import (
+    ServiceManager,
+    ServiceStatus,
+    detect_service_manager,
+    get_service_manager,
+)
 from .workspace import (
     DEFAULT_FORK_SCRIPT,
     DEFAULT_TEMPLATE_BRANCH,
@@ -363,6 +370,7 @@ def create_cmd(
 
     click.echo()
     click.echo("✅ Workspace created!")
+    _approve_workspace_config(workspace)
     click.echo()
     click.echo("Next steps:")
     click.echo(f"  1. cd {workspace}")
@@ -370,6 +378,41 @@ def create_cmd(
     click.echo('  3. gptme "hello"          # First conversation')
     click.echo("  4. gptme-agent install    # Run it on a schedule")
     click.echo("  5. gptme-agent status     # Check status")
+
+
+def _stdin_is_tty() -> bool:
+    return sys.stdin.isatty()
+
+
+def _approve_workspace_config(workspace: Path) -> None:
+    """Ask once whether scheduled runs may use the new workspace's gptme.toml.
+
+    Unattended runs skip an unapproved project config (context_cmd, MCP,
+    plugins, env), so without this the agent's first scheduled run would
+    silently run without its own context.
+    """
+    from ..config.project import get_project_config
+    from ..config.trust import check_project_trust, is_project_trusted, trust_source
+
+    try:
+        project = get_project_config(workspace)
+    except Exception as e:
+        click.echo(f"⚠️  Could not read gptme.toml: {e}")
+        return
+    if project is None:
+        return
+    source = trust_source(project)
+    # Scheduled runs don't inherit this shell's GPTME_TRUST_PROJECT_SHELL.
+    if is_project_trusted(source, workspace, stored_only=True):
+        return
+    click.echo()
+    if _stdin_is_tty():
+        check_project_trust(project, workspace, interactive=True)
+        if is_project_trusted(source, workspace, stored_only=True):
+            return
+    click.echo("⚠️  gptme.toml is not approved yet: scheduled runs will skip its")
+    click.echo("   context_cmd, MCP servers, plugins and env. Run `gptme` in the")
+    click.echo("   workspace once and approve it before `gptme-agent install`.")
 
 
 @main.command("install")
@@ -430,6 +473,8 @@ def install_cmd(name: str | None, workspace: str | None, schedule: str):
         click.echo(f"  gptme-agent status {agent_name}   # Check status")
         click.echo(f"  gptme-agent logs {agent_name}     # View logs")
         click.echo(f"  gptme-agent run {agent_name}      # Trigger immediate run")
+        if detect_service_manager() == "systemd":
+            click.echo("  loginctl enable-linger   # Keep the timer when you log out")
     else:
         click.echo("❌ Installation failed")
         sys.exit(1)
@@ -525,6 +570,53 @@ def restart_cmd(name: str | None):
         sys.exit(1)
 
 
+# The launcher takes (deletes) this file and then skips its check for new work.
+RUN_REQUEST = Path("state") / "run-requested"
+RUN_WATCH_SECONDS = 5.0
+
+
+def _leave_run_request(workspace: Path) -> Path | None:
+    """Tell the launcher that somebody asked for this run."""
+    request = workspace / RUN_REQUEST
+    try:
+        request.parent.mkdir(exist_ok=True)
+        request.touch()
+    except OSError as e:
+        logger.warning("Could not write %s: %s", request, e)
+        return None
+    return request
+
+
+def _watch_run(manager: ServiceManager, name: str, request: Path | None) -> bool | None:
+    """Watch the first seconds of a run.
+
+    True if it is still going, False if it is already over, None if the service
+    manager doesn't answer.
+    """
+    started = False
+    deadline = time.monotonic() + manager.start_seconds
+    while time.monotonic() < deadline:
+        time.sleep(0.5)
+        status = manager.status(name)
+        if status is None:
+            return None
+        if not started and (status.running or (request and not request.exists())):
+            started = True
+            deadline = time.monotonic() + RUN_WATCH_SECONDS
+        if started and not status.running:
+            return False
+    # Never seen: it was over between two looks.
+    return started
+
+
+def _echo_forced_start(workspace: Path, script: Path) -> None:
+    """How to start a run with a launcher that doesn't know the request."""
+    click.echo(
+        f"  cd {shlex.quote(str(workspace))} && "
+        f"FORCE_SESSION=1 {shlex.quote(str(script))}"
+    )
+
+
 @main.command("run")
 @click.argument("name", required=False)
 def run_cmd(name: str | None):
@@ -542,13 +634,54 @@ def run_cmd(name: str | None):
 
     agent_name = name or Path.cwd().name
 
+    status = manager.status(agent_name)
+    if status and status.running:
+        click.echo(f"⏳ Agent '{agent_name}' is already running, no second run started")
+        click.echo(f"Follow it: gptme-agent logs {agent_name} --follow")
+        return
+
+    launcher = manager.launcher(agent_name)
+    request = _leave_run_request(launcher[0]) if launcher else None
+
     click.echo(f"🚀 Triggering run for agent '{agent_name}'...")
-    if manager.run(agent_name):
-        click.echo("✅ Run triggered")
+    try:
+        if not manager.run(agent_name):
+            click.echo("❌ Failed to trigger run")
+            sys.exit(1)
+        running = _watch_run(manager, agent_name, request)
+    finally:
+        # Older launchers don't know the request: never leave it for a later run.
+        ignored = request is not None and request.exists()
+        if request:
+            request.unlink(missing_ok=True)
+    # A unit of one's own may start an interpreter: no command to show then.
+    old_launcher = (
+        launcher if launcher and ignored and launcher[1].suffix == ".sh" else None
+    )
+
+    if running is not False:
+        click.echo("✅ The agent is running" if running else "✅ Run triggered")
         click.echo()
-        click.echo(f"View logs: gptme-agent logs {agent_name} --follow")
+        click.echo(f"Follow it: gptme-agent logs {agent_name} --follow")
+        if old_launcher:
+            click.echo("It can still end early if it finds nothing new to do. Then:")
+            _echo_forced_start(*old_launcher)
+        return
+
+    status = manager.status(agent_name)
+    exit_code = status.exit_code if status else None
+    if exit_code:
+        click.echo(f"❌ The run ended at once, with exit code {exit_code}")
     else:
-        click.echo("❌ Failed to trigger run")
+        click.echo("⚠️  The run is already over")
+    click.echo("The end of the agent's log:")
+    click.echo()
+    click.echo(manager.logs(agent_name, lines=10).rstrip() or "(empty)")
+    if old_launcher and not exit_code:
+        click.echo()
+        click.echo("If it found nothing new to do, this starts it anyway:")
+        _echo_forced_start(*old_launcher)
+    if exit_code:
         sys.exit(1)
 
 

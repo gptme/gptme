@@ -61,7 +61,7 @@ class FileStore:
                 raise ValueError(f"Path traversal detected: {name}") from err
             path.parent.mkdir(parents=True, exist_ok=True)
             if isinstance(content, str):
-                with open(path, "w") as f:
+                with open(path, "w", encoding="utf-8") as f:
                     f.write(content)
             elif isinstance(content, bytes):
                 with open(path, "wb") as f:
@@ -73,7 +73,7 @@ class FileStore:
             if path.is_file():
                 key = str(path.relative_to(self.working_dir))
                 try:
-                    with open(path) as f:
+                    with open(path, encoding="utf-8") as f:
                         files[key] = f.read()
                 except UnicodeDecodeError:
                     # file is binary

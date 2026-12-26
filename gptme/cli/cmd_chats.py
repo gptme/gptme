@@ -91,6 +91,16 @@ def _format_size(size_bytes: int) -> str:
     return f"{size_bytes / (1024 * 1024 * 1024):.1f} GB"
 
 
+def _init_summary_model() -> None:
+    """Set up the provider in use, whose summary model writes the summaries."""
+    from ..init import NoProviderError, init  # fmt: skip
+
+    try:
+        init(None, interactive=False, tool_allowlist=[], tool_format="markdown")
+    except (NoProviderError, KeyError) as e:  # KeyError: the model's key is missing
+        raise click.ClickException(str(e.args[0] if e.args else e)) from e
+
+
 @click.group()
 def chats():
     """Commands for managing chat logs and queued follow-ups."""
@@ -123,15 +133,7 @@ def chats_list(limit: int, summarize: bool, output_json: bool, metadata: bool):
         return
 
     if summarize:
-        from gptme.init import init  # fmt: skip
-
-        # This isn't the best way to initialize the model for summarization, but it works for now
-        init(
-            "openai/gpt-4o",
-            interactive=False,
-            tool_allowlist=[],
-            tool_format="markdown",
-        )
+        _init_summary_model()
     from ..tools.chats import list_chats
 
     list_chats(max_results=limit, metadata=metadata, include_summary=summarize)
@@ -219,15 +221,7 @@ def chats_search(
         return
 
     if summarize:
-        from gptme.init import init  # fmt: skip
-
-        # This isn't the best way to initialize the model for summarization, but it works for now
-        init(
-            "openai/gpt-4o",
-            interactive=False,
-            tool_allowlist=[],
-            tool_format="markdown",
-        )
+        _init_summary_model()
     from ..tools.chats import search_chats, search_external_chats
 
     search_chats(
@@ -235,6 +229,7 @@ def chats_search(
         max_results=limit,
         context_lines=context,
         max_matches=1 if matches is None else matches,
+        include_summary=summarize,
     )
     if all_agents:
         search_external_chats(query, max_results=limit)
@@ -559,16 +554,20 @@ def chats_export(
     ext = "md" if fmt == "markdown" else fmt
     output_path = Path(output) if output else Path(f"{id}.{ext}")
 
-    # The default JSONL filename can coincide with conversation.jsonl.
-    if output_path.exists() and output_path.samefile(log.logfile):
-        raise click.ClickException("Cannot overwrite the source conversation log")
+    try:
+        # The default JSONL filename can coincide with conversation.jsonl.
+        if output_path.exists() and output_path.samefile(log.logfile):
+            raise click.ClickException("Cannot overwrite the source conversation log")
 
-    if fmt == "jsonl":
-        export_chat_to_jsonl(log.log, output_path)
-    elif fmt == "html":
-        export_chat_to_html(id, log.log, output_path)
-    else:
-        export_chat_to_markdown(id, log.log, output_path)
+        if fmt == "jsonl":
+            export_chat_to_jsonl(log.log, output_path)
+        elif fmt == "html":
+            export_chat_to_html(id, log.log, output_path)
+        else:
+            export_chat_to_markdown(id, log.log, output_path)
+    except (OSError, RuntimeError) as exc:
+        # RuntimeError: the HTML export could not fetch its display assets.
+        raise click.ClickException(f"Export failed: {exc}") from exc
 
     click.echo(f"Exported conversation to {output_path}")
 
@@ -643,7 +642,7 @@ def chats_clean(max_messages: int, include_test: bool, delete: bool, json_output
                     ):
                         deleted_count += 1
                         freed_bytes += r["size_bytes"]
-                except PermissionError as e:
+                except OSError as e:
                     click.echo(
                         f"Warning: could not delete {r['conversation'].id}: {e}",
                         err=True,
@@ -687,7 +686,7 @@ def chats_clean(max_messages: int, include_test: bool, delete: bool, json_output
                 if delete_empty_conversation(conv_id, max_messages=max_messages):
                     deleted += 1
                     freed_bytes += r["size_bytes"]
-            except PermissionError as e:
+            except OSError as e:
                 click.echo(f"Warning: could not delete {conv_id}: {e}", err=True)
 
         click.echo(
@@ -778,7 +777,7 @@ def chats_fork(id: str, at_turn: int, fork_name: str | None):
 
     from ..config.chat import ChatConfig  # fmt: skip
     from ..logmanager import conversation_name_error  # fmt: skip
-    from ..logmanager.fork import copy_messages_for_fork  # fmt: skip
+    from ..logmanager.fork import copy_logdir_tree, copy_messages_for_fork  # fmt: skip
     from ..logmanager.manager import Log  # fmt: skip
 
     if not _is_valid_id(id):
@@ -846,9 +845,7 @@ def chats_fork(id: str, at_turn: int, fork_name: str | None):
             agent_profile=source_config.agent_profile,
         ).save()
         for subdir in ("files", "attachments"):
-            src = source_logdir / subdir
-            if src.exists():
-                shutil.copytree(src, new_logdir / subdir, symlinks=True)
+            copy_logdir_tree(source_logdir / subdir, new_logdir / subdir)
         copied = copy_messages_for_fork(
             sliced, source_logdir, new_logdir, files_already_copied=True
         )

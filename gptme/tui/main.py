@@ -18,10 +18,11 @@ if TYPE_CHECKING:
     from .app import GptmeApp
 
 from ..cli.completion import complete_model
+from ..cli.fatal_error import ReportLogsDirError
 from ..commands.resume_prompt import ResumePromptArgs, append_cli_resume_prompt
-from ..config import setup_config_from_cli
+from ..config import require_workspace_exists, setup_config_from_cli
 from ..config.trust import sanitize_for_prompt
-from ..dirs import get_logs_dir
+from ..dirs import create_logs_dir, get_logs_dir
 from ..init import init, init_logging
 from ..logmanager import LogManager
 from ..logmanager.manager import UnreadableConversationError
@@ -54,7 +55,7 @@ def _get_logdir(name: str) -> Path:
         # directory outside the logs dir.
         raise click.UsageError(f"Invalid --name {name!r}: {error}")
     logdir = logs_dir / name
-    logdir.mkdir(parents=True, exist_ok=True)
+    create_logs_dir(logdir)
     return logdir
 
 
@@ -89,6 +90,7 @@ def _print_history(manager: LogManager, limit: int = 50) -> None:
     """Print past messages to the terminal before an inline session starts."""
     from rich.console import Console
 
+    from ..util.rich_text import WithoutControls
     from .app import (
         _highlight_default,
         _show_hidden_default,
@@ -108,7 +110,7 @@ def _print_history(manager: LogManager, limit: int = 50) -> None:
         for renderable in renderables_for_message(
             msg, show_thinking=show_thinking, highlight=highlight
         ):
-            console.print(renderable)
+            console.print(WithoutControls(renderable))
 
 
 # Ctrl+C presses this soon after the TUI quits are treated as reflexive and
@@ -333,7 +335,7 @@ def _current_dir() -> Path:
         ) from None
 
 
-class _TuiCommand(click.Command):
+class _TuiCommand(ReportLogsDirError):
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
         return parse_args_keeping_dash_text(self, ctx, args, self._parse_args)
 
@@ -464,7 +466,8 @@ def _run_acp(
     "-w",
     "--workspace",
     default=None,
-    help="Workspace directory (default: current directory).",
+    help="Workspace directory (default: current directory, or the saved "
+    "workspace when resuming).",
 )
 @click.option(
     "-t",
@@ -535,10 +538,13 @@ def main(
     # messages itself (streaming via on_token, results via step() yields)
     set_output_format("quiet")
 
-    logdir = _select_logdir(name, resume)
+    # Check before _select_logdir creates the conversation's directory.
     workspace_path = (
         Path(workspace).expanduser().resolve() if workspace else _current_dir()
     )
+    if not workspace_path.is_dir():
+        raise click.UsageError(f"Workspace is not a directory: {workspace_path}")
+    logdir = _select_logdir(name, resume)
 
     config = setup_config_from_cli(
         workspace=workspace_path,
@@ -549,8 +555,17 @@ def main(
         # The TUI renders streamed output; never inherit a saved --no-stream.
         stream=True,
         interactive=True,
+        workspace_explicit=bool(workspace),
     )
     assert config.chat and config.chat.tool_format
+    # A resume without -w returns to the conversation's own workspace, as in the CLI.
+    workspace_path = config.chat.workspace
+    try:
+        require_workspace_exists(workspace_path)
+    except OSError as e:
+        raise click.ClickException(
+            f"{e}\nOr pass -w DIR to continue the conversation in another directory."
+        ) from e
 
     # The TUI is always interactive: never load the `complete` tool, which is
     # meant for autonomous sessions (matches CLI behavior, where it is only

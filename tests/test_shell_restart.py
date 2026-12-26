@@ -601,6 +601,42 @@ def test_list_timeout_stops_interpreter_before_child_cleanup(
     events.restart.assert_called_once()
 
 
+def test_list_timeout_keeps_output_when_replacement_cannot_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A replacement shell that fails to start must not discard the output."""
+    shell = ShellSession.__new__(ShellSession)
+    shell._lifecycle_lock = threading.RLock()
+    shell._closed = False
+    shell._starting = False
+    shell._prior_jobs = {}
+    shell.process = Mock(pid=100)
+    monkeypatch.setattr(shell_module.os, "kill", Mock())
+    monkeypatch.setattr(shell_module, "_kill_descendants", Mock())
+    monkeypatch.setattr(shell, "_retire_process", Mock())
+    monkeypatch.setattr(
+        shell, "_start_replacement", Mock(side_effect=FileNotFoundError("no bash"))
+    )
+    monkeypatch.setattr(shell_module.time, "time", lambda: 10.0)
+    rc, stdout, stderr = shell._read_output_unix(
+        "sleep 30; touch marker",
+        False,
+        ["partial"],
+        ["err"],
+        None,
+        True,
+        "START_1",
+        "END_1",
+        8.0,
+        1.0,
+    )
+    assert (rc, stdout) == (-124, "partial")
+    assert stderr.startswith("err")
+    assert "A fresh shell could not be started: no bash" in stderr
+    # No replacement started, so do not claim that Bash restarted.
+    assert shell.consume_restart_notice() is None
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize(
     "command",
@@ -710,6 +746,7 @@ def test_unix_timeout_retries_cleanup_before_returning(
     shell = ShellSession.__new__(ShellSession)
     shell.process = Mock(pid=100)
     shell.stdout_fd, shell.stderr_fd = 101, 102
+    shell._cleared_processes = set()
     shell.delimiter = "END"
     restart = Mock()
     monkeypatch.setattr(shell, "_restart_after_death", restart)
@@ -780,6 +817,7 @@ def test_shell_run_shares_prior_job_snapshot_across_lines(
 ) -> None:
     shell = ShellSession.__new__(ShellSession)
     shell.process = Mock(pid=100)
+    shell._echo_muted = False
     snapshot = Mock(return_value={200: None})
 
     def run_segment(*args: object, **kwargs: object) -> tuple[int, str, str]:
@@ -1033,7 +1071,7 @@ def test_bwrap_timeout_keeps_shell_and_earlier_job(
 
 def _process_is_running(pid: int) -> bool:
     try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
     except (FileNotFoundError, ProcessLookupError):
         # A process reaped between open() and read() raises ESRCH, not ENOENT.
         return False
@@ -1204,7 +1242,7 @@ def test_snapshot_is_written_before_run_returns(shell, tmp_path):
     """A successful run must not expose stale state to an immediate restart."""
     shell.run(f"cd {tmp_path} && export SNAPSHOT_MARKER=current", output=False)
     assert shell._state_path
-    with open(shell._state_path) as state_file:
+    with open(shell._state_path, encoding="utf-8") as state_file:
         snapshot = state_file.read()
     assert f"cd -- {tmp_path}" in snapshot
     assert 'SNAPSHOT_MARKER="current"' in snapshot

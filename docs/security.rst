@@ -44,6 +44,15 @@ reading. Many power users run with ``--no-confirm`` most of the time. That is a
 reasonable choice *when the rest of this page is in place*, and a risky one when
 it isn't.
 
+A subagent cannot ask you anything. When its parent session asks before running
+tools, the subagent runs only what would be approved without asking (read-only
+tools and allowlisted shell commands) and skips the rest, telling the model why.
+To let subagents edit files and run other commands, start gptme with
+``--no-confirm``, or approve everything in the parent session (answer ``a`` in
+the terminal, or choose "Accept for this session" in the web UI). Approving a
+single call, or the next few, does not carry over. A subagent can still read
+files outside the workspace, also where the web UI would ask you first.
+
 .. note::
 
    gptme has an OS-level sandbox for the shell and Python tools
@@ -112,7 +121,7 @@ Blast radius
 
 Your laptop is a high-stakes place for an unsupervised agent: it holds SSH keys,
 cloud credentials, password managers, logged-in browser sessions, and personal
-files. A dedicated environment, such as a container or VM holding only the
+files. A dedicated environment, such as a :doc:`container <docker>` or VM holding only the
 repositories, tools, and scoped credentials the agent needs, can be let loose far
 more safely. gptme's own autonomous agents, like `Bob <https://github.com/TimeToBuildBob>`__
 (an autonomous agent that helps develop gptme; see :doc:`agents`), run this way: in their own
@@ -155,9 +164,13 @@ your model provider, and tools like the shell and browser can send it anywhere e
 
 - Keep production credentials out of reach of unattended sessions. Prefer scoped,
   fine-grained tokens and a dedicated account for agent work.
-- ``GPTME_GUARDRAILS=enforce`` blocks clearly destructive commands (``rm -rf /``,
-  ``curl … | bash``) and reads of common secret paths such as ``~/.ssh`` and
-  ``.env``. By default it only logs what it would block.
+- ``GPTME_GUARDRAILS=enforce`` blocks reads of common secret paths such as
+  ``~/.ssh`` and ``.env``, and commands that print credentials (``env``,
+  ``set -x``). By default gptme only warns about them: in the terminal, and in the
+  web UI and the browser extension on the card that asks you to approve the call.
+- Clearly destructive commands (``rm -rf /``, ``curl … | bash``) are refused by the
+  shell tool in every mode. Sent through tmux, watch or ipython, they are only
+  blocked with ``enforce``, and get a warning by default.
 - With a router such as OpenRouter, "your model provider" can be any of several
   third-party hosts, with different data policies, jurisdictions, and
   trustworthiness. Pin hosts you trust for sensitive work; see
@@ -237,6 +250,21 @@ text points at: a later edit of a ``context_cmd`` script, hook or MCP command,
 plugin directory, or ``repo: local`` pre-commit entry still runs under the stored
 approval until the config string itself changes. Review those files with the
 config.
+
+The same approval covers ``[lessons] dirs`` entries that lead outside the
+workspace, including through a symlink. Until then they are ignored; entries
+inside the workspace always load.
+
+To see which directories you approved, and to take an approval back:
+
+.. code-block:: bash
+
+    gptme-util trust list
+    gptme-util trust revoke path/to/project
+
+gptme then asks again the next time you start it there. A session that is already
+running keeps the settings it started with, such as environment variables, plugins
+and MCP servers. End it if you no longer trust the project.
 
 ``[plugin.*]`` tables, ``base_prompt`` / ``prompt``, and
 ``context.scout_model`` shape the model prompt rather than executing code, so

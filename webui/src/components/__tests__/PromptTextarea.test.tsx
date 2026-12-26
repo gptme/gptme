@@ -183,4 +183,16 @@ describe('PromptTextarea', () => {
     );
     expect(ref.current).toBe(screen.getByLabelText('Prompt'));
   });
+
+  it('follows the direction of the typed text', () => {
+    render(
+      <PromptTextarea
+        value="اكتب قائمة"
+        onValueChange={jest.fn()}
+        onSubmit={jest.fn()}
+        aria-label="Prompt"
+      />
+    );
+    expect(screen.getByLabelText('Prompt').getAttribute('dir')).toBe('auto');
+  });
 });

@@ -550,19 +550,34 @@ export function updateServer(
   const idx = registry.servers.findIndex((s) => s.id === id);
   if (idx === -1) return;
 
-  // Check for duplicate URL if URL is being changed
-  if (updates.baseUrl) {
+  const current = registry.servers[idx];
+  // Check for duplicate URL if URL is being changed. The desktop app's own server
+  // (`sidecarManaged`) moves to whichever port it got this launch, which may be
+  // one the user saved a server on; that entry and the user's both stay.
+  const urlChanged =
+    updates.baseUrl !== undefined &&
+    normalizeUrl(updates.baseUrl) !== normalizeUrl(current.baseUrl);
+  if (updates.baseUrl && urlChanged) {
     const normalized = normalizeUrl(updates.baseUrl);
     const duplicate = registry.servers.find(
-      (s) => s.id !== id && normalizeUrl(s.baseUrl) === normalized
+      (s) =>
+        s.id !== id &&
+        normalizeUrl(s.baseUrl) === normalized &&
+        !s.sidecarManaged &&
+        !updates.sidecarManaged
     );
     if (duplicate) {
       throw new Error(`A server with URL "${updates.baseUrl}" already exists: "${duplicate.name}"`);
     }
   }
 
-  const current = registry.servers[idx];
   const next = { ...current, ...updates };
+  // A URL or token set by hand is no longer the app's own server. The app marks
+  // its own writes (`sidecarManaged: true`), so a rotated sidecar token keeps the mark.
+  const tokenChanged = updates.authToken !== undefined && updates.authToken !== current.authToken;
+  if (next.sidecarManaged && updates.sidecarManaged === undefined && (urlChanged || tokenChanged)) {
+    next.sidecarManaged = false;
+  }
   // A listed Local that an edit would turn implicit (e.g. clearing its token) was
   // chosen by the user, so keep it listed instead of hiding it again.
   if (!isImplicitLocalServer(current) && isImplicitLocalServer(next)) {
@@ -573,6 +588,31 @@ export function updateServer(
     next.isPageServer = false;
   }
   serverRegistry$.servers[idx].set(next);
+}
+
+/**
+ * Keep the user's entry, including its id for conversation links, and return a
+ * new entry's id for the desktop app to take over. `addServer` would refuse it:
+ * until the app's entry moves, both have the same URL.
+ */
+export function keepServerCopy(id: string): string | undefined {
+  const registry = structuredClone(serverRegistry$.peek());
+  const server = registry.servers.find((s) => s.id === id);
+  if (!server) return;
+  // Don't derive from server.baseUrl: the app entry is about to move to its own
+  // sidecar port, so it must not claim the URL-derived id for the user's server.
+  const appId = generateServerId();
+  registry.servers.push({ ...server, id: appId });
+  server.name = `${server.name} (previous)`;
+  server.isPreset = false;
+  server.isPageServer = false;
+  server.sidecarManaged = false;
+  if (registry.activeServerId === id) {
+    registry.activeServerId = appId;
+    if (!registry.connectedServerIds.includes(appId)) registry.connectedServerIds.push(appId);
+  }
+  serverRegistry$.set(registry);
+  return appId;
 }
 
 export function removeServer(id: string): void {

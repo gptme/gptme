@@ -13,7 +13,8 @@ To use gptme's server capabilities, install with server extras:
 
 .. code-block:: bash
 
-    pipx install 'gptme[server]'
+    # --force also adds the extra to an existing install
+    pipx install --force 'gptme[server]'
 
 Start the server, then open http://localhost:5700:
 
@@ -199,6 +200,9 @@ gptme + the ``server`` extra only — no Node/agent tooling) and runs
    # Build and start the server
    docker compose up --build
 
+Building the web UI takes about 1 GB of memory. On a server with no more than
+that, add swap first.
+
 The server listens on http://localhost:5700.
 
 The modern web UI is bundled at the same origin — just open
@@ -211,10 +215,37 @@ setup needs it.
 
 Key ``.env`` settings:
 
-- ``OPENAI_API_KEY`` / ``ANTHROPIC_API_KEY`` / ``OPENROUTER_API_KEY`` — at least one is required.
+- ``OPENAI_API_KEY`` / ``ANTHROPIC_API_KEY`` / ``OPENROUTER_API_KEY`` / ``REQUESTY_API_KEY`` — at least one is required. For another provider, add its key under ``environment:`` in an override file (see below); a key that is only in ``.env`` does not reach the container.
+- ``MODEL`` — default model, for example ``openrouter/anthropic/claude-sonnet-5.5``.
 - ``GPTME_SERVER_TOKEN`` — auth token. The server enables auth by default when bound to ``0.0.0.0`` (as in the container), so set this and configure the web UI with the same value. If left blank, a token is auto-generated at startup — find it with ``docker compose logs``.
 - ``CORS_ORIGIN`` — only needed for a separately hosted web UI; uncomment the Compose ``command`` and set this to that UI's origin.
-- ``GPTME_SERVER_PORT`` — host port to publish (the container always listens on 5700).
+- ``GPTME_SERVER_PORT`` — host port to publish (the container always listens on 5700). ``127.0.0.1:5700`` publishes it on loopback only.
+
+Config, credentials and conversations (with their default workspaces) are in the
+two named volumes and survive an update. Anything else the agent writes in the
+container, such as a repository cloned to ``~/projects``, is gone when the
+container is recreated. To keep it, create a directory that belongs to uid 1000, the
+container's user (``mkdir projects && sudo chown 1000:1000 projects``), and mount it.
+Compose reads your own additions from ``docker-compose.override.yml``, so
+``docker-compose.yml`` stays unchanged for updates:
+
+.. code-block:: yaml
+
+   services:
+     gptme-server:
+       environment:
+         GEMINI_API_KEY: ${GEMINI_API_KEY}   # a provider not listed above
+       volumes:
+         - ./projects:/home/gptme/projects
+
+To update, pull and rebuild:
+
+.. code-block:: bash
+
+   git pull
+   docker compose up --build -d
+
+.. _server-https:
 
 Production Deployment: nginx Reverse Proxy
 ------------------------------------------
@@ -227,13 +258,11 @@ example below uses nginx with a Let's Encrypt certificate.
 .. warning::
 
    Do **not** expose the raw ``5700`` port to the internet. Bind the published
-   port to loopback so only the proxy can reach it. In ``.env`` (or
-   ``docker-compose.yml``) set the publish address to ``127.0.0.1``:
+   port to loopback so only the proxy can reach it. In ``.env``:
 
-   .. code-block:: yaml
+   .. code-block:: bash
 
-      ports:
-        - "127.0.0.1:5700:5700"
+      GPTME_SERVER_PORT=127.0.0.1:5700
 
    Also set ``GPTME_SERVER_TOKEN`` to a strong value — the proxy handles TLS,
    but the token is what authenticates each request.
@@ -256,6 +285,13 @@ example below uses nginx with a Let's Encrypt certificate.
 
 .. code-block:: nginx
 
+   # Pass WebSocket upgrades on (voice calls); other requests keep an empty
+   # Connection header.
+   map $http_upgrade $connection_upgrade {
+       default upgrade;
+       ""      "";
+   }
+
    server {
        listen 80;
        server_name gptme.example.com;
@@ -275,6 +311,10 @@ example below uses nginx with a Let's Encrypt certificate.
        ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384;
        ssl_prefer_server_ciphers off;
 
+       # nginx refuses request bodies over 1 MB by default, which is less than
+       # most photos. gptme-server has its own limit of 256 MiB for uploads.
+       client_max_body_size 256m;
+
        location / {
            proxy_pass http://127.0.0.1:5700;
            proxy_set_header Host              $host;
@@ -289,8 +329,9 @@ example below uses nginx with a Let's Encrypt certificate.
            proxy_buffering    off;
            proxy_cache        off;
            proxy_read_timeout 3600s;
-           proxy_set_header   Connection "";
            proxy_http_version 1.1;
+           proxy_set_header   Upgrade    $http_upgrade;
+           proxy_set_header   Connection $connection_upgrade;
        }
    }
 
@@ -366,14 +407,18 @@ Caddy:
     }
 
 nginx (the trailing slashes on ``location`` and ``proxy_pass`` strip the prefix;
-keep the streaming settings from the example above):
+``$connection_upgrade`` comes from the ``map`` block in the example above):
 
 .. code-block:: nginx
 
     location /chat/ {
         proxy_pass http://127.0.0.1:5700/;
+        client_max_body_size 256m;
         proxy_buffering off;
         proxy_read_timeout 3600s;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
         proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_cookie_path /api/ /chat/api/;
@@ -427,6 +472,26 @@ Set ``GPTME_SERVER_TOKEN`` in the env file to a stable secret so clients have a
 persistent credential across restarts. This is **required for persistent
 deployments**: if omitted the server generates a new random token at each startup,
 invalidating any client already configured with the previous token.
+
+The unit makes the file system read-only for the agent, except for gptme's own
+directories (which hold the default workspaces) and a private ``/tmp``. A command
+that writes elsewhere, such as ``git clone`` into ``~/projects``, fails with
+"Read-only file system". Allow the directories it should work in:
+
+.. code-block:: bash
+
+    sudo -u gptme mkdir -p /home/gptme/projects
+    sudo systemctl edit gptme-server
+    # [Service]
+    # ReadWritePaths=/home/gptme/projects
+    sudo systemctl restart gptme-server
+
+To update:
+
+.. code-block:: bash
+
+    sudo -u gptme pipx upgrade gptme
+    sudo systemctl restart gptme-server
 
 Security
 --------
@@ -525,6 +590,11 @@ header are allowed for non-browser clients. Requests with an
 browser request cannot set one; an empty or invalid bearer token is rejected
 rather than falling back to the cookie.
 
+WebSocket connections to ``/preview/{port}/`` follow a similar rule, because
+browsers apply no CORS to them: a handshake whose ``Origin`` is neither the
+server's own nor a named ``--cors-origin`` gets ``403``. This also applies when
+auth is disabled.
+
 **2. Clickjacking**
 
 The bundled UI is served with ``X-Frame-Options: SAMEORIGIN`` and
@@ -542,6 +612,19 @@ loads and thereby bypass CORS. Bearer authentication still blocks access to
 capability-bearing routes because the page does not possess the token. If an
 operator explicitly disables bearer auth, ``--allowed-hosts`` can add
 Host-header validation as defense in depth.
+
+**4. Other servers on the same host**
+
+Browsers send cookies to *every port* on a host, so another local server
+the user opens can receive the auth cookie. The cookie therefore never contains
+the server token. It holds a signed value that expires after 24 hours, cannot be
+renewed without the token, and is not accepted as a bearer or query token. The
+``/preview/`` cookie does not authenticate ``/api/`` requests. A server that
+captures the ``/api/`` cookie can still use it until it expires; changing
+``GPTME_SERVER_TOKEN`` and restarting revokes it. Do not open untrusted local
+servers under the same hostname as gptme-server; use a different hostname (for
+example ``localhost`` for one and ``127.0.0.1`` for the other) to keep their
+cookies apart.
 
 **What is NOT in scope:**
 

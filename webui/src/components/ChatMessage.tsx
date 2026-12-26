@@ -12,16 +12,18 @@ import {
 import type { Message, StreamingMessage } from '@/types/conversation';
 import { MessageAvatar } from './MessageAvatar';
 import { useMessageChainType } from '@/utils/messageUtils';
-import { getApiErrorPresentation } from '@/utils/api';
+import { NO_PROVIDER_ERROR_DESCRIPTION, getApiErrorPresentation } from '@/utils/api';
+import { setupWizard$ } from '@/stores/setupWizard';
+import { serverRegistry$ } from '@/stores/servers';
 import { useApi } from '@/contexts/ApiContext';
 import { ViewedImageThumbnails } from './ViewedImageThumbnails';
 import { viewedImages } from '@/utils/viewedImages';
 import { useSettings } from '@/contexts/SettingsContext';
 import { useEmbeddedContext } from '@/contexts/EmbeddedContext';
 import { ObservableHint, type Observable } from '@legendapp/state';
-import { Computed, Memo, useObservable, useObserveEffect } from '@legendapp/state/react';
+import { Computed, Memo, useObservable, useObserveEffect, use$ } from '@legendapp/state/react';
 import * as smd from '@/utils/smd';
-import { customRenderer, type CustomRenderer } from '@/utils/markdownRenderer';
+import { customRenderer, withTextDirection, type CustomRenderer } from '@/utils/markdownRenderer';
 import { attachToolBlockPanelOpener } from '@/utils/toolBlockPanel';
 import { processNestedCodeBlocks } from '@/utils/markdownUtils';
 import { renderNativeToolCalls } from '@/utils/nativeToolCalls';
@@ -67,7 +69,7 @@ export function isSystemErrorContent(content: string | undefined): boolean {
 }
 
 /** Tool provenance is independent of the model's native/markdown/XML format. */
-function hasToolProvenance(message: Message | StreamingMessage): boolean {
+function hasToolProvenance(message: Pick<Message, 'call_id' | 'metadata'>): boolean {
   return Boolean(
     message.call_id ||
     message.metadata?.tool_call != null ||
@@ -115,7 +117,9 @@ export function persistedPromptError(
   // same error classifier as the step row, including raw `Error code:` dumps;
   // non-error system output containing credit JSON must not flag the prompt.
   const presentation = isSystemErrorContent(content) ? getApiErrorPresentation(content) : undefined;
-  const error = presentation?.details ? presentation.description : match?.[1].trim();
+  const classified =
+    presentation?.details || presentation?.description === NO_PROVIDER_ERROR_DESCRIPTION;
+  const error = classified ? presentation?.description : match?.[1].trim();
   if (!error) return undefined;
   // A retry that fails again appends another `Error:` system message, so the
   // first message after this one is not necessarily the reply. Skip over
@@ -326,6 +330,11 @@ const ChatMessageComponent: FC<Props> = ({
   const { getClient, connectionConfig } = useApi();
   const { getCreditPurchaseUrl } = useEmbeddedContext();
   const client = getClient(serverId);
+  const activeServerId = use$(serverRegistry$.activeServerId);
+  const openProviderSetup = () => {
+    setupWizard$.step.set('provider');
+    setupWizard$.open.set(true);
+  };
   const { settings } = useSettings();
   // TTS playback state: which message is currently being spoken (if any).
   const ttsKey = messageIndex !== undefined ? `${conversationId}:${messageIndex}` : null;
@@ -388,7 +397,9 @@ const ChatMessageComponent: FC<Props> = ({
       if (!node) return;
       detachToolBlockOpener.current = attachToolBlockPanelOpener(node, () => toolBlockCtx.current);
 
-      const renderer = customRenderer(node, false, true, settings.blocksDefaultOpen);
+      const renderer = withTextDirection(
+        customRenderer(node, false, true, settings.blocksDefaultOpen)
+      );
       renderer$.set(ObservableHint.opaque(renderer));
       const newParser = smd.parser(renderer);
       parser$.set(ObservableHint.opaque(newParser));
@@ -478,11 +489,8 @@ const ChatMessageComponent: FC<Props> = ({
           }
         }
         contentRef.current.innerHTML = '';
-        const renderer = customRenderer(
-          contentRef.current,
-          false,
-          true,
-          settings.blocksDefaultOpen
+        const renderer = withTextDirection(
+          customRenderer(contentRef.current, false, true, settings.blocksDefaultOpen)
         );
         renderer$.set(ObservableHint.opaque(renderer));
         const newParser = smd.parser(renderer);
@@ -764,6 +772,14 @@ const ChatMessageComponent: FC<Props> = ({
   const isError$ = useObservable(() => isSystemErrorContent(previousContent$.get()));
   const isSuccess$ = useObservable(() => isSystemSuccessContent(previousContent$.get()));
 
+  // Everything in this row that renders per message rather than per token reads
+  // single fields: `message$.get()` would re-render it for each streamed token.
+  const isEmptyAssistant$ = useObservable(
+    () => message$.role.get() === 'assistant' && !message$.content.get()
+  );
+  const isFromTool = () =>
+    hasToolProvenance({ call_id: message$.call_id.get(), metadata: message$.metadata.get() });
+
   const copied$ = useObservable(false);
 
   const handleCopy = async () => {
@@ -900,12 +916,12 @@ const ChatMessageComponent: FC<Props> = ({
                       }`}
                     >
                       <Memo>
-                        {() => {
-                          const msg = message$.get() as Message;
-                          return (
-                            <MessageMetaLabel timestamp={msg?.timestamp} metadata={msg?.metadata} />
-                          );
-                        }}
+                        {() => (
+                          <MessageMetaLabel
+                            timestamp={message$.timestamp.get()}
+                            metadata={message$.metadata.get()}
+                          />
+                        )}
                       </Memo>
                       {onEdit &&
                         messageIndex !== undefined &&
@@ -1048,7 +1064,7 @@ const ChatMessageComponent: FC<Props> = ({
                       ) : (
                         <>
                           <ResultRow
-                            stable={hasToolProvenance(message$.get())}
+                            stable={isFromTool()}
                             tool={resultTool}
                             summary={resultSummary}
                             lines={resultLines}
@@ -1060,43 +1076,65 @@ const ChatMessageComponent: FC<Props> = ({
                             <Memo>
                               {() => {
                                 const role = message$.role.get();
-                                const content = message$.content.get() ?? '';
+                                const content =
+                                  role === 'system' ? (message$.content.get() ?? '') : '';
                                 // Tool results may embed a third-party 402 body;
                                 // only a step-level error is a provider refusal.
                                 if (
                                   role === 'system' &&
-                                  !hasToolProvenance(message$.get()) &&
+                                  !isFromTool() &&
                                   isSystemErrorContent(content)
                                 ) {
                                   const presentation = getApiErrorPresentation(content);
-                                  if (presentation.details) {
+                                  const noProvider =
+                                    presentation.description === NO_PROVIDER_ERROR_DESCRIPTION;
+                                  if (presentation.details || noProvider) {
                                     return (
                                       <div className="space-y-2 text-sm">
                                         <p>{presentation.description}</p>
-                                        <details className="rounded border border-black/10 dark:border-white/20">
-                                          <summary className="cursor-pointer select-none px-2 py-1 text-xs font-medium">
-                                            Technical details
-                                          </summary>
-                                          <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words border-t border-black/10 bg-black/5 p-2 font-mono text-[11px] leading-relaxed dark:border-white/20 dark:bg-white/10">
-                                            {presentation.details}
-                                          </pre>
-                                        </details>
+                                        {noProvider &&
+                                          (!serverId || serverId === activeServerId) && (
+                                            <Button
+                                              size="sm"
+                                              variant="link"
+                                              className="h-5 px-0 text-xs"
+                                              onClick={openProviderSetup}
+                                            >
+                                              Set up provider
+                                            </Button>
+                                          )}
+                                        {presentation.details && (
+                                          <details className="rounded border border-black/10 dark:border-white/20">
+                                            <summary className="cursor-pointer select-none px-2 py-1 text-xs font-medium">
+                                              Technical details
+                                            </summary>
+                                            <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words border-t border-black/10 bg-black/5 p-2 font-mono text-[11px] leading-relaxed dark:border-white/20 dark:bg-white/10">
+                                              {presentation.details}
+                                            </pre>
+                                          </details>
+                                        )}
                                       </div>
                                     );
                                   }
                                 }
 
-                                const isEmptyAssistantMessage = role === 'assistant' && !content;
+                                const isEmptyAssistantMessage = isEmptyAssistant$.get();
 
-                                return (
-                                  <div
-                                    ref={contentCallbackRef}
-                                    className="chat-message prose prose-sm dark:prose-invert prose-pre:overflow-x-auto prose-pre:max-w-[calc(100vw-16rem)]"
-                                  >
-                                    {isEmptyAssistantMessage && (
-                                      <span className="text-muted-foreground">Thinking...</span>
-                                    )}
+                                const className =
+                                  'chat-message prose prose-sm dark:prose-invert prose-pre:overflow-x-auto prose-pre:max-w-[calc(100vw-16rem)]';
+                                // The parser writes to its div and clears it, so React must
+                                // not render children there. Separate keys also drop the old
+                                // text when this row passes to a reply that is still empty.
+                                return isEmptyAssistantMessage ? (
+                                  <div key="thinking" className={className}>
+                                    <span className="text-muted-foreground">Thinking...</span>
                                   </div>
+                                ) : (
+                                  <div
+                                    key="content"
+                                    ref={contentCallbackRef}
+                                    className={className}
+                                  />
                                 );
                               }}
                             </Memo>
@@ -1110,6 +1148,12 @@ const ChatMessageComponent: FC<Props> = ({
                         appended rows), and `Memo` ignores prop changes. */}
                     <Computed>
                       {() => {
+                        // Replies only show a failed status; skip their streamed content.
+                        if (
+                          message$.role.get() === 'assistant' &&
+                          message$._status.get() !== 'failed'
+                        )
+                          return null;
                         const msg = message$.get() as Message | undefined;
                         if (!msg) return null;
                         const failed = msg._status === 'failed';
@@ -1122,28 +1166,48 @@ const ChatMessageComponent: FC<Props> = ({
                               messagesAfterNextLog$?.get()
                             );
                         if (!failed && !persistedError) return null;
-                        const message = msg._error || persistedError || 'Failed to send';
-                        const purchaseUrl = getCreditPurchaseUrl?.(message, client.baseUrl);
+                        // An ambiguous save cannot be retried without risking a duplicate: say so
+                        // here instead of offering a Retry that only toasts the reason. The next
+                        // look at the server's log settles it (mergeReconnectSnapshot).
+                        const unconfirmed = failed && msg._retry?.persistence === 'unknown';
+                        const error = msg._error || persistedError || 'Failed to send';
+                        const message = unconfirmed
+                          ? `${error.replace(/\.$/, '')}. Not confirmed saved: copy it, then refresh to check before sending again.`
+                          : error;
+                        // The host matches on the error itself, without the guidance.
+                        const purchaseUrl = getCreditPurchaseUrl?.(error, client.baseUrl);
                         return (
-                          <div className="flex items-center gap-2 px-3 py-1 text-xs text-destructive">
-                            <AlertCircle className="h-3 w-3" />
-                            <span>{message}</span>
+                          <div className="flex flex-wrap items-center gap-2 px-3 py-1 text-xs text-destructive dark:text-red-400">
+                            <AlertCircle className="h-3 w-3 shrink-0" />
+                            <span className="min-w-0 flex-1 basis-48">{message}</span>
                             {purchaseUrl && (
                               <Button
                                 asChild
                                 size="sm"
                                 variant="link"
-                                className="h-5 shrink-0 px-1.5 text-xs text-destructive"
+                                className="h-5 shrink-0 px-1.5 text-xs text-destructive dark:text-red-400"
                               >
                                 <a href={purchaseUrl}>Buy credits</a>
                               </Button>
                             )}
+                            {/* The wizard configures the active server only. */}
+                            {message === NO_PROVIDER_ERROR_DESCRIPTION &&
+                              (!serverId || serverId === activeServerId) && (
+                                <Button
+                                  size="sm"
+                                  variant="link"
+                                  className="h-5 shrink-0 px-1.5 text-xs text-destructive dark:text-red-400"
+                                  onClick={openProviderSetup}
+                                >
+                                  Set up provider
+                                </Button>
+                              )}
                             {/* Retry resends a client-side failed prompt only */}
-                            {failed && onRetry && (
+                            {failed && onRetry && !unconfirmed && (
                               <Button
                                 variant="ghost"
                                 size="sm"
-                                className="h-5 gap-1 px-1.5 text-xs text-destructive hover:text-destructive"
+                                className="h-5 gap-1 px-1.5 text-xs text-destructive hover:text-destructive dark:text-red-400 dark:hover:text-red-300"
                                 onClick={() => onRetry(msg)}
                               >
                                 <RotateCcw className="h-3 w-3" />

@@ -160,7 +160,7 @@ Use DeepSeek's official API with ``deepseek/<model>``:
 .. code-block:: sh
 
     export DEEPSEEK_API_KEY="your-api-key"   # or: gptme '/account setup deepseek'
-    gptme "hello" -m deepseek/deepseek-v4-flash
+    gptme "hello" -m deepseek/deepseek-flash
 
 DeepSeek models are also available through :ref:`openrouter`, where hosts differ
 in reliability and data policy; see :ref:`openrouter-hosts`.
@@ -170,15 +170,15 @@ in reliability and data policy; see :ref:`openrouter-hosts`.
 Moonshot
 ~~~~~~~~
 
-Use Moonshot's Kimi models with ``moonshot/<model>``, such as ``kimi-k3``,
-``kimi-k2.6``, or ``kimi-k2``:
+Use Moonshot's Kimi models with ``moonshot/<model>``, such as
+``kimi-k3.1-pro`` (the default) or ``kimi-k3``:
 
 .. code-block:: sh
 
     export MOONSHOT_API_KEY="your-api-key"
-    gptme "hello" -m moonshot/kimi-k3
+    gptme "hello" -m moonshot/kimi-k3.1-pro
 
-Kimi K3 accepts the ``low``, ``high``, and ``max`` levels of
+Kimi K3 and K3.1 Pro accept the ``low``, ``high``, and ``max`` levels of
 ``GPTME_THINKING_EFFORT``; see :ref:`reasoning-effort`.
 
 .. _nvidia:
@@ -358,7 +358,7 @@ Groq
 .. code-block:: sh
 
     export GROQ_API_KEY="gsk_..."
-    gptme "hello" -m groq/llama-3.3-70b-versatile
+    gptme "hello" -m groq/openai/gpt-oss-120b
 
 Or store the key via the interactive setup:
 
@@ -381,8 +381,17 @@ Or in ``~/.config/gptme/config.toml``:
 
 Popular Groq models:
 
-- ``groq/llama-3.3-70b-versatile`` — fast 70B Llama 3.3
-- ``groq/llama-3.1-8b-instant`` — fastest, smallest
+- ``groq/openai/gpt-oss-120b`` — the default for ``-m groq``
+- ``groq/openai/gpt-oss-20b`` — faster and cheaper
+- ``groq/qwen/qwen3.8-27b`` — can call several tools at once; Groq offers it as a preview, for evaluation only
+
+Groq shut down ``llama-3.3-70b-versatile`` and ``llama-3.1-8b-instant`` on 16 August 2026,
+except for enterprise contracts. If your config still names one of them, replace it with a
+model from this list.
+
+On Groq's free plan, start gptme with ``--system short -t shell,patch,save``: its limit of
+8,000 tokens a minute is too small for gptme's default instructions and tools plus any work.
+It also allows only 100 requests a day, and every step gptme takes is one.
 
 Subscriptions
 -------------
@@ -404,6 +413,12 @@ Authenticate using the OAuth command (opens browser for login):
 
     gptme-auth openai-subscription
 
+On an SSH or headless host (no ``DISPLAY``), this uses device code login instead:
+open the printed URL on any device (phone, laptop) and enter the one-time code.
+Set ``GPTME_HEADLESS=1`` to use it on a desktop too, or pass ``--no-browser`` to
+use the browser login with its localhost callback instead. If device code login
+is not enabled for your account, the command falls back to the browser login.
+
 This stores credentials locally at ``~/.config/gptme/oauth/openai_subscription.json``.
 Access tokens are automatically refreshed before expiry, so you only need to authenticate once.
 
@@ -422,19 +437,16 @@ You can also append reasoning levels: ``:low``, ``:medium``, ``:high``, or ``:xh
 
 **Available Models:**
 
-- ``gpt-6-astra`` - Current flagship (released 2026-09-03). Rolling out to Codex on Plus/Pro; if the endpoint reports that the model needs a newer client, re-authenticate with ``gptme-auth openai-subscription`` to refresh the token
-- ``gpt-6.1-sol`` - Current workhorse: near-Astra performance at a lower cost; preferred over ``gpt-5.6-sol``
-- ``gpt-5.6-sol`` / ``gpt-5.6-terra`` / ``gpt-5.6-luna`` - GPT-5.6 family (flagship / balanced / fast)
-- ``gpt-5.5-pro`` - Previous flagship with maximum reasoning compute (Responses API only)
-- ``gpt-5.4`` - Previous flagship with reasoning capabilities
-- ``gpt-5.3-codex`` - Previous code-optimized variant
-- ``gpt-5.3-codex-spark`` - Faster variant of gpt-5.3-codex
-- ``gpt-5.2`` - Previous generation GPT model
-- ``gpt-5.2-codex`` - Previous code-optimized variant
-- ``gpt-5.1-codex-max`` - Maximum capability variant
-- ``gpt-5.1-codex`` - Code-optimized
-- ``gpt-5.1-codex-mini`` - Smaller code-optimized variant
-- ``gpt-5.1`` - Previous generation
+Which of these answer depends on your ChatGPT plan. OpenAI keeps the `current list <https://learn.chatgpt.com/docs/models>`_.
+
+- ``gpt-6-astra`` - The default. If the endpoint reports that the model needs a newer client, re-authenticate with ``gptme-auth openai-subscription`` to refresh the token
+- ``gpt-6.3-astra`` / ``gpt-6.2-astra`` - Newer Astra models
+- ``gpt-6.2-sol`` / ``gpt-6.1-sol`` / ``gpt-6-sol`` - For everyday work
+- ``gpt-6.1-terra`` - Fast and efficient
+- ``gpt-6-luna`` - The smallest one; OpenAI names it for the Free and Go plans
+- ``gpt-5.6-sol`` / ``gpt-5.6-terra`` / ``gpt-5.6-luna`` - Previous generation
+
+OpenAI no longer accepts GPT-5.5 and older with a ChatGPT login. Most of them still work with an API key, for example ``openai/gpt-5.5``.
 
 .. note::
 

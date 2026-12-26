@@ -1170,11 +1170,14 @@ def sleep_poll_guard_hook(
     """Refuse ``sleep N; check`` polling in the shell when watches are available.
 
     Registered only while the watch tool is loaded, so the refusal always
-    points at a tool the model can actually call.
+    points at a tool the model can actually call. A command that a person typed
+    (``/shell``) or approved before it started runs: the advice is for the model.
     """
     from ..hooks.confirm import ConfirmationResult
 
     if getattr(tool_use, "tool", None) != "shell":
+        return None
+    if getattr(tool_use, "_human_approved", False):
         return None
     # Prefer `preview` (the post-edit command) over `content` (the original).
     command = (preview or getattr(tool_use, "content", None) or "").strip()

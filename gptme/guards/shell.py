@@ -75,24 +75,113 @@ class Word:
         return self.expands or self.globs or tilde
 
 
+Operator = Literal["|", "&&", "||", ";", "\n", ""]
+_BINARY_OPS = frozenset({"|", "&&", "||"})
+
+
+@dataclass(frozen=True)
+class Pipeline:
+    """Simple commands joined by ``|`` and the list operator that follows them."""
+
+    stages: tuple[tuple[Word, ...], ...]
+    separator: Operator
+    has_redirections: bool = False
+    # One tuple of literal, quoted heredoc bodies per stage.
+    heredoc_bodies: tuple[tuple[str, ...], ...] = ()
+    # One tuple of redirection target words per stage.
+    redirect_targets: tuple[tuple[Word, ...], ...] = ()
+    # Start and end offset in the command text, without separators or comments.
+    span: tuple[int, int] = (0, 0)
+
+
 def split_commands(command: str) -> list[tuple[Word, ...]]:
     """Split *command* into simple commands of words.
 
     Raises :class:`Unsupported` for syntax outside the model. Empty commands
     (for example from ``;;`` or a trailing separator) are dropped.
     """
-    return _Scanner(command).run()
+    return [words for words, _ in _Scanner(command).run()]
+
+
+def split_pipelines(
+    command: str, *, redirects: bool = False, heredocs: bool = False
+) -> list[Pipeline]:
+    """Split *command* into pipelines, keeping the list operators between them.
+
+    ``redirects=True`` accepts plain file-descriptor redirections; they are
+    consumed and not reported as words. ``heredocs=True`` additionally accepts
+    quoted-delimiter heredocs.
+    """
+    if heredocs and not redirects:
+        raise ValueError("heredocs=True requires redirects=True")
+    pipelines: list[Pipeline] = []
+    stages: list[tuple[Word, ...]] = []
+    bodies: list[tuple[str, ...]] = []
+    targets: list[tuple[Word, ...]] = []
+    scanner = _Scanner(command, redirects=redirects, heredocs=heredocs)
+    has_redirections = False
+    for index, (words, op) in enumerate(scanner.run()):
+        stages.append(words)
+        bodies.append(
+            tuple(doc.body for doc in scanner.command_heredocs.get(index, ()))
+        )
+        targets.append(tuple(scanner.command_redirect_targets.get(index, ())))
+        has_redirections |= index in scanner.redirected_commands
+        if op != "|":
+            pipelines.append(
+                Pipeline(
+                    tuple(stages),
+                    op,
+                    has_redirections,
+                    tuple(bodies),
+                    tuple(targets),
+                    (
+                        scanner.spans[index + 1 - len(stages)][0],
+                        scanner.spans[index][1],
+                    ),
+                )
+            )
+            stages = []
+            bodies = []
+            targets = []
+            has_redirections = False
+    return pipelines
+
+
+@dataclass
+class _Heredoc:
+    delimiter: str
+    strip_tabs: bool
+    body: str = ""
+
+
+# Characters that end an unquoted heredoc delimiter word.
+_DELIMITER_STOP = frozenset(" \t\n;&|<>()")
 
 
 class _Scanner:
-    def __init__(self, text: str) -> None:
+    def __init__(
+        self, text: str, *, redirects: bool = False, heredocs: bool = False
+    ) -> None:
         self.text = text
         self.pos = 0
-        self.commands: list[tuple[Word, ...]] = []
+        self.redirects = redirects
+        self.heredocs = heredocs
+        self.current_heredocs: list[_Heredoc] = []
+        self.pending_heredocs: list[_Heredoc] = []
+        self.command_heredocs: dict[int, list[_Heredoc]] = {}
+        self.current_redirect_targets: list[Word] = []
+        self.command_redirect_targets: dict[int, list[Word]] = {}
+        self.commands: list[tuple[tuple[Word, ...], Operator]] = []
         self.words: list[Word] = []
         self.frags: list[Fragment] | None = None  # word in progress, if any
+        self.redirect_target = False  # next word is a redirection target
+        self.redirected_commands: set[int] = set()
+        self.spans: list[tuple[int, int]] = []  # one per entry in ``commands``
+        self.start: int | None = None  # where the command in progress starts
+        self.end = 0  # where its last finished word ends
 
-    def run(self) -> list[tuple[Word, ...]]:
+    def run(self) -> list[tuple[tuple[Word, ...], Operator]]:
         text = self.text
         while self.pos < len(text):
             char = text[self.pos]
@@ -101,19 +190,29 @@ class _Scanner:
                 self._end_word()
                 self.pos += 1
             elif char == "\n" or char == ";":
-                self._end_command()
+                self._end_command("\n" if char == "\n" else ";")
                 self.pos += 1
+                if char == "\n" and self.pending_heredocs:
+                    self._read_heredoc_bodies()
             elif char == "|":
-                self._end_command()
+                if nxt == "&":
+                    raise Unsupported("|& pipelines are not supported")
+                self._end_command("||" if nxt == "|" else "|")
                 self.pos += 2 if nxt == "|" else 1
             elif char == "&":
+                if self.redirects and nxt == ">" and self.frags is None:
+                    self._redirect(self.pos + 1, fd_prefix=True)
+                    continue
                 if nxt != "&":
                     raise Unsupported("background jobs are not supported")
-                self._end_command()
+                self._end_command("&&")
                 self.pos += 2
             elif char == "#" and self.frags is None:
                 end = text.find("\n", self.pos)
                 self.pos = len(text) if end == -1 else end
+            elif char in "<>" and self.redirects and self._fd_prefix_ok():
+                self.frags = None  # drop a leading fd number such as ``2``
+                self._redirect(self.pos, fd_prefix=False)
             elif char in "()<>":
                 raise Unsupported(
                     "grouping, subshells and redirections are not supported"
@@ -131,10 +230,110 @@ class _Scanner:
             else:
                 self._add("unquoted", char)
                 self.pos += 1
-        self._end_command()
+        self._end_command("")
+        if self.pending_heredocs:
+            raise Unsupported("heredoc without a body")
         return self.commands
 
+    def _fd_prefix_ok(self) -> bool:
+        if self.frags is None:
+            return True
+        return all(f.kind == "unquoted" and f.text.isdigit() for f in self.frags)
+
+    def _redirect(self, start: int, *, fd_prefix: bool) -> None:
+        if self.redirect_target:
+            raise Unsupported("redirection without a target")
+        self._mark_start()
+        text = self.text
+        op = text[start]
+        j = start + 1
+        nxt = text[j] if j < len(text) else ""
+        if op == "<" and nxt == "<":
+            if not self.heredocs or text[j + 1 : j + 2] == "<":
+                raise Unsupported("heredocs and here-strings are not supported")
+            self._heredoc(j + 1)
+            self.redirected_commands.add(len(self.commands))
+            return
+        if nxt == "(" or (op == ">" and nxt == "|") or (op == "<" and nxt == ">"):
+            raise Unsupported("process substitution and >| are not supported")
+        if op == ">" and nxt == ">":
+            j += 1
+        elif nxt == "&" and not fd_prefix:
+            j += 1  # ``N>&M`` / ``N<&M`` duplication; target is the next word
+        if j < len(text) and text[j] in "<>&(|":
+            raise Unsupported("unsupported redirection form")
+        self.redirected_commands.add(len(self.commands))
+        self.redirect_target = True
+        self.pos = j
+
+    def _heredoc(self, start: int) -> None:
+        text = self.text
+        j = start
+        strip_tabs = j < len(text) and text[j] == "-"
+        if strip_tabs:
+            j += 1
+        while j < len(text) and text[j] in " \t":
+            j += 1
+        parts: list[str] = []
+        quoted = False
+        while j < len(text) and text[j] not in _DELIMITER_STOP:
+            char = text[j]
+            if char in "'\"":
+                close = text.find(char, j + 1)
+                if close == -1:
+                    raise Unsupported("unbalanced quote in heredoc delimiter")
+                inner = text[j + 1 : close]
+                if char == '"' and any(c in inner for c in "$`\\"):
+                    raise Unsupported("unsupported heredoc delimiter")
+                parts.append(inner)
+                quoted = True
+                j = close + 1
+            elif char == "\\":
+                if j + 1 >= len(text) or text[j + 1] == "\n":
+                    raise Unsupported("unsupported heredoc delimiter")
+                parts.append(text[j + 1])
+                quoted = True
+                j += 2
+            elif char in "$`":
+                raise Unsupported("unsupported heredoc delimiter")
+            else:
+                parts.append(char)
+                j += 1
+        delimiter = "".join(parts)
+        if not quoted:
+            raise Unsupported("unquoted heredoc bodies are expanded by the shell")
+        if not delimiter:
+            raise Unsupported("empty heredoc delimiter")
+        doc = _Heredoc(delimiter, strip_tabs)
+        self.current_heredocs.append(doc)
+        self.pending_heredocs.append(doc)
+        self.pos = j
+
+    def _read_heredoc_bodies(self) -> None:
+        text = self.text
+        for doc in self.pending_heredocs:
+            lines: list[str] = []
+            while True:
+                if self.pos >= len(text):
+                    raise Unsupported("heredoc without its terminator")
+                end = text.find("\n", self.pos)
+                stop = len(text) if end == -1 else end
+                line = text[self.pos : stop]
+                self.pos = stop if end == -1 else stop + 1
+                if doc.strip_tabs:
+                    line = line.lstrip("\t")
+                if line == doc.delimiter:
+                    break
+                lines.append(line)
+            doc.body = "\n".join(lines)
+        self.pending_heredocs = []
+
+    def _mark_start(self) -> None:
+        if self.start is None:
+            self.start = self.pos
+
     def _add(self, kind: FragmentKind, text: str, expands: bool = False) -> None:
+        self._mark_start()
         if self.frags is None:
             self.frags = []
         last = self.frags[-1] if self.frags else None
@@ -145,14 +344,43 @@ class _Scanner:
 
     def _end_word(self) -> None:
         if self.frags is not None:
-            self.words.append(Word(tuple(self.frags)))
+            word = Word(tuple(self.frags))
+            self.end = self.pos
+            if self.redirect_target:
+                self.redirect_target = False  # target consumed, not a command word
+                self.current_redirect_targets.append(word)
+            else:
+                self.words.append(word)
             self.frags = None
 
-    def _end_command(self) -> None:
+    def _end_command(self, op: Operator) -> None:
         self._end_word()
+        if self.redirect_target:
+            raise Unsupported("redirection without a target")
+        pending = self.commands[-1][1] if self.commands else None
+        if self.current_heredocs:
+            if not self.words:
+                raise Unsupported("heredoc on a command without words")
+            self.command_heredocs[len(self.commands)] = self.current_heredocs
+            self.current_heredocs = []
+        if self.current_redirect_targets:
+            if self.words:
+                self.command_redirect_targets[len(self.commands)] = (
+                    self.current_redirect_targets
+                )
+            self.current_redirect_targets = []
         if self.words:
-            self.commands.append(tuple(self.words))
+            self.commands.append((tuple(self.words), op))
+            assert self.start is not None
+            self.spans.append((self.start, self.end))
             self.words = []
+        elif pending in _BINARY_OPS:
+            # ``a |`` + newline continues the list; anything else lacks an operand.
+            if op != "\n":
+                raise Unsupported("operator without a command")
+        elif op in _BINARY_OPS:
+            raise Unsupported("operator without a command")
+        self.start = None
 
     def _single_quoted(self) -> None:
         close = self.text.find("'", self.pos + 1)
@@ -162,6 +390,7 @@ class _Scanner:
         self.pos = close + 1
 
     def _double_quoted(self) -> None:
+        self._mark_start()
         if self.frags is None:
             self.frags = []
         text = self.text
