@@ -468,6 +468,14 @@ def test_cli_list_empty_repo(clean_repo):
 # --- Unknown inspection must never authorize a mutation ---
 
 
+def _without_flags(command: list[str]) -> list[str]:
+    """The git subcommand and its arguments, without the inspection flags."""
+    args = command[1:]
+    while args[0] == "-c":
+        args = args[2:]
+    return args
+
+
 @pytest.mark.parametrize("query", ["root", "head", "status", "worktree", "submodule"])
 @pytest.mark.parametrize(
     "failure", ["nonzero", "missing", "permission", "timeout", "decode"]
@@ -491,7 +499,7 @@ def test_failed_inspection_refuses_operations(
     mutations = []
 
     def fail_query(command, *args, **kwargs):
-        git_args = command[1:]
+        git_args = _without_flags(command)
         kind = git_args[0]
         if kind == "rev-parse":
             kind = "root" if "--show-toplevel" in git_args else "head"
@@ -555,7 +563,7 @@ def test_invalid_inspection_output_refuses_operations(
     mutations = []
 
     def invalid_query(command, *args, **kwargs):
-        git_args = command[1:]
+        git_args = _without_flags(command)
         kind = git_args[0]
         if kind == "rev-parse":
             kind = "root" if "--show-toplevel" in git_args else "head"
@@ -606,9 +614,9 @@ def test_unborn_repository_refuses_checkpoint(tmp_path):
 
 @pytest.mark.parametrize("command", ["create", "restore", "list", "diff"])
 def test_cli_inspection_failure_has_diagnostic(clean_repo, monkeypatch, command):
-    from gptme import checkpoint
+    from gptme.util import git_cmd
 
-    monkeypatch.setattr(checkpoint, "GIT_CMD", str(clean_repo / "missing-git"))
+    monkeypatch.setattr(git_cmd, "GIT_CMD", str(clean_repo / "missing-git"))
     args = [command]
     if command in {"restore", "diff"}:
         args.append("1")

@@ -15,7 +15,7 @@ from .shell import (
     WRAPPERS,
     Word,
     simple_commands,
-    split_commands,
+    split_pipelines,
     strip_wrappers,
     tokenize,
 )
@@ -101,6 +101,40 @@ _TEXT_SHORT = frozenset({"-b", "-t", "-n"})
 _API_FIELD_LONG = frozenset({"--field", "--raw-field"})
 _API_FIELD_SHORT = frozenset({"-f", "-F"})
 _API_TEXT_KEYS = frozenset({"body", "title", "message"})
+# Values of these long options are data, not another option to interpret.
+_VALUE_LONG = frozenset(
+    {
+        "--template", "--json", "--jq", "--repo", "--body-file", "--description",
+        "--label", "--add-label", "--remove-label", "--assignee", "--add-assignee",
+        "--remove-assignee", "--reviewer", "--add-reviewer", "--remove-reviewer",
+        "--milestone", "--project", "--add-project", "--remove-project", "--base",
+        "--head", "--state", "--search", "--limit", "--author", "--app",
+        "--mention", "--target", "--homepage", "--add-topic", "--remove-topic",
+        "--visibility", "--default-branch", "--notes-file", "--notes-start-tag",
+        "--discussion-category", "--reason", "--duplicate-of", "--subject",
+        "--match-head-commit", "--author-email", "--branch", "--commit",
+        "--workflow", "--event", "--status", "--user", "--hostname", "--method",
+        "--header", "--input", "--preview", "--cache",
+    }
+)  # fmt: skip
+
+# Short spellings that consume a value, per ``gh <command> <subcommand>``. Kept
+# per subcommand because several shorts are booleans elsewhere: ``gh pr create
+# -m`` is --milestone (value), while ``gh pr merge -m`` is --merge (boolean), so
+# a blanket short-option set would swallow the word after a boolean flag.
+_VALUE_SHORT: dict[tuple[str, str], frozenset[str]] = {
+    ("pr", "create"): frozenset({"-F", "-a", "-B", "-H", "-l", "-m", "-p", "-r", "-T"}),
+    ("pr", "edit"): frozenset({"-F", "-a", "-B", "-H", "-l", "-m", "-p", "-r", "-T"}),
+    ("pr", "list"): frozenset({"-A", "-B", "-H", "-L", "-S", "-a", "-l", "-m", "-p", "-r", "-s"}),
+    ("pr", "comment"): frozenset({"-F"}),
+    ("pr", "review"): frozenset({"-F"}),
+    ("issue", "create"): frozenset({"-F", "-a", "-l", "-m", "-p", "-T"}),
+    ("issue", "edit"): frozenset({"-F", "-a", "-l", "-m", "-p", "-T"}),
+    ("issue", "comment"): frozenset({"-F"}),
+    ("issue", "list"): frozenset({"-A", "-L", "-S", "-a", "-l", "-m", "-p", "-s"}),
+    ("release", "create"): frozenset({"-F", "-n", "-T"}),
+    ("release", "edit"): frozenset({"-F", "-n", "-T"}),
+}  # fmt: skip
 
 # Programs and shell keywords that run their arguments as a command: every
 # wrapper the tokenizer can see through, plus shells and shell keywords.
@@ -164,12 +198,17 @@ def _match_flag(
     return False, None
 
 
-def _gh_reason(words: tuple[Word, ...]) -> str | None:
+def _gh_reason(
+    words: tuple[Word, ...], redirect_targets: tuple[Word, ...] = ()
+) -> str | None:
     """Judge one gh invocation (``words[0]`` is the gh executable)."""
-    if any(word.dynamic for word in words):
+    if any(word.dynamic for word in words) or any(
+        word.dynamic for word in redirect_targets
+    ):
         return UNSUPPORTED_REASON
     args = [word.value for word in words[1:]]
     subcommand: str | None = None
+    sub: str | None = None
     api = False
     i = 0
     while i < len(args):
@@ -185,13 +224,19 @@ def _gh_reason(words: tuple[Word, ...]) -> str | None:
                 api = arg == "api"
                 i += 1
                 continue
+        elif sub is None and not arg.startswith("-"):
+            sub = arg
+            i += 1
+            continue
         # These options consume data, which must not be reinterpreted as a
         # text flag (for example --template '--body'). Active expansion has
         # already been rejected across every word above.
-        if arg in {
-            "--template", "--json", "--jq", "-q", "--repo", "-R", "--body-file",
-            "--description",
-        }:  # fmt: skip
+        value_short = (
+            _VALUE_SHORT.get((subcommand, sub), frozenset())
+            if subcommand and sub
+            else frozenset()
+        )
+        if arg in _VALUE_LONG or arg in value_short or arg in {"-q", "-R"}:
             i += 2
             continue
         # Short flags and --comment have subcommand-specific meanings.
@@ -278,7 +323,9 @@ def _sudo_runs_other_program(words: tuple[Word, ...]) -> bool:
     return base != "gh" and base not in _TRANSPARENT
 
 
-def _segment_reason(words: tuple[Word, ...]) -> str | None:
+def _segment_reason(
+    words: tuple[Word, ...], redirect_targets: tuple[Word, ...] = ()
+) -> str | None:
     """Judge one simple command (words separated by operators)."""
     lead = 0
     while lead < len(words) and _is_assignment(words[lead]):
@@ -288,8 +335,14 @@ def _segment_reason(words: tuple[Word, ...]) -> str | None:
     head = words[lead]
     head_base = _basename(head)
     if head_base == "gh":
-        return WRAPPER_REASON if lead else _gh_reason(words[lead:])
-    if not any(_mentions_gh(word) for word in words):
+        return WRAPPER_REASON if lead else _gh_reason(words[lead:], redirect_targets)
+    # A redirection target is a filename, not an invocation, so a literal target
+    # naming gh (``env > gh``) is not a signal. A *dynamic* target (``> gh*``,
+    # ``> $OUT``) is content this guard cannot read, so it is treated like an
+    # unverifiable word: with a wrapper or dynamic head, fail closed.
+    if not any(_mentions_gh(word) for word in words) and not any(
+        word.dynamic and _mentions_gh(word) for word in redirect_targets
+    ):
         return None
     if not lead and not head.dynamic:
         if head_base == "command" and _command_is_lookup(words[lead:]):
@@ -301,16 +354,57 @@ def _segment_reason(words: tuple[Word, ...]) -> str | None:
     return None
 
 
+def _only_data_sinks(
+    stages: tuple[tuple[Word, ...], ...],
+    redirect_targets: tuple[tuple[Word, ...], ...],
+) -> bool:
+    """Quoted stdin is data only for known consumers, never arbitrary gh commands."""
+    for words, targets in zip(stages, redirect_targets, strict=True):
+        if any(word.dynamic for word in words) or any(word.dynamic for word in targets):
+            return False
+        first = _basename(words[0])
+        if first in {"cat", "tee"}:
+            continue
+        if first == "gh":
+            args = [word.value for word in words[1:]]
+            while args:
+                if args[0] in ("-R", "--repo"):
+                    args = args[2:]
+                elif args[0].startswith("--repo=") or args[0].startswith("-R"):
+                    args = args[1:]
+                else:
+                    break
+            if args and (
+                args[0] == "api"
+                or (
+                    len(args) >= 2
+                    and args[0] in {"pr", "issue", "release"}
+                    and args[1] in {"create", "edit", "comment", "review", "merge"}
+                )
+            ):
+                continue
+        return False
+    return True
+
+
 def evaluate(command: str) -> str | None:
     """Return a generic deny reason for *command*, or None to allow it."""
     try:
-        commands = split_commands(command)
+        pipelines = split_pipelines(command, redirects=True, heredocs=True)
     except Exception:
         # Unsupported syntax, or a tokenizer fault. Fail closed only where a gh
         # executable could be involved; other commands are out of scope.
         return UNSUPPORTED_REASON if _could_mention_gh(command) else None
-    for words in commands:
-        reason = _segment_reason(words)
-        if reason is not None:
-            return reason
+    for pipeline in pipelines:
+        for words, targets in zip(
+            pipeline.stages, pipeline.redirect_targets, strict=True
+        ):
+            reason = _segment_reason(words, targets)
+            if reason is not None:
+                return reason
+        bodies = [body for stage in pipeline.heredoc_bodies for body in stage]
+        if any(_could_mention_gh(body) for body in bodies) and not _only_data_sinks(
+            pipeline.stages, pipeline.redirect_targets
+        ):
+            return WRAPPER_REASON
     return None

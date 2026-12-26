@@ -318,7 +318,7 @@ class OptimizationExperiment:
 
         # Save optimized prompt
         prompt_file = self.output_dir / f"{optimizer_name}_prompt.txt"
-        prompt_file.write_text(optimized_prompt)
+        prompt_file.write_text(optimized_prompt, encoding="utf-8")
 
         logger.info(
             f"Optimization {optimizer_name} completed. Score: {optimization_results.get('average_score', 0):.3f}"
@@ -363,14 +363,14 @@ class OptimizationExperiment:
         report = reporter.generate_report()
 
         report_file = self.output_dir / f"{self.name}_report.md"
-        report_file.write_text(report)
+        report_file.write_text(report, encoding="utf-8")
 
         return report
 
     def save_results(self) -> Path:
         """Save experiment results."""
         results_file = self.output_dir / f"{self.name}_results.json"
-        results_file.write_text(json.dumps(self.results, indent=2))
+        results_file.write_text(json.dumps(self.results, indent=2), encoding="utf-8")
         return results_file
 
 

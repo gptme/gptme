@@ -225,7 +225,13 @@ function WorkspaceTasks({ workspace, scope }: { workspace: string; scope: string
   );
 }
 
-export function GptodoTasksView() {
+interface Props {
+  onCreateTask: () => void;
+  /** Only where the list of tasks is out of sight, as on a phone. */
+  onShowTasks?: () => void;
+}
+
+export function GptodoTasksView({ onCreateTask, onShowTasks }: Props) {
   const { api } = useApi();
   const connected = use$(api.isConnected$) && api.baseUrl !== 'demo://offline';
   const { workspace, setWorkspace, scope } = useWorkspaceSelection();
@@ -236,27 +242,68 @@ export function GptodoTasksView() {
     retry: false,
     staleTime: 60_000,
   });
+  const available = !!status.data?.available;
+  // gptodo is optional. Only somebody who configured it, or has a version that is
+  // too old ("No module named 'gptodo.stores'"), needs to hear that it is unavailable.
+  const missing =
+    !!status.data &&
+    !available &&
+    (!!status.data.workspaces?.length || !!status.data.reason?.includes('gptodo.stores'));
   const inventory = useQuery({
     queryKey: ['gptodo-workspace-inventory', scope],
     queryFn: () => api.getSessionCatalog({ limit: 1, days: 30 }),
-    enabled: connected,
+    enabled: connected && available,
     retry: false,
     staleTime: 60_000,
   });
   return (
     <div className="h-full overflow-y-auto">
       <main className="mx-auto max-w-6xl space-y-5 p-6">
-        <header>
-          <h1 className="text-2xl font-semibold">Tasks</h1>
-          <p className="text-sm text-muted-foreground">
-            Read-only gptodo tasks from workspace stores. Changes are made in the source Markdown
-            files.
-          </p>
+        <header className="space-y-4">
+          <div>
+            <h1 className="text-2xl font-semibold">Tasks</h1>
+            <p className="text-sm text-muted-foreground">
+              A task is a job you hand to gptme. Describe what you want done and choose a folder;
+              gptme works on it in a conversation of its own.
+            </p>
+          </div>
+          {connected ? (
+            <div className="flex flex-wrap gap-2">
+              <Button onClick={onCreateTask}>Create task</Button>
+              {onShowTasks && (
+                <Button variant="outline" onClick={onShowTasks}>
+                  Show your tasks
+                </Button>
+              )}
+            </div>
+          ) : (
+            <p role="status">Connect to a gptme server to create and see tasks.</p>
+          )}
         </header>
-        {!connected ? (
-          <p role="status">Connect to a server to browse gptodo tasks.</p>
-        ) : (
-          <>
+        {connected && status.error && (
+          <div role="alert">
+            Could not load gptodo source: {status.error.message}{' '}
+            <Button variant="outline" onClick={() => void status.refetch()}>
+              Retry source
+            </Button>
+          </div>
+        )}
+        {connected && missing && (
+          <p role="status">
+            gptodo unavailable: {status.data?.reason || 'Optional gptodo package is not available.'}
+          </p>
+        )}
+        {connected && available && (
+          <section aria-labelledby="gptodo-heading" className="space-y-5 border-t pt-5">
+            <div>
+              <h2 id="gptodo-heading" className="text-lg font-semibold">
+                Task files
+              </h2>
+              <p className="text-sm text-muted-foreground">
+                Read-only gptodo tasks from workspace stores. Changes are made in the source
+                Markdown files.
+              </p>
+            </div>
             <div className="flex max-w-xl items-center gap-3">
               <span className="text-sm">Workspace</span>
               <CatalogWorkspaceSelector
@@ -271,21 +318,7 @@ export function GptodoTasksView() {
                 workspaces remain available.
               </p>
             )}
-            {status.isPending ? (
-              <p role="status">Loading gptodo source…</p>
-            ) : status.error ? (
-              <div role="alert">
-                Could not load gptodo source: {status.error.message}{' '}
-                <Button variant="outline" onClick={() => void status.refetch()}>
-                  Retry source
-                </Button>
-              </div>
-            ) : !status.data?.available ? (
-              <p role="status">
-                gptodo unavailable:{' '}
-                {status.data?.reason || 'Optional gptodo package is not available.'}
-              </p>
-            ) : workspace === 'unknown' ? (
+            {workspace === 'unknown' ? (
               <p role="status">
                 Unknown workspace sessions have no canonical path to select a task store.
               </p>
@@ -298,7 +331,7 @@ export function GptodoTasksView() {
             ) : (
               <p role="status">Select a workspace to view its task overview and details.</p>
             )}
-          </>
+          </section>
         )}
       </main>
     </div>

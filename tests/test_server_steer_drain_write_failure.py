@@ -73,7 +73,7 @@ def test_post_message_steer_drain_failure_loses_steer(client, monkeypatch):
         json={"role": "user", "content": "next message"},
     )
     state["fail"] = False
-    assert r.status_code == 500
+    assert r.status_code == 507
     assert _steer_survives(conversation_id), "steer neither queued nor in log"
 
 

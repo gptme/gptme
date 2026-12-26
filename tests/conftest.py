@@ -888,6 +888,14 @@ def cleanup_subagents_after(isolate_worktree_base):
 
 
 @pytest.fixture(autouse=True)
+def no_leaked_current_log():
+    """Start without a current conversation: file writes are recorded for it."""
+    from gptme.logmanager.manager import _current_log_var
+
+    _current_log_var.set(None)
+
+
+@pytest.fixture(autouse=True)
 def cleanup_confirm_hooks():
     """Clear leaked interactive confirmation hooks before and after each test.
 
@@ -910,7 +918,9 @@ def temp_file():
     @contextmanager
     def _temp_file(content):
         # Create a temporary file with the given content
-        temporary_file = tempfile.NamedTemporaryFile(delete=False, mode="w+")
+        temporary_file = tempfile.NamedTemporaryFile(
+            encoding="utf-8", delete=False, mode="w+"
+        )
         try:
             temporary_file.write(content)
             temporary_file.flush()
@@ -1035,7 +1045,13 @@ def cleanup_tmux_sessions():
 
 
 @pytest.fixture
-def server_thread(monkeypatch):
+def server_state_home(tmp_path_factory, monkeypatch):
+    """Keep server-owned records (approvals, policies) out of the real state dir."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path_factory.mktemp("state")))
+
+
+@pytest.fixture
+def server_thread(monkeypatch, server_state_home):
     """Start a server in a thread for testing."""
     # Skip if flask not installed
     pytest.importorskip(
@@ -1123,7 +1139,7 @@ def server_error_records() -> Iterator[list[logging.LogRecord]]:
 
 
 @pytest.fixture
-def client(monkeypatch):
+def client(monkeypatch, server_state_home):
     pytest.importorskip("flask", reason="flask not installed; install -E server")
     from gptme.server.app import create_app  # fmt: skip
 

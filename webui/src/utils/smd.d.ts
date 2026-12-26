@@ -260,5 +260,9 @@ export type Parser = {
    */
   hr_chars: number;
   table_state: number;
+  /** Text was already flushed on the current line */
+  line_has_text: boolean;
+  /** Opener of the open equation, if it began after text */
+  eq_literal: string;
 };
 //# sourceMappingURL=smd.d.ts.map

@@ -26,7 +26,13 @@ from ..message import (
 from ..telemetry import trace_function
 from ..tools import ToolSpec, ToolUse, get_tool_format
 from ..util import console
+from ..util.terminal import reply_line_done, reply_wrote, strip_escape_sequences
 from ..util.tool_display import ToolCallDisplay, ToolCodeDisplay
+from ..util.unrun_results import (
+    REMOVED_MARKER,
+    cut_invented_result,
+    cut_while_streaming,
+)
 from .models import (
     MODELS,
     PROVIDERS_OPENAI,
@@ -531,6 +537,7 @@ def reply(
         )
     )
 
+    from .credential_errors import tag_provider
     from .recovery import check_generation_gate, recover_generation
 
     # Hooks can be slow: let the caller abort (e.g. on Stop) before any request.
@@ -557,20 +564,24 @@ def reply(
     # The strict request allowance surrounds all attempts, not each replay.
     # Hooks above run once; only provider work below is replayed.
     with request_limits(model, max_input_bytes, max_provider_requests):
-        return recover_generation(
-            lambda: _reply_after_hooks(
-                generation_msgs,
-                model,
-                stream,
-                tools,
-                output_schema,
-                on_token,
-                on_thinking,
-                max_tokens,
-                temperature,
-                top_p,
+        try:
+            return recover_generation(
+                lambda: _reply_after_hooks(
+                    generation_msgs,
+                    model,
+                    stream,
+                    tools,
+                    output_schema,
+                    on_token,
+                    on_thinking,
+                    max_tokens,
+                    temperature,
+                    top_p,
+                )
             )
-        )
+        except Exception as e:
+            tag_provider(e, model)
+            raise
 
 
 def _reply_after_hooks(
@@ -630,6 +641,11 @@ def _reply_after_hooks(
     except Exception as exc:
         mark_llm_reply_origin(exc)
         raise
+    if (cut := cut_invented_result(response, generation_msgs)) is not None:
+        response = cut
+        metadata = cast(
+            MessageMetadata, {**(metadata or {}), "invented_result_removed": True}
+        )
     if not json_mode and not is_output_quiet():
         rprint(" " * shutil.get_terminal_size().columns, end="\r")
         rprint(f"{prompt_assistant(agent_name)}: ", end="")
@@ -1048,6 +1064,8 @@ def _reply_stream(
     emit_active = on_token is not None or _chunk_hooks_active
 
     chunk_hook_emitted = False
+    # Set when the reply was cut where the model wrote a tool result itself.
+    invented = False
 
     def _emit_chunk(text: str) -> None:
         nonlocal chunk_hook_emitted
@@ -1091,6 +1109,37 @@ def _reply_stream(
     def _display_normal(text: str) -> None:
         for part in tool_display.feed(text):
             _print_reply_part(part)
+            if isinstance(part, ToolCodeDisplay):
+                reply_line_done()  # renders whole lines
+            else:
+                reply_wrote(str(part))
+
+    def _flush_normal(keep_fence_prefix: bool = False) -> None:
+        """Show buffered normal chars, optionally holding back a fence prefix.
+
+        A line of backticks may still turn out to be the fence of a tool result
+        the model is writing itself. Showing it before the cut is decided would
+        leave it on screen, so a chunk boundary waits for the next char.
+        """
+        text = "".join(normal_display_buffer)
+        line = text[text.rfind("\n") + 1 :]
+        # All backticks, or a fence that has started: it may still be a result.
+        if (
+            keep_fence_prefix
+            and line
+            and (not line.strip("`") or line.startswith("```"))
+        ):
+            normal_display_buffer[:] = list(line)
+            text = text[: -len(line)]
+            if not text:
+                return
+        else:
+            normal_display_buffer.clear()
+        _display_normal(text)
+
+    def _display_thinking(text: str) -> None:
+        # Strip the whole line: a sequence spans several characters.
+        rprint(Text(strip_escape_sequences(text), style="dim"), end="")
 
     # Creation can itself send a request (plugin/non-generator adapters).
     try:
@@ -1121,6 +1170,21 @@ def _reply_stream(
                 print_clear()
                 if display_enabled:
                     rprint(f"{prompt_assistant(agent_name)}: \n", end="")
+
+            # The model may start writing a tool result itself: stop before the
+            # fence that opens it is shown or emitted (gptme/gptme#6520). A
+            # header line above it is out by then; holding every line back until
+            # the next one would delay all streaming.
+            if (
+                char == "\n"
+                and (cut := cut_while_streaming(output + char, messages)) is not None
+            ):
+                output, invented = cut, True
+                normal_display_buffer.clear()
+                line_buffer.clear()
+                think_display_buffer.clear()
+                _drain_toolbreak_stream(stream)
+                break
 
             # Capture thinking state before the tag-detection update below so
             # we can tell whether a transition happened at this newline.
@@ -1193,7 +1257,7 @@ def _reply_stream(
                         normal_display_buffer.clear()
                     if think_display_buffer:
                         # Emit the entire buffered line dimly in one shot.
-                        rprint(Text("".join(think_display_buffer), style="dim"), end="")
+                        _display_thinking("".join(think_display_buffer))
                         think_display_buffer.clear()
                     _display_normal(char)
             else:
@@ -1256,8 +1320,7 @@ def _reply_stream(
             # of bursty terminal rendering (per-char syscall overhead).
             if _is_chunk_end and display_enabled:
                 if normal_display_buffer:
-                    _display_normal("".join(normal_display_buffer))
-                    normal_display_buffer.clear()
+                    _flush_normal(keep_fence_prefix=True)
                 sys.stdout.flush()
 
             # Trigger tool detection at cheap format-specific breakpoints.
@@ -1292,11 +1355,18 @@ def _reply_stream(
             _display_normal("".join(normal_display_buffer))
             normal_display_buffer.clear()
         if display_enabled and think_display_buffer:
-            rprint(Text("".join(think_display_buffer), style="dim"), end="")
+            _display_thinking("".join(think_display_buffer))
             think_display_buffer.clear()
         if emit_active and line_buffer and not are_thinking:
             _emit_chunk("".join(line_buffer))
             line_buffer.clear()
+        if not invented and (cut := cut_invented_result(output, messages)) is not None:
+            output, invented = cut, True
+        if invented:
+            if display_enabled:
+                rprint(Text(f"\n{REMOVED_MARKER}"), end="")
+            if on_token is not None:
+                on_token(f"\n{REMOVED_MARKER}")
 
     except Exception as exc:
         setattr(exc, _LLM_CHUNK_HOOK_EMITTED_ATTR, chunk_hook_emitted)
@@ -1307,12 +1377,18 @@ def _reply_stream(
             bool(output) and (display_enabled or emit_active),
         )
         raise
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as interrupt:
+        from .partial_reply import attach_partial_reply, partial_reply
         from .recovery import recovery_active
 
-        # Shared replay is atomic: cancellation never commits a partial Message.
+        # Shared replay is atomic: cancellation never returns a partial Message.
+        # The interrupt carries it instead, for the owner of the log to save.
         # Preserve legacy interruption behavior for direct stream callers.
         if recovery_active():
+            attach_partial_reply(
+                interrupt,
+                partial_reply(output, get_tool_format(), stream.metadata),
+            )
             raise
         # Flush any chars buffered since the last chunk boundary so the terminal
         # shows everything received before the interrupt.
@@ -1354,6 +1430,7 @@ def _reply_stream(
             if pending := tool_display.finish():
                 rprint(Text(pending), end="")
         print_clear()
+        reply_line_done()
         if first_token_time:
             end_time = time.time()
             gen_time = max(
@@ -1398,7 +1475,12 @@ def _reply_stream(
         )
         raise err
 
-    return Message("assistant", output, metadata=stream.metadata)
+    metadata = stream.metadata
+    if invented:
+        metadata = cast(
+            MessageMetadata, {**(metadata or {}), "invented_result_removed": True}
+        )
+    return Message("assistant", output, metadata=metadata)
 
 
 @trace_function(name="llm.summarize", attributes={"component": "llm"})

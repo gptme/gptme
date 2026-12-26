@@ -346,6 +346,8 @@ linkcheck_ignore = [
     # Topic discovery pages throttle CI crawlers (429); they are not repo refs.
     # Keep repository, issue, PR, and discussion links checked.
     r"https://github\.com/topics/[^/?#]+/?(?:[?#].*)?$",
+    # Placeholder repo in the `gptme --help` examples (rendered by sphinx-click).
+    r"https://github\.com/org/repo(/.*)?$",
 ]
 # GitHub renders README heading anchors as "user-content-*" ids (resolved by JS),
 # so the anchor check always fails; still check that the page itself exists.
@@ -371,6 +373,7 @@ nitpick_ignore = [
     ("py:class", "threading.Thread"),
     ("py:class", "gptme.tools.computer.ScalingSource"),
     ("py:class", "gptme.tools.computer.ScreenRecording"),
+    ("py:class", "gptme.tools.convert._DestinationBaseline"),
     ("py:class", "gptme.config.RagConfig"),
     ("py:class", "ToolFormat"),
     ("py:class", "ConfirmFunc"),

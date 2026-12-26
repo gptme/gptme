@@ -524,6 +524,18 @@ it('does not execute when Enter activates a preview control', () => {
   expect(onConfirm).not.toHaveBeenCalled();
 });
 
+it.each([
+  ['', 1],
+  ['wait, not that file', 0],
+])('Enter in a composer holding %j approves %i time(s)', async (value, times) => {
+  const { onConfirm } = renderConfirmation();
+  render(<textarea data-chat-composer="" aria-label="composer" defaultValue={value} />);
+  await act(async () => {
+    fireEvent.keyPress(screen.getByLabelText('composer'), { key: 'Enter', charCode: 13 });
+  });
+  expect(onConfirm).toHaveBeenCalledTimes(times);
+});
+
 // gptme/gptme#6166: in split view the window-wide Enter handler approved the
 // pending tool in every pane, not only the active one.
 it('Enter approves only the tool in the active pane', async () => {

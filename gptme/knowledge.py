@@ -95,7 +95,7 @@ def _exclusive_lock() -> Iterator[None]:
     try:
         import fcntl as _fcntl  # Unix only
 
-        with _thread_lock, lock_path.open("w") as lf:
+        with _thread_lock, lock_path.open("w", encoding="utf-8") as lf:
             _fcntl.flock(lf, _fcntl.LOCK_EX)
             try:
                 yield

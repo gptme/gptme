@@ -27,7 +27,7 @@ from typing import TypedDict
 import click
 
 from ..status_provider import StatusProvider, load_providers
-from ..util.git_cmd import GIT_CMD
+from ..util.git_cmd import git_inspect_cmd, git_inspect_env
 
 logger = logging.getLogger(__name__)
 
@@ -35,10 +35,12 @@ logger = logging.getLogger(__name__)
 # ── generic helpers ────────────────────────────────────────────────────
 
 
-def _run(cmd: list[str], *, timeout: int = 10) -> str:
+def _run(
+    cmd: list[str], *, timeout: int = 10, env: dict[str, str] | None = None
+) -> str:
     try:
         return subprocess.check_output(
-            cmd, text=True, stderr=subprocess.DEVNULL, timeout=timeout
+            cmd, env=env, text=True, stderr=subprocess.DEVNULL, timeout=timeout
         ).strip()
     except Exception:
         return ""
@@ -46,12 +48,17 @@ def _run(cmd: list[str], *, timeout: int = 10) -> str:
 
 def _git_root() -> Path | None:
     """Return the git root for the current working directory."""
-    raw = _run([GIT_CMD, "rev-parse", "--show-toplevel"])
+    raw = _run(
+        [*git_inspect_cmd(), "rev-parse", "--show-toplevel"], env=git_inspect_env()
+    )
     return Path(raw) if raw else None
 
 
 def _recent_commits(n: int = 3) -> list[str]:
-    raw = _run([GIT_CMD, "log", "--oneline", f"-{n}", "--no-merges"])
+    raw = _run(
+        [*git_inspect_cmd(), "log", "--oneline", f"-{n}", "--no-merges"],
+        env=git_inspect_env(),
+    )
     return raw.splitlines() if raw else []
 
 

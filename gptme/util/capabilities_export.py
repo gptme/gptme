@@ -308,6 +308,7 @@ def _collect_live_impl(
     from ..tools import (  # fmt: skip
         clear_tools,
         get_available_tools,
+        get_toolchain,
         get_tools,
         init_tools,
     )
@@ -352,7 +353,12 @@ def _collect_live_impl(
     env_allowlist = cfg.get_env("TOOL_ALLOWLIST")
     raw_allowlist: list[str] | None
     if env_allowlist:
-        raw_allowlist = env_allowlist.split(",")
+        from ..config.cli_setup import tools_from_setting  # fmt: skip
+
+        raw_allowlist = tools_from_setting(
+            env_allowlist,
+            lambda: get_toolchain(None, strict=False, include_mcp=connect_mcp),
+        )
     elif chat_cfg is not None and chat_cfg.tools:
         raw_allowlist = list(chat_cfg.tools)
     else:

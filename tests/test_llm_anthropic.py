@@ -840,7 +840,9 @@ def test_anthropic_rate_limit_honors_retry_after():
         _handle_anthropic_transient_error(
             error, attempt=0, max_retries=3, base_delay=0.1
         )
-    mock_wait.assert_called_once_with(12, None)
+    from gptme.llm.recovery import retry_wait_aborted
+
+    mock_wait.assert_called_once_with(12, None, retry_wait_aborted)
 
 
 def test_retry_on_overloaded_retries_timeout_once():

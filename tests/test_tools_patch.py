@@ -316,6 +316,36 @@ def test_relaxed_match_edits_the_matched_lines_not_an_earlier_substring():
     )
 
 
+@pytest.mark.parametrize(
+    ("content", "original", "expected"),
+    [
+        # Text follows the match: the line end after the match stays.
+        ("a\n  \nb\nc\n", "a\n\nb", "X\nc\n"),
+        ("a\n  \nb\n", "a\n\nb", "X\n"),
+        # The other way round: the spaces are in ORIGINAL.
+        ("a\n\nb\nc\n", "a\n  \nb", "X\nc\n"),
+        # The match ends the file, without a final newline.
+        ("a\n  \nb", "a\n\nb", "X"),
+        # ORIGINAL ends in a whitespace-only line.
+        ("a\n\nc\n", "a\n  ", "X\nc\n"),
+    ],
+)
+def test_relaxed_match_keeps_the_text_after_it(content, original, expected):
+    """ORIGINAL's last line has no line end, but the file's line usually does."""
+    assert Patch(original, "X").apply(content) == expected
+
+
+@pytest.mark.parametrize("content", ["a\n  \nbc\n", "a\n  \n  b\n"])
+def test_relaxed_match_needs_the_whole_last_line(content):
+    with pytest.raises(ValueError, match="original chunk not found"):
+        Patch("a\n\nb", "X").apply(content)
+
+
+def test_relaxed_match_in_two_places_is_refused_when_text_follows():
+    with pytest.raises(ValueError, match="2 matches with relaxed whitespace"):
+        Patch("a\n\nb", "X").apply("a\n  \nb\nc\na\n\t\nb\nd\n")
+
+
 def test_relaxed_ambiguous_match_does_not_rescan_character_offsets(monkeypatch):
     """Count offset work rather than relying on a machine-dependent time limit."""
     import gptme.tools.patch as patch_module
