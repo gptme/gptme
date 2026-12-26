@@ -1178,6 +1178,21 @@ def test_glob_block_list_leaves_quoted_description_unchanged(
     assert lesson.metadata.globs == ["{*.py,*.sql}"]
 
 
+@pytest.mark.parametrize("header", ["|2-", "&d |", ">2-", "&d >"])
+def test_glob_block_scalar_indicators_preserve_literal_example(
+    tmp_path: Path, header: str
+):
+    path = tmp_path / "lesson.mdc"
+    path.write_text(
+        f"---\ndescription: {header}\n  globs: {{src,tests}}/**\n"
+        'globs: ["**/*.py"]\n---\n# Rules\nBody\n'
+    )
+    lesson = parse_lesson(path)
+    expected = "globs: {src,tests}/**" + ("" if header.endswith("-") else "\n")
+    assert lesson.metadata.description == expected
+    assert lesson.metadata.globs == ["**/*.py"]
+
+
 def test_glob_block_list_leaves_description_example_unchanged(tmp_path: Path):
     path = tmp_path / "lesson.mdc"
     path.write_text(

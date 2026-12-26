@@ -288,8 +288,8 @@ def _fix_unquoted_globs(frontmatter_str: str) -> str:
     scalar_indent: int | None = None
 
     for index, line in enumerate(lines):
-        # YAML's scanner recognizes multiline quoted strings even when later
-        # unquoted globs need repair. Never rewrite their literal contents.
+        # YAML's scanner recognizes multiline scalars even when later unquoted
+        # globs need repair. Never rewrite their literal contents.
         if re.match(r"^\s*(?:globs:|-\s)", line):
             quoted = False
             try:
@@ -299,8 +299,16 @@ def _fix_unquoted_globs(frontmatter_str: str) -> str:
                     if isinstance(token, yaml.tokens.ScalarToken) and token.style in {
                         "'",
                         '"',
+                        "|",
+                        ">",
                     }:
-                        quoted = token.start_mark.line < index <= token.end_mark.line
+                        quoted = token.start_mark.line < index and (
+                            index < token.end_mark.line
+                            or (
+                                index == token.end_mark.line
+                                and token.end_mark.column > 0
+                            )
+                        )
                         if quoted:
                             break
             except yaml.YAMLError:
