@@ -1163,6 +1163,21 @@ def test_unquoted_block_list_globs_load(
     assert lesson.metadata.priority == "high"
 
 
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_glob_block_list_leaves_quoted_description_unchanged(
+    tmp_path: Path, quote: str
+):
+    path = tmp_path / "lesson.mdc"
+    path.write_text(
+        f"---\ndescription: {quote}Example\n  globs:\n"
+        f"    - {{src,tests}}/**\n  end{quote}\n"
+        "globs:\n  - {*.py,*.sql}\n---\n# Rules\nBody\n"
+    )
+    lesson = parse_lesson(path)
+    assert lesson.metadata.description == "Example globs: - {src,tests}/** end"
+    assert lesson.metadata.globs == ["{*.py,*.sql}"]
+
+
 def test_glob_block_list_leaves_description_example_unchanged(tmp_path: Path):
     path = tmp_path / "lesson.mdc"
     path.write_text(

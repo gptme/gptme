@@ -283,11 +283,31 @@ def _fix_unquoted_globs(frontmatter_str: str) -> str:
         Fixed frontmatter string with problematic values quoted
     """
     lines = frontmatter_str.split("\n")
-    fixed_lines = []
+    fixed_lines: list[str] = []
     globs_indent: int | None = None
     scalar_indent: int | None = None
 
-    for line in lines:
+    for index, line in enumerate(lines):
+        # YAML's scanner recognizes multiline quoted strings even when later
+        # unquoted globs need repair. Never rewrite their literal contents.
+        if re.match(r"^\s*(?:globs:|-\s)", line):
+            quoted = False
+            try:
+                for token in yaml.scan("\n".join(fixed_lines + lines[index:])):
+                    if token.start_mark.line > index:
+                        break
+                    if isinstance(token, yaml.tokens.ScalarToken) and token.style in {
+                        "'",
+                        '"',
+                    }:
+                        quoted = token.start_mark.line < index <= token.end_mark.line
+                        if quoted:
+                            break
+            except yaml.YAMLError:
+                pass
+            if quoted:
+                fixed_lines.append(line)
+                continue
         indent = len(line) - len(line.lstrip(" "))
         if scalar_indent is not None:
             if not line.strip() or indent > scalar_indent:
