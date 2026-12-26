@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { observable } from '@legendapp/state';
 import { takeCloudSignInStarted } from '@/utils/cloudSignIn';
 import { SetupWizard } from '../SetupWizard';
@@ -2531,6 +2531,15 @@ describe('SetupWizard', () => {
     }
   );
 
+  it('cancels the sign-in when the wizard unmounts', async () => {
+    mockPendingSignIn();
+    await reachProviderStep();
+    fireEvent.click(connectButton());
+    await screen.findByText(/sign in with your browser/i);
+    cleanup();
+    await waitFor(() => expect(signInCalls('DELETE')).toEqual(['/task-1']));
+  });
+
   it('cancels a sign-in that was still starting, before another may start', async () => {
     let answer = () => {};
     mockPendingSignIn(undefined, () => new Promise<void>((resolve) => (answer = resolve)));
@@ -2815,7 +2824,11 @@ describe('SetupWizard', () => {
         jest.runAllTicks();
       });
 
-      expect(mockFetch.mock.calls.length).toBe(fetchCountAfterStart);
+      // No poll any more: the one request left is the cancel.
+      const afterUnmount = mockFetch.mock.calls.slice(fetchCountAfterStart);
+      expect(afterUnmount.map(([url, init]) => [init?.method, String(url)])).toEqual([
+        ['DELETE', expect.stringMatching(/\/subscription-connect\/pending-task$/)],
+      ]);
     } finally {
       jest.useRealTimers();
     }

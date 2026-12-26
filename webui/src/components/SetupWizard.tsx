@@ -883,11 +883,13 @@ export function SetupWizard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, step]);
 
-  // Clean up subscription poll and any in-flight request on unmount
+  // Unmounting gives up the sign-in too. It works from refs, so the first
+  // render's closure is enough.
   useEffect(() => {
     return () => {
-      stopSubscriptionPoll();
+      void cancelSubscriptionConnect();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // OAuth opens a browser on the server host, so this UI is only safe when the
