@@ -30,7 +30,7 @@ from gptme.init import init
 from gptme.llm.models import set_default_model
 from gptme.logmanager import LogManager
 from gptme.message import Message, set_output_format
-from gptme.tools import init_tools
+from gptme.tools import _copy_hook_registry, _restore_hook_registry, init_tools
 from gptme.tools import python as python_tool
 from gptme.tui.app import (
     AssistantMessage,
@@ -134,12 +134,22 @@ async def test_e2e_tool_confirm_execute(mock_app, tmp_path):
         assert app.query(SystemMessage), "tool output should be rendered"
 
 
+@pytest.fixture
+def watch_hooks():
+    """The watch tool's hooks, as an earlier test that loaded it leaves them.
+
+    They stay registered when other tools are loaded, so a ``sleep`` meets the
+    watch tool's guard in any test order. Removed again for the tests after.
+    """
+    before = _copy_hook_registry()
+    init_tools(["shell", "watch"])
+    yield
+    _restore_hook_registry(before)
+
+
 @pytest.mark.slow
 @pytest.mark.asyncio
-async def test_ctrl_c_stops_shell_slash_command(mock_app, tmp_path):
-    # Its hooks stay registered after any earlier test that loaded it; load it
-    # here, so that the sleep below meets the watch tool's guard in any order.
-    init_tools(["shell", "watch"])
+async def test_ctrl_c_stops_shell_slash_command(watch_hooks, mock_app, tmp_path):
     mock_app.auto_confirm = True
     started = tmp_path / "slash-started"
     late = tmp_path / "slash-late"
