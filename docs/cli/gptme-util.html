@@ -1175,7 +1175,8 @@ using the same logic as the main gptme tool.</p>
 <h4>add<a class="headerlink" href="#gptme-util-providers-add" title="Link to this heading">#</a></h4>
 <p>Interactively add a custom OpenAI-compatible provider.</p>
 <p>Prompts for provider name, base URL, API key, and default model, then
-writes the configuration to gptme.toml.</p>
+writes them to config.toml in your user config folder (~/.config/gptme), or
+to config.local.toml there if you enter an API key.</p>
 <p>Example providers: Ollama (<a class="reference external" href="http://localhost:11434/v1">http://localhost:11434/v1</a>), LM Studio
 (<a class="reference external" href="http://localhost:1234/v1">http://localhost:1234/v1</a>), vLLM, or any OpenAI-compatible relay.</p>
 <p class="rubric">Usage</p>
