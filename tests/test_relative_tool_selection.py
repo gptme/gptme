@@ -21,7 +21,12 @@ from gptme.tools import (
     init_tools,
     relative_tool_selector,
 )
-from gptme.tools._allowlist import canonicalize_relative_spec
+from gptme.tools._allowlist import (
+    canonicalize_relative_spec,
+    parse_tool_specs,
+    relative_spec_additions,
+    relative_spec_exclusions,
+)
 from gptme.tools.base import ToolSpec
 
 NEW_DEFAULT = "new_default_tool"
@@ -95,6 +100,51 @@ def test_relative_selector_shape():
     assert relative_tool_selector([]) is None
     assert relative_tool_selector(None) is None
     assert relative_tool_selector(["+read", "subagent"]) == "+read,subagent"
+
+
+def test_relative_selector_reads_a_bare_name_next_to_an_exclusion_as_an_addition():
+    """The web UI appends the tool a user adds, so ``-watch`` + ``subagent`` is
+    "the defaults minus watch plus subagent". ``--tools`` still refuses the mix."""
+    assert relative_tool_selector(["-watch", "subagent"]) == "-watch,+subagent"
+    assert relative_tool_selector(["-shell,watch", "a", "b"]) == "-shell,watch,+a,+b"
+    # The spec reads back as itself, which is what a resume saves.
+    assert relative_tool_selector(["-watch,+subagent"]) == "-watch,+subagent"
+    assert relative_spec_additions("-watch,+subagent") == ("subagent",)
+    assert relative_spec_exclusions("-watch,+subagent") == ("watch",)
+    assert relative_spec_additions("+read,browser") == ("read", "browser")
+    assert relative_spec_additions("-watch") == ()
+    with pytest.raises(ValueError, match="Cannot mix bare tool names"):
+        parse_tool_specs(["-watch,subagent"])
+
+
+def test_canonicalize_relative_spec_keeps_the_addition_sign(tmp_path, monkeypatch):
+    (tmp_path / "custom_rel.py").write_text("# placeholder\n")
+    monkeypatch.chdir(tmp_path)
+    assert canonicalize_relative_spec("-watch,+./custom_rel.py") == (
+        f"-watch,+{tmp_path / 'custom_rel.py'}"
+    )
+
+
+def test_saved_exclusion_with_an_added_tool_resumes_with_both(tmp_path):
+    """``-watch`` saved, then ``subagent`` added by a settings save: the resume
+    drops watch, adds subagent and follows the defaults."""
+    logdir = tmp_path / "logs"
+    logdir.mkdir()
+    ChatConfig(_logdir=logdir, tools=["-watch", "subagent"]).save()
+    with _inject_default():
+        resumed = _setup(tmp_path, None, True)
+    assert resumed.chat
+    tools = resumed.chat.tools or []
+    assert "watch" not in tools
+    assert "subagent" in tools
+    assert NEW_DEFAULT in tools
+    assert ChatConfig.from_logdir(logdir).tools == ["-watch,+subagent"]
+    # Resuming the saved form again changes nothing.
+    clear_tools()
+    again = _setup(tmp_path, None, True)
+    assert again.chat
+    assert "watch" not in (again.chat.tools or [])
+    assert "subagent" in (again.chat.tools or [])
 
 
 @pytest.mark.parametrize("selection", [["-none"], ["+none"], ["+read,none"], ["-NONE"]])
@@ -427,7 +477,7 @@ def test_init_tools_relative_keeps_complete_when_autonomous(
 
 @pytest.mark.parametrize(
     "saved",
-    [["+read,-shell"], ["+read", "-shell"], ["-shell", "+read"], ["-watch", "browser"]],
+    [["+read,-shell"], ["+read", "-shell"], ["-shell", "+read"]],
 )
 def test_mixed_saved_selection_is_refused_by_name(tmp_path, saved):
     """Refused, not dropped: falling back to defaults would re-enable ``shell``."""

@@ -257,6 +257,7 @@ def cmd_tools(ctx: CommandContext):
         get_tool,
         get_tools,
         load_tool,
+        relative_spec_additions,
         relative_tool_selector,
         resolve_tool_allowlist_spec,
         tool_matches_allowlist,
@@ -305,7 +306,7 @@ def cmd_tools(ctx: CommandContext):
         # Names the user picked, before this load replaces them.
         chosen = [new_tool.name, *(chat_config.tools or [])]
         if spec := relative_tool_selector(chat_config.tools):
-            chosen[1:] = spec[1:].split(",") if spec.startswith("+") else []
+            chosen[1:] = relative_spec_additions(spec)
             # Relative saves omit run-specific provenance. Recover it from the
             # loaded set, not the saved run mode (resume can override that).
             _, implicit_watch = resolve_tool_allowlist_spec(
@@ -325,11 +326,10 @@ def cmd_tools(ctx: CommandContext):
                 chosen_name
                 for saved in chat_config._saved_tools
                 for chosen_name in (
-                    saved[1:].split(",")
-                    if saved.startswith("+")
-                    # A ``-x`` spec names no tool the user chose.
-                    else []
-                    if saved.startswith("-")
+                    # A ``-x`` spec names no tool the user chose, but a
+                    # ``-x,+y`` one chose ``y``.
+                    relative_spec_additions(saved)
+                    if saved.startswith(("+", "-"))
                     else [saved]
                 )
             )

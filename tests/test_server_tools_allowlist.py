@@ -258,6 +258,29 @@ def test_config_patch_keeps_a_saved_relative_selection(added: list[str]):
     assert _conversation_tools(client, conv_id) == ["+read", *added]
 
 
+def test_config_patch_accepts_a_tool_added_to_a_saved_exclusion():
+    """``-watch`` plus the bare ``subagent`` a settings save appends is "the
+    defaults without watch, with subagent", not a refused mix."""
+    from gptme.config import ChatConfig  # fmt: skip
+    from gptme.dirs import get_logs_dir  # fmt: skip
+
+    client = _client(None)
+    conv_id, response = _put(client)
+    assert response.status_code == 200
+    chat_config = ChatConfig.from_logdir(get_logs_dir() / conv_id)
+    chat_config.tools = ["-watch"]
+    chat_config.save()
+    chat = client.get(f"/api/v2/conversations/{conv_id}/config").get_json()["chat"]
+    chat["tools"] += ["subagent"]
+
+    response = client.patch(
+        f"/api/v2/conversations/{conv_id}/config", json={"chat": chat}
+    )
+
+    assert response.status_code == 200, response.get_json()
+    assert _conversation_tools(client, conv_id) == ["-watch", "subagent"]
+
+
 def test_relative_selection_cannot_exceed_the_server_allowlist():
     client = _client(["read"])
     conv_id, _ = _put(client)
@@ -275,6 +298,7 @@ def test_relative_selection_cannot_exceed_the_server_allowlist():
     [
         (["+read"], None),
         (["-watch"], None),
+        (["-watch", "subagent"], None),
         (["+{tool_file}"], None),
         (["+read", "-shell"], "Cannot mix"),
         (["+no-such-tool"], "no-such-tool"),

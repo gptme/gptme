@@ -181,7 +181,11 @@ def _step_config_error(chat_config: ChatConfig) -> tuple[flask.Response, int] | 
     set_config(config)
     try:
         from ..tools import resolve_tool_allowlist_spec
-        from ..tools._allowlist import is_tool_file_path, relative_tool_selector
+        from ..tools._allowlist import (
+            is_tool_file_path,
+            relative_spec_additions,
+            relative_tool_selector,
+        )
         from ..tools.base import load_from_file
 
         try:
@@ -197,9 +201,7 @@ def _step_config_error(chat_config: ChatConfig) -> tuple[flask.Response, int] | 
                 )
                 # init_tools() skips a tool the selector adds that cannot run
                 # here by the names after the sign, not the raw "+x" entry.
-                chat_config._saved_tools = (
-                    tuple(spec[1:].split(",")) if spec.startswith("+") else ()
-                )
+                chat_config._saved_tools = relative_spec_additions(spec)
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
         if error := _unknown_tool_error(chat_config):
