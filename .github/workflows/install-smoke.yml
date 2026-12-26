@@ -86,10 +86,9 @@ jobs:
 
       - name: Look up known-broken releases
         id: known
-        # On Windows these releases cannot run any shell command (#6902), and
-        # crash printing an emoji to a pipe (#6977). The list names versions, so
-        # the first release after them is checked strictly without anyone
-        # editing this file.
+        # On Windows these releases cannot run any shell command (fixed in
+        # #7203). The list names versions, so the first release after them is
+        # checked strictly without anyone editing this file.
         run: |
           set -euo pipefail
           version=$(gptme --version | tr -d '\r')
@@ -97,9 +96,9 @@ jobs:
           broken=false
           if [ "$RUNNER_OS" = Windows ]; then
             case "$version" in
-              0.39.0 | 0.40.0)
+              0.39.0 | 0.40.0 | 0.40.1 | 0.40.2)
                 broken=true
-                echo "::warning::gptme $version cannot run shell commands on Windows (#6902, #6977); a failure below does not fail this job"
+                echo "::warning::gptme $version cannot run shell commands on Windows (fixed in #7203); a failure below does not fail this job"
                 ;;
             esac
           fi

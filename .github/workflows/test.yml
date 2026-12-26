@@ -128,6 +128,7 @@ jobs:
             # conftest and the shared helpers it loads
             - 'tests/!(test_)*.py'
             - 'tests/test_bash_cmd.py'
+            - 'scripts/smoke_first_tool_call.sh'
             - 'tests/test_dirs.py'
             - 'tests/test_cmd_init_junctions.py'
             - 'tests/test_logmanager_locking.py'
@@ -669,6 +670,16 @@ jobs:
           tests/test_llm_openai.py::TestIsProxy `
           tests/test_cli.py::test_help `
           tests/test_cli.py::test_version
+
+    # The nightly install smoke runs the same script on the published package.
+    # This runs it on the checkout, so a break shows before a release.
+    - name: First tool call through the CLI
+      if: ${{ !cancelled() }}
+      shell: bash
+      # A broken shell tool can restart forever instead of exiting.
+      timeout-minutes: 3
+      run: |
+        PATH="$PWD/.venv/Scripts:$PATH" bash scripts/smoke_first_tool_call.sh
 
   # macOS has no O_PATH, so instruction-file reads take a different descriptor
   # walk than Linux (gptme/gptme#5538). A narrow slice, not a full matrix.
