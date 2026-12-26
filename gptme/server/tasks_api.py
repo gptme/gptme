@@ -15,6 +15,7 @@ import tempfile
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal, get_args
 
@@ -29,7 +30,7 @@ from ..logmanager import LogManager
 from ..logmanager.conversations import iter_visible_rows_reversed
 from ..message import Message
 from ..prompts import get_prompt
-from ..tools import ToolUse, get_toolchain, tools_loaded_as
+from ..tools import ToolFormat, ToolUse, get_toolchain, tools_loaded_as
 from ..util.file_write import fsync_directory
 from ..util.git_cmd import GIT_CMD, git_inspect_cmd, git_inspect_env
 from .auth import require_auth
@@ -345,10 +346,20 @@ def _last_tool_call(conversation_id: str, reply: dict[str, Any]) -> str | None:
     config = ChatConfig.from_logdir(
         get_logs_dir() / conversation_id, create_workspace=False
     )
-    tools = get_toolchain(config.tools, strict=False, include_mcp=False)
     tool_format = (reply.get("metadata") or {}).get("tool_format") or config.tool_format
-    with tools_loaded_as(tools):
-        calls = list(ToolUse.iter_from_content(reply["content"], tool_format))
+    allowlist = None if config.tools is None else tuple(config.tools)
+    return _last_tool_in(reply["content"], allowlist, tool_format)
+
+
+@lru_cache(maxsize=256)
+def _last_tool_in(
+    content: str, allowlist: tuple[str, ...] | None, tool_format: ToolFormat | None
+) -> str | None:
+    """Kept per reply: the web UI asks every few seconds, and without MCP each
+    ``get_toolchain`` discovers all tools again and repeats its warnings."""
+    names = None if allowlist is None else list(allowlist)
+    with tools_loaded_as(get_toolchain(names, strict=False, include_mcp=False)):
+        calls = list(ToolUse.iter_from_content(content, tool_format))
     return calls[-1].tool if calls else None
 
 
