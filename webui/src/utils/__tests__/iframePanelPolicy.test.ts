@@ -264,6 +264,12 @@ describe('previewRoute', () => {
     });
     expect(previewRoute(`${base}/preview/5173`, base)).toEqual({ base, port: '5173', rest: '' });
     expect(previewRoute(`${base}/preview/5173?a=1`, base)?.rest).toBe('?a=1');
+    const spelled = 'https://GPTme.example.com:443/';
+    expect(previewRoute(resolvePanelSrc('/preview/5173/', spelled), spelled)).toEqual({
+      base: 'https://gptme.example.com',
+      port: '5173',
+      rest: '',
+    });
     expect(previewRoute('/preview/5173/')).toEqual({ base: '', port: '5173', rest: '' });
   });
 

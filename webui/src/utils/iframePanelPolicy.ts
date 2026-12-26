@@ -207,7 +207,9 @@ export function previewRoute(
   src: string,
   apiBaseUrl?: string | null
 ): { base: string; port: string; rest: string } | null {
-  const base = (apiBaseUrl ?? '').trim().replace(/\/+$/, '');
+  // Spelled as `resolvePanelSrc` returns it: lowercase host, no default port.
+  const origin = urlOrigin(apiBaseUrl) ?? '';
+  const base = (origin && origin + new URL(apiBaseUrl!).pathname).replace(/\/+$/, '');
   if (!src.startsWith(`${base}/preview/`)) return null;
   const match = /^\/preview\/(\d+)(?:\/(?!~ticket\/)|(?=\?)|$)(.*)$/.exec(src.slice(base.length));
   return match && { base, port: match[1], rest: match[2] };
