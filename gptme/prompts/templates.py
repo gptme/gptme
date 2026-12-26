@@ -1,7 +1,6 @@
 import logging
 import platform
 import shlex
-import subprocess
 from collections.abc import Generator
 from pathlib import Path
 from xml.sax.saxutils import escape as xml_escape
@@ -441,21 +440,17 @@ def _get_prompt_config(projectdir: Path | None) -> ProjectConfig | None:
 
     chat = get_config().chat
     agent_dir = chat.agent if chat else None
-    if (
-        # --agent-path loads the root's files and context_cmd as well
-        (agent_dir is not None and agent_dir.resolve() == projectdir.resolve())
-        # Two configs are in use: announce both
-        or get_project_config(workspace, quiet=True) is not None
-    ):
+    # --agent-path loads the root's files and context_cmd as well
+    if agent_dir is not None and agent_dir.resolve() == projectdir.resolve():
         return get_project_config(projectdir)
 
     config = get_project_config(projectdir, quiet=True)
     if config is not None and workspace not in _subfolder_logged:
         _subfolder_logged.add(workspace)
         path = str(projectdir)
-        # cmd.exe does not know single quotes
+        # cmd.exe does not know single quotes, and would split at a bare "&"
         windows = platform.system() == "Windows"
-        quoted = subprocess.list2cmdline([path]) if windows else shlex.quote(path)
+        quoted = f'"{path}"' if windows else shlex.quote(path)
         logger.info(
             "The workspace is a subfolder of %s: the lessons, skills and most "
             "gptme.toml settings there are not loaded. To load them: gptme -w %s",

@@ -50,12 +50,14 @@ def test_subfolder_says_what_is_not_loaded(repo, caplog, monkeypatch):
     assert "subfolder of" not in _start(repo / "invoices", caplog)[1]
 
 
-def test_command_is_quoted_for_windows(repo, caplog, monkeypatch):
-    """cmd.exe takes single quotes as part of the path."""
+@pytest.mark.parametrize("name", ["my books", "R&D"])
+def test_command_is_quoted_for_windows(repo, caplog, monkeypatch, name):
+    """cmd.exe takes single quotes as part of the path, and splits at a bare "&"."""
+    root = repo.rename(repo.with_name(name))
     monkeypatch.setattr(templates.platform, "system", lambda: "Windows")
-    with workspace_scope(repo / "invoices"), caplog.at_level(logging.INFO):
-        templates._get_prompt_config(repo)
-    assert f'gptme -w "{repo}"' in caplog.text
+    with workspace_scope(root / "invoices"), caplog.at_level(logging.INFO):
+        templates._get_prompt_config(root)
+    assert f'gptme -w "{root}"' in caplog.text
 
 
 def test_project_root_is_announced_as_before(repo, caplog):
@@ -71,12 +73,12 @@ def test_repository_without_config_says_nothing(repo, caplog):
 
 
 def test_subfolder_with_its_own_config(repo, caplog):
-    """The root's prompt is still the one in use, so its config is announced."""
+    """The root's prompt is still in use, but its other settings are not."""
     (repo / "invoices" / "gptme.toml").write_text('prompt = "only invoices"\n')
     prompt, log = _start(repo / "invoices", caplog)
     assert "a small bakery" in prompt
-    assert "Using project configuration" in log
-    assert "subfolder of" not in log
+    assert f"Using project configuration at {repo}/gptme.toml" not in log
+    assert "subfolder of" in log
 
 
 def test_agent_path_loads_the_root(repo, caplog, monkeypatch):
