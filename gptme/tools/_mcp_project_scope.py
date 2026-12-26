@@ -16,12 +16,12 @@ from __future__ import annotations
 import threading
 from typing import TYPE_CHECKING, Any
 
-from gptme.config import get_config
+from gptme.config import MCPConfig, get_config
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from gptme.config import Config, MCPConfig, MCPServerConfig
+    from gptme.config import Config, MCPServerConfig
 
 # Loaded server -> workspace (or project ``.mcp.json`` directory) that defined it.
 _project_mcp_servers: dict[str, Path] = {}
@@ -70,6 +70,32 @@ def _resolved(path: Path) -> Path:
         return path
 
 
+def _mcp_layer_for_server(
+    config: Config, name: str
+) -> tuple[MCPConfig, MCPServerConfig | None]:
+    """Return the writable MCP layer that owns ``name``, plus that entry.
+
+    Layers are scanned in merge order (chat, project, user). If none owns the
+    name, user.mcp is created as needed and returned with ``owned=None`` so the
+    caller can append a new session-local server there.
+    """
+    layers: list[MCPConfig | None] = []
+    if config.chat is not None:
+        layers.append(config.chat.mcp)
+    if config.project is not None:
+        layers.append(config.project.mcp)
+    layers.append(config.user.mcp)
+    for layer in layers:
+        if layer is None:
+            continue
+        owned = next((s for s in layer.servers if s.name == name), None)
+        if owned is not None:
+            return layer, owned
+    if config.user.mcp is None:
+        config.user.mcp = MCPConfig(enabled=True, servers=[])
+    return config.user.mcp, None
+
+
 def session_registry(config: Config) -> WorkspaceClients | None:
     """The registry of *config*'s workspace, if its project started any server."""
     workspace = _project_workspace(config)
@@ -112,7 +138,15 @@ def take_dropped_clients(config: Config) -> list[Any]:
 
 def _project_enables(config: Config, name: str) -> bool:
     mcp = config.project.mcp if config.project is not None else None
-    return mcp is not None and any(s.name == name and s.enabled for s in mcp.servers)
+    if mcp is None:
+        return False
+    # A project that doesn't say whether MCP is on inherits the user's setting.
+    decides = mcp if mcp.enabled_declared else config.user.mcp
+    return (
+        decides is not None
+        and decides.enabled
+        and any(s.name == name and s.enabled for s in mcp.servers)
+    )
 
 
 def _owner_for(
@@ -206,12 +240,19 @@ def _is_project_mcp_server_authorized(server_name: str) -> bool:
 
 
 def _workspace_server_authorized(clients: WorkspaceClients, server_name: str) -> bool:
-    """True if the active config is *clients*' workspace and still enables the server."""
+    """True if the active session uses *clients*' workspace's own server of this name.
+
+    Not if its conversation defines the name itself: that one is started from the
+    chat layer and lives in the shared registry.
+    """
     config = get_config()
+    layer, entry = _mcp_layer_for_server(config, server_name)
     return bool(
         config.mcp.enabled
-        and any(s.name == server_name and s.enabled for s in config.mcp.servers)
-        and _project_enables(config, server_name)
+        and config.project is not None
+        and layer is config.project.mcp
+        and entry is not None
+        and entry.enabled
         and _same_dir(clients.owner, _project_workspace(config))
     )
 

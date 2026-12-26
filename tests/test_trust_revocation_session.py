@@ -509,7 +509,7 @@ def test_reconnect_stays_in_its_workspace(two_workspaces):
     clients[0].close.assert_not_called()
 
 
-@pytest.mark.parametrize("change", ["revoke", "remove", "disable"])
+@pytest.mark.parametrize("change", ["revoke", "remove", "disable", "mcp off"])
 def test_next_step_closes_servers_the_project_dropped(two_workspaces, change: str):
     ws_a, ws_b, clients = two_workspaces
     _enter(ws_a)
@@ -526,6 +526,7 @@ def test_next_step_closes_servers_the_project_dropped(two_workspaces, change: st
                 'name = "revokable_proj_mcp"\nenabled = true',
                 'name = "revokable_proj_mcp"\nenabled = false',
             ),
+            "mcp off": ("[mcp]\nenabled = true", "[mcp]\nenabled = false"),
         }[change]
         assert old in text
         toml.write_text(text.replace(old, new), encoding="utf-8")
@@ -534,6 +535,27 @@ def test_next_step_closes_servers_the_project_dropped(two_workspaces, change: st
     clients[0].close.assert_called_once()
     clients[1].close.assert_not_called()
     assert "revokable_proj_mcp" not in _workspace_clients[ws_a.resolve()]
+
+
+def test_conversation_with_its_own_server_of_that_name_uses_it(two_workspaces):
+    """Unloading it must not close the client another conversation is using."""
+    ws_a, _ws_b, clients = two_workspaces
+    name = "revokable_proj_mcp"
+    specs = _enter(ws_a)
+    config = Config.from_workspace(ws_a)
+    config.chat = ChatConfig(
+        workspace=ws_a,
+        mcp=MCPConfig(enabled=True, servers=[MCPServerConfig(name=name, command="x")]),
+    )
+    set_config(config)
+    assert "served-by-1" in _ping(create_mcp_tools(config))
+    assert get_mcp_clients()[name] is clients[1]
+    assert "Successfully unloaded" in unload_mcp_server(name)
+    clients[1].close.assert_called_once()  # type: ignore[attr-defined]
+    clients[0].close.assert_not_called()
+    config.chat = ChatConfig(workspace=ws_a)
+    set_config(config)
+    assert "served-by-0" in _ping(specs)
 
 
 def test_a_conversation_that_disables_a_server_does_not_close_it_for_others(

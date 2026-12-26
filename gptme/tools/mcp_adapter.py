@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from ..mcp.registry import MCPRegistry, RegistryResolution
     from ..message import MessageMetadata
 
-from gptme.config import Config, MCPConfig, MCPServerConfig, get_config, set_config
+from gptme.config import Config, MCPServerConfig, get_config, set_config
 
 from ..mcp.description_lint import warn_suspicious_tool_metadata
 from ..mcp.hints import annotation_hints
@@ -27,6 +27,7 @@ from ..util import serialized
 from ..util.ask_execute import execute_with_confirmation
 from ._mcp_project_scope import (
     WorkspaceClients,
+    _mcp_layer_for_server,
     _project_mcp_servers,
     _workspace_clients,
     config_registry,
@@ -176,9 +177,8 @@ def _session_client(server_name: str) -> tuple[dict[str, MCPClient], MCPClient] 
 
 def _registry_of(server_name: str) -> dict[str, MCPClient]:
     """The registry holding the active session's client for ``server_name``."""
-    own = session_registry(get_config())
-    if own and server_name in own:
-        return own
+    if (found := _session_client(server_name)) is not None:
+        return found[0]
     if server_name not in _mcp_clients and server_name in _dynamic_servers:
         return _dynamic_servers
     return _mcp_clients
@@ -830,32 +830,6 @@ def get_mcp_server_info(name: str) -> str:
         return f"Server '{name}' not found in any registry."
 
     return format_server_details(server)
-
-
-def _mcp_layer_for_server(
-    config: Config, name: str
-) -> tuple[MCPConfig, MCPServerConfig | None]:
-    """Return the writable MCP layer that owns ``name``, plus that entry.
-
-    Layers are scanned in merge order (chat, project, user). If none owns the
-    name, user.mcp is created as needed and returned with ``owned=None`` so the
-    caller can append a new session-local server there.
-    """
-    layers: list[MCPConfig | None] = []
-    if config.chat is not None:
-        layers.append(config.chat.mcp)
-    if config.project is not None:
-        layers.append(config.project.mcp)
-    layers.append(config.user.mcp)
-    for layer in layers:
-        if layer is None:
-            continue
-        owned = next((s for s in layer.servers if s.name == name), None)
-        if owned is not None:
-            return layer, owned
-    if config.user.mcp is None:
-        config.user.mcp = MCPConfig(enabled=True, servers=[])
-    return config.user.mcp, None
 
 
 # Check-to-publish is one step: overlapping loads of a name would each connect
