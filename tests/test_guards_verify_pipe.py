@@ -500,6 +500,9 @@ def test_message_heredoc_does_not_make_a_harmless_pipe_unsupported(
         (f'git commit -m "{_BODY}" | tail -1 && git push', MASKED),
         ("pytest | tail \\\n && git push", MASKED),
         ("pytest \\\n  -q | tail -1 && \\\n  git push", MASKED),
+        # Bash removes the backslash and the newline, so a word can be split.
+        ("pytest -q | tail -1 && git com\\\nmit -m x", MASKED),
+        ("pytest -q | tail -1 && gi\\\nt pu\\\nsh", MASKED),
         # A comment does not continue on the next line.
         ("git status # note \\\npytest | tail -1; git push", MASKED),
         # A backslash in a quoted heredoc body does not join the delimiter line.
@@ -558,6 +561,7 @@ def test_many_message_heredocs_are_inlined_in_linear_time(command: str) -> None:
         "H=$(git rev-parse HEAD); git push; gh pr checks 1 | grep fail",
         "git push 2>&1 | tail -3; git show $(git rev-parse HEAD) | head",
         "(cd pkg && git push) 2>&1 | tail -1",
+        'git push; echo "$(git log -1 --format="%h")" | cat',
         "id=$(gh run list --event push); gh run view $id | head",
     ],
 )
@@ -575,7 +579,14 @@ def test_pipe_after_the_last_publication_is_allowed(command: str) -> None:
         'git commit -m "$(echo "$(pytest | tail -1)")"',
         "git commit -m `pytest | tail -1`",
         "git commit -F <(pytest | tail -1)",
+        "git push & pytest | tail -1",
         "echo ':)'; git commit -m $(pytest | tail -1)",
+        "git commit -m $(echo ')'; pytest | tail -1)",
+        'git commit -m $(echo ")"; pytest | tail -1)',
+        'git commit -m "$(echo ")"; pytest | tail -1)"',
+        "git commit -m $(echo \\); pytest | tail -1)",
+        "git commit -m $(echo x # )\npytest | tail -1)",
+        "git commit -m $(cat <<E\n)\nE\npytest | tail -1)",
         "for i in 1 2; do git push; pytest | tail -1; done",
         "while ! git push; do pytest | tail -1; done",
         "f() { git push; }; pytest | tail -1; f",

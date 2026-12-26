@@ -192,7 +192,8 @@ def _join_continuations(command: str) -> str:
     # the delimiter line would move the end of the body and hide live code.
     if "<<" in command:
         return command
-    return _CONTINUATION_RE.sub(r"\1 ", command)
+    # Removed, not replaced by a space: `git com\` + `mit` is `git commit`.
+    return _CONTINUATION_RE.sub(r"\1", command)
 
 
 def _inline_message_heredocs(command: str) -> str:
@@ -208,7 +209,7 @@ def _inline_message_heredocs(command: str) -> str:
     while match := _MESSAGE_HEREDOC_RE.search(command, pos):
         before = command[pos : match.start("open")]
         # Only the simple command that owns the option decides: git/gh, no shell.
-        parts = re.split(r"[\n;&|()]", before.replace("\\\n", " "))
+        parts = re.split(r"[\n;&|()]", before.replace("\\\n", ""))
         words = {w.strip("'\"").rsplit("/", 1)[-1] for w in parts[-1].split()}
         owner = words if len(parts) > 1 else owner | words
         if (
@@ -255,14 +256,34 @@ def _has_pipe(command: str) -> bool:
 
 
 # Syntax that can run text in another order than it is written, or that pipes a
-# whole group: loops, functions, traps, nested shells, `if ...; fi | cmd`.
+# whole group: loops, functions, traps, nested shells, `if ...; fi | cmd`, and
+# a background `&` (not `&&`, `2>&1` or `&>`).
 _REORDERING_RE = re.compile(
     r"(?<![\w.\-/])(?:"
     + "|".join(sorted(_KEYWORDS - {"{", "}", "!", "[[", "]]", "time"}))
     + r"|sh|bash|zsh|dash|ksh|fish|eval|source|trap|alias)(?![\w.\-/])"
-    r"|\w[ \t]*\([ \t]*\)|(?:^|\s)[{}.](?=\s|$)",
+    r"|(?<![&<>])&(?![&>])|\w[ \t]*\([ \t]*\)|(?:^|\s)[{}.](?=\s|$)",
     re.MULTILINE,
 )
+
+
+def _may_be_nested(text: str, position: int) -> bool:
+    """Whether *position* may be inside quotes, a group or a substitution.
+
+    A ``)`` closes a ``(`` only in the same quoting: the one in ``$(echo ')'``
+    is data. A comment or heredoc inside a group can hold a stray one, so that
+    counts as nested.
+    """
+    quote_at = _quote_state_at(text)
+    opened: list[str] = []
+    for i, ch in enumerate(text[:position]):
+        if ch == "(":
+            opened.append(quote_at[i])
+        elif opened and (ch == "#" or text.startswith("<<", i)):
+            return True
+        elif ch == ")" and opened and opened[-1] == quote_at[i] and text[i - 1] != "\\":
+            opened.pop()
+    return bool(opened or quote_at[position])
 
 
 def _pipes_only_after_publishing(command: str) -> bool:
@@ -277,10 +298,7 @@ def _pipes_only_after_publishing(command: str) -> bool:
     if pipe is None or _REORDERING_RE.search(text) or "`" in text:
         return False
     # Inside `git commit -m "$(pytest | tail)"` the pipe runs first.
-    depth = 0
-    for ch in text[: pipe.start()]:
-        depth = max(0, depth + (ch == "(") - (ch == ")"))
-    if depth or _quote_state_at(text)[pipe.start()]:
+    if _may_be_nested(text, pipe.start()):
         return False
     return not _could_be_relevant(text[pipe.end() :])
 
