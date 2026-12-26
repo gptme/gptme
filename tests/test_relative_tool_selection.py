@@ -906,3 +906,34 @@ def test_tools_load_of_a_tool_requiring_watch_saves_watch_as_explicit(tmp_path):
     saved = ChatConfig.from_logdir(logdir)
     assert saved.tools == ["shell", "observer", "watch"]
     assert not saved.implicit_watch
+
+
+def test_tools_load_of_a_tool_requiring_the_implicit_watch_makes_it_explicit(tmp_path):
+    """Interactive defaults load ``watch`` by themselves; loading a tool that
+    requires it makes the saved ``watch`` a choice."""
+    logdir = tmp_path / "logs"
+    ChatConfig(_logdir=logdir).save()
+    manager = MagicMock()
+    manager.log.messages = [Message("user", "hello")]
+    manager.logdir = logdir
+    ctx = CommandContext(
+        args=["load", "observer"], full_args="load observer", manager=manager
+    )
+    loaded = [ToolSpec(name="shell", desc="shell"), ToolSpec(name="watch", desc="w")]
+    observer = ToolSpec(name="observer", desc="observer", requires_tools=["watch"])
+
+    def fake_load_tool(name, **kwargs):
+        loaded.append(observer)
+        return observer
+
+    with (
+        patch("gptme.llm.models.get_default_model", return_value=MagicMock(full="p/m")),
+        patch("gptme.commands.llm._replacement_prompt", return_value=[]),
+        patch("gptme.tools.load_tool", side_effect=fake_load_tool),
+        patch("gptme.tools.get_tools", side_effect=lambda: list(loaded)),
+    ):
+        list(cmd_tools(ctx) or [])
+
+    saved = ChatConfig.from_logdir(logdir)
+    assert saved.tools == ["shell", "watch", "observer"]
+    assert not saved.implicit_watch
