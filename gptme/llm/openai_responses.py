@@ -457,9 +457,12 @@ def _messages_to_responses_input(
 
     With ``model``, attached pictures are sent too. The API takes them from the
     user only, so a tool's or system message's pictures become a user message.
+    Those of the leading system messages follow after the last of them: an item
+    in between would push the rest out of the instructions.
     """
     instructions_parts: list[str] = []
     items: list[dict[str, Any]] = []
+    leading_pictures: list[dict[str, Any]] = []
     call_turns: dict[int, int] = {}
 
     for turn, msg in enumerate(messages):
@@ -471,6 +474,10 @@ def _messages_to_responses_input(
         content = (
             f"{msg.content}\n\n{attached}" if attached and not pictures else msg.content
         )
+
+        if leading_pictures and (msg.role != "system" or msg.call_id):
+            items.append({"role": "user", "content": leading_pictures})
+            leading_pictures = []
 
         if msg.role == "system" and msg.call_id:
             items.append(
@@ -488,8 +495,10 @@ def _messages_to_responses_input(
             text = _content_to_text(content).strip()
             if text:
                 _route_system_text(text, instructions_parts, items)
-            if pictures:
+            if pictures and items:
                 items.append({"role": "user", "content": pictures})
+            else:
+                leading_pictures.extend(pictures)
             continue
 
         if msg.role == "assistant":
@@ -540,6 +549,9 @@ def _messages_to_responses_input(
         items.append(
             {"role": msg.role, "content": _content_to_responses_input(content)}
         )
+
+    if leading_pictures:
+        items.append({"role": "user", "content": leading_pictures})
 
     instructions = (
         clamp_responses_instructions(instructions_parts) if instructions_parts else None

@@ -1814,8 +1814,36 @@ def test_a_picture_among_the_startup_files_leaves_the_instructions(picture: Path
         ],
         get_model("openai-subscription/gpt-5.5"),
     )
+    assert instructions == "You are gptme.\n\nIt is Saturday."
+    assert items == [
+        {"role": "user", "content": _picture_parts(picture)},
+        {"role": "user", "content": "hello"},
+    ]
+
+
+def test_a_picture_in_a_later_system_message_stays_in_its_place(picture: Path):
+    _, items = _messages_to_responses_input(
+        [
+            Message("user", "hello"),
+            Message("system", "A notice.", files=[picture]),
+            Message("system", "Another."),
+        ],
+        get_model("openai-subscription/gpt-5.5"),
+    )
+    assert items[1:] == [
+        {"role": "developer", "content": "A notice."},
+        {"role": "user", "content": _picture_parts(picture)},
+        {"role": "developer", "content": "Another."},
+    ]
+
+
+def test_a_picture_with_only_system_messages_is_sent(picture: Path):
+    instructions, items = _messages_to_responses_input(
+        [Message("system", "You are gptme.", files=[picture])],
+        get_model("openai-subscription/gpt-5.5"),
+    )
     assert instructions == "You are gptme."
-    assert items[0] == {"role": "user", "content": _picture_parts(picture)}
+    assert items == [{"role": "user", "content": _picture_parts(picture)}]
 
 
 def test_stream_says_why_a_file_is_not_shown(tmp_path: Path):
