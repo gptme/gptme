@@ -30,6 +30,9 @@ logger = logging.getLogger(__name__)
 # No 0/O/1/I/L: a code is read off a screen and typed on a phone.
 _CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 _CODE_LENGTH = 8
+_LOCK_TRIES = (
+    6  # Windows gives up after ~10 s per try; other processes hold it for milliseconds
+)
 PAIRING_CODE_TTL = 300  # seconds
 # Wrong codes tolerated before every pending code is voided. They are counted
 # for the server as a whole: a wrong code does not say which code it was after.
@@ -77,6 +80,25 @@ def _read_secret(path: Path) -> str:
         return ""
 
 
+def _acquire(handle: Any) -> None:
+    """Wait for the lock. Never carry on without it: that would let a stale copy
+    written back undo another process's removal or pairing."""
+    if sys.platform == "win32":  # pragma: no cover
+        import msvcrt
+
+        for attempt in range(_LOCK_TRIES):
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)  # waits ~10 s
+                return
+            except OSError:
+                if attempt == _LOCK_TRIES - 1:
+                    raise
+    else:
+        import fcntl
+
+        fcntl.flock(handle, fcntl.LOCK_EX)
+
+
 @contextlib.contextmanager
 def _locked() -> Iterator[None]:
     """Serialize read-modify-write across threads and processes.
@@ -91,16 +113,14 @@ def _locked() -> Iterator[None]:
         try:
             lock_path.parent.mkdir(parents=True, exist_ok=True)
             handle = open(lock_path, "a", encoding="utf-8")
-            if sys.platform == "win32":  # pragma: no cover
-                import msvcrt
-
-                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)  # waits ~10 s
-            else:
-                import fcntl
-
-                fcntl.flock(handle, fcntl.LOCK_EX)
-        except OSError as e:
+        except OSError as e:  # nowhere to lock: the file cannot be written either
             logger.warning(f"Could not lock {lock_path}: {e}")
+        if handle is not None:
+            try:
+                _acquire(handle)
+            except BaseException:
+                handle.close()
+                raise
         _cache = None  # another process may have written since we last looked
         try:
             yield

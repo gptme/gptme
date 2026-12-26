@@ -495,3 +495,18 @@ def test_a_device_seen_a_moment_ago_is_not_looked_up_under_the_lock(
 
     monkeypatch.setattr(devices, "_locked", no_lock)
     devices.touch_device(device_id)
+
+
+def test_a_lock_that_cannot_be_taken_stops_the_change(data_dir, monkeypatch):
+    """Windows gives up on a held lock; writing anyway could restore a removed device."""
+    code, _ = devices.create_pairing_code()
+    device_id, _key = devices.redeem_pairing_code(code) or ("", "")
+    before = devices.get_devices_file().read_text()
+
+    def refused(handle):
+        raise OSError("locked by another process")
+
+    monkeypatch.setattr(devices, "_acquire", refused)
+    with pytest.raises(OSError, match="locked"):
+        devices.remove_device(device_id)
+    assert devices.get_devices_file().read_text() == before

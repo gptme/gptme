@@ -83,4 +83,29 @@ describe('processConnectionFromHash #pair=', () => {
     );
     expect(window.location.hash).toBe('');
   });
+
+  it('gives up on a server that accepts the connection and never answers', async () => {
+    jest.useFakeTimers();
+    try {
+      // Like a real fetch: it settles only when its signal aborts.
+      fetchMock.mockImplementation(
+        (_url: unknown, init: unknown) =>
+          new Promise((_resolve, reject) => {
+            (init as RequestInit).signal!.addEventListener('abort', () =>
+              reject(new DOMException('aborted', 'AbortError'))
+            );
+          })
+      );
+      sameOriginServer$.set('https://chat.example');
+
+      const result = expect(processConnectionFromHash('pair=ABCD-EFGH')).rejects.toThrow(
+        /did not answer/
+      );
+      await jest.advanceTimersByTimeAsync(20_000);
+      await result;
+      expect(window.location.hash).toBe('');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
