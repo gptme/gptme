@@ -980,7 +980,8 @@ class TestTmuxInlineMode:
         finally:
             tui.kill()
         above, dialog = pane.rsplit("Execute shell?", 1)
-        call = above[above.rindex("shell: touch file1") :]
+        # without its title, which names the first line, too
+        call = above[above.rindex("shell: touch file1") :].split("\n", 1)[1]
         for part in (call, dialog):
             assert [line for line in command if f"{line} " not in part] == [], pane
 

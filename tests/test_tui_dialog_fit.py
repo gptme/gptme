@@ -11,7 +11,7 @@ from textual.widgets import OptionList
 
 from gptme.hooks.elicitation import ElicitationRequest
 from gptme.logmanager import LogManager
-from gptme.tui.app import ConfirmScreen, DialogScreen, ElicitScreen, GptmeApp
+from gptme.tui.app import ChatInput, ConfirmScreen, DialogScreen, ElicitScreen, GptmeApp
 
 
 def _app(tmp_path: Path) -> GptmeApp:
@@ -121,6 +121,28 @@ async def test_preview_grows_back_when_the_message_box_shrinks(tmp_path):
         row.styles.height = 3
         await pilot.pause(0.6)
         assert preview.region.height == 12
+
+
+@pytest.mark.asyncio
+async def test_preview_grows_back_when_the_help_gets_shorter(tmp_path):
+    """Inline, the help shows the message being written until Esc."""
+    app = _app(tmp_path)
+    app.inline = True
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        app.query_one("#input", ChatInput).text = "a message " * 20
+        screen = ConfirmScreen(None, _command(40))
+        await app.push_screen(screen)
+        await pilot.pause(0.6)
+        preview = screen.query_one("#confirm-preview")
+        help_line = screen.query_one("#confirm-help")
+        height, help_height = preview.region.height, help_line.region.height
+        assert help_height > 1
+        await pilot.press("escape")
+        await pilot.pause(0.6)
+        assert help_line.region.height < help_height
+        assert preview.region.height == height + help_height - help_line.region.height
+        _assert_inside(preview, screen)
 
 
 @pytest.mark.asyncio

@@ -2177,6 +2177,9 @@ class DialogScreen(ModalScreen[_DialogResult]):
     # then this screen is off the stack, so the chat can't be looked up)
     _padded: tuple[ChatScroll, Spacing] | None = None
 
+    # rows of the help line when we last looked
+    _help_height = 0
+
     # The user was writing a message when the dialog opened. Then the keyboard
     # stays with that message until Esc (or a click on the answer) hands it to
     # the dialog: the next letter of a sentence ("please a...") must never
@@ -2344,6 +2347,12 @@ class DialogScreen(ModalScreen[_DialogResult]):
             if dialog.styles.margin != Spacing(0, 1, offset, 1):
                 dialog.styles.margin = (0, 1, offset, 1)
                 self._refit_scroll_area()
+        # inline, the help shows the message being written: Esc frees its rows
+        for help_line in self.query("#confirm-help"):
+            height = help_line.outer_size.height
+            if height < self._help_height:
+                self._refit_scroll_area()
+            self._help_height = height
 
     def _refit_scroll_area(self) -> None:
         """The room changed, maybe grew: start again from the stylesheet's height."""
