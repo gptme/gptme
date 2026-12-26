@@ -199,3 +199,64 @@ echo hello
     assert len(tools) == 1
     assert tools[0].tool == "shell"
     assert tools[0].content == "echo hello"
+
+
+@pytest.mark.parametrize("parser", ["lxml", "etree"])
+@pytest.mark.parametrize(
+    "content",
+    [
+        """
+<tool-use>
+<save args="hello.py">
+print("hello")
+</save>
+</tool-use>
+
+<tool-use>
+<shell>
+python hello.py
+</shell>
+</tool-use>
+
+<tool-use>
+<save args="hello.py">
+print("bye")
+</save>
+</tool-use>
+""",
+        """
+<function_calls>
+<invoke name="save" args="hello.py">
+print("hello")
+</invoke>
+<invoke name="shell">
+python hello.py
+</invoke>
+<invoke name="save" args="hello.py">
+print("bye")
+</invoke>
+</function_calls>
+""",
+    ],
+    ids=["gptme", "haiku"],
+)
+def test_repeated_tool_keeps_call_order(parser, content, monkeypatch):
+    """A tool called again after another tool stays in its place.
+
+    Each repeated call used to get the offset of the first one, so sorting by
+    start ran both saves before the shell call.
+    """
+    if parser == "lxml" and not _base._LXML_AVAILABLE:
+        pytest.skip("lxml not installed")
+    monkeypatch.setattr(_base, "_LXML_AVAILABLE", parser == "lxml")
+
+    tools = list(ToolUse.iter_from_content(content, tool_format_override="xml"))
+
+    assert [(t.tool, t.content) for t in tools] == [
+        ("save", 'print("hello")'),
+        ("shell", "python hello.py"),
+        ("save", 'print("bye")'),
+    ]
+    starts = [t.start for t in tools]
+    assert None not in starts
+    assert starts == sorted(set(starts))
