@@ -92,6 +92,8 @@ export interface ToolUse {
   kwargs?: Record<string, unknown> | null;
   // Non-editable confirmation metadata, not part of the execution content
   confirmation_header?: string | null;
+  // False when the server would refuse an edit of this call; absent on older servers
+  editable?: boolean;
   // Why the guardrail warns about this call, in words for the user
   guardrail_warning?: string | null;
 }

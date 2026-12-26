@@ -343,6 +343,34 @@ describe('InlineToolConfirmation — Accept All UX (gptme#3440)', () => {
   });
 });
 
+describe('InlineToolConfirmation — server-declared editability (gptme#7261)', () => {
+  it('hides Edit for a call the server marks not editable (e.g. gh)', () => {
+    renderConfirmation({
+      pendingTool: makePendingTool({
+        tool: 'gh',
+        args: ['repo', 'view', 'acme/prod'],
+        content: '',
+        editable: false,
+      }),
+    });
+
+    expect(screen.queryByRole('button', { name: /^edit$/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /execute/i })).toBeEnabled();
+  });
+
+  it('keeps Edit for an editable shell call', () => {
+    renderConfirmation({ pendingTool: makePendingTool({ editable: true }) });
+
+    expect(screen.getByRole('button', { name: /^edit$/i })).toBeVisible();
+  });
+
+  it('keeps Edit when an older server sends no flag', () => {
+    renderConfirmation();
+
+    expect(screen.getByRole('button', { name: /^edit$/i })).toBeVisible();
+  });
+});
+
 describe('InlineToolConfirmation — native kwargs preview', () => {
   const kwargs = { command: 'sleep 8; printf packaged-null-args-ac2e' };
 
