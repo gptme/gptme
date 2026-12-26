@@ -725,7 +725,7 @@ def _setup_local_provider(
     console.print(
         f"[green]✅ {result.candidate.display_name} connected ({full_model})[/green]"
     )
-    return result.candidate.name, ""
+    return full_model.split("/", 1)[0], ""
 
 
 def _choose_first_run_auth(

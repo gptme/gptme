@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from unittest.mock import patch
 
 import pytest
@@ -20,7 +21,12 @@ from gptme.llm import (
     list_available_providers,
     mark_llm_reply_origin,
 )
-from gptme.llm.local_discovery import DiscoveryResult, LocalProviderCandidate
+from gptme.llm.local_discovery import (
+    DiscoveryResult,
+    LocalProviderCandidate,
+    discover_local_providers,
+    save_discovered_provider,
+)
 from gptme.message import Message
 
 
@@ -238,8 +244,35 @@ def test_first_start_does_not_ask_which_conversation_to_load(tmp_path, monkeypat
 
     monkeypatch.setattr("gptme.cli.main.get_logs_dir", lambda: tmp_path)
     monkeypatch.setattr("gptme.logmanager.get_user_conversations", lambda: iter(()))
-    with (
-        patch("pick.pick", side_effect=AssertionError("asked")),
-        patch("builtins.input", side_effect=AssertionError("asked")),
-    ):
+    # pick is optional, so take the way without it; that one asks with input()
+    monkeypatch.setitem(sys.modules, "pick", None)
+    with patch("builtins.input", side_effect=AssertionError("asked")):
         assert pick_log().parent == tmp_path
+
+
+@pytest.mark.parametrize(
+    ("base_url", "saved_as", "key"),
+    [
+        ("https://gpu.example/v1", "ollama-local", None),
+        ("http://localhost:11434/v1", "ollama", "secret"),
+    ],
+)
+def test_saving_a_local_server_keeps_a_key_only_for_the_same_address(
+    base_url, saved_as, key
+):
+    other = ProviderConfig(name="ollama", base_url=base_url, api_key="secret")
+    cfg = Config(user=UserConfig(providers=[other]))
+    (result,) = discover_local_providers(
+        candidates=[_ollama_result().candidate],
+        configured=cfg.user.providers,
+        fetch=lambda url, timeout: (200, b'{"data": [{"id": "m"}]}'),
+    )
+    with (
+        patch("gptme.config.get_config", return_value=cfg),
+        patch("gptme.config.save_provider_config") as save,
+    ):
+        assert save_discovered_provider(result, "m") == f"{saved_as}/m"
+
+    saved = save.call_args.args[0]
+    assert (saved.name, saved.api_key) == (saved_as, key)
+    assert saved.base_url == "http://127.0.0.1:11434/v1"
