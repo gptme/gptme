@@ -3474,6 +3474,9 @@ def get_shell_command(
     if code is not None and args is not None:
         assert not args
         cmd = code.strip()
+        if (len(cmd) - len(cmd.rstrip("\\"))) % 2:
+            # An escaped space ends the command: it belongs to the last argument.
+            cmd += code.lstrip()[len(cmd) :][:1].strip("\r\n")
         cmd = cmd.removeprefix("$ ")
     elif kwargs is not None:
         cmd = kwargs.get("command", "")

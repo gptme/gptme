@@ -3945,3 +3945,17 @@ def test_description_fits_openai_limit_with_every_program_installed(tools):
     assert listed in description
     every_program = "\n".join(f"- {prog}" for prog in shell_module.candidates)
     assert len(description.replace(listed, every_program, 1)) <= 1024
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("touch hello\\ ", "touch hello\\ "),
+        ("touch hello\\  \n", "touch hello\\ "),
+        ("echo a\\\\ ", "echo a\\\\"),
+        ("echo a\\\n", "echo a\\"),
+        ("  $ echo hi  \n", "echo hi"),
+    ],
+)
+def test_shell_command_keeps_an_escaped_space_at_its_end(code, expected):
+    assert shell_module.get_shell_command(code, [], None) == expected

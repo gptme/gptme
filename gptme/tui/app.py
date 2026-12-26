@@ -4708,7 +4708,12 @@ class GptmeApp(App):
                 self._start_generation()
             return
 
-        if is_message_command(text) or is_shell_shortcut(text):
+        if is_shell_shortcut(text):
+            # The exact command, like in the CLI: an escaped space may end it.
+            typed = event.value.lstrip().rstrip("\r\n")
+            self._handle_command(typed, from_user=True)
+            return
+        if is_message_command(text):
             # A real /command; paths like /tmp/foo.md fall through as prose.
             # Explicit @paths are attached by _submit via include_paths.
             self._handle_command(text, from_user=True)
