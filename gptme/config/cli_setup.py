@@ -313,7 +313,13 @@ def tools_from_setting(
     except ValueError as e:
         raise ToolSettingError(f"Invalid TOOL_ALLOWLIST {value!r}: {e}") from e
     if has_mode and interactive is False:
-        names = _add_noninteractive_complete(names)
+        excluded = (
+            {t.strip() for t in spec[1:].split(",") if t.strip()}
+            if spec.startswith("-")
+            else set()
+        )
+        if "complete" not in excluded:
+            names = _add_noninteractive_complete(names)
     return names
 
 

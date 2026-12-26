@@ -248,6 +248,27 @@ def test_init_tools_matches_cli_for_relative_tool_allowlist(
     assert ("complete" in direct_names) is expect_complete
 
 
+@pytest.mark.parametrize(
+    "value", ["-complete", "-shell,-complete", "-shell, -complete"]
+)
+def test_init_tools_honors_complete_exclusion_when_noninteractive(monkeypatch, value):
+    """Excluding complete in TOOL_ALLOWLIST must not be undone when interactive=False."""
+    from gptme.config import ChatConfig, Config, set_config
+    from gptme.tools import clear_tools, get_tools, init_tools
+
+    monkeypatch.setenv("TOOL_ALLOWLIST", value)
+    set_config(Config(chat=ChatConfig(interactive=False)))
+    clear_tools()
+    try:
+        init_tools(include_mcp=False)
+        names = {t.name for t in get_tools()}
+    finally:
+        clear_tools()
+    assert "complete" not in names
+    if "shell" in value:
+        assert "shell" not in names
+
+
 def test_init_tools_without_a_chat_adds_no_session_tools(monkeypatch):
     """Like the defaults: `watch` and `complete` belong to a conversation."""
     from gptme.config import Config, set_config
