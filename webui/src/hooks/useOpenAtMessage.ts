@@ -4,7 +4,7 @@ import { openAtFrom, type OpenAt } from '@/utils/openAtMessage';
 
 // Older messages to load before the one that was found, for context.
 const CONTEXT_MESSAGES = 10;
-// Requests for the same older page: it can be dropped when the log changes meanwhile.
+// Requests for the same page: it can be dropped when the log changes meanwhile.
 const MAX_LOADS = 2;
 
 interface Args {
@@ -18,6 +18,8 @@ interface Args {
   logOffset: number;
   /** Load older messages, down to this absolute index. */
   loadOlder: (downTo: number) => Promise<void>;
+  /** Fetch what the log has after the loaded window. */
+  loadNewer: () => Promise<void>;
   open: (openAt: OpenAt) => void;
 }
 
@@ -29,6 +31,7 @@ export function useOpenAtMessage({
   messageCount,
   logOffset,
   loadOlder,
+  loadNewer,
   open,
 }: Args): void {
   const location = useLocation();
@@ -44,8 +47,8 @@ export function useOpenAtMessage({
     const { pathname, search, hash, state } = location;
     navigate({ pathname, search, hash }, { replace: true, state: { ...state, openAt: undefined } });
   };
-  const callbacksRef = useRef({ loadOlder, open, forget, showMain });
-  callbacksRef.current = { loadOlder, open, forget, showMain };
+  const callbacksRef = useRef({ loadOlder, loadNewer, open, forget, showMain });
+  callbacksRef.current = { loadOlder, loadNewer, open, forget, showMain };
 
   useEffect(() => {
     if (!openAt || messageCount === 0 || openedRef.current === openAt.id) return;
@@ -54,18 +57,21 @@ export function useOpenAtMessage({
       callbacksRef.current.showMain();
       return;
     }
-    if (openAt.messageIndex < logOffset) {
-      const key = `${openAt.id}:${logOffset}`;
+    const end = logOffset + messageCount;
+    const isOlder = openAt.messageIndex < logOffset;
+    // A search also finds what another program wrote after this transcript was
+    // loaded, which no live event announces.
+    if (isOlder || openAt.messageIndex >= end) {
+      const key = `${openAt.id}:${isOlder ? logOffset : `to ${end}`}`;
       if (loadsRef.current.key !== key) loadsRef.current = { key, count: 0 };
       if (loadsRef.current.count++ >= MAX_LOADS) return;
-      // Runs again when the older page moved the window, or when it did not come.
-      void callbacksRef.current
-        .loadOlder(Math.max(0, openAt.messageIndex - CONTEXT_MESSAGES))
+      const { loadOlder, loadNewer } = callbacksRef.current;
+      // Runs again when the page moved the window, or when it did not come.
+      void (isOlder ? loadOlder(Math.max(0, openAt.messageIndex - CONTEXT_MESSAGES)) : loadNewer())
+        .catch((error) => console.warn('[useOpenAtMessage] Failed to load messages:', error))
         .finally(() => setLoadsEnded((n) => n + 1));
       return;
     }
-    // A search can see messages that a cached transcript lacks: wait for them.
-    if (openAt.messageIndex >= logOffset + messageCount) return;
     openedRef.current = openAt.id;
     // Two frames: the first lets the opened conversation draw, and lets its own
     // scroll to the newest message happen before this one.
