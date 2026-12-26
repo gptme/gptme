@@ -199,7 +199,16 @@ def _is_within(real_path: str, real_root: str) -> bool:
 
 
 # Directories searched in every workspace, without any configuration.
-_WORKSPACE_DIRS = ("lessons", ".gptme/lessons", "skills", ".gptme/skills", ".cursor")
+# Listing one here also confines it: links in it must not leave the workspace.
+_WORKSPACE_DIRS = (
+    "lessons",
+    ".gptme/lessons",
+    "skills",
+    ".gptme/skills",
+    ".claude/skills",
+    ".agents/skills",
+    ".cursor",
+)
 
 
 def _repository_dirs() -> tuple[str, set[Path], set[Path]]:
@@ -365,6 +374,8 @@ class LessonIndex:
         Workspace-level (skills):
         - ./skills
         - ./.gptme/skills
+        - ./.claude/skills
+        - ./.agents/skills
 
         Also:
         - Configured directories from gptme.toml

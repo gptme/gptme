@@ -736,7 +736,7 @@ class TestAlwaysApply:
         return Lesson(
             title="Reply in Chinese",
             category="rules",
-            description=None,
+            description="",
             body="# Reply in Chinese\n\nAlways reply in Simplified Chinese.",
             metadata=LessonMetadata(
                 keywords=["code", "development", "project"], always_apply=True
@@ -760,3 +760,12 @@ class TestAlwaysApply:
         assert results[0].lesson.title == "Reply in Chinese"
         assert results[1].lesson.title == "Patch Lesson"
         assert results[1].score > results[0].score
+
+    def test_a_value_that_is_not_a_bool_does_not_break_matching(self, sample_lessons):
+        """`alwaysApply` comes from the project's YAML as it is written there."""
+        rule = self._rule()
+        rule.metadata.always_apply = "true"  # type: ignore[assignment]
+        results = LessonMatcher().match(
+            [*sample_lessons, rule], MatchContext(message="patch the file, edit it")
+        )
+        assert results[0].lesson.title == "Reply in Chinese"

@@ -1371,6 +1371,17 @@ def _dir_has_entries(path: Path) -> bool:
         return False
 
 
+def _loads_by_itself(rule: Path) -> bool:
+    """Whether a Cursor rule can reach the model without being asked for."""
+    from ..lessons.parser import parse_lesson
+
+    try:
+        metadata = parse_lesson(rule).metadata
+    except Exception:  # an unreadable rule is not loaded either
+        return False
+    return bool(metadata.always_apply or metadata.globs)
+
+
 def format_other_agent_files_notice(
     workspace: Path, *, lessons_loaded: bool = True
 ) -> str | None:
@@ -1388,8 +1399,10 @@ def format_other_agent_files_notice(
 
     cursor_rules = workspace / ".cursor" / "rules"
     try:
-        if cursor_rules.is_dir() and any(cursor_rules.glob("*.mdc")):
-            via_lessons.append(".cursor/rules")
+        if cursor_rules.is_dir() and (rules := list(cursor_rules.glob("*.mdc"))):
+            # Manual rules (neither alwaysApply nor globs) are only listed by path.
+            loaded = any(_loads_by_itself(rule) for rule in rules)
+            (via_lessons if loaded else skipped).append(".cursor/rules")
     except OSError:
         pass
 

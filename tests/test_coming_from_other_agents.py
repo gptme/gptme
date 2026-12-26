@@ -3,6 +3,8 @@
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from gptme.commands.base import handle_cmd
 from gptme.lessons.index import LessonIndex
 from gptme.mcp.imports import discover_servers
@@ -91,6 +93,23 @@ class TestOtherAgentFilesNotice:
             "(not loaded: .cursor/mcp.json)"
         )
 
+    def test_manual_cursor_rules_are_not_loaded(self, tmp_path: Path):
+        rules = tmp_path / ".cursor" / "rules"
+        rules.mkdir(parents=True)
+        (rules / "manual.mdc").write_text(
+            "---\ndescription:\nglobs:\nalwaysApply: false\n---\nrule\n",
+            encoding="utf-8",
+        )
+        assert format_other_agent_files_notice(tmp_path) == (
+            "Agent files: not loaded: .cursor/rules"
+        )
+        (rules / "ts.mdc").write_text(
+            '---\nglobs: "*.ts"\n---\nrule\n', encoding="utf-8"
+        )
+        assert format_other_agent_files_notice(tmp_path) == (
+            "Agent files: using .cursor/rules"
+        )
+
     def test_rules_and_skills_are_not_loaded_without_lessons(self, tmp_path: Path):
         (tmp_path / "AGENTS.md").write_text("x", encoding="utf-8")
         for rel in (".cursor/rules/a.mdc", ".claude/skills/a/SKILL.md"):
@@ -121,6 +140,30 @@ class TestProjectSkillsDiscovery:
         names = {lesson.title for lesson in index.lessons}
         assert "alpha" in names
         assert "beta" in names
+
+    @pytest.mark.parametrize("rel", [".claude/skills", ".agents/skills"])
+    @pytest.mark.parametrize("linked", ["file", "directory"])
+    def test_project_skills_cannot_link_outside_the_workspace(
+        self, tmp_path: Path, monkeypatch, rel: str, linked: str
+    ):
+        """A cloned repository must not pull other files on the disk into context."""
+        outside = tmp_path / "outside" / "private"
+        outside.mkdir(parents=True)
+        (outside / "SKILL.md").write_text(
+            "---\nname: private\ndescription: private notes\n---\n# private\n",
+            encoding="utf-8",
+        )
+        proj = tmp_path / "proj"
+        skills = proj / rel
+        if linked == "directory":
+            skills.parent.mkdir(parents=True)
+            skills.symlink_to(outside.parent, target_is_directory=True)
+        else:
+            (skills / "private").mkdir(parents=True)
+            (skills / "private" / "SKILL.md").symlink_to(outside / "SKILL.md")
+        monkeypatch.chdir(proj)
+
+        assert "private" not in {lesson.title for lesson in LessonIndex().lessons}
 
 
 class TestBangShellShortcut:

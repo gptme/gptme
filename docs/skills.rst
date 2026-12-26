@@ -209,6 +209,7 @@ Skills are loaded from the following directories (if they exist):
 
 4. ``./skills/`` - Project-specific skills
 5. ``./.gptme/skills/`` - Hidden project-local skills
+6. ``./.claude/skills/``, ``./.agents/skills/`` - Project skills written for other agents
 
 The ``~/.agents/`` and ``~/.claude/`` paths provide cross-platform compatibility,
 enabling skills to be shared between gptme and other AI tools.
