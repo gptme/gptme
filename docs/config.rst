@@ -310,10 +310,9 @@ highest, is:
 3. ``config.local.toml`` (user's local overrides/secrets)
 
 While the runtime file is present, built-in defaults form a lower-priority,
-in-memory baseline. A preview-only runtime file therefore retains the standard
-user guidance and project descriptions. Explicit values, including empty strings
-and lists, still override defaults; legacy ``[prompt]`` user preferences retain
-their existing fallback behavior.
+in-memory baseline. They describe neither the user nor any project. Explicit
+values, including empty strings and lists, still override defaults; legacy
+``[prompt]`` user preferences retain their existing fallback behavior.
 
 Existing process-environment, project, chat, and CLI resolution rules are
 unchanged. Dictionaries merge recursively; MCP servers and providers merge by
@@ -362,10 +361,9 @@ defaults. If the main file is absent while runtime defaults are present, gptme
 creates an empty main file, so generated user settings do not override deployment
 defaults. This does not persist built-in defaults into that file either. Removing
 the runtime file restores ordinary no-runtime loading: an existing sparse main
-file uses dataclass fallbacks (for example no user description or project
-descriptions), whereas a missing main file is initialized normally. Preferences
-that should survive removal of deployment configuration belong in the user's
-main/local files.
+file is used as it is, whereas a missing main file is initialized normally.
+Preferences that should survive removal of deployment configuration belong in the
+user's main/local files.
 
 The deployment should atomically replace only its runtime file on
 startup; do not append repeatedly or rewrite the user's main/local files.
