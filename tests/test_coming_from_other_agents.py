@@ -91,6 +91,15 @@ class TestOtherAgentFilesNotice:
             "(not loaded: .cursor/mcp.json)"
         )
 
+    def test_rules_and_skills_are_not_loaded_without_lessons(self, tmp_path: Path):
+        (tmp_path / "AGENTS.md").write_text("x", encoding="utf-8")
+        for rel in (".cursor/rules/a.mdc", ".claude/skills/a/SKILL.md"):
+            (tmp_path / rel).parent.mkdir(parents=True)
+            (tmp_path / rel).write_text("x", encoding="utf-8")
+        assert format_other_agent_files_notice(tmp_path, lessons_loaded=False) == (
+            "Agent files: using AGENTS.md (not loaded: .cursor/rules, .claude/skills)"
+        )
+
 
 class TestProjectSkillsDiscovery:
     def test_discovers_project_claude_and_agents_skills(
@@ -123,6 +132,7 @@ class TestBangShellShortcut:
         assert is_message_command("!   ") is False
         assert is_message_command("!!") is False
         assert is_message_command("!!bang") is False
+        assert is_message_command("![shot](a.png) what is wrong here?") is False
 
     def test_bang_runs_exact_shell_command(self, tmp_path: Path):
         manager = MagicMock()

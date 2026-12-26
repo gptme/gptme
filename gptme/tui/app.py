@@ -4811,7 +4811,7 @@ class GptmeApp(App):
         self.generating = True
         self._interrupt_event.clear()  # only a Ctrl+C during this command counts
         self._terminal_outcome = "done"
-        self._set_state(f"running /{cmd}…")
+        self._set_state(f"running {text.split()[0]}…")
         self.run_worker(
             functools.partial(
                 self._command_worker, msg, cmd, before, from_user=from_user

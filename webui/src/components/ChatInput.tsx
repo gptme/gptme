@@ -1078,7 +1078,7 @@ export const ChatInput: FC<Props> = ({
         delivery === 'steer' &&
         canSteer &&
         message.trim() &&
-        !message.trimStart().startsWith('/') &&
+        !/^\s*[/!]/.test(message) &&
         attachedFiles.length === 0
       ) {
         await submitSteer(

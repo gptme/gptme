@@ -1371,30 +1371,39 @@ def _dir_has_entries(path: Path) -> bool:
         return False
 
 
-def format_other_agent_files_notice(workspace: Path) -> str | None:
-    """Summarize in one line which other-agent files in *workspace* gptme uses or skips."""
+def format_other_agent_files_notice(
+    workspace: Path, *, lessons_loaded: bool = True
+) -> str | None:
+    """Summarize in one line which other-agent files in *workspace* gptme uses or skips.
+
+    Cursor rules and skills reach the model through the lessons tool, so without
+    it (``lessons_loaded=False``) they count as skipped.
+    """
     used: list[str] = [
         filename for filename in AGENT_FILES if (workspace / filename).is_file()
     ]
 
+    skipped: list[str] = []
+    via_lessons = used if lessons_loaded else skipped
+
     cursor_rules = workspace / ".cursor" / "rules"
     try:
         if cursor_rules.is_dir() and any(cursor_rules.glob("*.mdc")):
-            used.append(".cursor/rules")
+            via_lessons.append(".cursor/rules")
     except OSError:
         pass
 
-    used.extend(
+    via_lessons.extend(
         skills_rel
         for skills_rel in (".claude/skills", ".agents/skills")
         if _dir_has_entries(workspace / skills_rel)
     )
 
-    skipped: list[str] = [
+    skipped.extend(
         rel_file
         for rel_file in (".mcp.json", ".cursor/mcp.json", ".codex/config.toml")
         if (workspace / rel_file).is_file()
-    ]
+    )
     skipped.extend(
         rel_dir
         for rel_dir in (".claude/agents", ".codex/rules", ".codex/skills")

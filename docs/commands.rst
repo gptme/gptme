@@ -690,6 +690,7 @@ You can execute tool code directly using slash commands with the tool's language
    /shell ls -la              # Execute a shell command
    /ipython 2 + 2             # Execute Python code
    /py print("hello")         # Same as above
+   !ls -la                    # Same as /shell ls -la
 
 This is equivalent to writing a code block:
 

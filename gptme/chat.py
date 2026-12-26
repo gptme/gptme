@@ -454,7 +454,9 @@ def chat(
             console.log(f"Using workspace: {path_with_tilde(workspace)}")
             from .prompts.workspace import format_other_agent_files_notice
 
-            if agent_notice := format_other_agent_files_notice(workspace):
+            if agent_notice := format_other_agent_files_notice(
+                workspace, lessons_loaded=has_tool("lessons")
+            ):
                 console.log(agent_notice)
         require_workspace_exists(workspace)
         os.chdir(workspace)

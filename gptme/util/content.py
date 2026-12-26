@@ -5,7 +5,7 @@ def is_message_command(content: str) -> bool:
 
     Examples:
         /shell, /log, /python, !ls, !git status - these are commands (returns True)
-        /path/to/file.md, !, !! - these are not commands (returns False)
+        /path/to/file.md, !, !!, ![image](a.png) - these are not commands (returns False)
 
     Args:
         content: Message content to check
@@ -17,7 +17,8 @@ def is_message_command(content: str) -> bool:
         return False
 
     if content.startswith("!"):
-        return not content.startswith("!!") and bool(content[1:].strip())
+        # `![alt](url)` is a Markdown image, not a shell command.
+        return not content.startswith(("!!", "![")) and bool(content[1:].strip())
 
     if not content.startswith("/"):
         return False
