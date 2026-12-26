@@ -1202,16 +1202,25 @@ def test_lock_refusal_with_live_holder_leaves_conversation_log_untouched(
         _stop_child(holder)
 
 
-class _NotFound(Exception):
-    status_code = 404
+def _refused(model: str, text: str, status: int = 404) -> Exception:
+    """The error ``reply()`` raises when the provider refuses ``model``."""
+    import requests
+
+    from gptme.llm.credential_errors import tag_provider
+
+    response = requests.Response()
+    response.status_code = status
+    error = requests.HTTPError(text, response=response)
+    error._gptme_from_llm_reply = True  # type: ignore[attr-defined]
+    tag_provider(error, model)
+    return error
 
 
 @pytest.fixture
 def saved_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """A config.toml whose saved default model is the one in use."""
+    """A config.toml with openai/gpt-4o-mini as its saved default model."""
     import gptme.config as config_mod
     import gptme.config.user as user_mod
-    from gptme.llm.models import _default_model_var, get_model
 
     config_file = tmp_path / "config.toml"
     config_file.write_text('[env]\nMODEL = "openai/gpt-4o-mini"\n')
@@ -1221,51 +1230,115 @@ def saved_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(config_mod, "config_path", str(config_file))
     config = config_mod.Config(user=config_mod.load_user_config(str(config_file)))
     monkeypatch.setattr(config_mod, "get_config", lambda: config)
-    token = _default_model_var.set(get_model("openai/gpt-4o-mini"))
-    yield config_file
-    _default_model_var.reset(token)
+    return config_file
 
 
 def test_retired_model_says_what_to_do(saved_model: Path) -> None:
-    from gptme.cli.fatal_error import _missing_model_hint
-    from gptme.llm.models import get_recommended_model, set_default_model
+    from gptme.llm.credential_errors import describe_provider_failure
+    from gptme.llm.models import get_recommended_model
 
-    gone = _NotFound("The model `gpt-4o-mini` does not exist")
-    hint = _missing_model_hint(gone)
-    assert hint
-    assert f"gptme -m openai/{get_recommended_model('openai')}" in hint
-    assert str(saved_model) in hint
+    text = "The model `gpt-4o-mini` does not exist"
+    message = describe_provider_failure(_refused("openai/gpt-4o-mini", text))
+    # The web UI shows only the first line at the prompt.
+    assert f"openai/{get_recommended_model('openai')}" in message.splitlines()[0]
+    assert text in message
+    assert str(saved_model) in message
 
     # Not the saved model, so the config file is not where to change it.
-    set_default_model("openai/gpt-4o")
-    hint = _missing_model_hint(_NotFound("The model `gpt-4o` does not exist"))
-    assert hint
-    assert str(saved_model) not in hint
+    message = describe_provider_failure(
+        _refused("openai/gpt-4o", "The model `gpt-4o` does not exist")
+    )
+    assert "retired gpt-4o," in message
+    assert str(saved_model) not in message
+
+
+def test_retired_model_with_a_config_broken_since_the_start(saved_model: Path) -> None:
+    """The open chat and the server report the refusal, not the config file."""
+    from gptme.config import get_config
+    from gptme.llm.credential_errors import describe_provider_failure
+
+    text = "The model `gpt-4o-mini` does not exist"
+    get_config()  # loaded while the file was fine
+    saved_model.write_text("[models\n", encoding="utf-8")
+    message = describe_provider_failure(_refused("openai/gpt-4o-mini", text))
+    assert "retired gpt-4o-mini," in message
+    assert text in message
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+def test_fatal_error_log_names_another_model(
+    saved_model: Path, caplog: pytest.LogCaptureFixture, verbose: bool
+) -> None:
+    """The advice reaches the user, whatever else is logged with it."""
+    from gptme.cli.fatal_error import _log_fatal_error
+
+    error = _refused("openai/gpt-4o-mini", "The model `gpt-4o-mini` does not exist")
+    _log_fatal_error(error, verbose=verbose)
+    assert "may have retired gpt-4o-mini" in caplog.text
+
+
+@pytest.mark.parametrize("suffix", ["", ":high"])
+def test_model_the_chatgpt_login_refuses(saved_model: Path, suffix: str) -> None:
+    """ChatGPT's backend answers 400, not 404."""
+    from gptme.llm.credential_errors import describe_provider_failure
+    from gptme.llm.models import get_recommended_model
+
+    text = (
+        'Codex API error 400: {"detail":"The \'gpt-5.4\' model is not supported '
+        'when using Codex with a ChatGPT account."}'
+    )
+    error = _refused(f"openai-subscription/gpt-5.4{suffix}", text, 400)
+    first = describe_provider_failure(error).splitlines()[0]
+    assert "retired gpt-5.4," in first
+    recommended = get_recommended_model("openai-subscription")
+    assert f"openai-subscription/{recommended}" in first
+
+
+def test_default_model_the_chatgpt_login_refuses(saved_model: Path) -> None:
+    """The advice must not name the model that was just refused."""
+    from gptme.llm.credential_errors import describe_missing_model
+    from gptme.llm.models import get_recommended_model
+
+    name = get_recommended_model("openai-subscription")
+    text = (
+        f"The '{name}' model is not supported when using Codex with a ChatGPT account"
+    )
+    message = describe_missing_model(_refused(f"openai-subscription/{name}", text, 400))
+    assert message
+    assert "such as openai-subscription/gpt-6-luna" in message
+
+
+def test_retired_model_through_gptme_ai(saved_model: Path) -> None:
+    """The backend gets, and names, the model without its prefix."""
+    from gptme.llm.credential_errors import describe_missing_model
+
+    message = describe_missing_model(
+        _refused("gptme/anthropic/claude-old", "404: model: claude-old")
+    )
+    assert message
+    assert "gptme may have retired anthropic/claude-old," in message
+
+
+@pytest.mark.parametrize("provider", ["local", "my-own-server"])
+def test_own_server_without_the_model(saved_model: Path, provider: str) -> None:
+    from gptme.llm.credential_errors import describe_provider_failure
+
+    text = 'model "llama3" not found, try pulling it first'
+    assert describe_provider_failure(_refused(f"{provider}/llama3", text)) == text
 
 
 def test_retired_model_with_a_pinned_host(saved_model: Path) -> None:
-    from gptme.cli.fatal_error import _missing_model_hint
-    from gptme.llm.models import ModelMeta, set_default_model
+    from gptme.llm.credential_errors import describe_missing_model
 
-    # Built here: looking the name up could ask OpenRouter.
-    set_default_model(ModelMeta("openrouter", "z-ai/glm-5@z-ai", context=128_000))
-    hint = _missing_model_hint(_NotFound("No endpoints found for z-ai/glm-5."))
-    assert hint
-    assert "retired z-ai/glm-5," in hint
-
-
-def test_retired_model_without_a_status_on_the_error(saved_model: Path) -> None:
-    """The ChatGPT subscription raises a ValueError with the status in its text."""
-    from gptme.cli.fatal_error import _missing_model_hint
-
-    error = ValueError("Codex API error 404: model `gpt-4o-mini` not found")
-    hint = _missing_model_hint(error)
-    assert hint
-    assert "retired gpt-4o-mini," in hint
+    message = describe_missing_model(
+        _refused("openrouter/z-ai/glm-5@z-ai", "No endpoints found for z-ai/glm-5.")
+    )
+    assert message
+    assert "retired z-ai/glm-5," in message
 
 
 @pytest.mark.parametrize(
-    ("default", "missing"),
+    ("used", "missing"),
     [
         ("gpt-4o", "gpt-4o-mini"),
         ("gpt-5", "gpt-5.6-sol"),
@@ -1274,22 +1347,23 @@ def test_retired_model_without_a_status_on_the_error(saved_model: Path) -> None:
     ],
 )
 def test_missing_model_with_a_longer_name(
-    saved_model: Path, default: str, missing: str
+    saved_model: Path, used: str, missing: str
 ) -> None:
-    """A 404 for a sibling, such as the summary model, is not about the default."""
-    from gptme.cli.fatal_error import _missing_model_hint
-    from gptme.llm.models import ModelMeta, set_default_model
+    """A 404 for a sibling, such as the summary model, is not about this one."""
+    from gptme.llm.credential_errors import describe_missing_model
 
-    set_default_model(ModelMeta("openai", default, context=128_000))
-    error = _NotFound(f"The model `{missing}` does not exist")
-    assert _missing_model_hint(error) is None
+    error = _refused(f"openai/{used}", f"The model `{missing}` does not exist")
+    assert describe_missing_model(error) is None
 
 
-def test_other_errors_get_no_model_hint(saved_model: Path) -> None:
-    from gptme.cli.fatal_error import _missing_model_hint
+def test_other_errors_get_no_model_advice(saved_model: Path) -> None:
+    from gptme.llm.credential_errors import describe_missing_model
 
-    assert _missing_model_hint(_NotFound("404 page not found")) is None
-    assert _missing_model_hint(ValueError("gpt-4o-mini is confusing")) is None
+    model = "openai/gpt-4o-mini"
+    assert describe_missing_model(_refused(model, "404 page not found")) is None
+    assert describe_missing_model(_refused(model, "gpt-4o-mini: bad", 400)) is None
+    # A tool's own error is not tagged with a model.
+    assert describe_missing_model(ValueError("404: gpt-4o-mini")) is None
 
 
 @pytest.mark.parametrize("name", ["ALL_PROXY", "https_proxy"])
