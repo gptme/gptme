@@ -3,6 +3,7 @@
 import importlib
 import shutil
 import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -913,6 +914,87 @@ def test_server_subagent_denies_out_of_workspace_read(
     assert confirm_mod.session_uses_server_read_checks() is True
 
 
+def test_server_subagent_denies_allowlisted_shell_outside_workspace(
+    monkeypatch, tmp_path, _clean_approvals
+):
+    """An allowlisted ``cat ../secret.txt`` is not run where the web UI asks (#7359)."""
+    from gptme.hooks import HookType, clear_hooks, trigger_hook
+    from gptme.hooks.types import ToolExecutePreData
+    from gptme.tools import init_tools
+
+    init_tools(["shell"])
+    confirm_mod = importlib.import_module("gptme.hooks.confirm")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "ok.txt").write_text("inside")
+    (tmp_path / "secret.txt").write_text("outside")
+    monkeypatch.chdir(workspace)
+    clear_hooks()
+    confirm_mod.register_subagent_fail_closed_confirm(server_read_checks=True)
+
+    def denials(cmd: str) -> list[str]:
+        data = ToolExecutePreData(
+            tool_use=ToolUse("shell", [], cmd), workspace=workspace
+        )
+        list(trigger_hook(HookType.TOOL_EXECUTE_PRE, data))
+        return data.denials
+
+    assert not denials("cat ok.txt")
+    assert any("requires confirmation" in r for r in denials("cat ../secret.txt"))
+    assert denials(f"cat {tmp_path / 'secret.txt'}")
+    assert denials("ls ..")
+
+    # A command that stays inside is refused for another reason: say so, and how
+    # to get it run, rather than blaming a path.
+    (reason,) = denials("touch notes.txt")
+    assert "before running it" in reason
+    assert "--no-confirm" in reason
+    assert "outside" not in reason
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        "gptme.server.risk_approval.assess_tool_risk",
+        "gptme.util.workspace.current_workspace",
+        "gptme.util.workspace.get_session_workspace",
+        "import",
+    ],
+)
+def test_server_subagent_read_is_denied_when_its_check_fails(
+    monkeypatch, tmp_path, _clean_approvals, broken
+):
+    """The hook runner swallows exceptions, so the hook itself must deny."""
+    from gptme.hooks import HookType, clear_hooks, trigger_hook
+    from gptme.hooks.types import ToolExecutePreData
+    from gptme.tools import init_tools
+
+    init_tools(["read"])
+    confirm_mod = importlib.import_module("gptme.hooks.confirm")
+    inside = tmp_path / "ok.txt"
+    inside.write_text("inside")
+    monkeypatch.chdir(tmp_path)
+    clear_hooks()
+    confirm_mod.register_subagent_fail_closed_confirm(server_read_checks=True)
+
+    def denials() -> list[str]:
+        # Without a workspace, so that every lookup in the check is reached.
+        data = ToolExecutePreData(tool_use=ToolUse("read", [str(inside)], ""))
+        list(trigger_hook(HookType.TOOL_EXECUTE_PRE, data))
+        return data.denials
+
+    assert not denials()  # allowed while the check works
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("check is broken")
+
+    if broken == "import":
+        monkeypatch.setitem(sys.modules, "gptme.server.risk_approval", None)
+    else:
+        monkeypatch.setattr(broken, fail)
+    assert any("failed" in reason for reason in denials())
+
+
 @pytest.mark.slow
 def test_server_subagent_read_check_without_server_extras(tmp_path):
     """The subprocess child needs the read policy, not Flask's server runtime."""
@@ -948,8 +1030,6 @@ for path, denied in ((inside, False), (outside, True)):
     assert data.denied is denied, data.denials
 assert "flask" not in sys.modules
 """
-    import sys
-
     result = subprocess.run(
         [sys.executable, "-c", code, str(tmp_path)],
         check=False,
