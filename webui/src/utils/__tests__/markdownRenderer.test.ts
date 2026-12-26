@@ -887,6 +887,12 @@ describe('characters that are not markdown stay in the text', () => {
       }
     });
 
+    it(`trailing whitespace after the opening $$ keeps it display math (${how})`, () => {
+      const div = parse('$$ \t\na\n\nb\n$$\nAfter **bold**', streaming);
+      expect(div.querySelectorAll('equation-block')).toHaveLength(1);
+      expect(div.querySelector('strong')).toHaveTextContent('bold');
+    });
+
     it(`a $ inside display math does not end the block early (${how})`, () => {
       const div = parse('$$\nP = \\$q\n\nb\n$$\nAfter **bold**', streaming);
       expect(div.querySelectorAll('equation-block')).toHaveLength(1);

@@ -110,7 +110,7 @@ export function display_next(p, char) {
   if (p.eq_display === 0) return 0;
   const block = p.tokens.lastIndexOf(EQUATION_BLOCK, p.len);
   if (block < 1 || p.tokens[block - 1] !== PARAGRAPH) return 0;
-  if (p.eq_display !== 1 || char === ' ') return p.eq_display;
+  if (p.eq_display !== 1 || char === ' ' || char === '\t') return p.eq_display;
   return char === '\n' ? 2 : 0;
 }
 
