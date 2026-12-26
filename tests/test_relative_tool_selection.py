@@ -336,6 +336,24 @@ def test_init_tools_relative_include_mcp_false_skips_mcp(monkeypatch):
     assert "read" in [t.name for t in get_tools()]
 
 
+@pytest.mark.parametrize("selection", ["read,-shell", "read,none", "+read,-shell"])
+def test_init_tools_invalid_env_allowlist_is_refused(monkeypatch, selection):
+    monkeypatch.setenv("TOOL_ALLOWLIST", selection)
+    get_config().chat = None
+
+    with pytest.raises(ValueError, match="TOOL_ALLOWLIST"):
+        init_tools(None)
+
+    assert get_tools() == []
+
+
+def test_init_tools_exact_env_allowlist_stays_restricted(monkeypatch):
+    monkeypatch.setenv("TOOL_ALLOWLIST", "read")
+    get_config().chat = None
+
+    assert [tool.name for tool in init_tools(None)] == ["read"]
+
+
 def test_init_tools_parses_tool_allowlist_env_mixed(monkeypatch):
     monkeypatch.setenv("TOOL_ALLOWLIST", "+read,save")
     get_config().chat = None

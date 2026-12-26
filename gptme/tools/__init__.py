@@ -719,12 +719,9 @@ def init_tools(
                     try:
                         spec = parse_tool_specs([env_allowlist])
                     except ValueError as e:
-                        logger.warning(
-                            "Ignoring invalid TOOL_ALLOWLIST %r: %s",
-                            env_allowlist,
-                            e,
-                        )
-                        spec = None
+                        raise ValueError(
+                            f"Invalid TOOL_ALLOWLIST {env_allowlist!r}: {e}"
+                        ) from e
                     if spec is None:
                         allowlist = None
                     elif spec == "":
