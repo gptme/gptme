@@ -1,5 +1,7 @@
 import os
+from collections.abc import Iterable
 from fnmatch import fnmatchcase
+from pathlib import Path
 
 from ..util.tool_presets import READ_ONLY_TOOL_PRESET
 from .base import ToolSpec
@@ -44,6 +46,125 @@ def is_tool_file_path(value: str) -> bool:
             len(value) > 2 and value[1] == ":" and value[2] in "/\\"  # Windows C:\...
         )
     )
+
+
+def relative_tool_selector(tools: list[str] | None) -> str | None:
+    """Return the relative ``+x``/``-x`` spec if ``tools`` stores one.
+
+    The stored form is a single-element list like ``["+read"]`` or
+    ``["-shell,watch"]``, matching how presets are stored. A list with one entry
+    per tool is accepted too. ``None`` means the list has no signs: concrete
+    names, presets or ``none`` (empty list), which are never relative.
+
+    Raises:
+        ValueError: when the signs contradict each other. Such a list is neither
+            relative nor a list of names, so it must not pass for either.
+    """
+    signs = {item[0] for item in tools or [] if item.startswith(("+", "-"))}
+    if not tools or not signs:
+        return None
+    prefix = "+" if "+" in signs else "-"
+    parts = [part.strip() for item in tools for part in item.split(",")]
+    if any(part.startswith("-" if prefix == "+" else "+") for part in parts):
+        raise ValueError(
+            "Cannot mix '+tool' (additive) and '-tool' (exclusion) syntax "
+            f"in tool selection {tools!r}"
+        )
+    if any(part.lstrip("+-").strip().lower() == "none" for part in parts):
+        raise ValueError(
+            f"'none' must be used alone without a '+' or '-' prefix in {tools!r}"
+        )
+    # A bare entry joins an additive list, as in ``--tools +read,subagent``: the
+    # web UI appends the tool a user adds to the saved ``["+read"]``. Next to an
+    # exclusion it could mean either, so it is refused, as in ``--tools``.
+    if prefix == "-" and not all(item.startswith("-") for item in tools):
+        raise ValueError(
+            "Cannot mix bare tool names with '-tool' exclusion syntax "
+            f"in tool selection {tools!r}"
+        )
+    return prefix + ",".join(part.removeprefix(prefix) for part in parts)
+
+
+def canonicalize_relative_spec(spec: str) -> str:
+    """Make file-path entries in a ``+x``/``-x`` spec absolute.
+
+    Resume re-resolves the saved spec against the then-current cwd, so a
+    relative ``+./mytool.py`` would miss the file. Named tools are unchanged.
+    """
+    if not spec.startswith(("+", "-")):
+        return spec
+    prefix = spec[0]
+    parts = [p.strip() for p in spec[1:].split(",") if p.strip()]
+    canonical = [
+        str(Path(part).expanduser().resolve()) if is_tool_file_path(part) else part
+        for part in parts
+    ]
+    return prefix + ",".join(canonical)
+
+
+def parse_tool_specs(specs: Iterable[str]) -> str | None:
+    """Parse ``--tools`` / ``TOOL_ALLOWLIST`` values into the internal spec string.
+
+    Each spec may itself be comma-separated. Returns ``None`` (use defaults),
+    ``""`` (``none``: disable all tools), ``"+a,b"`` (add to defaults),
+    ``"-a,b"`` (remove from defaults) or ``"a,b"`` (exact list). Every name in
+    ``+``/``-`` mode carries its own prefix, which is stripped here.
+
+    Raises:
+        ValueError: on ``none`` combined with other tools, mixed ``+``/``-``
+            syntax, bare names mixed with ``-`` exclusions, or an excluded preset.
+    """
+    tools_list = [t.strip() for spec in specs for t in spec.split(",") if t.strip()]
+
+    if any(
+        t.startswith(("+", "-")) and t[1:].strip().lower() == "none" for t in tools_list
+    ):
+        raise ValueError("'none' must be used alone without a '+' or '-' prefix")
+
+    if any(t.lower() == "none" for t in tools_list):
+        non_none = [t for t in tools_list if t.lower() != "none"]
+        if non_none:
+            raise ValueError(
+                f"Cannot combine 'none' with other tools: {', '.join(non_none)}"
+            )
+        return ""
+
+    additive_mode = any(t.startswith("+") for t in tools_list)
+    exclusion_mode = any(t.startswith("-") for t in tools_list)
+    if additive_mode and exclusion_mode:
+        raise ValueError(
+            "Cannot mix '+tool' (additive) and '-tool' (exclusion) syntax. "
+            "Use one or the other."
+        )
+
+    if additive_mode:
+        additional_tools = [t for t in (t.removeprefix("+") for t in tools_list) if t]
+        # Just '+' means use defaults
+        return "+" + ",".join(additional_tools) if additional_tools else None
+
+    if exclusion_mode:
+        # Bare tool names mixed with '-' exclusion tools is ambiguous
+        bare_tools = [t for t in tools_list if not t.startswith("-")]
+        if bare_tools:
+            raise ValueError(
+                f"Cannot mix bare tool names ({', '.join(bare_tools)}) with '-tool' exclusion syntax. "
+                "Prefix all tools with '-' to exclude them."
+            )
+        excluded_tools = [t for t in (t.removeprefix("-") for t in tools_list) if t]
+        reject_excluded_presets(excluded_tools)
+        return "-" + ",".join(excluded_tools) if excluded_tools else None
+
+    return ",".join(tools_list) if tools_list else None
+
+
+def reject_excluded_presets(excluded: list[str]) -> None:
+    """Refuse ``-read-only``: a preset is no default tool, so it would remove nothing."""
+    if presets := [t for t in excluded if t in TOOL_PRESETS]:
+        raise ValueError(
+            f"Cannot exclude preset name '{presets[0]}' with '-' syntax. "
+            f"Presets select an exclusive tool boundary — use "
+            f"'{presets[0]}' without the '-' to select one."
+        )
 
 
 def expand_tool_allowlist_presets(allowlist: list[str] | None) -> list[str] | None:

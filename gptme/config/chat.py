@@ -236,8 +236,9 @@ class ChatConfig:
     # Empty string explicitly restores inheritance; None means no PATCH override.
     reasoning_effort: str | None = None
     tools: list[str] | None = None
-    # True only when the CLI added watch as an interactive default. Saved lists
-    # without this provenance are explicit; never infer intent from their shape.
+    # True only when the CLI added watch as an interactive default on a
+    # concrete saved list. Relative ``+x``/``-x`` selectors persist False and
+    # re-derive watch each run. Never infer intent from a list's shape.
     implicit_watch: bool = False
     tool_format: "ToolFormat | None" = None
     stream: bool = True
@@ -287,6 +288,13 @@ class ChatConfig:
     # removed). save() leaves those raw values on disk unless the caller changed
     # the stand-in, so a read-then-save never deletes what it could not parse.
     _preserved: dict = field(default_factory=dict, repr=False, compare=False)
+    # Live tools are expanded; this persist hint is the stored ``+x``/``-x``
+    # spec so a later save() does not freeze the expansion. Underscore-prefixed,
+    # so to_dict() omits it. Disk ``chat.tools`` is the one store.
+    _relative_tool_spec: str | None = field(default=None, repr=False, compare=False)
+    # What that spec expanded to. Once ``tools`` differs, a caller replaced it
+    # and save() writes the replacement instead of the spec.
+    _relative_tools: tuple[str, ...] = field(default=(), repr=False, compare=False)
 
     # The ``tools`` list as read from disk. An entry from it that cannot run on
     # this machine is skipped at tool init; a newly requested one is an error.
@@ -504,10 +512,13 @@ class ChatConfig:
         # `gear` was removed; discard it from older saved configs instead of
         # refusing to load the conversation.
         chat_data.pop("gear", None)
+        chat_data.pop("_relative_tool_spec", None)
         _known_chat_fields = {f.name for f in fields(cls)} - {
             "_logdir",
             "_preserved",
             "_degraded",
+            "_relative_tool_spec",
+            "_relative_tools",
             "_saved_tools",
             "_load_failure",
             "agent",
@@ -845,6 +856,13 @@ class ChatConfig:
         chat_config_path = self._logdir / "config.toml"
 
         config_dict = self.to_dict()
+        if (
+            self._relative_tool_spec is not None
+            and tuple(self.tools or ()) == self._relative_tools
+        ):
+            chat = config_dict.setdefault("chat", {})
+            chat["tools"] = [self._relative_tool_spec]
+            chat.pop("implicit_watch", None)
         mcp_dict = config_dict.get("mcp")
         if isinstance(mcp_dict, dict) and mcp_dict_has_secret_values(mcp_dict):
             try:

@@ -546,11 +546,27 @@ def main(
         raise click.UsageError(f"Workspace is not a directory: {workspace_path}")
     logdir = _select_logdir(name, resume)
 
+    parsed_tool_allowlist = tool_allowlist
+    if tool_allowlist:
+        from ..config.cli_setup import parse_tool_specs
+
+        try:
+            parsed_tool_allowlist = parse_tool_specs([tool_allowlist])
+            # A separator-only value (",", " , ") means "no tools". Bare "+"/
+            # "-" also parses to None but means "keep the defaults", so leave
+            # those as None instead of disabling every tool.
+            if parsed_tool_allowlist is None and not any(
+                ch in tool_allowlist for ch in "+-"
+            ):
+                parsed_tool_allowlist = ""
+        except ValueError as e:
+            raise click.UsageError(str(e)) from e
+
     config = setup_config_from_cli(
         workspace=workspace_path,
         logdir=logdir,
         model=model,
-        tool_allowlist=tool_allowlist,
+        tool_allowlist=parsed_tool_allowlist,
         tool_format=tool_format,  # type: ignore[arg-type]
         # The TUI renders streamed output; never inherit a saved --no-stream.
         stream=True,
@@ -573,6 +589,9 @@ def main(
     # autonomous runs may still list it, so filter defensively.
     if config.chat.tools and "complete" in config.chat.tools:
         config.chat.tools = [t for t in config.chat.tools if t != "complete"]
+        config.chat._relative_tools = tuple(
+            t for t in config.chat._relative_tools if t != "complete"
+        )
 
     try:
         init(

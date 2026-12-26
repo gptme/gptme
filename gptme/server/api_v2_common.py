@@ -5,6 +5,7 @@ Common types and utilities for the gptme server API.
 import logging
 import os
 import re
+from copy import copy
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypedDict
@@ -176,10 +177,30 @@ def _step_config_error(chat_config: ChatConfig) -> tuple[flask.Response, int] | 
     previous = get_config()
     set_config(config)
     try:
+        from ..tools import resolve_tool_allowlist_spec
+        from ..tools._allowlist import is_tool_file_path, relative_tool_selector
+        from ..tools.base import load_from_file
+
+        try:
+            if spec := relative_tool_selector(chat_config.tools):
+                # Check what init_tools() makes of a saved +x/-x selection. The
+                # conversation's own config keeps the selection.
+                chat_config = copy(chat_config)
+                chat_config.tools, _ = resolve_tool_allowlist_spec(
+                    spec,
+                    interactive=chat_config.interactive,
+                    include_mcp=False,
+                    strict=False,
+                )
+                # init_tools() skips a tool the selector adds that cannot run
+                # here by the names after the sign, not the raw "+x" entry.
+                chat_config._saved_tools = (
+                    tuple(spec[1:].split(",")) if spec.startswith("+") else ()
+                )
+        except ValueError as exc:
+            return flask.jsonify({"error": str(exc)}), 400
         if error := _unknown_tool_error(chat_config):
             return error
-        from ..tools._allowlist import is_tool_file_path
-        from ..tools.base import load_from_file
 
         for entry in chat_config.tools or []:
             if not is_tool_file_path(entry):

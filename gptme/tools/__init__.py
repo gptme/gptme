@@ -19,12 +19,15 @@ from ..telemetry import trace_function
 from ..util.interrupt import clear_interruptible
 from ..util.terminal import terminal_state_title
 from ._allowlist import (
+    TOOL_PRESETS,
     allowlist_contains_glob,
     expand_tool_allowlist_presets,
     is_hint_pattern,
     is_mcp_allowlist_entry,
     is_tool_file_path,
     matching_allowlist_tools,
+    reject_excluded_presets,
+    relative_tool_selector,
     tool_matches_allowlist,
 )
 from .base import (
@@ -430,6 +433,10 @@ def _init_single_tool(
                     f"Tool {tool.name!r} init() returned {type(initialized).__name__}; "
                     "it must return a ToolSpec"
                 )
+            if tool.source_path is not None:
+                initialized = dataclasses.replace(
+                    initialized, source_path=tool.source_path
+                )
             tool = initialized
             active = tool
         # Snapshot after init() so a failure there cannot delete pre-existing
@@ -603,6 +610,83 @@ def interactive_default_tools(
     )
 
 
+def resolve_tool_allowlist_spec(
+    spec: str,
+    *,
+    interactive: bool,
+    include_mcp: bool = True,
+    strict: bool = True,
+) -> tuple[list[str], bool]:
+    """Expand a ``--tools`` / saved relative spec into concrete names.
+
+    ``strict=False`` skips a default tool whose companion cannot load, like
+    ``get_toolchain(None, strict=False)``; ``init_tools`` uses it.
+
+    Returns ``(names, implicit_watch)``. ``implicit_watch`` is True only when
+    this run added ``watch`` as an interactive default, not when the spec
+    named it. Callers persist ``+``/``-`` specs verbatim and keep this
+    expansion in memory.
+    """
+    implicit_watch = False
+    if spec.startswith("+"):
+        additional_tools = [
+            tool.strip() for tool in spec[1:].split(",") if tool.strip()
+        ]
+        default_tools = [
+            tool.name
+            for tool in get_toolchain(None, strict=strict, include_mcp=include_mcp)
+        ]
+        resolved = default_tools.copy()
+        for tool in additional_tools:
+            if tool not in resolved:
+                resolved.append(tool)
+        if interactive:
+            extra = interactive_default_tools(resolved, include_mcp=include_mcp)
+            # A glob or hint can explicitly select watch without spelling its
+            # name. Such a match must survive later non-interactive resumes.
+            explicit_watch = any(
+                tool.name == "watch"
+                and tool_matches_allowlist(tool.name, additional_tools, tool.hints)
+                for tool in get_available_tools(include_mcp=include_mcp)
+            )
+            implicit_watch = "watch" in extra and not explicit_watch
+            resolved += extra
+        return resolved, implicit_watch
+    if spec.startswith("-"):
+        excluded_tools = [tool.strip() for tool in spec[1:].split(",") if tool.strip()]
+        reject_excluded_presets(excluded_tools)
+        default_tools = [
+            tool.name
+            for tool in get_toolchain(None, strict=strict, include_mcp=include_mcp)
+        ]
+        interactive_tools = interactive_default_tools(
+            default_tools, include_mcp=include_mcp
+        )
+        non_default = [
+            t
+            for t in excluded_tools
+            if t not in default_tools + interactive_tools and t not in TOOL_PRESETS
+        ]
+        if non_default:
+            logger.warning(
+                "Tool(s) %s are not in the default toolset and cannot be excluded",
+                ", ".join(non_default),
+            )
+        resolved = [tool for tool in default_tools if tool not in excluded_tools]
+        if interactive:
+            extra = [
+                tool
+                for tool in interactive_default_tools(resolved, include_mcp=include_mcp)
+                if tool not in excluded_tools
+            ]
+            implicit_watch = "watch" in extra
+            resolved += extra
+        return resolved, implicit_watch
+    if spec == "":
+        return [], False
+    return [tool.strip() for tool in spec.split(",") if tool.strip()], False
+
+
 def init_tools(
     allowlist: list[str] | None = None,
     *,
@@ -664,9 +748,7 @@ def init_tools(
                 allowlist = tools_from_setting(
                     env_allowlist,
                     lambda: get_toolchain(None, strict=False, include_mcp=include_mcp),
-                    # Without a chat the defaults get neither watch nor complete.
-                    interactive=frontend_interactive if config.chat else None,
-                    include_mcp=include_mcp,
+                    keep_relative=True,
                 )
             elif config.chat and config.chat.tools is not None:
                 allowlist = config.chat.tools
@@ -677,6 +759,34 @@ def init_tools(
             and allowlist == config.chat.tools
         ):
             saved_tools = config.chat._saved_tools
+
+        # Disk and callers may pass a persisted ``+x``/``-x`` selector. Expand
+        # it before partitioning so ``+./tool.py`` is defaults plus the path.
+        if spec := relative_tool_selector(allowlist):
+            allowlist, _ = resolve_tool_allowlist_spec(
+                spec,
+                # Without a chat the defaults get neither watch nor complete,
+                # unless the caller named the mode.
+                interactive=(
+                    interactive
+                    if interactive is not None
+                    else frontend_interactive and config.chat is not None
+                ),
+                include_mcp=include_mcp,
+                strict=False,
+            )
+            # "Defaults plus or minus X" keeps what plain defaults get below:
+            # without `complete` an autonomous session cannot end its turn.
+            if (
+                config.chat is not None
+                and not frontend_interactive
+                and "complete" not in allowlist
+            ):
+                allowlist.append("complete")
+            # A saved selector skips a tool it adds that cannot run here, like
+            # a saved plain name does. Its entries are the names after the sign.
+            if saved_tools and relative_tool_selector(list(saved_tools)) == spec:
+                saved_tools = tuple(spec[1:].split(",")) if spec.startswith("+") else ()
 
         allowlist = expand_tool_allowlist_presets(allowlist)
         # Startup initializes the same list twice; report skipped tools once.

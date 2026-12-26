@@ -250,14 +250,17 @@ def cmd_tools(ctx: CommandContext):
         /tools --all        Show all available tools including unloaded
         /tools load <name>  Load a tool into the current conversation
     """
-    from ..config import ChatConfig  # fmt: skip
+    from ..config import ChatConfig, get_config  # fmt: skip
     from ..llm.models import get_default_model  # fmt: skip
     from ..tools import (  # fmt: skip
         get_available_tools,
         get_tool,
         get_tools,
         load_tool,
-        unavailable_tools,  # fmt: skip
+        relative_tool_selector,
+        resolve_tool_allowlist_spec,
+        tool_matches_allowlist,
+        unavailable_tools,
     )
     from ..tools.base import get_tool_format  # fmt: skip
     from ..util.tool_format import (  # fmt: skip
@@ -283,6 +286,9 @@ def cmd_tools(ctx: CommandContext):
             return
 
         tool_name = args[1]
+        # A ``watch`` already loaded here came from the session, not from this
+        # load (a plugin tool may require it).
+        watch_before_load = "watch" in {t.name for t in get_tools()}
         try:
             new_tool = load_tool(tool_name, allow_required=True)
         except ValueError as e:
@@ -295,10 +301,65 @@ def cmd_tools(ctx: CommandContext):
         # full generation so the provider sees one authoritative tool set.
         tool_format = get_tool_format()
         chat_config = ChatConfig.from_logdir(ctx.manager.logdir)
+        resolved_names = [tool.name for tool in get_tools()]
+        # Names the user picked, before this load replaces them.
+        chosen = [new_tool.name, *(chat_config.tools or [])]
+        if spec := relative_tool_selector(chat_config.tools):
+            chosen[1:] = spec[1:].split(",") if spec.startswith("+") else []
+            # Relative saves omit run-specific provenance. Recover it from the
+            # loaded set, not the saved run mode (resume can override that).
+            _, implicit_watch = resolve_tool_allowlist_spec(
+                spec, interactive=watch_before_load, strict=False
+            )
+            chat_config.implicit_watch = implicit_watch and "watch" in resolved_names
+        elif chat_config.tools is None:
+            # Plain defaults: a loaded ``watch`` can only have come from
+            # ``init_tools``' interactive default (an explicit ``/tools load
+            # watch`` saves a concrete list). Record that provenance before the
+            # concrete list replaces ``None``, or a later non-interactive resume
+            # treats the automatic tool as explicitly chosen.
+            chat_config.implicit_watch = watch_before_load
         # Keep saved tools that cannot run here, so they return where they can.
-        kept = unavailable_tools(chat_config._saved_tools)
-        chat_config.tools = list(dict.fromkeys([t.name for t in get_tools()] + [*kept]))
+        kept = unavailable_tools(
+            tuple(
+                chosen_name
+                for saved in chat_config._saved_tools
+                for chosen_name in (
+                    saved[1:].split(",") if saved.startswith("+") else [saved]
+                )
+            )
+        )
+        loaded = get_tools()
+        required = {name for tool in loaded for name in tool.requires_tools}
+        persisted_tools = list(
+            dict.fromkeys(
+                str(tool.source_path) if tool.source_path else tool.name
+                for tool in loaded
+                # An autonomous run adds `complete` by itself; saved as a choice
+                # it would stay on when the conversation is resumed interactively.
+                # A loaded tool that requires it keeps it.
+                if tool.name != "complete"
+                or tool.name in required
+                or tool_matches_allowlist(tool.name, chosen, tool.hints)
+            )
+        )
+        persisted_tools = list(dict.fromkeys([*persisted_tools, *kept]))
+        chat_config.tools = persisted_tools
+        # A load is an explicit replacement: freeze the resolved names so a
+        # stored ``+x``/``-x`` selector cannot reappear on CLI resume.
+        # Keep the existing or recovered provenance unless this load is watch
+        # itself, or a loaded tool requires it: the concrete list names that
+        # tool, so a non-interactive resume must not drop its watch.
+        if new_tool.name == "watch" or "watch" in required:
+            chat_config.implicit_watch = False
         chat_config.save()
+        # Auto-naming and other later saves use the session's live ChatConfig.
+        # Update it too, or its persistence hint would resurrect the selector.
+        live_chat = get_config().chat
+        if live_chat is not None and live_chat._logdir == ctx.manager.logdir:
+            live_chat.tools = persisted_tools.copy()
+            live_chat._relative_tool_spec = None
+            live_chat.implicit_watch = chat_config.implicit_watch
         model = get_default_model()
         if model is None:
             raise ValueError("No model configured")

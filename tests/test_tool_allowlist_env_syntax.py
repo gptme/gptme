@@ -265,7 +265,30 @@ def test_init_tools_without_a_chat_adds_no_session_tools(monkeypatch):
     assert not names & {"watch", "complete"}
 
 
-@pytest.mark.parametrize("value", [*INVALID, "read-only,shell"])
+@pytest.mark.parametrize(
+    ("value", "interactive", "expect_shell", "expect_complete"),
+    [("-shell", True, False, False), ("-shell", False, False, True)]
+    + [("+form", None, True, False), ("+form", False, True, True)],
+)
+def test_tools_from_setting_resolves_a_relative_value(
+    value, interactive, expect_shell, expect_complete
+):
+    """The server and gptme-util read the setting this way, not through init_tools."""
+    from gptme.config.cli_setup import tools_from_setting
+    from gptme.tools import get_toolchain
+
+    names = tools_from_setting(
+        value,
+        lambda: get_toolchain(None, strict=False, include_mcp=False),
+        interactive=interactive,
+        include_mcp=False,
+    )
+    assert names is not None
+    assert ("shell" in names) is expect_shell
+    assert ("complete" in names) is expect_complete
+
+
+@pytest.mark.parametrize("value", [*INVALID, "read-only,shell", "+read-only"])
 def test_init_tools_refuses_an_invalid_setting(monkeypatch, value):
     from gptme.config import Config, set_config
     from gptme.tools import UnknownToolError, clear_tools, get_tools, init_tools
