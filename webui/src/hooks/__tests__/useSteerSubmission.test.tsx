@@ -80,6 +80,34 @@ describe('a steer whose answer was lost', () => {
     expect(result.current.text).toBe('');
   });
 
+  it('leaves the composer if the message arrived before the request failed', async () => {
+    steerConversation.mockImplementation(async () => {
+      arrive('be brief');
+      throw lost;
+    });
+    const { result } = renderComposer();
+    await act(() => result.current.submitSteer('be brief', options, steer));
+    expect(result.current.text).toBe('');
+  });
+
+  it('stops waiting for a message that never got to the server', async () => {
+    jest.useFakeTimers();
+    try {
+      steerConversation.mockRejectedValue(lost);
+      const { result } = renderComposer();
+      await act(() => result.current.submitSteer('be brief', options, steer));
+      act(() => {
+        jest.advanceTimersByTime(31 * 60_000);
+      });
+      await act(async () => arrive('be brief'));
+      expect(result.current.text).toBe('be brief');
+      await expect(steer('be brief')).rejects.toThrow();
+      expect(ids()[1]).not.toBe(ids()[0]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('does not erase what was typed since', async () => {
     steerConversation.mockRejectedValue(lost);
     const { result } = renderComposer();
