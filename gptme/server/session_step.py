@@ -1089,6 +1089,10 @@ def classify_generation_error(error_message: str) -> str:
     return error_message
 
 
+# The web UI recognizes this text and offers to set up a provider.
+NO_MODEL_ERROR = "No model specified and no default model set"
+
+
 def _persist_generation_error(
     manager: LogManager,
     session: ConversationSession,
@@ -1098,6 +1102,19 @@ def _persist_generation_error(
     message = classify_generation_error(error_message)
     _append_and_notify(manager, session, Message("system", f"Error: {message}"))
     manager.write()
+
+
+def _persist_no_model_error(
+    conversation_id: str, session: ConversationSession, branch: str
+) -> None:
+    """Keep the reason an unanswered message got no reply, also after a reload."""
+    try:
+        manager = LogManager.load(conversation_id, branch=branch, lock=False)
+        # Once per message: a retry would only repeat it.
+        if manager.log.messages and manager.log.messages[-1].role == "user":
+            _persist_generation_error(manager, session, NO_MODEL_ERROR)
+    except Exception:
+        logger.warning("Could not save the error to the conversation", exc_info=True)
 
 
 def _auto_name_and_notify(

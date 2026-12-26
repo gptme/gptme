@@ -353,3 +353,24 @@ def test_step_direct_non_directory_workspace_releases_session(tmp_path, step_cli
     assert session.generating is False
     assert session.last_error is not None
     assert "not a directory" in session.last_error
+
+
+def test_step_without_a_model_saves_the_reason_once(tmp_path, step_client):
+    """The explanation is still in the conversation after a page reload."""
+    client, headers, _, make_conv = step_client
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    logdir, session_id = make_conv("no-model", workspace, model=None)
+
+    for _ in range(2):
+        response = client.post(
+            "/api/v2/conversations/no-model/step",
+            json={"session_id": session_id},
+            headers=headers,
+        )
+        assert response.status_code == 400
+        assert "No model specified" in response.get_json()["error"]
+
+    messages = LogManager.load(logdir, lock=False).log.messages
+    assert [m.role for m in messages] == ["user", "system"]
+    assert messages[-1].content == "Error: No model specified and no default model set"

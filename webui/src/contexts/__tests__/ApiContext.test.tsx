@@ -1621,6 +1621,37 @@ describe('ApiProvider mobile auto-connect', () => {
     }
   });
 
+  it.each(['Not allowed from this page.', 'Not allowed from this page'])(
+    'ends the message of a failed connect in one full stop: %s',
+    async (message) => {
+      mockCheckConnection.mockImplementation(async () => {
+        lastConnectionResult$.set({
+          ok: false,
+          url: 'https://bob.example.com/api/v2/user',
+          reason: 'cors',
+          message,
+        });
+        return false;
+      });
+      let connect!: ReturnType<typeof useApi>['connect'];
+      function ConnectProbe() {
+        connect = useApi().connect;
+        return null;
+      }
+      render(
+        <ApiProvider queryClient={new QueryClient()}>
+          <ConnectProbe />
+        </ApiProvider>
+      );
+      await act(async () => {
+        await connect().catch(() => {});
+      });
+      expect(mockToastError).toHaveBeenLastCalledWith(
+        expect.stringMatching(/ Not allowed from this page\.$/)
+      );
+    }
+  );
+
   it.each([true, false])(
     'ends the exhausted budget immediately (last retry manual: %s)',
     async (manual) => {

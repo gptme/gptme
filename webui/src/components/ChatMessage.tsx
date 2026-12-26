@@ -23,6 +23,7 @@ import { useEmbeddedContext } from '@/contexts/EmbeddedContext';
 import { ObservableHint, type Observable } from '@legendapp/state';
 import { Computed, Memo, useObservable, useObserveEffect, use$ } from '@legendapp/state/react';
 import * as smd from '@/utils/smd';
+import { renderTypedText } from '@/utils/typedText';
 import { customRenderer, withTextDirection, type CustomRenderer } from '@/utils/markdownRenderer';
 import { attachToolBlockPanelOpener } from '@/utils/toolBlockPanel';
 import { processNestedCodeBlocks } from '@/utils/markdownUtils';
@@ -397,6 +398,11 @@ const ChatMessageComponent: FC<Props> = ({
       if (!node) return;
       detachToolBlockOpener.current = attachToolBlockPanelOpener(node, () => toolBlockCtx.current);
 
+      if (message$.role.peek() === 'user') {
+        renderTypedText(node, message$.content.peek() || '', settings.blocksDefaultOpen);
+        return;
+      }
+
       const renderer = withTextDirection(
         customRenderer(node, false, true, settings.blocksDefaultOpen)
       );
@@ -442,6 +448,12 @@ const ChatMessageComponent: FC<Props> = ({
     const value = message$.content.get();
     const message = message$.peek();
     if (!message) return;
+    if (message.role === 'user') {
+      if (contentRef.current) {
+        renderTypedText(contentRef.current, value || '', settings.blocksDefaultOpen);
+      }
+      return;
+    }
     const knownCallIds = knownCallIds$.get();
     const previousContent = previousContent$.peek();
     const content = renderNativeToolCalls(
@@ -911,7 +923,7 @@ const ChatMessageComponent: FC<Props> = ({
                     {/* Per-message actions — rendered under the message (order-last),
                         aligned left for assistant/system and right for user. */}
                     <div
-                      className={`order-last flex max-h-0 items-center gap-0.5 overflow-hidden px-1 opacity-0 transition-all duration-150 group-hover/message:max-h-9 group-hover/message:opacity-100 ${
+                      className={`order-last flex max-h-0 items-center gap-0.5 overflow-hidden px-1 opacity-0 transition-all duration-150 group-hover/message:max-h-9 group-hover/message:opacity-100 coarse:flex-wrap coarse:group-hover/message:max-h-24 ${
                         message$.role.get() === 'user' ? 'flex-row-reverse self-end' : 'self-start'
                       }`}
                     >
@@ -936,7 +948,7 @@ const ChatMessageComponent: FC<Props> = ({
                               editAutoFocus$.set(true);
                               isEditing$.set(true);
                             }}
-                            className="h-7 w-7 p-0"
+                            className="h-7 w-7 p-0 coarse:h-11 coarse:w-10"
                             aria-label="Edit message"
                           >
                             <Pencil size={14} />
@@ -949,7 +961,7 @@ const ChatMessageComponent: FC<Props> = ({
                               variant="ghost"
                               size="sm"
                               onClick={() => onRerun(messageIndex)}
-                              className="h-7 w-7 p-0"
+                              className="h-7 w-7 p-0 coarse:h-11 coarse:w-10"
                               aria-label="Re-run tools"
                               title="Re-run tools"
                             >
@@ -961,7 +973,7 @@ const ChatMessageComponent: FC<Props> = ({
                               variant="ghost"
                               size="sm"
                               onClick={() => onRegenerate(messageIndex)}
-                              className="h-7 w-7 p-0"
+                              className="h-7 w-7 p-0 coarse:h-11 coarse:w-10"
                               aria-label="Regenerate"
                               title="Regenerate response"
                             >
@@ -975,7 +987,7 @@ const ChatMessageComponent: FC<Props> = ({
                           variant="ghost"
                           size="sm"
                           onClick={() => onFork(messageIndex)}
-                          className="h-7 w-7 p-0"
+                          className="h-7 w-7 p-0 coarse:h-11 coarse:w-10"
                           aria-label="Fork from here"
                           title="Fork from here"
                         >
@@ -991,7 +1003,7 @@ const ChatMessageComponent: FC<Props> = ({
                               ? stopSpeaking()
                               : speakTextNow(message$.content.get() ?? '', ttsKey ?? undefined)
                           }
-                          className="h-7 w-7 p-0"
+                          className="h-7 w-7 p-0 coarse:h-11 coarse:w-10"
                           aria-label={isSpeakingThis ? 'Stop reading' : 'Read aloud'}
                           title={isSpeakingThis ? 'Stop reading' : 'Read aloud'}
                         >
@@ -1002,7 +1014,7 @@ const ChatMessageComponent: FC<Props> = ({
                         variant="ghost"
                         size="sm"
                         onClick={handleCopy}
-                        className="h-7 w-7 p-0"
+                        className="h-7 w-7 p-0 coarse:h-11 coarse:w-10"
                         aria-label="Copy message"
                       >
                         {copied$.get() ? <Check size={14} /> : <Clipboard size={14} />}
@@ -1022,7 +1034,7 @@ const ChatMessageComponent: FC<Props> = ({
                                 onDelete(messageIndex);
                               }
                             }}
-                            className="h-7 w-7 p-0 text-destructive hover:text-destructive"
+                            className="h-7 w-7 p-0 text-destructive hover:text-destructive coarse:h-11 coarse:w-10"
                             aria-label="Delete message"
                             title="Delete message"
                           >
@@ -1131,7 +1143,7 @@ const ChatMessageComponent: FC<Props> = ({
                                   </div>
                                 ) : (
                                   <div
-                                    key="content"
+                                    key={isUser$.get() ? 'typed' : 'content'}
                                     ref={contentCallbackRef}
                                     className={className}
                                   />

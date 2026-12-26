@@ -127,3 +127,24 @@ def test_undo_is_over_once_answered(tmp_path, monkeypatch):
 def _with_command(manager: LogManager, command: str) -> LogManager:
     manager.append(Message("user", command))
     return manager
+
+
+@pytest.mark.parametrize("command", ["/skills list", "/mcp list"])
+def test_undo_takes_a_listing_back_with_its_command(tmp_path, command):
+    """The command would otherwise stay behind as the user's last message."""
+    listing = Message("system", "a list", metadata={"command_output": True})
+    log = [*TURN, Message("user", command), listing]
+    manager = LogManager(log, logdir=tmp_path / "log", lock=False)
+
+    list(handle_cmd("/undo", _with_command(manager, "/undo")))
+
+    assert [m.content for m in manager.log] == [m.content for m in TURN]
+
+
+def test_undo_zero_and_output_of_other_messages_are_left_alone(tmp_path):
+    listing = Message("system", "a list", metadata={"command_output": True})
+    manager = LogManager([*TURN, listing], logdir=tmp_path / "log", lock=False)
+    list(handle_cmd("/undo 0", _with_command(manager, "/undo 0")))
+    assert len(manager.log) == len(TURN) + 1
+    list(handle_cmd("/undo", _with_command(manager, "/undo")))
+    assert len(manager.log) == len(TURN)

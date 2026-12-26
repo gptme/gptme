@@ -1963,3 +1963,10 @@ class TestUnsupportedFlagsPassThrough:
         from gptme.tools.gh import _NATIVE_REPO_FLAG_ONLY
 
         assert ("pr", "merge") not in _NATIVE_REPO_FLAG_ONLY
+
+
+def test_gh_tool_has_available_hint():
+    from gptme.tools.gh import tool
+
+    assert tool.available_hint
+    assert "gh" in tool.available_hint.lower()

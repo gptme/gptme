@@ -335,6 +335,13 @@ def _read_pasted_callback(
             params = parse_qs(urlparse(line).query)
         except ValueError:  # e.g. an unmatched "[" in the host
             params = {}
+        if not {"state", "code", "error"} & params.keys():
+            print(
+                "   ✗ That is not a callback URL. Paste the whole address the browser "
+                f"ended on: {OAUTH_REDIRECT_URI}?code=...&state=...",
+                flush=True,
+            )
+            continue
         if params.get("state", [None])[0] != expected_state:
             print(
                 "   ✗ That URL does not belong to this login attempt (state mismatch). "
@@ -490,7 +497,6 @@ def oauth_authenticate(
         code_verifier=code_verifier,
     )
 
-    print("✅ Authentication successful!", flush=True)
     return auth
 
 
