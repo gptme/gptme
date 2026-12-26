@@ -363,6 +363,8 @@ def test_allows(command: str) -> None:
         "set -o pipefail; /bin/bash -c 'pytest | tail && git push'",
         "set -o pipefail; /usr/bin/env sh -c 'pytest | tail && git push'",
         "set -o pipefail; (pytest | git commit -F -)",
+        'git commit -m "$(cd repo; pytest | tail -1)"',
+        'cd repo; git commit -m "$(cd a; pytest | tail -1)"',
         "set -o pipefail; (pytest | tail) && (ruff check . | git commit -F -)",
         "./run-tests | cat && git push; echo bash",
         "if false; then set -o pipefail; fi; pytest | tail && git push",
@@ -431,6 +433,7 @@ def test_unsupported_syntax_without_a_masking_pipe_is_out_of_scope(
         "set -o pipefail; (pytest | tail -1) && git push",
         "set -o pipefail; (pytest | tail -1) && (ruff check . | tail -1) && git push",
         "set -o pipefail; (pytest tests/bash/ | tail -1) && git push",
+        'git push; echo "$(cd repo; pytest | tail -1)"',
     ],
 )
 def test_unread_syntax_is_refused_only_for_a_known_check(command: str) -> None:
@@ -554,3 +557,10 @@ def test_git_display_options_preserve_verification_flags(options: str) -> None:
 )
 def test_unknown_git_global_options_remain_conservative(options: str) -> None:
     assert guard.evaluate(f"git {options} log | head; git push") is not None
+
+
+def test_many_masked_pipelines_take_linear_time() -> None:
+    # Quadratic before: 8,000 pipelines, each scanning all that follow.
+    start = time.perf_counter()
+    assert guard.evaluate("pytest | tail; " * 8000 + "git push") == MASKED
+    assert time.perf_counter() - start < 10

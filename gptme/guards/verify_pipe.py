@@ -264,6 +264,24 @@ def _runs_known_check(text: str) -> bool:
     return False
 
 
+def _command_start(text: str, start: int) -> int:
+    """*start*, or the command around the substitution that *start* is inside.
+
+    `git commit -m "$(cd repo; pytest | tail)"` publishes after its check.
+    """
+    opened: list[int | None] = []
+    for match in re.finditer(r"\$\(|\(|\)", text[:start]):
+        if match[0] != ")":
+            opened.append(match.start() if match[0] == "$(" else None)
+        elif opened:
+            opened.pop()
+    outer = next((position for position in opened if position is not None), None)
+    if outer is None:
+        return start
+    before = [match.end() for match in _LIST_OPERATOR_RE.finditer(text[:outer])]
+    return before[-1] if before else 0
+
+
 def _may_mask_known_check(command: str) -> bool:
     """Judge a command the grammar cannot read by its text alone.
 
@@ -296,7 +314,9 @@ def _may_mask_known_check(command: str) -> bool:
             )
         ):
             if pipefail is None or start < pipefail.end():
-                return _could_be_relevant(text if reordered else text[start:])
+                return _could_be_relevant(
+                    text if reordered else text[_command_start(text, start) :]
+                )
             # Publication in a sibling pipeline stage runs concurrently.
             if _could_be_relevant(last):
                 return True
@@ -569,6 +589,17 @@ def _masked(pipelines: Sequence[Pipeline], pipefail: Sequence[bool]) -> dict[int
     in the same pipeline.
     """
     found: dict[int, bool] = {}
+    # Per pipeline: does it or a later one publish, and does one publish after the
+    # pure `&&` path from here ends? One backward pass keeps long commands linear.
+    count = len(pipelines)
+    publishes = [False] * (count + 1)
+    past_chain = [False] * (count + 1)
+    for idx in range(count - 1, -1, -1):
+        publishes[idx] = publishes[idx + 1] or any(
+            _is_gated(stage) for stage in pipelines[idx].stages
+        )
+        after = past_chain if pipelines[idx].separator == "&&" else publishes
+        past_chain[idx] = after[idx + 1]
     for idx, pipeline in enumerate(pipelines):
         if len(pipeline.stages) < 2:
             continue
@@ -586,14 +617,7 @@ def _masked(pipelines: Sequence[Pipeline], pipefail: Sequence[bool]) -> dict[int
         # Pipefail propagates failure, but only a pure && path makes the later
         # action depend on that status. Once a list boundary/|| is crossed,
         # conservatively treat all later stages as independent of this check.
-        success_chain = pipefail[idx]
-        later: list[Stage] = []
-        for following in range(idx + 1, len(pipelines)):
-            success_chain = success_chain and pipelines[following - 1].separator == "&&"
-            if not success_chain:
-                later.extend(pipelines[following].stages)
-        if any(not _is_benign(stage) for stage in producers) and any(
-            _is_gated(stage) for stage in later
-        ):
+        exposed = past_chain[idx] if pipefail[idx] else publishes[idx + 1]
+        if exposed and any(not _is_benign(stage) for stage in producers):
             found[idx] = True
     return found
