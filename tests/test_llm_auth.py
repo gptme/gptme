@@ -552,10 +552,12 @@ class TestIsPortAvailable:
     def test_unavailable_port(self):
         from gptme.llm.llm_openai_subscription import _is_port_available
 
-        # Bind to a port and keep it open
+        # A live listener, as another sign-in's callback server is. Bound but not
+        # listening is not enough: Linux lets a second SO_REUSEADDR socket bind it.
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             s.bind(("127.0.0.1", 0))
+            s.listen(1)
             port = s.getsockname()[1]
             assert _is_port_available(port) is False
 
