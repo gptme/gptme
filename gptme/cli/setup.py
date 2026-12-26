@@ -19,7 +19,11 @@ from ..config import config_path, get_config, save_provider_config, set_config_v
 from ..config.models import ProviderConfig
 from ..config.user import get_user_config_paths
 from ..llm import get_model_from_api_key, list_available_providers
-from ..llm.local_discovery import DiscoveryResult, discover_local_providers
+from ..llm.local_discovery import (
+    DiscoveryResult,
+    discover_local_providers,
+    save_discovered_provider,
+)
 from ..llm.models import PROVIDERS, get_default_model, get_recommended_model
 from ..util import console, path_with_tilde
 from ..util.install import get_browser_setup_commands
@@ -716,23 +720,12 @@ def _setup_local_provider(
         picked = Prompt.ask("Model", choices=choices, default="1")
         chosen_model = models[int(picked) - 1]
 
-    name = result.candidate.name
-    existing = next((p for p in get_config().user.providers if p.name == name), None)
-    provider = ProviderConfig(
-        name=name,
-        base_url=result.candidate.base_url,
-        api_key=existing.api_key if existing else None,
-        api_key_env=existing.api_key_env if existing else None,
-        default_model=chosen_model,
-    )
-    local = existing is not None
-    save_provider_config(provider, local=local)
-    full_model = f"{name}/{chosen_model}"
+    full_model = save_discovered_provider(result, chosen_model)
     set_config_value("models.default", full_model)
     console.print(
         f"[green]✅ {result.candidate.display_name} connected ({full_model})[/green]"
     )
-    return name, ""
+    return result.candidate.name, ""
 
 
 def _choose_first_run_auth(

@@ -78,9 +78,9 @@ def test_setup_local_provider_single_model_persists_without_extra_prompt():
     cfg = Config(user=UserConfig())
 
     with (
-        patch("gptme.cli.setup.get_config", return_value=cfg),
+        patch("gptme.config.get_config", return_value=cfg),
         patch(
-            "gptme.cli.setup.save_provider_config",
+            "gptme.config.save_provider_config",
             side_effect=lambda p, local=False: saved_providers.append(p),
         ),
         patch(
@@ -105,8 +105,8 @@ def test_setup_local_provider_multiple_models_prompts():
     cfg = Config(user=UserConfig())
 
     with (
-        patch("gptme.cli.setup.get_config", return_value=cfg),
-        patch("gptme.cli.setup.save_provider_config"),
+        patch("gptme.config.get_config", return_value=cfg),
+        patch("gptme.config.save_provider_config"),
         patch(
             "gptme.cli.setup.set_config_value",
             side_effect=lambda k, v, **kw: saved_values.append((k, v)),

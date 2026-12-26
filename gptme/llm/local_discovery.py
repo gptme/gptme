@@ -161,6 +161,28 @@ def discover_local_providers(
     return [r for r in results if r is not None]
 
 
+def save_discovered_provider(result: DiscoveryResult, model: str) -> str:
+    """Save a found server as ``[[providers]]`` entry and return ``name/model``.
+
+    The caller makes the model the default. Key settings of an entry with the same
+    name are kept, in the owner-only config.local.toml.
+    """
+    from ..config import get_config, save_provider_config
+    from ..config.models import ProviderConfig
+
+    name = result.candidate.name
+    existing = next((p for p in get_config().user.providers if p.name == name), None)
+    provider = ProviderConfig(
+        name=name,
+        base_url=result.candidate.base_url,
+        api_key=existing.api_key if existing else None,
+        api_key_env=existing.api_key_env if existing else None,
+        default_model=model,
+    )
+    save_provider_config(provider, local=existing is not None)
+    return f"{name}/{model}"
+
+
 def _probe_one(
     candidate: LocalProviderCandidate,
     timeout: float,

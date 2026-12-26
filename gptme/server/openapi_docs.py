@@ -41,7 +41,8 @@ API_VERSION = 2
 # CONTRACT_REVISION bump: clients can detect the capability instead of guessing
 # whether starring returns 405 (gptme/gptme#5187).
 # Revision 4 — optional macOS computer permission status.
-CONTRACT_REVISION = 4
+# Revision 5 — additive GET/POST /api/v2/user/local-models.
+CONTRACT_REVISION = 5
 
 logger = logging.getLogger(__name__)
 

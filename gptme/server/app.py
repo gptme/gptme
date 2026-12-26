@@ -298,6 +298,7 @@ def create_app(
     from .computer_api import computer_api  # fmt: skip
     from .file_history_api import file_history_api  # fmt: skip
     from .gptodo_api import gptodo_api  # fmt: skip
+    from .local_models_api import local_models_api  # fmt: skip
     from .panels_api import panels_api  # fmt: skip
     from .preview_proxy_api import preview_proxy_api  # fmt: skip
     from .skills_api import skills_api  # fmt: skip
@@ -311,6 +312,7 @@ def create_app(
     app.register_blueprint(a2a_api)
     app.register_blueprint(v2_api)
     app.register_blueprint(auth_api)
+    app.register_blueprint(local_models_api)
     app.register_blueprint(workspace_api)
     app.register_blueprint(tasks_api)
     app.register_blueprint(gptodo_api)

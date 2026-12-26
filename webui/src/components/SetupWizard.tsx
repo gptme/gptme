@@ -10,6 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { LocalModelSetup } from '@/components/LocalModelSetup';
 import { useSettings } from '@/contexts/SettingsContext';
 import { useApi } from '@/contexts/ApiContext';
 import { useTauriServerStatus } from '@/hooks/useTauriServerStatus';
@@ -1254,6 +1255,16 @@ export function SetupWizard() {
               <p className="text-sm text-muted-foreground">
                 Choose one of these paths to finish setup:
               </p>
+              {canEnterApiKey && (
+                <LocalModelSetup
+                  baseUrl={connectionConfig.baseUrl}
+                  authHeader={api.authHeader}
+                  onReady={() => {
+                    completeSetup();
+                    setStep('complete');
+                  }}
+                />
+              )}
               <div className="rounded-lg border bg-muted/40 p-4 text-sm">
                 <p className="font-medium">Use gptme.ai</p>
                 <p className="mt-1 text-muted-foreground">
