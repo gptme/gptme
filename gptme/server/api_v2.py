@@ -40,6 +40,7 @@ from gptme.config import (
     Config,
     get_config,
     load_user_config,
+    save_default_model,
     set_config,
     set_config_value,
 )
@@ -735,7 +736,7 @@ def _persist_default_model(model: str) -> bool:
 
     Returns True if a restart is still required to guarantee the change takes effect.
     """
-    set_config_value("models.default", model, reload=False)
+    save_default_model(model, reload=False)
     return not _apply_default_model(model)
 
 
@@ -5647,7 +5648,7 @@ def _persist_subscription_default_model(provider: str, app: flask.Flask) -> str 
             exc_info=True,
         )
         try:
-            set_config_value("models.default", model, reload=False)
+            save_default_model(model, reload=False)
             os.environ["MODEL"] = model
         except Exception:
             logger.warning(

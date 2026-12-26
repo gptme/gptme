@@ -2825,7 +2825,7 @@ def doctor(verbose: bool = False, output_json: bool = False, fix: bool = False) 
     subscription = _subscription_default_candidate(results)
     try:
         if subscription:
-            from ..config import set_config_value
+            from ..config import save_default_model
             from ..llm.models import get_recommended_model
 
             model = f"{subscription}/{get_recommended_model(subscription)}"
@@ -2834,7 +2834,7 @@ def doctor(verbose: bool = False, output_json: bool = False, fix: bool = False) 
                 default=True,
             ):
                 return exit_code
-            set_config_value("models.default", model)
+            save_default_model(model)
         else:
             if not click.confirm(
                 "No working provider is configured. Run provider setup now?",
@@ -2844,13 +2844,13 @@ def doctor(verbose: bool = False, output_json: bool = False, fix: bool = False) 
             from .setup import ask_for_api_key
 
             provider, _ = ask_for_api_key(require_default_model=True)
-            from ..config import set_config_value
+            from ..config import save_default_model
             from ..llm.models import get_model
 
             selected_model = get_model(provider).model
             if not selected_model.startswith(f"{provider}/"):
                 selected_model = f"{provider}/{selected_model}"
-            set_config_value("models.default", selected_model)
+            save_default_model(selected_model)
     except (KeyboardInterrupt, click.Abort):
         click.echo("\nProvider repair cancelled.")
         return exit_code

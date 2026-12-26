@@ -14,7 +14,13 @@ from rich.syntax import Syntax
 from rich.table import Table
 from rich.text import Text
 
-from ..config import config_path, get_config, save_provider_config, set_config_value
+from ..config import (
+    config_path,
+    get_config,
+    save_default_model,
+    save_provider_config,
+    set_config_value,
+)
 from ..config.models import ProviderConfig
 from ..config.user import get_user_config_paths
 from ..llm import get_model_from_api_key, list_available_providers
@@ -749,7 +755,7 @@ def _setup_openai_subscription() -> tuple[str, str]:
         raise RuntimeError("ChatGPT sign-in did not finish") from e
     provider = "openai-subscription"
     model = f"{provider}/{get_recommended_model('openai-subscription')}"
-    set_config_value("models.default", model)
+    save_default_model(model)
     console.print(f"[green]✅ ChatGPT subscription connected ({model})[/green]")
     return provider, "oauth"
 
@@ -771,7 +777,7 @@ def _setup_grok_subscription() -> tuple[str, str]:
     oauth_authenticate()
     provider = "grok-subscription"
     model = f"{provider}/{get_recommended_model('grok-subscription')}"
-    set_config_value("models.default", model)
+    save_default_model(model)
     console.print(f"[green]✅ Grok subscription connected ({model})[/green]")
     return provider, "oauth"
 
@@ -800,7 +806,7 @@ def _setup_openrouter_oauth() -> tuple[str, str]:  # pragma: no cover
     set_config_value("env.OPENROUTER_API_KEY", api_key, local=True)
     provider = "openrouter"
     model = f"{provider}/{get_recommended_model('openrouter')}"
-    set_config_value("models.default", model)
+    save_default_model(model)
     console.print(f"[green]✅ OpenRouter connected ({model})[/green]")
     return provider, api_key
 
@@ -817,7 +823,7 @@ def _setup_gptme_ai() -> tuple[str, str]:  # pragma: no cover
     device_flow_authenticate(server_url=DEFAULT_SERVICE_URL)
     provider = "gptme"
     model = f"{provider}/{get_recommended_model('gptme')}"
-    set_config_value("models.default", model)
+    save_default_model(model)
     console.print(f"[green]✅ gptme.ai connected ({model})[/green]")
     return provider, "device-flow"
 
