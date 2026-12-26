@@ -524,3 +524,18 @@ def test_a_code_that_expires_while_the_lock_is_awaited_is_refused(
 
     monkeypatch.setattr(devices, "_acquire", slow_lock)
     assert devices.redeem_pairing_code(code) is None
+
+
+def test_a_device_still_authenticates_when_last_seen_cannot_be_written(
+    data_dir, monkeypatch
+):
+    code, _ = devices.create_pairing_code()
+    device_id, _key = devices.redeem_pairing_code(code) or ("", "")
+    now = devices.time.time()
+    monkeypatch.setattr(devices.time, "time", lambda: now + 3600)  # a write is due
+
+    def refused(handle):
+        raise OSError("locked")
+
+    monkeypatch.setattr(devices, "_acquire", refused)
+    devices.touch_device(device_id)  # does not raise

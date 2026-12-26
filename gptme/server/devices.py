@@ -323,14 +323,19 @@ def touch_device(device_id: str) -> None:
             break
     else:
         return
-    with _locked():
-        data = _load()
-        for device in data["devices"]:
-            if device["id"] == device_id and not device["removed_at"]:
-                if now - device["last_seen"] >= _LAST_SEEN_INTERVAL:
-                    device["last_seen"] = now
-                    _save(data)
-                return
+    try:
+        with _locked():
+            data = _load()
+            for device in data["devices"]:
+                if device["id"] == device_id and not device["removed_at"]:
+                    if now - device["last_seen"] >= _LAST_SEEN_INTERVAL:
+                        device["last_seen"] = now
+                        _save(data)
+                    return
+    except (
+        OSError
+    ) as e:  # only a timestamp: a storage fault must not lock the device out
+        logger.warning(f"Could not record that device {device_id} was seen: {e}")
 
 
 def list_devices() -> list[dict[str, Any]]:
