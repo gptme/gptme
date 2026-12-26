@@ -38,7 +38,8 @@ def _start(directory: Path, caplog: pytest.LogCaptureFixture) -> tuple[str, str]
     return prompt, caplog.text
 
 
-def test_subfolder_says_what_is_not_loaded(repo, caplog):
+def test_subfolder_says_what_is_not_loaded(repo, caplog, monkeypatch):
+    monkeypatch.setattr(templates.platform, "system", lambda: "Linux")
     prompt, log = _start(repo / "invoices", caplog)
     assert "a small bakery" in prompt
     assert "Using project configuration" not in log
@@ -47,6 +48,14 @@ def test_subfolder_says_what_is_not_loaded(repo, caplog):
 
     # Once per folder, not on every prompt
     assert "subfolder of" not in _start(repo / "invoices", caplog)[1]
+
+
+def test_command_is_quoted_for_windows(repo, caplog, monkeypatch):
+    """cmd.exe takes single quotes as part of the path."""
+    monkeypatch.setattr(templates.platform, "system", lambda: "Windows")
+    with workspace_scope(repo / "invoices"), caplog.at_level(logging.INFO):
+        templates._get_prompt_config(repo)
+    assert f'gptme -w "{repo}"' in caplog.text
 
 
 def test_project_root_is_announced_as_before(repo, caplog):

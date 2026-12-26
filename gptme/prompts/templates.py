@@ -1,6 +1,7 @@
 import logging
 import platform
 import shlex
+import subprocess
 from collections.abc import Generator
 from pathlib import Path
 from xml.sax.saxutils import escape as xml_escape
@@ -451,11 +452,15 @@ def _get_prompt_config(projectdir: Path | None) -> ProjectConfig | None:
     config = get_project_config(projectdir, quiet=True)
     if config is not None and workspace not in _subfolder_logged:
         _subfolder_logged.add(workspace)
+        path = str(projectdir)
+        # cmd.exe does not know single quotes
+        windows = platform.system() == "Windows"
+        quoted = subprocess.list2cmdline([path]) if windows else shlex.quote(path)
         logger.info(
             "The workspace is a subfolder of %s: the lessons, skills and most "
             "gptme.toml settings there are not loaded. To load them: gptme -w %s",
             path_with_tilde(projectdir),
-            shlex.quote(str(projectdir)),
+            quoted,
         )
     return config
 
