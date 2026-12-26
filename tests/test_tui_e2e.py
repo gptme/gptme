@@ -72,7 +72,13 @@ async def wait_for(pilot, condition, timeout=GENERATION_TIMEOUT, what="condition
         await pilot.pause()
         if condition():
             return
-    raise AssertionError(f"Timed out waiting for {what}")
+    app = pilot.app
+    shown = [str(getattr(w, "content", w)) for w in app.query(SystemMessage)][-3:]
+    log = [f"{m.role}: {m.content[:200]}" for m in app.manager.log[-3:]]
+    raise AssertionError(
+        f"Timed out waiting for {what}; state={app.state!r}, "
+        f"generating={app.generating}, shown={shown}, log={log}"
+    )
 
 
 @pytest.mark.asyncio
@@ -131,6 +137,9 @@ async def test_e2e_tool_confirm_execute(mock_app, tmp_path):
 @pytest.mark.slow
 @pytest.mark.asyncio
 async def test_ctrl_c_stops_shell_slash_command(mock_app, tmp_path):
+    # Its hooks stay registered after any earlier test that loaded it; load it
+    # here, so that the sleep below meets the watch tool's guard in any order.
+    init_tools(["shell", "watch"])
     mock_app.auto_confirm = True
     started = tmp_path / "slash-started"
     late = tmp_path / "slash-late"
