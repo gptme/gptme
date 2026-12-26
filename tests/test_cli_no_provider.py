@@ -77,6 +77,59 @@ def test_log_fatal_error_verbose_keeps_the_traceback(caplog):
     assert caplog.records[1].exc_info is not None
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal")
+@pytest.mark.parametrize(
+    ("piped", "args", "expected"),
+    [
+        (b"hi\n", [], "gptme-onboard"),
+        (b"", [], "gptme-onboard"),
+        (b"hi\n", ["-m", "gptme/claude-sonnet-4-6"], "gptme-auth"),
+    ],
+)
+def test_piped_prompt_in_a_terminal_prints_setup_steps(
+    tmp_path: Path, piped: bytes, args: list[str], expected: str
+):
+    """``echo hi | gptme``: the output is a terminal, but nobody can answer."""
+    import pty
+
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {k: os.environ[k] for k in ("PATH", "PYTHONPATH") if k in os.environ}
+    env |= {"HOME": str(home), "TERM": "xterm", "COLUMNS": "200"}
+    terminal, child_end = pty.openpty()
+    with subprocess.Popen(
+        [sys.executable, "-m", "gptme", *args],
+        cwd=tmp_path,
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=child_end,
+        stderr=child_end,
+    ) as proc:
+        os.close(child_end)
+        assert proc.stdin
+        proc.stdin.write(piped)
+        proc.stdin.close()
+        chunks = []
+        try:
+            while chunk := os.read(terminal, 4096):
+                chunks.append(chunk)
+        except OSError:  # Linux reports the closed terminal as EIO
+            pass
+        finally:
+            os.close(terminal)
+        returncode = proc.wait(timeout=120)
+    output = b"".join(chunks).decode("utf-8", errors="replace")
+
+    assert returncode == 1, output
+    assert expected in output, output
+    assert "not readable" not in output
+    assert "How would you like to connect?" not in output
+    assert "Start device-flow login now?" not in output
+    if not args:
+        assert "Fatal error occurred" not in output
+    assert "resume with" not in output
+
+
 def test_log_fatal_error_names_the_last_gptme_frame(caplog):
     import gptme
     from gptme.cli.fatal_error import _log_fatal_error

@@ -1,6 +1,7 @@
 import atexit
 import logging
 import os
+import sys
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -191,11 +192,23 @@ class NoProviderError(ValueError):
     """No model was requested and no provider is set up to pick one from."""
 
 
+def _can_read_answers() -> bool:
+    """Whether a question asked here can read what the user types.
+
+    After reading a piped prompt, the CLI replaces ``sys.stdin`` with
+    ``sys.stdout``: a terminal, but one that can only be written to.
+    """
+    stdin = sys.stdin
+    return stdin is not None and stdin.isatty() and stdin.readable()
+
+
 def init_model(
     model: str | None = None,
     interactive: bool = False,
 ):
     config = get_config()
+    # Without a readable terminal nobody can answer the setup or sign-in question.
+    interactive = interactive and _can_read_answers()
 
     # Save original input for provenance tracking before precedence resolution.
     _requested_model = model
