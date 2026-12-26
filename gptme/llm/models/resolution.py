@@ -176,7 +176,8 @@ def _find_subscription_properties(model_name: str) -> "_ModelDictMeta | None":
     props = MODELS[subscription].get(model_name) or _find_base_model_properties(
         subscription, model_name
     )
-    if not props:
+    # Without a price (Codex Spark) it is for the login only, and would count as free.
+    if not props or not props.get("price_input"):
         return None
     return {
         **props,

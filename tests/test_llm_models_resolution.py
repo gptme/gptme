@@ -1200,8 +1200,16 @@ def test_openai_models_that_still_work_have_their_own_limits(
     assert (model.context, model.price_input) == (context, price_input)
     assert model.pricing_type == "per_token"
     assert model.supports_responses_api
-    # Whatever the ChatGPT list says about it; OpenAI switches off only this one.
+    # The ChatGPT list's own retirements don't count for the API.
     assert model.deprecated == (name == "gpt-5.4-nano")
+
+
+@pytest.mark.parametrize("prefix", ["openai", "requesty/openai"])
+def test_model_without_an_api_price_does_not_count_as_free(prefix):
+    """Codex Spark is in our ChatGPT list only, where nothing is paid per token."""
+    model = get_model(f"{prefix}/gpt-5.3-codex-spark")
+    assert model.price_input > 0
+    assert model.price_output > 0
 
 
 @pytest.mark.parametrize("name", ["gpt-5.4", "gpt-5.2", "gpt-5.1", "gpt-5.3-codex"])
