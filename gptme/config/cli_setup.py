@@ -240,10 +240,14 @@ def _resolve_relative_allowlist(
             if interactive
             else []
         )
+        # Non-interactive runs append ``complete`` after resolving, so it is
+        # excludable there even though it is no default tool.
         non_default = [
             t
             for t in names
-            if t not in default_tools + interactive_tools and t not in TOOL_PRESETS
+            if t not in default_tools + interactive_tools
+            and t not in TOOL_PRESETS
+            and not (t == "complete" and not interactive)
         ]
         # Unknown exclusions warn like --tools does. Validating them here
         # would force a plugin-discovery pass during config setup, which
@@ -273,6 +277,13 @@ def _resolve_relative_allowlist(
 def _add_noninteractive_complete(tools: list[str]) -> list[str]:
     """Append ``complete`` if missing, without mutating ``tools``."""
     return tools if "complete" in tools else [*tools, "complete"]
+
+
+def _excludes_complete(spec: str | None) -> bool:
+    """Whether a ``-...`` spec names ``complete``, so no mode may add it back."""
+    if not spec or not spec.startswith("-"):
+        return False
+    return "complete" in {tool.strip() for tool in spec[1:].split(",")}
 
 
 def tools_from_setting(
@@ -312,7 +323,7 @@ def tools_from_setting(
         expand_tool_allowlist_presets(names)  # rejects a preset mixed with tools
     except ValueError as e:
         raise ToolSettingError(f"Invalid TOOL_ALLOWLIST {value!r}: {e}") from e
-    if has_mode and interactive is False:
+    if has_mode and interactive is False and not _excludes_complete(spec):
         names = _add_noninteractive_complete(names)
     return names
 
@@ -622,7 +633,9 @@ def setup_config_from_cli(
     # incorrectly disable ACP delegation). Only an explicit boundary is extended.
     if not interactive and not tool_preset_selected and config.chat.tools is not None:
         # Copy rather than mutate saved lists; preserve hint/glob filters.
-        tools = _add_noninteractive_complete(list(config.chat.tools))
+        tools = list(config.chat.tools)
+        if not _excludes_complete(allowlist_spec):
+            tools = _add_noninteractive_complete(tools)
         # Only remove a default we actually recorded adding. Saved lists with
         # no provenance predate this feature and remain explicit boundaries.
         if config.chat.implicit_watch:

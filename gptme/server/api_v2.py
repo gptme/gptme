@@ -63,6 +63,7 @@ from gptme.llm.models import (
     set_default_model,
 )
 from gptme.llm.models.types import is_custom_provider
+from gptme.llm.oauth_signin import raise_if_cancelled
 from gptme.llm.validate import (
     ApiKeyValidationStatus,
     validate_api_key_status,
@@ -124,6 +125,7 @@ from .api_v2_agents import agents_api
 from .api_v2_common import (
     _MCP_SECRET_KEY_RE,
     _REDACT_SENTINEL,
+    ConfigChangedEvent,
     MessageAddedEvent,
     _abs_to_rel_workspace,
     _conversation_config_response,
@@ -2924,6 +2926,9 @@ class _ConversationCreate(NamedTuple):
     # The request asked for the default "@log" workspace, which is resolved
     # under the conversation lock (see _create_conversation).
     workspace_is_log: bool = False
+    # Tools for a request that names none, resolved here: an invalid
+    # TOOL_ALLOWLIST is a 400 and must not allocate the lock either.
+    default_tools: list[str] | None = None
 
 
 def _parse_conversation_create(
@@ -3109,12 +3114,20 @@ def _parse_conversation_create(
             if isinstance(checked, tuple):
                 return checked
 
+    default_tools = None
+    if _tools_unset(request_config.tools):
+        try:
+            default_tools = _default_conversation_tools()
+        except ValueError as exc:  # an invalid TOOL_ALLOWLIST
+            return flask.jsonify({"error": str(exc)}), 400
+
     return _ConversationCreate(
         request_config,
         auto_confirm,
         validated_msgs,
         prompt,
         workspace_is_log=config_raw_workspace_is_log,
+        default_tools=default_tools,
     )
 
 
@@ -3123,7 +3136,7 @@ def _create_conversation(
 ) -> flask.Response | tuple[flask.Response, int]:
     """Create a conversation; the caller holds its conversation lock."""
     logdir = get_logs_dir() / conversation_id
-    request_config, auto_confirm, validated_msgs, prompt, workspace_is_log = req
+    request_config, auto_confirm, validated_msgs, prompt, workspace_is_log = req[:5]
 
     # Create the log directory atomically to avoid TOCTOU race
     try:
@@ -3150,7 +3163,11 @@ def _create_conversation(
             # Default tools before building the prompt so it only advertises tools the
             # conversation will actually have.
             if _tools_unset(chat_config.tools):
-                chat_config.tools = _default_conversation_tools()
+                chat_config.tools = (
+                    req.default_tools
+                    if req.default_tools is not None
+                    else _default_conversation_tools()
+                )
         # InvalidConfigError from the workspace gptme.toml, or an invalid TOOL_ALLOWLIST
         except ValueError as exc:
             shutil.rmtree(logdir, ignore_errors=True)
@@ -3258,45 +3275,51 @@ def _create_conversation(
 # The `client_id`s of the last messages saved, with the time each was saved at, so
 # that one sent again because its answer got lost or came late isn't saved twice.
 # Oldest first. A message since deleted or cut away no longer counts as saved. A
-# command leaves no message in the log, so its id has no time and always counts.
-_saved_client_ids: dict[tuple[str, str, str], datetime | None] = {}
+# command leaves no message in the log, so its id has no time and always counts. Once
+# it has run, its answer is kept instead: it says whether the model has to reply.
+_saved_client_ids: dict[tuple[str, str, str], datetime | dict | None] = {}
 _saved_client_ids_lock = threading.Lock()
 
 
 def _remember_client_id(
-    conversation_id: str, client_id: str | None, branch: str, msg: Message | None
+    conversation_id: str,
+    client_id: str | None,
+    branch: str,
+    saved: datetime | dict | None,
 ) -> None:
     if client_id is None:
         return
     with _saved_client_ids_lock:
-        _saved_client_ids[conversation_id, branch, client_id] = (
-            msg.timestamp if msg else None
-        )
+        _saved_client_ids[conversation_id, branch, client_id] = saved
         if len(_saved_client_ids) > 1000:
             del _saved_client_ids[next(iter(_saved_client_ids))]
 
 
-def _client_id_still_saved(
+def _answer_if_still_saved(
     logdir: Path, conversation_id: str, client_id: str, branch: str
-) -> bool:
-    """Whether the message sent with this id is still in the conversation."""
+) -> dict | None:
+    """The answer for a message that is sent again; None if it isn't saved (any more)."""
     key = (conversation_id, branch, client_id)
     with _saved_client_ids_lock:
         if key not in _saved_client_ids:
-            return False
+            return None
         saved_at = _saved_client_ids[key]
+    if isinstance(saved_at, dict):
+        return saved_at
     if saved_at is None:
-        return True
+        # Its answer says whether a reply is due, so don't guess: a Retry gets it.
+        return {"error": "This command is still running"}
     try:
         log = LogManager.load(logdir, branch=branch)
     except Exception:
         # Let the normal path report what is wrong with the conversation.
-        return False
-    if any(m.timestamp == saved_at for m in log.log.messages):
-        return True
+        return None
+    # The full history: compaction hides a message without deleting it.
+    if any(m.timestamp == saved_at for m in log.full_log.messages):
+        return {"status": "ok"}
     with _saved_client_ids_lock:
         _saved_client_ids.pop(key, None)
-    return False
+    return None
 
 
 @v2_api.route("/api/v2/conversations/<string:conversation_id>", methods=["POST"])
@@ -3392,10 +3415,10 @@ def api_conversation_post(conversation_id: str):
                 404,
             )
 
-        if client_id and _client_id_still_saved(
-            logdir, conversation_id, client_id, branch
+        if client_id and (
+            answer := _answer_if_still_saved(logdir, conversation_id, client_id, branch)
         ):
-            return flask.jsonify({"status": "ok"})
+            return flask.jsonify(answer), 409 if "error" in answer else 200
 
         # Current-epoch tools only: the WebUI posts the next message before
         # /step, so a tool revoked by /interrupt must not block it.
@@ -3493,7 +3516,7 @@ def api_conversation_post(conversation_id: str):
 
             append_steer_prompts(logdir, _append_steered, branch=log.current_branch)
             msg = log.append(msg)
-            _remember_client_id(conversation_id, client_id, branch, msg)
+            _remember_client_id(conversation_id, client_id, branch, msg.timestamp)
 
             # Notify all sessions that a new message was added
             SessionManager.add_event(
@@ -3512,6 +3535,11 @@ def api_conversation_post(conversation_id: str):
     from ..util.cost_tracker import CostTracker, session_id_for_logdir  # fmt: skip
 
     responses: list[Message] = []
+    # What a Retry hears if this ends below without an answer: it may have run.
+    answer = {
+        "error": "This command failed on the server. To run it again, send it again as a new message."
+    }
+    running = False
     try:
         CostTracker.ensure_session(session_id_for_logdir(log.logdir))
         if tool_allowlist is None:
@@ -3524,6 +3552,7 @@ def api_conversation_post(conversation_id: str):
                 return error
         msg = log.append(msg)
         _remember_client_id(conversation_id, client_id, branch, None)
+        running = True
         _len_after_cmd_append = len(log.log.messages)
 
         def _emit(m: Message) -> None:
@@ -3588,24 +3617,25 @@ def api_conversation_post(conversation_id: str):
             )
         from ..chat import _should_prompt_for_input  # fmt: skip
 
-        return flask.jsonify(
-            {
-                "status": "ok",
-                "command": True,
-                "responses": len(responses),
-                # Clients call /step only if the command left something for the
-                # model to answer. The terminal's decision is not enough alone:
-                # /commit and /pre-commit remove their own line, so their work
-                # may be in a log with no user message left.
-                "awaiting_reply": not _should_prompt_for_input(log.log)
-                or bool(
-                    responses
-                    and responses[-1].role == "system"
-                    and not (responses[-1].metadata or {}).get("command_output")
-                ),
-            }
-        )
+        answer = {
+            "status": "ok",
+            "command": True,
+            "responses": len(responses),
+            # Clients call /step only if the command left something for the
+            # model to answer. The terminal's decision is not enough alone:
+            # /commit and /pre-commit remove their own line, so their work
+            # may be in a log with no user message left.
+            "awaiting_reply": not _should_prompt_for_input(log.log)
+            or bool(
+                responses
+                and responses[-1].role == "system"
+                and not (responses[-1].metadata or {}).get("command_output")
+            ),
+        }
+        return flask.jsonify(answer)
     finally:
+        if running:
+            _remember_client_id(conversation_id, client_id, branch, answer)
         command_log_lock.close()
         SessionManager.finish_command(conversation_id)
 
@@ -4855,7 +4885,8 @@ def api_conversation_config_patch(conversation_id: str):
         # chat_patch dict by inferring workspace from the existing logdir/workspace
         # path when workspace is absent (adding it as a side effect via the
         # `elif _logdir and (_logdir / "workspace").exists()` branch).
-        workspace_in_patch = isinstance(chat_patch, dict) and "workspace" in chat_patch
+        changed_fields = sorted(chat_patch) if isinstance(chat_patch, dict) else []
+        workspace_in_patch = "workspace" in changed_fields
         agent_in_patch = isinstance(chat_patch, dict) and "agent" in chat_patch
         # load_or_create treats None or a default value as "not supplied", so a
         # settings form clearing a field (null = model default) or re-enabling
@@ -5058,12 +5089,21 @@ def api_conversation_config_patch(conversation_id: str):
         manager.write()
 
         _invalidate_conversations_cache()
+        config_response = _conversation_config_response(chat_config, conversation_id)
         response_payload = {
             "status": "ok",
             "message": "Chat config updated",
-            "config": _conversation_config_response(chat_config, conversation_id),
+            "config": config_response,
             "tools": [t.name for t in tools],
         }
+        # Other tabs and devices with this conversation open keep the old name
+        # and settings until they hear about the change.
+        changed_event: ConfigChangedEvent = {
+            "type": "config_changed",
+            "config": config_response,
+            "changed_fields": changed_fields,
+        }
+        SessionManager.add_event(conversation_id, changed_event)
 
     # Re-enabling watch_autowake or setting a model on an idle conversation
     # should deliver events that were deferred under the previous config.
@@ -5545,6 +5585,25 @@ def _pending_subscription_task(provider: str) -> dict | None:
     return None
 
 
+# How long a cancel waits for credentials that are being stored.
+_SUBSCRIPTION_COMMIT_WAIT_S = 10.0
+
+
+def _new_subscription_task(task_id: str, provider: str) -> dict:
+    return {
+        "task_id": task_id,
+        "status": "pending",
+        "provider": provider,
+        "model": None,
+        "error": None,
+        "oauth_url": None,
+        "created_at": time.monotonic(),
+        "cancel": threading.Event(),  # set by DELETE
+        "finished": threading.Event(),  # set when the worker is gone
+        "committing": False,  # credentials are being stored: too late to cancel
+    }
+
+
 def _reuse_or_create_subscription_task(provider: str) -> tuple[str, bool]:
     """Return `(task_id, created)` for one in-flight flow per provider.
 
@@ -5559,15 +5618,7 @@ def _reuse_or_create_subscription_task(provider: str) -> tuple[str, bool]:
         if existing is not None:
             return str(existing["task_id"]), False
         task_id = _secrets.token_urlsafe(16)
-        _subscription_tasks[task_id] = {
-            "task_id": task_id,
-            "status": "pending",
-            "provider": provider,
-            "model": None,
-            "error": None,
-            "oauth_url": None,
-            "created_at": time.monotonic(),
-        }
+        _subscription_tasks[task_id] = _new_subscription_task(task_id, provider)
         return task_id, True
 
 
@@ -5613,12 +5664,38 @@ def _is_headless_server() -> bool:
     return is_headless()
 
 
-def _run_subscription_oauth(task_id: str, provider: str, app: flask.Flask) -> None:
-    """Background thread: run OAuth flow, update task state on completion."""
+def _wait_for_cancelled_flows(
+    provider: str, cancel: threading.Event, deadline: float
+) -> None:
+    """Wait until cancelled sign-ins of this provider have released the callback port."""
     with _subscription_tasks_lock:
-        created_at = (_subscription_tasks.get(task_id) or {}).get(
-            "created_at", time.monotonic()
+        leaving = [
+            other["finished"]
+            for other in _subscription_tasks.values()
+            if other["provider"] == provider
+            and other["status"] == "cancelled"
+            and "finished" in other
+        ]
+    for finished in leaving:
+        while not finished.wait(0.1):
+            if cancel.is_set() or time.monotonic() >= deadline:
+                return
+
+
+def _run_subscription_oauth(task_id: str, provider: str, app: flask.Flask) -> None:
+    """Background thread: run OAuth flow, update task state on completion.
+
+    The providers hand over how to store the credentials instead of storing
+    them, so that this thread and a cancel can agree on who came first:
+    ``committing`` is set, or the task is cancelled, under the same lock.
+    """
+    with _subscription_tasks_lock:
+        task = _subscription_tasks.setdefault(
+            task_id, _new_subscription_task(task_id, provider)
         )
+        created_at = float(task["created_at"])
+        cancel: threading.Event = task.setdefault("cancel", threading.Event())
+        finished: threading.Event = task.setdefault("finished", threading.Event())
 
     def _on_url_ready(url: str) -> bool:
         """Store the OAuth URL; return False to skip opening a local browser.
@@ -5628,9 +5705,8 @@ def _run_subscription_oauth(task_id: str, provider: str, app: flask.Flask) -> No
         listener. Raising here would drop the verifier and the listener.
         """
         with _subscription_tasks_lock:
-            task = _subscription_tasks.get(task_id)
-            if task is not None:
-                task["oauth_url"] = url
+            raise_if_cancelled(cancel)
+            task["oauth_url"] = url
         if _is_headless_server():
             logger.info(
                 "Headless server: skipping browser open; OAuth URL stored for client"
@@ -5641,58 +5717,78 @@ def _run_subscription_oauth(task_id: str, provider: str, app: flask.Flask) -> No
     # Cap the OAuth wait so the thread stops before the task would be pruned.
     remaining = created_at + _SUBSCRIPTION_TASK_TTL_S - time.monotonic()
     oauth_timeout = max(_OAUTH_TIMEOUT_FLOOR_S, remaining - _OAUTH_RESULT_GRACE_S)
+    saves: list[Callable[[], object]] = []
     try:
+        # A token exchange that is under way ends after 30 seconds at the latest.
+        _wait_for_cancelled_flows(provider, cancel, time.monotonic() + 35)
+        raise_if_cancelled(cancel)
         if provider == "openai-subscription":
             from ..llm.llm_openai_subscription import oauth_authenticate
 
-            oauth_authenticate(timeout=oauth_timeout, on_url_ready=_on_url_ready)
+            oauth_authenticate(
+                timeout=oauth_timeout,
+                on_url_ready=_on_url_ready,
+                cancel=cancel,
+                defer_save=saves.append,
+            )
         elif provider == "grok-subscription":
             from ..llm.llm_grok_subscription import (
                 oauth_authenticate as grok_oauth_authenticate,
             )
 
-            grok_oauth_authenticate(timeout=oauth_timeout, on_url_ready=_on_url_ready)
+            grok_oauth_authenticate(
+                timeout=oauth_timeout,
+                on_url_ready=_on_url_ready,
+                cancel=cancel,
+                defer_save=saves.append,
+            )
         elif provider == "openrouter":
             from ..llm.llm_openrouter_subscription import oauth_get_api_key
 
             api_key = oauth_get_api_key(
-                timeout=oauth_timeout, on_url_ready=_on_url_ready
+                timeout=oauth_timeout, on_url_ready=_on_url_ready, cancel=cancel
             )
-            # Persist and apply immediately so the running server picks it up.
-            env_var = "OPENROUTER_API_KEY"
-            set_config_value(f"env.{env_var}", api_key, reload=False, local=True)
-            os.environ[env_var] = api_key
+
+            def _save_openrouter_key() -> None:
+                # Persist and apply immediately so the running server picks it up.
+                env_var = "OPENROUTER_API_KEY"
+                set_config_value(f"env.{env_var}", api_key, reload=False, local=True)
+                os.environ[env_var] = api_key
+
+            saves.append(_save_openrouter_key)
         else:
             raise ValueError(f"Unknown subscription provider: {provider}")
 
-        model = _SUBSCRIPTION_DEFAULT_MODELS.get(provider)
-        _persist_subscription_default_model(provider, app)
         with _subscription_tasks_lock:
-            _subscription_tasks[task_id] = {
-                "task_id": task_id,
-                "status": "connected",
-                "provider": provider,
-                "model": model,
-                "error": None,
-                # Fresh TTL so the client can retrieve the result after a long wait.
-                "created_at": time.monotonic(),
-            }
+            raise_if_cancelled(cancel)
+            task["committing"] = True
+        for save in saves:
+            save()
+        _persist_subscription_default_model(provider, app)
+        result: dict[str, object] = {
+            "status": "connected",
+            "model": _SUBSCRIPTION_DEFAULT_MODELS.get(provider),
+            "oauth_url": None,
+        }
         logger.info("Subscription OAuth completed for provider %s", provider)
     except Exception as exc:
-        logger.warning("Subscription OAuth failed for %s: %s", provider, exc)
+        if cancel.is_set():
+            logger.info("Subscription OAuth cancelled for provider %s", provider)
+        else:
+            logger.warning("Subscription OAuth failed for %s: %s", provider, exc)
+        # Storing may be what failed, so this is no longer a sign-in going through.
+        result = {"status": "error", "error": str(exc), "committing": False}
+
+    try:
         with _subscription_tasks_lock:
-            existing_oauth_url = (_subscription_tasks.get(task_id) or {}).get(
-                "oauth_url"
-            )
-            _subscription_tasks[task_id] = {
-                "task_id": task_id,
-                "status": "error",
-                "provider": provider,
-                "model": None,
-                "error": str(exc),
-                "oauth_url": existing_oauth_url,
-                "created_at": time.monotonic(),
-            }
+            if not cancel.is_set():
+                # Fresh TTL so the client can retrieve the result after a long wait.
+                task.update(result, created_at=time.monotonic())
+                _subscription_tasks[task_id] = task
+    finally:
+        # After the result is stored: a cancel that waited for the storing to end
+        # must find the outcome, not a task that is still ``committing``.
+        finished.set()
 
 
 @v2_api.route("/api/v2/user/subscription-connect", methods=["POST"])
@@ -5754,7 +5850,7 @@ def api_subscription_connect():
     description=(
         "Returns the current status of a subscription OAuth task started via "
         "POST /api/v2/user/subscription-connect. "
-        "Poll until status is 'connected' or 'error'."
+        "Poll until status is 'connected', 'error' or 'cancelled'."
     ),
     responses={
         200: SubscriptionConnectStatusResponse,
@@ -5771,6 +5867,56 @@ def api_subscription_connect_status(task_id: str):
     if payload is None:
         return flask.jsonify({"error": "Unknown task ID"}), 404
     return flask.jsonify(payload)
+
+
+@v2_api.route("/api/v2/user/subscription-connect/<task_id>", methods=["DELETE"])
+@require_auth
+@api_doc(
+    summary="Cancel a subscription OAuth task",
+    description=(
+        "Stops a pending sign-in. After a 200 with status 'cancelled' no "
+        "credentials and no default model are stored, even if the user finishes "
+        "the sign-in in the browser. Returns 409 when the sign-in has already "
+        "gone through. Cancelling twice is fine."
+    ),
+    responses={
+        200: SubscriptionConnectStatusResponse,
+        404: ErrorResponse,
+        409: ErrorResponse,
+        503: ErrorResponse,
+    },
+    tags=["user"],
+)
+def api_subscription_connect_cancel(task_id: str):
+    """Cancel a pending subscription OAuth task."""
+    deadline = time.monotonic() + _SUBSCRIPTION_COMMIT_WAIT_S
+    while True:
+        with _subscription_tasks_lock:
+            _prune_subscription_tasks()
+            task = _subscription_tasks.get(task_id)
+            if task is None:
+                return flask.jsonify({"error": "Unknown task ID"}), 404
+            if task["status"] == "connected":
+                return flask.jsonify(
+                    {"error": "The sign-in has already gone through"}
+                ), 409
+            if not (task["status"] == "pending" and task.get("committing")):
+                # The decision is made under the lock that ``committing`` is set under.
+                if task["status"] == "pending":
+                    task.update(
+                        status="cancelled", oauth_url=None, created_at=time.monotonic()
+                    )
+                    task["cancel"].set()
+                return flask.jsonify(_public_subscription_task(task))
+            finished = task["finished"]
+            # Read under the lock: a worker that is gone without storing a result
+            # must not spin this loop, one that stores it from here on is asked again.
+            gone = finished.is_set()
+        # Storing can still fail: answer once it is known whether it went through.
+        if gone or not finished.wait(max(0.0, deadline - time.monotonic())):
+            return flask.jsonify(
+                {"error": "The credentials are still being stored, try again"}
+            ), 503
 
 
 @v2_api.route("/api/v2/user/favorites", methods=["POST"])

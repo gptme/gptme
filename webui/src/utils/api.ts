@@ -1640,9 +1640,17 @@ export class ApiClient {
       ) {
         // Chrome is not blocking, so either nothing answers or it is CORS.
         if (await isAnswering(url)) {
+          // A no-cors answer is opaque: a proxy's 502 for a stopped server, a
+          // network login page or another program on the port look the same
+          // as gptme-server without --cors-origin, so name them all.
+          const origin = window.location.origin;
           reason = 'cors';
           blocker = 'cross_origin';
-          message = `The server does not allow requests from ${window.location.origin}. Restart it with --cors-origin='${window.location.origin}'.`;
+          message =
+            `Something answers at ${this.baseUrl}, but it does not allow requests from ${origin}. ` +
+            `If that is gptme-server, restart it with --cors-origin='${origin}'. ` +
+            'If it is a proxy, a network login page or another program, check that gptme-server ' +
+            'is running and reachable there.';
         } else {
           reason = 'network';
           message = url.startsWith('https:')
@@ -1710,6 +1718,7 @@ export class ApiClient {
       onInterrupted: (message?: Message) => void;
       onError: (error: string) => void;
       onConfigChanged?: (config: ChatConfig, changedFields: string[]) => void;
+      onConversationDeleted?: () => void;
       onConnected?: () => void;
       onConnectionState?: (state: EventStreamConnectionState) => void;
       onToolState?: (state: {
@@ -2148,6 +2157,12 @@ export class ApiClient {
             }
             break;
 
+          case 'conversation_deleted':
+            // Nothing is left to reconnect to.
+            this.closeEventStream(conversationId);
+            if (!this.deletedHere.has(conversationId)) callbacks.onConversationDeleted?.();
+            break;
+
           case 'watch_event': {
             console.log(`[ApiClient] Watch event:`, data);
             const watch = data as {
@@ -2284,6 +2299,9 @@ export class ApiClient {
     this.deadStreamRetries.set(conversationId, { attempt: 1 });
     this.installWakeListeners();
   }
+
+  // Conversations this page deleted itself; their own echo needs no notice.
+  private deletedHere = new Set<string>();
 
   /** The app no longer wants events for this conversation. */
   closeEventStream(conversationId: string): void {
@@ -2706,6 +2724,11 @@ export class ApiClient {
     const lastAtStart = logAtStart[logAtStart.length - 1];
     const lengthAtStart = logAtStart.length;
     const pendingAtStart = logAtStart.filter((message) => message._status === 'pending');
+    // Only the rows before a prompt tell where the server has it. The last page alone may
+    // not reach back to them, and the prompt would then be kept behind that page for good.
+    const unconfirmed = logAtStart.some(
+      (message) => message._status !== 'sent' && message._retry?.persistence === 'unknown'
+    );
     const offsetAtStart = state.logOffset.peek();
     // The resync has its own cancellation, independent of `step()`: a stalled
     // history request would otherwise block every later reconnect (they wait
@@ -2721,7 +2744,7 @@ export class ApiClient {
     try {
       data = await this.getConversation(
         conversationId,
-        full ? undefined : { limit: RECONNECT_RESYNC_LIMIT },
+        full || unconfirmed ? undefined : { limit: RECONNECT_RESYNC_LIMIT },
         { detached: true, signal: abort.signal }
       );
     } catch (error) {
@@ -3581,13 +3604,20 @@ export class ApiClient {
       throw new ApiClientError('Not connected to API');
     }
 
-    await this.fetchJson<{ status: string }>(
-      `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}`,
-      {
-        method: 'DELETE',
-        signal: this.controller?.signal,
-      }
-    );
+    this.deletedHere.add(logfile);
+    try {
+      await this.fetchJson<{ status: string }>(
+        `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}`,
+        {
+          method: 'DELETE',
+          signal: this.controller?.signal,
+        }
+      );
+    } catch (error) {
+      // Refused: a later delete on another device is news again.
+      this.deletedHere.delete(logfile);
+      throw error;
+    }
   }
 
   async createAgent(agentData: CreateAgentRequest): Promise<CreateAgentResponse> {

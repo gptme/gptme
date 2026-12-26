@@ -67,6 +67,15 @@ class DocumentText:
     scanned: bool = False  # a PDF without text: see pdf_page_images()
 
 
+def attached_scan_note(path: Path, doc: DocumentText) -> str:
+    """What a tool says of a scanned PDF it attaches to its message.
+
+    Attaching makes ``embed_attached_file_content`` add the extracted text (and
+    the page pictures), so the message must not carry the text as well.
+    """
+    return f"{path.name} is a scanned PDF ({doc.summary}); its text follows as an attachment."
+
+
 def is_document(path: Path) -> bool:
     return path.suffix.lower() in DOCUMENT_SUFFIXES
 

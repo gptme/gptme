@@ -31,6 +31,7 @@ interface StreamCallbacks {
   onMessageAdded: (message: Message) => void;
   onInterrupted: (message?: Message) => void;
   onError: (error: string) => void;
+  onConversationDeleted: () => void;
 }
 
 // gptme/gptme#6800: live writers target data.log, i.e. whichever branch is
@@ -82,6 +83,17 @@ describe('live events while switching branches (gptme#6800)', () => {
     const events = client.subscribeToEvents.mock.calls[0][1] as StreamCallbacks;
     return { hook, events };
   };
+
+  it('says that another device deleted the conversation and keeps the text on screen', async () => {
+    const { events } = await render();
+    act(() => events.onMessageStart());
+    act(() => events.onConversationDeleted());
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'This conversation was deleted' })
+    );
+    expect(conv().isGenerating.get()).toBe(false);
+    expect(contents()).toContain(A.content);
+  });
 
   it('refuses to leave main mid-stream and keeps the whole reply in main', async () => {
     const { hook, events } = await render();

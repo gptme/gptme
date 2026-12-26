@@ -181,6 +181,32 @@ jest.mock('sonner', () => ({
   },
 }));
 
+describe('typing while the connection is renewed', () => {
+  it('keeps every letter and the focus, and sends only once connected', async () => {
+    const onSend = jest.fn().mockResolvedValue(undefined);
+    render(
+      <TooltipProvider>
+        <ChatInput conversationId="c1" onSend={onSend} autoFocus$={observable(false)} />
+      </TooltipProvider>
+    );
+    const box = screen.getByRole('textbox');
+    box.focus();
+    fireEvent.change(box, { target: { value: 'hel' } });
+    act(() => mockConnected$.set(false));
+    expect(box).toHaveFocus();
+    expect(box).not.toBeDisabled();
+    fireEvent.change(box, { target: { value: 'hello there' } });
+    expect(box).toHaveValue('hello there');
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(box).toHaveValue('hello there');
+
+    act(() => mockConnected$.set(true));
+    fireEvent.keyDown(box, { key: 'Enter' });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+  });
+});
+
 describe('ChatInput', () => {
   beforeEach(() => {
     mockUploadFiles.mockReset();

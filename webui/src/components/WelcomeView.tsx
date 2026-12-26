@@ -488,6 +488,14 @@ export const WelcomeView = () => {
       return `Chrome blocked this connection (Local Network Access). Click Allow if a permission prompt appeared, then retry. If no prompt appeared, try opening ${activeServerBaseUrl} directly in your browser first. If gptme-server is not running, start it first.`;
     }
     if (errorBucket === 'cors') {
+      // Something answered, but it may be a proxy in front of a stopped server.
+      if (
+        lastConnectionResult &&
+        !lastConnectionResult.ok &&
+        lastConnectionResult.blocker === 'cross_origin'
+      ) {
+        return lastConnectionResult.message;
+      }
       return `The server rejected cross-origin requests from ${window.location.origin}. Restart it with --cors-origin to allow this page.`;
     }
     if (errorBucket === 'timeout') {

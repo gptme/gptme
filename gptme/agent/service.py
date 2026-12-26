@@ -233,7 +233,6 @@ WantedBy=default.target
         if schedule:
             timer_content = f"""[Unit]
 Description=Timer for gptme agent: {name}
-Requires=gptme-agent-{name}.service
 
 [Timer]
 OnCalendar={schedule}
@@ -359,7 +358,7 @@ WantedBy=timers.target
         timer_result = self._run_systemctl(
             "show",
             f"gptme-agent-{name}.timer",
-            "--property=ActiveState,NextElapseUSecRealtime,LastTriggerUSecRealtime",
+            "--property=ActiveState,NextElapseUSecRealtime,LastTriggerUSec",
         )
         timer_props = {}
         if timer_result.returncode == 0:
@@ -381,7 +380,9 @@ WantedBy=timers.target
             running=running,
             enabled=enabled,
             pid=int(props.get("MainPID", 0)) or None,
-            last_run=timer_props.get("LastTriggerUSecRealtime"),
+            # Runs by hand count too; only the timer's time survives a reboot
+            last_run=props.get("ExecMainExitTimestamp")
+            or timer_props.get("LastTriggerUSec"),
             next_run=timer_props.get("NextElapseUSecRealtime"),
             exit_code=int(props.get("ExecMainStatus", 0)) or None,
         )

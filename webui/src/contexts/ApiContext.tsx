@@ -594,8 +594,9 @@ export function ApiProvider({
           // This toast must carry the two facts the user needs: which URL was
           // refused and which origin the server has to allow.
           toast.error(
-            // No server setting lifts a mixed-content block, so say what does.
-            lastResult.blocker === 'insecure_content'
+            // No server setting lifts a mixed-content block, so say what does; an
+            // answer refused by CORS may come from a proxy, not gptme-server.
+            lastResult.blocker
               ? lastResult.message
               : `Server blocked the connection (CORS) — check server config. Tried ${lastResult.url}. Allow requests from ${window.location.origin}.`
           );

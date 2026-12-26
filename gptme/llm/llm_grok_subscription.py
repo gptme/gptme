@@ -28,6 +28,7 @@ import json
 import logging
 import os
 import stat
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -38,6 +39,12 @@ import requests
 
 from ..credentials import get_credentials_dir
 from ..util.file_write import fsync_directory, write_private_text
+from .oauth_signin import (
+    CANCEL_POLL_S,
+    CANCEL_READ_TIMEOUT_S,
+    DeferSave,
+    raise_if_cancelled,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -339,6 +346,8 @@ def _refresh_access_token(
 def oauth_authenticate(
     timeout: float = 300.0,
     on_url_ready: Callable[[str], object] | None = None,
+    cancel: threading.Event | None = None,
+    defer_save: DeferSave | None = None,
 ) -> SubscriptionAuth:
     """Authenticate via xAI OAuth PKCE flow and return tokens.
 
@@ -352,12 +361,14 @@ def oauth_authenticate(
         on_url_ready: Optional callback invoked with the auth URL before the
             browser is opened.  Return ``False`` to skip opening a browser
             while leaving the PKCE flow running.  Raise to abort the flow.
+        cancel: Optional event that ends the flow with ``SignInCancelled``.
+        defer_save: Optional callback that receives the function storing the
+            tokens, instead of the tokens being stored here.
     """
     import base64
     import hashlib
     import http.server
     import secrets
-    import threading
     import time
     import webbrowser
     from urllib.parse import parse_qs, urlencode, urlparse
@@ -433,6 +444,8 @@ def oauth_authenticate(
 
         def _open() -> None:
             time.sleep(0.5)
+            if cancel is not None and cancel.is_set():
+                return
             if not webbrowser.open(auth_url):
                 logger.warning(
                     "webbrowser.open() returned False for xAI OAuth; URL: %s",
@@ -469,9 +482,12 @@ def oauth_authenticate(
                 raise TimeoutError(
                     f"xAI authentication timed out after {timeout:.0f} seconds."
                 )
+            raise_if_cancelled(cancel)
             poll = max(0.05, min(30.0, remaining))
-            server.timeout = poll
-            _Handler.timeout = poll
+            server.timeout = poll if cancel is None else min(poll, CANCEL_POLL_S)
+            _Handler.timeout = (
+                poll if cancel is None else min(poll, CANCEL_READ_TIMEOUT_S)
+            )
             server.handle_request()
     finally:
         server.server_close()
@@ -479,6 +495,7 @@ def oauth_authenticate(
     if "error" in result:
         raise RuntimeError(f"xAI authentication failed: {result['error']}")
 
+    raise_if_cancelled(cancel)
     token_resp = requests.post(
         OAUTH_TOKEN_URL,
         data={
@@ -507,7 +524,10 @@ def oauth_authenticate(
         refresh_token=refresh_token,
         expires_at=time.time() + expires_in,
     )
-    _save_tokens(auth)
+    if defer_save is None:
+        _save_tokens(auth)
+    else:
+        defer_save(lambda: _save_tokens(auth))
     return auth
 
 

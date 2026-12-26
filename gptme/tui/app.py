@@ -2038,6 +2038,8 @@ class ChatInput(TextArea):
         if event.key == "enter":
             event.stop()
             event.prevent_default()
+            if self.id == "input" and getattr(self.app, "secret_forms", None):
+                return
             self._clear_completions()
             self.post_message(self.Submitted(self._expand_pastes(self.text)))
             self._pastes.clear()
@@ -3532,6 +3534,10 @@ class GptmeApp(App):
         # replaced in place by the user message it becomes
         self._delivered_widget: Widget | None = None
         self.generating = False
+        # While a form asks for a secret, Enter doesn't send the message: between
+        # two of its questions no dialog is open, and a password typed then lands
+        # in the composer. A set, because forms from two threads can overlap.
+        self.secret_forms: set[object] = set()
         self.state = "idle"
         self._terminal_outcome: State = "idle"
         self._last_program_status: tuple[State, Kind | None] | None = None
@@ -5973,7 +5979,13 @@ class GptmeApp(App):
                 follow_up, asked = asked, True
                 return self._ask_elicit(question, follow_up, secret_form)
 
-            return _cli_form(request, ask=ask, say=self._elicit_notice)
+            this_form = object()
+            if secret_form:
+                self.secret_forms.add(this_form)
+            try:
+                return _cli_form(request, ask=ask, say=self._elicit_notice)
+            finally:
+                self.secret_forms.discard(this_form)
         return self._ask_elicit(request)
 
     def _elicit_notice(self, message: str) -> None:

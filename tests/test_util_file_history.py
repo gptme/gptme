@@ -8,7 +8,7 @@ import time
 import pytest
 
 from gptme.logmanager import LogManager, _current_log_var
-from gptme.message import Message
+from gptme.message import Message, MessageMetadata
 from gptme.util import file_history
 from gptme.util.file_write import write_text_preserving_original
 
@@ -742,3 +742,337 @@ def test_take_back_that_cannot_save_its_record_leaves_the_file_alone(
     assert [p.name for p in history.iterdir()] == [turn]  # no stray copy
     assert file_history.take_back(manager.logdir, turn).changed == [f.resolve()]
     assert f.read_text() == "before\n"
+
+
+def test_patch_many_is_kept_and_taken_back(manager, tmp_path):
+    """Several files edited in one call go back like any other edit."""
+    from gptme.tools.patch import Patch
+    from gptme.tools.patch_many import execute_patch_many_impl
+
+    first, second = tmp_path / "a.txt", tmp_path / "b.txt"
+    first.write_text("one\n")
+    second.write_text("two\n")
+    list(
+        execute_patch_many_impl(
+            [(first, Patch("one", "ONE")), (second, Patch("two", "TWO"))]
+        )
+    )
+    assert (first.read_text(), second.read_text()) == ("ONE\n", "TWO\n")
+
+    turn = current_turn(manager)
+    found = file_history.changes(manager.logdir, turn)
+    assert found is not None
+    assert found.changed == [first.resolve(), second.resolve()]
+    assert found.changed_since == []
+    file_history.take_back(manager.logdir, turn)
+    assert (first.read_text(), second.read_text()) == ("one\n", "two\n")
+
+
+def test_a_rolled_back_patch_many_offers_nothing(manager, tmp_path, monkeypatch):
+    from gptme.tools import patch_many
+    from gptme.tools.patch import Patch
+
+    f = tmp_path / "a.txt"
+    f.write_text("one\n")
+    monkeypatch.setattr(patch_many, "_publish_patches", lambda *a: "write error")
+    list(patch_many.execute_patch_many_impl([(f, Patch("one", "ONE"))]))
+    assert file_history.changes(manager.logdir, current_turn(manager)) is None
+
+
+@pytest.mark.parametrize("native", [True, False])
+@pytest.mark.parametrize(
+    ("status", "edits", "commands"),
+    [
+        ("denied", [], []),
+        # A failed command may have written something before it failed.
+        ("failed", [], ["touch b.txt"]),
+        (None, ["save a.txt"], ["touch b.txt"]),
+    ],
+)
+def test_a_call_that_changed_nothing_is_not_named(
+    manager, native, status, edits, commands
+):
+    """Nothing is kept for a declined or failed edit, so /undo must not name it."""
+    if native:
+        call = (
+            '@save(c1): {"path": "a.txt", "content": "x"}\n'
+            '@shell(c2): {"command": "touch b.txt"}\n'
+            '@save(c3): {"path": "done.txt", "content": "x"}'
+        )
+    else:
+        call = (
+            "```save a.txt\nx\n```\n```shell\ntouch b.txt\n```\n"
+            "```save done.txt\nx\n```"
+        )
+    made_in: MessageMetadata = {"tool_format": "tool" if native else "markdown"}
+    manager.append(Message("assistant", call, metadata=made_in))
+    for index in range(3):
+        meta: MessageMetadata = {} if native else {"tool_call": index}
+        if status and index < 2:
+            meta["tool_status"] = status
+        call_id = f"c{index + 1}" if native else None
+        manager.append(Message("system", "result", call_id=call_id, metadata=meta))
+    # The same ids and positions in a later reply say nothing about this one.
+    manager.append(Message("assistant", "ok"))
+    manager.append(
+        Message(
+            "system",
+            "other",
+            call_id="c3",
+            metadata={"tool_call": 2, "tool_status": "denied"},
+        )
+    )
+    messages, turn = manager.log.messages, current_turn(manager)
+    assert file_history.edits_without_history(manager.logdir, messages, turn) == [
+        *edits,
+        "save done.txt",
+    ]
+    assert file_history.commands_in_turn(messages, turn) == commands
+
+
+def test_an_aborted_patch_many_is_not_named(manager, tmp_path):
+    """Through the real call: the refusal carries the status that says so."""
+    from gptme.tools import execute_msg, init_tools
+
+    init_tools(["patch_many"])
+    f = tmp_path / "a.txt"
+    f.write_text("one\n")
+    call = (
+        f"```patch_many {f}\n<<<<<<< ORIGINAL\nmissing\n=======\nx\n"
+        ">>>>>>> UPDATED\n```"
+    )
+    manager.append(Message("assistant", call, metadata={"tool_format": "markdown"}))
+    results = list(execute_msg(manager.log.messages[-1]))
+    assert "No files were written" in results[-1].content
+    for msg in results:
+        manager.append(msg)
+    assert f.read_text() == "one\n"
+    assert (
+        file_history.edits_without_history(
+            manager.logdir, manager.log.messages, current_turn(manager)
+        )
+        == []
+    )
+
+
+def test_undo_in_a_fork_names_the_files(manager, tmp_path, monkeypatch, capsys):
+    """The fork has no earlier versions; it must say so, not stay silent."""
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
+
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
+    f = tmp_path / "a.txt"
+    manager.append(Message("assistant", f"```save {f}\nafter\n```"))
+    write(f, "after\n")
+    turn, messages = current_turn(manager), list(manager.log.messages)
+    assert file_history.edits_without_history(manager.logdir, messages, turn) == []
+
+    manager.fork("forked")
+    cmd_undo(CommandContext(args=["2"], full_args="2", manager=manager))
+    out = capsys.readouterr().out
+    assert f"no earlier version was kept: save {f}" in out
+
+
+@pytest.mark.parametrize(
+    ("command", "named"),
+    [
+        ("cat a.txt 2>/dev/null", False),
+        ("ls 2>&1", False),
+        ("cd src && ls", False),
+        ("git status && git diff", False),
+        ("grep -rn x . 2>/dev/null | head", False),
+        ("cd src && rm a.txt", True),
+        ("cat a.txt 2>/dev/null > b.txt", True),
+        ("ls 2>errors.txt", True),
+        ('echo "$(rm a.txt && ls)"', True),
+        ('echo "`rm a.txt && ls`"', True),
+        ("cd src\nrm a.txt", True),
+        ("ls && find . -delete", True),
+        ("cat a.txt && sed -i s/a/b/ a.txt", True),
+    ],
+)
+def test_only_commands_that_may_write_are_named(manager, command, named):
+    manager.append(Message("assistant", f"```shell\n{command}\n```"))
+    found = file_history.commands_in_turn(manager.log.messages, current_turn(manager))
+    assert bool(found) is named
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+def test_mcp_tools_that_may_write_are_named(manager, monkeypatch, read_only):
+    import gptme.tools
+    from gptme.tools.base import ToolSpec, ToolUse
+
+    hints = frozenset({"read-only"}) if read_only else frozenset()
+    spec = ToolSpec("files.write", "", is_mcp=True, hints=hints)
+    monkeypatch.setattr(gptme.tools, "get_tool", lambda name: spec)
+    monkeypatch.setattr(
+        ToolUse,
+        "iter_from_content",
+        lambda c, *_: iter([ToolUse("files.write", [], "{}")]),
+    )
+    manager.append(Message("assistant", "call"))
+    found = file_history.commands_in_turn(manager.log.messages, current_turn(manager))
+    assert found == ([] if read_only else ["files.write"])
+
+
+@pytest.mark.parametrize(
+    ("dry_run", "named"), [("true", []), ("false", ["convert out.png"])]
+)
+def test_a_conversion_is_named(manager, monkeypatch, dry_run, named):
+    from gptme.tools.base import ToolUse
+
+    kwargs = {"input_path": "in.jpg", "output_path": "out.png", "dry_run": dry_run}
+    monkeypatch.setattr(
+        ToolUse,
+        "iter_from_content",
+        lambda c, *_: iter([ToolUse("convert", None, None, kwargs)]),
+    )
+    manager.append(Message("assistant", "call"))
+    turn = current_turn(manager)
+    assert file_history.commands_in_turn(manager.log.messages, turn) == named
+
+
+@pytest.mark.parametrize("n", ["1", "2"])  # a part of the turn, and all of it
+def test_the_name_of_an_edit_without_history_cannot_write_to_the_terminal(
+    manager, monkeypatch, capsys, n
+):
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
+
+    monkeypatch.setattr(
+        file_history, "edits_without_history", lambda *a, **k: ["save a\x1b[2K.txt"]
+    )
+    manager.append(Message("assistant", "done"))
+    cmd_undo(CommandContext(args=[n], full_args=n, manager=manager))
+    out = capsys.readouterr().out
+    assert "no earlier version was kept: save a" in out
+    assert "\x1b" not in out
+
+
+def test_an_edit_without_history_keeps_its_whole_file_name(manager, monkeypatch):
+    """`patches/a.py` is not `es/a.py`: only a code block repeats the tool's name."""
+    from gptme.tools.base import ToolUse
+
+    uses = [
+        ToolUse("patch", None, None, {"path": "patches/a.py"}),
+        ToolUse("save", ["save saved.md"], "x"),
+        ToolUse("patch_many", ["a.txt", "b.txt"], "x"),
+    ]
+    monkeypatch.setattr(ToolUse, "iter_from_content", lambda c, *_: iter(uses))
+    manager.append(Message("assistant", "call"))
+    assert file_history.edits_without_history(
+        manager.logdir, manager.log.messages, current_turn(manager)
+    ) == ["patch patches/a.py", "save saved.md", "patch_many a.txt b.txt"]
+
+
+def test_taking_back_a_turn_keeps_the_partly_undone_one(
+    manager, tmp_path, monkeypatch, capsys
+):
+    """After two weeks, room for the newer turn must not come from the older."""
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
+    from gptme.config import trust
+
+    a, b = tmp_path / "a.txt", tmp_path / "b.txt"
+    a.write_text("a0\n")
+    b.write_text("b0\n")
+    write(a, "a1\n")
+    manager.append(Message("assistant", "done"))
+    manager.append(Message("user", "second"))
+    write(b, "b1\n")
+    old = time.time() - file_history.MAX_AGE_SECONDS - 10
+    for turn_dir in (manager.logdir / file_history.HISTORY_DIR).iterdir():
+        os.utime(turn_dir, (old, old))
+    monkeypatch.setattr("gptme.util.prompt.prompt_alert", lambda _: "y")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(trust, "_prompts_disabled", False)
+
+    cmd_undo(CommandContext(args=["2"], full_args="2", manager=manager))
+    assert (a.read_text(), b.read_text()) == ("a1\n", "b0\n")
+    assert "/undo 1 takes it back" in capsys.readouterr().out
+    cmd_undo(CommandContext(args=["1"], full_args="1", manager=manager))
+    assert a.read_text() == "a0\n"
+
+
+def test_the_line_that_may_write_is_named(manager):
+    manager.append(Message("assistant", "```shell\ncd src\nls\nrm a.txt\n```"))
+    found = file_history.commands_in_turn(manager.log.messages, current_turn(manager))
+    assert found == ["rm a.txt"]
+
+
+def test_a_turn_with_only_too_large_files_offers_nothing(
+    manager, tmp_path, monkeypatch, capsys
+):
+    from gptme.commands import session
+
+    f = tmp_path / "big.txt"
+    f.write_text("before")
+    monkeypatch.setattr(file_history, "MAX_FILE_BYTES", 1)
+    file_history.before_write(f)
+    f.write_text("after")
+    file_history.after_write(f)
+    monkeypatch.setattr("gptme.config.trust.can_prompt", lambda: True)
+    monkeypatch.setattr(session, "_agrees", lambda q: pytest.fail("asked"))
+    session._offer_take_back(manager.logdir, current_turn(manager))
+    assert "too large" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("call", "named"),
+    [
+        ('@shell(c1): {"command": "touch new.txt"}', ["touch new.txt"]),
+        # The server was unloaded since, so its hints are gone: name it.
+        ('@files.write(c1): {"path": "a.txt"}', ["files.write"]),
+    ],
+)
+def test_calls_in_the_format_they_were_made_in_are_named(manager, call, named):
+    """`/model` or `/tools` may have switched the format since."""
+    from gptme.tools.base import get_tool_format, set_tool_format
+
+    manager.append(Message("assistant", call, metadata={"tool_format": "tool"}))
+    before = get_tool_format()
+    set_tool_format("markdown")
+    try:
+        found = file_history.commands_in_turn(
+            manager.log.messages, current_turn(manager)
+        )
+    finally:
+        set_tool_format(before)
+    assert found == named
+
+
+@pytest.mark.parametrize("as_text", [True, False])
+def test_the_files_of_a_native_patch_many_call_are_named(manager, as_text):
+    import json
+
+    patches: object = [{"path": "a.txt", "patch": "x"}, {"path": "b.txt", "patch": "y"}]
+    call = json.dumps({"patches": json.dumps(patches) if as_text else patches})
+    manager.append(
+        Message(
+            "assistant", f"@patch_many(c1): {call}", metadata={"tool_format": "tool"}
+        )
+    )
+    assert file_history.edits_without_history(
+        manager.logdir, manager.log.messages, current_turn(manager)
+    ) == ["patch_many a.txt b.txt"]
+
+
+def test_a_file_grown_past_the_limit_is_not_replaced(manager, tmp_path, monkeypatch):
+    """Its current bytes can't be kept, so "Overwrite" would lose them for good."""
+    f = tmp_path / "data.csv"
+    f.write_text("old")
+    write(f, "new\n")
+    turn = current_turn(manager)
+    f.write_text("grown by a command")
+    monkeypatch.setattr(file_history, "MAX_FILE_BYTES", 10)
+
+    done = file_history.take_back(manager.logdir, turn, force=True)
+
+    assert done.failed == [f.resolve()]
+    assert not done.changed
+    assert f.read_text() == "grown by a command"
+    assert not list((manager.logdir / file_history.HISTORY_DIR).glob("*-back-*"))
+    # Small again: the turn is still on offer.
+    f.write_text("small")
+    assert file_history.take_back(manager.logdir, turn, force=True).changed
+    assert f.read_text() == "old"

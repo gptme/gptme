@@ -1137,6 +1137,14 @@ class ShellSession:
         self._terminal_echo.muted = self._echo_muted
         self._echo_filters = (LiveEchoFilter(), LiveEchoFilter())
         self._statement_in_shell = False
+        # Jobs of earlier calls, taken before parsing: a stop that lands while
+        # this call is still parsing must spare them, and the snapshot kept from
+        # the previous call lacks the jobs that call started.
+        process = self.process
+        protected_pids = (
+            None if _is_windows else _snapshot_descendants(self._command_parent_pid())
+        )
+        self._jobs_before = (process, protected_pids or {})
         result: tuple[int | None, str, str] | None = None
         error_text: str | None = None
         try:
@@ -1204,11 +1212,10 @@ class ShellSession:
     ) -> tuple[int | None, str, str]:
         # Protect only jobs that predate this call, regardless of how the
         # script splits into commands. Windows does not use this recovery path.
-        process = self.process
-        protected_pids = (
-            None if _is_windows else _snapshot_descendants(self._command_parent_pid())
-        )
-        self._jobs_before = (process, protected_pids or {})
+        # run() took the snapshot before parsing.
+        assert self._jobs_before is not None
+        process, snapshot = self._jobs_before
+        protected_pids: dict[int, int | None] | None = None if _is_windows else snapshot
         res_code: int | None = None
         res_stdout, res_stderr = "", ""
         self._restart_failed = False

@@ -218,6 +218,22 @@ describe('FilePreview', () => {
     expect(screen.queryByTestId('loader')).not.toBeInTheDocument();
   });
 
+  it('tries again when "Show more" is pressed after a failed load', async () => {
+    mockPreviewFile
+      .mockResolvedValueOnce({ type: 'text', content: 'start', truncated: true, total_size: 9e6 })
+      .mockRejectedValueOnce(new Error('Failed to fetch'))
+      .mockResolvedValueOnce({ type: 'text', content: 'all of it', truncated: false });
+    render(<FilePreview file={textFile} conversationId="conv-1" />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Show more' }));
+    await waitFor(() => expect(screen.queryByTestId('loader')).not.toBeInTheDocument());
+    expect(screen.getByText('start')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
+    expect(await screen.findByText('all of it')).toBeInTheDocument();
+    expect(mockPreviewFile).toHaveBeenCalledTimes(3);
+  });
+
   it('keeps the view and the loaded length when gptme writes the open file again', async () => {
     const csv = { ...textFile, name: 'log.csv', path: 'log.csv', mime_type: 'text/csv' };
     mockPreviewFile.mockResolvedValue({ type: 'text', content: 'a,b\n1,2\n', truncated: true });
