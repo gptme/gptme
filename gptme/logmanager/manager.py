@@ -37,7 +37,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
-from io import FileIO
+from io import BytesIO, FileIO, TextIOWrapper
 from itertools import islice, zip_longest
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
@@ -74,6 +74,7 @@ from ..util.terminal import strip_escape_sequences
 from ..util.uri import URI
 from . import eventlog
 from .durability import existing_parent, sync_directories, sync_directory
+from .lazy import LazyLogs, RawTranscript
 
 PathLike: TypeAlias = str | Path
 
@@ -441,10 +442,12 @@ class Log:
         return self.replace(messages=self.messages[:-1])
 
     @classmethod
-    def read_jsonl(cls, path: PathLike, limit=None) -> "Log":
+    def read_jsonl(
+        cls, path: PathLike, limit=None, *, raw: RawTranscript | None = None
+    ) -> "Log":
         output = Path(path).resolve()
         snapshot: list[os.stat_result] = []
-        gen: Iterator[Message] = _gen_read_jsonl(output, snapshot=snapshot)
+        gen: Iterator[Message] = _gen_read_jsonl(output, snapshot=snapshot, raw=raw)
         if limit:
             gen = islice(gen, limit)
         messages = list(gen)
@@ -1666,61 +1669,40 @@ class LogManager:
         # prompt files must stay byte-identical even if their live source changes.
         initial_messages = self.snapshot_message_files(log or [])
 
-        # load branches from adjacent files
-        self._branches = {self.current_branch: Log(initial_messages)}
-        if (self.logdir / "conversation.jsonl").exists():
-            _branch = "main"
-            if _branch not in self._branches:
-                self._branches[_branch] = self._load_snapshotted(
-                    self.logdir / "conversation.jsonl"
-                )
-        for file in self.logdir.glob("branches/*.jsonl"):
-            if file.name == self.logdir.name:
-                continue
-            _branch = file.stem
-            if _branch not in self._branches:
-                self._branches[_branch] = self._load_snapshotted(file)
-
-        # Remember unreadable sibling transcripts independently of the active
+        # Adjacent files are read here but parsed on first access: most
+        # callers only need the active branch or view.
+        # Unreadable transcripts are remembered independently of the active
         # branch. An empty parse is not permission to replace its source file.
-        self._unreadable_transcripts = {
-            name: path
-            for name, log in self._branches.items()
-            if (path := log.persisted_path) is not None
-            and not log.messages
-            and log.persisted_size
-        }
+        self._unreadable_transcripts: dict[str, Path] = {}
+        self._branches = LazyLogs(self._load_branch)
+        self._branches[self.current_branch] = Log(initial_messages)
+        main_path = self.logdir / "conversation.jsonl"
+        if "main" not in self._branches and main_path.exists():
+            self._branches.add_file("main", main_path)
+        for file in self.logdir.glob("branches/*.jsonl"):
+            if file.name != self.logdir.name and file.stem not in self._branches:
+                self._branches.add_file(file.stem, file)
 
-        # Load lossless snapshot (written by manual compaction to preserve full history)
-        self._lossless_log: Log | None = None
+        # Lossless snapshot (written by manual compaction to preserve full history)
+        self._main_lossless = LazyLogs(self._load_snapshotted)
         lossless_path = self.logdir / "lossless.jsonl"
         if lossless_path.exists():
-            self._lossless_log = self._load_snapshotted(lossless_path)
+            self._main_lossless.add_file("main", lossless_path)
 
         # Non-main archives belong to the branch, never the shared main history.
-        self._branch_lossless_logs: dict[str, Log] = {}
+        self._branch_lossless_logs = LazyLogs(self._load_snapshotted)
         # Retain reads of this PR's earlier layout; new writes use a separate
         # namespace so archive directories cannot collide with branch transcripts.
-        archives = {
-            archive.parent.name: archive
-            for archive in self.logdir.glob("branches/*/lossless.jsonl")
-        }
-        archives.update(
-            (archive.stem, archive)
-            for archive in self.logdir.glob("branch-archives/*.jsonl")
-        )
-        for branch, archive in archives.items():
-            self._branch_lossless_logs[branch] = self._load_snapshotted(archive)
+        for archive in self.logdir.glob("branches/*/lossless.jsonl"):
+            self._branch_lossless_logs.add_file(archive.parent.name, archive)
+        for archive in self.logdir.glob("branch-archives/*.jsonl"):
+            self._branch_lossless_logs.add_file(archive.stem, archive)
 
-        # Load view branches (compacted views stored in views/ directory)
-        self._views: dict[str, Log] = {}
+        # View branches (compacted views stored in views/ directory)
+        self._views = LazyLogs(self._load_snapshotted)
         self._view_branches = self._load_view_branches()
-        views_dir = self.logdir / "views"
-        if views_dir.exists():
-            for file in views_dir.glob("*.jsonl"):
-                view_name = file.stem
-                self._views[view_name] = self._load_snapshotted(file)
-                logger.debug(f"Loaded view branch: {view_name}")
+        for file in self.logdir.glob("views/*.jsonl"):
+            self._views.add_file(file.stem, file)
 
         # Restore the last active view unless the caller selected one.
         # Compaction switches are otherwise in-memory and lost on the next
@@ -2073,7 +2055,7 @@ class LogManager:
             self._branches[self.current_branch] = self._branches[
                 self.current_branch
             ].append(msg)
-            if self._lossless_log is not None and self.current_branch == "main":
+            if self.current_branch == "main" and self._lossless_log is not None:
                 self._lossless_log = self._lossless_log.append(msg)
             elif self.current_branch in self._branch_lossless_logs:
                 self._branch_lossless_logs[self.current_branch] = (
@@ -2086,7 +2068,7 @@ class LogManager:
             # Not on a view, append to current branch normally (no dual-write)
             self.log = self.log.append(msg)
             # Keep lossless snapshot current when on main (manual-compact path)
-            if self._lossless_log is not None and self.current_branch == "main":
+            if self.current_branch == "main" and self._lossless_log is not None:
                 self._lossless_log = self._lossless_log.append(msg)
             elif self.current_branch in self._branch_lossless_logs:
                 self._branch_lossless_logs[self.current_branch] = (
@@ -2155,8 +2137,8 @@ class LogManager:
         # Return message with updated hashes (Message is frozen, so replace)
         return replace(msg, file_hashes=file_hashes)
 
-    def _load_snapshotted(self, path: Path) -> Log:
-        """Read a transcript and snapshot its attachments.
+    def _load_snapshotted(self, _name: str, raw: RawTranscript) -> Log:
+        """Parse a transcript and snapshot its attachments.
 
         Snapshotting can replace a message object (a legacy row without file
         hashes, or a deleted store entry) without changing what is on disk, so
@@ -2165,9 +2147,23 @@ class LogManager:
         write() would rewrite it from this stale copy over other managers'
         appends.
         """
-        log = Log.read_jsonl(path)
+        log = Log.read_jsonl(raw.path, raw=raw)
         messages = self.snapshot_message_files(log.messages)
         return log.replace(messages=messages, loaded=tuple(messages))
+
+    def _load_branch(self, name: str, raw: RawTranscript) -> Log:
+        log = self._load_snapshotted(name, raw)
+        if not log.messages and log.persisted_size:
+            self._unreadable_transcripts[name] = raw.path
+        return log
+
+    @property
+    def _lossless_log(self) -> Log | None:
+        return self._main_lossless.get("main")
+
+    @_lossless_log.setter
+    def _lossless_log(self, log: Log) -> None:
+        self._main_lossless["main"] = log
 
     def snapshot_message_files(self, msgs: list[Message]) -> list[Message]:
         """Snapshot message attachments while preserving valid existing hashes."""
@@ -2176,6 +2172,7 @@ class LogManager:
     def _require_writable_transcript(self, branch: str | None = None) -> None:
         if branch is None:
             branch = self.current_branch
+        self._branches.get(branch)  # parse it: that is what finds it unreadable
         if path := self._unreadable_transcripts.get(branch):
             raise UnreadableConversationError(path)
 
@@ -2215,8 +2212,13 @@ class LogManager:
 
         # Persist the recall archive before advancing the active transcript.
         # A failed archive write must leave the on-disk conversation unchanged.
-        if self._lossless_log is not None and self.logdir:
-            lossless_path = self.logdir / "lossless.jsonl"
+        # A sibling nobody looked up has no local changes: its file is only synced.
+        lossless_path = self.logdir / "lossless.jsonl"
+        if self.current_branch != "main" and self._main_lossless.nothing_to_write(
+            "main", lossless_path
+        ):
+            paths.add(lossless_path)
+        elif self._lossless_log is not None and self.logdir:
             if self.current_branch == "main" or not _unchanged_since_persisted(
                 self._lossless_log, lossless_path
             ):
@@ -2225,13 +2227,20 @@ class LogManager:
                 )
             paths.add(lossless_path)
 
-        for branch, archive in self._branch_lossless_logs.items():
+        for branch in self._branch_lossless_logs:
             if not branches and branch != self.current_branch:
                 continue
             archive_path = self.logdir / "branch-archives" / f"{branch}.jsonl"
             # A prior append may have written without syncing. Keep unchanged
             # archives in the final durability barrier without rewriting them.
             paths.add(archive_path)
+            # One still in the legacy layout is not at archive_path: migrate it.
+            if (
+                branch != self.current_branch
+                and self._branch_lossless_logs.nothing_to_write(branch, archive_path)
+            ):
+                continue
+            archive = self._branch_lossless_logs[branch]
             # A loaded, locally unchanged archive is not ours to rewrite: another
             # manager may have appended since load. Disk-size drift must not turn
             # this no-op into a stale full rewrite via Log._can_append(). An
@@ -2271,7 +2280,14 @@ class LogManager:
         if branches:
             branches_dir = self.logdir / "branches"
             branches_dir.mkdir(parents=True, exist_ok=True)
-            for branch, log in self._branches.items():
+            for branch in self._branches:
+                stored = self.logdir / "conversation.jsonl"
+                if branch != "main":
+                    stored = branches_dir / f"{branch}.jsonl"
+                if self._branches.nothing_to_write(branch, stored):
+                    paths.add(stored)
+                    continue
+                log = self._branches[branch]
                 if branch in self._unreadable_transcripts:
                     continue
                 if branch == "main":
@@ -2297,9 +2313,12 @@ class LogManager:
             if self._views:
                 views_dir = self.logdir / "views"
                 views_dir.mkdir(parents=True, exist_ok=True)
-                for view_name, log in self._views.items():
+                for view_name in self._views:
                     view_path = views_dir / f"{view_name}.jsonl"
                     paths.add(view_path)
+                    if self._views.nothing_to_write(view_name, view_path):
+                        continue
+                    log = self._views[view_name]
                     if view_name == self.current_view or not _unchanged_since_persisted(
                         log, view_path
                     ):
@@ -2527,7 +2546,7 @@ class LogManager:
         self._branches[branch] = inserted(self._branches[branch])
         if self.current_view is not None and self.current_view in self._views:
             self._views[self.current_view] = inserted(self._views[self.current_view])
-        if self._lossless_log is not None and branch == "main":
+        if branch == "main" and self._lossless_log is not None:
             self._lossless_log = inserted(self._lossless_log)
         if branch in self._branch_lossless_logs:
             self._branch_lossless_logs[branch] = inserted(
@@ -2594,7 +2613,7 @@ class LogManager:
         ]
         for name in views:
             self._views[name] = updated(self._views[name])
-        if self._lossless_log is not None and branch == "main":
+        if branch == "main" and self._lossless_log is not None:
             self._lossless_log = updated(self._lossless_log)
         if branch in self._branch_lossless_logs:
             self._branch_lossless_logs[branch] = updated(
@@ -3664,14 +3683,21 @@ def _conversation_logdir(output: Path) -> Path:
 
 
 def _gen_read_jsonl(
-    path: PathLike, *, snapshot: list[os.stat_result] | None = None
+    path: PathLike,
+    *,
+    snapshot: list[os.stat_result] | None = None,
+    raw: RawTranscript | None = None,
 ) -> Generator[Message, None, None]:
     # errors="replace": a log truncated mid-character or otherwise corrupted must
     # not make the conversation (and every listing that reads it) unreadable.
-    with open(path, encoding="utf-8", errors="replace") as file:
+    with (
+        TextIOWrapper(BytesIO(raw.data), encoding="utf-8", errors="replace")
+        if raw is not None
+        else open(path, encoding="utf-8", errors="replace")
+    ) as file:
         # Bind the cursor to the descriptor whose messages we read, never to a
         # pathname that another writer may have replaced after the read.
-        info = os.fstat(file.fileno())
+        info = raw.info if raw is not None else os.fstat(file.fileno())
         if snapshot is not None:
             snapshot.append(info)
         _file_mtime = datetime.fromtimestamp(info.st_mtime, tz=timezone.utc)
