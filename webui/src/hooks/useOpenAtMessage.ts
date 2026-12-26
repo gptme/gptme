@@ -57,7 +57,15 @@ export function useOpenAtMessage({
       cancelRef.current = null;
       return;
     }
-    if (messageCount === 0 || openedRef.current === openAt.id) return;
+    // The entry is reset while another conversation's messages load (the same id
+    // on another server): what waits for its frames belongs to the old window.
+    if (messageCount === 0) {
+      if (cancelRef.current) openedRef.current = null;
+      cancelRef.current?.();
+      cancelRef.current = null;
+      return;
+    }
+    if (openedRef.current === openAt.id) return;
     // The search read the log of main; on a backup branch the index is another message.
     if (branch !== 'main') {
       callbacksRef.current.showMain();

@@ -89,6 +89,20 @@ describe('useOpenAtMessage', () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
+  it('opens a hit after the entry was reset while its frames were pending', async () => {
+    const { rerender } = renderHook((props) => useOpenAtMessage(props), {
+      initialProps: { ...base, messageCount: 50 },
+    });
+    // The same conversation id on another server: the window empties, then fills.
+    rerender({ ...base, messageCount: 0 });
+    await frames();
+    expect(open).not.toHaveBeenCalled();
+    rerender({ ...base, messageCount: 30 });
+    await frames();
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledWith(openAt);
+  });
+
   it('asks again for an older page that did not come, but not for ever', async () => {
     renderHook(() => useOpenAtMessage({ ...base, messageCount: 50, logOffset: 194 }));
     await frames();
