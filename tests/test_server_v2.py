@@ -9341,15 +9341,55 @@ def test_auto_name_config_changed_event_redacts_mcp_secrets(
         ),
         unittest.mock.patch.object(session_step.SessionManager, "add_event") as add,
     ):
-        session_step._try_auto_name_and_notify(
-            config, [], "openai/gpt-4o", conversation_id
-        )
+        session_step._auto_name_and_notify(config, [], "openai/gpt-4o", conversation_id)
     [(_, event), _kwargs] = add.call_args
     assert event["type"] == "config_changed"
     _assert_conv_mcp_redacted(event["config"])
     # The live config object itself keeps the real secrets.
     assert config.mcp is not None
     assert config.mcp.servers[0].env["SEARCH_API_KEY"] == "sk-real"
+
+
+def test_title_that_arrives_during_a_settings_change_keeps_both(client: FlaskClient):
+    """The title is saved in the background, while a PATCH may hold an older copy."""
+    import threading
+
+    from gptme.dirs import get_logs_dir
+    from gptme.message import Message
+    from gptme.server import session_step
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    logdir = get_logs_dir() / conversation_id
+    config = ChatConfig.from_logdir(logdir)
+    config.name = None
+    config.save()
+    title_ready = threading.Event()
+
+    def title(*args, **kwargs):
+        title_ready.set()
+        return "A title"
+
+    messages = [Message("user", "hi"), Message("assistant", "hello")]
+    naming = threading.Thread(
+        target=session_step._auto_name_and_notify,
+        args=(config, messages, "openai/gpt-4o", conversation_id),
+    )
+    with unittest.mock.patch(
+        "gptme.util.auto_naming.auto_generate_display_name", side_effect=title
+    ):
+        # What a PATCH does: read, change and save under this lock.
+        with session_step.SessionManager.conversation_lock(conversation_id):
+            changed = ChatConfig.from_logdir(logdir)
+            naming.start()
+            assert title_ready.wait(timeout=5)
+            naming.join(timeout=0.5)
+            changed.stream = not changed.stream
+            changed.save()
+        naming.join(timeout=5)
+
+    saved = ChatConfig.from_logdir(logdir)
+    assert saved.name == "A title"
+    assert saved.stream == changed.stream
 
 
 def test_v2_conversation_config_patch_rejects_redacted_secret_without_saved_value(

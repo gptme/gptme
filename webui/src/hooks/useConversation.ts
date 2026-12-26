@@ -69,6 +69,7 @@ import * as hostAnalytics from '@/lib/hostAnalytics';
 import { markLastReplyInterrupted } from '@/lib/interruptedReply';
 import { reconcileExecutingTool, toAnnouncedTool, trackToolTurn } from '@/lib/toolSnapshots';
 import { makeRoomForStream, showOnScreen } from '@/utils/backgroundStreams';
+import { cancelUnattendedLoad, keepLoading } from '@/lib/unattendedLoads';
 
 export function useConversation(conversationId: string, serverId?: string) {
   const { getClient, isConnected$ } = useApi();
@@ -260,6 +261,7 @@ export function useConversation(conversationId: string, serverId?: string) {
 
   // Load conversation data and connect to event stream
   useEffect(() => {
+    cancelUnattendedLoad(conversationId);
     // A credential refresh swaps the pooled client (serverClients.ts disposes the
     // replaced one), closing its stream while the conversation still reports
     // "connected". The generation stored by the subscription then no longer
@@ -274,6 +276,10 @@ export function useConversation(conversationId: string, serverId?: string) {
       conversation$?.streamClientGeneration?.get() === clientGeneration;
     if (!isConnected || stillConnectedOnThisClient) return;
     let cancelled = false;
+    let left = false;
+    // Once its page was left, a load only goes on for a first step that is still
+    // to come: not for a chat that was stopped, deleted or never created.
+    const isCancelled = () => cancelled || (left && !conversation$?.needsInitialStep.peek());
     const loadAndConnect = async () => {
       try {
         // Check if this is a demo conversation
@@ -305,7 +311,7 @@ export function useConversation(conversationId: string, serverId?: string) {
           // Only load from API if we don't already have conversation data
           try {
             const data = await api.getConversation(conversationId, { limit: 50 });
-            if (cancelled) return;
+            if (isCancelled()) return;
 
             // Paint history as soon as it arrives; optional model/config loading
             // must not add another network round trip to the visible transcript.
@@ -315,10 +321,10 @@ export function useConversation(conversationId: string, serverId?: string) {
             // Also load the chat config
             try {
               const chatConfig = await api.getChatConfig(conversationId);
-              if (cancelled) return;
+              if (isCancelled()) return;
               updateConversation(conversationId, { chatConfig, loadError: null });
             } catch (error) {
-              if (cancelled) return;
+              if (isCancelled()) return;
               console.warn(
                 `[useConversation] Failed to load chat config for ${conversationId}:`,
                 error
@@ -329,7 +335,7 @@ export function useConversation(conversationId: string, serverId?: string) {
               updateConversation(conversationId, { chatConfig: null, loadError: null });
             }
           } catch (error) {
-            if (cancelled) return;
+            if (isCancelled()) return;
             console.warn(
               `[useConversation] Failed to load conversation ${conversationId} from API:`,
               error
@@ -365,7 +371,7 @@ export function useConversation(conversationId: string, serverId?: string) {
             // config: the config endpoint returns 404 until the PUT completes.
             await api.waitForConversationCreation(conversationId);
             const chatConfig = await api.getChatConfig(conversationId);
-            if (!cancelled) updateConversation(conversationId, { chatConfig });
+            if (!isCancelled()) updateConversation(conversationId, { chatConfig });
           } catch (error) {
             console.warn(
               `[useConversation] Failed to load chat config for ${conversationId}:`,
@@ -373,13 +379,13 @@ export function useConversation(conversationId: string, serverId?: string) {
             );
             // null (not undefined) = "fetch attempted, no config", which clears
             // the skeleton and falls back to the default model.
-            if (!cancelled) updateConversation(conversationId, { chatConfig: null });
+            if (!isCancelled()) updateConversation(conversationId, { chatConfig: null });
           }
         }
 
         // A superseded load must neither overwrite the new owner's entry nor
         // reconnect the old owner's stream after the ownership reset closed it.
-        if (cancelled) return;
+        if (isCancelled()) return;
 
         makeRoomForStream(conversationId);
 
@@ -1102,7 +1108,9 @@ export function useConversation(conversationId: string, serverId?: string) {
 
     // Cleanup function - only disconnect if page is being unloaded
     return () => {
-      cancelled = true;
+      left = true;
+      if (document.hidden) cancelled = true;
+      else if (!isCancelled()) keepLoading(conversationId, () => (cancelled = true));
       if (document.hidden) {
         api.closeEventStream(conversationId);
         setConnected(conversationId, false);
