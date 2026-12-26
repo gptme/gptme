@@ -664,7 +664,8 @@ def init_tools(
                 allowlist = tools_from_setting(
                     env_allowlist,
                     lambda: get_toolchain(None, strict=False, include_mcp=include_mcp),
-                    interactive=frontend_interactive,
+                    # Without a chat the defaults get neither watch nor complete.
+                    interactive=frontend_interactive if config.chat else None,
                     include_mcp=include_mcp,
                 )
             elif config.chat and config.chat.tools is not None:

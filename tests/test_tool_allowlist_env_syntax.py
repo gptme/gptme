@@ -248,6 +248,23 @@ def test_init_tools_matches_cli_for_relative_tool_allowlist(
     assert ("complete" in direct_names) is expect_complete
 
 
+def test_init_tools_without_a_chat_adds_no_session_tools(monkeypatch):
+    """Like the defaults: `watch` and `complete` belong to a conversation."""
+    from gptme.config import Config, set_config
+    from gptme.tools import clear_tools, get_tools, init_tools
+
+    monkeypatch.setenv("TOOL_ALLOWLIST", "+form")
+    set_config(Config())
+    clear_tools()
+    try:
+        init_tools(include_mcp=False)
+        names = {t.name for t in get_tools()}
+    finally:
+        clear_tools()
+    assert "form" in names
+    assert not names & {"watch", "complete"}
+
+
 @pytest.mark.parametrize("value", [*INVALID, "read-only,shell"])
 def test_init_tools_refuses_an_invalid_setting(monkeypatch, value):
     from gptme.config import Config, set_config
