@@ -421,7 +421,7 @@ This stack is simple and composable: selectors improve work choice, lessons stee
 
 ### Prerequisites
 
-- Python 3.11.5 or newer (`uv tool install` fetches one for you if your system Python is older)
+- Python 3.11.5 or newer (uv fetches one only if it finds no Python at all; on an older system Python add `--python 3.12`, see the warning under Installation)
 - Credentials for at least one LLM provider:
   - Fastest no-credit-card path: start `gptme`, choose **OpenRouter** in the
     startup provider setup (browser OAuth), then run
@@ -444,7 +444,7 @@ This stack is simple and composable: selectors improve work choice, lessons stee
 For full setup instructions, see the [Getting Started guide][docs-getting-started].
 
 ```sh
-# With uv (recommended, brings its own Python)
+# With uv (recommended; downloads a Python if the machine has none)
 uv tool install gptme
 
 # With pipx (requires Python 3.11.5+, see the note below)
@@ -462,7 +462,9 @@ uv tool install 'git+https://github.com/gptme/gptme.git[all]'
 > On an older Python, such as Python 3.10 on Ubuntu 22.04, `pipx install gptme` does not fail.
 > It installs gptme 0.35.1, the last release for that Python, which stops on the first prompt with
 > `ModuleNotFoundError: No module named 'tomli'`. Check `python3 --version` first. If it is older than 3.11.5,
-> install with `uv tool install --force gptme` (`--force` overwrites an existing pipx install), or, if a newer Python is installed, point pipx at it: `pipx install --python python3.12 gptme`.
+> install with `uv tool install --force --python 3.12 gptme`, or, if a newer Python is installed, point pipx at it: `pipx install --python python3.12 gptme`.
+> Without `--python`, uv uses the system Python it finds and picks the same 0.35.1. With it, uv downloads Python 3.12 if needed,
+> and `--force` overwrites an existing pipx install.
 
 To keep gptme away from the rest of your machine, [run it in Docker](https://gptme.org/docs/docker.html).
 
@@ -712,7 +714,7 @@ curl -sSf https://gptme.ai/install.sh | sh   # uses uv or pipx, installs uv if y
 ```
 
 Or install directly with `uv tool install gptme`, or with `pipx install gptme` if your Python is 3.11.5 or newer
-(on an older Python, pipx quietly installs an outdated release that crashes).
+(on an older Python, pipx and a plain `uv tool install` quietly install an outdated release that crashes; add `--python 3.12` to uv).
 See [Installation](#installation) above, the [Getting Started guide][docs-getting-started],
 and [System dependencies][docs-system-dependencies] for the extras individual tools need.
 
