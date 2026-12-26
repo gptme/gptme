@@ -758,7 +758,7 @@ def enrich_messages_with_context(
 
 
 _WRITTEN_FILE_SUFFIXES = frozenset(
-    ".csv .htm .html .ini .ipynb .js .json .log .md .py .rst .sh .sql .toml .ts "
+    ".csv .htm .html .ini .ipynb .json .log .md .py .rst .sh .sql .toml .ts "
     ".tsx .txt .xml .yaml .yml .doc .xls .ppt .rtf .heic .bmp .svg .tif .tiff".split()
 )
 
@@ -948,8 +948,6 @@ def _include_paths(
                 # Compatibility-mode implicit commands such as `./main.py --help`
                 # still scan words; quoted URL prose stays on the consent path.
                 if not _path_exists_or_toolong(f):
-                    if word in explicit_paths and _names_a_file(word):
-                        missing.append(word)
                     if (
                         auto_include
                         and word not in explicit_paths
@@ -1338,10 +1336,18 @@ def _iter_discovered_paths(
         refs.append(_DiscoveredPath(path, explicit))
 
     def _note_missing(word: str) -> None:
-        if missing is None or not word.startswith("@") or "/" in word:
-            return  # a path with a slash is discovered, whether it exists or not
-        if _names_a_file(word[1:]) and not _exists(word[1:]):
-            missing.append(word[1:])
+        name = word.removeprefix("@")
+        if missing is None or name == word or "://" in name:
+            return
+        # Quoted code such as `@fixture in conftest.py` is not one file name
+        if any(c.isspace() for c in name) or not _names_a_file(name):
+            return
+        try:
+            _prompt_file_path(name).stat()
+        except (FileNotFoundError, NotADirectoryError):
+            missing.append(name)
+        except (OSError, RuntimeError, ValueError):
+            pass  # may well exist: not readable from here
 
     # First find backtick-wrapped content
     for match in re.finditer(r"`([^`]+)`", content_no_xml):
@@ -1349,10 +1355,10 @@ def _iter_discovered_paths(
         # Backticks already mark where the reference ends; only trim the
         # sentence punctuation that was always trimmed here.
         word = _strip_trailing_punctuation(word)
+        _note_missing(word)
         if is_path_like(word):
             _add_path(word)
         elif not auto_include:
-            _note_missing(word)
             # Keep URLs embedded in quoted prose discoverable without sending
             # that whole phrase through the local-path fallback reader.
             for token in word.split():
@@ -1374,10 +1380,9 @@ def _iter_discovered_paths(
         if not word:
             continue
 
+        _note_missing(word)
         if is_path_like(word):
             _add_path(word)
-        else:
-            _note_missing(word)
 
     return refs
 

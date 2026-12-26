@@ -2,17 +2,26 @@
 
 import logging
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
 from gptme.message import Message
+from gptme.util import context
 from gptme.util.context import include_paths
+
+_read = context._resource_to_codeblock
+
+
+def _no_network(prompt: str, **kwargs):
+    return None if "://" in prompt else _read(prompt, **kwargs)
 
 
 @pytest.fixture(autouse=True)
 def folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("GPTME_DISABLE_PATH_INCLUDE", raising=False)
+    monkeypatch.setattr("gptme.util.context._resource_to_codeblock", _no_network)
     (tmp_path / "notes.txt").write_text("the heating is broken")
     return tmp_path
 
@@ -33,6 +42,25 @@ def test_a_mistyped_file_is_named(name: str, caplog: pytest.LogCaptureFixture):
     assert "the heating is broken" in msg.content
 
 
+@pytest.mark.parametrize("variable", ["GPTME_FRESH", "GPTME_AUTO_INCLUDE_PATHS"])
+def test_every_context_mode_names_it(
+    variable: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    monkeypatch.setenv(variable, "1")
+    _, warnings = _warnings("compare @bills/typo.pdf and `@typo.pdf`", caplog)
+
+    assert "@bills/typo.pdf" in warnings
+    assert "@typo.pdf" in warnings
+
+
+def test_an_unreadable_file_is_not_called_missing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    monkeypatch.setattr(Path, "stat", Mock(side_effect=PermissionError))
+
+    assert "no such file" not in _warnings("see @private/bill.pdf", caplog)[1]
+
+
 def test_a_wildcard_says_what_to_do(caplog: pytest.LogCaptureFixture):
     _, warnings = _warnings("what do I pay? @*.pdf", caplog)
 
@@ -47,6 +75,8 @@ def test_a_wildcard_says_what_to_do(caplog: pytest.LogCaptureFixture):
         "why does @app.route('/') need @functools.cache?",
         "install @types/node and @vue/compiler-sfc",
         "see @notes.txt",
+        "use `@pytest.fixture in conftest.py` with @next.js",
+        "read @https://example.com/a.pdf later",
         "invioce.pdf is a name I only mention",
         "```\n@invioce.pdf\n```",
     ],
