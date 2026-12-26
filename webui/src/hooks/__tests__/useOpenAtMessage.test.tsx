@@ -60,6 +60,23 @@ describe('useOpenAtMessage', () => {
     expect(open).toHaveBeenCalledTimes(2);
   });
 
+  it('drops a hit still waiting for its frames when an older one is clicked', async () => {
+    const { rerender } = renderHook((props) => useOpenAtMessage(props), {
+      initialProps: { ...base, messageCount: 50, logOffset: 0 },
+    });
+    // Hit 1 is in the window and waits for its frames; hit 2 is older than it.
+    location = { key: 'b', state: { openAt: { ...openAt, id: '2', messageIndex: 3 } } };
+    rerender({ ...base, messageCount: 50, logOffset: 10 });
+    await frames();
+    expect(open).not.toHaveBeenCalledWith(openAt);
+    expect(navigate).not.toHaveBeenCalled();
+    expect(loadOlder).toHaveBeenCalledWith(0);
+    rerender({ ...base, messageCount: 60, logOffset: 0 });
+    await frames();
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ id: '2' }));
+  });
+
   it('asks again for an older page that did not come, but not for ever', async () => {
     renderHook(() => useOpenAtMessage({ ...base, messageCount: 50, logOffset: 194 }));
     await frames();
