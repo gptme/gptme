@@ -1179,6 +1179,35 @@ def test_claude_haiku_5_5_has_first_class_metadata():
 
 
 @pytest.mark.parametrize(
+    ("name", "vendor_model"),
+    [
+        ("anthropic/claude-sonnet-4-5", "anthropic/claude-sonnet-4-5"),
+        ("openai/gpt-6-luna", "openai/gpt-6-luna"),
+        ("openai/gpt-4o-2024-11-20", "openai/gpt-4o"),
+        ("google/gemini-4-hydrogen", "gemini/gemini-4-hydrogen"),
+        ("xai/grok-4.6", "xai/grok-4.6"),
+        # not in the vendor's list: its closest model, not Requesty's Haiku
+        ("anthropic/claude-sonnet-5-1", "anthropic/claude-sonnet-5-1"),
+        ("anthropic/claude-opus-5-2", "anthropic/claude-opus-5-2"),
+    ],
+)
+def test_requesty_model_takes_limits_and_price_from_its_vendor(name, vendor_model):
+    """Not from the one other model we happen to list for Requesty."""
+    model, vendor = get_model(f"requesty/{name}"), get_model(vendor_model)
+    assert model.full == f"requesty/{name}"
+    assert model.context == vendor.context
+    assert model.price_input == vendor.price_input
+    assert model.default_tool_format == "tool"
+
+
+@pytest.mark.parametrize("name", ["some-vendor/some-model", "google/gemma-4-31b-it"])
+def test_requesty_model_without_a_vendor_list_gets_the_generic_fallback(name):
+    model = get_model(f"requesty/{name}")
+    assert model.context == 128_000
+    assert model.price_input == 0
+
+
+@pytest.mark.parametrize(
     "name",
     [
         "gemini-1.5-flash-latest",
