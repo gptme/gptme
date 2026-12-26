@@ -365,17 +365,18 @@ def prompt_user(
     user_identity = config.user.user
     config_prompt = config.user.prompt
 
-    # Prefer [user] section, fall back to [prompt] for backward compat
-    about_user = (
-        user_identity.about
-        or config_prompt.about_user
-        or "You are interacting with a human programmer."
+    # Prefer [user] section, fall back to [prompt] for backward compat.
+    # An empty [user] value is a cleared one, so it does not bring the old one back.
+    about_user = user_identity.about
+    if about_user is None:
+        about_user = config_prompt.about_user
+    about_user = (about_user or "").strip() or (
+        "They have not said who they are or what they do. Go by how they write."
     )
-    response_prefs = (
-        user_identity.response_preference
-        or config_prompt.response_preference
-        or "No specific preferences set."
-    ).strip()
+    response_prefs = user_identity.response_preference
+    if response_prefs is None:
+        response_prefs = config_prompt.response_preference
+    response_prefs = (response_prefs or "").strip() or "No specific preferences set."
 
     user_name = user_identity.name or "User"
 

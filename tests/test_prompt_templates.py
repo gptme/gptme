@@ -745,7 +745,7 @@ class TestPromptUser:
         content = msgs[0].content
         # Default fallbacks from prompt_user when no config is set
         assert "# About User" in content
-        assert "You are interacting with a human programmer." in content
+        assert "Go by how they write." in content
         assert "No specific preferences set." in content
 
     def test_user_name_in_prompt(self):
@@ -1460,3 +1460,29 @@ def test_independent_read_guidance(
             )
         )
     assert ("independent read-only tool calls" in message.content) is expected
+
+
+@pytest.mark.parametrize("tool_format", ["markdown", "xml"])
+@pytest.mark.parametrize(
+    ("identity", "legacy", "expected"),
+    [
+        ({}, {}, "Go by how they write"),
+        ({"about": "I bake."}, {}, "I bake."),
+        ({}, {"about_user": "I bake."}, "I bake."),
+        # A cleared value does not bring the old [prompt] one back.
+        ({"about": ""}, {"about_user": "I bake."}, "Go by how they write"),
+    ],
+)
+def test_prompt_user_says_only_what_is_known(
+    monkeypatch, tool_format, identity, legacy, expected
+):
+    from gptme.config import Config, UserConfig, UserIdentityConfig, UserPromptConfig
+    from gptme.prompts import templates
+
+    user = UserConfig(
+        user=UserIdentityConfig(**identity), prompt=UserPromptConfig(**legacy)
+    )
+    monkeypatch.setattr(templates, "get_config", lambda: Config(user=user))
+    [message] = templates.prompt_user(tool_format)
+    assert expected in message.content
+    assert "programmer" not in message.content

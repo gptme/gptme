@@ -280,19 +280,15 @@ def test_models_per_id_context_budget_survives_runtime_overlay(tmp_path):
     assert config.models.get_context_budget("deepseek/deepseek-v4") == 300_000
 
 
-def test_new_user_config_serializes_model_budget_tables(monkeypatch, tmp_path):
+def test_user_config_serializes_model_budget_tables():
     import gptme.config.user as user_mod
 
-    config_path = tmp_path / "config.toml"
     configured = UserConfig()
     configured.models.overrides["deepseek/deepseek-v4"] = ModelConfig(
         context_budget=300_000
     )
-    monkeypatch.setattr(user_mod, "default_config", configured)
 
-    user_mod._load_config_doc(str(config_path))
-
-    content = config_path.read_text(encoding="utf-8")
+    content = tomlkit.dumps(user_mod._serialize_user_config(configured))
     assert '[models."deepseek/deepseek-v4"]' in content
     assert "context_budget = 300000" in content
     assert "overrides" not in content
@@ -2774,13 +2770,11 @@ def test_runtime_config_preserves_builtin_defaults(
 
     config = load_user_config(str(main))
 
-    assert config.user.about == "I am a curious human programmer."
-    assert (
-        config.user.response_preference == "Basic concepts don't need to be explained."
-    )
+    # Nothing is said about a person gptme doesn't know.
+    assert config.user.about is None
+    assert config.user.response_preference is None
     assert asdict(config.user) == defaults_before["user"]
-    assert config.prompt.project == defaults_before["prompt"]["project"]
-    assert set(config.prompt.project) == {"activitywatch", "gptme"}
+    assert config.prompt.project == {}
     assert config.prompt.files == (["runtime.md"] if runtime_content else [])
     assert config.prompt.fragments == (
         {"preview": "Runtime only"} if runtime_content else {}
@@ -2983,7 +2977,7 @@ def test_user_config_without_runtime_keeps_default_initialization(
     assert config.user == default_config.user
     assert config.prompt == default_config.prompt
     initial = main.read_bytes()
-    assert tomlkit.loads(initial.decode())["user"]["about"] == default_config.user.about
+    assert tomlkit.loads(initial.decode()).unwrap() == {"user": {"name": "User"}}
     assert load_user_config(str(main)) == config
     assert main.read_bytes() == initial
     assert not get_user_config_runtime_path(str(main)).exists()

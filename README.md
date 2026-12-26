@@ -508,9 +508,9 @@ Create `~/.config/gptme/config.toml`:
 
 ```toml
 [user]
-name = "User"
-about = "I am a curious human programmer."
-response_preference = "Don't explain basic concepts"
+name = "Ada"
+about = "I run a small bakery."
+response_preference = "Explain technical terms."
 
 [prompt]
 # Additional files to always include as context
