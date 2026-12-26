@@ -140,6 +140,8 @@ def test_full_disk_says_to_free_space_not_to_move_the_logs(
     with pytest.raises(LogsDirError) as exc:
         create_logs_dir(tmp_path / "logs")
     message = str(exc.value)
-    assert message.endswith("No space left on device. Free some disk space and try again.")
+    assert message.endswith(
+        "No space left on device. Free some disk space and try again."
+    )
     assert "(None)" not in message
     assert "GPTME_LOGS_HOME" not in message
