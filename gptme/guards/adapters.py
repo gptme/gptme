@@ -9,8 +9,10 @@ Hook formats:
 * ``agy`` (Antigravity): https://antigravity.google/docs/hooks. ``decision`` is
   required even to allow, and ``allow`` leaves the harness's own policy in force.
 
-Only ``claude`` lets a hook change the command and tell the model, so there a
-``verify-pipe`` denial becomes a corrected command when one can be built.
+Only ``claude`` lets a hook change the command and tell the model. There ``--rewrite``
+turns a ``verify-pipe`` denial into a corrected command when one can be built. It is
+an option because with the matcher ``Bash`` Claude Code runs a Monitor command
+uncorrected, and the payload does not show which tool it came from.
 
 Input that is not a shell tool call is left alone.
 """
@@ -28,7 +30,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 FORMATS = ("claude", "codex", "agy")
-USAGE = f"usage: gptme-util guard check --format {{{','.join(FORMATS)}}}"
+USAGE = f"usage: gptme-util guard check --format {{{','.join(FORMATS)}}} [--rewrite]"
 
 
 def _shell_call(fmt: str, payload: Any) -> tuple[str, str | None] | None:
@@ -75,7 +77,7 @@ def _render(fmt: str, decision: Decision) -> dict[str, Any] | None:
     }
 
 
-def respond(fmt: str, payload: Any) -> dict[str, Any] | None:
+def respond(fmt: str, payload: Any, rewrite: bool = False) -> dict[str, Any] | None:
     """The hook response for one PreToolUse *payload*, or None for no output."""
     call = _shell_call(fmt, payload)
     if call is None:
@@ -83,7 +85,7 @@ def respond(fmt: str, payload: Any) -> dict[str, Any] | None:
     command = call[0]
     cwd = Path(call[1]) if call[1] else None
     decision = check(command, cwd=cwd)
-    if fmt == "claude" and decision.rule == verify_pipe.RULE:
+    if rewrite and fmt == "claude" and decision.rule == verify_pipe.RULE:
         fixed = _claude_rewrite(payload["tool_input"], cwd)
         if fixed is not None:
             return fixed
@@ -119,6 +121,9 @@ def _claude_rewrite(
 def main(argv: Sequence[str] | None = None) -> int:
     """Run ``guard check``; *argv* is what follows ``check``."""
     args = list(sys.argv[1:] if argv is None else argv)
+    rewrite = "--rewrite" in args
+    if rewrite:
+        args.remove("--rewrite")
     if len(args) == 1 and args[0].startswith("--format="):
         args = ["--format", args[0].split("=", 1)[1]]
     if len(args) != 2 or args[0] != "--format" or args[1] not in FORMATS:
@@ -129,7 +134,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         payload = json.load(sys.stdin)
     except ValueError:
         payload = None  # never break the shell tool on malformed hook input
-    result = respond(args[1], payload)
+    result = respond(args[1], payload, rewrite)
     if result is not None:
         json.dump(result, sys.stdout)
     return 0

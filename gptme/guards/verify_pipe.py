@@ -519,11 +519,21 @@ def evaluate(command: str) -> str | None:
         # Unsupported syntax or a tokenizer fault.
         return UNSUPPORTED_REASON if _may_mask_known_check(command) else None
 
-    stages = [stage for pipeline in pipelines for stage in pipeline.stages]
-    if _has_pipe(command) and any(
-        _outside_grammar(stage, "<<" in command) for stage in stages
-    ):
-        return UNSUPPORTED_REASON if _may_mask_known_check(command) else None
+    outside = {
+        idx: stage
+        for idx, pipeline in enumerate(pipelines)
+        for stage in pipeline.stages
+        if _outside_grammar(stage, "<<" in command)
+    }
+    if _has_pipe(command) and outside:
+        if _may_mask_known_check(command):
+            return UNSUPPORTED_REASON
+        # `time` and `[[` change nothing about the commands around them.
+        if all(stage[0].value in {"time", "[["} for stage in outside.values()):
+            masked = _masked(pipelines, _pipefail_before(pipelines))
+            if masked.keys() - outside.keys():
+                return UNSUPPORTED_REASON
+        return None
 
     if _masked(pipelines, _pipefail_before(pipelines)):
         return MASKED_REASON

@@ -83,7 +83,7 @@ def _claude(command: str, cwd: Path, **tool_input) -> dict:
         "tool_input": {"command": command, **tool_input},
         "cwd": str(cwd),
     }
-    response = adapters.respond("claude", payload)
+    response = adapters.respond("claude", payload, rewrite=True)
     assert response is not None
     return response["hookSpecificOutput"]
 
@@ -102,7 +102,9 @@ def test_claude_runs_a_corrected_command_instead_of_a_denial(tmp_path):
 def test_claude_monitor_commands_are_judged_and_corrected(tmp_path):
     def respond(**tool_input):
         payload = {"tool_name": "Monitor", "tool_input": tool_input}
-        return adapters.respond("claude", {**payload, "cwd": str(tmp_path)})
+        return adapters.respond(
+            "claude", {**payload, "cwd": str(tmp_path)}, rewrite=True
+        )
 
     denied = respond(command="tmux kill-server", description="x")
     assert denied["hookSpecificOutput"]["permissionDecision"] == "deny"
@@ -280,6 +282,16 @@ def test_main_reads_stdin(fmt, monkeypatch, capsys, tmp_path):
     monkeypatch.setattr(sys, "stdin", io.StringIO(payload))
     assert adapters.main(["--format", fmt]) == 0
     assert _action(fmt, json.loads(capsys.readouterr().out)) == "deny"
+
+
+@pytest.mark.parametrize(
+    ("args", "key"), [([], "permissionDecision"), (["--rewrite"], "updatedInput")]
+)
+def test_correction_is_opt_in(args, key, monkeypatch, capsys, tmp_path):
+    payload = json.dumps(_payload("claude", "pytest | tail -1; git push", tmp_path))
+    monkeypatch.setattr(sys, "stdin", io.StringIO(payload))
+    assert adapters.main(["--format", "claude", *args]) == 0
+    assert key in json.loads(capsys.readouterr().out)["hookSpecificOutput"]
 
 
 def test_usage_error_does_not_exit_2(capsys):

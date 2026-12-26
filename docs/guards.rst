@@ -58,12 +58,13 @@ Claude Code (``~/.claude/settings.json``):
 .. code-block:: json
 
    {"hooks": {"PreToolUse": [{"matcher": "Bash|Monitor", "hooks": [
-     {"type": "command", "command": "gptme-util guard check --format claude"}
+     {"type": "command", "command": "gptme-util guard check --format claude --rewrite"}
    ]}]}}
 
-Keep ``Monitor`` in the matcher. With ``Bash`` alone, Claude Code also sends the
-commands of its Monitor tool to the hook, but ignores a corrected command and runs
-the original.
+``--rewrite`` answers a masked check (``verify-pipe``) with a corrected command
+instead of a denial. Use it only with ``Monitor`` in the matcher: with ``Bash``
+alone, Claude Code also sends the commands of its Monitor tool to the hook, but
+ignores a corrected command and runs the original.
 
 Codex (``~/.codex/hooks.json``; approve the hook with ``/hooks`` before it runs):
 
