@@ -47,7 +47,9 @@ Rules
    * - ``verify-pipe``
      - ``pytest | tail -1 && git commit``: the pipe hides a failed check from the
        ``git commit``, ``git push`` or ``gh pr create``/``merge`` after it. Run
-       the check on its own, or start with ``set -o pipefail;``.
+       the check on its own, or start with ``set -o pipefail;``. With the opt-in
+       ``--rewrite`` flag and Bash/Monitor matcher described below, Claude Code
+       gets a corrected command where one can be built; otherwise it is denied.
    * - ``gh-body-quoting``
      - ``gh`` commands whose text the shell would expand, and ``gh`` commands
        using redirections, substitutions or wrappers. Use single quotes or
@@ -72,9 +74,20 @@ Claude Code (``~/.claude/settings.json``):
 
 .. code-block:: json
 
-   {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
-     {"type": "command", "command": "gptme-util guard check --format claude"}
+   {"hooks": {"PreToolUse": [{"matcher": "Bash|Monitor", "hooks": [
+     {"type": "command", "command": "gptme-util guard check --format claude --rewrite"}
    ]}]}}
+
+``--rewrite`` answers a masked check (``verify-pipe``) with a corrected command
+instead of a denial. Enable it only when Claude Code runs commands in Bash
+without an inherited ``lastpipe`` setting. Other shells (including zsh) can run
+pipeline stages in the parent shell; the correction's subshell would lose their
+state. Leave ``--rewrite`` off for those shells. The hook cannot detect the
+caller's shell or inherited options from its input.
+
+Use it only with ``Monitor`` in the matcher: with ``Bash``
+alone, Claude Code also sends the commands of its Monitor tool to the hook, but
+ignores a corrected command and runs the original.
 
 Codex (``~/.codex/hooks.json``; approve the hook with ``/hooks`` before it runs):
 
