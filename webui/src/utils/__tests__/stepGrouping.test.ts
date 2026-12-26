@@ -629,6 +629,10 @@ describe('a request error that ends the turn', () => {
     expect(roles.get(1)).toMatchObject({ type: 'group-start', count: 2 });
     expect(roles.get(3)).toMatchObject({ type: 'tool-result', groupId: 1 });
 
+    // An older server marked native calls only, so a call_id says nothing about this one.
+    const mixed = build([msg('user', 'go'), call, result, fenced, failed]);
+    expect(mixed.has(4)).toBe(true);
+
     const refused = build([msg('user', 'go'), fenced, failed, failed, refusal]);
     expect(refused.get(3)).toMatchObject({ type: 'tool-result', groupId: 1 });
     expect(refused.has(4)).toBe(false);
