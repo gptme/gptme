@@ -263,6 +263,7 @@ describe('previewRoute', () => {
       rest: 'docs/a.html?x=1',
     });
     expect(previewRoute(`${base}/preview/5173`, base)).toEqual({ base, port: '5173', rest: '' });
+    expect(previewRoute(`${base}/preview/5173?a=1`, base)?.rest).toBe('?a=1');
     expect(previewRoute('/preview/5173/')).toEqual({ base: '', port: '5173', rest: '' });
   });
 
