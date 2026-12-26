@@ -457,7 +457,10 @@ export function withTextDirection(renderer: CustomRenderer): CustomRenderer {
     add_token: (data, type) => {
       renderer.add_token(data, type);
       const node = data.nodes[data.index];
-      if (type === smd.CODE_INLINE) node.dir = 'ltr';
+      // The label "Thinking" must not decide the direction of the answer around
+      // it, nor of the reasoning below it.
+      if (type === smd.CODE_INLINE || type === smd.THINKING_BLOCK) node.dir = 'ltr';
+      else if (type === smd.THINKING_CONTENT) node.dir = 'auto';
       else if (TEXT_BLOCKS.has(type) && !node.parentElement?.closest('[dir="auto"]'))
         node.dir = 'auto';
     },

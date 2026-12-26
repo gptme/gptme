@@ -3,6 +3,7 @@ import { test, expect, type Locator } from '@playwright/test';
 const direction = (locator: Locator) => locator.evaluate((el) => getComputedStyle(el).direction);
 
 const reply = [
+  '<thinking>أفكر في الأمر.</thinking> حسنا، سأفعل.',
   'افتح الملف notes.txt ثم شغل الأمر.',
   '`list.md` هذا هو الملف:',
   '- حليب\n- خبز\n  - خبز أسمر',
@@ -30,6 +31,10 @@ test('right-to-left text runs from right to left, code and other text do not', a
   for (const text of ['افتح الملف', 'هذا هو الملف', 'اقتباس قصير']) {
     expect(await direction(message.getByText(text)), text).toBe('rtl');
   }
+  // The label "Thinking" is Latin, the reasoning and the answer after it are not.
+  await message.getByText('Thinking').click();
+  expect(await direction(message.getByText('أفكر في الأمر'))).toBe('rtl');
+  expect(await direction(message.locator('p', { hasText: 'سأفعل' }))).toBe('rtl');
   // The first column is on the right.
   const cells = message.locator('th');
   expect((await cells.nth(0).boundingBox())!.x).toBeGreaterThan(
