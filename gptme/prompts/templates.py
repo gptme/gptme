@@ -1,15 +1,16 @@
 import logging
 import platform
+import shlex
 from collections.abc import Generator
 from pathlib import Path
 from xml.sax.saxutils import escape as xml_escape
 
-from ..config import get_config, get_project_config
+from ..config import ProjectConfig, get_config, get_project_config
 from ..dirs import get_project_git_dir
 from ..llm.models import get_model
 from ..message import Message
 from ..tools import FUNCTION_CALL_TOOL, ToolFormat, ToolSpec
-from ..util import clock
+from ..util import clock, path_with_tilde
 from ..util.workspace import current_workspace, workspace_scope
 from . import _xml_section
 from .skills import prompt_skills_summary
@@ -302,7 +303,7 @@ Proceed directly with the most appropriate actions to complete the task.
 """.strip()
 
     projectdir = _get_project_dir()
-    project_config = get_project_config(projectdir)
+    project_config = _get_prompt_config(projectdir)
     base_prompt = (
         project_config.base_prompt
         if project_config and project_config.base_prompt
@@ -422,6 +423,37 @@ def _get_project_dir() -> Path | None:
     return None
 
 
+# Subfolders already told that the project's settings are not loaded there
+_subfolder_logged: set[Path] = set()
+
+
+def _get_prompt_config(projectdir: Path | None) -> ProjectConfig | None:
+    """The project config for the prompt options, and a word when only those apply.
+
+    In a subfolder of a git repository, ``prompt`` and ``base_prompt`` come from
+    the root's ``gptme.toml``, but everything else is looked up in the workspace.
+    "Using project configuration at ..." would be wrong there.
+    """
+    workspace = current_workspace()
+    if projectdir is None or projectdir.resolve() == workspace:
+        return get_project_config(projectdir)
+
+    config = get_project_config(projectdir, quiet=True)
+    if (
+        config is not None
+        and workspace not in _subfolder_logged
+        and get_project_config(workspace, quiet=True) is None
+    ):
+        _subfolder_logged.add(workspace)
+        logger.info(
+            "Started in a subfolder of %s: the lessons, skills and most "
+            "gptme.toml settings there are not loaded. To load them: gptme -w %s",
+            path_with_tilde(projectdir),
+            shlex.quote(str(projectdir)),
+        )
+    return config
+
+
 def prompt_project(
     tool_format: ToolFormat = "markdown",
 ) -> Generator[Message, None, None]:
@@ -435,7 +467,7 @@ def prompt_project(
     if not projectdir:
         return
 
-    project_config = get_project_config(projectdir)
+    project_config = _get_prompt_config(projectdir)
     config_prompt = get_config().user.prompt
     project = projectdir.name
     project_info = project_config and project_config.prompt
