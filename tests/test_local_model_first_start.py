@@ -231,3 +231,15 @@ def test_waiting_status_message_for_local_first_turn():
     )
     assert _waiting_status_message("local/qwen3.5:4b", with_reply) == "Thinking..."
     assert _waiting_status_message("openai/gpt-4o", user_only) == "Thinking..."
+
+
+def test_first_start_does_not_ask_which_conversation_to_load(tmp_path, monkeypatch):
+    from gptme.cli.main import pick_log
+
+    monkeypatch.setattr("gptme.cli.main.get_logs_dir", lambda: tmp_path)
+    monkeypatch.setattr("gptme.logmanager.get_user_conversations", lambda: iter(()))
+    with (
+        patch("pick.pick", side_effect=AssertionError("asked")),
+        patch("builtins.input", side_effect=AssertionError("asked")),
+    ):
+        assert pick_log().parent == tmp_path

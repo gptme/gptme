@@ -1801,6 +1801,8 @@ def pick_log(limit=20) -> Path:  # pragma: no cover
 
     # load conversations
     convs.extend(islice(gen_convs, limit))
+    if not convs:  # first start: nothing to choose from
+        return get_logdir("random")
 
     try:
         terminal_width = os.get_terminal_size().columns
