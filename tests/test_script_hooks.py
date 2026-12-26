@@ -313,7 +313,9 @@ def test_script_hook_output_is_spooled_to_disk(tmp_path, caplog, monkeypatch):
         list(trigger_hook(HookType.SESSION_END, manager=_make_manager(logdir)))
 
     assert caplog.text == ""
-    temporary_file.assert_called_once_with(mode="w+t")
+    temporary_file.assert_called_once_with(
+        mode="w+t", encoding="utf-8", errors="replace"
+    )
 
 
 @pytest.mark.slow
