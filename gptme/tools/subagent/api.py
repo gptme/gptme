@@ -1852,6 +1852,7 @@ def _cancel_run(
     cancelled_result = ended_now("cancelled", reason, sa.started_at)
 
     process = None
+    launching = False
     if sa.execution_mode == "subprocess":
         # _publish_process() sets the process and reads the event under this lock:
         # either we get the process here, or the launcher ends it.
@@ -1859,6 +1860,9 @@ def _cancel_run(
             process = sa.process
             if process is None:
                 sa.cancel_event.set()
+                # Set under this lock once the launcher has begun, so a run still
+                # in the queue (skipped by its launcher) is not waited for.
+                launching = sa._launch_ready is not None
     if process is not None:
         # Mark result BEFORE writing the control file so the cooperative checkpoint
         # can never observe the cancel op without a "cancelled" result already in
@@ -1938,6 +1942,11 @@ def _cancel_run(
     # A subprocess that has not started yet is ended by its launcher.
     if not set_subagent_result_if_absent(agent_id, cancelled_result, attempt=sa):
         return f"Subagent '{agent_id}' already finished before cancellation."
+    if launching:
+        # The launcher ends the process it is starting once it has published it.
+        # A caller that waits for the process to be gone (a headless Stop) needs
+        # that done before it returns.
+        sa._pipeline_reap_done.wait(10)
     logger.info(
         f"Subagent '{agent_id}' (ACP) marked cancelled (no cooperative checkpoint)."
     )

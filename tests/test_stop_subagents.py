@@ -335,6 +335,31 @@ def test_a_process_published_after_the_cancel_is_ended(tmp_path):
             release.set()
 
 
+def test_cancel_waits_for_a_launching_process_to_be_ended(tmp_path):
+    """A headless Stop returns only once the process it caught mid-launch is gone."""
+    import subprocess
+
+    release = threading.Event()
+    child = _add_child(
+        tmp_path, "launching2", release, tmp_path, execution_mode="subprocess"
+    )
+    object.__setattr__(child, "_launch_ready", threading.Event())
+    with subprocess.Popen(["sleep", "30"], start_new_session=True) as process:
+        try:
+            canceller = threading.Thread(target=api._cancel_run, args=(child,))
+            canceller.start()
+            assert _wait_for(child.cancel_event.is_set, 5)
+            canceller.join(0.3)
+            assert canceller.is_alive(), "returned before the launcher ended it"
+            api._publish_process(child, process, child._launch_ready)
+            canceller.join(10)
+            assert not canceller.is_alive()
+            assert process.poll() is not None
+        finally:
+            process.kill()
+            release.set()
+
+
 @pytest.mark.parametrize("pipeline_first", [False, True])
 def test_stop_and_a_pipeline_cancel_reap_a_process_once(
     tmp_path, monkeypatch, pipeline_first
