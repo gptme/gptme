@@ -1,6 +1,7 @@
 """Search conversations by what was said in them."""
 
 from dataclasses import asdict
+from typing import TYPE_CHECKING
 
 import flask
 from pydantic import BaseModel, Field
@@ -10,6 +11,9 @@ from ..logmanager.search import search_text
 from . import api_v2
 from .auth import require_auth
 from .openapi_docs import ErrorResponse, api_doc_simple
+
+if TYPE_CHECKING:
+    from ..logmanager.conversations import ConversationMeta
 
 search_api = flask.Blueprint("search_api", __name__)
 
@@ -68,7 +72,8 @@ def api_search_messages():
     """Search what was said in conversations.
 
     Newest conversations first. Stops after a short time or at ``limit`` hits
-    and then returns ``next_cursor``, with which the search goes on.
+    and then returns ``next_cursor``, with which the search goes on. A
+    conversation that changed in between can be returned again.
     """
     query = flask.request.args.get("q", "").strip()
     if not query:
@@ -86,29 +91,44 @@ def api_search_messages():
         key=lambda conv: (conv.modified, conv.id),
         reverse=True,
     )
+    position = ""
+    changed: list[ConversationMeta] = []
+    seen = conversations[0].modified if conversations else 0.0
     if raw_cursor := flask.request.args.get("cursor"):
+        # A place in the list, then the newest change searched so far.
+        position, _, seen_raw = raw_cursor.rpartition("|")
         try:
-            modified, conv_id = api_v2._parse_conversation_cursor(raw_cursor)
+            modified, conv_id = api_v2._parse_conversation_cursor(position)
+            seen = float(seen_raw)
         except ValueError:
             return flask.jsonify({"error": "invalid cursor"}), 400
         cursor = (modified, conv_id or "")
+        # A new message moves a conversation to the top, maybe before its turn
+        # came, so what changed since the last page is searched first. Oldest
+        # change first: stopping among them moves on only the second part.
+        changed = [c for c in reversed(conversations) if c.modified > seen]
         conversations = [c for c in conversations if (c.modified, c.id) < cursor]
 
     result = search_text(
-        conversations, query, limit=min(limit, _MAX_LIMIT), timeout=_TIMEOUT
+        changed + conversations, query, limit=min(limit, _MAX_LIMIT), timeout=_TIMEOUT
     )
     hits = []
     for hit in result.hits:
         item = asdict(hit)
         conv = item.pop("conversation")
         hits.append(item | {key: conv[key] for key in ("id", "name", "modified")})
-    stopped_at = result.stopped_at
+    next_cursor = None
+    if stopped_at := result.stopped_at:
+        if result.searched <= len(changed):
+            seen = stopped_at.modified
+        else:
+            position = api_v2._encode_conversation_cursor(stopped_at)
+            seen = changed[-1].modified if changed else seen
+        next_cursor = f"{position}|{seen:.17g}"
     return flask.jsonify(
         {
             "hits": hits,
             "searched": result.searched,
-            "next_cursor": api_v2._encode_conversation_cursor(stopped_at)
-            if stopped_at
-            else None,
+            "next_cursor": next_cursor,
         }
     )
