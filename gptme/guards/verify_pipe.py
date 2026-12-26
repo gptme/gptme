@@ -241,7 +241,7 @@ _REORDERING_RE = re.compile(
 _SUBSTITUTION_RE = re.compile(r"\$\([^()]*\)|\$\{[^{}]*\}")
 _COMPOUND_END_RE = re.compile(r"\)|(?<!\S)(?:\}|fi|done|esac)(?!\S)")
 _SET_PIPEFAIL_RE = re.compile(
-    r"(?:^|[;\n]|&&)[ \t]*set[ \t]+(?P<flags>-[\w \t\-]*)o[ \t]+pipefail[ \t]*(?=[;\n]|&&)"
+    r"(?:^|[;\n]|&&)[ \t]*set[ \t]+-[\w \t\-]*o[ \t]+pipefail[ \t]*(?=[;\n]|&&)"
 )
 _OPTION_CHANGE_RE = re.compile(r"\+\w*[eo]|(?<![\w.\-])(?:shopt|eval|trap)(?![\w.\-])")
 
@@ -293,10 +293,8 @@ def _may_mask_known_check(command: str) -> bool:
         ):
             if pipefail is None or start < pipefail.end():
                 return _could_be_relevant(text if reordered else text[start:])
-            # With pipefail the check stops a pure `&&` chain, with `set -e` all.
-            flags = pipefail["flags"].split()
-            if "errexit" in flags or any(w[0] == "-" and "e" in w for w in flags):
-                return False
+            # With pipefail the check stops a pure `&&` chain. `set -e` is no proof
+            # for more: bash ignores it in conditions and before `&&` or `||`.
             chain = re.compile(r"[;\n]|\|\||(?<![&<>|])&(?![&>])").search(text, start)
             return chain is not None and _could_be_relevant(text[chain.end() :])
         checked = checked or _runs_known_check(last)

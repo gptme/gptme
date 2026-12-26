@@ -352,7 +352,8 @@ def test_allows(command: str) -> None:
         # pipefail alone does not stop what follows a `;`.
         "set -o pipefail; (pytest | tail -1); git push",
         "set -euo pipefail; set +e; (pytest | tail -1); git push",
-        "set -o nounset -o pipefail; (pytest | tail -1); git push",
+        "D=$(pwd); set -euo pipefail; pytest | tail -1 && echo ok; git push",
+        "set -euo pipefail; if pytest | tail; then echo ok; fi; git push",
         "trap 'set +o pipefail' DEBUG; set -o pipefail; pytest | cat && git push",
         "set -o pipefail; time set +o pipefail; pytest | cat && git push",
     ],
@@ -397,8 +398,7 @@ def test_unsupported_syntax_without_a_masking_pipe_is_out_of_scope(
         "git push; (pytest | tail -1)",
         # The command handles the hidden status itself.
         "pytest | tail -1; [ ${PIPESTATUS[0]} = 0 ] && git push",
-        "set -euo pipefail; (pytest | tail -1); git push",
-        "set -o errexit -o pipefail; (pytest | tail -1); git push",
+        "set -euo pipefail; (pytest | tail -1) && git push",
         "set -o pipefail; (pytest | tail -1) && git push",
     ],
 )
