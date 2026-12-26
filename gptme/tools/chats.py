@@ -28,20 +28,9 @@ def _get_matching_messages(
     log_manager, query: str, system=False
 ) -> list[tuple[int, Message]]:
     """Get messages matching the query."""
-    if not query.strip():
-        return []
-    matching = []
-    for i, msg in enumerate(log_manager.log):
-        if msg.role == "system" and not system:
-            continue
-        if not isinstance(msg.content, str):
-            logger.warning(
-                f"Skipping message with non-string content: {type(msg.content).__name__}"
-            )
-            continue
-        if query.lower() in msg.content.lower():
-            matching.append((i, msg))
-    return matching
+    from ..logmanager.search import matching_messages  # fmt: skip
+
+    return matching_messages(log_manager.log, query, system)
 
 
 def _label(conv: ConversationMeta) -> str:

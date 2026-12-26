@@ -1,0 +1,65 @@
+import { act, renderHook } from '@testing-library/react';
+import { useOpenAtMessage } from '../useOpenAtMessage';
+
+let location: { key: string; state: unknown };
+const navigate = jest.fn();
+jest.mock('react-router-dom', () => ({
+  useLocation: () => location,
+  useNavigate: () => navigate,
+}));
+
+const openAt = { id: '1', conversationId: 'lisbon', messageIndex: 2, query: 'pastry' };
+const frames = () => act(async () => void (await jest.advanceTimersByTimeAsync(50)));
+
+describe('useOpenAtMessage', () => {
+  const open = jest.fn();
+  const loadOlder = jest.fn().mockResolvedValue(undefined);
+  const base = { conversationId: 'lisbon', messageCount: 0, logOffset: 0, loadOlder, open };
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.clearAllMocks();
+    location = { key: 'a', state: { openAt } };
+  });
+  afterEach(() => jest.useRealTimers());
+
+  it('loads down to an older message, then opens there once', async () => {
+    const { rerender } = renderHook((props) => useOpenAtMessage(props), { initialProps: base });
+    await frames();
+    expect(loadOlder).not.toHaveBeenCalled();
+    rerender({ ...base, messageCount: 50, logOffset: 194 });
+    expect(loadOlder).toHaveBeenCalledWith(0);
+    rerender({ ...base, messageCount: 244 });
+    await frames();
+    expect(open).toHaveBeenCalledWith(openAt);
+    // A reload or Back must not jump there again.
+    expect(navigate).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ replace: true, state: { openAt: undefined } })
+    );
+    // A new message, or a rewritten URL with the same state, is no new request.
+    location = { key: 'b', state: { openAt: { ...openAt } } };
+    rerender({ ...base, messageCount: 245 });
+    await frames();
+    expect(open).toHaveBeenCalledTimes(1);
+    // The same hit clicked again is.
+    location = { key: 'c', state: { openAt: { ...openAt, id: '2' } } };
+    rerender({ ...base, messageCount: 245 });
+    await frames();
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+
+  it('asks again for an older page that did not come, but not for ever', async () => {
+    renderHook(() => useOpenAtMessage({ ...base, messageCount: 50, logOffset: 194 }));
+    await frames();
+    await frames();
+    expect(loadOlder).toHaveBeenCalledTimes(2);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('ignores a place in another conversation', async () => {
+    renderHook(() => useOpenAtMessage({ ...base, conversationId: 'other', messageCount: 5 }));
+    await frames();
+    expect(open).not.toHaveBeenCalled();
+  });
+});

@@ -19,7 +19,13 @@ import type {
   VoiceSessionTicket,
   VoiceStatus,
 } from '@/types/api';
-import type { ConversationSummary, GenerationRetry, Message, ToolUse } from '@/types/conversation';
+import type {
+  ConversationSummary,
+  GenerationRetry,
+  Message,
+  TextHit,
+  ToolUse,
+} from '@/types/conversation';
 import type { PendingElicitation } from '@/stores/conversations';
 import { getApiBaseUrl } from '@/utils/connectionConfig';
 import { isTauriAndroid } from '@/utils/tauri';
@@ -2373,6 +2379,19 @@ export class ApiClient {
       }
       throw error;
     }
+  }
+
+  /** Find conversations by what was said in them; `cursor` goes on with older ones. */
+  async searchMessages(
+    query: string,
+    cursor?: string
+  ): Promise<{ hits: TextHit[]; next_cursor: string | null }> {
+    const params = new URLSearchParams({ q: query, ...(cursor && { cursor }) });
+    const page = await this.fetchJson<{ hits: TextHit[]; next_cursor: string | null }>(
+      `${this.baseUrl}/api/v2/search/messages?${params}`
+    );
+    rememberConversationIds(page.hits.map((hit) => hit.id));
+    return page;
   }
 
   async getConversationsPaginated(

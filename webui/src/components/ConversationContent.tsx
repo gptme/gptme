@@ -28,7 +28,9 @@ import { ToolFoldRow } from './ToolFoldRow';
 import { ReplyImages, ViewedImageThumbnails } from './ViewedImageThumbnails';
 import { useConversation } from '@/hooks/useConversation';
 import { useStableActions } from '@/hooks/useStableActions';
+import { useOpenAtMessage } from '@/hooks/useOpenAtMessage';
 import { useReadingAnchor } from '@/hooks/useReadingAnchor';
+import { clearMarkedText, markText } from '@/utils/markText';
 import { BranchIndicator } from './BranchIndicator';
 import { computeForkPoints } from '@/utils/branchUtils';
 import { buildStepRoles, groupMemberIndices, type StepRole } from '@/utils/stepGrouping';
@@ -140,6 +142,9 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   const searchQuery$ = useObservable('');
   const searchMatchIndices$ = useObservable<number[]>([]);
   const searchCurrentMatch$ = useObservable(0);
+  // Opened from a search result: the bar must not take the focus (or, on a
+  // phone, bring up the keyboard).
+  const searchOpenedByHitRef = useRef(false);
 
   const activatePane = useCallback(() => {
     const pane = paneRef.current;
@@ -950,6 +955,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       cancelAnimationFrame(searchHighlightRAFRef.current);
       searchHighlightRAFRef.current = null;
     }
+    clearMarkedText(scrollContainerRef);
     scrollContainerRef.current
       ?.querySelectorAll<HTMLElement>('[data-message-index]')
       .forEach((el) => {
@@ -1027,6 +1033,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         if (el) {
           el.style.outline = '2px solid rgba(234,179,8,0.6)';
           el.style.outlineOffset = '-2px';
+          markText(scrollContainerRef, el, searchQuery$.peek());
           searchHighlightRAFRef.current = null;
           return;
         }
@@ -1036,7 +1043,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       };
       searchHighlightRAFRef.current = requestAnimationFrame(applyHighlight);
     },
-    [clearSearchHighlights, conversation$]
+    [clearSearchHighlights, conversation$, searchQuery$]
   );
 
   // The target may be virtualized out of the DOM. Reuse the search jump's
@@ -1084,6 +1091,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   );
 
   const resetSearchState = useCallback(() => {
+    searchOpenedByHitRef.current = false;
     searchVisible$.set(false);
     searchQuery$.set('');
     searchMatchIndices$.set([]);
@@ -1138,7 +1146,33 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
 
   useEffect(() => {
     resetSearchState();
-  }, [conversationId, resetSearchState]);
+    return () => clearMarkedText(scrollContainerRef);
+  }, [conversationId, resetSearchState, scrollContainerRef]);
+
+  useOpenAtMessage({
+    conversationId,
+    messageCount,
+    logOffset: logOffsetValue,
+    loadOlder: loadOlderMessages,
+    open: ({ messageIndex, query }) => {
+      // The steps of a turn are folded into one row: open the one that holds it.
+      const role = stepRoles$[messageIndex].peek();
+      if (role && role.type !== 'response' && !expandedGroups$.peek().has(role.groupId)) {
+        expandedGroups$.set(new Set([...expandedGroups$.peek(), role.groupId]));
+      }
+      const matches = computeSearchMatches(query);
+      searchOpenedByHitRef.current = true;
+      searchVisible$.set(true);
+      searchQuery$.set(query);
+      searchMatchIndices$.set(matches);
+      searchCurrentMatch$.set(Math.max(0, matches.indexOf(messageIndex)));
+      requestAnimationFrame(() =>
+        window.dispatchEvent(
+          new CustomEvent('gptme:jump-to-message', { detail: { conversationId, messageIndex } })
+        )
+      );
+    },
+  });
 
   // Handle tool confirmation
   const handleConfirmTool = async () => {
@@ -1362,6 +1396,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
               onNext={handleSearchNext}
               onPrev={handleSearchPrev}
               onClose={handleSearchClose}
+              autoFocus={!searchOpenedByHitRef.current}
             />
           ) : null
         }

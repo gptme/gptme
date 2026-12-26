@@ -300,6 +300,7 @@ def create_app(
     from .gptodo_api import gptodo_api  # fmt: skip
     from .panels_api import panels_api  # fmt: skip
     from .preview_proxy_api import preview_proxy_api  # fmt: skip
+    from .search_api import search_api  # fmt: skip
     from .skills_api import skills_api  # fmt: skip
     from .subagents_api import subagents_api  # fmt: skip
     from .tasks_api import tasks_api  # fmt: skip
@@ -314,6 +315,7 @@ def create_app(
     app.register_blueprint(workspace_api)
     app.register_blueprint(tasks_api)
     app.register_blueprint(gptodo_api)
+    app.register_blueprint(search_api)
     app.register_blueprint(skills_api)
     app.register_blueprint(artifacts_api)
     app.register_blueprint(file_history_api)

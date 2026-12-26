@@ -403,3 +403,8 @@ details > details {
     font-size: 16px;
   }
 }
+
+/* The searched word in the message that the search stands at (utils/markText.ts). */
+::highlight(message-search) {
+  background-color: rgb(234 179 8 / 0.5);
+}

@@ -178,11 +178,13 @@ jest.mock('@/utils/connectionConfig', () => ({
   isDemoMode: () => mockIsDemoMode(),
 }));
 
+const mockLocation: { key: string; state?: unknown } = { key: 'initial' };
 jest.mock('react-router-dom', () => {
   const actual = jest.requireActual('react-router-dom');
   return {
     ...actual,
     useNavigate: () => mockNavigate,
+    useLocation: () => mockLocation,
     useSearchParams: () => [new URLSearchParams(), jest.fn()],
   };
 });

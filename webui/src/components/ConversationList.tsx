@@ -6,6 +6,8 @@ import { useApi } from '@/contexts/ApiContext';
 import { useEmbeddedContext } from '@/contexts/EmbeddedContext';
 import { isDefaultLocalServerUrl } from '@/utils/localServer';
 import { useConnectionStatus } from '@/hooks/useConnectionStatus';
+import { useTextSearch } from '@/hooks/useTextSearch';
+import { openHit } from '@/utils/openAtMessage';
 import { groupByDate, getRelativeTimeString } from '@/utils/time';
 import { demoConversations } from '@/democonversations';
 import {
@@ -15,6 +17,7 @@ import {
   reportDownloadOutcome,
 } from '@/utils/exportConversation';
 
+import { TextSearchResults } from './TextSearchResults';
 import { DeleteConversationConfirmationDialog } from './DeleteConversationConfirmationDialog';
 import {
   ConversationItem,
@@ -27,10 +30,10 @@ import { useConversationMetadata } from '@/hooks/useConversationMetadata';
 import { conversationsQueryKey } from '@/hooks/useConversationsInfiniteQuery';
 import { getClientForServer } from '@/stores/serverClients';
 import { useQueryClient } from '@tanstack/react-query';
-import type { ConversationSummary, Message } from '@/types/conversation';
+import type { ConversationSummary, Message, TextHit } from '@/types/conversation';
 import type { ExternalSessionCatalogItem } from '@/types/api';
 import { type FC, type RefObject, useRef, useEffect, useState, useCallback } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { use$ } from '@legendapp/state/react';
 import { type Observable } from '@legendapp/state';
 import { conversations$ } from '@/stores/conversations';
@@ -195,6 +198,16 @@ export const ConversationList: FC<Props> = ({
   const [searchParams, setSearchParams] = useSearchParams();
   const urlSearch = searchParams.get('search') ?? '';
   const [filterQuery, setFilterQuery] = useState(urlSearch);
+  // A message hit does not say whether its conversation is starred.
+  const textSearch = useTextSearch(showStarredOnly ? '' : filterQuery);
+  const navigate = useNavigate();
+  const handleOpenHit = (hit: TextHit) => {
+    // Selecting is the owner's business (and closes the drawer on a phone); the
+    // entry it leaves in the history then gets the place to stand at.
+    onSelect(hit.id);
+    const queryString = filterQuery ? new URLSearchParams({ search: filterQuery }).toString() : '';
+    openHit(navigate, hit, textSearch.query, { queryString, replace: true });
+  };
   const filterDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Track our own URL writes to avoid echo-syncing back to local state.
   const prevUrlSearchRef = useRef(urlSearch);
@@ -711,7 +724,7 @@ export const ConversationList: FC<Props> = ({
           No conversations found. Start a new conversation to get started.
         </div>
       )}
-      {!isLoading && !isError && hasNoFilteredMatches && (
+      {!isLoading && !isError && hasNoFilteredMatches && !textSearch.hits.length && (
         <div className="px-2 py-4 text-sm text-muted-foreground">
           {showStarredOnly && !hasFilter
             ? 'No starred conversations.'
@@ -816,6 +829,8 @@ export const ConversationList: FC<Props> = ({
           ))}
         </div>
       )}
+
+      <TextSearchResults search={textSearch} onOpen={handleOpenHit} />
 
       {/* Loading indicator for fetching more */}
       {isFetching && !isLoading && (
