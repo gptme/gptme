@@ -1,0 +1,108 @@
+"""Before a headless run ends, show the agent what it actually ran.
+
+Agents asked to rehearse or start a program often run a script that imports the
+program's functions, then report the rehearsal as done (gptme/gptme#6491). The
+request is not parsed to guess whether a program was meant to be started. The
+first ``complete`` of a request that ran commands is answered with the list of
+those commands and the question whether they cover what the user asked.
+
+The notice is saved in the conversation log with ``ran_vs_asked`` metadata, so
+it is given once per request and survives compaction and resume.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ..message import Message
+
+_NOTICE_OPEN = "<system>Before you finish, compare what ran with what was asked."
+_RUN_TOOLS = frozenset({"shell", "ipython", "tmux"})
+_MAX_LISTED = 15
+_MAX_COMMAND_CHARS = 160
+
+
+def _commands(episode: list[Message]) -> list[str]:
+    # Imported here: tools.base imports hooks, which import this package.
+    from ..tools.base import ToolUse
+
+    commands = []
+    for m in episode:
+        if m.role != "assistant":
+            continue
+        for tu in ToolUse.iter_from_content(m.content):
+            if tu.tool not in _RUN_TOOLS:
+                continue
+            # Native tool calls carry the command in kwargs, not in content.
+            kwargs = tu.kwargs or {}
+            text = tu.content or kwargs.get("command") or kwargs.get("code") or ""
+            if line := " ".join(text.split()):
+                commands.append(f"- {tu.tool}: {line[:_MAX_COMMAND_CHARS]}")
+    return commands
+
+
+def _is_notice(m: Message) -> bool:
+    return m.role == "system" and bool((m.metadata or {}).get("ran_vs_asked"))
+
+
+def count_notices(episode: list[Message]) -> int:
+    """How many ``complete`` calls in this episode were answered with the notice."""
+    return sum(1 for m in episode if _is_notice(m))
+
+
+def _after_last_assistant(messages: list[Message]) -> list[Message]:
+    last = max((i for i, m in enumerate(messages) if m.role == "assistant"), default=-1)
+    return messages[last + 1 :]
+
+
+def notice_for_last_complete(episode: list[Message]) -> Message | None:
+    """The saved notice that already answers the latest ``complete``.
+
+    The hook runs again for the same call when a request is retried.
+    """
+    return next((m for m in _after_last_assistant(episode) if _is_notice(m)), None)
+
+
+def shows_notice(messages: list[Message]) -> bool:
+    """Whether a snapshot from ``prepare_messages`` still shows that notice.
+
+    Preparing can merge system messages and drop the metadata, so the text
+    counts too. A tool result with a ``call_id`` never does.
+    """
+    return any(
+        _is_notice(m)
+        or (
+            m.role == "system"
+            and m.call_id is None
+            and _NOTICE_OPEN in (m.content or "")
+        )
+        for m in _after_last_assistant(messages)
+    )
+
+
+def ran_vs_asked_notice(episode: list[Message]) -> Message | None:
+    """The notice for this request, or None if it was given or nothing ran."""
+    if count_notices(episode):
+        return None
+    commands = _commands(episode)
+    if not commands:
+        return None
+    if (hidden := len(commands) - _MAX_LISTED) > 0:
+        commands = [f"- ... {hidden} earlier", *commands[hidden:]]
+
+    from ..message import Message
+
+    return Message(
+        "system",
+        f"{_NOTICE_OPEN} These are the commands you ran for this request:\n"
+        + "\n".join(commands)
+        + "\n\nCheck them against what the user asked you to run or do. A script "
+        "that imports a program's functions, or a test of it, is not a run of "
+        "that program. If something the user asked to be started or done is "
+        "not in this list, do it now (interactive programs: `tmux`, or "
+        "Python's `pty`), or say plainly in your reply that it was not done. "
+        "Then call complete again.</system>",
+        hide=True,
+        metadata={"ran_vs_asked": True},
+    )
