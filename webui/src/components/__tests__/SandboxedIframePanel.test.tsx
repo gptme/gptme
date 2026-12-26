@@ -580,6 +580,24 @@ describe('SandboxedIframePanel preview tickets', () => {
     expect(init).toMatchObject({ method: 'POST', headers: { Authorization: 'Bearer t' } });
   });
 
+  it('opens a preview of a self-hosted server on a public address', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ path: '/preview/5173/~ticket/abc/' }),
+    });
+    render(panel({ apiBaseUrl: 'https://gptme.example.com' }));
+    expect((await screen.findByTitle('Webapp Preview')).getAttribute('src')).toBe(
+      'https://gptme.example.com/preview/5173/~ticket/abc/docs/?a=1'
+    );
+  });
+
+  it('keeps the sign-in notice on a public server without tickets', async () => {
+    mockFetch.mockResolvedValue({ ok: false, status: 404 });
+    render(panel({ apiBaseUrl: 'https://gptme.example.com' }));
+    expect(await screen.findByText('Preview needs sign-in')).toBeInTheDocument();
+  });
+
   it('opens the plain path on a server without tickets', async () => {
     mockFetch.mockResolvedValue({ ok: false, status: 404 });
     render(panel());

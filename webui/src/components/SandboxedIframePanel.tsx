@@ -23,6 +23,7 @@ import {
   iframeSrcOrigin,
   isAllowedIframeSrc,
   isAuthGatedPreviewSrc,
+  isFleetGateway,
   previewRoute,
   resolvePanelSrc,
   resolveSandbox,
@@ -47,12 +48,12 @@ interface Props {
  * a ticketed path. Without login the plain path stays: it also allows POST.
  */
 export const SandboxedIframePanel: FC<Props> = (props) => {
-  const { descriptor, apiBaseUrl, bearerAuth, authHeader } = props;
+  const { descriptor, apiBaseUrl, authHeader } = props;
   // Server-relative srcs (e.g. "/preview/5173/") belong to the instance server,
   // which may be a different origin than the page rendering this panel.
   const src = resolvePanelSrc(descriptor.src, apiBaseUrl);
-  const route = authHeader ? previewRoute(src, apiBaseUrl) : null;
-  if (!route || !authHeader || isAuthGatedPreviewSrc(src, apiBaseUrl, bearerAuth)) {
+  const route = previewRoute(src, apiBaseUrl);
+  if (!route || !authHeader || isFleetGateway(apiBaseUrl)) {
     return <PanelFrame {...props} src={src} />;
   }
   return <TicketedPanel key={src} {...props} src={src} route={route} authHeader={authHeader} />;
