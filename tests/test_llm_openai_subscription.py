@@ -17,6 +17,8 @@ from PIL import Image
 from gptme.hooks.server_confirm import current_conversation_id
 from gptme.llm import llm_openai_subscription, mark_llm_reply_origin
 from gptme.llm.llm_openai_subscription import SubscriptionAuth
+from gptme.llm.models import get_model
+from gptme.llm.openai_responses import _messages_to_responses_input
 from gptme.llm.recovery import is_transient_provider_error
 from gptme.message import Message
 from gptme.telemetry import clear_conversation_context, set_conversation_context
@@ -1792,16 +1794,28 @@ def test_stream_sends_the_pictures_of_tools_as_user_messages(picture: Path):
     )
 
     parts = _picture_parts(picture)
-    assert sent[-5:] == [
+    assert sent[-6:] == [
         {"type": "function_call_output", "call_id": "call_A", "output": "Viewing A"},
         {"role": "user", "content": parts},
         {"type": "function_call_output", "call_id": "call_B", "output": "Viewing B"},
         {"role": "user", "content": parts},
-        {
-            "role": "user",
-            "content": [{"type": "input_text", "text": "Viewing C"}, *parts],
-        },
+        {"role": "developer", "content": "Viewing C"},
+        {"role": "user", "content": parts},
     ]
+
+
+def test_a_picture_among_the_startup_files_leaves_the_instructions(picture: Path):
+    """``[prompt] files`` may name a picture; its text stays with the instructions."""
+    instructions, items = _messages_to_responses_input(
+        [
+            Message("system", "You are gptme.", files=[picture]),
+            Message("system", "It is Saturday."),
+            Message("user", "hello"),
+        ],
+        get_model("openai-subscription/gpt-5.5"),
+    )
+    assert instructions == "You are gptme."
+    assert items[0] == {"role": "user", "content": _picture_parts(picture)}
 
 
 def test_stream_says_why_a_file_is_not_shown(tmp_path: Path):

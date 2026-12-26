@@ -290,3 +290,35 @@ def test_normalization_encoder_error_removes_temp(
     finally:
         for output in created:
             output.unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("data", [b"", b"<html>Not found</html>"])
+def test_a_file_that_is_no_picture_is_not_sent(
+    tmp_path: Path, provider: Provider, data: bytes
+) -> None:
+    """Providers answer 400 to it, on every later turn too."""
+    path = tmp_path / "page.png"
+    path.write_bytes(data)
+    msg = Message("user", "what do you see?", files=[path]).to_dict()
+    model = ModelMeta(
+        provider="openai", model="vision-test", context=8192, supports_vision=True
+    )
+    result = (
+        anthropic_process_file(msg)
+        if provider == "anthropic"
+        else openai_process_file(msg, model)
+    )
+    assert {part["type"] for part in result["content"]} == {"text"}
+    assert "page.png can't be shown" in str(result["content"])
+
+
+def test_a_webp_saved_as_png_is_sent_as_webp(
+    tmp_path: Path, provider: Provider
+) -> None:
+    path = tmp_path / "from-the-web.png"
+    _pattern().save(path, "WEBP")
+    media_type, data = _payload(
+        Message("user", "what do you see?", files=[path]), provider
+    )
+    assert media_type == "image/webp"
+    assert data == path.read_bytes()

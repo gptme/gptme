@@ -484,10 +484,12 @@ def _messages_to_responses_input(
                 items.append({"role": "user", "content": pictures})
             continue
 
-        if msg.role == "system" and not pictures:
+        if msg.role == "system":
             text = _content_to_text(content).strip()
             if text:
                 _route_system_text(text, instructions_parts, items)
+            if pictures:
+                items.append({"role": "user", "content": pictures})
             continue
 
         if msg.role == "assistant":
