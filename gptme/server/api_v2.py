@@ -3394,14 +3394,8 @@ def api_conversation_post(conversation_id: str):
         # A reused request thread still holds the tools of the conversation it
         # served last; init_tools only appends, so start from an empty list.
         clear_tools()
-        try:
         if tool_allowlist is not None:
             try:
-                if SessionManager.restricts_tools():
-                    # init_tools adds to what an earlier request left in this thread.
-                    from ..tools import clear_tools
-
-                    clear_tools()
                 # A list sent with the request is never a saved one.
                 init_tools(
                     SessionManager.clamp_to_server_tools(tool_allowlist), saved_tools=()
@@ -3410,10 +3404,6 @@ def api_conversation_post(conversation_id: str):
                 return flask.jsonify({"error": str(exc)}), 400
             except Exception as exc:
                 return flask.jsonify({"error": f"Failed to load tool: {exc}"}), 400
-        except ValueError as exc:
-            return flask.jsonify({"error": str(exc)}), 400
-        except Exception as exc:
-            return flask.jsonify({"error": f"Failed to load tool: {exc}"}), 400
 
         # Validate and convert file paths from JSON strings to Path objects
         file_paths: list[FilePath] = []
