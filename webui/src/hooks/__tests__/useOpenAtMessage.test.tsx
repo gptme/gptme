@@ -77,6 +77,18 @@ describe('useOpenAtMessage', () => {
     expect(open).toHaveBeenCalledWith(expect.objectContaining({ id: '2' }));
   });
 
+  it('drops a hit still waiting for its frames when the user leaves its entry', async () => {
+    const { rerender } = renderHook((props) => useOpenAtMessage(props), {
+      initialProps: { ...base, messageCount: 50 },
+    });
+    // Back to an entry of the same conversation that has no request.
+    location = { key: 'b', state: undefined };
+    rerender({ ...base, messageCount: 50 });
+    await frames();
+    expect(open).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
   it('asks again for an older page that did not come, but not for ever', async () => {
     renderHook(() => useOpenAtMessage({ ...base, messageCount: 50, logOffset: 194 }));
     await frames();

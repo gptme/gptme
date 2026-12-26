@@ -51,7 +51,13 @@ export function useOpenAtMessage({
   callbacksRef.current = { loadOlder, loadNewer, open, forget, showMain };
 
   useEffect(() => {
-    if (!openAt || messageCount === 0 || openedRef.current === openAt.id) return;
+    // Leaving the entry that holds the request ends one that waits for its frames.
+    if (!openAt) {
+      cancelRef.current?.();
+      cancelRef.current = null;
+      return;
+    }
+    if (messageCount === 0 || openedRef.current === openAt.id) return;
     // The search read the log of main; on a backup branch the index is another message.
     if (branch !== 'main') {
       callbacksRef.current.showMain();
