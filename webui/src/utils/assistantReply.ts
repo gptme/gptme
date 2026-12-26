@@ -29,7 +29,11 @@ export function hasAssistantReplyAfter(
         sameInstant(saved.timestamp, row.timestamp)
     );
   for (const row of log.slice(index + 1)) {
-    if (row.role === 'user') return false;
+    // Generated context is not a new request: the reply after it still answers this prompt.
+    if (row.role === 'user') {
+      if (row.metadata?.context_only) continue;
+      return false;
+    }
     // An empty row is a streaming placeholder that an error removes again.
     if (row.role === 'assistant' && row.content !== '' && !isRecorded(row)) return true;
   }

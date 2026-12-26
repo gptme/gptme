@@ -732,6 +732,21 @@ describe('mergeReconnectSnapshot', () => {
       expect(log[1]._retry?.stepUnconfirmed).toBeUndefined();
     });
 
+    it('clears the red row when generated context sits between the prompt and the reply', () => {
+      const context: Message = {
+        role: 'user',
+        content: 'context',
+        timestamp: '2026-11-24T10:00:07Z',
+        metadata: { context_only: true },
+      };
+      const { log } = mergeReconnectSnapshot(
+        [user, lostStep],
+        [user, savedPrompt, context, laterReply],
+        opts
+      );
+      expect(log[1]).toMatchObject({ _status: 'sent', _error: '' });
+    });
+
     it('keeps the red row when no reply has arrived yet', () => {
       const { log } = mergeReconnectSnapshot([user, lostStep], [user, savedPrompt], opts);
       expect(log[1]).toMatchObject({

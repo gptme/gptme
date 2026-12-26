@@ -6,10 +6,11 @@ import { hasAssistantReplyAfter } from '@/utils/assistantReply';
 /** Time for a save that is still under way when its answer gets lost. */
 export const CONFIRM_SAVE_DELAY_MS = 3000;
 
-// These are returned before append; timeouts, aborts, proxy errors and 5xx are ambiguous: never repost.
+// These are returned before append (402 and 429 too: a credit or rate refusal is a definite
+// answer); timeouts, aborts, proxy errors and 5xx are ambiguous: never repost.
 export const isRejectedSend = (error: unknown) =>
   ApiClientError.isApiError(error) &&
-  [400, 401, 403, 404, 409, 413, 422].includes(error.status ?? 0);
+  [400, 401, 402, 403, 404, 409, 413, 422, 429].includes(error.status ?? 0);
 
 /** Whether the event stream has shown the prompt sent at `timestamp` as saved. */
 export const isKnownSaved = (conversationId: string, timestamp?: string) =>
