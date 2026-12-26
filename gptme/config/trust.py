@@ -745,8 +745,16 @@ def disable_prompts() -> None:
 
 
 def can_prompt() -> bool:
-    """True when a person can answer on this process's terminal; never in the server."""
-    return _can_prompt(None)
+    """True when a person can answer on this process's terminal; never in the server.
+
+    Unlike the trust question, callers here may read through prompt_toolkit, which
+    reads the terminal's file descriptor, so a write-only ``sys.stdin`` (set after
+    a piped prompt) still counts: only ``isatty()`` is required.
+    """
+    try:
+        return sys.stdin.isatty() and not _prompts_disabled
+    except (AttributeError, ValueError, OSError):
+        return False
 
 
 def _stdin_can_answer() -> bool:

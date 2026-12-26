@@ -306,7 +306,9 @@ def test_unreadable_tty_stdin_does_not_prompt(tmp_path, monkeypatch, caplog):
     assert result is False
     assert prompted == []
     assert "has not been approved" in caplog.text
-    assert trust_mod.can_prompt() is False
+    # can_prompt() serves prompt_toolkit callers (/undo), which read the terminal
+    # descriptor directly, so a write-only stdin wrapper must not turn them off.
+    assert trust_mod.can_prompt() is True
 
 
 def test_interactive_prompt_shown_once(tmp_path, monkeypatch, fake_tty):
