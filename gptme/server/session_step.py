@@ -44,7 +44,7 @@ from ..llm.recovery import (
     recovery_notifications,
 )
 from ..logmanager import LogManager, prepare_messages
-from ..logmanager.locking import hold_conversation
+from ..logmanager.locking import held_by_another_process, hold_conversation
 from ..message import Message, MessageMetadata
 from ..prompt_queue import (
     append_steer_prompts,
@@ -930,6 +930,51 @@ def _repair_dangling_calls(conversation_id: str, branch: str) -> bool:
         },
     )
     return True
+
+
+# Conversations looked at by close_calls_of_ended_process in this process.
+_opened_conversations: set[str] = set()
+
+
+def close_calls_of_ended_process(conversation_id: str) -> None:
+    """Say in an opened conversation that a restart ended its running command.
+
+    :func:`_repair_dangling_calls` closes such a call when the next message is
+    sent. Until then the conversation ends on a command that seems to run, and
+    the user waits for a result that cannot come.
+
+    Only a call of the last turn that an ended process made is closed here:
+    opening an old conversation must not rewrite its history. Caller holds
+    ``conversation_lock`` and has restored the approvals that still wait.
+    """
+    if (
+        conversation_id in _opened_conversations
+        or SessionManager._conversation_busy(
+            conversation_id,
+            SessionManager.get_sessions_for_conversation(conversation_id),
+        )
+        # A terminal that has the conversation open may be running the call.
+        or held_by_another_process(get_logs_dir() / conversation_id)
+    ):
+        return
+    try:
+        with hold_conversation(get_logs_dir() / conversation_id):
+            _opened_conversations.add(conversation_id)
+            messages = LogManager.load(
+                conversation_id, branch="main", lock=False
+            ).log.messages
+            reply = next((m for m in reversed(messages) if m.role == "assistant"), None)
+            if (
+                reply is not None
+                and reply.timestamp.astimezone() < _PROCESS_STARTED
+                and unanswered_call_ids(messages)
+            ):
+                _repair_dangling_calls(conversation_id, "main")
+    except Exception:
+        # The next message tries again. The event stream must open regardless.
+        logger.warning(
+            "Could not close the ended calls of %s", conversation_id, exc_info=True
+        )
 
 
 def _mark_if_revoked(session: ConversationSession, tool_id: str, msg: Message):
