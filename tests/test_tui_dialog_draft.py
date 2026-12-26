@@ -1,0 +1,134 @@
+"""A dialog that opens while the user writes a message leaves the keys to it.
+
+"please also add tests" used to approve a tool call, and everything after it,
+when the dialog opened just before the "a" of "also".
+"""
+
+from unittest.mock import Mock
+
+import pytest
+
+pytest.importorskip("textual")
+
+from textual import events
+from textual.widgets import Static
+
+from gptme.hooks.elicitation import ElicitationRequest
+from gptme.logmanager import LogManager
+from gptme.tui.app import (
+    ChatInput,
+    ConfirmScreen,
+    ElicitScreen,
+    GptmeApp,
+    UrlConfirmScreen,
+)
+
+
+@pytest.fixture
+def app(tmp_path) -> GptmeApp:
+    return GptmeApp(
+        LogManager([], logdir=tmp_path / "chat", lock=False), workspace=tmp_path
+    )
+
+
+DIALOGS = {
+    "tool": lambda: ConfirmScreen(None, "rm notes.txt"),
+    "url": lambda: UrlConfirmScreen(["https://example.com"]),
+    "question": lambda: ElicitScreen(
+        ElicitationRequest(type="confirmation", prompt="Load this server?")
+    ),
+}
+
+
+def _help(app: GptmeApp) -> str:
+    return str(app.screen.query_one("#confirm-help", Static).render())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", DIALOGS)
+@pytest.mark.parametrize("answer", ["ctrl+y", "escape"])
+async def test_sentence_goes_on_and_answers_nothing(app, kind, answer):
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        composer = app.query_one("#input", ChatInput)
+        await pilot.press(*"please ")
+        answered = Mock()
+        dialog = DIALOGS[kind]()
+        app.push_screen(dialog, answered)
+        await pilot.pause()
+        assert "[ctrl+y]" in _help(app)
+        assert "[y" not in _help(app)
+
+        await pilot.press("a", "n", "y", "x", "backspace", "space", "1", "ctrl+j", "a")
+        await pilot.pause()
+        assert composer.text == "please any 1\na"
+        assert app.screen is dialog
+        answered.assert_not_called()
+        assert app.auto_confirm is False
+
+        await pilot.press(answer)
+        await pilot.pause()
+        answered.assert_called_once()
+        result = answered.call_args.args[0]
+        yes = answer == "ctrl+y"
+        if kind == "tool":
+            assert (result.action.value == "confirm") is yes
+        elif kind == "url":
+            assert bool(result) is yes
+        else:
+            assert (result.value == "yes") is yes
+        # the message is still there, and the keyboard is back with it
+        await pilot.press("b")
+        assert composer.text == "please any 1\nab"
+
+
+@pytest.mark.asyncio
+async def test_enter_queues_the_message_and_letters_still_answer_nothing(app):
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        app.generating = True  # submissions queue
+        await pilot.press(*"add a tes")
+        answered = Mock()
+        app.push_screen(ConfirmScreen(None, "rm notes.txt"), answered)
+        await pilot.pause()
+        await pilot.press("t", "enter")
+        await pilot.pause()
+        assert app.prompt_queue == ["add a test"]
+        await pilot.press(*"and")  # the next message, typed without a pause
+        await pilot.pause()
+        assert app.query_one("#input", ChatInput).text == "and"
+        answered.assert_not_called()
+        app.generating = False
+
+
+@pytest.mark.asyncio
+async def test_letters_answer_when_no_message_is_being_written(app):
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        for key, action in (("y", "confirm"), ("enter", "confirm"), ("n", "skip")):
+            answered = Mock()
+            app.push_screen(ConfirmScreen(None, "rm notes.txt"), answered)
+            await pilot.pause()
+            assert "[y/enter]" in _help(app)
+            await pilot.press(key)
+            await pilot.pause()
+            assert answered.call_args.args[0].action.value == action
+        assert app.query_one("#input", ChatInput).text == ""
+
+
+@pytest.mark.asyncio
+async def test_paste_joins_the_message(app):
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        await pilot.press(*"see ")
+        answered = Mock()
+        app.push_screen(ConfirmScreen(None, "rm notes.txt"), answered)
+        await pilot.pause()
+        app.post_message(events.Paste("notes.txt"))
+        await pilot.pause()
+        composer = app.query_one("#input", ChatInput)
+        assert composer.text == "see notes.txt"
+        app.post_message(events.Paste("1\n2\n3"))
+        await pilot.pause()
+        assert composer.text == "see notes.txt[Pasted text #1 +3 lines]"
+        answered.assert_not_called()

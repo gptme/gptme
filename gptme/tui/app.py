@@ -2162,7 +2162,65 @@ class DialogScreen(ModalScreen[_DialogResult]):
     # then this screen is off the stack, so the chat can't be looked up)
     _padded: tuple[ChatScroll, Spacing] | None = None
 
+    # The user was writing a message when the dialog opened. Then the keyboard
+    # stays with that message until the dialog closes: the next letter of a
+    # sentence ("please a...") must never answer a question nobody has read.
+    drafting = False
+    DRAFT_HELP = "   (you are writing: other keys go to your message)"
+
+    def _sync_draft(self) -> ChatInput | None:
+        """The composer if its unsent message keeps the keyboard, else None."""
+        try:
+            composer = self.app.screen_stack[0].query_one("#input", ChatInput)
+        except NoMatches:
+            return None
+        if composer.text and not self.drafting:
+            self.drafting = True
+            self._show_draft_help()
+        return composer if self.drafting else None
+
+    def _show_draft_help(self) -> None:
+        """Name the keys that answer the dialog while a message is written."""
+
+    async def _type_into_draft(self, event: events.Key) -> bool:
+        """Pass a key on to the message being written; True if it went there."""
+        composer = self._sync_draft()
+        if composer is None:
+            return False
+        edits = {
+            "backspace": composer.action_delete_left,
+            "ctrl+w": composer.action_delete_word_left,
+            "ctrl+u": composer.action_delete_to_start_of_line,
+        }
+        if edit := edits.get(event.key):
+            edit()
+        elif event.is_printable or event.key in (
+            "enter",
+            "alt+enter",
+            "shift+enter",
+            "ctrl+j",
+        ):
+            await composer._on_key(event)
+        else:
+            return False
+        event.stop()
+        event.prevent_default()
+        return True
+
+    async def on_paste(self, event: events.Paste) -> None:
+        """Pasted text joins the message being written."""
+        if (composer := self._sync_draft()) is None:
+            return
+        event.stop()
+        # handed over directly: a posted Paste bubbles to the app, which sends
+        # it back to this dialog
+        before = composer.text
+        await composer._on_paste(event)  # collapses a long paste
+        if composer.text == before:
+            composer.insert(event.text)
+
     def on_mount(self) -> None:
+        self._sync_draft()
         self._dock_above_input()
         self.call_after_refresh(self._reserve_chat_space)
         # the composer can move while the dialog is open without the screen
@@ -2234,7 +2292,7 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
     """Modal asking the user to confirm a tool execution."""
 
     BINDINGS = [
-        Binding("y", "confirm", "Execute"),
+        Binding("y,ctrl+y", "confirm", "Execute"),
         Binding("enter", "default", "Default answer"),
         Binding("n,escape", "skip", "Skip"),
         Binding("a", "auto", "Auto-confirm session"),
@@ -2279,6 +2337,14 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
                     )
                 )
 
+    def _show_draft_help(self) -> None:
+        self.query_one("#confirm-help", Static).update(
+            Text("[ctrl+y] execute   [esc] skip" + self.DRAFT_HELP)
+        )
+
+    async def on_key(self, event: events.Key) -> None:
+        await self._type_into_draft(event)
+
     def action_confirm(self) -> None:
         self.dismiss(ConfirmationResult.confirm(human=True))
 
@@ -2302,7 +2368,7 @@ class UrlConfirmScreen(DialogScreen[list[str]]):
     """Modal asking the user to confirm fetching URLs found in their message."""
 
     BINDINGS = [
-        Binding("y,enter", "confirm", "Fetch URL(s)"),
+        Binding("y,ctrl+y,enter", "confirm", "Fetch URL(s)"),
         Binding("n,escape", "skip", "Skip"),
     ]
 
@@ -2325,6 +2391,14 @@ class UrlConfirmScreen(DialogScreen[list[str]]):
             )
             with VerticalScroll(id="confirm-preview"):
                 yield Static(body)
+
+    def _show_draft_help(self) -> None:
+        self.query_one("#confirm-help", Static).update(
+            Text("[ctrl+y] fetch   [esc] skip" + self.DRAFT_HELP)
+        )
+
+    async def on_key(self, event: events.Key) -> None:
+        await self._type_into_draft(event)
 
     def on_mount(self) -> None:
         cast("GptmeApp", self.app)._report_program_status("blocked", "permission")
@@ -2438,10 +2512,17 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
         app = cast("GptmeApp", self.app)
         app.call_later(app._sync_program_status)
 
-    def on_key(self, event: events.Key) -> None:
+    def _show_draft_help(self) -> None:
+        if self.request.type == "confirmation":
+            hint = "[ctrl+y] yes   [esc] cancel" + self.DRAFT_HELP
+            self.query_one("#confirm-help", Static).update(Text(hint))
+
+    async def on_key(self, event: events.Key) -> None:
         req = self.request
         if req.type == "confirmation":
-            if event.key == "y":
+            if await self._type_into_draft(event):
+                return
+            if event.key in ("y", "ctrl+y"):
                 self._answer_yes_no(True)
             elif event.key == "n":
                 self._answer_yes_no(False)

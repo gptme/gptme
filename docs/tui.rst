@@ -263,6 +263,10 @@ When a tool is about to execute, a confirmation dialog shows a preview;
 press :kbd:`y` to execute, :kbd:`n` to skip, or :kbd:`a` to auto-confirm for
 the rest of the session.
 
+If you are writing a message when the dialog opens, the letters you type and
+:kbd:`Enter` still go to that message. Press :kbd:`Ctrl+Y` to execute or
+:kbd:`Esc` to skip.
+
 Commands
 --------
 
