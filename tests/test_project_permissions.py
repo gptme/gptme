@@ -265,6 +265,8 @@ def test_file_changes_are_asked_once(ws):
         "link/outside.py",
         "alias.py",
         ".git/hooks/pre-commit",
+        "sub/COPILOT.md",
+        "MEMORY.md",
         ".env",
         ".github/workflows/ci.yml",
         "gptme.toml",
@@ -416,6 +418,19 @@ def test_git_asks_if_the_repository_is_somebody_elses(repo, tmp_path):
     (repo / ".git" / "refs").rename(tmp_path / "refs")
     (repo / ".git" / "refs").symlink_to(tmp_path / "refs")
     assert shell(repo, "git log") == pp.Verdict()
+    (repo / ".git" / "refs").unlink()
+    (tmp_path / "refs").rename(repo / ".git" / "refs")
+    assert shell(repo, "git log").reason
+    (repo / ".git" / "refs" / "heads").rename(tmp_path / "heads")
+    (repo / ".git" / "refs" / "heads").symlink_to(tmp_path / "heads")
+    assert shell(repo, "git log") == pp.Verdict()
+
+
+def test_git_reads_with_usual_settings_do_not_ask(repo):
+    git(repo, "config", "lfs.repositoryformatversion", "0")
+    git(repo, "config", "branch.x.pushRemote", "origin")
+    git(repo, "config", "commit.gpgSign", "true")
+    assert shell(repo, "git log").reason
 
 
 def test_git_reads_in_a_linked_worktree_and_a_subfolder(repo, tmp_path):
@@ -449,11 +464,30 @@ def test_asks_before_files_outside_are_rewritten_through_a_link(ws, command):
     assert shell(ws, command) == pp.Verdict()  # through a folder
     (ws / "link").unlink()
     # Every virtual environment has this one.
-    (ws / "sub" / "python").symlink_to("/usr/bin/python3")
+    (ws / "sub" / "bin").mkdir()
+    (ws / "sub" / "bin" / "python").symlink_to("/usr/bin/python3")
+    # Only there, and only the program: other links of that name still ask.
+    outside = ws.parent / "python3"
+    outside.mkdir()
+    for link, target in (("a", outside), ("bin/python3", outside), ("b", "/bin/sh")):
+        (ws / "sub" / link).symlink_to(target)
+        assert shell(ws, command) == pp.Verdict()
+        (ws / "sub" / link).unlink()
     offer = shell(ws, command).offer
     assert offer is not None
     pp.remember(ws, offer)
     assert shell(ws, command).reason
+
+
+@pytest.mark.parametrize(
+    "package", [{"scripts": "rm ls"}, {"scripts": ["rm"]}, {"scripts": {"rm": ""}}, []]
+)
+def test_a_script_is_a_name_with_a_command(ws, package):
+    (ws / "package.json").write_text(json.dumps(package))
+    assert shell(ws, "bun run rm a.py") == pp.Verdict()
+    # bun's own test runner needs no script.
+    assert shell(ws, "bun test").offer is not None
+    assert shell(ws, "npm test") == pp.Verdict()
 
 
 def test_a_redirect_between_quotes_is_part_of_the_name(ws, tmp_path):

@@ -435,7 +435,9 @@ def rule_for(words: list[str], root: Path, cwd: Path) -> Rule | None:
         if words != ["test"] and len(words) != 2:
             return None
         # ``bun run rm`` runs the system's ``rm`` if no script has that name.
-        if not _SCRIPT.fullmatch(words[-1]) or words[-1] not in _scripts(root, cwd):
+        if not _SCRIPT.fullmatch(words[-1]):
+            return None
+        if (name, *words) != ("bun", "test") and words[-1] not in _scripts(root, cwd):
             return None
         # Behind ``--`` they go to the script; before it npm itself reads them,
         # shortened ones too (``--script-she=…``).
@@ -453,15 +455,16 @@ def rule_for(words: list[str], root: Path, cwd: Path) -> Rule | None:
     return None
 
 
-def _scripts(root: Path, cwd: Path) -> dict:
+def _scripts(root: Path, cwd: Path) -> list[str]:
     """The scripts of the package that ``npm run`` uses in ``cwd``."""
     for folder in (cwd, *cwd.parents):
         file = folder / "package.json"
         if file.exists():
-            return json.loads(file.read_text(encoding="utf-8")).get("scripts", {})
+            scripts = json.loads(file.read_text(encoding="utf-8")).get("scripts")
+            return [name for name, text in dict(scripts or {}).items() if text]
         if folder == root:
             break
-    return {}
+    return []
 
 
 def _links_lead_out(root: Path) -> bool:
@@ -478,8 +481,11 @@ def _links_lead_out(root: Path) -> bool:
                 elif entry.is_symlink():
                     target = Path(entry.path).resolve()
                     # Every virtual environment has a link to its interpreter.
-                    if not target.is_relative_to(root) and not re.fullmatch(
-                        r"python[\d.]*", target.name
+                    if not target.is_relative_to(root) and not (
+                        re.fullmatch(r"python[\d.]*", entry.name)
+                        and Path(entry.path).parent.name == "bin"
+                        and os.path.basename(target).startswith("python")
+                        and target.is_file()
                     ):
                         return True
     return False
@@ -543,11 +549,12 @@ _GIT_READS = {
 # core.worktree, alias.*, gpg.*, a promisor remote, …) means asking.
 _GIT_HARMLESS = re.compile(
     r"""core\.(?:repositoryformatversion|filemode|bare|logallrefupdates|ignorecase
-    | precomposeunicode|symlinks|autocrlf|eol|quotepath|abbrev)
+    | precomposeunicode|symlinks|autocrlf|eol|quotepath|abbrev|untrackedcache)
+    | lfs\.repositoryformatversion | lfs\..+\.access | commit\.gpgsign
     | user\.(?:name|email) | init\.defaultbranch | pull\.(?:rebase|ff)
     | push\.(?:default|autosetupremote) | gc\.\w+
     | remote\..+\.(?:url|fetch|pushurl|gh-resolved|tagopt|prune)
-    | branch\..+\.(?:remote|merge|rebase|vscode-merge-base|gh-merge-base)""",
+    | branch\..+\.(?:remote|pushremote|merge|rebase|vscode-merge-base|gh-merge-base)""",
     re.VERBOSE | re.IGNORECASE,
 )
 
@@ -635,6 +642,8 @@ def _git_runs_nothing_else(args: list[str], root: Path, cwd: Path) -> bool:
             return False
         if (folder / "modules").exists():
             return False
+    if _links_lead_out(common / "objects") or _links_lead_out(common / "refs"):
+        return False
     if (common / "objects" / "info" / "alternates").exists():
         return False
     # The same for a repository inside this one that is recorded as a submodule.

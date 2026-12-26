@@ -37,6 +37,7 @@ from typing import Any
 
 from ..config import get_config
 from ..hooks.guardrails import _is_secret_path, _tool_block_reason
+from ..prompts import AGENT_FILES
 from ..tools import get_tool
 from ..tools.base import ToolUse, get_path
 from ..tools.save import preview_pending_save
@@ -59,7 +60,8 @@ _WRITE_TOOLS = ("save", "append", "patch")
 # Files that configure gptme or instruct later sessions. Hidden files and
 # directories (.git/hooks, .env, .pre-commit-config.yaml) are refused as well.
 _PROTECTED_NAMES = frozenset(
-    {"gptme.toml", "gptme.local.toml", "agents.md", "claude.md", "gemini.md"}
+    {"gptme.toml", "gptme.local.toml", "memory.md"}
+    | {Path(name).name.lower() for name in AGENT_FILES}
 )
 # Options that follow symlinks out of the workspace, or take the list of paths
 # to open from a file.

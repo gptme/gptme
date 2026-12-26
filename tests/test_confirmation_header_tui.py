@@ -48,9 +48,13 @@ async def test_tui_p_remembers_only_what_is_offered(
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     root = tmp_path / "project"
     root.mkdir()
-    monkeypatch.setattr(tui, "session_root", lambda: root)
+    # The dialog runs outside the conversation's context: after a ``cd`` there,
+    # this would be another folder.
+    monkeypatch.setattr(tui, "session_root", lambda: tmp_path)
     offer = pp.Offer("`pytest`", rules=(("pytest",),)) if offered else None
-    screen = ConfirmScreen(ToolUse("shell", [], "pytest"), "pytest", offer=offer)
+    screen = ConfirmScreen(
+        ToolUse("shell", [], "pytest"), "pytest", offer=offer, root=root
+    )
     answers: list = []
     app: App[None] = App()
     async with app.run_test() as pilot:
