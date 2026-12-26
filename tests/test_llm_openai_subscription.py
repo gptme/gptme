@@ -1584,11 +1584,14 @@ def test_pasted_callback_url_rejects_wrong_state_then_accepts(capsys):
     assert "No authorization code" in out
 
 
-def test_malformed_paste_does_not_end_the_reader(capsys):
+@pytest.mark.parametrize("junk", ["http://[x", "hello", "http://localhost:1455/"])
+def test_malformed_paste_does_not_end_the_reader(junk, capsys):
     _reset_callback_state("s")
-    lines = iter(["http://[x", "http://localhost:1455/auth/callback?code=c&state=s"])
+    lines = iter([junk, "http://localhost:1455/auth/callback?code=c&state=s"])
     llm_openai_subscription._read_pasted_callback(lambda: next(lines), "s")
-    assert "state mismatch" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "not a callback URL" in out
+    assert "state mismatch" not in out
     assert llm_openai_subscription._OAuthCallbackHandler.authorization_code == "c"
 
 
