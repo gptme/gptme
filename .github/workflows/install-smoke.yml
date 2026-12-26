@@ -2,7 +2,8 @@ name: Install smoke
 
 # Clean-room check of the install a new user does: the README/website commands
 # on fresh hosted runners, against the latest gptme on PyPI (not this checkout).
-# A red row means a first-try install is broken on that OS for that method.
+# A red row means a first-try install is broken on that OS for that method, or
+# that the installed gptme starts but cannot run a tool.
 
 on:
   schedule:
@@ -11,6 +12,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/install-smoke.yml"
+      - "scripts/smoke_first_tool_call.sh"
 
 permissions:
   contents: read
@@ -25,6 +27,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         method: [pipx, uv]
+        include:
+          # Linux runs the one-line installer in the clean container below.
+          - os: macos-latest
+            method: install.sh
     env:
       # A first-time user has no provider configured. PYTHONUTF8 is deliberately
       # not set: a new Windows user does not have UTF-8 mode, and forcing it
@@ -36,7 +42,8 @@ jobs:
       run:
         shell: bash
     steps:
-      # No checkout: the point is the published package, not this tree.
+      # No checkout until the last step: the point is the published package, not
+      # this tree.
       - name: Set up uv
         if: matrix.method == 'uv'
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -59,6 +66,15 @@ jobs:
           uv tool update-shell || true
           echo "$(uv tool dir --bin)" >> "$GITHUB_PATH"
 
+      - name: Install (one-line installer)
+        if: matrix.method == 'install.sh'
+        # --yes: a job has no terminal to confirm on.
+        run: |
+          curl -sSf https://gptme.ai/install.sh | sh -s -- --yes
+          # It uses uv or pipx, whichever it finds.
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "${PIPX_BIN_DIR:-$HOME/.local/bin}" >> "$GITHUB_PATH"
+
       - name: gptme on PATH
         # Gates on every OS, including Windows PR runs: it is the first command
         # to use the PATH entry the install step wrote, so "command not found"
@@ -80,3 +96,68 @@ jobs:
         # print its output for the record but judge the install by the steps above.
         continue-on-error: true
         run: gptme-doctor
+
+      - name: Look up known-broken releases
+        id: known
+        # On Windows these releases cannot run any shell command (fixed in
+        # #7203). The list names versions, so the first release after them is
+        # checked strictly without anyone editing this file.
+        run: |
+          set -euo pipefail
+          version=$(gptme --version | tr -d '\r')
+          echo "Installed: $version"
+          broken=false
+          if [ "$RUNNER_OS" = Windows ]; then
+            case "$version" in
+              0.39.0 | 0.40.0 | 0.40.1 | 0.40.2)
+                broken=true
+                echo "::warning::gptme $version cannot run shell commands on Windows (fixed in #7203); a failure below does not fail this job"
+                ;;
+            esac
+          fi
+          echo "broken=$broken" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch the tool call script
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: First tool call
+        continue-on-error: ${{ steps.known.outputs.broken == 'true' }}
+        # A broken shell tool can restart forever instead of exiting.
+        timeout-minutes: 3
+        run: bash scripts/smoke_first_tool_call.sh
+
+  clean-machine:
+    # The hosted images above come with Python and a compiler. This container has
+    # neither, so uv downloads its own Python and every dependency needs a wheel.
+    name: ${{ matrix.method }} in a clean ubuntu:24.04
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - method: uv
+            install: curl -LsSf https://astral.sh/uv/install.sh | sh && ~/.local/bin/uv tool install gptme
+          - method: install.sh
+            install: curl -sSf https://gptme.ai/install.sh | sh -s -- --yes
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: Install gptme, then run the first tool call
+        env:
+          INSTALL: ${{ matrix.install }}
+        run: |
+          docker run --rm -e INSTALL -v "$PWD/scripts/smoke_first_tool_call.sh:/smoke.sh:ro" ubuntu:24.04 bash -c '
+            set -euo pipefail
+            apt-get update -qq
+            apt-get install -y -qq curl ca-certificates >/dev/null
+            bash -o pipefail -c "$INSTALL"
+            export PATH="$HOME/.local/bin:$PATH"
+            bash /smoke.sh
+          '
