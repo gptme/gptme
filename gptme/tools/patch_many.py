@@ -96,12 +96,88 @@ def _resolve_path(raw_path: str, *, resolve_symlinks: bool = True) -> Path:
     return path if resolve_symlinks else path_display.absolute()
 
 
+_SIMPLE_OPENER_RE = re.compile(r"<<<<<<< ORIGINAL(?:\r\n|\n)")
+
+
+def _split_simple_patch_blocks(content: str) -> list[str]:
+    """Split simple-format hunks on openers outside a hunk body.
+
+    An LF-framed hunk may contain a literal line ``<<<<<<< ORIGINAL\\r`` in
+    UPDATED (for example a CRLF conflict-marker fixture). Scanning to the
+    closing marker first keeps that line inside its hunk instead of treating it
+    as the start of another block.
+    """
+    blocks: list[str] = []
+    pos = 0
+    length = len(content)
+    while pos < length:
+        while pos < length and content[pos].isspace():
+            pos += 1
+        if pos >= length:
+            break
+        opener = _SIMPLE_OPENER_RE.match(content, pos)
+        if opener is None and blocks:
+            # Like Patch._from_codeblock, ignore text after a closed hunk
+            # (a model's note between or after blocks).
+            opener = _SIMPLE_OPENER_RE.search(content, pos)
+            if opener is None:
+                break
+            pos = opener.start()
+        if opener is None:
+            blocks.append(content[pos:])
+            break
+
+        block_start = pos
+        hunk_crlf = content[opener.start() : opener.end()].endswith("\r\n")
+        pos = opener.end()
+        first_line = True
+        saw_divider = False
+        block_end: int | None = None
+        while pos < length:
+            line_end = content.find("\n", pos)
+            next_pos = length if line_end == -1 else line_end + 1
+            raw_line = content[pos:next_pos].removesuffix("\n")
+            # Match markers with the hunk's framing ending: in an LF-framed
+            # hunk a trailing CR is content, not a line-ending artifact.
+            marker_line = raw_line.removesuffix("\r") if hunk_crlf else raw_line
+            if first_line:
+                # DIVIDER includes its leading newline, which the opener
+                # already consumed, so a marker-like first line is content.
+                first_line = False
+            elif not saw_divider:
+                if marker_line == "=======":
+                    saw_divider = True
+            elif marker_line.startswith(">>>>>>> UPDATED"):
+                block_end = pos + len(">>>>>>> UPDATED")
+                break
+            pos = next_pos
+
+        if block_end is None:
+            blocks.append(content[block_start:])
+            break
+        blocks.append(content[block_start:block_end])
+        pos = block_end
+    return blocks
+
+
 def _parse_patches_from_content(
     content: str, paths: list[Path]
 ) -> list[tuple[Path, str]]:
     """Parse multiple conflict-marker patches from markdown content and pair with paths."""
     # The markdown format pairs one complete ORIGINAL/UPDATED block per path.
-    patches = [_stringify_patch(patch) for patch in Patch._from_codeblock(content)]
+    # Parse blocks separately so CRLF framing in one block does not collapse a
+    # trailing content CR in an LF-framed sibling block.
+    patches: list[str] = []
+    for block in _split_simple_patch_blocks(content):
+        if not block.strip():
+            continue
+        try:
+            parsed = list(Patch._from_codeblock(block))
+        except ValueError:
+            if "\r\n" not in block:
+                raise
+            parsed = list(Patch._from_codeblock(block.replace("\r\n", "\n")))
+        patches.extend(_stringify_patch(patch) for patch in parsed)
     if len(patches) != len(paths):
         if len(patches) > len(paths):
             raise ValueError(
@@ -154,7 +230,7 @@ def _parse_patches_from_kwargs(
 
 _CONFIRM_HEADER = "=== PATH: "
 _CONFIRM_HEADER_RE = re.compile(
-    rf"(?s)^{re.escape(_CONFIRM_HEADER)}(?P<path>.+?) ===(?=\n|\Z)"
+    rf"(?s)^{re.escape(_CONFIRM_HEADER)}(?P<path>.+?) ===\r?(?=\n|\Z)"
 )
 
 
@@ -184,20 +260,29 @@ def _parse_confirmation_payload(
     sections: list[tuple[Path, list[str]]] = []
     end_marker: str | None = None
     first_original_line = False
+    hunk_crlf = False
     lines = iter(content.strip().split("\n"))
-    for line in lines:
+    for raw_line in lines:
         if end_marker is not None:
+            # Match line endings per hunk: CRLF-framed hunks strip the line
+            # ending before checking markers, while LF-framed hunks keep a
+            # trailing CR as content (e.g. ORIGINAL ending in "old\r").
+            line = raw_line[:-1] if hunk_crlf and raw_line.endswith("\r") else raw_line
             sections[-1][1].append(line)
             # DIVIDER includes a leading newline within ORIGINAL's content.
             # Even an empty ORIGINAL needs a content line before its separator.
             if line == end_marker and not first_original_line:
-                end_marker = UPDATED.strip() if end_marker == DIVIDER.strip() else None
+                if end_marker == DIVIDER.strip():
+                    end_marker = UPDATED.strip()
+                else:
+                    end_marker = None
+                    hunk_crlf = False
             first_original_line = False
-        elif line.startswith(_CONFIRM_HEADER):
+        elif raw_line.startswith(_CONFIRM_HEADER):
             # POSIX paths can contain newlines; consume their whole header only
             # outside hunks, where header-looking content remains literal.
-            header = [line]
-            while not header[-1].endswith(" ==="):
+            header = [raw_line]
+            while not header[-1].endswith((" ===", " ===\r")):
                 try:
                     header.append(next(lines))
                 except StopIteration as err:
@@ -215,27 +300,32 @@ def _parse_confirmation_payload(
                     [],
                 )
             )
-        elif sections and line == ORIGINAL.strip():
-            sections[-1][1].append(line)
+        elif sections and raw_line in (ORIGINAL.strip(), ORIGINAL.strip() + "\r"):
+            hunk_crlf = raw_line.endswith("\r")
+            sections[-1][1].append(raw_line[:-1] if hunk_crlf else raw_line)
             end_marker = DIVIDER.strip()
             first_original_line = True
-        elif line.strip():
+        elif raw_line.strip():
             raise ValueError(
                 "Invalid patch_many payload: expected a path header or ORIGINAL block"
             )
         elif sections:
-            sections[-1][1].append(line)
+            sections[-1][1].append(raw_line.removesuffix("\r"))
 
     if end_marker is not None:
         raise ValueError(
             f"Invalid patch_many payload: incomplete hunk, expected {end_marker}"
         )
-    if not sections or any(not "\n".join(lines).strip() for _, lines in sections):
+    if not sections or any(
+        not "\n".join(section_lines).strip() for _, section_lines in sections
+    ):
         raise ValueError(
             "Invalid patch_many payload: each '=== PATH: ... ===' section needs a patch"
         )
 
-    return [(path, "\n".join(lines).strip()) for path, lines in sections]
+    return [
+        (path, "\n".join(section_lines).strip()) for path, section_lines in sections
+    ]
 
 
 def _get_confirmation_path(
