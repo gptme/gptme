@@ -359,6 +359,7 @@ def test_allows(command: str) -> None:
         "set -e x -o pipefail; (pytest | tail -1) && git push",
         "set -- -o pipefail; (pytest | tail -1) && git push",
         "set -o bogus -o pipefail; (pytest | tail -1) && git push",
+        "set -o pipefail; bash -c 'pytest | tail && git push'",
         "if false; then set -o pipefail; fi; pytest | tail && git push",
         # Reading the status alone is not proof that publication depends on it.
         "pytest | tail -1; [ ${PIPESTATUS[0]} = 0 ] && git push",

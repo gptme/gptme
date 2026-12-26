@@ -272,7 +272,14 @@ def _may_mask_known_check(command: str) -> bool:
     text = _live_text(_QUOTED_HEREDOC_RE.sub(_heredoc_unless_code, command))
     text = text.replace("\\\n", "").translate(str.maketrans("", "", "'\"\\"))
     reordered = _REORDERING_RE.search(text) is not None
-    pipefail = None if _OPTION_CHANGE_RE.search(text) else _SET_PIPEFAIL_RE.search(text)
+    nested_shell = re.search(
+        r"(?<![\w./-])(?:bash|sh|dash|zsh|ksh|fish)(?![\w.-])", text
+    )
+    pipefail = (
+        None
+        if nested_shell or _OPTION_CHANGE_RE.search(text)
+        else _SET_PIPEFAIL_RE.search(text)
+    )
     checked = False  # a known check ran earlier, maybe in a group that is piped
     start = 0
     for operator in [*_LIST_OPERATOR_RE.finditer(text), None]:
