@@ -96,6 +96,10 @@ def format_code(code: str) -> str:
     return f"{code[:half]}-{code[half:]}"
 
 
+# Set when wrong tries could not be saved: until then no code is accepted.
+_lockout_until = 0.0
+
+
 def _load() -> dict[str, Any]:
     """The stored state, re-read only when the file changed."""
     global _cache
@@ -189,8 +193,11 @@ def redeem_pairing_code(code: str, name: str = "") -> tuple[str, str] | None:
 
     After ``MAX_WRONG_TRIES`` wrong codes in a row, every pending code is void.
     """
+    global _lockout_until
     wanted = _hash(_normalize_code(code))
     now = time.time()
+    if now < _lockout_until:
+        return None
     with _locked():
         data = _load()
         _drop_expired(data, now)
@@ -205,7 +212,10 @@ def redeem_pairing_code(code: str, name: str = "") -> tuple[str, str] | None:
                     data["codes"] = []
                     data["wrong_tries"] = 0
                     logger.warning("Too many wrong pairing codes; pending codes voided")
-                _save(data)
+                if not _save(data):
+                    # The count cannot be kept on disk: refuse every code for
+                    # a while instead of allowing unlimited guesses.
+                    _lockout_until = now + PAIRING_CODE_TTL
             return None
         data["codes"].remove(match)
         data["wrong_tries"] = 0
@@ -270,7 +280,11 @@ def list_devices() -> list[dict[str, Any]]:
 
 
 def remove_device(device_id: str) -> bool:
-    """End a device. Its key is kept as a stub so its next request can say why."""
+    """End a device. Its key is kept as a stub so its next request can say why.
+
+    Returns False if there is no such device; raises ``OSError`` if the
+    removal could not be written (the device is then still paired).
+    """
     with _locked():
         data = _load()
         for device in data["devices"]:
@@ -282,5 +296,7 @@ def remove_device(device_id: str) -> bool:
                         : len(removed) - _MAX_REMOVED_KEPT
                     ]
                     data["devices"] = [d for d in data["devices"] if d not in oldest]
-                return _save(data)
+                if not _save(data):
+                    raise OSError(f"Could not save the removal to {get_devices_file()}")
+                return True
     return False

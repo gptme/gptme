@@ -19,6 +19,7 @@ from gptme.server import devices
 def data_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
     monkeypatch.setattr(devices, "_cache", None)
+    monkeypatch.setattr(devices, "_lockout_until", 0.0)
     return tmp_path
 
 
@@ -263,6 +264,18 @@ def test_pair_command_shows_a_code_that_pairs(data_dir):
     assert "Phone" in listed.output
 
 
+def test_pair_command_prints_no_link_to_the_loopback_address(data_dir):
+    from click.testing import CliRunner
+
+    from gptme.server.cli import main
+
+    result = CliRunner().invoke(main, ["pair"])
+
+    assert result.exit_code == 0, result.output
+    assert "Pairing code:" in result.output
+    assert "#pair=" not in result.output
+
+
 def test_name_loses_control_characters(data_dir):
     code, _ = devices.create_pairing_code()
     devices.redeem_pairing_code(code, "Pho\x1b[31mne\n")
@@ -321,7 +334,8 @@ def test_failed_save_leaves_no_phantom_change(data_dir, monkeypatch):
         raise OSError("read-only")
 
     monkeypatch.setattr(devices.os, "replace", refuse)
-    assert devices.remove_device(device_id) is False
+    with pytest.raises(OSError, match="Could not save"):
+        devices.remove_device(device_id)
     monkeypatch.setattr(devices.os, "replace", real_replace)
     device, removed = devices.find_device(key)
     assert device is not None and not removed
@@ -347,3 +361,33 @@ def test_a_readable_file_is_not_set_aside(data_dir):
     path = devices.get_devices_file()
     assert not list(path.parent.glob(f"{path.name}.unreadable-*"))
     assert len(devices.list_devices()) == 1
+
+
+def test_a_removal_that_cannot_be_saved_is_an_error_not_not_found(client, monkeypatch):
+    code, _ = devices.create_pairing_code()
+    device_id, _key = devices.redeem_pairing_code(code) or ("", "")
+
+    def refuse(*_a, **_k):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(devices.os, "replace", refuse)
+    r = client.delete(
+        f"/api/v2/auth/devices/{device_id}",
+        headers={"Authorization": "Bearer the-server-token"},
+    )
+    assert r.status_code == 500
+
+
+def test_wrong_tries_that_cannot_be_saved_still_lock_out_codes(data_dir, monkeypatch):
+    code, _ = devices.create_pairing_code()
+    real_replace = os.replace
+
+    def refuse(*_a, **_k):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(devices.os, "replace", refuse)
+    for _ in range(devices.MAX_WRONG_TRIES + 1):
+        assert devices.redeem_pairing_code("WRONGWRONG") is None
+    monkeypatch.setattr(devices.os, "replace", real_replace)
+    # The right code is refused too: the count could not be kept, so no guesses.
+    assert devices.redeem_pairing_code(code) is None
