@@ -1,13 +1,17 @@
 """Tests for the unseen_overwrite hook."""
 
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
 
+from gptme.hooks.dirty_diff import inject_dirty_diff
 from gptme.hooks.types import ToolExecutePreData
 from gptme.hooks.unseen_overwrite import unseen_overwrite_hook
 from gptme.logmanager import Log
 from gptme.message import Message
+from gptme.prompts.workspace import prompt_workspace_runtime
 from gptme.tools import ToolUse
 
 CALL = Message("assistant", "```save test_pages.py\nnew\n```")
@@ -59,6 +63,55 @@ def test_examples_in_the_system_prompt_are_not_a_mention(existing):
     assert denials([prompt, request, CALL])
     files = Message("system", "## Selected files\n\n- test_pages.py")
     assert denials([prompt, files, request, CALL]) == []
+
+
+def git(*args: str) -> None:
+    subprocess.run(
+        ["git", "-c", "user.name=a", "-c", "user.email=a@b.c", *args], check=True
+    )
+
+
+@pytest.mark.parametrize("state", ["untracked", "modified", "committed"])
+def test_gptmes_own_list_of_changes_is_not_a_mention(existing, state, monkeypatch):
+    """Without git's help an untracked file is gone for good."""
+    for name in [name for name in os.environ if name.startswith("GIT_")]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    git("init", "-q")
+    if state != "untracked":
+        git("add", "test_pages.py")
+        git("commit", "-qm", "x")
+    if state == "modified":
+        existing.write_text("changed\n")
+    (existing.parent / "other.py").write_text("1\n")
+    start = [
+        Message("system", "You are gptme"),
+        *prompt_workspace_runtime(existing.parent),
+        *(
+            m
+            for m in inject_dirty_diff(None, existing.parent, [])
+            if isinstance(m, Message)
+        ),
+    ]
+    listed = "\n".join(msg.content for msg in start)
+    assert ("test_pages.py" in listed) == (state != "committed")
+    assert "other.py" in listed
+
+    request = Message("user", "add a page")
+    assert denials([*start, request, CALL])
+    named = Message("user", "rewrite test_pages.py")
+    assert denials([*start, named, CALL]) == []
+    ls = Message("system", "Ran command: `git status --short`\n?? test_pages.py")
+    assert denials([*start, request, ls, CALL]) == []
+
+
+def test_a_file_shown_next_to_the_git_status_is_known(existing):
+    status = "## Git Status\n\n**Branch:** `x`\n\n```\n?? a.py\n```"
+    shown = "## Selected files\n\n```test_pages.py\nx\n```"
+    for content in (f"{shown}\n\n{status}", f"{status}\n\n{shown}"):
+        start = [Message("system", "You are gptme"), Message("system", content)]
+        assert denials([*start, Message("user", "go on"), CALL]) == []
 
 
 def test_the_models_own_words_are_not_a_mention(existing):

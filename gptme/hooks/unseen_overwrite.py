@@ -10,6 +10,10 @@ has mentioned is refused. The model's own words don't count: "I'll write a quick
 test_pages.py" doesn't show that it knows the file is there. The refusal names
 the file, so a ``save`` in a later reply goes through: this costs one step and
 never blocks a deliberate overwrite.
+
+The uncommitted files that gptme itself lists at the start don't count as
+mentioned. Models overlook that list, and a file that git doesn't track is the
+one that git can't bring back.
 """
 
 import logging
@@ -40,6 +44,12 @@ _READ_COMMAND = re.compile(
 # The file a command replaced with ``>``. ``>>`` adds to a file that may be the user's.
 _WRITTEN_FILE = re.compile(r"(?<![>&\d])>[ \t]*['\"]?([^\s|;&<>()'\"`]+)")
 
+# The list of uncommitted files in gptme's own workspace message.
+_GIT_STATUS = re.compile(
+    r"^## Git Status\n\n\*\*Branch:\*\* [^\n]*\n\n(`{3,})[^\n]*\n.*?\n\1`*$",
+    re.DOTALL | re.MULTILINE,
+)
+
 _REFUSAL = " already exists and has not come up in this conversation. "
 _REFUSED_FILE = re.compile(rf"(?:{re.escape(TOOL_DENIAL_PREFIX)}|; )(.+?){_REFUSAL}")
 
@@ -61,6 +71,8 @@ def _mentions(messages: "list[Message]", path: Path, target: Path) -> bool:
     A file that a shell command wrote does need the same path: a scratch file
     elsewhere says nothing about the user's file of that name.
     """
+    from .dirty_diff import _INJECT_SENTINEL
+
     name = path.name
     same_file = {os.path.normpath(path), str(target)}
     pattern = re.compile(rf"(?<![\w.-]){re.escape(name)}(?![\w-]|\.\w)")
@@ -75,8 +87,16 @@ def _mentions(messages: "list[Message]", path: Path, target: Path) -> bool:
                 return name
         return "\n".join(_READ_COMMAND.findall(echo[0]))
 
+    def said(msg: "Message") -> str:
+        text = msg.content
+        if msg.role == "system":
+            if text.startswith(_INJECT_SENTINEL):
+                return ""
+            text = _GIT_STATUS.sub("", text)
+        return _COMMAND_ECHO.sub(reads, text)
+
     return any(
-        pattern.search(_COMMAND_ECHO.sub(reads, msg.content))
+        pattern.search(said(msg))
         or any(PurePath(str(f)).name == name for f in msg.files)
         for msg in messages
     )
