@@ -2217,7 +2217,7 @@ class DialogScreen(ModalScreen[_DialogResult]):
         before = composer.text
         await composer._on_paste(event)  # collapses a long paste
         if composer.text == before:
-            composer.insert(event.text)
+            composer.replace(event.text, *composer.selection)
 
     def on_mount(self) -> None:
         self._sync_draft()
@@ -4783,18 +4783,23 @@ class GptmeApp(App):
             self.generating,
             len(self.prompt_queue),
         )
+        # Sent while a dialog waits for its answer (see DialogScreen): queue it,
+        # so that no turn starts under the dialog and none opens on top of it.
+        in_dialog = isinstance(self.screen, DialogScreen)
         if not text:
             # empty submit resumes generation (e.g. after interrupt/decline)
-            if not self.generating and self._can_resume():
+            if not self.generating and not in_dialog and self._can_resume():
                 self._start_generation()
             return
 
-        if is_message_command(text):
+        if is_message_command(text) and (self.generating or not in_dialog):
             # A real /command; paths like /tmp/foo.md fall through as prose.
             # Explicit @paths are attached by _submit via include_paths.
             self._handle_command(text, from_user=True)
             return
-        if self.generating and extract_urls(text):
+        if in_dialog:
+            self._enqueue_prompt(text)  # its URLs are asked about when it is sent
+        elif self.generating and extract_urls(text):
             # confirm URL fetching now, not when the queued prompt is sent
             self.push_screen(
                 UrlConfirmScreen(extract_urls(text)),

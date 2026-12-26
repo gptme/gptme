@@ -102,6 +102,43 @@ async def test_enter_queues_the_message_and_letters_still_answer_nothing(app):
 
 
 @pytest.mark.asyncio
+async def test_enter_opens_no_second_dialog(app):
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        app.generating = True
+        await pilot.press(*"see https://example.com")
+        dialog = ConfirmScreen(None, "rm notes.txt")
+        app.push_screen(dialog)
+        await pilot.pause()
+        await pilot.press("enter", "a", "n", "d", "enter")
+        await pilot.pause()
+        assert app.screen is dialog
+        assert app.prompt_queue == ["see https://example.com", "and"]
+        app.generating = False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["one more thing", "/undo", " "])
+async def test_enter_starts_nothing_under_the_url_dialog(app, monkeypatch, text):
+    """That dialog opens before a turn, when a message would be sent at once."""
+    started = Mock()
+    monkeypatch.setattr(app, "_start_generation", started)
+    monkeypatch.setattr(app, "_can_resume", lambda: True)
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        await pilot.press(*text)
+        dialog = UrlConfirmScreen(["https://example.com"])
+        app.push_screen(dialog)
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app.screen is dialog
+        started.assert_not_called()
+        assert app.prompt_queue == [text] * bool(text.strip())
+        assert app.generating is False
+
+
+@pytest.mark.asyncio
 async def test_letters_answer_when_no_message_is_being_written(app):
     async with app.run_test(size=(110, 30)) as pilot:
         await pilot.pause()
@@ -131,4 +168,8 @@ async def test_paste_joins_the_message(app):
         app.post_message(events.Paste("1\n2\n3"))
         await pilot.pause()
         assert composer.text == "see notes.txt[Pasted text #1 +3 lines]"
+        composer.select_all()
+        app.post_message(events.Paste("instead"))
+        await pilot.pause()
+        assert composer.text == "instead"
         answered.assert_not_called()
