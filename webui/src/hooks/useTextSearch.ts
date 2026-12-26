@@ -27,20 +27,23 @@ export interface TextSearch {
 export function useTextSearch(rawQuery: string): TextSearch {
   const { api } = useApi();
   const isConnected = use$(api.isConnected$);
+  // The client is swapped on a credential refresh; the results belong to the server.
+  const serverId = use$(serverRegistry$.activeServerId);
   const query = rawQuery.trim();
   const [hits, setHits] = useState(NO_HITS);
   const [cursor, setCursor] = useState<string | null>(null);
   const [isSearching, setIsSearching] = useState(false);
   // Only the newest request may write: typing on, or another server, ends the others.
   const requestRef = useRef(0);
+  const apiRef = useRef(api);
+  apiRef.current = api;
 
   const search = useCallback(
     async (from?: string) => {
       const request = ++requestRef.current;
       setIsSearching(true);
       try {
-        const serverId = serverRegistry$.activeServerId.peek();
-        const page = await api.searchMessages(query, from);
+        const page = await apiRef.current.searchMessages(query, from);
         if (request !== requestRef.current) return;
         const ownedHits = page.hits.map((hit) => ({ ...hit, serverId }));
         setHits((previous) => (from ? [...previous, ...ownedHits] : ownedHits));
@@ -52,13 +55,13 @@ export function useTextSearch(rawQuery: string): TextSearch {
       }
       setIsSearching(false);
     },
-    [api, query]
+    [query, serverId]
   );
 
   useEffect(() => {
     setHits(NO_HITS);
     setCursor(null);
-  }, [api, query]);
+  }, [serverId, query]);
 
   // A reconnect searches again but leaves what is on screen until it has answered.
   useEffect(() => {
