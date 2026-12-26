@@ -122,7 +122,29 @@ def _closest_lines(content: str, original: str) -> str:
     wanted = {line.strip() for line in original_lines if any(map(str.isalnum, line))}
     hits = [i for i, line in enumerate(lines) if line.strip() in wanted]
     if not hits:
-        return ""
+        # Fall back to fuzzy line matching so even a 1-line patch with a typo
+        # gets the closest lines instead of no hint at all.
+        scored = [
+            (
+                max(
+                    (
+                        difflib.SequenceMatcher(None, w, line.strip()).ratio()
+                        for w in wanted
+                    ),
+                    default=0.0,
+                ),
+                i,
+            )
+            for i, line in enumerate(lines)
+            if line.strip()
+        ]
+        if not scored:
+            return ""
+        best_ratio = max(r for r, _ in scored)
+        if best_ratio < 0.6:
+            return ""
+        threshold = max(0.6, best_ratio - 0.1)
+        hits = [i for r, i in scored if r >= threshold]
 
     # The stretch, a little longer than the original, with the most known lines.
     size = len(original_lines) + 4

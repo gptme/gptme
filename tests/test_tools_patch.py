@@ -685,3 +685,22 @@ def test_execute_patch_drops_cr_from_closing_marker(
 
     assert any("successfully" in msg.content for msg in messages)
     assert target.read_bytes() == b"new" + ending + b"untouched" + ending
+
+
+def test_execute_patch_single_line_typo_shows_closest_lines(tmp_path: Path) -> None:
+    target = tmp_path / "target.py"
+    target.write_text(
+        "def alpha():\n    return 1\n\ndef compute_total(items):\n    return sum(items)\n",
+        encoding="utf-8",
+    )
+    patch = (
+        "<<<<<<< ORIGINAL\n"
+        "def compute_totals(items):\n"
+        "=======\n"
+        "def compute_total(items, tax=0):\n"
+        ">>>>>>> UPDATED\n"
+    )
+
+    messages = list(execute_patch(patch, [str(target)], None))
+    assert any("The closest match is lines" in msg.content for msg in messages)
+    assert any("def compute_total(items):" in msg.content for msg in messages)
