@@ -462,7 +462,7 @@ def test_init_records_mode_on_reentry(monkeypatch):
 
 def test_chat_py_stays_under_line_limit():
     chat_py = Path(gptme_chat.__file__ or "")
-    assert len(chat_py.read_text().splitlines()) < 2000
+    assert len(chat_py.read_text(encoding="utf-8").splitlines()) < 2000
 
 
 def _skip_with(result: ConfirmationResult):
