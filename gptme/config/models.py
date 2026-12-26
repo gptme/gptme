@@ -4,7 +4,6 @@ All configuration dataclasses used across gptme,
 including their serialization helpers (from_dict, to_dict, merge).
 """
 
-import ipaddress
 import logging
 import math
 import re
@@ -340,35 +339,17 @@ class ProviderConfig:
         return config.get_env(self.default_api_key_env) or "default-key"
 
     def misses_api_key(self, config: "Config") -> bool:
-        """Whether the entry needs a key it hasn't got.
-
-        True when it names a key variable that isn't set, or when it has no key
-        setting at all, points at a server that isn't on this computer and
-        ``<NAME>_API_KEY`` is unset: a keyless server is one on this computer.
-        """
-        if self.api_key:
-            return False
-        if self.api_key_env:
-            return not config.get_env(self.api_key_env)
-        return not _is_this_computer(self.base_url) and not config.get_env(
-            self.default_api_key_env
+        """Whether the entry names a key variable that isn't set."""
+        return bool(
+            not self.api_key
+            and self.api_key_env
+            and not config.get_env(self.api_key_env)
         )
 
     @property
     def default_api_key_env(self) -> str:
         """The variable read when neither key setting is given."""
         return f"{self.name.upper().replace('-', '_')}_API_KEY"
-
-
-def _is_this_computer(base_url: str) -> bool:
-    """Whether ``base_url`` names a server on this computer."""
-    host = (urlparse(base_url).hostname or "").lower()
-    if host in {"localhost", "host.docker.internal"}:
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback or host == "0.0.0.0"
-    except ValueError:
-        return False
 
 
 @dataclass
