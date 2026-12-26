@@ -2295,6 +2295,7 @@ class DialogScreen(ModalScreen[_DialogResult]):
         self._sync_draft()
         # where each area was scrolled to while _refit_scroll_area works
         self._scrolled: dict[Widget, int] = {}
+        self._refits = 0
         self._dock_above_input()
         self.call_after_refresh(self._reserve_chat_space)
         # the composer can move while the dialog is open without the screen
@@ -2363,17 +2364,25 @@ class DialogScreen(ModalScreen[_DialogResult]):
             # at full height there is nothing to scroll, which resets the offset
             self._scrolled.setdefault(area, area.scroll_offset.y)
             area.styles.max_height = None
-        self.call_after_refresh(self._fit_and_scroll_back)
+        self._refits += 1
+        self.call_after_refresh(self._fit_and_scroll_back, self._refits)
 
-    def _fit_and_scroll_back(self) -> None:
+    def _fit_and_scroll_back(self, refit: int) -> None:
         self._fit_scroll_area()
-        self.call_after_refresh(self._scroll_back)
+        self.call_after_refresh(self._scroll_back, refit)
 
-    def _scroll_back(self) -> None:
+    def _scroll_back(self, refit: int) -> None:
+        if refit != self._refits:  # at full height again: the later one does it
+            return
         for area, y in self._scrolled.items():
             if not isinstance(area, OptionList):  # shows its highlight instead
                 area.scroll_to(y=y, animate=False)
-        self._scrolled.clear()
+        # scroll_to waits for a refresh, too: until then this is the only record
+        self.call_after_refresh(self._forget_scrolled, refit)
+
+    def _forget_scrolled(self, refit: int) -> None:
+        if refit == self._refits:
+            self._scrolled.clear()
 
     def _fit_scroll_area(self) -> None:
         """Shrink the part that scrolls to the rows the dialog has for it.

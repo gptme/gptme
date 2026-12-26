@@ -178,6 +178,41 @@ async def test_preview_keeps_its_place_when_the_message_box_grows(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("again_at", ["_fit_and_scroll_back", "_scroll_back"])
+async def test_preview_keeps_its_place_when_refits_overlap(
+    tmp_path, monkeypatch, again_at
+):
+    """Dragging the window's edge asks for the next refit during the last one."""
+    app = _app(tmp_path)
+    async with app.run_test(size=(80, 30)) as pilot:
+        await pilot.pause()
+        screen = ConfirmScreen(None, _command(40))
+        await app.push_screen(screen)
+        await pilot.pause(0.6)
+        preview = screen.query_one("#confirm-preview")
+        await pilot.press("end")
+        await pilot.wait_for_scheduled_animations()
+        place = preview.scroll_offset.y
+        assert place > 0
+
+        step = getattr(screen, again_at)
+        again: list[bool] = []
+
+        def step_then_refit(*args):
+            step(*args)
+            if not again:
+                again.append(True)
+                screen._refit_scroll_area()
+
+        monkeypatch.setattr(screen, again_at, step_then_refit)
+        screen._refit_scroll_area()
+        await pilot.pause(0.6)
+        assert again
+        assert preview.scroll_offset.y == place
+        _assert_inside(preview, screen)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("lines", [3, 40])
 async def test_description_takes_the_rows_it_needs(tmp_path, lines):
     app = _app(tmp_path)
