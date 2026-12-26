@@ -50,8 +50,9 @@ tools and allowlisted shell commands) and skips the rest, telling the model why.
 To let subagents edit files and run other commands, start gptme with
 ``--no-confirm``, or approve everything in the parent session (answer ``a`` in
 the terminal, or choose "Accept for this session" in the web UI). Approving a
-single call, or the next few, does not carry over. A subagent can still read
-files outside the workspace, also where the web UI would ask you first.
+single call, or the next few, does not carry over. A subagent of a terminal
+session can still read files outside the workspace. Where the web UI would ask
+you before such a read, its subagents skip it.
 
 .. note::
 
