@@ -6,6 +6,7 @@ import {
 } from '@/utils/connectionConfig';
 import {
   getActiveServer,
+  keepServerCopy,
   updateServer,
   serverRegistry$,
   setActiveServer,
@@ -859,8 +860,9 @@ export function ApiProvider({
   // the app is about to send its token anyway, so the probe discloses nothing
   // new. An unselected entry is asked once the user selects it. A user's own
   // token that what holds 5700 refuses or cannot be asked cannot be told from
-  // the app's old token; the entry is unusable with it either way, so it
-  // follows the app's server.
+  // the app's old token; the entry is unusable with it for now, so it follows
+  // the app's server. Without an answer the URL and token are kept in a copy.
+  // Once the app has an entry, any other one is the user's and is not asked.
   const probedUnmarkedRef = useRef(new Set<string>());
   useEffect(() => {
     if (!tauriServerStatus || tauriServerStatus.existing_server_detected) return;
@@ -869,6 +871,7 @@ export function ApiProvider({
     if (!server?.authToken || server.sidecarManaged || !isDefaultLoopbackTarget(server.baseUrl)) {
       return;
     }
+    if (registry.servers.some((s) => s.sidecarManaged)) return;
     const probedUrl = server.baseUrl.replace(/\/+$/, '');
     const key = `${server.id}:${server.authToken}:${probedUrl}:${tauriServerStatus.port}`;
     if (probedUnmarkedRef.current.has(key)) return;
@@ -876,14 +879,18 @@ export function ApiProvider({
     const { id, authToken } = server;
     // Re-read: the entry may have been edited while the request was out. A
     // refusal only says something about the URL and token that were asked.
-    const markIfUnchanged = () => {
-      const current = serverRegistry$.get().servers.find((s) => s.id === id);
+    const markIfUnchanged = (keepCopy = false) => {
+      const servers = serverRegistry$.get().servers;
+      // A different probe may have established app ownership while this one waited.
+      if (servers.some((s) => s.sidecarManaged)) return;
+      const current = servers.find((s) => s.id === id);
       if (
         current?.authToken === authToken &&
         current.baseUrl.replace(/\/+$/, '') === probedUrl &&
         !current.sidecarManaged
       ) {
-        updateServer(id, { sidecarManaged: true });
+        const appId = keepCopy ? keepServerCopy(id) : id;
+        if (appId) updateServer(appId, { sidecarManaged: true });
       }
     };
     const controller = new AbortController();
@@ -899,13 +906,14 @@ export function ApiProvider({
       .catch((error: unknown) => {
         // Too slow says nothing about the token (a server that is starting up).
         if (error instanceof DOMException && error.name === 'AbortError') return;
-        // Not readable from here: nothing answered, or a program that is not a
-        // gptme server and so refuses the preflight the webview sends first.
-        // The app cannot use what holds 5700 with this token either, so the
-        // entry follows the app's own server.
-        markIfUnchanged();
+        // Not readable from here: nothing answered, or what holds 5700 refuses
+        // the preflight the webview sends first. That is a program that is not a
+        // gptme server, or the user's own server without this origin in its CORS
+        // list. The app cannot use it now, so the entry follows the app's own
+        // server, but the token may be good: keep it.
+        markIfUnchanged(true);
       });
-  }, [activeServer, tauriServerStatus]);
+  }, [activeServer, registry.servers, tauriServerStatus]);
 
   const shouldSkipInitialMobileAutoConnect =
     isTauri && managesLocalServer === false && isDefaultLoopbackTarget(connectionConfig.baseUrl);
