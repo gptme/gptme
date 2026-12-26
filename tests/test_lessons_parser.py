@@ -1337,3 +1337,16 @@ def test_block_scalar_after_blank_comment_still_warns(tmp_path: Path):
     assert lesson.malformed_frontmatter
     assert not lesson.ambiguous_frontmatter
     assert lesson.title == "Actual Lesson"
+
+
+def test_empty_mapping_globs_not_rewritten_to_literal_braces(tmp_path: Path):
+    """Empty mapping {} in globs must not be quoted into a literal '{}' glob."""
+    from gptme.lessons.parser import _fix_unquoted_globs
+
+    scalar_rule = tmp_path / "scalar.mdc"
+    scalar_rule.write_text("---\ndescription: Empty mapping\nglobs: {}\n---\nBody\n")
+    lesson = parse_lesson(scalar_rule)
+    assert lesson.metadata.globs == []
+
+    list_frontmatter = "description: Empty mapping item\nglobs:\n  - {}\n"
+    assert _fix_unquoted_globs(list_frontmatter) == list_frontmatter

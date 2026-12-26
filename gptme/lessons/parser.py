@@ -333,6 +333,7 @@ def _fix_unquoted_globs(frontmatter_str: str) -> str:
         if (
             isinstance(node, yaml.MappingNode)
             and start.line == end.line
+            and node.value
             and all(v.value == "" and not v.style for _, v in node.value)
         ):
             line = lines[start.line]
