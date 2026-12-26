@@ -344,12 +344,15 @@ def test_staggered_failure_does_not_close_the_winning_client(
     restart = adapter._restart_mcp_client
 
     def reconnect(
-        server_name: str, config: Config, failed_client: MCPClient | None = None
+        server_name: str,
+        config: Config,
+        failed_client: MCPClient | None = None,
+        clients=None,
     ) -> MCPClient:
         try:
             if failed_client is None:
                 return restart(server_name, config)
-            return restart(server_name, config, failed_client=failed_client)
+            return restart(server_name, config, failed_client, clients)
         finally:
             if retry_started.is_set():
                 stale_failure_handled.set()

@@ -1,11 +1,14 @@
 """Which workspace owns a project-defined MCP server.
 
-The MCP client registries in :mod:`gptme.tools.mcp_adapter` are process-wide
-and keyed by server name. A long-lived server runs many workspaces, and a
-project's trust can be revoked while its servers are still connected. This
-module records the workspace whose project config started each server, so a
-session only reaches a project server that its own trusted config still
-defines. User-configured servers are not recorded and stay visible everywhere.
+A long-lived gptme server runs many workspaces in one process, and a project's
+trust can be revoked while its servers are still connected. A session may only
+reach a project server that its own trusted config still defines.
+
+Servers a project's config starts live in that workspace's own registry
+(:class:`WorkspaceClients`), so two projects can use the same server name.
+Servers loaded with ``/mcp load`` share one registry keyed by name; for those,
+this module records the workspace that owns them. User-configured servers have
+no owner and stay visible everywhere.
 """
 
 from __future__ import annotations
@@ -20,8 +23,21 @@ if TYPE_CHECKING:
 
     from gptme.config import Config, MCPConfig, MCPServerConfig
 
-# Server name -> workspace (or project ``.mcp.json`` directory) that defined it.
+# Loaded server -> workspace (or project ``.mcp.json`` directory) that defined it.
 _project_mcp_servers: dict[str, Path] = {}
+
+
+class WorkspaceClients(dict[str, Any]):
+    """Clients started by one workspace's project config, keyed by server name."""
+
+    def __init__(self, owner: Path) -> None:
+        super().__init__()
+        self.owner = owner
+        # ToolSpec names each server registered, so unload removes exactly those.
+        self.tool_names: dict[str, list[str]] = {}
+
+
+_workspace_clients: dict[Path, WorkspaceClients] = {}
 
 # Held while a client and its owner are published together, and while a tool
 # call checks that pair, so a reader never sees workspace B's client next to
@@ -45,6 +61,55 @@ def _same_dir(a: Path | None, b: Path | None) -> bool:
         return a.resolve() == b.resolve()
     except (OSError, RuntimeError, ValueError):
         return a == b
+
+
+def _resolved(path: Path) -> Path:
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return path
+
+
+def session_registry(config: Config) -> WorkspaceClients | None:
+    """The registry of *config*'s workspace, if its project started any server."""
+    workspace = _project_workspace(config)
+    return _workspace_clients.get(_resolved(workspace)) if workspace else None
+
+
+def config_registry(
+    config: Config, layer: MCPConfig | None, shared: dict[str, Any]
+) -> dict[str, Any]:
+    """Where a server started from *layer* belongs: its workspace's or *shared*."""
+    owner = _owner_for(config, layer, None)
+    if owner is None:
+        return shared
+    with publish_lock:
+        return _workspace_clients.setdefault(_resolved(owner), WorkspaceClients(owner))
+
+
+def take_dropped_clients(config: Config) -> list[Any]:
+    """Remove and return this workspace's clients its project no longer enables.
+
+    After an edit, or once trust is revoked, nothing can reach them. The caller
+    closes them. Only the project layer counts: another conversation in the same
+    workspace may still use a server this one has disabled.
+    """
+    workspace = _project_workspace(config) or (
+        config.chat.workspace if config.chat is not None else None
+    )
+    with publish_lock:
+        clients = _workspace_clients.get(_resolved(workspace)) if workspace else None
+        if clients is None:
+            return []
+        dropped = [name for name in clients if not _project_enables(config, name)]
+        for name in dropped:
+            clients.tool_names.pop(name, None)
+        return [clients.pop(name) for name in dropped]
+
+
+def _project_enables(config: Config, name: str) -> bool:
+    mcp = config.project.mcp if config.project is not None else None
+    return mcp is not None and any(s.name == name and s.enabled for s in mcp.servers)
 
 
 def _owner_for(
@@ -80,27 +145,6 @@ def record_project_mcp_server(
     return replaced, owner
 
 
-def publish_client(
-    clients: dict[str, Any],
-    name: str,
-    client: Any,
-    *,
-    record: tuple[Config, MCPConfig | None] | None,
-) -> Any:
-    """Store *client* and its owner together; return the client it replaced.
-
-    The caller closes the returned client afterwards: closing can block on an
-    in-flight call, and the registry must not pair the new client with the old
-    workspace's owner meanwhile.
-    """
-    with publish_lock:
-        previous = clients.get(name)
-        clients[name] = client
-        if record is not None:
-            record_project_mcp_server(record[0], name, record[1], None)
-    return previous
-
-
 def withdraw_client(
     clients: dict[str, Any],
     name: str,
@@ -109,9 +153,8 @@ def withdraw_client(
 ) -> None:
     """Undo a publication: drop *client* and put back the owner record it replaced.
 
-    *owners* is what :func:`record_project_mcp_server` returned. The record is
-    shared by name with any configured client, so it is swapped back rather
-    than kept or dropped. A record somebody changed since is left alone.
+    *owners* is what :func:`record_project_mcp_server` returned. A record
+    somebody changed since is left alone.
     """
     previous_owner, published_owner = owners
     with publish_lock:
@@ -126,28 +169,19 @@ def withdraw_client(
             _project_mcp_servers[name] = previous_owner
 
 
-def live_client_reusable(
-    live: Any, config: Config, server_config: MCPServerConfig, layer: MCPConfig | None
-) -> bool:
-    """True if *live* is this workspace's own connected client for *server_config*.
+def live_client_reusable(live: Any, server_config: MCPServerConfig) -> bool:
+    """True if *live* is connected and was built from an identical definition.
 
-    Only then may discovery reuse it instead of reconnecting: the client must
-    be connected, built from an identical definition, and owned by the same
-    workspace that would own it now.
+    Only then may discovery reuse it instead of reconnecting. *live* comes from
+    the registry of the workspace that would own the new client.
     """
     if live is None or live.session is None or live.tools is None:
         return False
-    if not any(s == server_config for s in live.config.mcp.servers):
-        return False
-    expected = _owner_for(config, layer, None)
-    recorded = _project_mcp_servers.get(server_config.name)
-    if expected is None or recorded is None:
-        return expected is None and recorded is None
-    return _same_dir(expected, recorded)
+    return any(s == server_config for s in live.config.mcp.servers)
 
 
-def _is_project_mcp_server_authorized(server_name: str, *, dynamic: bool) -> bool:
-    """Return True if the active config still authorizes a project MCP server.
+def _is_project_mcp_server_authorized(server_name: str) -> bool:
+    """Return True if the active config still authorizes a loaded project server.
 
     The server must still be defined by the current, trusted config, and by the
     same workspace that started it: another workspace defining a server with
@@ -156,12 +190,6 @@ def _is_project_mcp_server_authorized(server_name: str, *, dynamic: bool) -> boo
     config = get_config()
     owner = _project_mcp_servers.get(server_name)
     defined_here = any(s.name == server_name for s in config.mcp.servers)
-    if not dynamic:
-        return bool(
-            config.mcp.enabled
-            and any(s.name == server_name and s.enabled for s in config.mcp.servers)
-            and _same_dir(owner, _project_workspace(config))
-        )
     if defined_here and _same_dir(owner, _project_workspace(config)):
         return True
     from ..mcp.imports import find_imported_server, project_server_trusted
@@ -174,35 +202,40 @@ def _is_project_mcp_server_authorized(server_name: str, *, dynamic: bool) -> boo
     )
 
 
-def project_server_visible(server_name: str, *, dynamic: bool) -> bool:
-    """False for a project server the active session may no longer use."""
-    return server_name not in _project_mcp_servers or (
-        _is_project_mcp_server_authorized(server_name, dynamic=dynamic)
+def _workspace_server_authorized(clients: WorkspaceClients, server_name: str) -> bool:
+    """True if the active config is *clients*' workspace and still enables the server."""
+    config = get_config()
+    return bool(
+        config.mcp.enabled
+        and any(s.name == server_name and s.enabled for s in config.mcp.servers)
+        and _project_enables(config, server_name)
+        and _same_dir(clients.owner, _project_workspace(config))
+    )
+
+
+def project_server_visible(server_name: str) -> bool:
+    """False for a loaded project server the active session may no longer use."""
+    return server_name not in _project_mcp_servers or _is_project_mcp_server_authorized(
+        server_name
     )
 
 
 def registry_client(
-    clients: dict[str, Any],
-    server_name: str,
-    config_clients: dict[str, Any],
-    dynamic_clients: dict[str, Any],
+    clients: dict[str, Any], server_name: str, dynamic_clients: dict[str, Any]
 ) -> Any:
     """Look up a client for a tool call, enforcing project-server ownership.
 
-    The registries are keyed by server name only, so a same-named server started
-    by another workspace (or one the active config no longer authorizes) must
-    not serve this session's tool calls.
+    A tool built in one workspace must not run once the active session is
+    another workspace's, or its config no longer authorizes the server.
     """
     with publish_lock:
         client = clients.get(server_name)
         if client is None:
             return None
-        if clients is config_clients and not project_server_visible(
-            server_name, dynamic=False
-        ):
-            return None
-        if clients is dynamic_clients and not project_server_visible(
-            server_name, dynamic=True
-        ):
-            return None
-        return client
+        if isinstance(clients, WorkspaceClients):
+            allowed = _workspace_server_authorized(clients, server_name)
+        else:
+            allowed = clients is not dynamic_clients or project_server_visible(
+                server_name
+            )
+        return client if allowed else None
