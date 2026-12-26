@@ -80,14 +80,14 @@ class TestDetectProviders:
                 assert preview is not None
                 assert "(config)" in preview
 
-    def test_detect_with_config_model(self):
-        """Test detection finds provider from configured model."""
-        env_vars = ["OPENAI_API_KEY"]
+    def test_detect_ignores_model_without_credentials(self):
+        """Setting chat.model or MODEL without credentials does not configure a provider."""
+        env_vars = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY"]
         with patch.dict(os.environ, dict.fromkeys(env_vars, ""), clear=False):
             for k in env_vars:
                 os.environ.pop(k, None)
 
-            # Mock config with a model set but no API key
+            # Mock config with chat.model set but no API key
             mock_config = _mock_empty_config()
             mock_config.get_env.return_value = None
             mock_chat = MagicMock()
@@ -96,9 +96,21 @@ class TestDetectProviders:
             with patch("gptme.config.get_config", return_value=mock_config):
                 providers = _detect_providers()
                 has_key, preview = providers.get("openai", (False, None))
-                assert has_key, "OpenAI should be detected from config model"
-                assert preview is not None
-                assert "model:" in preview
+                assert not has_key, (
+                    "OpenAI should not be detected from chat.model alone"
+                )
+                assert preview is None
+
+            # Mock config with MODEL env var set but no API key
+            mock_config = _mock_empty_config()
+            mock_config.get_env.side_effect = lambda key: (
+                "anthropic/claude-sonnet-4-6" if key == "MODEL" else None
+            )
+            with patch("gptme.config.get_config", return_value=mock_config):
+                providers = _detect_providers()
+                has_key, preview = providers.get("anthropic", (False, None))
+                assert not has_key, "Anthropic should not be detected from MODEL alone"
+                assert preview is None
 
     @patch(
         "gptme.llm.list_available_providers",
