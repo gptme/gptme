@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from gptme.chat import _finalize_user_inquiry
+from gptme.chat import MAX_MESSAGE_LENGTH, _finalize_user_inquiry
 from gptme.commands.base import execute_cmd, handle_cmd
 from gptme.lessons.index import LessonIndex
 from gptme.mcp.imports import discover_servers
@@ -104,7 +104,8 @@ class TestOtherAgentFilesNotice:
         assert format_other_agent_files_notice(tmp_path) == (
             "Agent files: not loaded: .cursor/rules"
         )
-        (rules / "ts.mdc").write_text(
+        (rules / "frontend").mkdir()
+        (rules / "frontend" / "ts.mdc").write_text(
             '---\nglobs: "*.ts"\n---\nrule\n', encoding="utf-8"
         )
         assert format_other_agent_files_notice(tmp_path) == (
@@ -233,6 +234,12 @@ class TestBangShellShortcut:
         include.assert_not_called()
         assert isinstance(msg, Message)
         assert msg.content == "!cat notes.md"
+
+    def test_a_long_shell_command_is_not_cut(self, tmp_path: Path):
+        command = "!echo " + "x" * MAX_MESSAGE_LENGTH + " end"
+        msg = _finalize_user_inquiry(command, MagicMock(), tmp_path, None, False)
+        assert isinstance(msg, Message)
+        assert msg.content == command
 
     def test_bang_runs_exact_shell_command(self, tmp_path: Path):
         manager = MagicMock()

@@ -1575,6 +1575,9 @@ def _finalize_user_inquiry(
     hold: bool,
 ) -> Message | IdleNotificationWake | None:
     """Build a user message from submitted prompt text; None on EOF (exit)."""
+    if is_shell_shortcut(inquiry):
+        # For the shell: neither attach files it names nor run half a command.
+        return Message("user", inquiry, quiet=True)
     suffix = "\n\n[Message truncated due to length]"
     if len(inquiry) > MAX_MESSAGE_LENGTH:
         logger.warning(
@@ -1582,8 +1585,6 @@ def _finalize_user_inquiry(
         )
         inquiry = inquiry[: MAX_MESSAGE_LENGTH - len(suffix)] + suffix
     msg = Message("user", inquiry, quiet=True)
-    if is_shell_shortcut(inquiry):
-        return msg  # `!cat notes.md` names a file for the shell, not for us
     # Path inclusion walks the filesystem: Ctrl-C cancels this message, not the session
     set_interruptible()
     try:

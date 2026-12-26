@@ -1405,7 +1405,7 @@ def format_other_agent_files_notice(
 
     cursor_rules = workspace / ".cursor" / "rules"
     try:
-        if cursor_rules.is_dir() and (rules := list(cursor_rules.glob("*.mdc"))):
+        if cursor_rules.is_dir() and (rules := list(cursor_rules.rglob("*.mdc"))):
             # Manual rules (neither alwaysApply nor globs) are only listed by path.
             loaded = inside(".cursor") and any(map(_loads_by_itself, rules))
             (via_lessons if loaded else skipped).append(".cursor/rules")
