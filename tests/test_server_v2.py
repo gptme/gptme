@@ -4316,11 +4316,28 @@ def test_v2_chat_config_patch_validates_tools_before_init(
     assert expected_error in data["error"]
 
 
-@pytest.mark.parametrize(
-    "saved_tool", ["definitely-not-a-tool", "missing-dir/missing_tool.py"]
-)
+def test_v2_chat_config_patch_with_a_deleted_tool_file_keeps_the_saved_list(
+    client: FlaskClient,
+):
+    """A tool file that is gone is skipped, as on resume, and comes back with it."""
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    logdir = get_logs_dir() / conversation_id
+    chat_config = ChatConfig.load_or_create(logdir)
+    chat_config.tools = ["shell", "missing-dir/missing_tool.py"]
+    chat_config.save()
+
+    url = f"/api/v2/conversations/{conversation_id}/config"
+    response = client.patch(url, json={"chat": {"name": "renamed"}})
+    assert response.status_code == 200
+    saved = ChatConfig.from_logdir(logdir)
+    assert saved.name == "renamed"
+    assert saved.tools == ["shell", "missing-dir/missing_tool.py"]
+
+
 def test_v2_chat_config_patch_saved_unknown_tool_is_400_and_repairable(
-    client: FlaskClient, saved_tool: str
+    client: FlaskClient,
 ):
     """A saved tool that cannot load refuses an unrelated PATCH with 400 (was
     500) and saves nothing; a valid `tools` patch repairs the conversation."""
@@ -4329,7 +4346,7 @@ def test_v2_chat_config_patch_saved_unknown_tool_is_400_and_repairable(
     conversation_id = create_conversation(client)["conversation_id"]
     logdir = get_logs_dir() / conversation_id
     chat_config = ChatConfig.load_or_create(logdir)
-    chat_config.tools = [saved_tool]
+    chat_config.tools = ["definitely-not-a-tool"]
     chat_config.save()
 
     url = f"/api/v2/conversations/{conversation_id}/config"
