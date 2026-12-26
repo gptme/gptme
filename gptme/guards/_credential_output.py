@@ -1907,7 +1907,8 @@ def credential_output_reason(
                 runs, args = PurePosixPath(words[0]).name, words[1:]
                 # Without `extra`: `-$KEY` as argv[0] is not an option of the shell.
                 _, scripts, code = _shell_options(runs, args)
-                if (_keeps_stdin(words) and code is not False) or args[-1:] == ["-c"]:
+                bare = not scripts and any(re.fullmatch(r"-\w*c\w*", a) for a in args)
+                if bare or (_keeps_stdin(words) and code is not False):
                     # `exec -a "$KEY" bash [--noprofile] <<< 'echo $0'`, and a
                     # `-c` without a script: the shell's error starts with argv[0].
                     return _POSITIONAL_REASON

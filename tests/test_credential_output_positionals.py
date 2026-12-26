@@ -108,6 +108,9 @@ from gptme.guards._credential_positionals import _POSITIONAL_REASON, ARGV_CARRIE
         # No script: the shell names itself in the error it prints.
         """exec -a "-x$API_KEY" bash -c""",
         """exec -a "$API_KEY" sh -c""",
+        """exec -a "$API_KEY" bash -ec""",
+        """exec -a "$API_KEY" bash -c --""",
+        """exec -a "$API_KEY" bash -lc -e""",
         # Wrappers that hand their own words to the command as arguments.
         """su deploy -c 'echo $1' -- _ "$API_KEY\"""",
         """su -c 'echo $0' deploy -- "$API_KEY\"""",
