@@ -3012,13 +3012,42 @@ class TestSharedSecretCheck:
 
     @pytest.mark.parametrize("name", ["server.pem", "id_rsa", "prod.env"])
     @pytest.mark.parametrize(
-        "cmd", ["cat *", "cat **", "grep -r KEY *", "cat * | sort -u", "cat < *"]
+        "cmd",
+        [
+            "cat *",
+            "cat **",
+            "grep -r KEY *",
+            "cat * | sort -u",
+            "wc --files0-from *",
+        ],
     )
     def test_bare_star_asks_only_beside_a_secret(
         self, project: Path, name: str, cmd: str
     ):
         assert is_allowlisted(cmd, cwd=project)  # ``*`` skips the hidden .env
         (project / name).write_text("KEY=synthetic\n")
+        assert not is_allowlisted(cmd, cwd=project)
+
+    def test_bare_star_asks_beside_a_link_to_a_secret(self, project: Path):
+        (project / "readme").symlink_to(project / ".env")
+        assert not is_allowlisted("cat *", cwd=project)
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "cat < *",
+            "cat < a.txt *",
+            "cat <a.txt -- *",
+            "cat <<E *\nbody\nE",
+            "ls && cat < *",
+            "ls | cat < *",
+            "grep -r KEY < a.txt *",
+            "du --files0-from *",
+        ],
+    )
+    def test_bare_star_the_reader_scan_misses_asks(self, project: Path, cmd: str):
+        (project / "src" / "prod.env").write_text("KEY=synthetic\n")
+        (project / "server.pem").write_text("KEY=synthetic\n")
         assert not is_allowlisted(cmd, cwd=project)
 
     @pytest.mark.parametrize("cmd", ["cat *", "cat * | sort -u", "cat < *"])
