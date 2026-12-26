@@ -275,7 +275,7 @@ def _may_mask_known_check(command: str) -> bool:
     text = text.replace("\\\n", "").translate(str.maketrans("", "", "'\"\\"))
     reordered = _REORDERING_RE.search(text) is not None
     nested_shell = re.search(
-        r"(?<![\w./-])(?:bash|sh|dash|zsh|ksh|fish)(?![\w.-])", text
+        r"(?<![\w.-])(?:bash|sh|dash|zsh|ksh|fish)(?![\w./-])", text
     )
     pipefail = (
         None

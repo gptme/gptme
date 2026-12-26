@@ -360,6 +360,8 @@ def test_allows(command: str) -> None:
         "set -- -o pipefail; (pytest | tail -1) && git push",
         "set -o bogus -o pipefail; (pytest | tail -1) && git push",
         "set -o pipefail; bash -c 'pytest | tail && git push'",
+        "set -o pipefail; /bin/bash -c 'pytest | tail && git push'",
+        "set -o pipefail; /usr/bin/env sh -c 'pytest | tail && git push'",
         "set -o pipefail; (pytest | git commit -F -)",
         "set -o pipefail; (pytest | tail) && (ruff check . | git commit -F -)",
         "./run-tests | cat && git push; echo bash",
@@ -428,6 +430,7 @@ def test_unsupported_syntax_without_a_masking_pipe_is_out_of_scope(
         "set -euo pipefail; (pytest | tail -1) && git push",
         "set -o pipefail; (pytest | tail -1) && git push",
         "set -o pipefail; (pytest | tail -1) && (ruff check . | tail -1) && git push",
+        "set -o pipefail; (pytest tests/bash/ | tail -1) && git push",
     ],
 )
 def test_unread_syntax_is_refused_only_for_a_known_check(command: str) -> None:
