@@ -17,6 +17,7 @@ from __future__ import annotations
 import codecs
 import logging
 import os
+import re
 import stat
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -427,6 +428,10 @@ def _identity_of(item: Path | _AdvertisedFile) -> tuple[Path, tuple[int, int] | 
     return item, None
 
 
+# The "<" of a closing tag, which may have whitespace before its ">".
+_WORKSPACE_FILES_CLOSER_RE = re.compile(r"<(?=/workspace-files\s*>)", re.IGNORECASE)
+
+
 def _wrap_file_payload(rel: str, content: str) -> str:
     """Wrap file contents so embedded fences cannot close the payload.
 
@@ -435,7 +440,7 @@ def _wrap_file_payload(rel: str, content: str) -> str:
     at system-message authority. Choose a fence longer than any backtick run
     in the contents, and neutralize the outer XML closer.
     """
-    content = content.replace("</workspace-files>", "< /workspace-files>")
+    content = _WORKSPACE_FILES_CLOSER_RE.sub("< ", content)
     longest = 0
     run = 0
     for ch in content:

@@ -129,6 +129,26 @@ class TestRuleBasedSelector:
 
         assert len(results) == 0
 
+    @pytest.mark.parametrize("tools", ["shell", ["shell"]])
+    def test_tools_may_be_a_single_string(self, config, tools):
+        """A string names one tool; its letters are not tools of their own."""
+        item = SimpleItem("item", "content", {"keywords": [], "tools": tools})
+        selector = RuleBasedSelector(config)
+
+        assert selector.select("use tool:shell", [item]) == [item]
+        assert selector.select("use tool:browser", [item]) == []
+
+    def test_malformed_tools_and_priority_are_ignored(self, config):
+        item = SimpleItem(
+            "item",
+            "content",
+            {"keywords": ["git"], "tools": [None, ""], "priority": ["high"]},
+        )
+        selector = RuleBasedSelector(config)
+
+        assert selector.select("git with tool:shell", [item]) == [item]
+        assert selector.select("tool:shell", [item]) == []
+
 
 class TestContextSelectorConfig:
     """Tests for ContextSelectorConfig."""
