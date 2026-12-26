@@ -100,6 +100,7 @@ class TestDetectRuntime:
                 ["/bin/bash", "-o", "pipefail", "/x/bin/claude", "-p", "x"],
                 "claude-code",
             ),
+            (["/bin/bash", "-euo", "pipefail", "/x/bin/claude"], "claude-code"),
             (["/bin/bash", "-r", "/x/bin/claude"], "claude-code"),
             (["/bin/bash", "-O", "extglob", "/x/bin/claude"], "claude-code"),
             (["/bin/bash", "--rcfile", "/x/rc", "/x/bin/claude"], "claude-code"),

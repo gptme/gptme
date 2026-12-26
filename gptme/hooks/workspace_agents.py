@@ -895,7 +895,9 @@ def _program_args(cmdline: list[str]) -> list[str]:
             break
         if re.fullmatch(r"-\w*c\w*" if shell else r"-\w*[ce]|--eval", arg):
             break  # inline code, no script
-        if arg in (_SHELL_VALUE_FLAGS if shell else _INTERPRETER_VALUE_FLAGS):
+        if arg in (_SHELL_VALUE_FLAGS if shell else _INTERPRETER_VALUE_FLAGS) or (
+            shell and re.fullmatch(r"-\w*[oO]", arg)  # -euo pipefail
+        ):
             next(rest, None)
         elif not arg.startswith("-"):
             return [cmdline[0], arg]
