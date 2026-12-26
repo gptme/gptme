@@ -12,20 +12,14 @@ export function hasAssistantReplyAfter(
 ): boolean {
   if (index < 0) return false;
   // The recorded continuation can be stale after history edits (a peer may
-  // delete rows from it), so it is matched row by row: a row that no longer
-  // equals its recorded counterpart is new, and a new assistant row answers.
-  const rows = log.slice(index + 1);
-  let inContinuation = true;
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i];
+  // delete rows from it, shifting the rest), so rows are matched by content,
+  // not position: a row equal to a recorded one is old, any other assistant
+  // row is a new answer.
+  const isRecorded = (row: Message) =>
+    continuation.some((saved) => saved.role === row.role && saved.content === row.content);
+  for (const row of log.slice(index + 1)) {
     if (row.role === 'user') return false;
-    const saved = continuation[i];
-    inContinuation =
-      inContinuation &&
-      saved !== undefined &&
-      saved.role === row.role &&
-      saved.content === row.content;
-    if (!inContinuation && row.role === 'assistant') return true;
+    if (row.role === 'assistant' && !isRecorded(row)) return true;
   }
   return false;
 }

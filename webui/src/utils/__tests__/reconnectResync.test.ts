@@ -806,6 +806,31 @@ describe('mergeReconnectSnapshot', () => {
       expect(log[1]._status).not.toBe('failed');
     });
 
+    it('a deleted continuation row does not make a surviving old answer look new', () => {
+      const staleStep: Message = {
+        ...lostStep,
+        _retry: {
+          ...lostStep._retry!,
+          continuation: [
+            { role: 'system', content: 'notice', timestamp: '2026-11-24T10:00:05Z' },
+            { role: 'assistant', content: 'old answer', timestamp: '2026-11-24T10:00:06Z' },
+            { role: 'system', content: 'Error: gone', timestamp: '2026-11-24T10:00:07Z' },
+          ],
+        },
+      };
+      const { log } = mergeReconnectSnapshot(
+        [user, staleStep],
+        [
+          user,
+          savedPrompt,
+          { role: 'assistant', content: 'old answer', timestamp: '2026-11-24T10:00:06Z' },
+          { role: 'system', content: 'Error: gone', timestamp: '2026-11-24T10:00:07Z' },
+        ],
+        opts
+      );
+      expect(log[1]._status).toBe('failed');
+    });
+
     it('keeps a real mid-turn error even when an assistant reply follows', () => {
       const { log } = mergeReconnectSnapshot(
         [user, midTurnError],

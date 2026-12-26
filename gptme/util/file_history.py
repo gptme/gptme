@@ -406,8 +406,11 @@ def unmodified_in_current_turn() -> list[Path]:
             ):
                 continue
             path = Path(key)
-            if _hash(path) == entry["after"]:
-                out.append(path)
+            try:
+                if _hash(path) == entry["after"]:
+                    out.append(path)
+            except OSError:
+                continue  # one unreadable file must not hide the others
         return out
     except Exception as exc:
         logger.warning(f"Could not check current turn history: {exc}")

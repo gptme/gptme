@@ -1180,3 +1180,16 @@ def test_precommit_timeout_after_formatting_does_not_mark_changed_since(
     ch = file_history.changes(manager.logdir, turn)
     assert ch is not None
     assert ch.changed_since == []
+
+
+def test_unreadable_file_does_not_hide_other_unmodified_files(manager, tmp_path):
+    """One entry that cannot be hashed leaves the others eligible for the pre-commit refresh."""
+    a = tmp_path / "a.py"
+    b = tmp_path / "b.py"
+    a.write_text("a0\n", encoding="utf-8")
+    b.write_text("b0\n", encoding="utf-8")
+    write(a, "x=1\n")
+    write(b, "y=1\n")
+    b.unlink()
+    b.mkdir()  # b.py is now a directory: hashing it raises
+    assert file_history.unmodified_in_current_turn() == [a.resolve()]
