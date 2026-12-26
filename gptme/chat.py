@@ -3,6 +3,7 @@ import logging
 import os
 import sys
 import threading
+import time
 from collections.abc import Callable, Generator, Iterable
 from contextlib import ExitStack
 from contextvars import ContextVar
@@ -1016,6 +1017,7 @@ def _process_message_conversation(
     """
     from .tools.subagent.stop import stop_turn_subagents
 
+    turn_started_at = time.time()
     interrupted = False
     max_steps: int | None = None
     max_steps_str = os.environ.get("GPTME_MAX_STEPS")
@@ -1094,7 +1096,7 @@ def _process_message_conversation(
             save_partial_reply(manager, interrupt)
             if not _close_interrupted_tool_calls(manager):
                 manager.append(Message("system", INTERRUPT_CONTENT))
-            stop_turn_subagents(manager)
+            stop_turn_subagents(manager, turn_started_at)
             interrupted = True
             _idle_autowake_blocked.set(True)
             break
@@ -1136,7 +1138,7 @@ def _process_message_conversation(
                 console.log("Execution stopped, returning to prompt.")
             # Declining a call is not a stop: sub-agents keep working then.
             if not any(msg.content == DECLINED_CONTENT for msg in response_msgs):
-                stop_turn_subagents(manager)
+                stop_turn_subagents(manager, turn_started_at)
             interrupted = True
             _idle_autowake_blocked.set(True)
             break

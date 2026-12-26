@@ -3,8 +3,10 @@
 import logging
 import threading
 import time
+from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
+from ...message import Message
 from .types import Subagent, _subagents, _subagents_lock
 
 if TYPE_CHECKING:
@@ -15,9 +17,9 @@ logger = logging.getLogger(__name__)
 STOPPED_BY_USER = "Stopped by the user"
 
 
-def _turn_started_at(manager: "LogManager") -> float:
-    """When the user sent the message that the current turn answers."""
-    for msg in reversed(manager.log.messages):
+def last_prompt_at(messages: Iterable[Message]) -> float:
+    """When the user sent the last message that started a turn."""
+    for msg in reversed(list(messages)):
         metadata = msg.metadata or {}
         # Neither starts a turn: a hook wrote the one, the other joined midway.
         if msg.role == "user" and not (
@@ -27,15 +29,15 @@ def _turn_started_at(manager: "LogManager") -> float:
     return 0.0
 
 
-def stop_turn_subagents(manager: "LogManager", *, wait: bool = True) -> None:
-    """Cancel the sub-agents started since the user's last message.
+def stop_turn_subagents(
+    manager: "LogManager", since: float, *, wait: bool = True
+) -> None:
+    """Cancel the sub-agents started since ``since``, when the turn began.
 
     Those from an earlier turn were left in the background and keep running.
     With ``wait``, returns once their processes are gone (at most a few seconds).
     """
     from .api import _cancel_run  # api imports the hooks that load with the tool
-
-    since = _turn_started_at(manager)
 
     def cancel(sa: Subagent) -> None:
         try:

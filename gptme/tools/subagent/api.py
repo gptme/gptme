@@ -717,8 +717,8 @@ def _spawn_subagent(
             marks the subagent result as ``"timeout"`` after ``max_time`` seconds
             and delivers a timeout status notification via the LOOP_CONTINUE hook.
             In subprocess mode the child process is terminated. In thread mode
-            the child stops at its next step boundary; an in-flight call can
-            finish first. Defaults to ``None`` (no limit).
+            the command or provider read in progress is stopped, and the child
+            ends at its next step boundary. Defaults to ``None`` (no limit).
 
             Use this for defensive orchestration (prevent a stuck subagent from
             blocking the parent) or hard time budgets in autonomous sessions.
@@ -1843,7 +1843,15 @@ def _cancel_run(
 
     cancelled_result = ended_now("cancelled", reason, sa.started_at)
 
-    if sa.execution_mode == "subprocess" and sa.process:
+    process = None
+    if sa.execution_mode == "subprocess":
+        # The launcher publishes the process and reads the event under this lock:
+        # either we get the process here, or the launcher ends it.
+        with sa._cancel_lock:
+            process = sa.process
+            if process is None:
+                sa.cancel_event.set()
+    if process is not None:
         # Mark result BEFORE writing the control file so the cooperative checkpoint
         # can never observe the cancel op without a "cancelled" result already in
         # the cache — preventing a race where the hook's set_subagent_result_if_absent
@@ -1865,7 +1873,7 @@ def _cancel_run(
             # Shell PGIDs also live in the shared logdir: finish escalation before
             # a continuation can publish a new attempt and replace that file.
             _exec._terminate_subprocess(
-                sa.process, sa.logdir / _exec._SHELL_PGIDS_FILENAME
+                process, sa.logdir / _exec._SHELL_PGIDS_FILENAME
             )
         logger.info(f"Subagent '{agent_id}' subprocess terminated.")
         if _play_cue:
@@ -1911,9 +1919,8 @@ def _cancel_run(
             f"Subagent '{agent_id}' marked as cancelled. "
             "Its running command or non-streaming provider read is stopped."
         )
-    # A subprocess that has not started yet: its launcher checks this event.
-    sa.cancel_event.set()
     # ACP mode: threads cannot be stopped; keep cache-mark-only behavior.
+    # A subprocess that has not started yet is ended by its launcher.
     if not set_subagent_result_if_absent(agent_id, cancelled_result, attempt=sa):
         return f"Subagent '{agent_id}' already finished before cancellation."
     logger.info(

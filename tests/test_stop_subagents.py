@@ -163,39 +163,115 @@ def test_a_wait_that_is_interrupted_leaves_the_subagent_running(tmp_path):
         release.set()
 
 
-def test_stop_spares_other_turns_and_conversations(tmp_path):
-    from gptme.tools.subagent.stop import stop_turn_subagents
+def _add_child(
+    tmp_path: Path, agent_id: str, release: threading.Event, parent: Path, **kwargs
+) -> Subagent:
+    worker = threading.Thread(target=release.wait, daemon=True)
+    worker.start()
+    child = tmp_path / agent_id
+    child.mkdir()
+    sa = Subagent(agent_id, "p", worker, child, None, parent_logdir=parent, **kwargs)
+    with _subagents_lock:
+        _subagents.append(sa)
+    return sa
 
+
+def test_stop_spares_other_turns_and_conversations(tmp_path, monkeypatch):
+    """Also in a reply that starts by itself: no user message opens that turn."""
+    chat = importlib.import_module("gptme.chat")
     release = threading.Event()
     manager = LogManager(
         [Message("user", "first"), Message("assistant", "ok")],
         logdir=tmp_path / "log",
         lock=False,
     )
-
-    def add(agent_id: str, logdir: Path) -> Subagent:
-        worker = threading.Thread(target=release.wait, daemon=True)
-        worker.start()
-        child = tmp_path / agent_id
-        child.mkdir()
-        sa = Subagent(agent_id, "p", worker, child, None, parent_logdir=logdir)
-        with _subagents_lock:
-            _subagents.append(sa)
-        return sa
-
-    earlier = add("earlier", manager.logdir)
+    earlier = _add_child(tmp_path, "earlier", release, manager.logdir)
     time.sleep(0.01)
-    manager.append(Message("user", "second"))
-    this_turn = add("this-turn", manager.logdir)
-    foreign = add("foreign", tmp_path / "other")
-    # Neither a hook's prompt nor a steering message starts a new turn.
-    manager.append(Message("user", "nudge", metadata={"harness_nudge": True}))
-    manager.append(Message("user", "steer", metadata={"steer": True}))
+    this_turn: list[Subagent] = []
+
+    def step(log, *args, **kwargs):
+        this_turn.append(_add_child(tmp_path, "now", release, manager.logdir))
+        this_turn.append(_add_child(tmp_path, "foreign", release, tmp_path / "other"))
+        raise KeyboardInterrupt
+        yield
+
+    monkeypatch.setattr(chat, "step", step)
     try:
-        stop_turn_subagents(manager)
-        assert this_turn.status().status == "cancelled"
-        assert earlier.is_running()
-        assert foreign.is_running()
+        assert chat._process_message_conversation(
+            manager, False, "markdown", "mock/echo"
+        )
+        now, foreign = this_turn
+        assert now.status().status == "cancelled"
+        assert earlier.status().status == "running"
+        assert foreign.status().status == "running"
+    finally:
+        release.set()
+
+
+def test_steering_and_hook_prompts_do_not_start_a_turn():
+    from gptme.tools.subagent.stop import last_prompt_at
+
+    prompt = Message("user", "delegate it")
+    messages = [
+        prompt,
+        Message("assistant", "ok"),
+        Message("user", "nudge", metadata={"harness_nudge": True}),
+        Message("user", "steer", metadata={"steer": True}),
+    ]
+    assert last_prompt_at(messages) == prompt.timestamp.timestamp()
+
+
+@pytest.mark.parametrize("woken", [False, True])
+def test_server_stop_while_generating_on_another_branch(client, tmp_path, woken):
+    """Nothing pending or running: only the reservation names the branch."""
+    from gptme.server.session_models import SessionManager
+
+    url = f"/api/v2/conversations/test-stop-branch-{time.time_ns()}"
+    response = client.put(
+        url,
+        json={
+            "prompt": "none",
+            "config": {"chat": {"model": "mock/echo"}},
+            "messages": [{"role": "user", "content": "delegate it"}],
+        },
+    )
+    body = {"session_id": response.get_json()["session_id"]}
+    session = SessionManager.get_session(body["session_id"])
+    assert session is not None
+    logdir = LogManager.load(url.rsplit("/", 1)[1], lock=False).logdir
+    (logdir / "branches").mkdir(exist_ok=True)
+    (logdir / "branches" / "other.jsonl").write_bytes(
+        (logdir / "conversation.jsonl").read_bytes()
+    )
+    release = threading.Event()
+    child = _add_child(tmp_path, "b", release, logdir, parent_branch="other")
+    session.generating = True
+    session.generating_branch = "other"
+    if woken:  # by background work, after the child had been started
+        session.woken_at = time.time()
+    try:
+        assert client.post(f"{url}/interrupt", json=body).status_code == 200
+        stopped = _wait_for(lambda: child.status().status == "cancelled", 2)
+        assert stopped is not woken
+    finally:
+        release.set()
+
+
+def test_cancel_reaches_a_subprocess_that_is_just_starting(tmp_path):
+    """The launcher reads the event under the lock when it publishes the process."""
+    release = threading.Event()
+    child = _add_child(
+        tmp_path, "starting", release, tmp_path, execution_mode="subprocess"
+    )
+    try:
+        with child._cancel_lock:
+            canceller = threading.Thread(target=api._cancel_run, args=(child,))
+            canceller.start()
+            canceller.join(0.3)
+            assert canceller.is_alive(), "it decided without the launcher's lock"
+        canceller.join(5)
+        assert child.cancel_event.is_set()
+        assert child.status().status == "cancelled"
     finally:
         release.set()
 
