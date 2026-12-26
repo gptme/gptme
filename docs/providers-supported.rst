@@ -300,7 +300,7 @@ Note that pricing for models varies widely when accounting for caching, making s
 Requesty
 ~~~~~~~~
 
-`Requesty <https://requesty.ai/>`__ is an OpenAI-compatible LLM gateway that routes to many models through a single API key, using the same ``provider/model`` naming as OpenRouter (e.g. ``requesty/openai/gpt-4o-mini``, ``requesty/anthropic/claude-sonnet-4-5``). It is reached through the standard OpenAI-compatible client path.
+`Requesty <https://requesty.ai/>`__ is an OpenAI-compatible LLM gateway that routes to many models through a single API key, using the same ``provider/model`` naming as OpenRouter (e.g. ``requesty/anthropic/claude-haiku-5-5``). It is reached through the standard OpenAI-compatible client path.
 
 **Configuration:**
 
