@@ -688,6 +688,54 @@ describe('mergeReconnectSnapshot', () => {
       expect(log.at(-1)).toMatchObject({ _retry: { persistence: 'rejected' } });
     });
 
+    describe('with the id it was sent with', () => {
+      const mine: Message = { ...unconfirmed, _sendId: 'mine' };
+      const theirs: Message = { ...saved, metadata: { client_id: 'theirs' } };
+      const ownRow: Message = {
+        ...saved,
+        timestamp: '2026-11-24T10:00:06Z',
+        metadata: { client_id: 'mine' },
+      };
+      const later: Message = { ...reply, timestamp: '2026-11-24T10:00:09Z' };
+
+      it("does not take another window's same words for its own", () => {
+        const { log } = mergeReconnectSnapshot([user, mine], [user, theirs, later], opts);
+        expect(log).toHaveLength(4);
+        expect(log[1]).toEqual(theirs);
+        expect(log[3]).toMatchObject({ _status: 'failed', _retry: { persistence: 'rejected' } });
+      });
+
+      it('finds its own row among the same words', () => {
+        const { log } = mergeReconnectSnapshot([user, mine], [user, theirs, ownRow, later], opts);
+        expect(log).toHaveLength(4);
+        expect(log[1]).toEqual(theirs);
+        expect(log[2]).toMatchObject({ _sendId: 'mine', _status: 'sent' });
+      });
+
+      it('finds its own row after another window edited the text', () => {
+        const edited: Message = { ...ownRow, content: 'edited' };
+        const { log } = mergeReconnectSnapshot([user, mine], [user, edited, later], opts);
+        expect(log).toHaveLength(3);
+        expect(log[1]).toMatchObject({ content: 'edited', _status: 'sent' });
+      });
+
+      it('shows a message once that is saved while its answer is still on the way', () => {
+        const pending: Message = { ...mine, _status: 'pending', _error: undefined };
+        const { log } = mergeReconnectSnapshot([user, pending], [user, ownRow], {
+          ...opts,
+          pendingAtStart: [pending],
+        });
+        expect(log).toHaveLength(2);
+        expect(log[1]).toMatchObject({ _sendId: 'mine', _status: 'pending' });
+      });
+
+      it('still goes by the text for a row an older server saved without an id', () => {
+        const { log } = mergeReconnectSnapshot([user, mine], [user, theirs, saved, later], opts);
+        expect(log).toHaveLength(4);
+        expect(log[2]).toMatchObject({ _sendId: 'mine', _status: 'sent' });
+      });
+    });
+
     it('stays unconfirmed if it was still being sent when the snapshot was requested', () => {
       const { log } = mergeReconnectSnapshot([user, unconfirmed], [user], {
         ...opts,

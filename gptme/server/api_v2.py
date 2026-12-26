@@ -3326,6 +3326,19 @@ def _answer_if_still_saved(
     return None
 
 
+def _answer_from_log(log: LogManager, client_id: str) -> dict | None:
+    """The same from the ids in the log, once a restart or 1000 newer ids took ours."""
+    for m in log.full_log.messages:
+        if (m.metadata or {}).get("client_id") == client_id:
+            if m.role == "user" and is_message_command(m.content):
+                # Whether it ran to its end, and what it answered, is gone.
+                return {
+                    "error": "The server no longer knows how this command ended. To run it again, send it again as a new message."
+                }
+            return {"status": "ok"}
+    return None
+
+
 @v2_api.route("/api/v2/conversations/<string:conversation_id>", methods=["POST"])
 @require_auth
 @api_doc(
@@ -3431,6 +3444,14 @@ def api_conversation_post(conversation_id: str):
             or SessionManager.conversation_executing_current_tools(conversation_id)
             or SessionManager.command_is_active(conversation_id)
         ):
+            # What is generated may be the reply to this very message.
+            with contextlib.suppress(Exception):
+                if client_id and (
+                    answer := _answer_from_log(
+                        LogManager.load(logdir, branch=branch, lock=False), client_id
+                    )
+                ):
+                    return flask.jsonify(answer), 409 if "error" in answer else 200
             return (
                 flask.jsonify(
                     {"error": "Cannot add message while generation is in progress"}
@@ -3449,6 +3470,9 @@ def api_conversation_post(conversation_id: str):
             # The transcript has bytes but no readable rows. Appending would
             # replace it, so refuse and leave it untouched.
             return flask.jsonify({"error": str(exc)}), 409
+
+        if client_id and (answer := _answer_from_log(log, client_id)):
+            return flask.jsonify(answer), 409 if "error" in answer else 200
 
         # A reused request thread still holds the tools of the conversation it
         # served last; init_tools only appends, so start from an empty list.
@@ -3477,6 +3501,8 @@ def api_conversation_post(conversation_id: str):
             req_json["role"],
             req_json["content"],
             files=file_paths,
+            # Tells the sender's message from the same words sent by another window.
+            metadata={"client_id": client_id} if client_id else None,
         )
 
         # Check if the message is a slash command (e.g. /help, /model, /tools)

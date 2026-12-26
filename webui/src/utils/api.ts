@@ -137,7 +137,15 @@ function isEventDebugEnabled(): boolean {
   }
 }
 
+/** The id a message was sent with. Older servers don't save it. */
+const sendIdOf = (message: Message) => message._sendId ?? message.metadata?.client_id;
+
+/** The same message by its id, even if a window edited its text since. */
+const sameSend = (a: Message, b: Message) => !!sendIdOf(a) && sendIdOf(a) === sendIdOf(b);
+
 export function sameLogMessage(a: Message, b: Message): boolean {
+  const [aId, bId] = [sendIdOf(a), sendIdOf(b)];
+  if (aId && bId) return aId === bId;
   // A prompt sent from here keeps its own timestamp; the server saved it under another.
   const [at, bt] = [a._savedAt ?? a.timestamp, b._savedAt ?? b.timestamp];
   if (at === undefined || bt === undefined) return false;
@@ -215,8 +223,9 @@ export const SAVED_BUT_UNFINISHED = 'Message saved, but sending it did not finis
 /**
  * Settle prompts whose save could not be confirmed (the answer to the POST was
  * lost), now that the server has shown its log: `saved`, or `rejected`, which
- * offers Retry. The server stamps its own time on a prompt, so look for the same
- * text after the last row both sides know, past earlier prompts with that text.
+ * offers Retry. The server saves the id a prompt was sent with. A row without one
+ * (from an older server) has only the server's own time, so look for the same text
+ * after the last row both sides know, past earlier prompts with that text.
  */
 function settleUnconfirmedPrompts(
   local: Message[],
@@ -232,7 +241,8 @@ function settleUnconfirmedPrompts(
     // Still being sent when the snapshot was requested: it may predate the save.
     if (options.pendingAtStart?.includes(entry)) return entry;
     let at = snapshot.findIndex(
-      (saved) => sameLogMessage(entry, saved) && samePrompt(entry, saved)
+      (saved) =>
+        sameSend(entry, saved) || (sameLogMessage(entry, saved) && samePrompt(entry, saved))
     );
     if (at < 0) {
       let known = -1;
@@ -245,9 +255,16 @@ function settleUnconfirmedPrompts(
       if (known < 0 && !options.fromStart) return entry;
       const earlier = local
         .slice(before + 1, index)
-        .filter((row) => samePrompt(row, entry) && row._retry?.persistence !== 'rejected').length;
+        .filter(
+          (row) =>
+            samePrompt(row, entry) &&
+            row._retry?.persistence !== 'rejected' &&
+            !snapshot.some((saved) => sameSend(row, saved))
+        ).length;
+      // A row with an id was compared above: it is another window's message.
       const candidates = [...snapshot.keys()].filter(
-        (key) => key > known && samePrompt(snapshot[key], entry)
+        (key) =>
+          key > known && !snapshot[key].metadata?.client_id && samePrompt(snapshot[key], entry)
       );
       at = candidates[earlier] ?? -1;
     }
@@ -317,6 +334,7 @@ export function mergeReconnectSnapshot(
     // colliding peer prompt must not inherit its Retry state or swallow it.
     if (
       unsavedPrompt &&
+      !sameSend(entry, saved) &&
       (entry.content !== saved.content ||
         JSON.stringify(entry.files ?? []) !== JSON.stringify(saved.files ?? []))
     ) {

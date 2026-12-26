@@ -644,6 +644,7 @@ export function useConversation(conversationId: string, serverId?: string) {
                   messageJustCompleted.current = false;
                 }
               }
+              if (sendId && adoptOwnPrompt(conversationId, message, sendId)) return;
               // A reconnect resync may already have restored this saved row,
               // possibly followed by later rows: match by identity across the log.
               // Timestamp-only identity is too coarse: two prompts or notices
@@ -660,7 +661,6 @@ export function useConversation(conversationId: string, serverId?: string) {
               ) {
                 return;
               }
-              if (sendId && adoptOwnPrompt(conversationId, message, sendId)) return;
               // Check if this message already exists (ignoring timestamp)
               const lastMessage$ = messages$?.[messages$.length - 1];
               // An id that isn't ours: the same words, but from another window.
