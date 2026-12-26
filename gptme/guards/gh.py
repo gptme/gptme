@@ -118,6 +118,19 @@ _VALUE_LONG = frozenset(
     }
 )  # fmt: skip
 
+# Short spellings that consume a value, per ``gh <command> <subcommand>``. Kept
+# per subcommand because several shorts are booleans elsewhere: ``gh pr create
+# -m`` is --milestone (value), while ``gh pr merge -m`` is --merge (boolean), so
+# a blanket short-option set would swallow the word after a boolean flag.
+_VALUE_SHORT: dict[tuple[str, str], frozenset[str]] = {
+    ("pr", "create"): frozenset({"-a", "-B", "-H", "-l", "-m", "-p", "-r", "-T"}),
+    ("pr", "edit"): frozenset({"-a", "-B", "-H", "-l", "-m", "-p", "-r", "-T"}),
+    ("pr", "list"): frozenset({"-A", "-B", "-H", "-L", "-S", "-a", "-l", "-m", "-p", "-r", "-s"}),
+    ("issue", "create"): frozenset({"-a", "-l", "-m", "-p", "-T"}),
+    ("issue", "edit"): frozenset({"-a", "-l", "-m", "-p", "-T"}),
+    ("issue", "list"): frozenset({"-A", "-L", "-S", "-a", "-l", "-m", "-p", "-s"}),
+}  # fmt: skip
+
 # Programs and shell keywords that run their arguments as a command: every
 # wrapper the tokenizer can see through, plus shells and shell keywords.
 _TRANSPARENT = frozenset(WRAPPERS) | frozenset(
@@ -190,6 +203,7 @@ def _gh_reason(
         return UNSUPPORTED_REASON
     args = [word.value for word in words[1:]]
     subcommand: str | None = None
+    sub: str | None = None
     api = False
     i = 0
     while i < len(args):
@@ -205,10 +219,19 @@ def _gh_reason(
                 api = arg == "api"
                 i += 1
                 continue
+        elif sub is None and not arg.startswith("-"):
+            sub = arg
+            i += 1
+            continue
         # These options consume data, which must not be reinterpreted as a
         # text flag (for example --template '--body'). Active expansion has
         # already been rejected across every word above.
-        if arg in _VALUE_LONG or arg in {"-q", "-R"}:
+        value_short = (
+            _VALUE_SHORT.get((subcommand, sub), frozenset())
+            if subcommand and sub
+            else frozenset()
+        )
+        if arg in _VALUE_LONG or arg in value_short or arg in {"-q", "-R"}:
             i += 2
             continue
         # Short flags and --comment have subcommand-specific meanings.
@@ -308,7 +331,13 @@ def _segment_reason(
     head_base = _basename(head)
     if head_base == "gh":
         return WRAPPER_REASON if lead else _gh_reason(words[lead:], redirect_targets)
-    if not any(_mentions_gh(word) for word in words):
+    # A redirection target is a filename, not an invocation, so a literal target
+    # naming gh (``env > gh``) is not a signal. A *dynamic* target (``> gh*``,
+    # ``> $OUT``) is content this guard cannot read, so it is treated like an
+    # unverifiable word: with a wrapper or dynamic head, fail closed.
+    if not any(_mentions_gh(word) for word in words) and not any(
+        word.dynamic and _mentions_gh(word) for word in redirect_targets
+    ):
         return None
     if not lead and not head.dynamic:
         if head_base == "command" and _command_is_lookup(words[lead:]):
@@ -345,7 +374,7 @@ def _only_data_sinks(
                 or (
                     len(args) >= 2
                     and args[0] in {"pr", "issue", "release"}
-                    and args[1] in {"create", "edit", "comment", "review"}
+                    and args[1] in {"create", "edit", "comment", "review", "merge"}
                 )
             ):
                 continue

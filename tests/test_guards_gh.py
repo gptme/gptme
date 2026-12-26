@@ -425,6 +425,13 @@ def test_quoted_heredoc_bodies_keep_pipeline_stage_order() -> None:
         "gh issue list --search '--body'",
         "gh -R owner/repo pr comment 1 --body-file - <<'EOF'\nsee gh docs\nEOF",
         "cat <<'EOF'\ngh pr comment 1 --body \"$(literal)\"\nEOF",
+        # Short spellings of the same value options: the value is data, so a
+        # literal that looks like a text flag is not re-parsed as one.
+        "gh pr edit 1 -l '--body'",
+        "gh pr create -B '--body'",
+        "gh issue edit 1 -m '--title'",
+        # `gh pr merge` reads --body-file from stdin too.
+        "gh pr merge 1 --squash --body-file - <<'EOF'\nUpdate gh docs\nEOF",
     ],
 )
 def test_contrib_literal_option_values_and_data_sinks(command: str) -> None:
@@ -443,7 +450,27 @@ def test_contrib_literal_option_values_and_data_sinks(command: str) -> None:
         "gh pr comment 1 --body-file - < ~/notes.md",
         "gh pr view 1 > $OUT",
         "cat <<'EOF' > $OUT\ngh pr view 1\nEOF",
+        # A short option that is a value option for one subcommand is a boolean
+        # for another: `gh pr merge -m` is --merge, so it must not swallow the
+        # word after it.
+        "gh pr merge 1 -m --body",
+        # A dynamic redirect target that could name gh, behind an unverifiable
+        # head, is not readable by the guard.
+        "env > gh*",
+        "$CMD > gh*",
     ],
 )
 def test_redirect_support_does_not_skip_unverifiable_commands(command: str) -> None:
     assert gh.evaluate(command) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # A literal redirect target naming gh is a filename, not an invocation.
+        "env > gh",
+        "echo hi > gh",
+    ],
+)
+def test_literal_gh_named_redirect_target_is_allowed(command: str) -> None:
+    assert gh.evaluate(command) is None
