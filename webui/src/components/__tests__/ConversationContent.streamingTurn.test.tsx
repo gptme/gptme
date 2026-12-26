@@ -4,11 +4,12 @@
  * the turn (gptme/gptme#5736, "text popping in and out").
  */
 import '@testing-library/jest-dom';
-import { act, fireEvent, render, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, waitFor, within } from '@testing-library/react';
 import { observable } from '@legendapp/state';
 import type { Message } from '@/types/conversation';
 import { conversations$, initConversation, removeMessage } from '@/stores/conversations';
 import { ConversationContent } from '../ConversationContent';
+import { EXECUTING_CARD_DELAY_MS } from '../InlineToolExecution';
 import * as AvatarMod from '../MessageAvatar';
 
 jest.mock('@tanstack/react-virtual', () => ({
@@ -373,6 +374,36 @@ describe('streaming a tool turn (gptme/gptme#5736)', () => {
     expect(transient.map((node) => node.text)).toEqual([stepCollapse]);
     expect(remounted).toEqual([]);
     expect(staleToolWarnings()).toEqual([]);
+  });
+
+  it('InlineToolExecution renders when executingTool$ is set', async () => {
+    conversations$.get(ID)!.executingTool.set({
+      id: 'tool-1',
+      tooluse: { tool: 'shell', args: [], content: 'ls -la' },
+      startedAt: Date.now() - EXECUTING_CARD_DELAY_MS,
+      partialOutput: '',
+    });
+    const view = await renderView();
+    // The card header text appears when executingTool is set
+    expect(view.getByText(/running/i)).toBeInTheDocument();
+    expect(view.getByText(/shell/i)).toBeInTheDocument();
+  });
+
+  it('only the ticks capture pointer events, so the rest of the strip scrolls and selects', async () => {
+    // The nav spans the pane's left edge and is not a descendant of the scroll
+    // viewport; if it took pointer events, wheel and clicks over the empty rail
+    // would never reach the conversation (AI-review P2 on gptme#6428).
+    conversations$
+      .get(ID)!
+      .data.log.push(
+        { role: 'assistant', content: 'first answer', timestamp: '2026-12-07T10:00:01Z' },
+        { role: 'user', content: 'second question', timestamp: '2026-12-07T10:00:02Z' },
+        { role: 'assistant', content: 'second answer', timestamp: '2026-12-07T10:00:03Z' }
+      );
+    const view = await renderView();
+    const nav = view.getByTestId('conversation-minimap');
+    expect(nav.className).toContain('pointer-events-none');
+    expect(within(nav).getByRole('toolbar').className).toContain('pointer-events-auto');
   });
 
   it('follows a changed list of images for a reply already on screen', async () => {
