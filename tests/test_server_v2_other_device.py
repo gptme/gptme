@@ -73,8 +73,8 @@ def test_rename_reaches_the_other_device(client: FlaskClient):
     event = other.next_real()
     assert event is not None
     assert event["type"] == "config_changed"
-    assert "name" in event["changed_fields"]
     assert event["config"]["chat"]["name"] == "Holiday plans"
+    assert event["changed_fields"] == ["name"]  # not an inferred workspace
 
 
 def test_refused_change_is_not_announced(client: FlaskClient):

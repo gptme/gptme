@@ -9221,6 +9221,26 @@ def test_v2_command_sent_again_while_it_runs_is_not_answered_yet(
     assert ran == [1]
 
 
+def test_v2_command_that_broke_is_not_answered_ok_on_retry(
+    client: FlaskClient, monkeypatch
+):
+    """It may have run, so a Retry must neither run it again nor start a step."""
+    conv_id = create_conversation(client)["conversation_id"]
+    body = {"role": "user", "content": "/tokens", "client_id": "broken-command"}
+
+    def broken(*args, **kwargs):
+        raise OSError("No space left on device")
+
+    monkeypatch.setitem(client.application.config, "PROPAGATE_EXCEPTIONS", False)
+    monkeypatch.setattr("gptme.chat._should_prompt_for_input", broken)
+    first = client.post(f"/api/v2/conversations/{conv_id}", json=body)
+    again = client.post(f"/api/v2/conversations/{conv_id}", json=body)
+
+    assert first.status_code == 500
+    assert again.status_code == 409
+    assert "failed on the server" in again.get_json()["error"]
+
+
 def test_v2_message_sent_again_after_it_was_deleted_is_saved_again(
     client: FlaskClient,
 ):

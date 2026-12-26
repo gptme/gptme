@@ -3502,7 +3502,10 @@ def api_conversation_post(conversation_id: str):
     from ..util.cost_tracker import CostTracker, session_id_for_logdir  # fmt: skip
 
     responses: list[Message] = []
-    answer = {"status": "ok"}
+    # What a Retry hears if this ends below without an answer: it may have run.
+    answer = {
+        "error": "This command failed on the server. To run it again, send it again as a new message."
+    }
     running = False
     try:
         CostTracker.ensure_session(session_id_for_logdir(log.logdir))
@@ -4849,7 +4852,8 @@ def api_conversation_config_patch(conversation_id: str):
         # chat_patch dict by inferring workspace from the existing logdir/workspace
         # path when workspace is absent (adding it as a side effect via the
         # `elif _logdir and (_logdir / "workspace").exists()` branch).
-        workspace_in_patch = isinstance(chat_patch, dict) and "workspace" in chat_patch
+        changed_fields = sorted(chat_patch) if isinstance(chat_patch, dict) else []
+        workspace_in_patch = "workspace" in changed_fields
         agent_in_patch = isinstance(chat_patch, dict) and "agent" in chat_patch
         # load_or_create treats None or a default value as "not supplied", so a
         # settings form clearing a field (null = model default) or re-enabling
@@ -5064,9 +5068,7 @@ def api_conversation_config_patch(conversation_id: str):
         changed_event: ConfigChangedEvent = {
             "type": "config_changed",
             "config": config_response,
-            "changed_fields": (
-                sorted(chat_patch) if isinstance(chat_patch, dict) else []
-            ),
+            "changed_fields": changed_fields,
         }
         SessionManager.add_event(conversation_id, changed_event)
 
