@@ -52,7 +52,7 @@ _DOWNLOADS = {
     ),
 }
 _UNPACKED_MEGABYTES = 440
-_ARCHIVE = "git.exe"
+_IN_USE = "in-use"
 
 _install_lock = threading.Lock()
 _declined = False
@@ -85,26 +85,27 @@ def _fetch(download: _Download, target: Path) -> None:
         raise RuntimeError("the downloaded file is not the expected one (checksum)")
 
 
-def _unpack(archive: Path, target: Path) -> None:
-    """Run the self-extracting archive and check that its bash works."""
-    subprocess.run(
-        # It knows no other options, and exits with an error for any.
-        [str(archive), "-y", f"-o{target}"],
-        check=True,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        timeout=900,
-    )
-    result = subprocess.run(
-        [str(target / "bin" / "bash.exe"), "-c", "echo $((40 + 2)) | cat"],
+def _run(command: list[str], timeout: float) -> int:
+    # No pipes: a grandchild that keeps one open would outlast the timeout, as
+    # subprocess.run() on Windows then waits for the end of the output.
+    return subprocess.run(
+        command,
         check=False,
         stdin=subprocess.DEVNULL,
-        capture_output=True,
-        timeout=120,
-    )
-    if result.stdout.strip() != b"42":
-        detail = result.stderr.decode(errors="replace").strip()
-        raise RuntimeError(f"the unpacked bash does not run: {detail}")
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=timeout,
+    ).returncode
+
+
+def _unpack(archive: Path, target: Path) -> None:
+    """Run the self-extracting archive and check that its bash works."""
+    # It knows no other options, and exits with an error for any.
+    if code := _run([str(archive), "-y", f"-o{target}"], timeout=600):
+        raise RuntimeError(f"unpacking failed (exit code {code})")
+    trial = 'test "$(echo $((40 + 2)) | cat)" = 42'
+    if code := _run([str(target / "bin" / "bash.exe"), "-c", trial], timeout=60):
+        raise RuntimeError(f"the unpacked bash does not run (exit code {code})")
 
 
 def _move_into_place(source: Path, target: Path) -> None:
@@ -123,13 +124,13 @@ def _move_into_place(source: Path, target: Path) -> None:
 
 def _remove_leftovers(root: Path) -> None:
     """Remove what a gptme that was closed during the download left behind."""
-    for work in root.glob("unpack-*"):
+    for in_use in root.glob(f"unpack-*/{_IN_USE}"):
         try:
-            # Windows refuses this while another gptme downloads or unpacks it.
-            (work / _ARCHIVE).unlink(missing_ok=True)
+            # Windows refuses this while the gptme that opened the file runs.
+            in_use.unlink()
         except OSError:
             continue
-        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(in_use.parent, ignore_errors=True)
 
 
 def install_bash(download: _Download) -> None:
@@ -146,10 +147,11 @@ def install_bash(download: _Download) -> None:
             raise RuntimeError(f"it needs {needed} MB of disk space, {free} MB is free")
         work = Path(tempfile.mkdtemp(prefix="unpack-", dir=root))
         try:
-            archive = work / _ARCHIVE
-            _fetch(download, archive)
-            _unpack(archive, work / "git")
-            _move_into_place(work / "git", root / _VERSION)
+            with (work / _IN_USE).open("wb"):  # see _remove_leftovers
+                archive = work / "git.exe"
+                _fetch(download, archive)
+                _unpack(archive, work / "git")
+                _move_into_place(work / "git", root / _VERSION)
         finally:
             shutil.rmtree(work, ignore_errors=True)
 

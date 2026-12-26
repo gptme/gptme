@@ -4,6 +4,7 @@ import hashlib
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -104,6 +105,14 @@ def test_a_changed_file_is_never_run(root, web, monkeypatch):
     assert list(root.iterdir()) == []
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="uses sh as the program")
+def test_the_timeout_ends_the_wait_for_a_grandchild():
+    start = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        win_bash._run(["sh", "-c", "sleep 5 & wait"], timeout=0.2)
+    assert time.monotonic() - start < 3
+
+
 def test_a_failed_unpack_does_not_count_as_installed(root, web, monkeypatch):
     _answer(monkeypatch, YES)
 
@@ -123,7 +132,7 @@ def test_leftovers_of_a_closed_gptme_go_and_a_running_download_stays(
 ):
     for name in ("unpack-closed", "unpack-running"):
         (root / name / "git").mkdir(parents=True)
-        (root / name / "git.exe").touch()
+        (root / name / win_bash._IN_USE).touch()
     real_unlink = Path.unlink
 
     def unlink(self, missing_ok=False):
