@@ -27,3 +27,30 @@ async def test_tui_confirmation_header_is_literal_and_separate() -> None:
         assert screen.preview_content == content
         ids = [child.id for child in screen.query_one("#confirm-dialog").children]
         assert ids.index("confirm-header") < ids.index("confirm-preview")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("offered", [True, False])
+async def test_tui_p_remembers_only_what_is_offered(
+    offered: bool, tmp_path, monkeypatch
+) -> None:
+    from gptme.hooks import project_permissions as pp
+    from gptme.tui import app as tui
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    root = tmp_path / "project"
+    root.mkdir()
+    monkeypatch.setattr(tui, "session_root", lambda: root)
+    offer = pp.Offer("`pytest`", rules=(("pytest",),)) if offered else None
+    screen = ConfirmScreen(ToolUse("shell", [], "pytest"), "pytest", offer)
+    answers: list = []
+    app: App[None] = App()
+    async with app.run_test() as pilot:
+        await app.push_screen(screen, answers.append)
+        await pilot.pause()
+        hint = str(screen.query_one("#confirm-help", Static).render())
+        assert ("don't ask again for `pytest`" in hint) is offered
+        await pilot.press("p")
+        await pilot.pause()
+    assert bool(answers) is offered
+    assert pp.load(root).rules == ({("pytest",)} if offered else set())
