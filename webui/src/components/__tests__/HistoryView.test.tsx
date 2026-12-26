@@ -71,6 +71,17 @@ jest.mock('@/contexts/ApiContext', () => ({
   }),
 }));
 
+const mockTextSearch = {
+  query: '',
+  hits: [] as unknown[],
+  isSearching: false,
+  hasOlder: false,
+  searchOlder: jest.fn(),
+};
+jest.mock('@/hooks/useTextSearch', () => ({
+  useTextSearch: () => mockTextSearch,
+}));
+
 jest.mock('@/components/ActivityCalendar', () => ({
   ActivityCalendar: () => <div data-testid="activity-calendar" />,
 }));
@@ -149,5 +160,41 @@ describe('HistoryView', () => {
     ).toBeInTheDocument();
 
     jest.useRealTimers();
+  });
+
+  it('lists a conversation once, and counts it once, when its title and a message both match', () => {
+    setUseQueryResults({
+      allConversations: [
+        { ...baseConversation, id: 'boiler', name: 'Boiler manual' },
+        { ...baseConversation, id: 'other', name: 'Unrelated chat' },
+      ],
+    });
+    Object.assign(mockTextSearch, {
+      query: 'boiler',
+      hits: [
+        {
+          id: 'boiler',
+          name: 'Boiler manual',
+          modified: baseConversation.modified,
+          message_index: 1,
+          role: 'user',
+          before: 'The ',
+          match: 'boiler',
+          after: ' is broken',
+        },
+      ],
+    });
+
+    try {
+      renderHistoryView();
+      fireEvent.change(screen.getByRole('textbox', { name: 'Search conversations' }), {
+        target: { value: 'boiler' },
+      });
+
+      expect(screen.getAllByText('Boiler manual')).toHaveLength(1);
+      expect(screen.getByText(/^1 conversation$/)).toBeInTheDocument();
+    } finally {
+      Object.assign(mockTextSearch, { query: '', hits: [] });
+    }
   });
 });

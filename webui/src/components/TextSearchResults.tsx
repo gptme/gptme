@@ -9,17 +9,13 @@ import { getRelativeTimeString } from '@/utils/time';
 export const FOUND_IN_TEXT = 'Found in the text';
 export const SEARCH_OLDER = 'Search older ones too';
 
-/** Title hits, without those that only matched a message the text hits show better. */
+/** Title hits, without those that a text hit lists with its line: each conversation shows once. */
 export function withoutTextHits(
   conversations: ConversationSummary[],
-  { hits, query }: Pick<TextSearch, 'hits' | 'query'>
+  { hits }: Pick<TextSearch, 'hits'>
 ): ConversationSummary[] {
   const found = new Set(hits.map((hit) => hit.id));
-  const needle = query.toLowerCase();
-  return conversations.filter(
-    ({ id, name }) =>
-      !found.has(id) || name.toLowerCase().includes(needle) || id.toLowerCase().includes(needle)
-  );
+  return conversations.filter(({ id }) => !found.has(id));
 }
 
 /** The conversation, and the line around the word. */

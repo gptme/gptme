@@ -279,7 +279,7 @@ export const HistoryView: FC = () => {
   // For queries >= MIN_SERVER_SEARCH_LEN chars we use server-side results once
   // they arrive; shorter queries (and while the server fetch is in-flight) fall
   // back to client-side filtering of the full list.
-  const { hits: textHits, query: textQuery } = textSearch;
+  const { hits: textHits } = textSearch;
   const filteredConversations = useMemo(() => {
     const source: ConversationSummary[] = useServerResults ? serverSearchResults : conversations;
 
@@ -304,21 +304,13 @@ export const HistoryView: FC = () => {
     }
 
     if (textHits.length) {
-      filtered = withoutTextHits(filtered, { hits: textHits, query: textQuery });
+      filtered = withoutTextHits(filtered, { hits: textHits });
     }
 
     const sorted = filtered === source ? [...filtered] : filtered;
     sorted.sort((a, b) => b.modified - a.modified);
     return sorted;
-  }, [
-    conversations,
-    serverSearchResults,
-    selectedDate,
-    searchQuery,
-    useServerResults,
-    textHits,
-    textQuery,
-  ]);
+  }, [conversations, serverSearchResults, selectedDate, searchQuery, useServerResults, textHits]);
 
   // Reset visible count when filters change
   useEffect(() => {
@@ -344,9 +336,7 @@ export const HistoryView: FC = () => {
   }, [filteredConversations]);
 
   // Those found by a message are listed once, under "Found in the text".
-  const titleIds = new Set(filteredConversations.map((conv) => conv.id));
-  const shownCount =
-    filteredConversations.length + textHits.filter((hit) => !titleIds.has(hit.id)).length;
+  const shownCount = filteredConversations.length + textHits.length;
   const visibleConversations = filteredConversations.slice(0, visibleCount);
   const hasMore = visibleCount < filteredConversations.length;
 
