@@ -201,6 +201,12 @@ def test_recall_counts_one_long_word_once(store):
     assert recall(store, "東京都の天気は", backend="overlap").hits
 
 
+def test_recall_keeps_two_words_apart_that_share_a_character(store):
+    store.save("trip", "東京と京都に行った", "")
+    [hit] = recall(store, "東京と京都", backend="overlap").hits
+    assert hit.matched_terms == ["京都", "東京"]
+
+
 def test_recall_in_auto_mode_does_not_ask_tfidf_about_japanese(store, monkeypatch):
     module = importlib.import_module("gptme.memory.recall")
     monkeypatch.setattr(module, "_recall_tfidf", lambda *_: [])

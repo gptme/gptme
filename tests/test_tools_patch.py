@@ -1,4 +1,5 @@
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -704,3 +705,14 @@ def test_execute_patch_single_line_typo_shows_closest_lines(tmp_path: Path) -> N
     messages = list(execute_patch(patch, [str(target)], None))
     assert any("The closest match is lines" in msg.content for msg in messages)
     assert any("def compute_total(items):" in msg.content for msg in messages)
+
+
+def test_no_similar_line_search_in_a_huge_file() -> None:
+    """The hint must not make a failed patch wait for minutes."""
+    from gptme.tools.patch import _closest_lines
+
+    content = "\n".join(f"value_{i} = compute({i})" for i in range(30_000))
+    original = "\n".join(f"valve_{i} := compute[{i}]" for i in range(40))
+    start = time.monotonic()
+    assert _closest_lines(content, original) == ""
+    assert time.monotonic() - start < 5

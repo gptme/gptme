@@ -130,22 +130,24 @@ def _query_tokens(query: str) -> dict[str, str]:
     return strong or tokens
 
 
-def _matched_terms(query_tokens: dict[str, str], common: set[str]) -> list[str]:
+def _matched_terms(
+    query: str, query_tokens: dict[str, str], common: set[str]
+) -> list[str]:
     """The words found, with overlapping pairs joined: 東京, 京都 → 東京都.
 
     One long word then counts as one word in common, not as several.
     """
-    terms: list[str] = []
-    previous = ""
-    for token, word in query_tokens.items():
-        if token not in common:
-            previous = ""
-            continue
-        if previous and _CJK_RUN.fullmatch(token) and previous[-1] == token[0]:
-            terms[-1] += token[1:]
-        else:
-            terms.append(word)
-        previous = token if _CJK_RUN.fullmatch(token) else ""
+    terms = {query_tokens[t] for t in common if not _CJK_RUN.fullmatch(t)}
+    for run in _CJK_RUN.findall(unicodedata.normalize("NFC", query.lower())):
+        term = ""
+        for pair in _pairs(run):
+            if pair in common:
+                term = term + pair[1:] if term else pair
+            elif term:
+                terms.add(term)
+                term = ""
+        if term:
+            terms.add(term)
     return sorted(terms)
 
 
@@ -196,7 +198,7 @@ def _recall_overlap(
         }
         if not common:
             continue
-        matched = _matched_terms(query_tokens, common)
+        matched = _matched_terms(query, query_tokens, common)
         score = round(len(common) / len(query_tokens), 4)
         hits.append(RecallHit(entry=entry, score=score, matched_terms=matched[:5]))
     # One shared word is weak evidence: good enough for a direct question that

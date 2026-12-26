@@ -107,6 +107,9 @@ if __name__ == "__main__":
 
 # Above this size the hint names the line numbers only.
 _MAX_HINT_CHARS = 2000
+# Bounds for looking for similar lines when none is the same.
+_MAX_FUZZY_COMPARISONS = 20_000
+_MAX_FUZZY_LINE = 300
 
 
 def _closest_lines(content: str, original: str) -> str:
@@ -124,27 +127,22 @@ def _closest_lines(content: str, original: str) -> str:
     if not hits:
         # Fall back to fuzzy line matching so even a 1-line patch with a typo
         # gets the closest lines instead of no hint at all.
-        scored = [
-            (
-                max(
-                    (
-                        difflib.SequenceMatcher(None, w, line.strip()).ratio()
-                        for w in wanted
-                    ),
-                    default=0.0,
-                ),
-                i,
-            )
-            for i, line in enumerate(lines)
-            if line.strip()
-        ]
-        if not scored:
+        # A hint is not worth a wait: nothing for big inputs, no overlong lines.
+        if len(lines) * len(wanted) > _MAX_FUZZY_COMPARISONS:
             return ""
-        best_ratio = max(r for r, _ in scored)
-        if best_ratio < 0.6:
+        ratios: dict[int, float] = {}
+        for w in wanted:
+            matcher = difflib.SequenceMatcher(None, "", w[:_MAX_FUZZY_LINE])
+            for i, line in enumerate(lines):
+                if not line.strip() or len(line) > _MAX_FUZZY_LINE:
+                    continue
+                matcher.set_seq1(line.strip())
+                if matcher.real_quick_ratio() >= 0.6 and matcher.quick_ratio() >= 0.6:
+                    ratios[i] = max(ratios.get(i, 0.0), matcher.ratio())
+        threshold = max(0.6, max(ratios.values(), default=0.0) - 0.1)
+        hits = sorted(i for i, ratio in ratios.items() if ratio >= threshold)
+        if not hits:
             return ""
-        threshold = max(0.6, best_ratio - 0.1)
-        hits = [i for r, i in scored if r >= threshold]
 
     # The stretch, a little longer than the original, with the most known lines.
     size = len(original_lines) + 4

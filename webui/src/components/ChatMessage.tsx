@@ -400,7 +400,6 @@ const ChatMessageComponent: FC<Props> = ({
 
       if (message$.role.peek() === 'user') {
         renderTypedText(node, message$.content.peek() || '', settings.blocksDefaultOpen);
-        linkWorkspacePaths();
         return;
       }
 

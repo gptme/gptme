@@ -226,9 +226,10 @@ class GptmeMCPServer:
 
             cwd, state = self._next_shell_seed
             self._next_shell_seed = (None, None)
-            shell = ShellSession(cwd=cwd or self._workspace)
+            # Not started in the old folder: a sandbox is pinned to where it starts.
+            shell = ShellSession(cwd=self._workspace)
             _promoted_next_cwd.set(cwd)
-            _promoted_next_state.set(state)
+            _promoted_next_state.set(state or (":" if cwd else None))
             _apply_promoted_state(shell)
             self._shell_session = shell
         return self._shell_session
