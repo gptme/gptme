@@ -126,11 +126,11 @@ function Hero() {
                 <span className="select-none text-term-prompt" aria-hidden="true">
                   $
                 </span>
-                <span>pipx install gptme</span>
+                <span>uv tool install gptme</span>
               </code>
               <button
                 type="button"
-                data-copy="pipx install gptme"
+                data-copy="uv tool install gptme"
                 aria-label="Copy install command"
                 hidden
                 className="group inline-flex h-8 w-8 items-center justify-center rounded-sm text-term-muted hover:bg-term-header hover:text-term-text"
@@ -153,7 +153,7 @@ function Hero() {
             </a>
           </div>
           <span className="font-mono text-[13px] text-muted-text max-sm:text-xs">
-            or: uv tool install gptme · <a href={links.downloads}>get the desktop app</a>
+            or: pipx install gptme (Python 3.11.5+) · <a href={links.downloads}>get the desktop app</a>
           </span>
           <span className="sr-only" id="copy-status" role="status" aria-live="polite" />
         </div>
@@ -701,7 +701,7 @@ function TwoWays() {
           Your machine, your keys, your data.
         </h3>
         <p className={panelText}>
-          One <code className="font-mono text-[15px]">pipx install gptme</code> and it is yours: MIT-licensed, no
+          One <code className="font-mono text-[15px]">uv tool install gptme</code> and it is yours: MIT-licensed, no
           account needed, and a local model if you want nothing leaving the machine at all.
         </p>
         <a

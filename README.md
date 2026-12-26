@@ -140,7 +140,7 @@ For more history, see the [Timeline](https://gptme.org/docs/timeline.html) and [
   <details>
   <summary>Features</summary>
   <ul>
-    <li> Textual-based <code>gptme-tui</code> (<code>pipx install --force 'gptme[tui]'</code>)
+    <li> Textual-based <code>gptme-tui</code> (<code>uv tool install --force 'gptme[tui]'</code>)
     <li> Queue prompts while the agent is working
     <li> Collapsible tool output
     <li> Status bar with model, token usage, and agent state
@@ -309,7 +309,7 @@ enabled = ["my_plugin"]
   Claude Desktop, Cursor, or any other MCP client.
 
 ```sh
-pipx install gptme  # MCP support included by default
+uv tool install gptme  # MCP support included by default
 
 # Run gptme as an MCP server over stdio
 gptme-mcp-server --tools shell,ipython,save,read
@@ -321,7 +321,7 @@ for a ready-to-paste Claude Desktop configuration and MCP client setup.
 **[ACP (Agent Client Protocol)][docs-acp]** — connect a terminal UI, editor, or script to gptme.
 
 ```sh
-pipx install --force 'gptme[acp]'
+uv tool install --force 'gptme[acp]'
 ```
 
 Configure your client to launch `gptme-acp` to stream replies and review tool calls. To drive gptme or another ACP agent from Python, install `gptme[acp]` in your project environment and follow the [Python client example](https://gptme.org/docs/acp.html#use-gptme-as-a-python-client).
@@ -421,7 +421,7 @@ This stack is simple and composable: selectors improve work choice, lessons stee
 
 ### Prerequisites
 
-- Python 3.11.5 or newer
+- Python 3.11.5 or newer (uv fetches one only if it finds no Python at all; on an older system Python add `--python 3.12`, see the warning under Installation)
 - Credentials for at least one LLM provider:
   - Fastest no-credit-card path: start `gptme`, choose **OpenRouter** in the
     startup provider setup (browser OAuth), then run
@@ -444,19 +444,27 @@ This stack is simple and composable: selectors improve work choice, lessons stee
 For full setup instructions, see the [Getting Started guide][docs-getting-started].
 
 ```sh
-# With pipx (recommended, requires Python 3.11.5+)
-pipx install gptme
-
-# With uv
+# With uv (recommended; downloads a Python if the machine has none)
 uv tool install gptme
 
+# With pipx (requires Python 3.11.5+, see the note below)
+pipx install gptme
+
 # With optional extras (--force also covers an existing install)
-pipx install --force 'gptme[browser]'  # Playwright for web browsing
-pipx install --force 'gptme[all]'      # Everything
+uv tool install --force 'gptme[browser]'  # Playwright for web browsing
+uv tool install --force 'gptme[all]'      # Everything
 
 # Latest from git with all extras
 uv tool install 'git+https://github.com/gptme/gptme.git[all]'
 ```
+
+> [!WARNING]
+> On an older Python, such as Python 3.10 on Ubuntu 22.04, `pipx install gptme` does not fail.
+> It installs gptme 0.35.1, the last release for that Python, which stops on the first prompt with
+> `ModuleNotFoundError: No module named 'tomli'`. Check `python3 --version` first. If it is older than 3.11.5,
+> install with `uv tool install --force --python 3.12 gptme`, or, if a newer Python is installed, point pipx at it: `pipx install --force --python python3.12 gptme`.
+> Without `--python`, uv uses the system Python it finds and picks the same 0.35.1. With it, uv downloads Python 3.12 if needed,
+> and `--force` overwrites an existing pipx install.
 
 To keep gptme away from the rest of your machine, [run it in Docker](https://gptme.org/docs/docker.html).
 
@@ -705,7 +713,8 @@ Grok Bot, Devin). See [Alternatives][docs-alternatives] for the maintained table
 curl -sSf https://gptme.ai/install.sh | sh   # uses uv or pipx, installs uv if you have neither
 ```
 
-Or install directly with `pipx install gptme` / `uv tool install gptme` (Python 3.11.5+).
+Or install directly with `uv tool install gptme`, or with `pipx install gptme` if your Python is 3.11.5 or newer
+(on an older Python, pipx and a plain `uv tool install` quietly install an outdated release that crashes; add `--python 3.12` to uv).
 See [Installation](#installation) above, the [Getting Started guide][docs-getting-started],
 and [System dependencies][docs-system-dependencies] for the extras individual tools need.
 
