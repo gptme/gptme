@@ -198,7 +198,6 @@ _GH_OBJECTS = frozenset(
     {"api", "discussion", "gist", "issue", "label", "pr", "project", "release", "repo"}
 )
 _SUBSTITUTION = re.compile(r"\$\([^()]*\)")
-_API_GRAPHQL = re.compile(r"[ \t]+graphql(?![\w/-])")
 
 
 def _may_compute_gh(text: str) -> bool:
@@ -281,11 +280,10 @@ def _only_reads(command: str) -> bool:
             return False
         if _may_hide_api_flags(command):
             return False
-        # Fields turn a REST call into a POST. A GraphQL call always has them,
-        # and only writes when it says "mutation".
-        if _API_FIELD.search(text) and not (
-            _API_GRAPHQL.match(text, read.end()) and "mutation" not in text
-        ):
+        # Fields turn a REST call into a POST. GraphQL query text may be held in
+        # a variable or a file, so absence of "mutation" in this command proves
+        # nothing. Leave every field-bearing request to the ordinary parser.
+        if _API_FIELD.search(text):
             return False
     return True
 

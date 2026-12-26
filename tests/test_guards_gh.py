@@ -130,7 +130,7 @@ ALLOWED_READS = [
     'gh api "repos/$R/pulls/$n/comments" --jq ".[] | .id" | wc -l',
     'gh api "$URL" --paginate --jq "$FILTER" > $OUT',
     "gh api -X GET search/code -q .total_count --paginate > $OUT",
-    "x=$(gh api graphql -f query='{ viewer { login } }' -F n=$N)",
+    "gh api graphql -f query='{ viewer { login } }'",
     'if gh auth status; then gh search prs --author "$ME"; fi',
 ]
 
@@ -173,6 +173,12 @@ NOT_ONLY_READS = [
     "gh api --method=POST repos/o/r/issues/1 $ARGS",
     "echo $BODY | gh api repos/o/r/issues/1/comments --input - > $OUT",
     'gh api graphql -f query="mutation { x(body: \\"$(cmd)\\") }"',
+    # The operation may be a mutation even without that word in this command.
+    'gh api graphql -f query="$QUERY"',
+    'gh api graphql --raw-field=query="$QUERY"',
+    'gh api graphql -F query="$QUERY"',
+    "gh api graphql -f query=$(cat operation.graphql)",
+    "x=$(gh api graphql -f query='{ viewer { login } }' -F n=$N)",
     'gh api repos/graphql/x/issues -f text="$(cmd)"',
     # An expansion can hold the flags that turn a read into a post.
     "gh api repos/o/r/issues/1/comments $ARGS",
