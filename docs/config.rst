@@ -190,7 +190,7 @@ Alternatively, set ``MODEL`` once in the ``[env]`` section — but do **not** ad
 
 **Auto-detection when no model is set:**
 
-If no model is configured, gptme will scan your API keys and pick the first available provider in this order:
+If no model is configured, gptme will scan your API keys and pick the first available provider in the order below. The model it picks is saved with the conversation, so a resumed conversation stays on it when you add another key. Use ``/model`` or ``-m`` to change it.
 
 .. list-table::
    :header-rows: 1

@@ -13,7 +13,7 @@ from rich.logging import RichHandler
 
 from .cli.setup import ask_for_api_key
 from .commands import init_commands
-from .config import Config, get_config, resolve_model_source
+from .config import ChatConfig, Config, get_config, resolve_model_source
 from .hooks import init_hooks
 from .lessons.skill_commands import register_skill_commands
 from .llm import guess_provider_from_config, init_llm, is_custom_provider
@@ -202,6 +202,7 @@ def init_model(
             # over re-deriving the source from the config layers.
             config._model_source = (resolution[1], resolution[0])
 
+    detected = not model
     if not model:  # pragma: no cover
         # auto-detect depending on if OPENAI_API_KEY or ANTHROPIC_API_KEY is set
         model = guess_provider_from_config()
@@ -342,6 +343,28 @@ def init_model(
     )
 
     set_default_model(model_meta)
+    if detected:
+        _save_detected_model(config, model_full)
+
+
+def _save_detected_model(config: Config, model: str) -> None:
+    """Keep a conversation on the model that was auto-detected for it.
+
+    Without this, a resume detects again: adding an API key for another provider
+    would send the existing conversation there (gptme/gptme#5182).
+    """
+    chat = config.chat
+    if chat is None or chat._logdir is None:
+        return
+    chat.model = model
+    try:
+        # Not chat.save(): the live config holds this run's modes, which
+        # setup_config_from_cli keeps out of a resumed conversation's file.
+        saved = ChatConfig.from_logdir(chat._logdir)
+        saved.model = model
+        saved.save()
+    except (OSError, ValueError) as e:
+        logger.warning("Could not save the model with the conversation: %s", e)
 
 
 def _record_selection_trace(
