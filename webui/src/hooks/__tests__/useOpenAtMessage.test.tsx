@@ -66,6 +66,18 @@ describe('useOpenAtMessage', () => {
     expect(open).not.toHaveBeenCalled();
   });
 
+  it('waits for a message that the loaded transcript does not hold yet', async () => {
+    const { rerender } = renderHook((props) => useOpenAtMessage(props), {
+      initialProps: { ...base, messageCount: 2 },
+    });
+    await frames();
+    expect(open).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+    rerender({ ...base, messageCount: 3 });
+    await frames();
+    expect(open).toHaveBeenCalledWith(openAt);
+  });
+
   it('shows main before it opens a place, which the search found in the log of main', async () => {
     const { rerender } = renderHook((props) => useOpenAtMessage(props), {
       initialProps: { ...base, branch: 'backup-1', messageCount: 5 },

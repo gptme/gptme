@@ -83,6 +83,10 @@ def _may_contain(path: Path, needle: str) -> bool:
     )
 
 
+# What str.splitlines() splits on, so the line found here is the one it yields.
+_LINE_BREAKS = frozenset("\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029")
+
+
 def _excerpt(content: str, query: str) -> tuple[str, str, str] | None:
     """The line around the first match, as (before, match, after)."""
     needle = query.lower()
@@ -110,7 +114,7 @@ def _excerpt(content: str, query: str) -> tuple[str, str, str] | None:
     for i, char in enumerate(content):
         if offset >= found:
             break
-        if char in "\r\n":
+        if char in _LINE_BREAKS:
             line_start = i + 1
         offset += len(char.lower())
     return content[line_start:].splitlines()[0].strip()[:_EXCERPT_CHARS], "", ""
