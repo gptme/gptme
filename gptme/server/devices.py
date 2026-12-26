@@ -287,6 +287,14 @@ def get_device(device_id: str) -> dict[str, Any] | None:
     return None
 
 
+def get_removed_device(device_id: str) -> dict[str, Any] | None:
+    """A device that was paired and then removed, by id."""
+    for device in _load()["devices"]:
+        if device["id"] == device_id and device["removed_at"]:
+            return device
+    return None
+
+
 def touch_device(device_id: str) -> None:
     """Note that the device was just here (written at most once a minute)."""
     now = time.time()

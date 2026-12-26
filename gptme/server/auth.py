@@ -442,6 +442,17 @@ def _make_device_cookie(device: dict, scope: str) -> str:
     return f"{device['id']}:{expires}.{_sign_auth_cookie(secret, scope, expires)}"
 
 
+def _cookie_matches(secret: str, value: str) -> bool:
+    """Whether *value* (``expires.signature``) is unexpired, for the requested path."""
+    expires, _, signature = value.partition(".")
+    if not (expires.isascii() and expires.isdigit() and signature.isascii()):
+        return False
+    scope = "/preview/" if request.path.startswith("/preview/") else "/api/"
+    expected = _sign_auth_cookie(secret, scope, expires)
+    # Check the signature first: it bounds ``expires`` to values we issued.
+    return secrets.compare_digest(signature, expected) and time.time() < int(expires)
+
+
 def _is_valid_auth_cookie(value: str, server_token: str) -> bool:
     """Whether *value* is an unexpired cookie issued for the requested path."""
     device_id, is_device, value = value.rpartition(":")
@@ -451,13 +462,7 @@ def _is_valid_auth_cookie(value: str, server_token: str) -> bool:
         if device is None:
             return False
         secret = _device_cookie_secret(device)
-    expires, _, signature = value.partition(".")
-    if not (expires.isascii() and expires.isdigit() and signature.isascii()):
-        return False
-    scope = "/preview/" if request.path.startswith("/preview/") else "/api/"
-    expected = _sign_auth_cookie(secret, scope, expires)
-    # Check the signature first: it bounds ``expires`` to values we issued.
-    if not (secrets.compare_digest(signature, expected) and time.time() < int(expires)):
+    if not _cookie_matches(secret, value):
         return False
     if is_device:
         flask.g.device_id = device_id
@@ -475,6 +480,27 @@ _probing: ContextVar[bool] = ContextVar("gptme_auth_probing", default=False)
 def _log_denied(message: str) -> None:
     """Log a rejected request, quietly when the caller is only probing."""
     (logger.debug if _probing.get() else logger.warning)(message)
+
+
+def _is_cookie_of_removed_device(value: str) -> bool:
+    """A genuine cookie of a device that was removed (so it can be told why)."""
+    device_id, is_device, value = value.rpartition(":")
+    device = devices.get_removed_device(device_id) if is_device else None
+    return device is not None and _cookie_matches(_device_cookie_secret(device), value)
+
+
+def _device_removed_response():
+    logger.warning("Request from a removed device")
+    return (
+        jsonify(
+            {
+                "error": "This device was removed from this server. "
+                "Pair it again to use it.",
+                "code": "device_removed",
+            }
+        ),
+        401,
+    )
 
 
 def require_auth(f):
@@ -535,6 +561,8 @@ def require_auth(f):
                     logger.debug("Using cookie authentication")
                     flask.g.authenticated_by_cookie = True
                     return f(*args, **kwargs)
+                if _is_cookie_of_removed_device(value):
+                    return _device_removed_response()
                 # Cookies set by older versions hold the raw token until the
                 # webui replaces them; it is compared below.
                 if token is None or secrets.compare_digest(
@@ -581,17 +609,7 @@ def require_auth(f):
                 devices.touch_device(device["id"])
                 return f(*args, **kwargs)
             if was_removed:
-                logger.warning("Request from a removed device")
-                return (
-                    jsonify(
-                        {
-                            "error": "This device was removed from this server. "
-                            "Pair it again to use it.",
-                            "code": "device_removed",
-                        }
-                    ),
-                    401,
-                )
+                return _device_removed_response()
             logger.warning("Invalid or expired token")
             return jsonify({"error": "Invalid or expired token"}), 401
 
