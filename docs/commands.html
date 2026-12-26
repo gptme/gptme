@@ -744,16 +744,20 @@ remove it from that backup.</p>
 <h4>/undo<a class="headerlink" href="#undo" title="Link to this heading">#</a></h4>
 <p>Remove the last message(s) from the conversation, then wait for your next message.
 Your messages, the assistant’s and tool results each count as one. Files changed by
-tools stay changed.</p>
+tools stay changed unless you take them back when asked.</p>
 <div class="highlight-text notranslate"><div class="highlight"><pre><span></span>/undo      # Undo last message
 /undo 3    # Undo last 3 messages
 </pre></div>
 </div>
 <p>If the undone turns changed files with gptme’s own file tools (save, append,
-patch, morph, hashline edit), <code class="docutils literal notranslate"><span class="pre">/undo</span></code> names them and offers to take them back
-too; without a terminal it only names them. A file you changed since is not
-overwritten unless you say so, a file gptme created is removed, and shell
-commands that may have changed files are named, because they can’t be taken back.</p>
+patch, patch_many, morph, hashline edit), <code class="docutils literal notranslate"><span class="pre">/undo</span></code> names them and offers to take
+them back too; without a terminal it only names them. Files go back only with a
+whole turn: a plain <code class="docutils literal notranslate"><span class="pre">/undo</span></code> that removes only its last message says which
+<code class="docutils literal notranslate"><span class="pre">/undo</span> <span class="pre">N</span></code> takes all of it back. A file you changed since is not overwritten
+unless you say so, and a file gptme created is removed. Commands and MCP tools
+that may have changed files are named, because they can’t be taken back. So are
+edits from before a <code class="docutils literal notranslate"><span class="pre">/fork</span></code>, whose earlier versions stay with the original
+conversation.</p>
 <p>In the web UI and the desktop app, the line under an answer says how many files
 it changed, shows the differences, and has “Take back” and “Put back”.</p>
 <p>Which one to use: <code class="docutils literal notranslate"><span class="pre">/undo</span></code> takes back one turn’s file edits in any folder;
