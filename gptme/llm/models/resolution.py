@@ -409,6 +409,8 @@ def _find_vendor_properties(model_name: str) -> "_ModelDictMeta | None":
     if not name or not models:
         return None
     found = models.get(name) or _find_base_model_properties(provider, name)
+    if not found and provider == "openai":
+        found = _find_subscription_properties(name)
     if not found:
         closest = _find_closest_model(provider, name)
         if not closest:

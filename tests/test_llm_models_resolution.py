@@ -1186,6 +1186,7 @@ def test_claude_haiku_5_5_has_first_class_metadata():
         ("gpt-5.4-nano", 400_000, 0.2),
         ("gpt-5.4", 1_050_000, 2.5),
         ("gpt-5.2", 400_000, 1.75),
+        ("gpt-5.2-pro", 400_000, 21),
         ("gpt-5.2-2025-12-11", 400_000, 1.75),
         ("gpt-5.1", 400_000, 1.25),
         ("gpt-5.3-codex", 400_000, 1.75),
@@ -1222,6 +1223,9 @@ def test_openai_models_that_are_switched_off_are_deprecated(name):
         ("anthropic/claude-sonnet-4-5", "anthropic/claude-sonnet-4-5"),
         ("openai/gpt-6-luna", "openai/gpt-6-luna"),
         ("openai/gpt-4o-2024-11-20", "openai/gpt-4o"),
+        # only in our ChatGPT list: not the limits and price of GPT-5.4 Pro
+        ("openai/gpt-5.2", "openai/gpt-5.2"),
+        ("openai/gpt-5.3-codex", "openai/gpt-5.3-codex"),
         ("google/gemini-4-hydrogen", "gemini/gemini-4-hydrogen"),
         ("xai/grok-4.6", "xai/grok-4.6"),
         # not in the vendor's list: its closest model, not Requesty's Haiku

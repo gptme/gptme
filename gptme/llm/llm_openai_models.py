@@ -206,6 +206,19 @@ _OPENAI_MODELS_ACTIVE: dict[str, "_ModelDictMeta"] = {
         "preferred_edit_format": "diff",
         "knowledge_cutoff": datetime(2025, 8, 31, tzinfo=timezone.utc),
     },
+    # Responses API only: https://developers.openai.com/api/docs/models/gpt-5.2-pro
+    "gpt-5.2-pro": {
+        "context": 400_000,
+        "max_output": 128_000,
+        "price_input": 21,
+        "price_output": 168,
+        "supports_vision": True,
+        "supports_reasoning": True,
+        "supports_responses_api": True,
+        "supports_parallel_tool_calls": True,
+        "preferred_edit_format": "diff",
+        "knowledge_cutoff": datetime(2025, 8, 31, tzinfo=timezone.utc),
+    },
     # https://developers.openai.com/api/docs/models/gpt-5.4-mini (verified 2026-12-26)
     "gpt-5.4-mini": {
         "context": 400_000,
