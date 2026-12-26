@@ -52,6 +52,7 @@ _DOWNLOADS = {
     ),
 }
 _UNPACKED_MEGABYTES = 440
+_ARCHIVE = "git.exe"
 
 _install_lock = threading.Lock()
 _declined = False
@@ -120,6 +121,17 @@ def _move_into_place(source: Path, target: Path) -> None:
             time.sleep(0.5)
 
 
+def _remove_leftovers(root: Path) -> None:
+    """Remove what a gptme that was closed during the download left behind."""
+    for work in root.glob("unpack-*"):
+        try:
+            # Windows refuses this while another gptme downloads or unpacks it.
+            (work / _ARCHIVE).unlink(missing_ok=True)
+        except OSError:
+            continue
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def install_bash(download: _Download) -> None:
     """Download, check and unpack bash. Leaves nothing behind when it fails."""
     root = _install_root()
@@ -127,13 +139,14 @@ def install_bash(download: _Download) -> None:
         if installed_bash():
             return
         root.mkdir(parents=True, exist_ok=True)
+        _remove_leftovers(root)
         free = shutil.disk_usage(root).free // 1_000_000
         needed = download.megabytes + _UNPACKED_MEGABYTES
         if free < needed:
             raise RuntimeError(f"it needs {needed} MB of disk space, {free} MB is free")
         work = Path(tempfile.mkdtemp(prefix="unpack-", dir=root))
         try:
-            archive = work / "git.exe"
+            archive = work / _ARCHIVE
             _fetch(download, archive)
             _unpack(archive, work / "git")
             _move_into_place(work / "git", root / _VERSION)
