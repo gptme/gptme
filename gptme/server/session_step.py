@@ -3363,6 +3363,11 @@ def refresh_guardrail_warnings(
         if changed:
             from .api_v2_sessions import _publish_tool_state
 
+            # A session dropped during the check no longer owns the record, and
+            # saving without it would delete the calls a restore still needs.
+            owners = SessionManager.get_sessions_for_conversation(conversation_id)
+            if any(owner is session for owner in owners):
+                save_pending_approvals(conversation_id)
             # Not another tool_pending: clients ring and notify for each of those.
             _publish_tool_state(conversation_id)
 

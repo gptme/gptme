@@ -175,7 +175,7 @@ def test_env_preset_cannot_be_combined_with_other_tools(tmp_path, monkeypatch):
     ("value", "loaded", "not_loaded"),
     [
         ("-shell", "save", "shell"),
-        ("+form", "form", "read"),
+        ("+form", "form", "choice"),
         ("save, patch", "patch", "shell"),
         ("none", None, "save"),
     ],

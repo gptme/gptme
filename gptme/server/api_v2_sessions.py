@@ -7,7 +7,6 @@ Data models live in session_models.py; execution logic in session_step.py.
 """
 
 import dataclasses
-import functools
 import logging
 import math
 import re
@@ -52,6 +51,7 @@ def _safe_session_id_for_log(session_id: str, max_len: int = 80) -> str:
     return _LOG_UNSAFE_RE.sub("?", session_id)[:max_len]
 
 
+from . import voice_transcript as voice
 from .approval_policy import (
     APPROVAL_POLICIES,
     POLICY_ASK,
@@ -1709,62 +1709,19 @@ def api_conversation_transcript(conversation_id: str):
             # by turn), otherwise once per call (post-call promotion).
             # Full history, not the compacted view: a turn compacted out of
             # the view was still posted and must not be appended again.
-            seen_turns: dict[str, str] = {}  # turn_id -> posted text
-            for msg in manager.history_log.messages:
-                voice_call = (msg.metadata or {}).get("voice_call")
-                if not voice_call or voice_call.get("call_sid") != call_sid:
-                    continue
-                if not per_turn:
-                    return flask.jsonify(
-                        {
-                            "status": "already_acked",
-                            "conversation_id": conversation_id,
-                            "messages_added": 0,
-                        }
-                    )
-                existing_turn_id = voice_call.get("turn_id")
-                if isinstance(existing_turn_id, str) and existing_turn_id:
-                    seen_turns[existing_turn_id] = msg.content
-
-            added: list[Message] = []
-            # A provider can revise a turn after it was posted (e.g. a longer
-            # final transcript for the same utterance): update it in place.
-            revised: dict[str, str] = {}  # turn_id -> revised text
-            appended: set[str] = set()
-            for turn in turns:
-                role = turn.get("role")
-                text = (turn.get("text") or "").strip()
-
-                # Skip empty/whitespace-only turns
-                if not text:
-                    continue
-                if role not in ("user", "assistant"):
-                    continue
-                turn_id = turn.get("turn_id")
-                if turn_id and turn_id in seen_turns:
-                    if turn_id not in appended and seen_turns[turn_id] != text:
-                        revised[turn_id] = text
-                    continue
-
-                metadata = dict(call_metadata)
-                if turn_id:
-                    metadata["turn_id"] = turn_id
-                    seen_turns[turn_id] = text
-                    appended.add(turn_id)  # never revised twice per batch
-                msg = Message(
-                    role=role, content=text, metadata={"voice_call": metadata}
-                )
-                added.append(msg)
-
-            def _is_turn(msg: Message, turn_id: str) -> bool:
-                voice_call = (msg.metadata or {}).get("voice_call") or {}
-                return (
-                    voice_call.get("call_sid") == call_sid
-                    and voice_call.get("turn_id") == turn_id
+            if not per_turn and voice.voice_call_recorded(
+                manager.history_log.messages, call_sid
+            ):
+                return flask.jsonify(
+                    status="already_acked",
+                    conversation_id=conversation_id,
+                    messages_added=0,
                 )
 
-            for turn_id, text in revised.items():
-                manager.revise(functools.partial(_is_turn, turn_id=turn_id), text)
+            added, revised, revised_tool_calls = voice.collect_voice_turns(
+                manager.history_log.messages, turns, call_sid, call_metadata
+            )
+            voice.revise_voice_turns(manager, revised, revised_tool_calls, call_sid)
             for msg in added:
                 manager.append(msg)
                 if not revised:
@@ -1782,13 +1739,8 @@ def api_conversation_transcript(conversation_id: str):
                     conversation_id,
                     {
                         "type": "conversation_edited",
-                        "index": next(
-                            (
-                                i
-                                for i, msg in enumerate(manager.log.messages)
-                                if any(_is_turn(msg, t) for t in revised)
-                            ),
-                            0,
+                        "index": voice.first_revised_index(
+                            manager.log.messages, revised, call_sid
                         ),
                         "truncated": False,
                         "log": log_dict.get("log", []),

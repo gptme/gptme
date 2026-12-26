@@ -90,6 +90,8 @@ class Pipeline:
     heredoc_bodies: tuple[tuple[str, ...], ...] = ()
     # One tuple of redirection target words per stage.
     redirect_targets: tuple[tuple[Word, ...], ...] = ()
+    # Start and end offset in the command text, without separators or comments.
+    span: tuple[int, int] = (0, 0)
 
 
 def split_commands(command: str) -> list[tuple[Word, ...]]:
@@ -133,6 +135,10 @@ def split_pipelines(
                     has_redirections,
                     tuple(bodies),
                     tuple(targets),
+                    (
+                        scanner.spans[index + 1 - len(stages)][0],
+                        scanner.spans[index][1],
+                    ),
                 )
             )
             stages = []
@@ -171,6 +177,9 @@ class _Scanner:
         self.frags: list[Fragment] | None = None  # word in progress, if any
         self.redirect_target = False  # next word is a redirection target
         self.redirected_commands: set[int] = set()
+        self.spans: list[tuple[int, int]] = []  # one per entry in ``commands``
+        self.start: int | None = None  # where the command in progress starts
+        self.end = 0  # where its last finished word ends
 
     def run(self) -> list[tuple[tuple[Word, ...], Operator]]:
         text = self.text
@@ -234,6 +243,7 @@ class _Scanner:
     def _redirect(self, start: int, *, fd_prefix: bool) -> None:
         if self.redirect_target:
             raise Unsupported("redirection without a target")
+        self._mark_start()
         text = self.text
         op = text[start]
         j = start + 1
@@ -318,7 +328,12 @@ class _Scanner:
             doc.body = "\n".join(lines)
         self.pending_heredocs = []
 
+    def _mark_start(self) -> None:
+        if self.start is None:
+            self.start = self.pos
+
     def _add(self, kind: FragmentKind, text: str, expands: bool = False) -> None:
+        self._mark_start()
         if self.frags is None:
             self.frags = []
         last = self.frags[-1] if self.frags else None
@@ -330,6 +345,7 @@ class _Scanner:
     def _end_word(self) -> None:
         if self.frags is not None:
             word = Word(tuple(self.frags))
+            self.end = self.pos
             if self.redirect_target:
                 self.redirect_target = False  # target consumed, not a command word
                 self.current_redirect_targets.append(word)
@@ -355,6 +371,8 @@ class _Scanner:
             self.current_redirect_targets = []
         if self.words:
             self.commands.append((tuple(self.words), op))
+            assert self.start is not None
+            self.spans.append((self.start, self.end))
             self.words = []
         elif pending in _BINARY_OPS:
             # ``a |`` + newline continues the list; anything else lacks an operand.
@@ -362,6 +380,7 @@ class _Scanner:
                 raise Unsupported("operator without a command")
         elif op in _BINARY_OPS:
             raise Unsupported("operator without a command")
+        self.start = None
 
     def _single_quoted(self) -> None:
         close = self.text.find("'", self.pos + 1)
@@ -371,6 +390,7 @@ class _Scanner:
         self.pos = close + 1
 
     def _double_quoted(self) -> None:
+        self._mark_start()
         if self.frags is None:
             self.frags = []
         text = self.text
