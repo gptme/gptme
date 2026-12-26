@@ -188,7 +188,38 @@ _POST_WORDS = re.compile(
     r"(?:comment|create|edit|review|close|reopen|merge)(?![\w-])"
     r"|(?<!\S)(?:-[A-Za-z]*[fF]|--field|--raw-field)[\s=]*(?:body|title|message)="
 )
+_GH_OBJECTS = frozenset(
+    {"api", "discussion", "gist", "issue", "label", "pr", "project", "release", "repo"}
+)
+_SUBSTITUTION = re.compile(r"\$\([^()]*\)")
 _API_GRAPHQL = re.compile(r"[ \t]+graphql(?![\w/-])")
+
+
+def _may_compute_gh(text: str) -> bool:
+    """Whether a program named by an expansion gets the arguments of gh.
+
+    ``$GH pr $VERB``, ``g$()h -R o/r issue ...``. The visible calls say nothing
+    about such a one, so a read next to it must not vouch for it.
+    """
+    for _ in range(3):  # innermost first, for nested substitutions
+        text = _SUBSTITUTION.sub("$", text)
+    for segment in re.split(r"[\n;|&()]", text):
+        computed = option = False  # only options since a computed word
+        for word in segment.split():
+            word = word.lstrip("`")  # starts a program, like `$(`
+            if word.rsplit("/", 1)[-1] == "gh":
+                break  # a visible call, which _only_reads judges itself
+            if computed and word in _GH_OBJECTS:
+                return True
+            if "$" in word or "`" in word:
+                computed, option = True, False
+            elif word.startswith("-"):
+                option = True
+            elif option:
+                option = False  # its value
+            else:
+                computed = False
+    return False
 
 
 def _only_reads(command: str) -> bool:
@@ -202,7 +233,7 @@ def _only_reads(command: str) -> bool:
         return False
     text = command.replace("\\\n", "").translate(str.maketrans("", "", "'\"\\"))
     calls = list(GH_MARKER.finditer(text))
-    if not calls or _POST_WORDS.search(text):
+    if not calls or _POST_WORDS.search(text) or _may_compute_gh(text):
         return False
     for call in calls:
         read = _READ_ONLY_CALL.match(text, call.end())

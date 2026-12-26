@@ -151,6 +151,13 @@ NOT_ONLY_READS = [
     """gh pr view 1; g$'h' pr comment 1 -b "$(cmd)\"""",
     'gh pr view 1; g$()h issue create -t "$(cmd)"',
     'gh pr view 1; $GH api repos/o/r/issues -f title="$(cmd)"',
+    'gh pr view 1; $GH pr $SUB 1 -b "$(cmd)"',
+    'gh pr view 1; $GH pr -R o/r comment 1 -b "$(cmd)"',
+    'gh pr view 1; $GH -R o/r pr $SUB 1 -b "$(cmd)"',
+    'gh pr view 1; timeout 9 g$()h issue $SUB -t "$(cmd)"',
+    'gh pr view 1; $(printf gh) pr $SUB 1 -b "$(cmd)"',
+    'gh pr view 1; `printf gh` pr $SUB 1 -b "$(cmd)"',
+    'gh pr view 1; $($A $(b)) release $SUB -n "$(cmd)"',
     # The subcommand itself is computed, or only starts like a read.
     'gh pr $ACTION 1 -b "`cmd`"',
     'gh pr view-x 1 -b "`cmd`"',
