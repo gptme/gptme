@@ -26,6 +26,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -33,6 +34,8 @@ from typing import TYPE_CHECKING
 from ..dirs import get_state_dir
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from ..tools.base import ToolUse
 
 logger = logging.getLogger(__name__)
@@ -41,56 +44,45 @@ Rule = tuple[str, ...]
 
 _WRITE_TOOLS = ("save", "append", "patch", "patch_many")
 
-# Programs with one job. Their first word is the whole rule, whatever follows.
-_CHECKERS = frozenset(
-    """pytest ruff mypy black isort flake8 pylint pyright eslint prettier biome tsc
-    jest vitest mocha shellcheck shfmt clang-format rspec rubocop phpunit""".split()
+# What can be remembered is a list of what is known, not of what is forbidden: a
+# program or an option missing here is asked about every time. Many programs have
+# an option that runs another one (``pylint --init-hook``, ``mypy
+# --python-executable``, ``go build -ldflags=-extld``) or writes anywhere.
+_COMMON_OPTIONS = r"-[vqh] | -vv | --(?:version|help|verbose|quiet|color|no-color)"
+_CHECK_OPTIONS = r"--(?:check|diff|fix|write|strict|list-different|noEmit|no-cache)"
+# Programs with one job: the first word is the whole rule.
+_CHECKERS = {
+    "pytest": r"""-[xsl] | -[kmn] | -n(?:\d+|auto) | -r[A-Za-z]+ | --(?:lf|ff|co|sw
+        | last-failed|failed-first|exitfirst|collect-only|no-header|no-summary
+        | tb|maxfail|durations|timeout|cov) | --(?:tb|maxfail|durations|timeout)=\w+
+        | --cov=[\w./-]+ | --cov-report=(?:term|term-missing|xml|html)""",
+    "ruff": r"""--(?:unsafe-fixes|statistics|preview|exit-zero|show-fixes|select|ignore)
+        | --(?:select|ignore|extend-select)=[\w,]+ | --output-format=[\w-]+""",
+    "mypy": r"""--(?:ignore-missing-imports|pretty|show-error-codes|no-incremental
+        | check-untyped-defs|show-error-context|no-error-summary)""",
+    "tsc": r"-[pb] | --(?:project|build|pretty|skipLibCheck)",
+    "eslint": r"--(?:ext|max-warnings)(?:=[\w.,]+)?",
+} | dict.fromkeys(
+    """black isort flake8 pylint pyright prettier biome jest vitest mocha shellcheck
+    rspec rubocop phpunit""".split(),
+    "",
 )
-# Interpreters: the rule names the file (or Python module) that is run.
-_INTERPRETER = re.compile(r"(?:python|python\d(?:\.\d+)?|node|ruby|perl|bash|sh)")
-# Modules that run code or install packages given as arguments.
-_NEVER_MODULES = frozenset(
-    "pip ensurepip venv http code pdb runpy timeit trace profile cProfile".split()
-)
-# ``uv run pytest``: the rule goes on with the program behind it.
-_RUNNERS = {
-    ("uv", "run"),
-    ("poetry", "run"),
-    ("pdm", "run"),
-    ("hatch", "run"),
-    ("pipenv", "run"),
-    ("bundle", "exec"),
+# Interpreters: the rule names the file that is run, or one of these modules.
+_INTERPRETER = re.compile(r"python|python\d(?:\.\d+)?|node|ruby|bash|sh")
+_MODULES = frozenset({"pytest", "ruff", "mypy", "black", "isort", "flake8", "pylint"})
+# Build tools: the rule is the program with its first argument.
+_BUILD_TOOLS = {
+    "cargo": (
+        "test check build clippy fmt",
+        r"""--(?:all|workspace|release|lib|bins|tests|all-features|all-targets|no-run
+        | locked|offline)? | -D""",
+    ),
+    "go": ("test vet build fmt", r"-(?:race|short|cover|run|count) | -count=\d+"),
 }
 _SCRIPT_RUNNERS = frozenset({"npm", "pnpm", "yarn", "bun"})
-# Programs that run other programs, delete, change rights, or reach other
-# machines, and words of the shell itself.
-_NEVER = frozenset(
-    """sudo doas su env xargs parallel eval exec source command builtin nohup time
-    timeout nice ionice setsid stdbuf watch strace gdb script tmux screen at crontab
-    zsh fish dash ksh csh tcsh pwsh powershell cmd busybox php lua osascript awk gawk
-    mawk sed tee vim vi nvim emacs nano less more man expect
-    rm rmdir unlink shred mv cp ln dd install truncate chmod chown chgrp mount umount
-    mkfs kill pkill killall reboot shutdown systemctl service launchctl find
-    curl wget nc ncat netcat socat telnet ftp sftp ssh scp rsync tar zip unzip
-    git gh glab hg svn docker podman kubectl helm terraform tofu ansible aws gcloud az
-    npx bunx uvx pipx pip pip3 apt apt-get dnf yum pacman brew snap conda
-    bg cd alias unalias export set unset declare typeset local readonly trap hash
-    enable shopt function if then else elif fi for while until do done case esac
-    select coproc read printf test start call""".split()
-)
-# Never remembered as a second word: they install, publish or destroy.
-_NEVER_SUBCOMMANDS = frozenset(
-    """install i ci add remove rm uninstall update upgrade publish deploy release push
-    upload login logout exec x dlx create init link destroy apply delete purge drop
-    shell run eval repl""".split()
-)
-# Options with which an allowed program runs another one or empties a folder.
-_NEVER_OPTIONS = re.compile(
-    r"--?(?:exec|toolexec|vettool|basetemp|script-shell|config=.*[('\"])", re.IGNORECASE
-)
+# ``uv run pytest``: the rule goes on with the program behind it.
+_RUNNERS = {("uv", "run"), ("poetry", "run"), ("pdm", "run"), ("bundle", "exec")}
 
-_PROGRAM = re.compile(r"[A-Za-z][\w.+-]*")
-_WORD = re.compile(r"[a-z][\w-]*")
 _SCRIPT = re.compile(r"[A-Za-z][\w:.-]*")
 # Expansions, globs, redirections, subshells, comments and history: any of them
 # can turn the text into something other than what it says, so ask. ``~`` only
@@ -176,10 +168,22 @@ def _save(root: Path, permissions: Permissions) -> None:
         raise
 
 
+@contextmanager
+def _changing() -> Iterator[None]:
+    """One change at a time, or a parallel session brings back a removed rule."""
+    from ..util.history import _history_lock
+
+    folder = _store_path(Path.cwd()).parent
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with _history_lock(folder / "changes"):
+        yield
+
+
 def remember(root: Path, offer: Offer) -> None:
     """Keep what the user agreed to for this project."""
-    old = load(root)
-    _save(root, Permissions(old.rules | set(offer.rules), old.edits or offer.edits))
+    with _changing():
+        old = load(root)
+        _save(root, Permissions(old.rules | set(offer.rules), old.edits or offer.edits))
 
 
 def load_all() -> list[tuple[Path, Permissions]]:
@@ -208,11 +212,12 @@ def describe(permissions: Permissions) -> list[tuple[Rule | None, str]]:
 
 def forget(root: Path, entry: Rule | None) -> None:
     """Remove one line of :func:`describe`."""
-    old = load(root)
-    if entry is None:
-        _save(root, Permissions(old.rules, False))
-    else:
-        _save(root, Permissions(old.rules - {entry}, old.edits))
+    with _changing():
+        old = load(root)
+        if entry is None:
+            _save(root, Permissions(old.rules, False))
+        else:
+            _save(root, Permissions(old.rules - {entry}, old.edits))
 
 
 # ------------------------------------------------------------------ decision
@@ -310,9 +315,13 @@ def _split(command: str) -> list[tuple[str, list[str]]] | None:
     from ..server.risk_approval import _SEPARATORS, _separators, _shell_tokens
     from ..util.file_history import _NO_FILE_REDIRECT
 
-    text = _NO_FILE_REDIRECT.sub("", command.strip())
-    if _UNREADABLE.search(text):
+    command = command.strip(" \t\n")
+    # Before anything is cut out: a line break or a blank only Python knows.
+    if _UNREADABLE.search(_NO_FILE_REDIRECT.sub("", command)) or re.search(
+        r"[^\S ]", command
+    ):
         return None
+    text = _NO_FILE_REDIRECT.sub("", command)
     if os.name == "nt" and ("'" in text or '"' in text):
         return None  # cmd.exe does not know single quotes
     try:
@@ -345,7 +354,9 @@ def _assess_command(command: str, root: Path, cwd: Path) -> Verdict:
     # ``cd sub && pytest``: only in front, where it surely happens.
     if len(parts) > 1 and parts[0][1][0] == "cd" and parts[1][0] == "&&":
         words = parts[0][1]
-        if len(words) != 2 or words[1].startswith("-"):
+        if len(words) != 2 or words[1].startswith("-") or _climbs(words[1]):
+            return Verdict()
+        if os.environ.get("CDPATH"):  # may lead to another folder of that name
             return Verdict()
         target = (cwd / words[1]).resolve()
         if not target.is_relative_to(root) or not target.is_dir():
@@ -379,49 +390,57 @@ def _assess_command(command: str, root: Path, cwd: Path) -> Verdict:
 def rule_for(words: list[str], root: Path, cwd: Path) -> Rule | None:
     """The rule that would cover this call, or None if it is asked every time."""
     name, args = words[0], words[1:]
-    if not _PROGRAM.fullmatch(name) or name.lower() in _NEVER:
-        return None
-    if name.lower().endswith((".exe", ".bat", ".cmd", ".com", ".ps1")):
-        return None
-    if any(_NEVER_OPTIONS.match(arg) for arg in args):
-        return None
     if name in _CHECKERS:
-        return (name,)
+        return (name,) if _known_options(args, _CHECKERS[name]) else None
     if _INTERPRETER.fullmatch(name):
-        if args[:1] == ["-m"] and name.startswith("python") and len(args) > 1:
-            module = args[1]
-            if not re.fullmatch(r"\w+(?:\.\w+)*", module):
-                return None
-            if module.split(".")[0] in _NEVER_MODULES:
+        if len(args) > 1 and args[0] == "-m" and name.startswith("python"):
+            module, rest = args[1], args[2:]
+            if module not in _MODULES or not _known_options(rest, _CHECKERS[module]):
                 return None
             return (name, "-m", module)
         if not args or args[0].startswith("-"):
             return None
+        # What follows the file goes to the project's own program.
         script = (cwd / args[0]).resolve()
         if not script.is_file() or not script.is_relative_to(root):
             return None
         return (name, script.relative_to(root).as_posix())
+    if name in _BUILD_TOOLS:
+        actions, options = _BUILD_TOOLS[name]
+        if not args or args[0] not in actions.split():
+            return None
+        return (name, args[0]) if _known_options(args[1:], options) else None
     if (name, *args[:1]) in _RUNNERS:
         inner = rule_for(args[1:], root, cwd) if len(args) > 1 else None
         return (name, args[0], *inner) if inner else None
-    if name in _SCRIPT_RUNNERS and args[:1] == ["run"]:
-        if len(args) < 2 or not _SCRIPT.fullmatch(args[1]):
+    if name in _SCRIPT_RUNNERS:
+        words = args[:2] if args[:1] == ["run"] else args[:1]
+        if words != ["test"] and len(words) != 2:
             return None
-        return (name, "run", args[1])
+        if not _SCRIPT.fullmatch(words[-1]):
+            return None
+        # Behind ``--`` they go to the script; before it npm itself reads them,
+        # shortened ones too (``--script-she=…``).
+        for arg in args[len(words) :]:
+            if arg == "--":
+                break
+            if arg.startswith("-"):
+                return None
+        return (name, *words)
     if name in ("make", "just"):
         # Everything behind the target is another target or a variable.
-        if len(args) > 1 or (args and not _WORD.fullmatch(args[0])):
+        if len(args) > 1 or not all(re.fullmatch(r"[A-Za-z][\w-]*", a) for a in args):
             return None
         return (name, *args)
-    if not args or all(arg.startswith("-") for arg in args):
-        return (name,)
-    # A plain word says what the program does (``cargo test``), so it is part of
-    # the rule. Behind an option it can't be told from the option's value.
-    if args[0].startswith("-"):
-        return None
-    if _WORD.fullmatch(args[0]) and not (cwd / args[0]).exists():
-        return None if args[0] in _NEVER_SUBCOMMANDS else (name, args[0])
-    return (name,)
+    return None
+
+
+def _known_options(args: list[str], options: str) -> bool:
+    known = re.compile(
+        rf"{_COMMON_OPTIONS} | {_CHECK_OPTIONS}" + (f" | {options}" if options else ""),
+        re.VERBOSE,
+    )
+    return all(known.fullmatch(arg) for arg in args if arg.startswith("-"))
 
 
 def _stays_inside(args: list[str], root: Path, cwd: Path) -> bool:
@@ -429,34 +448,46 @@ def _stays_inside(args: list[str], root: Path, cwd: Path) -> bool:
     from ..server.risk_approval import _may_hold_credentials, _resolve_in_root
 
     for arg in args:
-        # ``a:/etc``, ``x,/etc``, URLs, and paths inside a longer text.
-        if re.search(r"[:,\s]/", arg) or (re.search(r"\s", arg) and ".." in arg):
+        if arg.startswith("@"):  # a file with more arguments
             return False
-        option = arg.startswith("-")
-        if option and "=" not in arg and ("/" in arg or ".." in arg):
+        if arg.startswith("-") and "=" not in arg and ("/" in arg or ".." in arg):
             return False  # an attached value: ``-f/etc/x``
-        values = [arg.partition("=")[2]] if "=" in arg else []
-        if not option:
-            values.append(arg)
-        for value in values:
-            # ``tests/test_a.py::test_b`` and ``file.py:12`` open the file.
-            for name in {value, value.split(":")[0]} - {""}:
-                resolved = _resolve_in_root(Path(name), root, cwd)
-                if resolved is None or _may_hold_credentials(resolved, root):
-                    return False
+        # A path can hide in ``a=b=/etc/x``, ``src:/etc``, ``dir="/etc"`` or
+        # ``tests/test_a.py::test_b``, so look at the whole and at every piece.
+        for name in {arg, *re.split(r"[=:,;|&\s'\"]+", arg)} - {""}:
+            if _climbs(name):
+                return False
+            resolved = _resolve_in_root(Path(name), root, cwd)
+            if resolved is None or _may_hold_credentials(resolved, root):
+                return False
     return True
+
+
+def _climbs(path: str) -> bool:
+    """``link/..`` is one folder to bash and pytest, and another to the system."""
+    return ".." in re.split(r"[/\\]", path)
 
 
 # ----------------------------------------------------------------- git reads
 
-_GIT_FLAGS = re.compile(
-    r"""-[sbpwz] | -sb | -\d+ | -n\d* | -U\d+ | --
-    | --(?:short|branch|porcelain(?:=v?[12])?|stat|shortstat|numstat|oneline|cached
-    | staged|name-only|name-status|graph|decorate|all|patch|no-color|no-ext-diff
-    | no-textconv|summary|reverse|merges|no-merges|word-diff|ignore-all-space
-    | max-count=\d+|unified=\d+|abbrev-commit)""",
-    re.VERBOSE,
-)
+_GIT_FLAGS = r"""-- | --(?:stat|shortstat|numstat|name-only|name-status|no-color
+    | no-ext-diff|no-textconv|summary)"""
+_GIT_READS = {
+    "status": re.compile(
+        r"-[sbz] | -sb | --(?:short|branch|porcelain(?:=v?[12])?|no-color)", re.VERBOSE
+    ),
+    "diff": re.compile(
+        _GIT_FLAGS + r"| -[wb] | -U\d+ | --(?:cached|staged|word-diff|unified=\d+)",
+        re.VERBOSE,
+    ),
+    # Without patches: they would show secrets that were committed once.
+    "log": re.compile(
+        _GIT_FLAGS
+        + r"""| -\d+ | -n\d* | --(?:oneline|graph|decorate|all|reverse
+        | merges|no-merges|abbrev-commit|max-count=\d+)""",
+        re.VERBOSE,
+    ),
+}
 # Repository settings that cannot start a program or lead elsewhere. Everything
 # else (core.fsmonitor, core.pager, diff.*.textconv, filter.*, include.path,
 # core.worktree, alias.*, gpg.*, a promisor remote, …) means asking.
@@ -475,22 +506,26 @@ def _git_only_reads(words: list[str], root: Path, cwd: Path) -> bool:
     args = words[1:]
     if args[:1] == ["--no-pager"]:
         args = args[1:]
-    if not args or args[0] not in ("status", "diff", "log"):
+    if not args or args[0] not in _GIT_READS:
         return False
-    operands = []
-    for arg in args[1:]:
-        if arg.startswith("-"):
-            if not _GIT_FLAGS.fullmatch(arg):
-                return False
-        elif ":" in arg:  # ``HEAD:.env``
-            return False
-        else:
-            operands.append(arg)
-    return _stays_inside(operands, root, cwd) and _git_runs_nothing_else(cwd)
+    operands = [arg for arg in args[1:] if not arg.startswith("-")]
+    if not all(
+        _GIT_READS[args[0]].fullmatch(arg) for arg in args[1:] if arg.startswith("-")
+    ):
+        return False
+    if any(":" in arg for arg in operands):  # ``HEAD:.env``
+        return False
+    try:
+        return _stays_inside(operands, root, cwd) and _git_runs_nothing_else(args, cwd)
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        logger.debug("Not a repository gptme can read without asking: %s", e)
+        return False
 
 
-def _git_runs_nothing_else(cwd: Path) -> bool:
-    """Whether no setting of this repository can make a read run a program."""
+def _git_runs_nothing_else(args: list[str], cwd: Path) -> bool:
+    """Whether this repository is the project's and can't make a read do more."""
+    from ..server.risk_approval import _may_hold_credentials
+
     git = shutil.which("git")
     if git is None or not Path(git).is_absolute():
         return False
@@ -498,42 +533,64 @@ def _git_runs_nothing_else(cwd: Path) -> bool:
     if os.name == "nt" and any(p.stem.lower() == "git" for p in cwd.iterdir()):
         return False
 
-    def ask(*args: str) -> str | None:
-        done = subprocess.run(
+    def ask(*args: str) -> str:
+        return subprocess.run(
             [git, *args],
             cwd=cwd,
             capture_output=True,
-            text=True,
             encoding="utf-8",
             errors="replace",
             stdin=subprocess.DEVNULL,
             timeout=2,
-            check=False,
-        )
-        return done.stdout if done.returncode == 0 else None
+            check=True,  # an error means asking, see assess()
+        ).stdout
 
-    # Neither command runs hooks, pagers or filters.
-    dirs = ask("rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir")
-    config = ask("config", "--list", "--show-scope", "--name-only", "-z")
-    if dirs is None or config is None:
-        return False
-    fields = config.split("\0")[:-1]
-    if len(fields) % 2:
-        return False
-    for scope, key in zip(fields[::2], fields[1::2], strict=True):
+    # None of these run hooks, pagers or filters.
+    config = ask("config", "--list", "--show-scope", "--name-only", "-z").split("\0")
+    for scope, key in zip(config[:-1:2], config[1::2], strict=True):
         # The user's own settings are theirs; the project can't write them.
-        if scope in ("system", "global"):
-            continue
-        if not _GIT_HARMLESS.fullmatch(key):
+        if scope not in ("system", "global") and not _GIT_HARMLESS.fullmatch(key):
             return False
-    for line in dirs.splitlines():
-        git_dir = Path(line)
+    top, common, git_dir = (
+        Path(line)
+        for line in ask(
+            "rev-parse", "--path-format=absolute",
+            "--show-toplevel", "--git-common-dir", "--git-dir",
+        ).splitlines()
+    )  # fmt: skip
+    # ``.git`` may be a link or a file that leads to somebody else's repository.
+    # A linked worktree is known to its repository; that one has to point back.
+    dot_git = top / ".git"
+    if dot_git.is_symlink():
+        return False
+    if dot_git.is_file():
+        back = Path((git_dir / "gitdir").read_text(encoding="utf-8").strip())
+        if back.resolve() != dot_git.resolve():
+            return False
+    elif dot_git.resolve() != git_dir.resolve() or git_dir != common:
+        return False
+    for folder in (common, common / "objects", common / "objects" / "pack", git_dir):
+        if folder.is_dir() and any(entry.is_symlink() for entry in folder.iterdir()):
+            return False
         # Reading refreshes the index, which runs this hook. Submodules have
         # settings of their own.
-        if (git_dir / "hooks" / "post-index-change").exists():
+        if (folder / "hooks" / "post-index-change").exists():
             return False
-        if (git_dir / "modules").exists():
+        if (folder / "modules").exists():
             return False
+    if (common / "objects" / "info" / "alternates").exists():
+        return False
     # The same for a repository inside this one that is recorded as a submodule.
     index = ask("ls-files", "--stage", "--full-name", ":/")
-    return index is not None and not re.search(r"^160000 ", index, re.MULTILINE)
+    if re.search(r"^160000 ", index, re.MULTILINE):
+        return False
+    if args[0] == "diff":
+        # The same comparison, with names for output.
+        what = [
+            arg
+            for arg in args[1:]
+            if arg in ("--", "--cached", "--staged") or not arg.startswith("-")
+        ]
+        names = ask("diff", "--name-only", "-z", *what).split("\0")
+        return not any(_may_hold_credentials(top / n, top) for n in names if n)
+    return True
