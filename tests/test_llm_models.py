@@ -862,6 +862,18 @@ class TestClosestModelMatch:
         assert "128000" in caplog.text
         assert "context_budget" in caplog.text
 
+    def test_local_fallback_names_the_assumed_context_once(self, caplog):
+        """Repeated lookups of one local model log the debug line once."""
+        from gptme.llm.models.resolution import _logged_warnings
+
+        _logged_warnings.clear()
+        with caplog.at_level(logging.DEBUG, logger="gptme.llm.models.resolution"):
+            for _ in range(5):
+                get_model("local/llama-3-not-listed")
+            get_model("local/other-not-listed")
+        assert caplog.text.count("Unknown local model llama-3-not-listed") == 1
+        assert caplog.text.count("Unknown local model other-not-listed") == 1
+
     @patch(
         "gptme.llm.models.listing._get_models_for_provider",
         side_effect=Exception("offline"),
