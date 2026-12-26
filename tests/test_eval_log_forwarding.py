@@ -1,17 +1,87 @@
-"""Log forwarding from eval workers: sweep safety and logger levels."""
+"""Log forwarding from eval workers: delivery, sweep safety and logger levels."""
 
 import logging
 from concurrent.futures import Future
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 from gptme.eval.run import run_evals
 from gptme.eval.types import CaseResult, EvalResult, EvalSpec, ModelConfig
 
 
 class _RecordSink(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__(logging.NOTSET)
+        self.records: list[logging.LogRecord] = []
+
     def emit(self, record: logging.LogRecord) -> None:
-        pass
+        self.records.append(record)
+
+
+def _forwarded_records_from_pool_worker(start_method: str, *, forward: bool):
+    """Log from a real pool worker; return the records the parent handler saw."""
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+
+    from gptme.eval.main import _forward_worker_logs
+    from gptme.eval.run import _configure_worker_logging
+
+    root = logging.getLogger()
+    sink = _RecordSink()
+    saved_handlers, saved_level = root.handlers[:], root.level
+    root.handlers[:] = [sink]
+    root.setLevel(logging.INFO)
+    try:
+        with _forward_worker_logs() as log_forwarding:
+            assert log_forwarding is not None
+            context = multiprocessing.get_context(start_method)
+            with ProcessPoolExecutor(
+                1,
+                mp_context=context,
+                initializer=_configure_worker_logging,
+                initargs=(False, log_forwarding if forward else None),
+            ) as executor:
+                # Logger.warning pickles by logger name; a single worker keeps
+                # the initializer and the log call in the same process.
+                worker_logger = logging.getLogger("gptme.eval.worker-probe")
+                executor.submit(
+                    worker_logger.warning, "worker-record: %s", "ünï-ع"
+                ).result(60)
+    finally:
+        root.handlers[:] = saved_handlers
+        root.setLevel(saved_level)
+    return [r for r in sink.records if r.name == "gptme.eval.worker-probe"]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("start_method", ["spawn", "forkserver", "fork"])
+def test_eval_worker_logs_reach_parent_handlers(start_method):
+    """Records from a pool worker reach the parent's handlers under any start method.
+
+    Windows (and macOS) default to spawn, where a fresh worker has none of the
+    parent's handlers and ``multiprocessing_logging`` could not forward its
+    records; with fork the worker would also emit through inherited copies.
+    """
+    import multiprocessing
+
+    if start_method not in multiprocessing.get_all_start_methods():
+        pytest.skip(f"{start_method} is unavailable")
+    records = _forwarded_records_from_pool_worker(start_method, forward=True)
+    assert [r.getMessage() for r in records] == ["worker-record: ünï-ع"]
+    assert records[0].levelno == logging.WARNING
+    assert records[0].processName != "MainProcess"
+
+
+@pytest.mark.slow
+def test_eval_worker_logs_lost_without_forwarding_under_spawn():
+    """Control for the test above: without forwarding a spawn worker's record is lost."""
+    import multiprocessing
+
+    if "spawn" not in multiprocessing.get_all_start_methods():
+        pytest.skip("spawn is unavailable")
+    assert _forwarded_records_from_pool_worker("spawn", forward=False) == []
 
 
 def test_run_evals_inside_log_forwarding_keeps_manager_alive(tmp_path):
