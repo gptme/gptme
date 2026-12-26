@@ -118,6 +118,24 @@ def test_a_failed_unpack_does_not_count_as_installed(root, web, monkeypatch):
     assert list(root.iterdir()) == []
 
 
+def test_leftovers_of_a_closed_gptme_go_and_a_running_download_stays(
+    root, web, unpack, monkeypatch
+):
+    for name in ("unpack-closed", "unpack-running"):
+        (root / name / "git").mkdir(parents=True)
+        (root / name / "git.exe").touch()
+    real_unlink = Path.unlink
+
+    def unlink(self, missing_ok=False):
+        if self.parent.name == "unpack-running":
+            raise PermissionError("in use")  # what Windows says
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    win_bash.install_bash(DOWNLOAD)
+    assert {p.name for p in root.iterdir()} == {win_bash._VERSION, "unpack-running"}
+
+
 def test_a_full_disk_is_said_before_the_download(root, monkeypatch):
     _answer(monkeypatch, YES)
     monkeypatch.setattr(
