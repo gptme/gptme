@@ -92,7 +92,9 @@ a specific one by name::
 
 Conversations are stored in the same format and location as CLI conversations,
 so they can be opened interchangeably: start in the TUI, resume in the CLI
-(``gptme --resume``), or vice versa (``gptme-tui -n <name>``).
+(``gptme --resume``), or vice versa (``gptme-tui -n <name>``). A resumed
+conversation continues in its saved workspace, wherever you start the TUI from;
+pass ``-w .`` to move it to the current directory.
 
 To switch without leaving the conversation, use ``/restart cli`` in the TUI or
 ``/restart tui`` in the CLI. ``/restart web`` opens the conversation in the

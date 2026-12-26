@@ -1205,3 +1205,18 @@ def test_requesty_model_without_a_vendor_list_gets_the_generic_fallback(name):
     model = get_model(f"requesty/{name}")
     assert model.context == 128_000
     assert model.price_input == 0
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "gemini-1.5-flash-latest",
+        "gemini-2.0-flash-lite",
+        "gemini-2.0-flash-thinking-exp-01-21",
+        "gemini-2.5-flash-preview-04-17",
+        "gemini-2.5-pro-preview-05-06",
+        "gemini-3-pro-preview",
+    ],
+)
+def test_gemini_models_that_google_retired_are_deprecated(name):
+    assert get_model(f"gemini/{name}").deprecated

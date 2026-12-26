@@ -54,3 +54,35 @@ def test_denied(tree: Path, command: str) -> None:
 )
 def test_allowed(tree: Path, command: str) -> None:
     assert check(command, cwd=tree, env={}).action == "allow"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat /proc/cpuinfo | grep 'model name' | head -1",
+        "head -3 /proc/meminfo; cat /proc/loadavg",
+        "grep MemAvailable </proc/meminfo",
+        "cat /proc/pressure/cpu /proc/pressure/io",
+    ],
+)
+def test_machine_statistics_in_proc_are_not_secret(
+    command: str, tmp_path: Path
+) -> None:
+    assert check(command, cwd=tmp_path, env={}).action == "allow"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat /proc/self/environ",
+        "cat /proc/meminfo /proc/1/environ",
+        "cat /proc/{meminfo,self/environ}",
+        "cat /proc/meminfo/../self/environ",
+        "cat /proc/*",
+        "cat /proc/m*",
+        "cat /proc/kcore",
+        "cd /proc && cat self/environ",
+    ],
+)
+def test_other_proc_files_stay_secret(command: str, tmp_path: Path) -> None:
+    assert check(command, cwd=tmp_path, env={}).action == "deny"

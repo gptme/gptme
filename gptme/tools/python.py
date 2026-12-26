@@ -1546,7 +1546,7 @@ def init() -> ToolSpec:
 Available functions:
 {get_functions()}"""
 
-    # Concise function list for tool format (stays within OpenAI's 1024-char limit, see #1697)
+    # Concise function list for tool format (names only, to keep the description short)
     if docker_mode:
         _appendix_concise = (
             "Fresh Docker container; self-contained standard Python only"
@@ -1579,7 +1579,7 @@ Available functions:
     # create a copy with the updated instructions:
     # - instructions: short base text (shared across formats)
     # - instructions_format: format-specific appendices (full signatures for markdown/xml,
-    #   concise names only for tool to stay within OpenAI's 1024-char limit)
+    #   names only for tool, to keep the description short)
     return dataclasses.replace(
         tool,
         instructions=_instructions(),

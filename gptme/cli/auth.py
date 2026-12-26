@@ -40,6 +40,13 @@ _NO_BROWSER_HELP = (
 )
 
 
+# ChatGPT sign-in has a device code for these hosts, and --no-browser turns it off.
+_NO_BROWSER_HELP_OPENAI = (
+    "Print the sign-in URL instead of opening a browser. Over SSH and on Linux "
+    "without a display, a device code is used unless you pass this."
+)
+
+
 def _is_headless() -> bool:
     """True when a browser launched here wouldn't reach the user.
 
@@ -408,7 +415,7 @@ def auth_status(url: str):
 
 
 @main.command("openai-subscription")
-@click.option("--no-browser", is_flag=True, default=False, help=_NO_BROWSER_HELP)
+@click.option("--no-browser", is_flag=True, default=False, help=_NO_BROWSER_HELP_OPENAI)
 def auth_openai_subscription(no_browser: bool):
     """Authenticate with OpenAI using your ChatGPT Plus/Pro subscription.
 
