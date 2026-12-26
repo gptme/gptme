@@ -243,7 +243,7 @@ behaviour silently:
   the same ``tool`` default applied at resolution time instead, including on
   dynamic-fetch fallbacks.
 
-- ``supports_parallel_tool_calls`` is set on 88 entries: Claude Haiku 5.5, the Claude Fable 5.x
+- ``supports_parallel_tool_calls`` is set on 87 entries: Claude Haiku 5.5, the Claude Fable 5.x
   and Opus/Sonnet 4.x/5.x families, the OpenRouter Claude Opus/Sonnet aliases,
   Kimi K3 and K3.1 Pro, the GPT-4.1/GPT-5/GPT-6
   families, verified Gemini models (and the OpenRouter Gemini 3.5 Flash alias;

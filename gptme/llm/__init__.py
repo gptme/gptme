@@ -125,9 +125,7 @@ PROVIDER_DEFAULT_MODELS: dict[str, str] = {
     "anthropic": "anthropic/claude-haiku-4-5",
     "openai": "openai/gpt-6-luna",
     "openrouter": "openrouter/anthropic/claude-haiku-5.5",
-    # Not gpt-6-luna: we reach Requesty over Chat Completions, where OpenAI takes
-    # tool calls for that model only with reasoning off.
-    "requesty": "requesty/anthropic/claude-haiku-5-5",
+    "requesty": "requesty/openai/gpt-4o-mini",
     "opencode-go": "opencode-go/deepseek-v4.1-flash",
     "gemini": "gemini/gemini-4-hydrogen",
     "groq": "groq/openai/gpt-oss-120b",
