@@ -580,6 +580,8 @@ def test_pipe_after_the_last_publication_is_allowed(command: str) -> None:
         "git commit -m `pytest | tail -1`",
         "git commit -F <(pytest | tail -1)",
         "git push & pytest | tail -1",
+        "H=$(date); pytest | tail -1; echo | xargs -t 'git' push",
+        "git push; H=$(date); pytest | tail -1; xargs git <<'EOF'\npush\nEOF",
         "git push origin $(echo ${x:-)}; pytest | tail -1 >&2; echo main)",
         "git push origin $(echo $'\\')' \\'; pytest | tail -1 >&2; echo main)",
         # The commit is text in the body of another heredoc.

@@ -182,6 +182,8 @@ _MESSAGE_HEREDOC_RE = re.compile(
 _MESSAGE_CLOSE_RE = re.compile(r"\s*\)\"")
 
 
+_PIPE_RE = re.compile(r"(?<!\|)\|(?!\|)")
+
 # A backslash at the end of a line joins it to the next one, except in a comment
 # (`# note \`), whose next line is a command of its own.
 _CONTINUATION_RE = re.compile(r"^([^#\n]*(?<!\\))\\\n", re.MULTILINE)
@@ -232,8 +234,12 @@ def _inline_message_heredocs(command: str) -> str:
     return "".join(done) + command[pos:]
 
 
-def _without_message_data(command: str) -> str:
-    """*command* without quoted heredoc bodies and data-option message text."""
+def _has_pipe(command: str) -> bool:
+    """Whether *command* may contain a real pipe.
+
+    Quoted heredoc bodies and message text given to a data option are not a
+    pipeline: ``-m 'a | b'`` or a PR body table must not trip the guard.
+    """
     text = _QUOTED_HEREDOC_RE.sub(_heredoc_data_only, command)
     # Strip a span only where it starts outside any quote: inside one it could
     # swallow live code (`echo " -m '"; (a | b) && git push; echo "'"`).
@@ -241,19 +247,7 @@ def _without_message_data(command: str) -> str:
     text = _DATA_OPTION_TEXT_RE.sub(
         lambda m: m.group(0) if quote_at[m.start()] else "", text
     )
-    return text
-
-
-_PIPE_RE = re.compile(r"(?<!\|)\|(?!\|)")
-
-
-def _has_pipe(command: str) -> bool:
-    """Whether *command* may contain a real pipe.
-
-    Message text is not a pipeline: ``-m 'a | b'`` or a PR body table must not
-    trip the guard.
-    """
-    return _PIPE_RE.search(_without_message_data(command)) is not None
+    return _PIPE_RE.search(text) is not None
 
 
 # Syntax that can run text in another order than it is written, or that pipes a
@@ -288,14 +282,17 @@ def _pipes_only_after_publishing(command: str) -> bool:
     grammar refuses, but a pipe that runs after the last publication hides
     nothing from it.
     """
-    text = _without_message_data(command)
-    pipe = _PIPE_RE.search(text)
-    if pipe is None or _REORDERING_RE.search(text) or "`" in text:
+    # The full text, message data included: `xargs -t 'git' push` publishes too.
+    pipe = _PIPE_RE.search(command)
+    if pipe is None or _REORDERING_RE.search(command):
+        return False
+    # Message heredocs are gone by now; the body of any other may be code.
+    if "`" in command or "<<" in command:
         return False
     # Inside `git commit -m "$(pytest | tail)"` the pipe runs first.
-    if _may_be_nested(text[: pipe.start()]):
+    if _may_be_nested(command[: pipe.start()]):
         return False
-    return not _could_be_relevant(text[pipe.end() :])
+    return not _could_be_relevant(command[pipe.end() :])
 
 
 def _basename(word: Word) -> str:
