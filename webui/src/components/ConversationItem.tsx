@@ -161,20 +161,14 @@ const ConversationItemInner: FC<ConversationItemProps> = ({
         const convName = convObs?.data?.name?.get?.();
         const isSelected = selectedId$?.get() === conv.id;
         return (
+          // The whole row takes a click. The title is its button: a button around the row
+          // would hide the ones inside it (star) from a screen reader.
           <div
-            role="button"
-            tabIndex={0}
-            aria-pressed={isSelected}
-            className={`group cursor-pointer rounded-md py-1.5 pl-2 transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ${
+            data-testid="conversation-row"
+            className={`group cursor-pointer rounded-md py-1.5 pl-2 transition-colors hover:bg-accent has-[[data-conversation-open]:focus-visible]:ring-1 has-[[data-conversation-open]:focus-visible]:ring-ring ${
               isSelected ? 'bg-accent' : ''
             }`}
             onClick={() => onSelect(conv.id, conv.serverId)}
-            onKeyDown={(e) => {
-              if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
-                e.preventDefault();
-                onSelect(conv.id, conv.serverId);
-              }
-            }}
           >
             <div>
               {isRenaming ? (
@@ -198,9 +192,12 @@ const ConversationItemInner: FC<ConversationItemProps> = ({
                 />
               ) : (
                 <div className="mb-1 flex items-center gap-2">
-                  <div
+                  <button
+                    type="button"
+                    data-conversation-open
                     data-testid="conversation-title"
-                    className="min-w-0 flex-1 whitespace-nowrap text-[13px] font-medium leading-snug"
+                    aria-pressed={isSelected}
+                    className="min-w-0 flex-1 overflow-hidden whitespace-nowrap text-left text-[13px] font-medium leading-snug focus-visible:outline-none"
                     style={{
                       maskImage:
                         'linear-gradient(to right, black 0%, black calc(100% - 2rem), transparent 100%)',
@@ -212,7 +209,7 @@ const ConversationItemInner: FC<ConversationItemProps> = ({
                       convName || conv.name || stripDate(displayNameFromId(conv.id)),
                       normalizedFilter
                     )}
-                  </div>
+                  </button>
                   {!demoIds.has(conv.id) && (
                     <button
                       className={`shrink-0 rounded p-0.5 transition-colors hover:text-yellow-500 focus:outline-none focus-visible:text-yellow-500 focus-visible:opacity-100 ${
@@ -254,7 +251,7 @@ const ConversationItemInner: FC<ConversationItemProps> = ({
               )}
               {conv.last_message_preview && (
                 <div
-                  className="mb-1 truncate text-xs text-muted-foreground/70"
+                  className="mb-1 truncate text-xs text-muted-foreground"
                   title={conv.last_message_preview}
                 >
                   {conv.last_message_role === 'user' ? '→ ' : '← '}
@@ -263,7 +260,7 @@ const ConversationItemInner: FC<ConversationItemProps> = ({
               )}
               <div className="flex items-center space-x-3 text-xs text-muted-foreground">
                 <Tooltip>
-                  <TooltipTrigger>
+                  <TooltipTrigger asChild>
                     <time
                       className="flex items-center whitespace-nowrap"
                       dateTime={new Date(conv.modified * 1000).toISOString()}
@@ -294,7 +291,7 @@ const ConversationItemInner: FC<ConversationItemProps> = ({
                       <Tooltip>
                         <TooltipTrigger asChild>
                           <span className="flex items-center text-muted-foreground">
-                            <span className="text-[10px] text-muted-foreground/60">
+                            <span className="text-[10px] text-muted-foreground">
                               {formatTokens(summaryTokens)} tok
                             </span>
                           </span>
@@ -340,7 +337,7 @@ const ConversationItemInner: FC<ConversationItemProps> = ({
                         <TooltipTrigger asChild>
                           <span className="flex items-center text-muted-foreground">
                             <span>{formatCost(cost.totalCost)}</span>
-                            <span className="ml-0.5 text-[10px] text-muted-foreground/60">
+                            <span className="ml-0.5 text-[10px] text-muted-foreground">
                               · {formatTokens(cost.totalTokens)}
                             </span>
                           </span>
@@ -368,8 +365,8 @@ const ConversationItemInner: FC<ConversationItemProps> = ({
                 <div className="flex items-center space-x-2">
                   {convIsConnected && (
                     <Tooltip>
-                      <TooltipTrigger>
-                        <span className="flex items-center">
+                      <TooltipTrigger asChild>
+                        <span role="img" aria-label="Connected" className="flex items-center">
                           <Signal className="h-3 w-3 text-primary" />
                         </span>
                       </TooltipTrigger>
@@ -378,8 +375,8 @@ const ConversationItemInner: FC<ConversationItemProps> = ({
                   )}
                   {convIsGenerating && (
                     <Tooltip>
-                      <TooltipTrigger>
-                        <span className="flex items-center">
+                      <TooltipTrigger asChild>
+                        <span role="img" aria-label="Generating" className="flex items-center">
                           <Loader2 className="h-3 w-3 animate-spin text-primary" />
                         </span>
                       </TooltipTrigger>
@@ -388,8 +385,12 @@ const ConversationItemInner: FC<ConversationItemProps> = ({
                   )}
                   {convPendingTool && (
                     <Tooltip>
-                      <TooltipTrigger aria-label={`Pending tool: ${convPendingTool.tooluse.tool}`}>
-                        <span className="flex items-center">
+                      <TooltipTrigger asChild>
+                        <span
+                          role="img"
+                          aria-label={`Pending tool: ${convPendingTool.tooluse.tool}`}
+                          className="flex items-center"
+                        >
                           <Wrench className="h-3 w-3 text-yellow-500" aria-hidden="true" />
                         </span>
                       </TooltipTrigger>
@@ -398,8 +399,8 @@ const ConversationItemInner: FC<ConversationItemProps> = ({
                   )}
                   {conv.readonly && (
                     <Tooltip>
-                      <TooltipTrigger>
-                        <span className="flex items-center">
+                      <TooltipTrigger asChild>
+                        <span role="img" aria-label="Read-only" className="flex items-center">
                           <Lock className="h-3 w-3" />
                         </span>
                       </TooltipTrigger>

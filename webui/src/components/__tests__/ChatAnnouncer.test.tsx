@@ -1,0 +1,73 @@
+import '@testing-library/jest-dom';
+import { act, render, screen } from '@testing-library/react';
+import { ChatAnnouncer } from '../ChatAnnouncer';
+import {
+  conversations$,
+  initConversation,
+  setGenerating,
+  setPendingTool,
+} from '@/stores/conversations';
+import type { Message } from '@/types/conversation';
+
+const id = 'announcer-test';
+const region = () => screen.getByRole('status');
+const say = (role: Message['role'], content: string) =>
+  act(() => conversations$.get(id)!.data.log.push({ role, content } as Message));
+const generating = (on: boolean) => act(() => setGenerating(id, on));
+
+beforeEach(() => {
+  conversations$.set(new Map());
+  initConversation(id);
+  render(<ChatAnnouncer conversation$={conversations$.get(id)} />);
+});
+afterEach(() => conversations$.set(new Map()));
+
+it('says nothing for a conversation that is only opened', () => {
+  say('assistant', 'An old answer');
+  expect(region()).toBeEmptyDOMElement();
+});
+
+it('reads the answer when it is complete, not while it streams', () => {
+  generating(true);
+  say('assistant', 'Two files: `a.txt` and **b.txt**.\n\n```sh\nls\n```');
+  expect(region()).toBeEmptyDOMElement();
+  generating(false);
+  expect(region()).toHaveTextContent('Two files: a.txt and b.txt. (code block)');
+});
+
+it('empties in between, so that the same answer is announced again', () => {
+  for (let i = 0; i < 2; i++) {
+    generating(true);
+    expect(region()).toBeEmptyDOMElement();
+    say('assistant', 'Done.');
+    generating(false);
+    expect(region()).toHaveTextContent('Done.');
+  }
+});
+
+it('cuts a long answer and says so', () => {
+  generating(true);
+  say('assistant', 'word '.repeat(1000));
+  generating(false);
+  expect(region().textContent!.length).toBeLessThan(1600);
+  expect(region()).toHaveTextContent(/The rest is in the chat\.$/);
+});
+
+it('says which command waits, with its warning and hidden characters', () => {
+  act(() =>
+    setPendingTool(id, 'tool-1', {
+      tool: 'shell',
+      args: [],
+      content: 'rm x\u202e',
+      guardrail_warning: 'deletes a file',
+    })
+  );
+  expect(region()).toHaveTextContent(
+    'Run shell? Warning: deletes a file rm x\\u{202e} Press Enter to execute'
+  );
+});
+
+it('says when the command is longer than what it reads', () => {
+  act(() => setPendingTool(id, 'tool-1', { tool: 'shell', args: [], content: 'x'.repeat(300) }));
+  expect(region()).toHaveTextContent('There is more of it.');
+});

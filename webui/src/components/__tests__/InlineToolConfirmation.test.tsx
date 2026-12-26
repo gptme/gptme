@@ -6,6 +6,7 @@
  */
 import '@testing-library/jest-dom';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { observable } from '@legendapp/state';
 import { InlineToolConfirmation } from '../InlineToolConfirmation';
 import type { ExecutingTool, PendingTool } from '@/stores/conversations';
@@ -738,5 +739,43 @@ describe('InlineToolConfirmation — stale request ownership (gptme#6887)', () =
     } finally {
       jest.useRealTimers();
     }
+  });
+});
+
+describe('InlineToolConfirmation — focus after an answer', () => {
+  const setup = () => {
+    const pendingTool$ = observable<PendingTool | null>(makePendingTool());
+    render(
+      <main data-conversation-pane>
+        <InlineToolConfirmation
+          pendingTool$={pendingTool$}
+          onConfirm={jest.fn().mockResolvedValue(undefined)}
+          onEdit={jest.fn()}
+          onSkip={jest.fn().mockResolvedValue(undefined)}
+          onAuto={jest.fn().mockResolvedValue(undefined)}
+        />
+        <textarea data-chat-composer aria-label="Chat message" />
+      </main>
+    );
+    return userEvent.setup();
+  };
+  const composer = () => screen.getByRole('textbox', { name: 'Chat message' });
+
+  it.each(['Execute', 'Skip'])('goes to the message field after %s by keyboard', async (name) => {
+    const user = setup();
+    // Tab, not focus(): only a keyboard focus counts.
+    while (document.activeElement !== screen.getByRole('button', { name })) await user.tab();
+    await user.keyboard('{Enter}');
+    expect(composer()).toHaveFocus();
+    expect(composer()).toHaveValue('');
+  });
+
+  it('goes there after a choice from the menu by keyboard', async () => {
+    const user = setup();
+    const menu = screen.getByTitle('Auto-confirm multiple tools');
+    while (document.activeElement !== menu) await user.tab();
+    await user.keyboard('{Enter}');
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(composer()).toHaveFocus());
   });
 });

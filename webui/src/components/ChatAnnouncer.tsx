@@ -1,0 +1,87 @@
+import { useEffect, useRef, useState, type FC } from 'react';
+import { use$ } from '@legendapp/state/react';
+import { type Observable } from '@legendapp/state';
+import type { ConversationState } from '@/stores/conversations';
+import { escapeInvisibleChars } from '@/utils/invisibleChars';
+import { isTurnRunning } from '@/utils/turnState';
+import { toSpokenText } from '@/utils/tts';
+
+// A live region cannot be paused or read again, so a long answer is cut here.
+// The whole of it is in the chat.
+const MAX_ANSWER = 1500;
+const MAX_COMMAND = 200;
+
+function cut(text: string, max: number, rest: string): string {
+  return text.length > max ? `${text.slice(0, max).trimEnd()}… ${rest}` : text;
+}
+
+function announceAnswer(markdown: string): string {
+  const spoken = toSpokenText(
+    markdown
+      .replace(/```[\s\S]*?```/g, ' (code block) ')
+      // Speech leaves out inline code; a screen reader can read it.
+      .replace(/(?<!`)`([^`\n]+)`(?!`)/g, '$1')
+  );
+  return cut(spoken, MAX_ANSWER, 'The rest is in the chat.') || 'Answer ready.';
+}
+
+function announceTool({ tooluse }: NonNullable<ConversationState['pendingTool']>): string {
+  const path = typeof tooluse.kwargs?.path === 'string' ? tooluse.kwargs.path : '';
+  const command = [...(tooluse.args?.length ? tooluse.args : [path]), tooluse.content ?? '']
+    .map((part) => escapeInvisibleChars(part.trim(), true))
+    .filter(Boolean)
+    .join(' ');
+  return [
+    `Run ${tooluse.tool}?`,
+    tooluse.guardrail_warning && `Warning: ${tooluse.guardrail_warning}`,
+    cut(command, MAX_COMMAND, 'There is more of it.'),
+    'Press Enter to execute, or Shift+Tab for the other choices.',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+/**
+ * Tells a screen reader, in a region nobody sees, what a sighted user sees happen:
+ * a tool or a question waits, or the answer is complete. It speaks once for each,
+ * not once for each word that streams in.
+ */
+export const ChatAnnouncer: FC<{ conversation$: Observable<ConversationState> | undefined }> = ({
+  conversation$,
+}) => {
+  const running = use$(() => {
+    const conversation = conversation$?.get();
+    return !!conversation && isTurnRunning(conversation);
+  });
+  const pendingTool = use$(() => conversation$?.pendingTool.get() ?? null);
+  const question = use$(() => conversation$?.pendingElicitation.get() ?? null);
+  const [text, setText] = useState('');
+  const wasRunning = useRef(false);
+
+  // A reconnect delivers the same pending tool again as a new object: go by the ids.
+  const toolId = pendingTool?.id;
+  const questionId = question?.id;
+  useEffect(() => {
+    if (pendingTool) {
+      setText(announceTool(pendingTool));
+    } else if (question) {
+      setText(`Question: ${question.prompt}`);
+    } else if (running) {
+      // Emptied, so that the same answer twice in a row is announced twice.
+      setText('');
+    } else if (wasRunning.current) {
+      const last = conversation$?.data.log.peek()?.at(-1);
+      if (last?.role === 'assistant') {
+        setText(announceAnswer(last.content));
+      }
+    }
+    wasRunning.current = running;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [toolId, questionId, running]);
+
+  return (
+    <div role="status" className="sr-only" data-testid="chat-announcer">
+      {text}
+    </div>
+  );
+};

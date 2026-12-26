@@ -1107,6 +1107,23 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
           </main>
         </ResizablePanel>
 
+        {/* Fixed navigation icons for chat - only visible when a conversation is selected.
+            Before the panel, so that Tab leads from a button into the panel it opened;
+            `order-1` still shows them at the right edge. */}
+        <Memo>
+          {() => {
+            const conversation = conversation$.get();
+            return currentSection === 'chat' && conversation ? (
+              <div className="order-1 w-12 flex-shrink-0">
+                <RightSidebar
+                  conversationId={conversation.id}
+                  serverId={serverParam || conversation.serverId}
+                />
+              </div>
+            ) : null;
+          }}
+        </Memo>
+
         {/* Conditional right sidebar for chat */}
         {currentSection === 'chat' && (
           <Memo>
@@ -1143,21 +1160,6 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
             }}
           </Memo>
         )}
-
-        {/* Fixed navigation icons for chat - only visible when a conversation is selected */}
-        <Memo>
-          {() => {
-            const conversation = conversation$.get();
-            return currentSection === 'chat' && conversation ? (
-              <div className="w-12 flex-shrink-0">
-                <RightSidebar
-                  conversationId={conversation.id}
-                  serverId={serverParam || conversation.serverId}
-                />
-              </div>
-            ) : null;
-          }}
-        </Memo>
       </ResizablePanelGroup>
 
       <TaskCreationDialog

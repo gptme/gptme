@@ -10,6 +10,7 @@ import {
   useId,
   useCallback,
   useImperativeHandle,
+  useLayoutEffect,
   type Ref,
   type FC,
   type Dispatch,
@@ -842,6 +843,27 @@ export const ChatInput: FC<Props> = ({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoFocus, isReadOnly, isConnected]);
+
+  // A disabled field loses the focus, and so does one that is replaced (WelcomeView
+  // does that when the account becomes known). Without this, whoever types in the first
+  // second of a new chat types the rest into nothing.
+  const focusLost = useRef(false);
+  useLayoutEffect(() => {
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    if (isDisabled) {
+      focusLost.current = document.activeElement === textarea;
+    } else if (focusLost.current) {
+      focusLost.current = false;
+      if (!document.activeElement || document.activeElement === document.body) textarea.focus();
+    }
+  }, [isDisabled]);
+  useLayoutEffect(() => {
+    const textarea = textareaRef.current;
+    return () => {
+      if (textarea && document.activeElement === textarea) autoFocus$.set(true);
+    };
+  }, [autoFocus$]);
 
   // Track previous busy state to detect when the whole step (generation +
   // tool execution/confirmation) completes.

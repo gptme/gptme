@@ -108,7 +108,12 @@ export function MessageAvatar({
       />
     </div>
   ) : (
-    <div className={avatarClasses} style={fallbackStyle} aria-label={`${tooltipText} avatar`}>
+    <div
+      role="img"
+      className={avatarClasses}
+      style={fallbackStyle}
+      aria-label={`${tooltipText} avatar`}
+    >
       {isAssistant ? (
         <Bot className="h-4 w-4 md:h-5 md:w-5" />
       ) : role === 'system' ? (

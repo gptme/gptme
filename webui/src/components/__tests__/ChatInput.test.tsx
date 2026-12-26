@@ -1660,6 +1660,41 @@ describe('Model selector (gptme#3440)', () => {
 
 // Regression suite for gptme/gptme#3768 — set-default footer must not reuse the
 // Star icon (that's the per-model favorites toggle in ModelPicker).
+describe('focus of the message field', () => {
+  const field = () => screen.getByTestId('chat-input');
+
+  it('comes back when the server is back, but not from another control', () => {
+    render(
+      <>
+        <ChatInput onSend={jest.fn()} autoFocus$={observable(false)} />
+        <button>other</button>
+      </>
+    );
+    act(() => field().focus());
+    act(() => mockConnected$.set(false));
+    // Browsers drop the focus of a disabled field; jsdom keeps it.
+    act(() => field().blur());
+    act(() => mockConnected$.set(true));
+    expect(field()).toHaveFocus();
+
+    act(() => mockConnected$.set(false));
+    act(() => screen.getByText('other').focus());
+    act(() => mockConnected$.set(true));
+    expect(screen.getByText('other')).toHaveFocus();
+  });
+
+  it('goes to the field that replaces it', () => {
+    const autoFocus$ = observable(false);
+    const ui = (key: string) => <ChatInput key={key} onSend={jest.fn()} autoFocus$={autoFocus$} />;
+    const { rerender } = render(ui('a'));
+    act(() => field().focus());
+    const old = field();
+    rerender(ui('b'));
+    expect(field()).not.toBe(old);
+    expect(field()).toHaveFocus();
+  });
+});
+
 describe('Set-default footer (gptme#3768)', () => {
   beforeEach(() => {
     mockSaveDefaultModel.mockReset();
