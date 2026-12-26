@@ -1351,6 +1351,7 @@ class TestInitModelConsole:
 # ===========================================================================
 
 
+@patch("gptme.init._can_read_answers", new=lambda: True)
 class TestInitModelInteractive:
     """Tests for init_model() interactive API key prompt."""
 
