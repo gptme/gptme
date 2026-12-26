@@ -454,9 +454,24 @@ def _get_prompt_config(projectdir: Path | None) -> ProjectConfig | None:
         return get_project_config(projectdir)
 
     config = get_project_config(projectdir, quiet=True)
-    if config is not None and workspace not in _subfolder_logged:
+    own = get_project_config(workspace, quiet=True)
+    if config is None:
+        if (
+            own
+            and (own.prompt or own.base_prompt)
+            and workspace not in _subfolder_logged
+        ):
+            _subfolder_logged.add(workspace)
+            root = path_with_tilde(projectdir)
+            logger.info(
+                "prompt and base_prompt in the workspace's gptme.toml are not used: "
+                "in a git repository they are read from its top folder, %s, which "
+                "has no gptme.toml. To use them, put them in a gptme.toml there.",
+                root,
+            )
+    elif workspace not in _subfolder_logged:
         _subfolder_logged.add(workspace)
-        if get_project_config(workspace, quiet=True) is not None:
+        if own is not None:
             message = (
                 "The workspace is a subfolder of %s and has its own gptme.toml, "
                 "which is used, but prompt and base_prompt come from the parent's. "

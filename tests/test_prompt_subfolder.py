@@ -89,6 +89,24 @@ def test_subfolder_with_its_own_config(repo, caplog):
     assert "not loaded" not in log
 
 
+@pytest.mark.parametrize("option", ["prompt", "base_prompt"])
+def test_own_prompt_is_ignored_without_a_root_config(repo, caplog, option):
+    """The root has no config, but the prompt options are still looked up there."""
+    (repo / "gptme.toml").unlink()
+    own = repo / "invoices" / "gptme.toml"
+    own.write_text(f'{option} = "only invoices"\n')
+    prompt, log = _start(repo / "invoices", caplog)
+    assert "only invoices" not in prompt
+    assert "are not used" in log
+    assert "are not used" not in _start(repo / "invoices", caplog)[1]  # once
+
+
+def test_own_config_without_a_prompt_loses_nothing(repo, caplog):
+    (repo / "gptme.toml").unlink()
+    (repo / "invoices" / "gptme.toml").write_text('files = ["a.md"]\n')
+    assert "are not used" not in _start(repo / "invoices", caplog)[1]
+
+
 def test_agent_path_loads_the_root(repo, caplog, monkeypatch):
     """--agent-path ROOT loads the root's files, so nothing is missing."""
     monkeypatch.setattr(get_config(), "chat", ChatConfig(agent=repo))
