@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Literal
 
 from ..config import get_config
-from .git_cmd import git_inspect_cmd
+from .git_cmd import git_inspect_cmd, git_inspect_env
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +32,7 @@ def get_tree_output(workspace: Path, method: TreeMethod = "git") -> str | None:
             capture_output=True,
             text=True,
             timeout=1,
+            env=git_inspect_env(),
         )
         in_git_repo = result.returncode == 0
     except Exception as e:
@@ -39,7 +40,14 @@ def get_tree_output(workspace: Path, method: TreeMethod = "git") -> str | None:
 
     # git and tree --gitignore require a git repo; ls works anywhere
     git_methods: dict[TreeMethod, list[str]] = {
-        "git": [*git_inspect_cmd(), "ls-files", "--exclude-standard"],
+        "git": [
+            *git_inspect_cmd(),
+            # keep non-ASCII names readable instead of octal-escaped
+            "-c",
+            "core.quotePath=false",
+            "ls-files",
+            "--exclude-standard",
+        ],
         "tree": ["tree", "-fi", "--gitignore", "."],
     }
     non_git_methods: dict[TreeMethod, list[str]] = {
@@ -67,7 +75,10 @@ def get_tree_output(workspace: Path, method: TreeMethod = "git") -> str | None:
                 cwd=workspace,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=5,
+                env=git_inspect_env(),
             )
             if result.returncode != 0:
                 logger.debug(f"Method {current_method} failed: {result.stderr}")
@@ -101,9 +112,9 @@ def get_tree_output(workspace: Path, method: TreeMethod = "git") -> str | None:
 
 def _reduce_tree_output_by_depth(output: str, budget: int = 20000) -> str | None:
     """Reduce tree output by progressively filtering deeper paths until under budget."""
-    lines = output.splitlines()
-    if not lines:
+    if not output:
         return output
+    lines = output.removesuffix("\n").split("\n")
 
     # Find the current maximum depth
     max_depth = max(line.count("/") for line in lines)

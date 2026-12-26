@@ -1,5 +1,6 @@
 """Cleanup must not discard owned histories or pending user work."""
 
+import errno
 import json
 import os
 import subprocess
@@ -342,10 +343,39 @@ def test_cleanup_wins_queue_publication_race(
     assert not directory.exists()
 
 
+@pytest.mark.parametrize("json_output", [False, True])
+def test_one_failed_deletion_does_not_stop_the_rest(
+    histories: Path, json_output: bool
+) -> None:
+    from gptme.logmanager.cleanup import remove_conversation_dir
+
+    stuck = make_history(histories, "stuck")
+    others = [make_history(histories, "a"), make_history(histories, "z")]
+
+    def remove(logdir: Path) -> None:
+        if logdir.name == "stuck":
+            raise OSError(errno.EBUSY, "Device or resource busy")
+        remove_conversation_dir(logdir)
+
+    args = ["--include-test", "--delete", *(["--json"] if json_output else [])]
+    with patch("gptme.logmanager.cleanup.remove_conversation_dir", side_effect=remove):
+        result = CliRunner().invoke(chats_clean, args)
+    assert result.exit_code == 0, result.output
+    assert "could not delete stuck" in result.output
+    assert stuck.exists()
+    assert not any(other.exists() for other in others)
+
+
+def test_listed_chat_with_dots_in_its_name_is_deleted(histories: Path) -> None:
+    dotted = make_history(histories, "draft..notes")
+    assert clean("--delete")["deleted"] == 1
+    assert not dotted.exists()
+
+
 def test_deletion_permission_failure_is_observable(histories: Path) -> None:
     directory = make_history(histories)
     with patch(
-        "gptme.logmanager.cleanup.shutil.rmtree",
+        "gptme.logmanager.conversations.shutil.rmtree",
         side_effect=PermissionError("Synthetic deletion failure"),
     ):
         result = CliRunner().invoke(chats_clean, ["--include-test", "--delete"])
@@ -519,3 +549,37 @@ def test_read_and_search_jsonl_named_chat(
     assert "searchable fixture" in capsys.readouterr().out
     search_chats("searchable fixture")
     assert "searchable fixture" in capsys.readouterr().out
+
+
+@pytest.fixture
+def symlinked_history(histories: Path, tmp_path_factory: pytest.TempPathFactory):
+    """A conversation directory that is a link into storage kept elsewhere."""
+    target = make_history(tmp_path_factory.mktemp("elsewhere"), "abandoned")
+    link = histories / "linked"
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    return link, target
+
+
+def test_clean_delete_removes_symlinked_history_link_only(
+    symlinked_history: tuple[Path, Path],
+) -> None:
+    """``shutil.rmtree`` raised OSError on a symlinked conversation directory
+    and aborted the whole ``chats clean --delete`` batch."""
+    link, target = symlinked_history
+    assert clean("--delete")["deleted"] == 1
+    assert not link.is_symlink()
+    assert (target / "conversation.jsonl").exists()
+
+
+def test_delete_conversation_removes_symlinked_history_link_only(
+    symlinked_history: tuple[Path, Path],
+) -> None:
+    from gptme.logmanager import delete_conversation
+
+    link, target = symlinked_history
+    assert delete_conversation(link.name)
+    assert not link.is_symlink()
+    assert (target / "conversation.jsonl").exists()

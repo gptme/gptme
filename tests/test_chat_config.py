@@ -208,7 +208,7 @@ def test_chat_config_save_roundtrip(tmp_path: Path):
 
     # Verify file is valid TOML
     config_path = tmp_path / "config.toml"
-    with open(config_path) as f:
+    with open(config_path, encoding="utf-8") as f:
         data = tomlkit.load(f).unwrap()
     assert data["chat"]["model"] == "test/model"
     assert data["chat"]["stream"] is False
@@ -361,3 +361,58 @@ def test_chat_config_agent_profile_from_dict_validation(tmp_path: Path):
     data["chat"]["agent_profile"] = {"nested": "dict"}
     with pytest.raises(ValueError, match="chat.agent_profile must be a string"):
         ChatConfig.from_dict(data)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("tools", "shell"),
+        ("tools", [1, 2]),
+        ("model", 5),
+        ("name", 5),
+        ("stream", "yes"),
+        ("interactive", "no"),
+        ("no_confirm", "x"),
+    ],
+)
+def test_from_dict_rejects_wrong_scalar_types(key, value):
+    """Wrong-typed scalars raise ValueError at the boundary (not later crashes)."""
+    with pytest.raises(ValueError, match=f"chat.{key}"):
+        ChatConfig.from_dict({"chat": {key: value}}, create_workspace=False)
+
+
+@pytest.mark.parametrize("key", ["tools", "model"])
+def test_saved_wrong_type_is_dropped_and_degraded(tmp_path, key):
+    """A hand-edited config.toml with tools = "shell" / model = 5 loads degraded,
+    without the bad value (tools used to become the characters s,h,e,l,l)."""
+    (tmp_path / "config.toml").write_text(
+        "[chat]\n" + ('tools = "shell"\n' if key == "tools" else "model = 5\n")
+    )
+    config = ChatConfig.load_or_create(tmp_path)
+    assert getattr(config, key) is None
+    assert config._degraded
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"this is = = not toml",
+        b'[chat]\nmodel = "unterminated\n',
+        b"\xff\xfe[chat]\nmodel = 'x'\n",
+    ],
+    ids=["bad-syntax", "unterminated-string", "not-utf8"],
+)
+def test_unreadable_config_save_names_the_file(tmp_path, raw):
+    """Resume on a config.toml that cannot be parsed must name the file, not
+    report the internal 'ChatConfig has no logdir set' invariant."""
+    (tmp_path / "config.toml").write_bytes(raw)
+    config = ChatConfig.load_or_create(tmp_path)
+    with pytest.raises(ValueError, match=r"could not read .*config\.toml"):
+        config.save()
+    assert "_load_failure" not in config.to_dict().get("chat", {})
+    assert (tmp_path / "config.toml").read_bytes() == raw
+
+
+def test_readable_config_has_no_load_failure(tmp_path):
+    (tmp_path / "config.toml").write_text('[chat]\nmodel = "x"\n')
+    assert ChatConfig.load_or_create(tmp_path)._load_failure is None

@@ -5,6 +5,8 @@ and the payloads the provider adapters would build from it (gptme#5578).
 """
 
 import uuid
+from dataclasses import replace
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 import pytest
@@ -194,6 +196,24 @@ def test_session_deletion_then_new_session_repairs_pending_approval(client):
     assert len(sent) == 1
     _assert_adjacent(sent[0], request)
     _assert_provider_payloads(sent[0])
+
+
+@pytest.mark.parametrize("earlier_run", [False, True])
+def test_result_names_a_restart_only_for_an_earlier_run(client, earlier_run):
+    """The model is told when the process that made an unanswered call is gone."""
+    conversation_id, _, manager, request = _conversation(client)
+    if earlier_run:
+        old = replace(request, timestamp=datetime(2020, 1, 1, tzinfo=timezone.utc))
+        manager.map_logs(lambda log: [old if m is request else m for m in log])
+        request = old
+    _restart(conversation_id)
+    session = SessionManager.create_session(conversation_id)
+    sent = _step(conversation_id, session, manager.workspace)
+
+    _assert_adjacent(sent[0], request)
+    result = next(m for m in sent[0] if m.call_id == "call_b")
+    assert ("gptme server restarted" in result.content) is earlier_run
+    assert ("outcome is unknown" in result.content) is earlier_run
 
 
 @pytest.mark.parametrize("fails", [False, True])

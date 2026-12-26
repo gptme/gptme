@@ -9,6 +9,7 @@ Tests the core command infrastructure in gptme/commands/base.py:
 - Auto-undo behavior
 """
 
+import errno
 from collections.abc import Generator
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +32,7 @@ from gptme.commands.base import (
     register_command,
     unregister_command,
 )
+from gptme.logmanager import Log, LogManager
 from gptme.message import Message
 
 
@@ -541,6 +543,53 @@ class TestExecuteCmd:
         execute_cmd(msg, mock_manager)
         mock_manager.append.assert_called()
 
+    def test_failed_command_does_not_end_an_interactive_chat(
+        self, clean_registry, mock_manager, capsys
+    ):
+        @command("testfail")
+        def cmd_fail(ctx: CommandContext) -> None:
+            raise RuntimeError("no network")
+
+        msg = Message("user", "/testfail out.html")
+        with pytest.raises(RuntimeError):
+            execute_cmd(msg, mock_manager)
+        assert execute_cmd(msg, mock_manager, from_user=True, report_errors=True)
+        assert "/testfail failed: no network" in capsys.readouterr().out
+
+    def test_failed_command_line_is_not_sent_to_the_model(
+        self, clean_registry, tmp_path, capsys
+    ):
+        @command("testfail", auto_undo=False)
+        def cmd_fail(ctx: CommandContext) -> None:
+            raise RuntimeError
+
+        msg = Message("user", "/testfail")
+        manager = LogManager([Message("user", "hello")], logdir=tmp_path, lock=False)
+        manager.append(msg)
+        assert execute_cmd(msg, manager, report_errors=True)
+        assert [m.content for m in manager.log] == ["hello"]
+        assert "/testfail failed: (RuntimeError)" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("auto_undo", [True, False])
+    def test_partial_output_of_a_failed_command_is_not_sent_to_the_model(
+        self, clean_registry, tmp_path, auto_undo
+    ):
+        @command("testfail", auto_undo=auto_undo)
+        def cmd_fail(ctx: CommandContext) -> Generator[Message, None, None]:
+            yield Message("system", "half of it")
+            raise RuntimeError("no network")
+
+        msg = Message("user", "/testfail")
+        manager = LogManager([Message("user", "hello")], logdir=tmp_path, lock=False)
+        manager.append(msg)
+        assert execute_cmd(msg, manager, report_errors=True)
+        assert [m.content for m in manager.log] == ["hello"]
+
+    def test_rename_keeps_every_word_on_one_line(self, mock_manager):
+        with patch("gptme.commands.session._rename") as rename:
+            execute_cmd(Message("user", "/rename my long\nday"), mock_manager)
+        rename.assert_called_once_with(mock_manager, "my long day")
+
 
 # ── Built-in Commands Smoke Tests ──
 
@@ -596,6 +645,19 @@ class TestBuiltinCommands:
         """The /log --hidden command should pass show_hidden=True."""
         list(handle_cmd("/log --hidden", mock_manager))
         mock_manager.log.print.assert_called_with(show_hidden=True)
+
+    def test_rename_command_keeps_every_word(self, tmp_path):
+        """`/rename spring budget` must not become "spring"."""
+        from gptme.config import ChatConfig
+        from gptme.logmanager import LogManager
+
+        manager = LogManager(
+            [Message("user", "/rename spring budget")],
+            logdir=tmp_path / "log",
+            lock=False,
+        )
+        list(handle_cmd("/rename spring budget", manager))
+        assert ChatConfig.from_logdir(manager.logdir).name == "spring budget"
 
     def test_undo_command_default(self, mock_manager):
         """The /undo command should undo 1 message (plus auto-undo of itself)."""
@@ -767,6 +829,60 @@ class TestBuiltinCommands:
             # First arg is conversation name, third arg is output path
             args = mock_export.call_args
             assert args[0][2] == Path("output.html")
+
+    @pytest.mark.parametrize(
+        ("arg", "expected"),
+        [("~/chat.html", "chat.html"), ("~/my chat.html", "my chat.html")],
+    )
+    def test_export_command_writes_to_home_path(
+        self,
+        mock_manager: MagicMock,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        arg: str,
+        expected: str,
+    ) -> None:
+        """/export expands ~ and keeps spaces in the path."""
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        with patch("gptme.util.export.export_chat_to_html") as mock_export:
+            list(handle_cmd(f"/export {arg}", mock_manager))
+        assert mock_export.call_args.args[2] == tmp_path / expected
+
+    def test_export_command_reports_unwritable_path(
+        self,
+        mock_manager: MagicMock,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """A path that cannot be written is reported instead of raised."""
+        # Leave the CDN assets out: only the write is under test
+        monkeypatch.setattr("gptme.util.export._embed_cdn_resources", lambda html: html)
+        mock_manager.log = Log([Message("user", "hello")])
+        output = tmp_path / "missing" / "chat.html"
+
+        list(handle_cmd(f"/export {output}", mock_manager))
+
+        out = capsys.readouterr().out
+        assert "Export failed" in out
+        assert str(output) in out
+        assert "Exported conversation" not in out
+
+    def test_export_command_reports_unknown_home(
+        self,
+        mock_manager: MagicMock,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """A ~user that does not exist is reported instead of raised."""
+        with (
+            patch.object(Path, "expanduser", side_effect=RuntimeError("no home")),
+            patch("gptme.util.export.export_chat_to_html") as mock_export,
+        ):
+            list(handle_cmd("/export ~nosuchuser/chat.html", mock_manager))
+
+        mock_export.assert_not_called()
+        assert "Export failed: no home" in capsys.readouterr().out
 
     def test_checkpoint_create_command(self, mock_manager, capsys):
         """The /checkpoint create command should call create_checkpoint."""
@@ -1097,3 +1213,68 @@ def test_command_listing_tolerates_concurrent_registration(monkeypatch):
         get_user_commands()
     finally:
         _command_registry.pop(key, None)
+
+
+@pytest.mark.parametrize(
+    ("editor", "reason"),
+    [
+        (
+            "nosuch-editor",
+            "Can't edit: [Errno 2] No such file or directory: 'nosuch-editor'",
+        ),
+        ("false", "Editor exited with non-zero exit code: 1"),
+    ],
+)
+def test_edit_command_survives_failing_editor(
+    editor: str,
+    reason: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """/edit reports an editor that is missing or fails, and changes nothing."""
+    monkeypatch.setenv("EDITOR", editor)
+    manager = MagicMock()
+    manager.log = Log([Message("user", "hello")])
+
+    list(handle_cmd("/edit", manager))
+
+    out = capsys.readouterr().out
+    assert reason in out
+    assert "Edit discarded; conversation unchanged." in out
+    manager.edit.assert_not_called()
+
+
+def test_edit_command_does_not_blame_the_editor_for_a_full_disk(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An OSError from the temp file is reported as is, not as a bad $EDITOR."""
+
+    def full_disk(text: str, ext: str) -> str:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr("gptme.util.useredit.edit_text_with_editor", full_disk)
+    manager = MagicMock()
+    manager.log = Log([Message("user", "hello")])
+
+    list(handle_cmd("/edit", manager))
+
+    out = capsys.readouterr().out
+    assert "Can't edit: [Errno 28] No space left on device" in out
+    assert "$EDITOR" not in out
+    manager.edit.assert_not_called()
+
+
+def test_help_examples_run(mock_manager, tmp_path, capsys):
+    """The examples /help prints must be runnable commands, e.g. not /sh."""
+    from gptme.commands import _gen_help
+    from gptme.tools import ToolUse, init_tools
+
+    init_tools(["shell", "ipython"])
+    lines = list(_gen_help())
+    start = lines.index("Example:") + 1
+    examples = lines[start : lines.index("", start)]
+    assert len(examples) == 2
+    for example in examples:
+        name, _, code = example.strip().removeprefix("/").partition(" ")
+        assert ToolUse(name, [], code).is_runnable, example

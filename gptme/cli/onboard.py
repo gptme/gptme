@@ -11,7 +11,7 @@ import os
 import sys
 import uuid
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 import click
 import tomlkit
@@ -33,14 +33,13 @@ from ..config.user import (
     get_user_config_paths,
 )
 from ..credentials import STORED_CREDENTIALS_SOURCE, get_stored_api_key
-from ..llm import PROVIDER_API_KEYS, list_available_providers
-from ..llm.models import MODELS, PROVIDERS, BuiltinProvider, get_recommended_model
-from ..llm.validate import (
-    OAUTH_PROVIDERS,
-    PROVIDER_DOCS,
-    ApiKeyValidationStatus,
-    validate_api_key_status,
-)
+from ..util.stdio import allow_unencodable_stdout
+from ..util.terminal import set_env_hint
+
+# NOTE: gptme.llm (providers/models/validate) is imported inside the functions
+# that need it: it costs ~100+ ms and `gptme-onboard --help` does not use it.
+if TYPE_CHECKING:
+    from ..llm.models import BuiltinProvider
 
 logger = logging.getLogger(__name__)
 console = Console()
@@ -68,6 +67,10 @@ def _detect_providers() -> dict[str, tuple[bool, str | None]]:
     Returns:
         Dict mapping provider name to (has_key, key_preview)
     """
+    from ..llm import list_available_providers
+    from ..llm.models.listing import get_configured_servers
+    from ..llm.validate import OAUTH_PROVIDERS
+
     results: dict[str, tuple[bool, str | None]] = {}
 
     # Check environment variables (highest priority, shows key preview)
@@ -116,6 +119,10 @@ def _detect_providers() -> dict[str, tuple[bool, str | None]]:
                     )
                     results[provider] = (True, f"{preview} (config)")
 
+        # Servers that are ready by their address: local and [[providers]]
+        for server in get_configured_servers():
+            results.setdefault(server, (True, "(config)"))
+
         # Check if a model is already configured (implies provider is available)
         model = (config.chat.model if config.chat else None) or config.get_env("MODEL")
         if model and "/" in model:
@@ -130,6 +137,22 @@ def _detect_providers() -> dict[str, tuple[bool, str | None]]:
 
 def _test_provider(provider: str) -> tuple[bool, str]:
     """Test if a provider is working (checks env vars and config file)."""
+    from ..llm import PROVIDER_API_KEYS, list_available_providers
+    from ..llm.models import PROVIDERS
+    from ..llm.models.listing import get_configured_servers
+    from ..llm.validate import (
+        OAUTH_PROVIDERS,
+        ApiKeyValidationStatus,
+        validate_api_key_status,
+    )
+
+    # Only these can be such a server. Reading the config for the others would stop
+    # setup on a broken file, before it offers to replace it.
+    if (
+        provider == "local" or provider not in PROVIDERS
+    ) and provider in get_configured_servers():
+        return True, "Server address found (not contacted during onboarding)"
+
     if provider in OAUTH_PROVIDERS:
         try:
             available = {name for name, _ in list_available_providers()}
@@ -177,6 +200,9 @@ def _test_provider(provider: str) -> tuple[bool, str]:
 
 def _show_provider_status(providers: dict[str, tuple[bool, str | None]]) -> None:
     """Display provider status in a nice table."""
+    from ..llm.models import PROVIDERS
+    from ..llm.validate import PROVIDER_DOCS
+
     table = Table(title="API Provider Status")
     table.add_column("Provider", style="cyan")
     table.add_column("Status", style="green")
@@ -186,7 +212,9 @@ def _show_provider_status(providers: dict[str, tuple[bool, str | None]]) -> None
     # Show all builtin providers plus any additional (e.g. OAuth) providers
     # detected in `providers` that aren't in the builtin list, so a
     # configured OAuth provider isn't silently omitted from the table.
-    all_providers = list(PROVIDERS) + [p for p in providers if p not in PROVIDERS]
+    # The offline "mock" provider needs no setup and is not one to sign up for.
+    all_providers: list[str] = [p for p in PROVIDERS if p != "mock"]
+    all_providers += [p for p in providers if p not in PROVIDERS]
     for provider in all_providers:
         has_key, preview = providers.get(provider, (False, None))
         if has_key:
@@ -215,15 +243,21 @@ def _get_default_model(provider: str) -> str:
     Callers must treat an empty return as "no default available" and require
     the user to supply a full ``provider/model`` string explicitly.
     """
+    from ..llm.models import MODELS, PROVIDERS, get_recommended_model
+
     if provider in PROVIDERS:
         try:
-            rec = get_recommended_model(cast(BuiltinProvider, provider))
+            rec = get_recommended_model(cast("BuiltinProvider", provider))
             return f"{provider}/{rec}"
         except ValueError:
             pass
+    else:
+        for custom in get_config().user.providers:
+            if custom.name == provider and custom.default_model:
+                return f"{provider}/{custom.default_model}"
     # Fallback: first model in the static MODELS dict, if any.
     # MODELS keys are Literal types; cast provider str to avoid the mypy overload mismatch.
-    provider_models = list(MODELS.get(cast(BuiltinProvider, provider), {}).keys())
+    provider_models = list(MODELS.get(cast("BuiltinProvider", provider), {}).keys())
     if provider_models:
         return f"{provider}/{provider_models[0]}"
     # No default known — returning the bare provider name would produce an invalid
@@ -233,6 +267,8 @@ def _get_default_model(provider: str) -> str:
 
 def _select_provider(providers: dict[str, tuple[bool, str | None]]) -> str | None:
     """Let user select a provider from available ones."""
+    from ..llm.models import PROVIDERS, get_recommended_model
+
     available = [p for p, (has_key, _) in providers.items() if has_key]
 
     if not available:
@@ -244,7 +280,7 @@ def _select_provider(providers: dict[str, tuple[bool, str | None]]) -> str | Non
         # Cast to BuiltinProvider for type safety (we only support builtins here)
         if provider in PROVIDERS:
             try:
-                rec_model = get_recommended_model(cast(BuiltinProvider, provider))
+                rec_model = get_recommended_model(cast("BuiltinProvider", provider))
                 console.print(f"  {i}. {provider} (recommended: {rec_model})")
             except ValueError:
                 # Provider doesn't have a recommended model configured
@@ -395,12 +431,14 @@ def _create_config(provider: str, model: str | None = None) -> Path | None:
     writer, so the rest of an existing config is kept as-is. Returns None if
     the user declines a change, rather than reporting a successful save.
     """
+    from ..llm.models import PROVIDERS, get_recommended_model
+
     conf_path = Path(config_path)
 
     if model is None:
         if provider in PROVIDERS:
             try:
-                rec_model = get_recommended_model(cast(BuiltinProvider, provider))
+                rec_model = get_recommended_model(cast("BuiltinProvider", provider))
                 model = f"{provider}/{rec_model}"
             except ValueError:
                 # Provider doesn't have a recommended model configured
@@ -474,6 +512,8 @@ def _create_config(provider: str, model: str | None = None) -> Path | None:
 
 def _run_wizard(check_only: bool = False) -> int:
     """Run the onboarding wizard."""
+    from ..llm.validate import OAUTH_PROVIDERS
+
     console.print(
         Panel.fit(
             "[bold blue]gptme Onboarding Wizard[/bold blue]\n\n"
@@ -501,9 +541,9 @@ def _run_wizard(check_only: bool = False) -> int:
         )
         console.print("  [cyan]gptme-auth grok-subscription[/cyan]      # SuperGrok")
         console.print("\n[bold]Option 2[/bold] — set an API key:")
-        console.print("  export ANTHROPIC_API_KEY='sk-ant-...'")
-        console.print("  export OPENAI_API_KEY='sk-...'")
-        console.print("  export OPENROUTER_API_KEY='sk-or-...'")
+        console.print(f"  {set_env_hint('ANTHROPIC_API_KEY', 'sk-ant-...')}")
+        console.print(f"  {set_env_hint('OPENAI_API_KEY', 'sk-...')}")
+        console.print(f"  {set_env_hint('OPENROUTER_API_KEY', 'sk-or-...')}")
         console.print(
             "\nThen re-run [bold]gptme-onboard[/bold] or just start with [bold]gptme[/bold]."
         )
@@ -606,6 +646,7 @@ def main(check: bool = False, verbose: bool = False) -> None:
     - Create initial configuration
     - Test connectivity
     """
+    allow_unencodable_stdout()
     if verbose:
         logging.basicConfig(level=logging.DEBUG)
 

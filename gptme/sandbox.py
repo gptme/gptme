@@ -44,6 +44,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .util.install import get_extras_install_command
 from .util.workspace import get_sandbox_root
 
 logger = logging.getLogger(__name__)
@@ -198,7 +199,8 @@ class SandboxConfig:
             return True, "no-op sandbox (passthrough)"
         if self.backend == "wasmtime":
             if importlib.util.find_spec("wasmtime") is None:
-                return False, "wasmtime not installed. Run: pip install wasmtime"
+                command = get_extras_install_command("sandbox")
+                return False, f"wasmtime not installed. Run: {command}"
             return True, "wasmtime Python bindings available"
         if self.backend == "docker":
             tool = "docker"
@@ -532,7 +534,7 @@ def sandbox_exec_python(
         )
 
     with tempfile.NamedTemporaryFile(
-        suffix=".py", mode="w", delete=False, prefix="gptme_sandbox_"
+        encoding="utf-8", suffix=".py", mode="w", delete=False, prefix="gptme_sandbox_"
     ) as f:
         f.write(code)
         script_path = Path(f.name)
@@ -689,7 +691,7 @@ def sandbox_exec_wasmtime(
         script_path = temp_path / "script.py"
         out_path = temp_path / "stdout"
         err_path = temp_path / "stderr"
-        script_path.write_text(code)
+        script_path.write_text(code, encoding="utf-8")
         out_path.touch()
         err_path.touch()
 
@@ -741,8 +743,8 @@ def sandbox_exec_wasmtime(
             finally:
                 timer.cancel()
 
-            stdout = out_path.read_text(errors="replace")
-            stderr = err_path.read_text(errors="replace")
+            stdout = out_path.read_text(errors="replace", encoding="utf-8")
+            stderr = err_path.read_text(errors="replace", encoding="utf-8")
             return stdout, stderr, returncode
 
         try:

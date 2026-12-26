@@ -348,6 +348,9 @@ def chats_rename(id: str, name: str):
     Updates the conversation's display name without moving files.
     The conversation ID remains unchanged.
     """
+    from tomlkit.exceptions import TOMLKitError  # fmt: skip
+
+    from ..config.user import InvalidConfigError  # fmt: skip
     from ..logmanager import rename_conversation  # fmt: skip
 
     # Display names are single-line: a newline would break `chats list`
@@ -356,7 +359,22 @@ def chats_rename(id: str, name: str):
     if not name:
         raise click.UsageError("NAME must not be blank.")
 
-    if not _is_valid_id(id) or not rename_conversation(id, name):
+    try:
+        renamed = _is_valid_id(id) and rename_conversation(id, name)
+    except InvalidConfigError as e:
+        # Subclasses TOMLKitError, but may come from another file (the saved
+        # agent's gptme.toml). Its message names the file that failed.
+        raise click.ClickException(
+            f"Cannot rename '{id}': {e}. Repair that file first."
+        ) from e
+    except TOMLKitError as e:
+        # A hand-edited config.toml that is not valid TOML cannot be updated in
+        # place; say so instead of dumping a tomlkit traceback.
+        raise click.ClickException(
+            f"Cannot rename '{id}': its config.toml is not valid TOML ({e}). "
+            "Repair the file first."
+        ) from e
+    if not renamed:
         print(f"Chat '{id}' not found")
         sys.exit(1)
     else:
@@ -432,7 +450,7 @@ def chats_send(
     "-f",
     "--format",
     "fmt",
-    type=click.Choice(["html", "markdown"]),
+    type=click.Choice(["html", "markdown", "jsonl"]),
     default="markdown",
     help="Export format (default: markdown).",
 )
@@ -470,10 +488,11 @@ def chats_export(
     safety_json: bool,
     judge: bool,
 ):
-    """Export a conversation to HTML or markdown.
+    """Export a conversation to HTML, Markdown or JSONL.
 
     Exports the conversation with the given ID to a file.
-    Use --format to choose between HTML and markdown. HTML includes conversation
+    JSONL writes one visible message per line (role, ISO timestamp, content),
+    without attachments or internal metadata. HTML includes conversation
     text and display assets for offline viewing; attachments are not embedded
     and are shown as omitted rather than linked to the original server.
     Active conversations are exported from the persisted messages loaded for
@@ -493,6 +512,8 @@ def chats_export(
 
         gptme-util chats export my-conversation -f html -o chat.html
 
+        gptme-util chats export my-conversation -f jsonl
+
         gptme-util chats export my-conversation --safety-check
 
         gptme-util chats export my-conversation --safety-json
@@ -500,7 +521,11 @@ def chats_export(
         gptme-util chats export my-conversation --judge
     """
     _ensure_tools()
-    from ..util.export import export_chat_to_html, export_chat_to_markdown  # fmt: skip
+    from ..util.export import (
+        export_chat_to_html,
+        export_chat_to_jsonl,
+        export_chat_to_markdown,
+    )
 
     logdir = get_logs_dir() / id
     if not _is_valid_id(id) or not logdir.exists():
@@ -531,13 +556,23 @@ def chats_export(
         if report.flags:
             click.echo(f"⚠  Safety flags: {', '.join(report.flags)}")
 
-    ext = "html" if fmt == "html" else "md"
+    ext = "md" if fmt == "markdown" else fmt
     output_path = Path(output) if output else Path(f"{id}.{ext}")
 
-    if fmt == "html":
-        export_chat_to_html(id, log.log, output_path)
-    else:
-        export_chat_to_markdown(id, log.log, output_path)
+    try:
+        # The default JSONL filename can coincide with conversation.jsonl.
+        if output_path.exists() and output_path.samefile(log.logfile):
+            raise click.ClickException("Cannot overwrite the source conversation log")
+
+        if fmt == "jsonl":
+            export_chat_to_jsonl(log.log, output_path)
+        elif fmt == "html":
+            export_chat_to_html(id, log.log, output_path)
+        else:
+            export_chat_to_markdown(id, log.log, output_path)
+    except (OSError, RuntimeError) as exc:
+        # RuntimeError: the HTML export could not fetch its display assets.
+        raise click.ClickException(f"Export failed: {exc}") from exc
 
     click.echo(f"Exported conversation to {output_path}")
 
@@ -612,7 +647,7 @@ def chats_clean(max_messages: int, include_test: bool, delete: bool, json_output
                     ):
                         deleted_count += 1
                         freed_bytes += r["size_bytes"]
-                except PermissionError as e:
+                except OSError as e:
                     click.echo(
                         f"Warning: could not delete {r['conversation'].id}: {e}",
                         err=True,
@@ -656,7 +691,7 @@ def chats_clean(max_messages: int, include_test: bool, delete: bool, json_output
                 if delete_empty_conversation(conv_id, max_messages=max_messages):
                     deleted += 1
                     freed_bytes += r["size_bytes"]
-            except PermissionError as e:
+            except OSError as e:
                 click.echo(f"Warning: could not delete {conv_id}: {e}", err=True)
 
         click.echo(
@@ -747,7 +782,7 @@ def chats_fork(id: str, at_turn: int, fork_name: str | None):
 
     from ..config.chat import ChatConfig  # fmt: skip
     from ..logmanager import conversation_name_error  # fmt: skip
-    from ..logmanager.fork import copy_messages_for_fork  # fmt: skip
+    from ..logmanager.fork import copy_logdir_tree, copy_messages_for_fork  # fmt: skip
     from ..logmanager.manager import Log  # fmt: skip
 
     if not _is_valid_id(id):
@@ -815,9 +850,7 @@ def chats_fork(id: str, at_turn: int, fork_name: str | None):
             agent_profile=source_config.agent_profile,
         ).save()
         for subdir in ("files", "attachments"):
-            src = source_logdir / subdir
-            if src.exists():
-                shutil.copytree(src, new_logdir / subdir, symlinks=True)
+            copy_logdir_tree(source_logdir / subdir, new_logdir / subdir)
         copied = copy_messages_for_fork(
             sliced, source_logdir, new_logdir, files_already_copied=True
         )

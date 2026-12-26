@@ -1,5 +1,6 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { PCMPlayer } from '@/audio/pcm-player';
+import { mountUrl } from '@/utils/basePath';
 
 export type VoiceState = 'idle' | 'connecting' | 'recording' | 'reconnecting' | 'ended';
 
@@ -195,7 +196,7 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
             return;
           }
 
-          await ctx.audioWorklet.addModule('/pcm-recorder-worklet.js');
+          await ctx.audioWorklet.addModule(mountUrl('/pcm-recorder-worklet.js'));
           if (setupGenRef.current !== gen) {
             stream.getTracks().forEach((t) => t.stop());
             closeAudioContext(ctx);

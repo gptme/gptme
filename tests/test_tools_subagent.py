@@ -2387,7 +2387,8 @@ def test_acp_mode_creates_subagent():
     mock_client = AsyncMock()
     mock_result = MagicMock()
     mock_result.stop_reason = "end_turn"
-    mock_client.run = AsyncMock(return_value=mock_result)
+    mock_client.new_session = AsyncMock(return_value="session-1")
+    mock_client.prompt = AsyncMock(return_value=mock_result)
     mock_client.__aenter__ = AsyncMock(return_value=mock_client)
     mock_client.__aexit__ = AsyncMock(return_value=None)
 
@@ -2438,7 +2439,8 @@ def test_acp_mode_stores_result():
     mock_client = AsyncMock()
     mock_result = MagicMock()
     mock_result.stop_reason = "end_turn"
-    mock_client.run = AsyncMock(return_value=mock_result)
+    mock_client.new_session = AsyncMock(return_value="session-1")
+    mock_client.prompt = AsyncMock(return_value=mock_result)
     mock_client.__aenter__ = AsyncMock(return_value=mock_client)
     mock_client.__aexit__ = AsyncMock(return_value=None)
 
@@ -2480,8 +2482,8 @@ def test_acp_mode_preserves_clarification_status():
         _subagent_results.clear()
 
     class FakeAcpClient:
-        def __init__(self, *args, on_update=None, **kwargs):
-            self.on_update = on_update
+        def __init__(self, *args, client_factory, **kwargs):
+            self.handler = client_factory()
 
         async def __aenter__(self):
             return self
@@ -2489,13 +2491,17 @@ def test_acp_mode_preserves_clarification_status():
         async def __aexit__(self, *args):
             return None
 
-        async def run(self, prompt, cwd=None):
-            chunk = MagicMock()
-            chunk.text = "```clarify\nWhich format should I use?\n```"
-            update = MagicMock()
-            update.type = "agent_message_chunk"
-            update.chunk = chunk
-            self.on_update("session-1", update)
+        async def new_session(self, cwd):
+            return "session-1"
+
+        async def prompt(self, session_id, message):
+            content = MagicMock(
+                type="text", text="```clarify\nWhich format should I use?\n```"
+            )
+            await self.handler.session_update(
+                session_id,
+                MagicMock(session_update="agent_message_chunk", content=content),
+            )
             result = MagicMock()
             result.stop_reason = "end_turn"
             return result
@@ -2580,7 +2586,7 @@ def test_cancelled_queued_acp_does_not_launch_after_slot_frees():
     assert sem.acquire(timeout=0)
 
     mock_client = AsyncMock()
-    mock_client.run = AsyncMock()
+    mock_client.prompt = AsyncMock()
     mock_client.__aenter__ = AsyncMock(return_value=mock_client)
     mock_client.__aexit__ = AsyncMock(return_value=None)
     cleanup_calls: list[str] = []
@@ -2612,7 +2618,7 @@ def test_cancelled_queued_acp_does_not_launch_after_slot_frees():
         assert not sa.thread.is_alive()
 
         mock_client.__aenter__.assert_not_awaited()
-        mock_client.run.assert_not_awaited()
+        mock_client.prompt.assert_not_awaited()
         mock_notify.assert_not_called()
         assert cleanup_calls == ["test-acp-cancelled"]
 
@@ -2642,7 +2648,8 @@ def test_acp_mode_subagent_batch():
     mock_client = AsyncMock()
     mock_result = MagicMock()
     mock_result.stop_reason = "end_turn"
-    mock_client.run = AsyncMock(return_value=mock_result)
+    mock_client.new_session = AsyncMock(return_value="session-1")
+    mock_client.prompt = AsyncMock(return_value=mock_result)
     mock_client.__aenter__ = AsyncMock(return_value=mock_client)
     mock_client.__aexit__ = AsyncMock(return_value=None)
 
@@ -3819,6 +3826,9 @@ def test_subagent_pipeline_timeout_is_total_deadline():
 
     from gptme.tools.subagent import subagent_pipeline
 
+    # Once per item the timeout adds up to 4 s, once in total it stays at 0.1 s. That
+    # leaves a slow machine plenty of time below the limit of 2 s.
+    items = [(f"item{i}", f"task {i}") for i in range(40)]
     release_waits = threading.Event()
     created_threads = []
     real_thread = threading.Thread
@@ -3829,7 +3839,7 @@ def test_subagent_pipeline_timeout_is_total_deadline():
         return thread
 
     def slow_wait(agent_id, **kwargs):
-        release_waits.wait(timeout=1)
+        release_waits.wait(timeout=10)
         return {"status": "success", "result": f"late {agent_id}"}
 
     try:
@@ -3840,9 +3850,9 @@ def test_subagent_pipeline_timeout_is_total_deadline():
         ):
             started = time.perf_counter()
             results = subagent_pipeline(
-                [("a", "task A"), ("b", "task B"), ("c", "task C")],
+                items,
                 lambda item, prev: item,
-                timeout=0.05,
+                timeout=0.1,
             )
             elapsed = time.perf_counter() - started
     finally:
@@ -3850,12 +3860,8 @@ def test_subagent_pipeline_timeout_is_total_deadline():
         for thread in created_threads:
             thread.join(timeout=1)
 
-    assert elapsed < 0.12
-    assert [item[0]["status"] for item in results] == [
-        "timeout",
-        "timeout",
-        "timeout",
-    ]
+    assert elapsed < 2
+    assert [item[0]["status"] for item in results] == ["timeout"] * len(items)
 
 
 def test_subagent_pipeline_timeout_result_is_stable_snapshot():

@@ -18,8 +18,13 @@ from ..hooks import HookType, trigger_hook
 from ..message import Message
 from ..util import path_with_tilde
 from ..util.ask_execute import execute_with_confirmation
+from ..util.context import md_codeblock
 from ..util.file_write import write_text_preserving_original
-from ..util.workspace import current_workspace, resolve_in_workspace
+from ..util.workspace import (
+    check_not_conversation_config,
+    current_workspace,
+    resolve_in_workspace,
+)
 from .base import (
     Parameter,
     ToolSpec,
@@ -100,27 +105,97 @@ if __name__ == "__main__":
 """.strip()
 
 
+# Above this size the hint names the line numbers only.
+_MAX_HINT_CHARS = 2000
+
+
+def _closest_lines(content: str, original: str) -> str:
+    """Describe the lines of ``content`` that ``original`` most likely meant.
+
+    Models often get single lines right but not the blank lines or the
+    indentation between them, for example after seeing the lines in grep output.
+    Returns an empty string if no line of ``original`` is in ``content``.
+    """
+    lines = content.removesuffix("\n").split("\n")
+    original_lines = original.split("\n")
+    # Lines without a letter or digit, such as "}", occur everywhere.
+    wanted = {line.strip() for line in original_lines if any(map(str.isalnum, line))}
+    hits = [i for i, line in enumerate(lines) if line.strip() in wanted]
+    if not hits:
+        return ""
+
+    # The stretch, a little longer than the original, with the most known lines.
+    size = len(original_lines) + 4
+    first = last = 0
+    end = 0
+    for begin, line_no in enumerate(hits):
+        while end < len(hits) and hits[end] < line_no + size:
+            end += 1
+        if end - begin > last - first:
+            first, last = begin, end
+    start, stop = hits[first], hits[last - 1] + 1
+
+    only_blank_lines_differ = [x for x in lines[start:stop] if x.strip()] == [
+        x for x in original_lines if x.strip()
+    ]
+    if not only_blank_lines_differ:
+        # The lines that did not match are inside this range or next to it.
+        start, stop = max(0, start - 2), min(len(lines), stop + 2)
+
+    where = f"The closest match is lines {start + 1}-{stop}"
+    if only_blank_lines_differ:
+        where += ", where only the blank lines (or spaces on them) differ"
+    text = "\n".join(lines[start:stop])
+    if len(text) > _MAX_HINT_CHARS:
+        return f"{where}."
+    return f"{where}:\n{md_codeblock('original', text)}"
+
+
 @dataclass
 class Patch:
     original: str
     updated: str
 
-    def apply(self, content: str) -> str:
+    def apply(self, content: str, hint_lines: bool = True) -> str:
         # ORIGINAL with a trailing content CR identifies a literal replacement.
         # Otherwise the closing marker can leave the CR from its preceding CRLF.
         updated = self.updated
         if "\r\n" not in self.original and not self.original.endswith("\r"):
             updated = normalize_patch_text(updated.removesuffix("\r"))
         # Fast path: try exact match first (backward compatible)
-        first_match = content.find(self.original)
+        chunk = self.original
+        first_match = content.find(chunk)
+        if first_match == -1 and (
+            "\r\n" in chunk or (len(chunk) > 1 and chunk.endswith("\r"))
+        ):
+            # Markers written with LF but content lines copied with CRLF: a
+            # multi-line ORIGINAL keeps its inner CRLFs, and a CRLF right
+            # before the divider leaves the divider's own CR on the end of both
+            # chunks (where the trailing CR above then suppresses the
+            # normalization that would drop it). read_text_lf() removes CRLF
+            # from the file, so only the chunk without them can match. This
+            # runs only after the literal reading failed, so a chunk that
+            # really contains CRs is unaffected.
+            # A chunk of nothing but that CR is left alone: the empty string
+            # matches everywhere and would splice the update in at offset 0.
+            if len(chunk) > 1 and chunk.endswith("\r"):
+                chunk = chunk[:-1]
+            # The file is LF-normalized here, so any CRLF or lone CR left inside
+            # the chunk or updated must go: ORIGINAL can mix LF and CRLF (typed
+            # markers around pasted content), and UPDATED came from the same
+            # paste, or the replacement would write a stray CRLF (or a doubled
+            # CR on a CRLF target) into the file.
+            chunk = chunk.replace("\r\n", "\n")
+            updated = normalize_patch_text(updated.removesuffix("\r"))
+            first_match = content.find(chunk)
         if first_match != -1:
             # Start one character later, not after the chunk: matches can overlap.
-            if content.find(self.original, first_match + 1) != -1:
+            if content.find(chunk, first_match + 1) != -1:
                 raise ValueError(
                     "original chunk is not unique (at least 2 matches found). "
                     "Provide more surrounding context to make the match unique."
                 )
-            new_content = content.replace(self.original, updated, 1)
+            new_content = content.replace(chunk, updated, 1)
             if new_content == content:
                 raise ValueError(
                     "patch did not change the file "
@@ -129,15 +204,26 @@ class Patch:
             return new_content
 
         # Fallback: try relaxed matching (treat whitespace-only lines as equivalent)
-        match_span = self._find_relaxed_match(content)
+        # Use the last exact-match candidate so a retry-normalized ORIGINAL is
+        # compared in the same line-ending form. A CR-only candidate is the
+        # divider's leftover content CR, not a whitespace-only line; relaxed
+        # matching would splice it into an unrelated blank line.
+        match_span = (
+            None
+            if chunk and not chunk.strip("\r")
+            else self._find_relaxed_match(content, chunk)
+        )
         if match_span is None:
-            # if original chunk not found, include file contents in error for fast recovery
-            file_contents = (
+            # Say what the file has instead, so the next attempt can be right
+            # without reading the file again.
+            hint = (
                 f"Here are the actual file contents:\n```original\n{content}\n```"
                 if get_config().get_env_bool("GPTME_PATCH_RECOVERY")
+                else _closest_lines(content, chunk)
+                if hint_lines
                 else ""
             )
-            raise ValueError(f"original chunk not found in file\n{file_contents}")
+            raise ValueError(f"original chunk not found in file\n{hint}".strip())
 
         # Splice at the matched lines. str.replace would hit the first
         # occurrence of the matched text, which can be earlier in the file
@@ -151,22 +237,36 @@ class Patch:
             )
         return new_content
 
-    def _find_relaxed_match(self, content: str) -> tuple[int, int] | None:
+    def _find_relaxed_match(
+        self, content: str, original: str | None = None
+    ) -> tuple[int, int] | None:
         """
         Find a match for self.original in content using relaxed whitespace matching.
         Returns the (start, end) character span of the matched lines in content,
         or None if no match found.
         Treats lines with only whitespace as equivalent regardless of whitespace content.
         """
-        original_lines = self.original.splitlines(keepends=True)
+        if original is None:
+            original = self.original
+        original_lines = original.splitlines(keepends=True)
         content_lines = content.splitlines(keepends=True)
+        # ORIGINAL usually has no line end after its last line, but the file's
+        # line has one if more text follows. Leave it out of the match then, so
+        # that it neither prevents the match nor gets replaced.
+        ends_mid_line = original_lines[-1:] == original.splitlines()[-1:]
+
+        def window_at(i: int) -> list[str]:
+            window = content_lines[i : i + len(original_lines)]
+            if ends_mid_line and window:
+                window[-1] = window[-1].splitlines()[0]
+            return window
 
         # Slide a window through content looking for matches
-        matches = []
-        for i in range(len(content_lines) - len(original_lines) + 1):
-            window = content_lines[i : i + len(original_lines)]
-            if self._lines_match_relaxed(window, original_lines):
-                matches.append(i)
+        matches = [
+            i
+            for i in range(len(content_lines) - len(original_lines) + 1)
+            if self._lines_match_relaxed(window_at(i), original_lines)
+        ]
 
         if len(matches) == 0:
             return None
@@ -180,9 +280,7 @@ class Patch:
         # Only calculate character offsets for the unique matching window.
         i = matches[0]
         start = sum(len(line) for line in content_lines[:i])
-        end = start + sum(
-            len(line) for line in content_lines[i : i + len(original_lines)]
-        )
+        end = start + sum(len(line) for line in window_at(i))
         return start, end
 
     def _lines_match_relaxed(
@@ -237,6 +335,27 @@ class Patch:
     def _from_codeblock(cls, codeblock: str) -> Generator["Patch", None, None]:
         codeblock = codeblock.strip()
 
+        # The markers below are matched with LF endings, so a patch written with
+        # CRLF endings never reaches the first one and is rejected as "no
+        # `<<<<<<< ORIGINAL`" while the marker sits in the error message. A
+        # model on Windows emits exactly that. Collapsing the CRLF endings is
+        # only tried when the strict parse found nothing, so the LF path is
+        # untouched and a patch that really carries CRs still fails the same way.
+        #
+        # Only "\r\n" is collapsed, never a lone "\r": read_text_lf keeps those
+        # as content, so rewriting them would make the chunk match a different,
+        # newline-separated occurrence in the same file.
+        try:
+            parsed = list(cls._parse_blocks(codeblock))
+        except ValueError:
+            collapsed = codeblock.replace("\r\n", "\n")
+            if collapsed == codeblock:
+                raise
+            parsed = list(cls._parse_blocks(collapsed))
+        yield from parsed
+
+    @classmethod
+    def _parse_blocks(cls, codeblock: str) -> Generator["Patch", None, None]:
         # Split the codeblock into multiple patches
         patches = re.split(f"(?={re.escape(ORIGINAL)})", codeblock)
 
@@ -263,10 +382,11 @@ class Patch:
             if after_divider.startswith(UPDATED[1:]):
                 # Special case: empty content followed immediately by UPDATED marker
                 modified = ""
+                rest = after_divider[len(UPDATED[1:]) :]
             else:
                 if UPDATED not in after_divider:  # pragma: no cover
                     raise ValueError("invalid patch format: missing >>>>>>> UPDATED")
-                modified, _ = re.split(re.escape(UPDATED), after_divider, maxsplit=1)
+                modified, rest = re.split(re.escape(UPDATED), after_divider, maxsplit=1)
 
                 # Check for extra ======= markers in the updated content
                 # Use regex with negative lookahead to match exactly 7 equals signs
@@ -277,6 +397,59 @@ class Patch:
                         "invalid patch format: extra ======= marker found in updated content. "
                         "Use only one ======= between original and updated content."
                     )
+
+            remainder = rest.replace("\r\n", "\n")
+            if (
+                "<<<<<<< ORIGINAL" in rest
+                or DIVIDER in "\n" + remainder
+                or UPDATED in "\n" + remainder
+            ):
+                # Hunks are split on the LF ORIGINAL marker above, so a following
+                # hunk whose markers use CRLF never becomes its own segment: it
+                # used to be dropped here while the earlier hunks still applied.
+                # Parse trailing hunks one by one instead of losing the edit, and
+                # keep the body intact when only the opener is CRLF so a trailing
+                # content CR before an LF divider stays part of ORIGINAL. The
+                # divider and closing markers are checked too: a near-miss opener
+                # (different case or spacing) still leaves those in the remainder
+                # and must not be dropped in silence either.
+                if ORIGINAL not in remainder:
+                    raise ValueError(
+                        "invalid patch format: a hunk after `>>>>>>> UPDATED` "
+                        "could not be parsed. Use the same LF markers for every hunk."
+                    )
+                yield Patch(original, modified)
+                first_trailing = re.search(r"<<<<<<< ORIGINAL(?:\r\n|\n)", rest)
+                if first_trailing is None:  # pragma: no cover
+                    raise ValueError(
+                        "invalid patch format: a hunk after `>>>>>>> UPDATED` "
+                        "could not be parsed. Use the same LF markers for every hunk."
+                    )
+                prefix = rest[: first_trailing.start()]
+                if re.search(r"(?m)^(?:<<<<<<<|=======|>>>>>>>)", prefix):
+                    raise ValueError(
+                        "invalid patch format: a hunk after `>>>>>>> UPDATED` "
+                        "could not be parsed. Use the same LF markers for every hunk."
+                    )
+                trailing_rest = rest[first_trailing.start() :]
+                for block in re.split(
+                    r"(?=<<<<<<< ORIGINAL(?:\r\n|\n))", trailing_rest
+                ):
+                    if not block.strip():
+                        continue
+                    candidate = block.replace(
+                        "<<<<<<< ORIGINAL\r\n", "<<<<<<< ORIGINAL\n", 1
+                    )
+                    try:
+                        trailing = list(cls._from_codeblock(candidate))
+                    except ValueError:
+                        if "\r\n" not in candidate:
+                            raise
+                        trailing = list(
+                            cls._from_codeblock(candidate.replace("\r\n", "\n"))
+                        )
+                    yield from trailing
+                continue
 
             yield Patch(original, modified)
 
@@ -298,7 +471,9 @@ def apply(codeblock: str, content: str) -> str:
 
     for i, patch in enumerate(patches, 1):
         try:
-            new_content = patch.apply(new_content)
+            # After the first hunk the text is half patched: line numbers and
+            # excerpts from it would not match the file.
+            new_content = patch.apply(new_content, hint_lines=i == 1)
         except ValueError as e:
             error_msg = str(e.args[0]) if e.args else str(e)
             # Create a preview of the failing hunk (first few lines)
@@ -350,6 +525,7 @@ def execute_patch_impl(
     # Print full path to give agent feedback about exactly which file is being patched
     path_display = path
     path = resolve_in_workspace(path)
+    check_not_conversation_config(path)
 
     # Path traversal protection: validate relative paths stay within cwd
     # Absolute paths are intentional and allowed, relative paths should not escape cwd

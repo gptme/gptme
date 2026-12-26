@@ -121,6 +121,11 @@ class MessageCreateRequest(BaseModel):
         None, description="Optional per-request tool allowlist"
     )
     branch: str = Field("main", description="Conversation branch")
+    client_id: str | None = Field(
+        None,
+        description="Echoed in the message_added event (up to 100 characters). "
+        "A message sent again with the same id is not saved twice.",
+    )
 
 
 class SteerRequest(BaseModel):
@@ -627,7 +632,12 @@ class ToolConfirmRequest(BaseModel):
     )
     tool_id: str = Field(..., description="Tool ID")
     action: str = Field(..., description="Action: confirm, edit, skip, auto")
-    content: str | None = Field(None, description="Modified content (for edit action)")
+    content: str | None = Field(
+        None,
+        description="Modified content (for edit action). Edit is refused with 400 "
+        "for native tool calls and for tools that run args rather than content, "
+        "such as gh; skip those calls instead.",
+    )
     count: int | None = Field(None, description="Auto-confirm count (for auto action)")
 
 
@@ -868,6 +878,12 @@ class ConversationConfigResponse(BaseModel):
         description=(
             "Read-only user/project MCP state (switches and server names), set "
             "when the conversation has no `mcp` of its own"
+        ),
+    )
+    workspace_path: str = Field(
+        ...,
+        description=(
+            "Read-only absolute workspace path (`chat.workspace` may start with `~`)"
         ),
     )
 

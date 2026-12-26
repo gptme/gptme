@@ -626,19 +626,32 @@ def test_git_status_nul_records(
     from gptme.context.selector.file_selector import get_git_status_files
 
     workspace = tmp_path / "pkg" if subdirectory else tmp_path
-    with patch(
-        "gptme.context.selector.file_selector.subprocess.run",
-        side_effect=[
-            subprocess.CompletedProcess(
-                [], 0, stdout=os.fsencode(tmp_path) + b"\n", stderr=b""
-            ),
-            subprocess.CompletedProcess([], 0, stdout=output, stderr=b""),
-        ],
-    ) as run:
+    with (
+        patch(
+            "gptme.context.selector.file_selector.git_inspect_cmd",
+            return_value=["inspect"],
+        ) as inspect,
+        patch(
+            "gptme.context.selector.file_selector.subprocess.run",
+            side_effect=[
+                subprocess.CompletedProcess(
+                    [], 0, stdout=os.fsencode(tmp_path) + b"\n", stderr=b""
+                ),
+                subprocess.CompletedProcess([], 0, stdout=output, stderr=b""),
+            ],
+        ) as run,
+    ):
         assert get_git_status_files(workspace) == {
             tmp_path / name: status for name, status in expected.items()
         }
     assert run.call_count == 2
     assert run.call_args_list[0].args[0][1:] == ["rev-parse", "--show-toplevel"]
-    assert run.call_args_list[1].args[0][1:] == ["status", "--porcelain=v1", "-z"]
+    assert run.call_args_list[1].args[0] == [
+        "inspect",
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--ignore-submodules=dirty",
+    ]
+    inspect.assert_called_once_with(workspace)
     assert all(call.kwargs["cwd"] == workspace for call in run.call_args_list)

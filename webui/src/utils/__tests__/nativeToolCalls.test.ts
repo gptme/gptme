@@ -1,4 +1,9 @@
-import { nativeToolCalls, renderNativeToolCalls } from '../nativeToolCalls';
+import {
+  followingToolCallIds,
+  followingToolCallIdsKey,
+  nativeToolCalls,
+  renderNativeToolCalls,
+} from '../nativeToolCalls';
 import { parseToolCalls, getToolSummary } from '../toolCallParser';
 
 describe('native tool transcripts', () => {
@@ -98,5 +103,56 @@ describe('native tool transcripts', () => {
     const text = '@save(call_1): {"path":"/tmp/x","content":"```python\\nx=1\\n```"}';
     expect(renderNativeToolCalls(text)).toContain('````tool-call save');
     expect(parseToolCalls(text)[0].kwargs?.path).toBe('/tmp/x');
+  });
+
+  it('collects following call ids from a start offset without copying the tail', () => {
+    const messages = [
+      { role: 'assistant' as const, call_id: 'call_1' },
+      { role: 'system' as const, call_id: 'call_2' },
+      { role: 'system' as const, call_id: 'call_3' },
+      { role: 'assistant' as const, call_id: 'call_4' },
+    ];
+    // Starting at index 1 collects the consecutive system results only.
+    expect(followingToolCallIds(messages, 1)).toEqual(new Set(['call_2', 'call_3']));
+    // Starting at 0 stops at the first non-system message.
+    expect(followingToolCallIds(messages, 0)).toEqual(new Set());
+    // Starting past the end is empty.
+    expect(followingToolCallIds(messages, messages.length)).toEqual(new Set());
+  });
+
+  it('serializes following call ids to a value-stable key for memoized rows', () => {
+    const messages = [
+      { role: 'assistant' as const },
+      { role: 'system' as const, call_id: 'call_b' },
+      { role: 'system' as const, call_id: 'call_a' },
+      { role: 'assistant' as const },
+    ];
+    // Sorted, so result order does not change the key.
+    expect(followingToolCallIdsKey(messages, 1)).toBe('["call_a","call_b"]');
+    expect(followingToolCallIdsKey(messages, 1)).toBe(followingToolCallIdsKey(messages, 1));
+    // No following results is the empty key, not a fresh Set identity.
+    expect(followingToolCallIdsKey(messages, 0)).toBe('');
+    expect(followingToolCallIdsKey(messages, messages.length)).toBe('');
+  });
+
+  it('recognizes plugin tool names without a dot or slash when call_id matches a tool result', () => {
+    const pluginCall = '@feedback-extra(call_plugin_1): {"rating":5}';
+    const proseMention = '@mention(bob): {"text":"hi"}';
+    const callIds = followingToolCallIds([
+      { role: 'system', call_id: 'call_plugin_1' },
+      { role: 'assistant', call_id: 'bob' },
+    ]);
+    expect(callIds).toEqual(new Set(['call_plugin_1']));
+
+    // Without matching call_id, unknown bare names stay prose.
+    expect(nativeToolCalls(pluginCall)).toEqual([]);
+    // With matching call_id, the plugin tool renders as a tool-call block.
+    expect(nativeToolCalls(pluginCall, callIds).map((c) => c.tool)).toEqual(['feedback-extra']);
+    expect(renderNativeToolCalls(pluginCall, false, callIds)).toContain(
+      '```tool-call feedback-extra\n{"rating":5}\n```'
+    );
+    // Prose mentions remain untouched even when callIds is provided.
+    expect(nativeToolCalls(proseMention, callIds)).toEqual([]);
+    expect(renderNativeToolCalls(proseMention, false, callIds)).toBe(proseMention);
   });
 });

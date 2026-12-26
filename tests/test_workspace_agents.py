@@ -521,6 +521,19 @@ class TestParseGptmePromptFile:
         )
         assert "Run the full test suite" in info.cmdline_summary
 
+    def test_non_utf8_prompt_file_falls_back_to_cmdline(self, tmp_path):
+        """A prompt file saved in an ANSI codepage must not abort the agent scan."""
+        from gptme.hooks.workspace_agents import _parse_gptme
+
+        (tmp_path / "prompt.txt").write_bytes("Caf\xe9 deploy\n".encode("cp1252"))
+
+        info = _parse_gptme(
+            pid=100,
+            cmdline=["gptme", "-n", "--name", "test", "prompt.txt"],
+            cwd=str(tmp_path),
+        )
+        assert info.cmdline_summary == "gptme -n --name test prompt.txt"
+
     def test_missing_prompt_file_falls_back_to_cmdline(self):
         """When prompt file doesn't exist, fall back to cmdline summary."""
         from gptme.hooks.workspace_agents import _parse_gptme

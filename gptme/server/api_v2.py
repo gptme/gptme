@@ -5,6 +5,7 @@ This module contains the main conversation CRUD endpoints for the V2 API.
 Session management, tool execution, and agent creation are handled by separate modules.
 """
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -12,6 +13,7 @@ import logging
 import os
 import re
 import shutil
+import sys
 import threading
 import time
 import urllib.error
@@ -24,8 +26,8 @@ from concurrent.futures import wait as futures_wait
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from itertools import islice
-from pathlib import Path
-from typing import TYPE_CHECKING, Literal, cast, get_args
+from pathlib import Path, PurePath
+from typing import TYPE_CHECKING, BinaryIO, Literal, NamedTuple, cast, get_args
 
 import flask
 import tomlkit
@@ -46,10 +48,12 @@ from gptme.llm import (
     PROVIDER_API_KEYS,
     get_provider_from_model,
     list_available_providers,
+    rebuild_client,
 )
 from gptme.llm.constants import OPENROUTER_APP_HEADERS
 from gptme.llm.models import (
     PROVIDERS,
+    RECOMMENDED_MODELS,
     Provider,
     _apply_model_filters,
     _get_models_for_provider,
@@ -63,7 +67,7 @@ from gptme.llm.validate import (
     ApiKeyValidationStatus,
     validate_api_key_status,
 )
-from gptme.prompts import get_prompt
+from gptme.prompts import _loaded_agent_files_var, get_prompt
 
 from ..commands import handle_cmd
 from ..config import get_project_config
@@ -71,6 +75,7 @@ from ..config.chat import chat_config_lock
 from ..config.models import (
     MCPConfig,
     MCPServerConfig,
+    _stringify_env,
     is_mcp_secret_key,
     mcp_server_destination,
     mcp_servers_by_name,
@@ -106,11 +111,12 @@ from ..logmanager.metadata import (
 from ..message import Message
 from ..prompt_queue import (
     PromptQueueError,
+    append_steer_prompts,
+    discard_stranded_steers,
     drain_prompt_queue,
-    drain_steer_prompts,
     queue_prompt,
 )
-from ..tools import get_toolchain, get_tools, init_tools
+from ..tools import clear_tools, get_toolchain, get_tools, init_tools
 from ..tools.base import ToolFormat
 from ..util.content import is_message_command
 from ..util.uri import URI, FilePath, is_uri, parse_file_reference
@@ -118,26 +124,28 @@ from .api_v2_agents import agents_api
 from .api_v2_common import (
     _MCP_SECRET_KEY_RE,
     _REDACT_SENTINEL,
+    MessageAddedEvent,
     _abs_to_rel_workspace,
     _conversation_config_response,
     _default_conversation_tools,
+    _init_request_tools,
+    _load_execution_config,
     _redact_mcp_secret_values,
     _resolve_requested_tools,
     _tools_unset,
+    _unknown_tool_error,
     _validate_branch,
     _validate_conversation_id,
     client_file_hashes,
+    fold_multiline_strings,
     msg2dict,
+    unfold_multiline_strings,
+    uploaded_file_size,
 )
-from .api_v2_sessions import (
-    SessionManager,
-    _discard_pending_approvals,
-    _has_queued_execution,
-    _publish_tool_state,
-    sessions_api,
-)
+from .api_v2_sessions import SessionManager, _publish_tool_state, sessions_api
 from .approval_policy import clear_approval_policy
 from .auth import require_auth
+from .conversation_listing import ConversationListing
 from .external_sessions import (
     CLIExternalSessionProvider,
     ExternalSessionProviderStatus,
@@ -195,6 +203,13 @@ from .openapi_docs import (
     api_doc,
     api_doc_simple,
 )
+from .pending_approvals import (
+    _discard_pending_approvals,
+    _has_queued_execution,
+    clear_pending_approvals,
+    save_pending_approvals,
+)
+from .workspace_api import _open_beneath, _send_raw
 
 if TYPE_CHECKING:
     from .session_catalog import ExternalScanCache, ExternalSessionInput, RuntimeState
@@ -376,18 +391,28 @@ def _get_webui_deploy_inputs() -> dict[str, object] | None:
     return inputs
 
 
-def _is_valid_image_content(path: "Path") -> bool:
+def _is_valid_image_content(path: "Path", fobj: "BinaryIO | None" = None) -> bool:
     """Validate file content is a recognised image format using Pillow.
 
     Extension checks can be bypassed by renaming a file; this validates the
     actual content via magic-byte / header parsing.  Pillow is already a hard
     runtime dependency (needed for vision support), so no extra install cost.
+
+    Pass ``fobj`` to validate an already-open handle instead of reopening the
+    path by name (which follows symlinks and blocks on a FIFO). The caller's
+    handle is never closed here, and is rewound for the caller to serve.
     """
     try:
         from PIL import Image, UnidentifiedImageError
 
-        with Image.open(path) as img:
+        img = Image.open(fobj if fobj is not None else path)
+        try:
             _ = img.format  # triggers format detection from file content
+        finally:
+            if fobj is None:  # never close the caller's handle
+                img.close()
+        if fobj is not None:
+            fobj.seek(0)
         return True
     except (UnidentifiedImageError, FileNotFoundError, IsADirectoryError, OSError):
         return False
@@ -467,24 +492,42 @@ def _validate_conversation_model(model: str) -> None:
             )
 
 
-def _effective_model_for_effort_validation(chat_config: ChatConfig) -> str | None:
+def _effective_model(
+    chat_config: ChatConfig, *, fresh_workspace: bool = False
+) -> str | None:
+    """The model that will answer: the conversation's own, the server default, or
+    the workspace's MODEL. A step resolves it in the same order.
+
+    The web UI leaves chat.model out until the user picks one, so code that needs
+    to know the model must not read chat.model alone.
+
+    ``fresh_workspace``: the conversation gets a new, empty workspace, so no
+    project config applies whatever ``chat_config.workspace`` currently points at.
+    """
+    model = chat_config.model
+    if not model:
+        default = get_default_model()
+        model = default.full if default else None
+        if not model:
+            model = (
+                Config(user=load_user_config(), project=None)
+                if fresh_workspace
+                else Config.from_workspace(workspace=chat_config.workspace)
+            ).get_env("MODEL")
+    return model.strip() if isinstance(model, str) else None
+
+
+def _effective_model_for_effort_validation(
+    chat_config: ChatConfig, *, fresh_workspace: bool = False
+) -> str | None:
     """Resolve the model effort validation should use.
 
-    Conversations may omit chat.model and inherit the server default or workspace
-    MODEL. PUT and PATCH must use that same order so an unsupported effort is
+    PUT and PATCH must use the model that will answer, so an unsupported effort is
     rejected before it is saved. An inherited effort needs no capability check.
     """
     if not chat_config.reasoning_effort:
         return None
-    effective_model = chat_config.model
-    if not effective_model:
-        default = get_default_model()
-        effective_model = default.full if default else None
-        if not effective_model:
-            effective_model = Config.from_workspace(
-                workspace=chat_config.workspace
-            ).get_env("MODEL")
-    return effective_model.strip() if isinstance(effective_model, str) else None
+    return _effective_model(chat_config, fresh_workspace=fresh_workspace)
 
 
 def _append_conversation_system_prompt(
@@ -550,12 +593,7 @@ def _resolve_prompt_tool_format(chat_config: ChatConfig) -> ToolFormat:
     if chat_config.tool_format:
         return chat_config.tool_format
 
-    model = chat_config.model
-    if not model:
-        default_model = get_default_model()
-        if default_model:
-            model = default_model.full
-    if model:
+    if model := _effective_model(chat_config):
         try:
             model_default = get_model(model).default_tool_format
             if model_default:
@@ -583,40 +621,110 @@ def _get_optional_string_list_field(
     return value
 
 
-def _validate_message_file_references(
-    files: list[str], workspace: Path
-) -> list[FilePath] | tuple[flask.Response, int]:
-    """Validate local message attachments stay within the conversation workspace."""
-    file_paths: list[FilePath] = []
-    for f_str in files:
-        if is_uri(f_str):
-            uri = parse_file_reference(f_str)
-            assert isinstance(uri, URI)
-            # file:// still points at local server paths and must not bypass workspace checks.
-            if uri.scheme == "file":
-                return (
-                    flask.jsonify(
-                        {
-                            "error": "file:// URIs are not supported for message attachments"
-                        }
-                    ),
-                    400,
-                )
-            file_paths.append(uri)
-            continue
+_BAD_FILE_PATH_ERROR = "File paths must not contain NUL bytes or unencodable characters"
 
-        f = Path(f_str)
-        if f.is_absolute():
+
+def _is_unresolvable_path_str(f_str: str) -> bool:
+    """True if ``Path(f_str).resolve()`` would raise ``ValueError`` (not ``OSError``).
+
+    A NUL byte raises "embedded null byte"; a lone surrogate (JSON ``"\\ud800"``)
+    raises ``UnicodeEncodeError`` from ``os.lstat``. Both are a 500 unless screened.
+    """
+    if "\x00" in f_str:
+        return True
+    try:
+        os.fsencode(f_str)
+    except UnicodeEncodeError:
+        return True
+    return False
+
+
+def _resolve_message_file_reference(
+    f_str: str, workspace: Path | None
+) -> FilePath | tuple[flask.Response, int]:
+    """Resolve an attachment, or the 400 for a file:// URI, an absolute path, or
+    a path escaping ``workspace``.
+
+    The path is resolved once, so the checked path is the one returned.
+    ``workspace=None`` stands for a workspace that doesn't exist yet: an "@log"
+    one is created empty, so nothing in it can be a link and only a lexical
+    ``..`` escapes it. The result is then the normalized relative path.
+    """
+    if is_uri(f_str):
+        uri = parse_file_reference(f_str)
+        assert isinstance(uri, URI)
+        # file:// still points at local server paths and must not bypass workspace checks.
+        if uri.scheme == "file":
             return (
-                flask.jsonify({"error": f"Absolute file paths are not supported: {f}"}),
+                flask.jsonify(
+                    {"error": "file:// URIs are not supported for message attachments"}
+                ),
                 400,
             )
+        return uri
 
+    f = Path(f_str)
+    # ``anchor`` also catches the Windows drive-relative (``D:x``) and rooted (``\x``)
+    # forms: not absolute, but a join with them discards the workspace.
+    if f.is_absolute() or f.anchor:
+        return (
+            flask.jsonify({"error": f"Absolute file paths are not supported: {f}"}),
+            400,
+        )
+    if workspace is None:
+        full = Path(os.path.normpath(f))
+        escapes = full.parts[:1] == ("..",)
+    else:
         full = (workspace / f).resolve()
-        if not full.is_relative_to(workspace):
-            return flask.jsonify({"error": f"File path escapes workspace: {f}"}), 400
+        escapes = not full.is_relative_to(workspace)
+    if escapes:
+        return flask.jsonify({"error": f"File path escapes workspace: {f}"}), 400
+    return full
 
-        file_paths.append(full)
+
+def _validate_message_file_references(
+    files: list[str],
+    workspace: Path,
+    logdir: Path | None = None,
+    keep: dict[str, FilePath] | None = None,
+) -> list[FilePath] | tuple[flask.Response, int]:
+    """Validate local message attachments stay within the conversation workspace.
+
+    Uploads live in ``<logdir>/attachments/`` and the upload endpoint returns
+    logdir-relative paths, so an existing ``attachments/...`` file under
+    *logdir* resolves there (contained to that directory). Everything else
+    resolves against *workspace*; the two are the same dir for ``@log``.
+
+    *keep* maps the client-visible path of a file the message already has to
+    its stored path. A resent entry keeps that exact file, so a round-trip edit
+    never repoints it at a same-named file in the other directory.
+    """
+    file_paths: list[FilePath] = []
+    for f_str in files:
+        if keep and f_str in keep:
+            file_paths.append(keep[f_str])
+            continue
+        if _is_unresolvable_path_str(f_str):
+            return flask.jsonify({"error": _BAD_FILE_PATH_ERROR}), 400
+        f = Path(f_str)
+        if logdir is not None and not is_uri(f_str) and f.parts[:1] == ("attachments",):
+            attachments_root = (logdir / "attachments").resolve()
+            uploaded = (logdir / f).resolve()
+            try:
+                is_upload = (
+                    uploaded.is_relative_to(attachments_root) and uploaded.is_file()
+                )
+            except OSError:
+                # Python <3.14 Path.is_file() re-raises ENAMETOOLONG for an
+                # over-long component; treat that as "not an upload".
+                is_upload = False
+            if is_upload:
+                file_paths.append(uploaded)
+                continue
+        resolved = _resolve_message_file_reference(f_str, workspace)
+        if isinstance(resolved, tuple):
+            return resolved
+        file_paths.append(resolved)
     return file_paths
 
 
@@ -626,7 +734,11 @@ def _persist_default_model(model: str) -> bool:
     Returns True if a restart is still required to guarantee the change takes effect.
     """
     set_config_value("models.default", model, reload=False)
+    return not _apply_default_model(model)
 
+
+def _apply_default_model(model: str) -> bool:
+    """Make model the default of the running server. Returns False if a restart is needed."""
     model_meta = get_model(model)
     try:
         from gptme.llm import init_llm
@@ -637,14 +749,14 @@ def _persist_default_model(model: str) -> bool:
         from .session_models import SessionManager
 
         SessionManager.set_server_default_model(model_meta.full)
-        return False
+        return True
     except Exception:
         logger.warning(
-            "Persisted default model %s but could not apply it in-process; restart required",
+            "Could not apply default model %s in-process; restart required",
             model,
             exc_info=True,
         )
-        return True
+        return False
 
 
 def _validate_api_key_input(api_key: str) -> str:
@@ -662,28 +774,45 @@ def _validate_api_key_input(api_key: str) -> str:
 # Matches TOML section headers: [section] or [section.subsection]
 _SECTION_HEADER_RE = re.compile(r"^\s*\[([^\]]+)\]")
 
+# A key is secret when the keyword appears anywhere in it (``AWS_SECRET_ACCESS_KEY``,
+# ``Authorization``), the same rule as ``MCP_SECRET_KEY_RE`` in gptme.config.models.
+_SECRET_KEYWORD = r"(?:api[_-]?key|secret|password|token|auth)"
 # Key sub-patterns: bare (`API_KEY`), double-quoted (`"API_KEY"`), or single-quoted (`'API_KEY'`).
-_SECRET_KEY_BARE = r"\b[\w]*(?:api_key|secret|password|token)\b"
-_SECRET_KEY_DQUOTED = r'"[\w]*(?:api_key|secret|password|token)[\w]*"'
-_SECRET_KEY_SQUOTED = r"'[\w]*(?:api_key|secret|password|token)[\w]*'"
+_SECRET_KEY_BARE = rf"(?<![\w-])[\w-]*{_SECRET_KEYWORD}[\w-]*(?![\w-])"
+_SECRET_KEY_DQUOTED = rf'"[^"\n]*{_SECRET_KEYWORD}[^"\n]*"'
+_SECRET_KEY_SQUOTED = rf"'[^'\n]*{_SECRET_KEYWORD}[^'\n]*'"
 _SECRET_KEY_ANY = rf"(?:{_SECRET_KEY_BARE}|{_SECRET_KEY_DQUOTED}|{_SECRET_KEY_SQUOTED})"
 
-# Separate patterns for double-quoted and single-quoted TOML string values.
-# Group 1: key + '= <quote>'  Group 2: value  Group 3: closing quote
+# One pattern per TOML string form, each confined to one line; multi-line strings
+# are folded onto one first.
+# Group 1: key + '= <opening quote>'  Group 2: value  Group 3: closing quote
+_SECRET_KEY_TRIPLE_DOUBLE_RE = re.compile(
+    rf'(?i)({_SECRET_KEY_ANY}\s*=\s*""")(.*?)(""")',
+)
+_SECRET_KEY_TRIPLE_SINGLE_RE = re.compile(
+    rf"(?i)({_SECRET_KEY_ANY}\s*=\s*''')(.*?)(''')",
+)
+# Basic strings may contain backslash escapes, including an escaped quote.
 _SECRET_KEY_DOUBLE_RE = re.compile(
-    rf'(?i)({_SECRET_KEY_ANY}\s*=\s*")([^"]*?)(")',
+    rf'(?i)({_SECRET_KEY_ANY}\s*=\s*"(?!""))((?:[^"\\\n]|\\.)*)(")',
 )
 _SECRET_KEY_SINGLE_RE = re.compile(
-    rf"(?i)({_SECRET_KEY_ANY}\s*=\s*')([^']*?)(')",
+    rf"(?i)({_SECRET_KEY_ANY}\s*=\s*'(?!''))([^'\n]*)(')",
 )
-_SECRET_KEY_PATTERNS = [_SECRET_KEY_DOUBLE_RE, _SECRET_KEY_SINGLE_RE]
+_SECRET_KEY_PATTERNS = [
+    _SECRET_KEY_TRIPLE_DOUBLE_RE,
+    _SECRET_KEY_TRIPLE_SINGLE_RE,
+    _SECRET_KEY_DOUBLE_RE,
+    _SECRET_KEY_SINGLE_RE,
+]
 
 
 def _redact_secrets(content: str) -> str:
     """Replace secret values in TOML config content with the redaction sentinel."""
+    content = fold_multiline_strings(content)
     for pat in _SECRET_KEY_PATTERNS:
         content = pat.sub(rf"\g<1>{_REDACT_SENTINEL}\g<3>", content)
-    return content
+    return unfold_multiline_strings(content)
 
 
 _NAME_LINE_RE = re.compile(r"""^\s*name\s*=\s*(["'])(.*?)\1""")
@@ -841,9 +970,10 @@ def _restore_redacted_secrets(incoming: str, original: str) -> str:
     Raises ValueError for a sentinel with no saved secret in its slot (e.g. a
     renamed entry), rather than writing a literal ``***`` over the secret.
     """
+    incoming = fold_multiline_strings(incoming)
     originals = {
         slot: m.group(2)
-        for line_slots in _secret_slots(original)
+        for line_slots in _secret_slots(fold_multiline_strings(original))
         for slot, m in line_slots
     }
     incoming_slots = _secret_slots(incoming)
@@ -880,7 +1010,7 @@ def _restore_redacted_secrets(incoming: str, original: str) -> str:
             out.append(line[pos : m.start(2)] + originals[slot])
             pos = m.end(2)
         result_lines.append("".join(out) + line[pos:])
-    return "".join(result_lines)
+    return unfold_multiline_strings("".join(result_lines))
 
 
 def _get_user_config_file_response(content: str) -> dict[str, str | bool]:
@@ -1177,6 +1307,15 @@ def _restore_conversation_mcp_secrets(
     if not isinstance(mcp, dict) or not isinstance(mcp.get("servers"), list):
         return
     body_servers = [srv for srv in mcp["servers"] if isinstance(srv, dict)]
+    # Saved servers hold every value as a string, so `true` or `3600` in the body
+    # must become one too before comparing. MCPServerConfig rejects the rest.
+    for srv in body_servers:
+        for field_name in ("env", "headers"):
+            values = srv.get(field_name)
+            if isinstance(values, dict):
+                for key, value in values.items():
+                    if isinstance(value, (bool, int, float)):
+                        values.update(_stringify_env({key: value}))
     # Snapshot before restoring, so already-restored rows still count as masked.
     masked_ids = {id(srv) for srv in body_servers if _has_redacted_mcp_secret(srv)}
     body_name_counts: dict[str, int] = {}
@@ -1243,41 +1382,19 @@ def _parse_mcp_request(body: dict, current: MCPConfig) -> MCPConfig:
             for srv in data["servers"]
         ]
     mcp = MCPConfig.from_dict(data)
-    if not isinstance(mcp.enabled, bool) or not isinstance(mcp.auto_start, bool):
-        raise ValueError("enabled and auto_start must be booleans")
     on_disk = {srv.name: srv for srv in current.servers}
     seen: set[str] = set()
     for srv in mcp.servers:
-        if not isinstance(srv.name, str) or not srv.name.strip():
+        # MCPServerConfig has already checked each field's type.
+        if not srv.name.strip():
             raise ValueError("every MCP server needs a non-empty name")
         if srv.name in seen:
             raise ValueError(f"duplicate MCP server name: {srv.name}")
         seen.add(srv.name)
-        if not isinstance(srv.enabled, bool):
-            raise ValueError(f"{srv.name}: enabled must be a boolean")
-        if not isinstance(srv.command, str) or not isinstance(srv.url, str):
-            raise ValueError(f"{srv.name}: command and url must be strings")
-        for field_name in ("oauth_client_id", "oauth_client_secret_env"):
-            if not isinstance(getattr(srv, field_name), str):
-                raise ValueError(f"{srv.name}: {field_name} must be a string")
-        if not isinstance(srv.oauth_redirect_port, int) or isinstance(
-            srv.oauth_redirect_port, bool
-        ):
-            raise ValueError(f"{srv.name}: oauth_redirect_port must be an integer")
         if not srv.command and not srv.url:
             raise ValueError(f"{srv.name}: set either command or url")
-        if not isinstance(srv.args, list) or not all(
-            isinstance(a, str) for a in srv.args
-        ):
-            raise ValueError(f"{srv.name}: args must be a list of strings")
         for field_name in ("env", "headers"):
             values = getattr(srv, field_name)
-            if not isinstance(values, dict) or not all(
-                isinstance(k, str) and isinstance(v, str) for k, v in values.items()
-            ):
-                raise ValueError(
-                    f"{srv.name}: {field_name} must map strings to strings"
-                )
             original = getattr(on_disk.get(srv.name), field_name, {})
             for key, value in values.items():
                 if value != _REDACT_SENTINEL:
@@ -1473,7 +1590,11 @@ def api_session_delete(session_id: str):
     # Mark as not generating before removal so the step thread exits cleanly
     session.generating = False
     session.generating_since = None
-    session.pending_tools.clear()
+    if session.conversation_id:
+        # One lock hold: a reconnect in between would restore the approvals.
+        with SessionManager.conversation_lock(session.conversation_id):
+            session.pending_tools.clear()
+            save_pending_approvals(session.conversation_id)
 
     # Notify SSE clients before removing so they can react (avoids zombie streams)
     if session.conversation_id:
@@ -1918,6 +2039,74 @@ def _get_session_catalog_scan_cache() -> "ExternalScanCache[ExternalSessionInput
         return _session_catalog_scan_cache
 
 
+def _cached_conversations(
+    missing: Callable[[list[ConversationMeta]], int], *, force_refresh: bool = False
+) -> list[ConversationMeta]:
+    """Non-detail conversations, newest first, as many as the caller needs.
+
+    ``missing`` gets the list so far and returns how many more are needed (0:
+    enough). Uses ``_conversations_cache`` if it holds all conversations, else
+    reads on in ``_conversations_listing``, which becomes the cache once it has
+    reached the end.
+    """
+    global \
+        _conversations_cache, \
+        _conversations_cache_logs_dir, \
+        _conversations_cache_time, \
+        _conversations_cache_complete, \
+        _conversations_listing
+    logs_dir = conversations_module.get_logs_dir()
+    if not force_refresh:
+        # Snapshot list and flag together: a list must never be paired with the
+        # complete flag of another one.
+        with _conversations_cache_lock:
+            _cached = _conversations_cache
+            _cached_complete = _conversations_cache_complete
+            _cached_logs_dir = _conversations_cache_logs_dir
+            _cached_time = _conversations_cache_time
+        if (
+            _cached is not None
+            and _cached_complete
+            and _cached_logs_dir == logs_dir
+            and (time.monotonic() - _cached_time) < _CONVERSATIONS_CACHE_TTL
+        ):
+            record_cache_result(hit=True)
+            return _cached
+
+    with _conversations_cache_lock:
+        listing = None if force_refresh else _live_listing(logs_dir)
+        if listing is None:
+            listing = _conversations_listing = ConversationListing(
+                logs_dir, lambda: get_user_conversations(detail=False)
+            )
+            if force_refresh:
+                _conversations_cache = None
+                _conversations_cache_complete = False
+
+    before, _ = listing.snapshot()
+    began = time.monotonic()
+    conversations, complete = listing.read(missing)
+    record_cache_result(hit=conversations is before)
+    if complete:
+        with _conversations_cache_lock:
+            # A save or invalidation that the list does not have drops the
+            # listing, so only a current one gets here.
+            published = _conversations_listing is listing
+            if published:
+                conversations, _ = listing.snapshot()
+                _conversations_cache = conversations
+                _conversations_cache_logs_dir = logs_dir
+                # As old as the listing, not counting the time this read took:
+                # else a slow one would be out of date as soon as it is done.
+                _conversations_cache_time = listing.started + (time.monotonic() - began)
+                _conversations_cache_complete = True
+                _conversations_listing = None
+        if published:
+            n_msgs = sum(c.messages for c in conversations)
+            update_conversation_metrics(len(conversations), n_msgs)
+    return conversations
+
+
 @v2_api.route("/api/v2/session-catalog")
 @require_auth
 @api_doc_simple(
@@ -1987,9 +2176,14 @@ def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
     days = min(days, 365)
     cutoff = datetime.now(tz=timezone.utc).timestamp() - days * 86400
 
+    force_refresh = request.args.get("refresh", "").lower() in ("1", "true", "yes")
     native: list[NativeSessionInput] = []
+
     # Newest first, so stop at the first conversation older than the window.
-    for conv in get_user_conversations(detail=False):
+    def missing(convs: list[ConversationMeta]) -> int:
+        return 0 if convs and convs[-1].modified < cutoff else limit
+
+    for conv in _cached_conversations(missing, force_refresh=force_refresh):
         if conv.modified < cutoff:
             break
         native.append(
@@ -2020,7 +2214,7 @@ def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
             live_states[native_session.id] = "running"
 
     external: list[ExternalSessionInput] = []
-    if request.args.get("refresh", "").lower() in ("1", "true", "yes"):
+    if force_refresh:
         reset_external_session_provider_cache()
     provider = get_external_session_provider()
     if provider is None:
@@ -2064,15 +2258,19 @@ def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
         try:
             # The scan is the slow part (minutes on busy hosts): serve it from
             # a single-flight stale-while-revalidate cache, and say how fresh.
+            background = request.args.get("background", "").lower() in (
+                "1",
+                "true",
+                "yes",
+            )
             scanned, freshness = _get_session_catalog_scan_cache().get(
-                provider,
-                days,
-                scan,
-                background=request.args.get("background", "").lower()
-                in ("1", "true", "yes"),
+                provider, days, scan, background=background
             )
             external.extend(scanned)
-            provider_info["scan"] = freshness
+            # A cached cold failure is still an unsuccessful foreground scan.
+            # Keep the same response shape as the initial exception.
+            if background or freshness["age_seconds"] is not None:
+                provider_info["scan"] = freshness
             errors = list(freshness.get("errors", []))
             if freshness.get("refresh_error"):
                 errors.append(freshness["refresh_error"])
@@ -2355,47 +2553,25 @@ def api_conversations():
                 }
             ), 400
 
-    global \
-        _conversations_cache, \
-        _conversations_cache_logs_dir, \
-        _conversations_cache_time, \
-        _conversations_cache_complete
-    fill_generation = 0
     logs_dir = conversations_module.get_logs_dir()
 
     # Cursor pagination path — returns {conversations: [...], next_cursor: string|null}
     if paginated:
-        # Load full list (use cache when possible for the common non-search, non-detail case)
+        # Cursor filter: composite cursors paginate on (modified, id),
+        # legacy numeric cursors fall back to timestamp-only filtering.
+        def after_cursor(convs: list[ConversationMeta]) -> list[ConversationMeta]:
+            if cursor_ts is None:
+                return convs
+            if cursor_id is None:
+                return [c for c in convs if c.modified < cursor_ts]
+            return [c for c in convs if (c.modified, c.id) < (cursor_ts, cursor_id)]
+
         full_list: list[ConversationMeta]
         if not search and not detail:
-            # Snapshot list and flag together: a concurrent capped legacy fill
-            # must never pair its list with an earlier fill's complete flag.
-            with _conversations_cache_lock:
-                _cached = _conversations_cache
-                _cached_complete = _conversations_cache_complete
-                _cached_logs_dir = _conversations_cache_logs_dir
-                _cached_time = _conversations_cache_time
-            if (
-                _cached is not None
-                and _cached_complete
-                and _cached_logs_dir == logs_dir
-                and (time.monotonic() - _cached_time) < _CONVERSATIONS_CACHE_TTL
-            ):
-                full_list = _cached
-                record_cache_result(hit=True)
-            else:
-                with _conversations_cache_lock:
-                    fill_generation = _conversations_cache_generation
-                full_list = list(get_user_conversations(detail=False))
-                with _conversations_cache_lock:
-                    if _conversations_cache_generation == fill_generation:
-                        _conversations_cache = full_list
-                        _conversations_cache_logs_dir = logs_dir
-                        _conversations_cache_time = time.monotonic()
-                        _conversations_cache_complete = True
-                record_cache_result(hit=False)
-                n_msgs = sum(c.messages for c in full_list)
-                update_conversation_metrics(len(full_list), n_msgs)
+            # Only as far as this page goes, plus one to know if another follows
+            full_list = _cached_conversations(
+                lambda convs: limit + 1 - len(after_cursor(convs))
+            )
         elif search:
             full_list = [
                 conv
@@ -2415,17 +2591,7 @@ def api_conversations():
             full_list, key=lambda conv: (conv.modified, conv.id), reverse=True
         )
 
-        # Apply cursor filter: composite cursors paginate on (modified, id),
-        # legacy numeric cursors fall back to timestamp-only filtering.
-        if cursor_ts is not None:
-            if cursor_id is None:
-                paged = [c for c in full_list if c.modified < cursor_ts]
-            else:
-                paged = [
-                    c for c in full_list if (c.modified, c.id) < (cursor_ts, cursor_id)
-                ]
-        else:
-            paged = full_list
+        paged = after_cursor(full_list)
 
         # Fetch limit+1 to detect whether a next page exists
         probe = paged[: limit + 1]
@@ -2446,32 +2612,6 @@ def api_conversations():
         return flask.jsonify({"conversations": page_items, "next_cursor": next_cursor})
 
     # Legacy path — returns bare list (backward compatible)
-    # Use cached list for the common case (no search, no detail).
-    # Cache is invalidated on conversation create/update/delete and scoped to
-    # the current logs dir so test/workspace swaps do not reuse stale results.
-    with _conversations_cache_lock:
-        cached = _conversations_cache
-        cached_logs_dir = _conversations_cache_logs_dir
-        cached_time = _conversations_cache_time
-    if not search and not detail and cached is not None and cached_logs_dir == logs_dir:
-        elapsed = time.monotonic() - cached_time
-        if elapsed < _CONVERSATIONS_CACHE_TTL:
-            record_cache_result(hit=True)
-            etag = _etag_conversations(cached[:limit])
-            if request.if_none_match.contains_weak(etag):
-                resp = flask.make_response("", 304)
-                resp.set_etag(etag, weak=True)
-                resp.cache_control.no_cache = True
-                return resp
-            response_items = [asdict(c) for c in cached[:limit]]
-            for item in response_items:
-                item["message_count"] = item["messages"]
-                item["last_updated"] = item["modified"]
-            resp = flask.make_response(flask.jsonify(response_items))
-            resp.set_etag(etag, weak=True)
-            resp.cache_control.no_cache = True
-            return resp
-
     # Use fast tail-only scan for list/search by default — reads last 8KB for
     # preview/model, skips json.loads() on every metadata line.
     # Pass detail=true to opt in to full cost/token stats (slower).
@@ -2486,13 +2626,10 @@ def api_conversations():
                 conversations.append(conv)
                 if len(conversations) >= limit:
                     break
+    elif detail:
+        conversations = list(islice(get_user_conversations(detail=True), limit))
     else:
-        # The API limit is capped at 1000, so a cold-cache fill does not need
-        # to scan beyond that bound.
-        with _conversations_cache_lock:
-            fill_generation = _conversations_cache_generation
-        all_conversations = list(islice(get_user_conversations(detail=detail), 1000))
-        conversations = all_conversations[:limit]
+        conversations = _cached_conversations(lambda convs: limit - len(convs))[:limit]
     response_items = []
     for conv in conversations:
         item = asdict(conv)
@@ -2505,16 +2642,6 @@ def api_conversations():
         response_items.append(item)
 
     if not search and not detail:
-        with _conversations_cache_lock:
-            # A save or invalidation after the scan began makes it stale.
-            if _conversations_cache_generation == fill_generation:
-                _conversations_cache = all_conversations
-                _conversations_cache_logs_dir = logs_dir
-                _conversations_cache_time = time.monotonic()
-                _conversations_cache_complete = len(all_conversations) < 1000
-        record_cache_result(hit=False)
-        n_msgs = sum(c.messages for c in all_conversations)
-        update_conversation_metrics(len(all_conversations), n_msgs)
         etag = _etag_conversations(conversations)
         if request.if_none_match.contains_weak(etag):
             resp = flask.make_response("", 304)
@@ -2673,11 +2800,26 @@ def api_conversation(conversation_id: str):
     return resp
 
 
+def _path_component_len(part: str) -> int:
+    """Length of a path component in the unit the host's NAME_MAX limits.
+
+    NTFS limits names to 255 UTF-16 code units; POSIX filesystems to 255 bytes.
+    Count POSIX names with the filesystem codec, including surrogateescaped
+    bytes. Other lone surrogates still reach the later 400 rather than raising.
+    """
+    if os.name == "nt":
+        return len(part.encode("utf-16-le", errors="surrogatepass")) // 2
+    try:
+        return len(os.fsencode(part))
+    except UnicodeEncodeError:
+        return len(part.encode(errors="surrogatepass"))
+
+
 def _validate_chat_config_types(chat: dict) -> str | None:
     """Reject wrongly typed config.chat fields that would otherwise 500.
 
-    ChatConfig.from_dict does not type-check these, so a bad type surfaces
-    later as a TypeError/OSError inside model or tool resolution.
+    ChatConfig.from_dict also rejects wrong-typed model/tools, but checking
+    here first returns a field-specific 400 naming the request field.
     """
     model = chat.get("model")
     if model is not None and not isinstance(model, str):
@@ -2687,11 +2829,22 @@ def _validate_chat_config_types(chat: dict) -> str | None:
         isinstance(tools, list) and all(isinstance(t, str) for t in tools)
     ):
         return "'config.chat.tools' must be a list of strings"
-    workspace = chat.get("workspace")
-    if workspace is not None and (
-        not isinstance(workspace, str) or "\x00" in workspace or len(workspace) > 4096
+    return _validate_chat_workspace(chat.get("workspace"))
+
+
+def _validate_chat_workspace(workspace: object) -> str | None:
+    """Reject a workspace value that would break every later path operation."""
+    if workspace is None:
+        return None
+    if (
+        not isinstance(workspace, str)
+        or "\x00" in workspace
+        or len(workspace) > 4096
+        # A component over NAME_MAX makes every later stat() raise ENAMETOOLONG,
+        # which Path.exists() does not swallow, so prompt building 500s.
+        or any(_path_component_len(part) > 255 for part in PurePath(workspace).parts)
     ):
-        return "'config.chat.workspace' must be a path string (max 4096 chars)"
+        return "'config.chat.workspace' must be a path string (max 4096 chars, 255 bytes per component)"
     return None
 
 
@@ -2719,6 +2872,37 @@ def api_conversation_put(conversation_id: str):
     if error := _validate_conversation_id(conversation_id):
         return error
 
+    # Reject a bad request before taking the lock: conversation_lock allocates
+    # a persistent per-id entry, so an invalid PUT must not allocate one.
+    parsed = _parse_conversation_create(conversation_id)
+    if not isinstance(parsed, _ConversationCreate):
+        return parsed
+
+    # Create under the conversation lock, as DELETE removes under it. Otherwise
+    # a PUT that recreates the id while a DELETE is between removing the
+    # directory and evicting sessions gets a session the DELETE then removes.
+    with SessionManager.conversation_lock(conversation_id):
+        return _create_conversation(conversation_id, parsed)
+
+
+class _ConversationCreate(NamedTuple):
+    """A validated conversation-create request (no side effects yet)."""
+
+    request_config: ChatConfig
+    auto_confirm: bool | int
+    messages: list[
+        tuple[Literal["system", "user", "assistant"], str, datetime, list[str]]
+    ]
+    prompt: str
+    # The request asked for the default "@log" workspace, which is resolved
+    # under the conversation lock (see _create_conversation).
+    workspace_is_log: bool = False
+
+
+def _parse_conversation_create(
+    conversation_id: str,
+) -> tuple[flask.Response, int] | _ConversationCreate:
+    """Validate a conversation-create request; an error response, or the request."""
     logdir = get_logs_dir() / conversation_id
 
     req_json = request.get_json(silent=True)
@@ -2787,6 +2971,10 @@ def api_conversation_put(conversation_id: str):
             return flask.jsonify(
                 {"error": "Message 'files' must be a list of strings"}
             ), 400
+        # Reject before the conversation lock, which allocates a per-id entry:
+        # a NUL or lone surrogate makes path resolution raise: a 500 (#6844).
+        if any(_is_unresolvable_path_str(f) for f in files_raw):
+            return flask.jsonify({"error": _BAD_FILE_PATH_ERROR}), 400
         validated_msgs.append(
             (cast(_RoleType, msg["role"]), msg["content"], ts, files_raw)
         )
@@ -2819,6 +3007,7 @@ def api_conversation_put(conversation_id: str):
     if not isinstance(config_dict["chat"], dict):
         return flask.jsonify({"error": "'config.chat' must be an object"}), 400
     config_dict["chat"].setdefault("workspace", "@log")
+    config_raw_workspace_is_log = config_dict["chat"]["workspace"] == "@log"
     if type_error := _validate_chat_config_types(config_dict["chat"]):
         return flask.jsonify({"error": type_error}), 400
     # A new conversation starts at Ask: session approval is granted per
@@ -2829,7 +3018,12 @@ def api_conversation_put(conversation_id: str):
         if isinstance(request_config.model, str):
             request_config.model = request_config.model.strip()
             _validate_conversation_model(request_config.model)
-        effective_model = _effective_model_for_effort_validation(request_config)
+        # A requested "@log" workspace is created fresh under the lock, so project
+        # config can't apply. Don't read it through a link a conversation being
+        # deleted may still own at logdir/workspace.
+        effective_model = _effective_model_for_effort_validation(
+            request_config, fresh_workspace=config_raw_workspace_is_log
+        )
         if effective_model:
             from ..llm.models.effort import validate_reasoning_effort
 
@@ -2845,25 +3039,18 @@ def api_conversation_put(conversation_id: str):
         mcp_override_error = _mcp_secret_override_error(
             request_config.mcp,
             None,
-            _global_mcp_servers(request_config.workspace),
+            _global_mcp_servers(
+                None if config_raw_workspace_is_log else request_config.workspace
+            ),
         )
         if mcp_override_error:
             return flask.jsonify({"error": mcp_override_error}), 400
 
-    # Create the log directory atomically to avoid TOCTOU race
-    try:
-        logdir.mkdir(parents=True)
-    except FileExistsError:
-        return (
-            flask.jsonify({"error": f"Conversation already exists: {conversation_id}"}),
-            409,
-        )
-    # A reused id (e.g. a logdir removed outside the server) starts at Ask.
-    clear_approval_policy(conversation_id)
-
+    # Rejected here rather than after the conversation's directory is created,
+    # so a request that can never succeed doesn't allocate its lock. This lets
+    # the 403/400 precede the 409 for an existing id, as the checks above do.
     normalized_tools, forbidden = _resolve_requested_tools(request_config.tools)
     if forbidden:
-        shutil.rmtree(logdir, ignore_errors=True)
         return (
             flask.jsonify(
                 {
@@ -2874,82 +3061,151 @@ def api_conversation_put(conversation_id: str):
             403,
         )
     request_config.tools = normalized_tools
+    # Same reason: an unknown tool name is a 400, so checking it after the lock
+    # would leave a permanent entry for a request that never creates anything.
+    if error := _unknown_tool_error(
+        request_config, fresh_workspace=config_raw_workspace_is_log
+    ):
+        return error
+    # The workspace-escape check runs again against the created workspace in
+    # _create_conversation, which builds the attachment paths.
+    for *_, files_raw in validated_msgs:
+        for f_str in files_raw:
+            checked = _resolve_message_file_reference(
+                f_str, None if config_raw_workspace_is_log else request_config.workspace
+            )
+            if isinstance(checked, tuple):
+                return checked
 
-    chat_config = ChatConfig.load_or_create(logdir, request_config)
-
-    # Honor the TOOL_FORMAT env/config setting like the CLI does when the
-    # request leaves it unset; persisted below so steps use the same format.
-    if not chat_config.tool_format:
-        env_tool_format = get_config().get_env("TOOL_FORMAT")
-        if env_tool_format in get_args(ToolFormat):
-            chat_config.tool_format = cast("ToolFormat", env_tool_format)
-        elif env_tool_format:
-            logger.warning("Ignoring invalid TOOL_FORMAT=%r", env_tool_format)
-
-    # Effective tool format for prompt generation: explicit config > model default >
-    # markdown. Model default is NOT persisted — session_step.py resolves it at
-    # step time via `chat_config.tool_format or model_meta.default_tool_format`.
-    # The config PATCH rebuild below must use the same resolution, so keep this
-    # in the shared helper rather than inlining it here.
-    _prompt_tool_format = _resolve_prompt_tool_format(chat_config)
-
-    # Default tools before building the prompt so it only advertises tools the
-    # conversation will actually have.
-    if _tools_unset(chat_config.tools):
-        chat_config.tools = _default_conversation_tools()
-
-    msgs = list(
-        get_prompt(
-            tools=list(get_toolchain(chat_config.tools, strict=False)),
-            interactive=chat_config.interactive,
-            tool_format=_prompt_tool_format,
-            model=chat_config.model,
-            prompt=prompt,
-            workspace=chat_config.workspace,
-            agent_path=chat_config.agent,
-            initial_prompt=next(
-                (content for role, content, _, _ in validated_msgs if role == "user"),
-                None,
-            ),
-        )
+    return _ConversationCreate(
+        request_config,
+        auto_confirm,
+        validated_msgs,
+        prompt,
+        workspace_is_log=config_raw_workspace_is_log,
     )
 
-    # Inject output-format capability hint for webui mode
-    # gptme-webui renders ```html code blocks in a sandboxed iframe with
-    # Code/Preview tabs — inform the model so it can use HTML when it provides
-    # a richer experience for the reader.
-    # Set GPTME_SERVE_HTML_HINT=false to disable for non-webui API clients.
-    _append_webui_html_hint(msgs, prompt=prompt)
 
-    resolved_prompt = _resolve_conversation_system_prompt(chat_config)
-    # Persist the resolved prompt back to chat_config so it survives server
-    # restarts that don't pass --default-profile (fixes Greptile P1 durability gap).
-    if resolved_prompt and not chat_config.system_prompt:
-        chat_config.system_prompt = resolved_prompt
-    _append_conversation_system_prompt(msgs, resolved_prompt)
+def _create_conversation(
+    conversation_id: str, req: _ConversationCreate
+) -> flask.Response | tuple[flask.Response, int]:
+    """Create a conversation; the caller holds its conversation lock."""
+    logdir = get_logs_dir() / conversation_id
+    request_config, auto_confirm, validated_msgs, prompt, workspace_is_log = req
 
-    for role, content, timestamp, files_raw in validated_msgs:
-        file_paths: list[FilePath] = []
-        if files_raw:
-            validated_files = _validate_message_file_references(
-                files_raw, chat_config.workspace
+    # Create the log directory atomically to avoid TOCTOU race
+    try:
+        logdir.mkdir(parents=True)
+    except FileExistsError:
+        return (
+            flask.jsonify({"error": f"Conversation already exists: {conversation_id}"}),
+            409,
+        )
+    try:  # A leftover logdir would turn every retry into 409 (#6171).
+        if workspace_is_log:
+            # Resolve "@log" now that the id is ours and its logdir is fresh. Parsing
+            # ran before the lock, when a conversation being deleted could still own
+            # logdir/workspace as a link to an external project.
+            request_config.workspace = (logdir / "workspace").resolve()
+        # A reused id (e.g. a logdir removed outside the server) starts at Ask.
+        clear_approval_policy(conversation_id)
+        clear_pending_approvals(conversation_id)
+        discard_stranded_steers(logdir)
+
+        # Unknown tool names were rejected before the lock, in _parse_conversation_create.
+        try:
+            chat_config = ChatConfig.load_or_create(logdir, request_config)
+            # Default tools before building the prompt so it only advertises tools the
+            # conversation will actually have.
+            if _tools_unset(chat_config.tools):
+                chat_config.tools = _default_conversation_tools()
+        # InvalidConfigError from the workspace gptme.toml, or an invalid TOOL_ALLOWLIST
+        except ValueError as exc:
+            shutil.rmtree(logdir, ignore_errors=True)
+            _invalidate_conversations_cache()
+            return flask.jsonify({"error": str(exc)}), 400
+
+        # Honor the TOOL_FORMAT env/config setting like the CLI does when the
+        # request leaves it unset; persisted below so steps use the same format.
+        if not chat_config.tool_format:
+            env_tool_format = get_config().get_env("TOOL_FORMAT")
+            if env_tool_format in get_args(ToolFormat):
+                chat_config.tool_format = cast("ToolFormat", env_tool_format)
+            elif env_tool_format:
+                logger.warning("Ignoring invalid TOOL_FORMAT=%r", env_tool_format)
+
+        # Effective tool format for prompt generation: explicit config > model default >
+        # markdown. Model default is NOT persisted — session_step.py resolves it at
+        # step time via `chat_config.tool_format or model_meta.default_tool_format`.
+        # The config PATCH rebuild below must use the same resolution, so keep this
+        # in the shared helper rather than inlining it here.
+        _prompt_tool_format = _resolve_prompt_tool_format(chat_config)
+
+        # A new conversation owns a new dedup set. Flask reuses request threads and
+        # does not reset this ContextVar, so a set bound by an earlier conversation
+        # would otherwise be mutated here and shared with this one (gptme#5982).
+        _loaded_agent_files_var.set(set())
+        msgs = list(
+            get_prompt(
+                tools=list(get_toolchain(chat_config.tools, strict=False)),
+                interactive=chat_config.interactive,
+                tool_format=_prompt_tool_format,
+                model=_effective_model(chat_config),
+                prompt=prompt,
+                workspace=chat_config.workspace,
+                agent_path=chat_config.agent,
+                initial_prompt=next(
+                    (
+                        content
+                        for role, content, _, _ in validated_msgs
+                        if role == "user"
+                    ),
+                    None,
+                ),
             )
-            if isinstance(validated_files, tuple):
-                shutil.rmtree(logdir, ignore_errors=True)
-                return validated_files
-            file_paths = validated_files
-        msgs.append(Message(role, content, timestamp=timestamp, files=file_paths))
+        )
 
-    log = LogManager.load(logdir=logdir, initial_msgs=msgs, create=True)
-    log.write()
+        # Inject output-format capability hint for webui mode
+        # gptme-webui renders ```html code blocks in a sandboxed iframe with
+        # Code/Preview tabs — inform the model so it can use HTML when it provides
+        # a richer experience for the reader.
+        # Set GPTME_SERVE_HTML_HINT=false to disable for non-webui API clients.
+        _append_webui_html_hint(msgs, prompt=prompt)
 
-    # Do not snapshot user/project MCP into the conversation config.toml:
-    # that copied global env/headers secrets onto disk (#5467). Config.mcp
-    # already merges those layers at runtime, so omitted chat.mcp follows
-    # rotations. Explicit request mcp is still persisted above.
+        resolved_prompt = _resolve_conversation_system_prompt(chat_config)
+        # Persist the resolved prompt back to chat_config so it survives server
+        # restarts that don't pass --default-profile (fixes Greptile P1 durability gap).
+        if resolved_prompt and not chat_config.system_prompt:
+            chat_config.system_prompt = resolved_prompt
+        _append_conversation_system_prompt(msgs, resolved_prompt)
 
-    # Save the chat config
-    chat_config.save()
+        for role, content, timestamp, files_raw in validated_msgs:
+            file_paths: list[FilePath] = []
+            if files_raw:
+                validated_files = _validate_message_file_references(
+                    files_raw, chat_config.workspace, logdir
+                )
+                if isinstance(validated_files, tuple):
+                    shutil.rmtree(logdir, ignore_errors=True)
+                    return validated_files
+                file_paths = validated_files
+            msgs.append(Message(role, content, timestamp=timestamp, files=file_paths))
+
+        # Do not snapshot user/project MCP into config.toml: it copied global
+        # secrets onto disk (#5467); Config.mcp merges them at runtime.
+        # The context manager releases the log's file lock when the block
+        # exits: on Windows an open ``.lock`` makes the cleanup rmtree below
+        # a silent no-op, and the leftover logdir turns every retry into 409.
+        with LogManager.load(logdir=logdir, initial_msgs=msgs, create=True) as new_log:
+            new_log.write()
+        chat_config.save()
+    except BaseException:
+        shutil.rmtree(logdir, ignore_errors=True)
+        # A concurrent list request can have cached the logdir between the
+        # write above and this cleanup; drop it so the failed id does not
+        # keep showing up as a conversation.
+        _invalidate_conversations_cache()
+        raise
 
     # Create a session for this conversation
     session = SessionManager.create_session(conversation_id)
@@ -2965,6 +3221,50 @@ def api_conversation_put(conversation_id: str):
     return flask.jsonify(
         {"status": "ok", "conversation_id": conversation_id, "session_id": session.id}
     )
+
+
+# The `client_id`s of the last messages saved, with the time each was saved at, so
+# that one sent again because its answer got lost or came late isn't saved twice.
+# Oldest first. A message since deleted or cut away no longer counts as saved. A
+# command leaves no message in the log, so its id has no time and always counts.
+_saved_client_ids: dict[tuple[str, str, str], datetime | None] = {}
+_saved_client_ids_lock = threading.Lock()
+
+
+def _remember_client_id(
+    conversation_id: str, client_id: str | None, branch: str, msg: Message | None
+) -> None:
+    if client_id is None:
+        return
+    with _saved_client_ids_lock:
+        _saved_client_ids[conversation_id, branch, client_id] = (
+            msg.timestamp if msg else None
+        )
+        if len(_saved_client_ids) > 1000:
+            del _saved_client_ids[next(iter(_saved_client_ids))]
+
+
+def _client_id_still_saved(
+    logdir: Path, conversation_id: str, client_id: str, branch: str
+) -> bool:
+    """Whether the message sent with this id is still in the conversation."""
+    key = (conversation_id, branch, client_id)
+    with _saved_client_ids_lock:
+        if key not in _saved_client_ids:
+            return False
+        saved_at = _saved_client_ids[key]
+    if saved_at is None:
+        return True
+    try:
+        log = LogManager.load(logdir, branch=branch)
+    except Exception:
+        # Let the normal path report what is wrong with the conversation.
+        return False
+    if any(m.timestamp == saved_at for m in log.log.messages):
+        return True
+    with _saved_client_ids_lock:
+        _saved_client_ids.pop(key, None)
+    return False
 
 
 @v2_api.route("/api/v2/conversations/<string:conversation_id>", methods=["POST"])
@@ -3024,6 +3324,21 @@ def api_conversation_post(conversation_id: str):
     if files_result is not None and (error := _too_many_attachments(len(files_result))):
         return error
 
+    client_id = req_json.get("client_id")
+    if not isinstance(client_id, str) or not 0 < len(client_id) <= 100:
+        client_id = None
+
+    def message_added(msg: Message, log: LogManager) -> MessageAddedEvent:
+        event: MessageAddedEvent = {
+            "type": "message_added",
+            "message": msg2dict(msg, log.workspace, log.logdir),
+        }
+        # Echoed, so a client recognizes its own message here even if the answer
+        # to this request gets lost.
+        if client_id is not None:
+            event["client_id"] = client_id
+        return event
+
     # Check conversation existence before branch to return accurate error messages.
     logdir = get_logs_dir() / conversation_id
     if not logdir.exists():
@@ -3032,13 +3347,23 @@ def api_conversation_post(conversation_id: str):
             404,
         )
 
-    with SessionManager.conversation_lock(conversation_id):
+    # Releases the log's lock on every return, or once a command has run. Kept
+    # longer, it would shut a terminal out of an idle conversation.
+    with (
+        contextlib.ExitStack() as log_lock,
+        SessionManager.conversation_lock(conversation_id),
+    ):
         # Another serialized DELETE may have removed it while we waited.
         if not logdir.exists():
             return (
                 flask.jsonify({"error": f"Conversation not found: {conversation_id}"}),
                 404,
             )
+
+        if client_id and _client_id_still_saved(
+            logdir, conversation_id, client_id, branch
+        ):
+            return flask.jsonify({"status": "ok"})
 
         # Current-epoch tools only: the WebUI posts the next message before
         # /step, so a tool revoked by /interrupt must not block it.
@@ -3055,7 +3380,7 @@ def api_conversation_post(conversation_id: str):
             )
 
         try:
-            log = LogManager.load(logdir, branch=branch)
+            log = log_lock.enter_context(LogManager.load(logdir, branch=branch))
         except FileNotFoundError:
             return (
                 flask.jsonify({"error": f"Branch not found: {branch}"}),
@@ -3066,18 +3391,25 @@ def api_conversation_post(conversation_id: str):
             # replace it, so refuse and leave it untouched.
             return flask.jsonify({"error": str(exc)}), 409
 
-        try:
-            init_tools(tool_allowlist)
-        except ValueError as exc:
-            return flask.jsonify({"error": str(exc)}), 400
-        except Exception as exc:
-            return flask.jsonify({"error": f"Failed to load tool: {exc}"}), 400
+        # A reused request thread still holds the tools of the conversation it
+        # served last; init_tools only appends, so start from an empty list.
+        clear_tools()
+        if tool_allowlist is not None:
+            try:
+                # A list sent with the request is never a saved one.
+                init_tools(
+                    SessionManager.clamp_to_server_tools(tool_allowlist), saved_tools=()
+                )
+            except ValueError as exc:
+                return flask.jsonify({"error": str(exc)}), 400
+            except Exception as exc:
+                return flask.jsonify({"error": f"Failed to load tool: {exc}"}), 400
 
         # Validate and convert file paths from JSON strings to Path objects
         file_paths: list[FilePath] = []
         if files_result is not None:
             validated_files = _validate_message_file_references(
-                files_result, log.workspace
+                files_result, log.workspace, log.logdir
             )
             if isinstance(validated_files, tuple):
                 return validated_files
@@ -3097,15 +3429,27 @@ def api_conversation_post(conversation_id: str):
                 return flask.jsonify(
                     {"error": f"Command /{cmd_name} is not available in server mode"}
                 ), 400
+            # Steps would not load it, but the prompt would offer it to the model.
+            args = [part for part in parts[1:] if part != "--all"]
+            if cmd_name == "tools" and args[:1] == ["load"]:
+                _, forbidden = _resolve_requested_tools(args[1:2])
+                if forbidden:
+                    return flask.jsonify(
+                        {
+                            "error": "Tool not permitted by the server --tools allowlist: "
+                            + forbidden[0]
+                        }
+                    ), 403
 
             # Reserve the conversation before releasing the lock. Command execution
             # may call an LLM or tools, so keeping the lock held would block rather
             # than promptly reject concurrent mutations and /step requests.
             SessionManager.start_command(conversation_id)
+            command_log_lock = log_lock.pop_all()
         else:
             # A steering message the previous turn never reached was sent
             # before this one, so it goes into the log first.
-            for steered in drain_steer_prompts(logdir, branch=log.current_branch):
+            def _append_steered(steered: Message) -> None:
                 steered = log.append(steered)
                 SessionManager.add_event(
                     conversation_id,
@@ -3114,15 +3458,15 @@ def api_conversation_post(conversation_id: str):
                         "message": msg2dict(steered, log.workspace, log.logdir),
                     },
                 )
+
+            append_steer_prompts(logdir, _append_steered, branch=log.current_branch)
             msg = log.append(msg)
+            _remember_client_id(conversation_id, client_id, branch, msg)
 
             # Notify all sessions that a new message was added
             SessionManager.add_event(
                 conversation_id,
-                {
-                    "type": "message_added",
-                    "message": msg2dict(msg, log.workspace, log.logdir),
-                },
+                message_added(msg, log),
             )
 
             # Partial cache update: only refresh this conversation's entry so the
@@ -3135,11 +3479,19 @@ def api_conversation_post(conversation_id: str):
     from ..lessons.skill_commands import is_skill_command  # fmt: skip
     from ..util.cost_tracker import CostTracker, session_id_for_logdir  # fmt: skip
 
-    CostTracker.ensure_session(session_id_for_logdir(log.logdir))
-
     responses: list[Message] = []
     try:
+        CostTracker.ensure_session(session_id_for_logdir(log.logdir))
+        if tool_allowlist is None:
+            # A plain message needs no tools, a command its conversation's own, as
+            # a step does: this thread can still have those of another conversation.
+            chat_config = _load_execution_config(logdir)
+            if isinstance(chat_config, tuple):
+                return chat_config
+            if error := _init_request_tools(chat_config):
+                return error
         msg = log.append(msg)
+        _remember_client_id(conversation_id, client_id, branch, None)
         _len_after_cmd_append = len(log.log.messages)
 
         def _emit(m: Message) -> None:
@@ -3164,10 +3516,7 @@ def api_conversation_post(conversation_id: str):
         if not _is_skill:
             SessionManager.add_event(
                 conversation_id,
-                {
-                    "type": "message_added",
-                    "message": msg2dict(msg, log.workspace, log.logdir),
-                },
+                message_added(msg, log),
             )
 
         try:
@@ -3178,10 +3527,7 @@ def api_conversation_post(conversation_id: str):
             if _is_skill and len(log.log.messages) >= _len_after_cmd_append:
                 SessionManager.add_event(
                     conversation_id,
-                    {
-                        "type": "message_added",
-                        "message": msg2dict(msg, log.workspace, log.logdir),
-                    },
+                    message_added(msg, log),
                 )
             # Skill commands (and any other handler using queue_prompt) write
             # a follow-up user prompt to the durable queue instead of yielding.
@@ -3208,10 +3554,27 @@ def api_conversation_post(conversation_id: str):
                     "message": msg2dict(error_msg, log.workspace, log.logdir),
                 },
             )
+        from ..chat import _should_prompt_for_input  # fmt: skip
+
         return flask.jsonify(
-            {"status": "ok", "command": True, "responses": len(responses)}
+            {
+                "status": "ok",
+                "command": True,
+                "responses": len(responses),
+                # Clients call /step only if the command left something for the
+                # model to answer. The terminal's decision is not enough alone:
+                # /commit and /pre-commit remove their own line, so their work
+                # may be in a log with no user message left.
+                "awaiting_reply": not _should_prompt_for_input(log.log)
+                or bool(
+                    responses
+                    and responses[-1].role == "system"
+                    and not (responses[-1].metadata or {}).get("command_output")
+                ),
+            }
         )
     finally:
+        command_log_lock.close()
         SessionManager.finish_command(conversation_id)
 
 
@@ -3325,9 +3688,15 @@ def api_conversation_edit_message(conversation_id: str, index: int):
         # Content/file changes are only allowed on user messages.
         # Truncation (without content change) is allowed on any message.
         content_changed = content is not None and content != msgs[index].content
-        files_changed = (
-            files is not None and [str(f) for f in msgs[index].files] != files
-        )
+        # Compare and re-resolve in the form GET serves (workspace/logdir
+        # relative), not the stored absolute paths: a webui that resends the
+        # list unchanged must neither count as a change nor repoint a file.
+        existing_rel = [
+            _abs_to_rel_workspace(f, manager.workspace, manager.logdir)
+            for f in msgs[index].files
+        ]
+        existing_files = dict(zip(existing_rel, msgs[index].files))
+        files_changed = files is not None and existing_rel != files
         # Bound the references this request asks the server to resolve. A
         # message written before the limit existed (or under a higher one)
         # keeps its allowance, so editing its text does not force the client to
@@ -3354,7 +3723,7 @@ def api_conversation_edit_message(conversation_id: str, index: int):
                 replacements["content"] = content
             if files_changed and files is not None:
                 validated_files = _validate_message_file_references(
-                    files, manager.workspace
+                    files, manager.workspace, manager.logdir, keep=existing_files
                 )
                 if isinstance(validated_files, tuple):
                     return validated_files
@@ -3697,8 +4066,7 @@ def api_conversation_fork(conversation_id: str):
                 400,
             )
 
-        # Validate before copying attachments or publishing the destination log.
-        # A recovered config contains defaults that must not become fork settings.
+        # Validate before copying: a recovered config's defaults must not fork.
         source_config = ChatConfig.from_logdir(manager.logdir, create_workspace=False)
         if source_config._degraded or source_config._logdir is None:
             return flask.jsonify(
@@ -3707,23 +4075,23 @@ def api_conversation_fork(conversation_id: str):
 
         new_conversation_id = _generate_fork_conversation_id()
         new_logdir = get_logs_dir() / new_conversation_id
-
-        forked_messages = _copy_messages_for_fork(
-            source_messages[: after_message + 1], manager.logdir, new_logdir
-        )
-        fork_manager = LogManager.load(
-            logdir=new_logdir, initial_msgs=forked_messages, create=True, lock=False
-        )
-        fork_manager.write()
-
-        fork_name = f"Fork of {manager.name} @ msg {after_message + 1}"
-        # A fork is a new conversation: it asks again until granted there.
-        replace(
-            source_config,
-            _logdir=new_logdir,
-            name=fork_name,
-            approval_policy=None,
-        ).save()
+        try:  # A failure after creation must not leave a listed, config-less fork.
+            msgs = source_messages[: after_message + 1]
+            forked = _copy_messages_for_fork(msgs, manager.logdir, new_logdir)
+            LogManager.load(
+                logdir=new_logdir, initial_msgs=forked, create=True, lock=False
+            ).write()
+            # A fork is a new conversation: it asks again until granted there.
+            fork_name = f"Fork of {manager.name} @ msg {after_message + 1}"
+            replace(
+                source_config, _logdir=new_logdir, name=fork_name, approval_policy=None
+            ).save()
+        except BaseException:
+            shutil.rmtree(new_logdir, ignore_errors=True)
+            # A cold-cache listing may have scanned the half-made fork; drop
+            # it so that it cannot publish a phantom entry.
+            _invalidate_conversations_cache()
+            raise
 
         session = SessionManager.create_session(new_conversation_id)
         _invalidate_conversations_cache()
@@ -3823,19 +4191,22 @@ def api_conversation_delete(conversation_id: str):
         cost_session_id = session_id_for_logdir(logdir)
         _leave_dir_before_delete(logdir)
         try:
-            shutil.rmtree(logdir)
+            conversations_module.remove_conversation_dir(logdir)
         except OSError as e:
             logger.error(f"Error deleting conversation {conversation_id}: {e}")
             return flask.jsonify({"error": f"Could not delete conversation: {e}"}), 500
         clear_approval_policy(conversation_id)
+        clear_pending_approvals(conversation_id)
+        discard_stranded_steers(logdir)
 
         # Evict before releasing the lock. If this runs after the lock
         # drops, a recreate of the same id can bind a new window that this
-        # delayed end_session then deletes.
+        # delayed end_session then deletes. Session removal looks sessions up
+        # by id at call time, so it would also take the recreated session.
+        # Lock order is conversation_lock then step_lock, as elsewhere.
         SessionManager.clear_pending_continuations(conversation_id)
         CostTracker.end_session(cost_session_id)
-
-    SessionManager.remove_all_sessions_for_conversation(conversation_id)
+        SessionManager.remove_all_sessions_for_conversation(conversation_id)
 
     _invalidate_conversations_cache()
     return flask.jsonify({"status": "ok"})
@@ -4105,6 +4476,10 @@ def _get_provider_health_response(force: bool) -> dict[str, object]:
             force = False
 
     try:
+        if force:
+            from ..llm.llm_openai import forget_catalog_failure  # fmt: skip
+
+            forget_catalog_failure()  # the user asked to try again now
         available = list_available_providers()
         provider_names = [str(p) for p, _ in available]
         response: dict[str, object] = {
@@ -4262,6 +4637,21 @@ def api_conversation_config(conversation_id: str):
     )
 
 
+# Chat fields a config PATCH applies whenever the key is present, including an
+# explicit null or the default value.
+_PATCH_RESETTABLE_CHAT_FIELDS = frozenset(
+    {
+        "temperature",
+        "top_p",
+        "max_tokens",
+        "tool_format",
+        "stream",
+        "interactive",
+        "watch_autowake",
+    }
+)
+
+
 @v2_api.route(
     "/api/v2/conversations/<string:conversation_id>/config", methods=["PATCH"]
 )
@@ -4319,6 +4709,17 @@ def api_conversation_config_patch(conversation_id: str):
         if isinstance(chat_patch.get("model"), str):
             # Save the same trimmed value that is validated under the lock.
             chat_patch["model"] = patch_model = chat_patch["model"].strip()
+        # The workspace guard must run before any side effects: containment
+        # alone passes for an over-long component nested inside the logdir,
+        # and persisting one breaks prompt building on every later request.
+        if chat_patch.get("workspace") is not None and not isinstance(
+            chat_patch["workspace"], str
+        ):
+            return flask.jsonify({"error": "chat.workspace must be a string path"}), 400
+        if (
+            workspace_error := _validate_chat_workspace(chat_patch.get("workspace"))
+        ) is not None:
+            return flask.jsonify({"error": workspace_error}), 400
 
     normalized_tools, forbidden = _resolve_requested_tools(tool_allowlist)
     if forbidden:
@@ -4407,7 +4808,11 @@ def api_conversation_config_patch(conversation_id: str):
         # init_tools mutates process-wide state; must run AFTER guards, not before.
         if tool_allowlist is not None:
             try:
-                init_tools(tool_allowlist)
+                # A settings form echoes the saved list back.
+                init_tools(
+                    SessionManager.clamp_to_server_tools(tool_allowlist),
+                    saved_tools=existing_config._saved_tools,
+                )
             except ValueError as exc:
                 return flask.jsonify({"error": str(exc)}), 400
             except Exception as exc:
@@ -4420,6 +4825,16 @@ def api_conversation_config_patch(conversation_id: str):
         # `elif _logdir and (_logdir / "workspace").exists()` branch).
         workspace_in_patch = isinstance(chat_patch, dict) and "workspace" in chat_patch
         agent_in_patch = isinstance(chat_patch, dict) and "agent" in chat_patch
+        # load_or_create treats None or a default value as "not supplied", so a
+        # settings form clearing a field (null = model default) or re-enabling
+        # streaming would be dropped with a 200 (gptme/gptme#6173). Fields
+        # whose null has its own meaning (tools, reasoning_effort) stay out.
+        reset_fields = (
+            _PATCH_RESETTABLE_CHAT_FIELDS & chat_patch.keys()
+            if isinstance(chat_patch, dict)
+            else set()
+        )
+        env_in_patch = "env" in req_json
 
         try:
             _restore_conversation_mcp_secrets(
@@ -4429,8 +4844,9 @@ def api_conversation_config_patch(conversation_id: str):
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
 
-        # Read-only in responses; a client may echo it back with the config.
+        # Read-only in responses; a client may echo them back with the config.
         req_json.pop("inherited_mcp", None)
+        req_json.pop("workspace_path", None)
 
         # Create and set config
         req_json["_logdir"] = logdir  # Pass logdir for "@log" workspace resolution
@@ -4478,6 +4894,13 @@ def api_conversation_config_patch(conversation_id: str):
 
         try:
             chat_config = ChatConfig.load_or_create(logdir, request_config)
+            if reset_fields:
+                chat_config = replace(
+                    chat_config,
+                    **{f: getattr(request_config, f) for f in reset_fields},
+                )
+            if env_in_patch:
+                chat_config = replace(chat_config, env=request_config.env)
             effective_model = _effective_model_for_effort_validation(chat_config)
             # Keep a saved model/effort pair as is when neither changes: its
             # model may no longer be known, and that must not block other edits.
@@ -4501,15 +4924,35 @@ def api_conversation_config_patch(conversation_id: str):
                 validate_reasoning_effort(
                     get_model(effective_model), chat_config.reasoning_effort
                 )
-            chat_config.save()
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
-        config = Config.from_workspace(workspace=chat_config.workspace)
+        try:
+            config = Config.from_workspace(workspace=chat_config.workspace)
+        except ValueError as exc:
+            return flask.jsonify({"error": str(exc)}), 400
         config.chat = chat_config
         set_config(config)
 
-        # Initialize tools in this thread
-        init_tools(chat_config.tools)
+        # Initialize tools in this thread before saving: a saved tool that
+        # cannot load (the patch left `tools` alone) refuses the request
+        # without changing it. Sending valid `tools` repairs the conversation.
+        clear_tools()
+        try:
+            if SessionManager.restricts_tools():
+                init_tools(
+                    SessionManager.clamp_to_server_tools(chat_config.tools),
+                    saved_tools=chat_config._saved_tools,
+                )
+            else:
+                init_tools(chat_config.tools)
+        except ValueError as exc:
+            return flask.jsonify({"error": str(exc)}), 400
+        except Exception as exc:
+            return flask.jsonify({"error": f"Failed to load tool: {exc}"}), 400
+        try:
+            chat_config.save()
+        except ValueError as exc:
+            return flask.jsonify({"error": str(exc)}), 400
 
         tools = get_tools()
 
@@ -4556,12 +4999,16 @@ def api_conversation_config_patch(conversation_id: str):
                 )
                 if supplied and new is not None and new == requested and new != old
             )
+            # The thread may still carry another conversation's dedup set, and
+            # get_prompt reuses a bound one. Start from None so it allocates
+            # this conversation's own.
+            _loaded_agent_files_var.set(None)
             new_system_msgs = list(
                 get_prompt(
                     tools=tools,
                     tool_format=_resolve_prompt_tool_format(chat_config),
                     interactive=chat_config.interactive,
-                    model=chat_config.model,
+                    model=_effective_model(chat_config),
                     workspace=chat_config.workspace,
                     agent_path=chat_config.agent,
                     previous_messages=manager.log.messages,
@@ -4579,14 +5026,26 @@ def api_conversation_config_patch(conversation_id: str):
         manager.write()
 
         _invalidate_conversations_cache()
-        return flask.jsonify(
-            {
-                "status": "ok",
-                "message": "Chat config updated",
-                "config": _conversation_config_response(chat_config, conversation_id),
-                "tools": [t.name for t in tools],
-            }
-        )
+        response_payload = {
+            "status": "ok",
+            "message": "Chat config updated",
+            "config": _conversation_config_response(chat_config, conversation_id),
+            "tools": [t.name for t in tools],
+        }
+
+    # Re-enabling watch_autowake or setting a model on an idle conversation
+    # should deliver events that were deferred under the previous config.
+    if chat_config.watch_autowake is not False:
+        try:
+            SessionManager.retry_deferred_watch_wakes(conversation_id)
+        except Exception:
+            logger.warning(
+                "Could not retry deferred watch wakes after config update for %s",
+                conversation_id,
+                exc_info=True,
+            )
+
+    return flask.jsonify(response_payload)
 
 
 @v2_api.route(
@@ -4649,7 +5108,8 @@ def api_conversation_agent_avatar(conversation_id: str):
 
     # Validate the path is within agent workspace (security) - do this BEFORE existence check
     try:
-        full_path.resolve().relative_to(chat_config.agent.resolve())
+        resolved = full_path.resolve()
+        resolved.relative_to(chat_config.agent.resolve())
     except ValueError:
         return flask.jsonify({"error": "Invalid avatar path"}), 400
 
@@ -4659,10 +5119,28 @@ def api_conversation_agent_avatar(conversation_id: str):
     if not full_path.exists():
         return flask.jsonify({"error": "Avatar file not found"}), 404
 
-    if not _is_valid_image_content(full_path):
+    # Open once without following symlinks, then validate that handle: the
+    # agent can swap the file after the containment check, and Pillow opening
+    # the path by name would follow the new symlink (and block on a FIFO).
+    try:
+        fobj = _open_beneath(chat_config.agent, resolved)
+        if fobj is None:  # platform without dir_fd/O_NOFOLLOW
+            fobj = open(full_path, "rb")
+    except FileNotFoundError:  # swapped or removed since the checks above
+        return flask.jsonify({"error": "Avatar file not found"}), 404
+    except OSError:  # e.g. EACCES on the avatar or its parent directory
+        logger.warning("Could not open avatar %s", full_path, exc_info=True)
         return flask.jsonify({"error": "Avatar must be a valid image file"}), 400
+    if not _is_valid_image_content(full_path, fobj):
+        fobj.close()
+        return flask.jsonify({"error": "Avatar must be a valid image file"}), 400
+    fobj.seek(0)
 
-    return flask.send_file(full_path)
+    # Serve the handle that was validated, not a fresh open by name: a rename
+    # between validation and the reopen could swap in a non-image file. Name
+    # the response from the requested path so the MIME type matches the
+    # extension that passed the allow-list, not the symlink target's name.
+    return _send_raw(resolved, fobj=fobj, download_name=full_path.name)
 
 
 def _serve_agent_avatar(agent_path_str: str):
@@ -4685,7 +5163,8 @@ def _serve_agent_avatar(agent_path_str: str):
     # Otherwise, serve the file from agent workspace
     full_path = agent_path / avatar
     try:
-        full_path.resolve().relative_to(agent_path.resolve())
+        resolved = full_path.resolve()
+        resolved.relative_to(agent_path.resolve())
     except ValueError:
         return flask.jsonify({"error": "Invalid avatar path"}), 400
 
@@ -4695,10 +5174,23 @@ def _serve_agent_avatar(agent_path_str: str):
     if not full_path.exists():
         return flask.jsonify({"error": "Avatar file not found"}), 404
 
-    if not _is_valid_image_content(full_path):
+    # Validate the handle we will serve, not a fresh open by name.
+    try:
+        fobj = _open_beneath(agent_path, resolved)
+        if fobj is None:  # platform without dir_fd/O_NOFOLLOW
+            fobj = open(full_path, "rb")
+    except FileNotFoundError:  # swapped or removed since the checks above
+        return flask.jsonify({"error": "Avatar file not found"}), 404
+    except OSError:  # e.g. EACCES on the avatar or its parent directory
+        logger.warning("Could not open avatar %s", full_path, exc_info=True)
         return flask.jsonify({"error": "Avatar must be a valid image file"}), 400
+    if not _is_valid_image_content(full_path, fobj):
+        fobj.close()
+        return flask.jsonify({"error": "Avatar must be a valid image file"}), 400
+    fobj.seek(0)
 
-    return flask.send_file(full_path)
+    # Serve the validated handle (see api_conversation_agent_avatar).
+    return _send_raw(resolved, fobj=fobj, download_name=full_path.name)
 
 
 @v2_api.route("/api/v2/agents", methods=["GET"])
@@ -4792,9 +5284,8 @@ def api_user():
         "The key is checked against the provider before it is written, so an "
         "invalid key is rejected with 422 rather than saved; "
         "provider connectivity failures save the key with a 200 and a warning field. "
-        "Intended for first-run onboarding flows; callers should restart the "
-        "server after a successful write if they need the running process to "
-        "pick the key up immediately."
+        "The key, and the model if one is given, apply to the running server; "
+        "restart_required says when that did not work."
     ),
     request_body=UserApiKeySaveRequest,
     responses={
@@ -4874,20 +5365,45 @@ def api_user_api_key():
     # os.environ takes priority over the config file in Config.get_env(), so the next
     # LLM call will use the new key.
     os.environ[env_var] = trimmed_api_key
+    if os.environ.get(f"GPTME_{env_var}"):  # wins over the bare name
+        os.environ[f"GPTME_{env_var}"] = trimmed_api_key
     if trimmed_model is not None:
         os.environ["MODEL"] = trimmed_model
+
+    try:
+        rebuild_client(cast(Provider, provider))
+        applied = True
+    except Exception:
+        logger.warning("Could not apply the new %s key", provider, exc_info=True)
+        applied = False
+
+    # The default model is captured at startup, and a server started without a key
+    # has none: it would keep answering provider_configured=false until a restart.
+    # Persist it as [models].default, which outranks [env].MODEL: otherwise an older
+    # default there would come back with the next start.
+    if trimmed_model is not None:
+        applied = not _persist_default_model(trimmed_model) and applied
+    elif get_default_model() is None:
+        configured = get_config().user.models.default
+        if configured and configured.startswith(f"{provider}/"):
+            applied = _apply_default_model(configured) and applied
+        elif recommended := RECOMMENDED_MODELS.get(cast(Provider, provider)):
+            model = f"{provider}/{recommended}"
+            applied = not _persist_default_model(model) and applied
 
     response: dict = {
         "status": "ok",
         "provider": provider,
         "env_var": env_var,
-        "restart_required": False,
+        "restart_required": not applied,
     }
     if key_warning:
         response["warning"] = key_warning
 
     logger.info(
-        "Saved %s to user config via /api/v2/user/api-key (applied live)", env_var
+        "Saved %s to user config via /api/v2/user/api-key (%s)",
+        env_var,
+        "applied live" if applied else "restart required",
     )
     return flask.jsonify(response)
 
@@ -5904,17 +6420,21 @@ def api_audio_transcriptions():
     if audio_file is None or not audio_file.filename:
         return flask.jsonify({"error": "No audio file provided"}), 400
 
-    audio_bytes = audio_file.read()
-    if not audio_bytes:
+    # Check the size on the spooled stream before reading: an oversize part
+    # must be rejected without loading it (the request cap is 256 MiB).
+    audio_size = uploaded_file_size(audio_file)
+    if not audio_size:
         return flask.jsonify({"error": "Audio file is empty"}), 400
-    if len(audio_bytes) > _MAX_TRANSCRIPTION_AUDIO_BYTES:
-        size_mb = len(audio_bytes) / 1024 / 1024
+    if audio_size > _MAX_TRANSCRIPTION_AUDIO_BYTES:
+        size_mb = audio_size / 1024 / 1024
         return (
             flask.jsonify(
                 {"error": (f"Audio file exceeds 25MB limit ({size_mb:.1f}MB)")}
             ),
             413,
         )
+
+    audio_bytes = audio_file.read()
 
     requested_format = request.form.get("format")
     audio_format = (requested_format or "").strip().lower() or _guess_audio_format(
@@ -6038,15 +6558,56 @@ _CONVERSATIONS_CACHE_TTL = (
 _conversations_cache: list[ConversationMeta] | None = None
 _conversations_cache_logs_dir: Path | None = None
 _conversations_cache_time: float = 0.0
-# False when the cached list was capped (legacy bare-list fill stops at 1000),
-# so cursor pagination must not treat it as the full list.
+# False when there is no cached list, or not of all conversations.
 _conversations_cache_complete: bool = False
 # Guards the cache fields above so readers never see a torn (list, flag) pair
 # and in-place updates never write back over a newer fill.
 _conversations_cache_lock = threading.Lock()
-# Bumped by every invalidation and in-place update. A fill stores its scan only
-# if no save happened since the scan began, so it cannot publish stale entries.
-_conversations_cache_generation: int = 0
+# The list while it is only partly read, for requests that need its newest part.
+# Replaced by ``_conversations_cache`` once complete. Guarded by the same lock.
+# An invalidation drops it, and so does a save it has no entry for: only the
+# current listing is published, so a scan older than a save never is.
+_conversations_listing: ConversationListing | None = None
+
+
+def _live_listing(logs_dir: Path) -> ConversationListing | None:
+    """The partly read list if it can still be used. Call with the lock held."""
+    listing = _conversations_listing
+    if (
+        listing is not None
+        and listing.logs_dir == logs_dir
+        and (time.monotonic() - listing.started) < _CONVERSATIONS_CACHE_TTL
+    ):
+        return listing
+    return None
+
+
+def _all_missing(_: list[ConversationMeta]) -> int:
+    """For ``_cached_conversations``: read the list to its end."""
+    return sys.maxsize
+
+
+def _finish_listing_for_metrics() -> None:
+    """Read a partly read list to its end in the background.
+
+    The gauges count all conversations and messages, which no page request
+    needs. Reading them is left to those who look at the metrics.
+    """
+    # One that is out of date counts too: it is then listed again. Scrapes may
+    # be further apart than a listing lives.
+    listing = _conversations_listing
+    if listing is None or not listing.claim_finish():
+        return
+
+    def finish() -> None:
+        try:
+            _cached_conversations(_all_missing)
+        except Exception:
+            logger.warning("Could not count conversations for metrics", exc_info=True)
+        finally:
+            listing.release_finish()  # the next scrape tries again
+
+    threading.Thread(target=finish, daemon=True).start()
 
 
 def _search_source(logs_dir: Path, *, detail: bool) -> Iterable[ConversationMeta]:
@@ -6071,6 +6632,12 @@ def _search_source(logs_dir: Path, *, detail: bool) -> Iterable[ConversationMeta
             and (time.monotonic() - cached_time) < _CONVERSATIONS_CACHE_TTL
         ):
             return cached
+        with _conversations_cache_lock:
+            listing = _live_listing(logs_dir)
+        if listing is not None:
+            # A page of the list was read before: read the rest once, so that
+            # the next letters of the search are answered from the cache.
+            return _cached_conversations(_all_missing)
     return get_user_conversations(detail=detail)
 
 
@@ -6081,9 +6648,9 @@ def _invalidate_conversations_cache() -> None:
         _conversations_cache_logs_dir, \
         _conversations_cache_time, \
         _conversations_cache_complete, \
-        _conversations_cache_generation
+        _conversations_listing
     with _conversations_cache_lock:
-        _conversations_cache_generation += 1
+        _conversations_listing = None
         _conversations_cache = None
         _conversations_cache_complete = False
         _conversations_cache_logs_dir = None
@@ -6102,10 +6669,22 @@ def _update_conversation_in_cache(conv_id: str) -> None:
     - The cache is already stale (TTL expired) — next GET will rebuild anyway.
     - The conversation no longer exists on disk (e.g., concurrent deletion).
     """
-    global _conversations_cache, _conversations_cache_generation
+    global _conversations_cache, _conversations_listing
     # A fill that scanned before this save must not publish its list.
     with _conversations_cache_lock:
-        _conversations_cache_generation += 1
+        listing = _conversations_listing
+    if listing is not None:
+        old = next((c for c in listing.snapshot()[0] if c.id == conv_id), None)
+        new = old and get_conversation_meta_direct(
+            conv_id, detail=False, logs_dir=listing.logs_dir
+        )
+        # Not read yet, or gone: the files have to be listed again.
+        # Under the lock that publishes a complete listing: it is published with
+        # the new entry, or before this, and then the cache is updated below.
+        with _conversations_cache_lock:
+            replaced = bool(old and new and listing.replace(old, new))
+            if not replaced and _conversations_listing is listing:
+                _conversations_listing = None
     # Snapshot once to avoid TOCTOU: a concurrent _invalidate_conversations_cache()
     # can set the global to None between our is-None guard and the any()/comprehension
     # reads, which would raise TypeError on iteration.
@@ -6132,7 +6711,7 @@ def _update_conversation_in_cache(conv_id: str) -> None:
         # Another conversation's in-place update may have swapped the list but
         # keeps this entry by identity, so the refresh still lands there. A
         # fill that landed meanwhile holds fresh entries: it began its scan
-        # after the generation bump above, so it already has this save and
+        # after its listing was dealt with above, so it already has this save and
         # its complete flag wins. An invalidation leaves no list to update.
         current = _conversations_cache
         if current is not None and any(c is stale_entry for c in current):

@@ -131,7 +131,7 @@ def _load_grok_cli_tokens_with_key() -> tuple[str, SubscriptionAuth] | None:
         return None
 
     try:
-        data = json.loads(grok_path.read_text())
+        data = json.loads(grok_path.read_text(encoding="utf-8"))
 
         key = _find_grok_cli_key(data)
         entry = data.get(key) if key is not None else None
@@ -176,7 +176,7 @@ def _load_stored_tokens() -> SubscriptionAuth | None:
     """Load tokens stored by gptme (from a previous ``gptme auth grok-subscription``)."""
     try:
         token_path = _get_token_storage_path()
-        data = json.loads(token_path.read_text())
+        data = json.loads(token_path.read_text(encoding="utf-8"))
         return SubscriptionAuth(
             access_token=data["access_token"],
             refresh_token=data.get("refresh_token"),
@@ -228,12 +228,12 @@ def _update_grok_cli_tokens(
     lock_path = grok_path.parent / (grok_path.name + ".lock")
     tmp_path: Path | None = None
     try:
-        lock_fd = open(lock_path, "a")
+        lock_fd = open(lock_path, "a", encoding="utf-8")
         try:
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
             if not grok_path.exists():
                 return
-            data = json.loads(grok_path.read_text())
+            data = json.loads(grok_path.read_text(encoding="utf-8"))
             key = source_key if source_key is not None else _find_grok_cli_key(data)
             if key is None or key not in data:
                 return
@@ -386,6 +386,10 @@ def oauth_authenticate(
     should_open_browser = True
     if on_url_ready is not None:
         should_open_browser = on_url_ready(auth_url) is not False
+    else:
+        from ..util.headless import is_headless
+
+        should_open_browser = not is_headless()
 
     result: dict = {}
 
@@ -437,10 +441,23 @@ def oauth_authenticate(
 
         threading.Thread(target=_open, daemon=True).start()
     else:
-        logger.info(
-            "Headless host: skipping browser open for xAI authentication (url: %s)",
-            auth_url,
-        )
+        if on_url_ready is not None:
+            logger.info(
+                "Headless host: skipping browser open for xAI authentication (url: %s)",
+                auth_url,
+            )
+        else:
+            from ..util.headless import headless_oauth_hint
+
+            print(
+                f"\n🔐 Headless host — open this URL to authenticate:\n   {auth_url}",
+                flush=True,
+            )
+            print(f"   {headless_oauth_hint(OAUTH_CALLBACK_PORT)}", flush=True)
+            print(
+                f"   Waiting for authentication callback on port {OAUTH_CALLBACK_PORT}...",
+                flush=True,
+            )
 
     # Monotonic deadline + accepted-socket timeout: HTTPServer.timeout only
     # bounds accept(), not a stalled client on an already-accepted connection.

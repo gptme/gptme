@@ -127,7 +127,7 @@ def build() -> int:
         print(
             f"{name}.woff2: {len(raw):,} -> {len(out):,} B ({len(ICONS[name])} icons)"
         )
-    MANIFEST.write_text(json.dumps(manifest, indent=2) + "\n")
+    MANIFEST.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return 0
 
 
@@ -161,6 +161,12 @@ def split_selectors(sel: str) -> list[str]:
         buf.append(c)
     out.append("".join(buf).strip())
     return out
+
+
+def var_refs(value: str) -> set[str]:
+    """Custom-property names referenced by var() outside quoted strings."""
+    value = re.sub(r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'", "", value)
+    return set(re.findall(r"var\(--([\w-]+)", value))
 
 
 def reachable(html_dir: Path) -> dict[int, str]:
@@ -235,7 +241,8 @@ def reachable(html_dir: Path) -> dict[int, str]:
     used_vars = {"fa"}
     for _, sels, body in rules:
         if any(ok(s) for s in sels):
-            used_vars |= set(re.findall(r"content:\s*var\(--([\w-]+)", body))
+            for value in re.findall(r"(?:^|;)\s*content:\s*([^;]+)", body):
+                used_vars |= var_refs(value)
     while True:  # --pst-icon-admonition-note: var(--pst-icon-info-circle) and the like
         more = {
             r
@@ -272,7 +279,7 @@ def check(html_dir: Path) -> int:
     from fontTools.ttLib import TTFont
 
     errors = []
-    manifest = json.loads(MANIFEST.read_text())
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
     if manifest["pydata_sphinx_theme"] != pydata_sphinx_theme.__version__:
         errors.append(
             f"subsets were made from pydata-sphinx-theme {manifest['pydata_sphinx_theme']}, installed is {pydata_sphinx_theme.__version__}: re-run scripts/subset_docs_fonts.py"

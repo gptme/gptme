@@ -55,10 +55,16 @@ test('type scale is chrome 13px, body 15px, headings without boxed borders', asy
 }, testInfo) => {
   await loadSample(page, 'light');
 
-  const navTitle = page.getByText('Introduction to gptme').first();
+  // The open conversation's title also appears in the top bar, so scope to the sidebar row.
+  const navTitle = page.getByTestId('conversation-list').getByText('Introduction to gptme').first();
   const titleSize = px(await navTitle.evaluate((el) => getComputedStyle(el).fontSize));
   expect(titleSize).toBeGreaterThanOrEqual(12.5);
   expect(titleSize).toBeLessThan(14);
+
+  const barTitle = page.getByTestId('conversation-title-bar-name');
+  const barTitleSize = px(await barTitle.evaluate((el) => getComputedStyle(el).fontSize));
+  expect(barTitleSize).toBeGreaterThanOrEqual(12.5);
+  expect(barTitleSize).toBeLessThan(14);
 
   const paragraph = page.locator('[data-message-index="1"] .chat-message > p').first();
   const body = await paragraph.evaluate((el) => {

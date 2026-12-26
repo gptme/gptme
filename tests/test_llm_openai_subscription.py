@@ -12,8 +12,9 @@ import pytest
 import requests
 
 from gptme.hooks.server_confirm import current_conversation_id
-from gptme.llm import llm_openai_subscription
+from gptme.llm import llm_openai_subscription, mark_llm_reply_origin
 from gptme.llm.llm_openai_subscription import SubscriptionAuth
+from gptme.llm.recovery import is_transient_provider_error
 from gptme.message import Message
 from gptme.telemetry import clear_conversation_context, set_conversation_context
 from gptme.tools import get_tool, init_tools
@@ -363,7 +364,7 @@ def _backoff_delays(monkeypatch) -> list[float]:
     """Record stream-retry backoff delays instead of sleeping."""
     delays: list[float] = []
 
-    def _fake_backoff_wait(delay: float, generation: int | None = None) -> bool:
+    def _fake_backoff_wait(delay: float, *args) -> bool:
         delays.append(delay)
         return False
 
@@ -430,6 +431,39 @@ def test_stream_retries_idle_timeout_before_first_event(_backoff_delays):
 
     assert output == "Done."
     assert mock_post.call_count == 2
+
+
+def test_stream_retry_is_announced_and_stop_ends_it(monkeypatch):
+    """The server's Stop must not wait out the backoff and pay for a request."""
+    from gptme.llm import recovery
+
+    monkeypatch.delenv("GPTME_SUBSCRIPTION_STREAM_RETRIES", raising=False)
+    notices: list = []
+
+    def stopped() -> None:
+        if notices:
+            raise InterruptedError("stopped")
+
+    with (
+        patch("gptme.llm.llm_openai_subscription.get_auth", return_value=_make_auth()),
+        patch(
+            "gptme.llm.llm_openai_subscription._http_session.post",
+            return_value=_Non200Response(503, "unavailable"),
+        ) as mock_post,
+        recovery.recovery_notifications(notices.append, adapter_retries=True),
+        recovery.generation_gate(stopped),
+        pytest.raises(requests.HTTPError),
+    ):
+        list(
+            llm_openai_subscription.stream(
+                [Message(role="user", content="hello")], "gpt-5.6-sol"
+            )
+        )
+
+    assert mock_post.call_count == 1
+    [notice] = notices
+    assert (notice.attempt, notice.max_attempts) == (1, 4)
+    assert recovery.describe_failed_attempt(notice.error) == "Error code: 503"
 
 
 def test_stream_does_not_retry_after_first_event():
@@ -1453,3 +1487,234 @@ def test_stream_reuses_connection_across_completed_calls(
         "connection was not reused across completed calls — "
         f"distinct connections: {len(set(connections))}"
     )
+
+
+_USAGE_LIMIT_BODY = json.dumps(
+    {
+        "error": {
+            "type": "usage_limit_reached",
+            "message": "The usage limit has been reached",
+            "plan_type": "plus",
+            "resets_in_seconds": 7200,
+        }
+    }
+)
+
+
+class _CountingPost:
+    """Return a fresh response per POST and count the requests sent."""
+
+    def __init__(self, status_code: int, body: str) -> None:
+        self.status_code = status_code
+        self.body = body
+        self.calls = 0
+
+    def __call__(self, *_args, **_kwargs) -> _Non200Response:
+        self.calls += 1
+        return _Non200Response(self.status_code, self.body)
+
+
+def test_usage_limit_reached_is_not_retried(_backoff_delays):
+    """A plan usage cap resets in hours: one POST, no backoff (gptme/gptme#5907)."""
+    post = _CountingPost(429, _USAGE_LIMIT_BODY)
+
+    with (
+        patch("gptme.llm.llm_openai_subscription.get_auth", return_value=_make_auth()),
+        patch("gptme.llm.llm_openai_subscription._http_session.post", post),
+        pytest.raises(requests.HTTPError, match="usage_limit_reached") as ei,
+    ):
+        list(
+            llm_openai_subscription.stream(
+                [Message(role="user", content="hello")], "gpt-5.6-sol"
+            )
+        )
+
+    assert post.calls == 1
+    assert _backoff_delays == []
+    mark_llm_reply_origin(ei.value)
+    assert not is_transient_provider_error(ei.value)
+
+
+def test_plain_429_is_still_retried(_backoff_delays):
+    """An ordinary rate-limit 429 keeps its backoff and retries."""
+    post = _CountingPost(
+        429, json.dumps({"error": {"type": "rate_limit_exceeded", "message": "slow"}})
+    )
+
+    with (
+        patch("gptme.llm.llm_openai_subscription.get_auth", return_value=_make_auth()),
+        patch("gptme.llm.llm_openai_subscription._http_session.post", post),
+        pytest.raises(requests.HTTPError, match="Codex API error 429") as ei,
+    ):
+        list(
+            llm_openai_subscription.stream(
+                [Message(role="user", content="hello")], "gpt-5.6-sol"
+            )
+        )
+
+    assert post.calls > 1
+    assert _backoff_delays
+    mark_llm_reply_origin(ei.value)
+    assert is_transient_provider_error(ei.value)
+
+
+def _reset_callback_state(state: str) -> None:
+    handler = llm_openai_subscription._OAuthCallbackHandler
+    handler.authorization_code = None
+    handler.error = None
+    handler.expected_state = state
+
+
+def test_pasted_callback_url_rejects_wrong_state_then_accepts(capsys):
+    _reset_callback_state("good-state")
+    lines = iter(
+        [
+            "",
+            "http://localhost:1455/auth/callback?code=stale&state=old-state",
+            "http://localhost:1455/auth/callback?state=good-state",
+            "http://localhost:1455/auth/callback?code=the-code&state=good-state",
+        ]
+    )
+    llm_openai_subscription._read_pasted_callback(lambda: next(lines), "good-state")
+    handler = llm_openai_subscription._OAuthCallbackHandler
+    assert handler.authorization_code == "the-code"
+    assert handler.error is None
+    out = capsys.readouterr().out
+    assert "state mismatch" in out
+    assert "No authorization code" in out
+
+
+def test_malformed_paste_does_not_end_the_reader(capsys):
+    _reset_callback_state("s")
+    lines = iter(["http://[x", "http://localhost:1455/auth/callback?code=c&state=s"])
+    llm_openai_subscription._read_pasted_callback(lambda: next(lines), "s")
+    assert "state mismatch" in capsys.readouterr().out
+    assert llm_openai_subscription._OAuthCallbackHandler.authorization_code == "c"
+
+
+def test_pasted_callback_url_error_and_eof(capsys):
+    _reset_callback_state("s")
+    lines = iter(["http://localhost:1455/auth/callback?error=access_denied&state=s"])
+    llm_openai_subscription._read_pasted_callback(lambda: next(lines), "s")
+    assert llm_openai_subscription._OAuthCallbackHandler.error == "access_denied"
+
+    _reset_callback_state("s")
+
+    def eof() -> str:
+        raise EOFError
+
+    llm_openai_subscription._read_pasted_callback(eof, "s")
+    assert llm_openai_subscription._OAuthCallbackHandler.authorization_code is None
+    # Ctrl+D ends the pasting, not the login: say so.
+    assert "still waiting for the browser" in capsys.readouterr().out
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(10)
+def test_oauth_authenticate_accepts_pasted_callback_url(monkeypatch):
+    """--no-browser on a remote host: the pasted redirect URL completes the login."""
+    import queue
+    from urllib.parse import parse_qs, urlparse
+
+    # Bind the callback server to a free port so the test doesn't depend on 1455.
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        free_port = s.getsockname()[1]
+    monkeypatch.setattr(llm_openai_subscription, "OAUTH_CALLBACK_PORT", free_port)
+
+    pasted: queue.Queue[str] = queue.Queue()
+
+    def on_url_ready(url: str) -> bool:
+        state = parse_qs(urlparse(url).query)["state"][0]
+        pasted.put(
+            f"{llm_openai_subscription.OAUTH_REDIRECT_URI}?code=c0de&state={state}"
+        )
+        return False
+
+    token_resp = MagicMock(status_code=200)
+    token_resp.json.return_value = {"access_token": "a.eyJzdWIiOiJ1In0.s"}
+    with (
+        patch("gptme.llm.llm_openai_subscription.webbrowser.open") as browser,
+        patch(
+            "gptme.llm.llm_openai_subscription.requests.post", return_value=token_resp
+        ) as post,
+        patch("gptme.llm.llm_openai_subscription._save_tokens") as save,
+    ):
+        auth = llm_openai_subscription.oauth_authenticate(
+            timeout=5.0,
+            on_url_ready=on_url_ready,
+            read_callback_url=lambda: pasted.get(timeout=5),
+        )
+    browser.assert_not_called()
+    assert post.call_args.kwargs["data"]["code"] == "c0de"
+    assert (
+        post.call_args.kwargs["data"]["redirect_uri"]
+        == llm_openai_subscription.OAUTH_REDIRECT_URI
+    )
+    assert auth.account_id == "u"
+    save.assert_called_once()
+
+
+def test_paste_reader_is_gone_when_the_browser_callback_ends_the_login(monkeypatch):
+    """A reader left behind would take the answer to setup's next question."""
+    import threading
+    import time
+    from urllib.parse import parse_qs, urlparse
+    from urllib.request import urlopen
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        free_port = s.getsockname()[1]
+    monkeypatch.setattr(llm_openai_subscription, "OAUTH_CALLBACK_PORT", free_port)
+    reading = threading.Event()
+    in_read = []
+
+    def read_line() -> str:
+        in_read.append(True)
+        reading.set()
+        time.sleep(0.3)
+        in_read.pop()
+        return ""
+
+    def on_url_ready(url: str) -> bool:
+        state = parse_qs(urlparse(url).query)["state"][0]
+
+        def callback():
+            reading.wait(5)
+            urlopen(
+                f"http://localhost:{free_port}/auth/callback?code=c0de&state={state}",
+                timeout=5,
+            ).read()
+
+        threading.Thread(target=callback, daemon=True).start()
+        return False
+
+    token_resp = MagicMock(status_code=200)
+    token_resp.json.return_value = {"access_token": "a.eyJzdWIiOiJ1In0.s"}
+    with (
+        patch(
+            "gptme.llm.llm_openai_subscription.requests.post", return_value=token_resp
+        ),
+        patch("gptme.llm.llm_openai_subscription._save_tokens"),
+    ):
+        llm_openai_subscription.oauth_authenticate(
+            timeout=5.0, on_url_ready=on_url_ready, read_callback_url=read_line
+        )
+    assert not in_read
+
+
+def test_pasted_callback_reader_stops_when_login_ends_elsewhere():
+    """The paste thread must exit once the flow ends (callback, timeout, error)."""
+    _reset_callback_state("s")
+    stop = threading.Event()
+    calls = {"n": 0}
+
+    def idle() -> str:
+        calls["n"] += 1
+        if calls["n"] == 3:
+            stop.set()
+        return ""
+
+    llm_openai_subscription._read_pasted_callback(idle, "s", stop)
+    assert calls["n"] == 3
+    assert llm_openai_subscription._OAuthCallbackHandler.authorization_code is None

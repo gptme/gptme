@@ -13,7 +13,7 @@ from rich.logging import RichHandler
 
 from .cli.setup import ask_for_api_key
 from .commands import init_commands
-from .config import Config, get_config, resolve_model_source
+from .config import ChatConfig, Config, get_config, resolve_model_source
 from .hooks import init_hooks
 from .lessons.skill_commands import register_skill_commands
 from .llm import guess_provider_from_config, init_llm, is_custom_provider
@@ -33,6 +33,8 @@ from .message import is_output_json
 from .tools import ToolFormat, init_tools, set_tool_format
 from .util import console
 from .util.env_file import load_user_dotenv
+from .util.stdio import allow_unencodable_stdout
+from .util.terminal import set_env_hint
 
 logger = logging.getLogger(__name__)
 _init_done = False
@@ -154,6 +156,7 @@ def _register_core_compaction_hook() -> None:
 
 def _init_plugins():
     """Discover and initialize all plugins (folder-based + entry-point)."""
+    from .config._plugins_migration import warn_plugins_kept_out
     from .plugins import discover_all_plugins
     from .tools import (
         _get_available_tools_cache,
@@ -162,6 +165,7 @@ def _init_plugins():
     )
 
     config = get_config()
+    warn_plugins_kept_out(config)
     folder_paths, enabled = config.get_plugin_config()
     discover_all_plugins(folder_paths=folder_paths or None, enabled_plugins=enabled)
     # Refresh a pre-discovery snapshot without reconnecting MCP servers. Their
@@ -171,6 +175,10 @@ def _init_plugins():
         _set_available_tools_cache(
             [*get_available_tools(include_mcp=False), *(t for t in cached if t.is_mcp)]
         )
+
+
+class NoProviderError(ValueError):
+    """No model was requested and no provider is set up to pick one from."""
 
 
 def init_model(
@@ -194,10 +202,12 @@ def init_model(
             # over re-deriving the source from the config layers.
             config._model_source = (resolution[1], resolution[0])
 
+    detected = not model
     if not model:  # pragma: no cover
         # auto-detect depending on if OPENAI_API_KEY or ANTHROPIC_API_KEY is set
         model = guess_provider_from_config()
-        if not model and not is_output_json():
+        # Non-interactive runs raise NoProviderError below, which says more.
+        if not model and interactive and not is_output_json():
             console.print(
                 "[yellow]No provider configured, no provider available.[/yellow]"
             )
@@ -208,15 +218,15 @@ def init_model(
 
     # fail with actionable guidance
     if not model:
-        raise ValueError(
+        raise NoProviderError(
             "No provider configured, couldn't auto-detect model.\n\n"
             "Sign in with a subscription you already pay for:\n"
             "  gptme-auth openai-subscription    # ChatGPT Plus/Pro\n"
             "  gptme-auth grok-subscription      # SuperGrok (reuses grok CLI login)\n\n"
             "Or set an API key:\n"
-            "  export ANTHROPIC_API_KEY='sk-ant-...'\n"
-            "  export OPENAI_API_KEY='sk-...'\n"
-            "  export OPENROUTER_API_KEY='sk-or-...'\n\n"
+            f"  {set_env_hint('ANTHROPIC_API_KEY', 'sk-ant-...')}\n"
+            f"  {set_env_hint('OPENAI_API_KEY', 'sk-...')}\n"
+            f"  {set_env_hint('OPENROUTER_API_KEY', 'sk-or-...')}\n\n"
             "Or run interactively: gptme\n"
             "Or run the setup wizard: gptme-onboard\n\n"
             "Full guide: https://gptme.org/docs/getting-started.html"
@@ -333,6 +343,28 @@ def init_model(
     )
 
     set_default_model(model_meta)
+    if detected:
+        _save_detected_model(config, model_full)
+
+
+def _save_detected_model(config: Config, model: str) -> None:
+    """Keep a conversation on the model that was auto-detected for it.
+
+    Without this, a resume detects again: adding an API key for another provider
+    would send the existing conversation there (gptme/gptme#5182).
+    """
+    chat = config.chat
+    if chat is None or chat._logdir is None:
+        return
+    chat.model = model
+    try:
+        # Not chat.save(): the live config holds this run's modes, which
+        # setup_config_from_cli keeps out of a resumed conversation's file.
+        saved = ChatConfig.from_logdir(chat._logdir)
+        saved.model = model
+        saved.save()
+    except (OSError, ValueError) as e:
+        logger.warning("Could not save the model with the conversation: %s", e)
 
 
 def _record_selection_trace(
@@ -413,6 +445,10 @@ def _record_selection_trace(
     except ImportError as e:
         # Installed, but does not export lookup_model — a version mismatch.
         # A missing *name* raises plain ImportError, not ModuleNotFoundError.
+        log_warn_once(f"model_capability_registry import failed: {e}")
+    except Exception as e:
+        # Installed, but its import raises: the registry is optional, so warn
+        # and degrade instead of failing startup.
         log_warn_once(f"model_capability_registry import failed: {e}")
     else:
         try:
@@ -504,7 +540,17 @@ def _maybe_authenticate_gptme_interactively(
     return True
 
 
-class CompactRichHandler(RichHandler):
+class ReplyAwareRichHandler(RichHandler):
+    """RichHandler that never starts a record in the middle of a streamed reply line."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        from .util.terminal import end_reply_line
+
+        end_reply_line(self.console.file)
+        super().emit(record)
+
+
+class CompactRichHandler(ReplyAwareRichHandler):
     """RichHandler variant for user-facing CLIs.
 
     Hides the level label for INFO and below (WARNING/ERROR still shown)
@@ -554,8 +600,9 @@ def init_logging(verbose, *, stderr: bool = True, compact: bool = True):
     conversation output (verbose mode disables it to keep full detail).
     The server passes compact=False to keep conventional log output.
     """
+    allow_unencodable_stdout()
     compact = compact and not verbose
-    handler_cls = CompactRichHandler if compact else RichHandler
+    handler_cls = CompactRichHandler if compact else ReplyAwareRichHandler
     if not stderr:
         # Use the shared Rich Console (same instance rprint uses) so log
         # output is serialized with streaming assistant output through a

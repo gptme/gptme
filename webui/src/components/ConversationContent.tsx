@@ -4,14 +4,31 @@ import { measureElement, useVirtualizer } from '@tanstack/react-virtual';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { ChatMessage, isSystemErrorContent } from './ChatMessage';
+import { followingToolCallIdsKey } from '@/utils/nativeToolCalls';
 import { MergedUserMessage } from './MergedUserMessage';
 import { mergeUserRuns } from '@/utils/messageUtils';
 import { deriveTurnTicks, turnPreview, type TurnTick } from '@/utils/turnMinimap';
 import { ConversationMinimap } from './ConversationMinimap';
 import { ChatInput, type ChatOptions } from './ChatInput';
 import { CollapsedStepGroup } from './CollapsedStepGroup';
-import { ViewedImageThumbnails } from './ViewedImageThumbnails';
+import { TurnFileChangesRow } from './TurnFileChangesRow';
+import { isCommandMessage, turnBefore, useTurnFileChanges } from '@/hooks/useTurnFileChanges';
+import type { TurnFileChanges } from '@/utils/fileChangesApi';
+import { describeToolResult } from '@/utils/toolResultRows';
+import {
+  buildInlineToolFolds,
+  foldStandIn,
+  resolveToolFolds,
+  runsWatchedLive,
+  toggleToolFold,
+  type ToolFold,
+  type ToolFoldView,
+} from '@/utils/inlineToolFolds';
+import { ToolFoldRow } from './ToolFoldRow';
+import { ReplyImages, ViewedImageThumbnails } from './ViewedImageThumbnails';
 import { useConversation } from '@/hooks/useConversation';
+import { useStableActions } from '@/hooks/useStableActions';
+import { useReadingAnchor } from '@/hooks/useReadingAnchor';
 import { BranchIndicator } from './BranchIndicator';
 import { computeForkPoints } from '@/utils/branchUtils';
 import { buildStepRoles, groupMemberIndices, type StepRole } from '@/utils/stepGrouping';
@@ -19,6 +36,7 @@ import {
   openStepInPanel,
   selectedStep$,
   stepGroupMembers$,
+  stepGroupResponses$,
   retainStepGroupView,
   rightSidebarActiveTab$,
   rightSidebarVisible$,
@@ -28,7 +46,7 @@ import type { Message } from '@/types/conversation';
 import { InlineToolConfirmation } from './InlineToolConfirmation';
 import { InlineElicitation } from './InlineElicitation';
 import { MessageSearchBar } from './MessageSearchBar';
-import { InlineToolExecution, ToolCompletionBadge } from './InlineToolExecution';
+import { InlineToolExecution } from './InlineToolExecution';
 import { OpenConversationPathButton } from './OpenConversationPathButton';
 import { observable } from '@legendapp/state';
 import { Memo, use$, useObservable, useObserveEffect } from '@legendapp/state/react';
@@ -42,6 +60,8 @@ import { Button } from '@/components/ui/button';
 import { isDemoMode } from '@/utils/connectionConfig';
 import { isLikelyChromeCorsPna } from '@/utils/api';
 import { getClientForServer } from '@/stores/serverClients';
+import { useEmbeddedContext } from '@/contexts/EmbeddedContext';
+import { isDefaultLocalServerUrl } from '@/utils/localServer';
 
 interface Props {
   conversationId: string;
@@ -54,6 +74,8 @@ interface Props {
 // instead of handing shortcuts and tool approvals to the remaining split pane.
 let activePaneOwner: symbol | null = null;
 const mountedPanes = new Map<symbol, () => void>();
+// Shared empty fold-choice map for a log that has no stored choices yet.
+const NO_FOLD_CHOICES: ReadonlyMap<string, boolean> = new Map();
 
 export const ConversationContent: FC<Props> = ({ conversationId, serverId, isReadOnly }) => {
   const {
@@ -83,6 +105,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   const reconnectMaxAttempts = use$(() => conversation$?.reconnectMaxAttempts.get() ?? null);
   const reconnectRetryInMs = use$(() => conversation$?.reconnectRetryInMs.get() ?? null);
   const connectionError = use$(() => conversation$?.connectionError.get() ?? null);
+  const generationRetry = use$(() => conversation$?.generationRetry?.get() ?? null);
   const hasMoreBefore = use$(() => conversation$?.hasMoreBefore.get() ?? false);
   const elicitationSubmitting = use$(() => conversation$?.elicitationSubmitting.get() ?? false);
   // State to track when to auto-focus the input
@@ -93,6 +116,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   const paneOwnerRef = useRef<symbol>(Symbol('conversation-pane'));
 
   const { api, connectionConfig, connect, getClient } = useApi();
+  const { hideLocalConnectionHelp } = useEmbeddedContext();
   // When a conversation's server is removed from the registry, getClient(serverId) silently
   // falls back to the primary client. Detect this so the banner can report "server not found"
   // instead of showing the wrong server's connection status.
@@ -104,6 +128,11 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   const serverConnectionStatus = useConnectionStatus(serverClient);
   const [isRetryingConnection, setIsRetryingConnection] = useState(false);
   const hasSession$ = useObservable<boolean>(false);
+  // The tool card stays up for the turn, except while an approval waits.
+  const toolTurnOpen$ = useObservable(
+    () => !conversation$?.pendingTool.get() && !!conversation$?.toolTurnOpen.get(),
+    [conversation$]
+  );
   const { defaultModel } = useModels();
 
   // Message search state — declared early so keyboard handlers can reference them
@@ -309,6 +338,16 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     return `${count}:${offset}:${revision}`;
   });
 
+  // Index of the last reply that names its model. Only this value (not the log)
+  // is read by the header, so streamed tokens don't re-render it.
+  const lastModelIndex$ = useObservable(() => {
+    const log = conversation$?.data.log.get() ?? [];
+    for (let i = log.length - 1; i >= 0; i--) {
+      if (log[i].role === 'assistant' && log[i].metadata?.model) return i;
+    }
+    return -1;
+  });
+
   // Recompute step roles when the message structure or visibility settings change.
   // Subscribes to logStructureKey$ (not the full log) so it does NOT re-run on
   // every streaming token — only when message count, logOffset, or settings change.
@@ -326,6 +365,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     if (!messageCount) {
       stepRoles$.set({});
       stepGroupMembers$[conversationId].set({});
+      stepGroupResponses$[conversationId].set({});
       return;
     }
 
@@ -334,6 +374,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     if (!messages?.length) {
       stepRoles$.set({});
       stepGroupMembers$[conversationId].set({});
+      stepGroupResponses$[conversationId].set({});
       return;
     }
 
@@ -350,14 +391,28 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     // buildStepRoles emits absolute-indexed keys (localIdx + logOffset).
     // Convert to a plain Record so Legend State can do fine-grained key diffing;
     // rows subscribe to stepRoles$[absoluteIndex] and only re-render on their key changing.
+    const roles = buildStepRoles(messages as Message[], isHidden, logOffset);
     if (!doGroupTurns) {
-      stepRoles$.set({});
+      // Steps stay visible without grouping; only the images a reply is about
+      // still need their role, so keep those entries alone.
+      stepRoles$.set(
+        Object.fromEntries([...roles].filter(([, role]) => role.type === 'response' && role.viewed))
+      );
       stepGroupMembers$[conversationId].set({});
+      stepGroupResponses$[conversationId].set({});
       return;
     }
-    const roles = buildStepRoles(messages as Message[], isHidden, logOffset);
     stepRoles$.set(Object.fromEntries(roles) as Record<number, StepRole>);
     stepGroupMembers$[conversationId].set(groupMemberIndices(roles));
+    stepGroupResponses$[conversationId].set(
+      Object.fromEntries(
+        [...roles].flatMap(([index, role]) =>
+          role.type === 'group-start' && role.responseIndex !== undefined
+            ? [[index, role.responseIndex]]
+            : []
+        )
+      )
+    );
   });
 
   // Split panes share membership; only the last view may remove it.
@@ -400,6 +455,101 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   });
   const forkPointsValue = use$(forkPoints$);
 
+  // Expanded turns fold each completed call (and run of same-tool calls) behind
+  // one row. The reader's open/closed choice per fold survives re-renders; a
+  // failed or unrun call starts open. Keys carry the absolute start index, so
+  // they belong to one log (edit, branch switch, conversation). Choices are
+  // stored with that log's scope and ignored during render once it changes, so
+  // the first render of a new log never applies the old log's choices (#6883).
+  const logRevisionValue = use$(() => conversation$?.logRevision?.get() ?? 0);
+  const foldScope = `${serverId ?? ''}:${conversationId}:${logRevisionValue}`;
+  const [foldChoiceState, setFoldChoiceState] = useState<{
+    scope: string;
+    choices: ReadonlyMap<string, boolean>;
+  }>(() => ({ scope: foldScope, choices: new Map() }));
+  const foldChoice =
+    foldChoiceState.scope === foldScope ? foldChoiceState.choices : NO_FOLD_CHOICES;
+  const toolFoldsRef = useRef<{ folds: ToolFold[]; view: ToolFoldView; scope: string }>({
+    folds: [],
+    view: resolveToolFolds([], new Map()),
+    scope: foldScope,
+  });
+  const toggleFold = useCallback((key: string) => {
+    const { folds, view, scope } = toolFoldsRef.current;
+    setFoldChoiceState((prev) => ({
+      scope,
+      choices: toggleToolFold(
+        folds,
+        view,
+        prev.scope === scope ? prev.choices : NO_FOLD_CHOICES,
+        key
+      ),
+    }));
+  }, []);
+  const toolFolds = useMemo(() => {
+    const roles = Object.entries(stepRolesValue);
+    if (roles.length === 0 || expandedGroups.size === 0) return [];
+    const byGroup = new Map<number, number[]>();
+    for (const [absolute, role] of roles) {
+      if (role.type === 'response' || !expandedGroups.has(role.groupId)) continue;
+      const members = byGroup.get(role.groupId) ?? [];
+      members.push(Number(absolute) - logOffsetValue);
+      byGroup.set(role.groupId, members);
+    }
+    const messages = (conversation$?.data.log.peek() ?? []) as Message[];
+    return buildInlineToolFolds(
+      messages,
+      [...byGroup.values()].map((members) => members.sort((a, b) => a - b)),
+      logOffsetValue,
+      (local) => forkPointsValue.has(logOffsetValue + local)
+    );
+    // messageCount tracks pairing: a call folds only once its result exists; a
+    // log replacement at the same length (edit, branch switch) bumps the revision.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    conversation$,
+    expandedGroups,
+    forkPointsValue,
+    logOffsetValue,
+    logRevisionValue,
+    messageCount,
+    stepRolesValue,
+  ]);
+  // A call that was on screen while it ran folds to its row when its result
+  // arrives; the run it forms stays open (as in Turn details) so the output
+  // being read doesn't collapse. Only a recompute with the same expanded turns
+  // counts: expanding a turn must not open every run it already holds.
+  const watched = useRef({
+    scope: '',
+    seen: null as Set<string> | null,
+    groups: new Set<number>(),
+    open: new Set<string>(),
+  });
+  const watchedRuns = useMemo(() => {
+    const state = watched.current;
+    // Keys are absolute, so a window shift (loading older messages) keeps them.
+    const scope = `${conversationId}:${logRevisionValue}`;
+    if (state.scope !== scope) {
+      state.scope = scope;
+      state.seen = null;
+      state.open = new Set();
+    }
+    const sameGroups =
+      state.groups.size === expandedGroups.size &&
+      [...expandedGroups].every((g) => state.groups.has(g));
+    if (state.seen && sameGroups) {
+      for (const key of runsWatchedLive(toolFolds, state.seen)) state.open.add(key);
+    }
+    state.seen = new Set(toolFolds.filter((fold) => fold.kind === 'unit').map((fold) => fold.key));
+    state.groups = new Set(expandedGroups);
+    return new Set(state.open);
+  }, [toolFolds, expandedGroups, conversationId, logRevisionValue]);
+  const toolFoldView = useMemo(
+    () => resolveToolFolds(toolFolds, foldChoice, watchedRuns),
+    [toolFolds, foldChoice, watchedRuns]
+  );
+  toolFoldsRef.current = { folds: toolFolds, view: toolFoldView, scope: foldScope };
+
   // Consecutive user messages render as one row (userRuns: the run's indices
   // by its first); the run's later messages get no row of their own.
   const { rows: visibleMessageIndices, runs: userRuns } = useMemo(() => {
@@ -421,6 +571,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         !expandedGroups.has(stepRole.groupId)
       )
         continue;
+      if (toolFoldView.dropped.has(index)) continue;
       indices.push(index);
     }
     const failed = new Set(failedPromptsKey.split(',').filter(Boolean).map(Number));
@@ -441,6 +592,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     settings.showHiddenMessages,
     settings.showInitialSystem,
     stepRolesValue,
+    toolFoldView,
   ]);
 
   // Virtualizer: renders only visible messages, dramatically reducing DOM nodes
@@ -483,8 +635,31 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   const visibleMessageIndicesRef = useRef(visibleMessageIndices);
   const userRunsRef = useRef(userRuns);
   virtualizerRef.current = virtualizer;
+  const isGenerating = use$(() => conversation$?.isGenerating.get() ?? false);
+  const fileChanges = useTurnFileChanges(
+    conversationId,
+    serverId,
+    !isReadOnly && isConnected && !serverNotFound,
+    isGenerating ? 'working' : `idle:${visibleMessageIndices.length}`
+  );
+  const fileChangesRow = (changes: TurnFileChanges | undefined) =>
+    changes && (
+      <TurnFileChangesRow
+        key={changes.turn}
+        changes={changes}
+        conversationId={conversationId}
+        serverId={serverId}
+        disabled={isGenerating}
+        onRestored={fileChanges.reload}
+      />
+    );
   visibleMessageIndicesRef.current = visibleMessageIndices;
   userRunsRef.current = userRuns;
+  const readingAnchorRef = useReadingAnchor(
+    virtualizerRef,
+    conversationId,
+    () => conversation$?.isGenerating.peek() ?? false
+  );
 
   // Pending rAF handle for scroll-to-bottom — cancelled before re-scheduling so
   // a burst of log updates queues at most one scroll per animation frame.
@@ -523,15 +698,21 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       composerObserverRef.current?.disconnect();
       composerObserverRef.current = null;
       if (!el || typeof ResizeObserver === 'undefined') return;
-      const observer = new ResizeObserver(() => {
+      let viewportHeight = scrollContainerRef.current?.clientHeight;
+      const observer = new ResizeObserver((entries) => {
         const pane = paneRef.current;
         if (!pane) return;
         const container = scrollContainerRef.current;
         // Measure before the spacer changes: a reader at the bottom stays at
         // the bottom, so the newest message rises above the grown composer.
         const scrollTopBefore = container?.scrollTop ?? 0;
+        const viewportResized =
+          entries.some((entry) => entry.target === container) &&
+          container?.clientHeight !== viewportHeight;
+        if (viewportResized) viewportHeight = container?.clientHeight;
         const wasAtBottom =
-          !!container && container.scrollHeight - scrollTopBefore - container.clientHeight <= 1;
+          (viewportResized && !autoScrollAborted$.peek()) ||
+          (!!container && container.scrollHeight - scrollTopBefore - container.clientHeight <= 1);
         pane.style.setProperty('--composer-height', `${el.offsetHeight}px`);
         if (container) {
           if (wasAtBottom) {
@@ -543,14 +724,26 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         }
       });
       observer.observe(el);
+      // A phone's keyboard takes half the height and leaves scrollTop alone, which
+      // would put the newest message or the approval card behind the composer.
+      const viewport = scrollContainerRef.current;
+      if (viewport) observer.observe(viewport);
       composerObserverRef.current = observer;
     },
-    [paneRef, scrollContainerRef]
+    [autoScrollAborted$, paneRef, scrollContainerRef]
   );
 
-  // Reset the autoScrollAborted flag when generation is complete or starts again
+  // Re-arm auto-scroll when a generation starts or ends, but only for a reader
+  // at the tail or one who just sent a message. Each agent step starts a new
+  // generation; re-arming unconditionally pulled a reader who had scrolled up
+  // (or jumped to an earlier turn) back to the bottom on every step. Measure
+  // the viewport rather than infer the reader's position from UI state.
   useObserveEffect(conversation$?.isGenerating, () => {
-    autoScrollAborted$.set(false);
+    const log = conversation$?.data.log.peek();
+    const justSent = log?.[log.length - 1]?.role === 'user';
+    const el = scrollContainerRef.current;
+    const atBottom = !el || Math.abs(el.scrollHeight - (el.scrollTop + el.clientHeight)) <= 1;
+    if (justSent || atBottom) autoScrollAborted$.set(false);
   });
 
   const scrollToBottom = useCallback(() => {
@@ -565,16 +758,20 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     // the ongoing programmatic scroll as manual and abort auto-scroll.
     const gen = ++scrollGenRef.current;
     const jumpGen = jumpGenRef.current;
-    // Snapshot position before programmatic scroll.  scrollToIndex only moves the
-    // viewport downward (toward the last item); if scrollTop drops below this value
+    // Snapshot position before programmatic scroll.  scrollToEnd only moves the
+    // viewport downward (to the end of the list); if scrollTop drops below this value
     // in the first rAF, the user dragged the viewport up while isAutoScrolling$
     // blocked onScroll — honour their position instead of snapping to the bottom.
     const scrollTopSnapshot = scrollContainerRef.current?.scrollTop ?? 0;
     // Composer resizes move scrollTop without the user (gptme-cloud#1474);
     // discount those moves when comparing against the snapshot.
     const composerShiftAtSnapshot = composerScrollShiftRef.current;
-    // scrollToIndex ensures the last virtual item is rendered before measuring.
-    virtualizerRef.current.scrollToIndex(count - 1, { align: 'end' });
+    // scrollToEnd ensures the last virtual item is rendered before measuring.
+    // Not scrollToIndex(count - 1): the virtualizer re-aims an index scroll for
+    // a few frames, and once a new row arrives in that time the index is no
+    // longer the last one. It then moves up to that row's end, short of the
+    // bottom spacer, and the check below takes it for the user scrolling up.
+    virtualizerRef.current.scrollToEnd();
     // A second rAF scrolls the container to its true bottom so elements below
     // the virtual list (InlineToolExecution card, completion badge, bottom pad)
     // are also in view.  isAutoScrolling$ stays true across both frames so the
@@ -588,32 +785,40 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         return;
       }
       const container = scrollContainerRef.current;
+      const pinnedTop = container ? container.scrollHeight - container.clientHeight : 0;
       if (container) {
         // If scrollTop regressed below where we started, the user scrolled up
         // during the isAutoScrolling$ lock window.  Abort without snapping.
         const composerShift = composerScrollShiftRef.current - composerShiftAtSnapshot;
         if (container.scrollTop - composerShift < scrollTopSnapshot) {
           autoScrollAborted$.set(true);
+          isScrolledUp$.set(true);
           if (scrollGenRef.current === gen) isAutoScrolling$.set(false);
           return;
         }
-        container.scrollTop = container.scrollHeight - container.clientHeight;
+        container.scrollTop = pinnedTop;
       }
+      // Compare against the position we assigned, not the next frame's bottom:
+      // streamed content can grow the tail without the reader moving at all.
+      const composerShiftAtPin = composerScrollShiftRef.current;
       requestAnimationFrame(() => {
         if (scrollGenRef.current === gen) {
-          // If scrollTop drifted away from true bottom while isAutoScrolling$
-          // was true, the user scrolled during the lock (onScroll exits early
-          // and can't set autoScrollAborted$ itself).  Honour it here before
-          // releasing the lock so the viewport stays where the user put it.
+          // onScroll exits early during the lock. Detect backward movement here,
+          // discounting composer shifts and browser clamping if content shrank.
           const c = scrollContainerRef.current;
-          if (c && c.scrollHeight - c.scrollTop - c.clientHeight > 1) {
+          const composerShift = composerScrollShiftRef.current - composerShiftAtPin;
+          if (
+            c &&
+            c.scrollTop < Math.min(pinnedTop + composerShift, c.scrollHeight - c.clientHeight) - 1
+          ) {
             autoScrollAborted$.set(true);
+            isScrolledUp$.set(true);
           }
           isAutoScrolling$.set(false);
         }
       });
     });
-  }, [autoScrollAborted$, isAutoScrolling$, scrollContainerRef]);
+  }, [autoScrollAborted$, isAutoScrolling$, isScrolledUp$, scrollContainerRef]);
 
   // Turn minimap: one tick per user row. Roles of rendered rows do not change
   // while streaming, so ticks only recompute when the row list does.
@@ -698,13 +903,17 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       });
     }
   });
-  // The card itself appears only after a show delay, so follow it again then.
-  const followExecutingCard = useCallback(() => {
+  // The executing card appears only after a show delay, so follow it again then.
+  const followToolCard = useCallback(() => {
     if (autoScrollAborted$.peek()) return;
     requestAnimationFrame(() => {
       if (!autoScrollAborted$.peek()) scrollToBottom();
     });
   }, [autoScrollAborted$, scrollToBottom]);
+
+  // The approval card also renders below the list. It can mount after the last log
+  // update was followed, and nothing else would bring its buttons into view.
+  useObserveEffect(conversation$?.pendingTool, () => followToolCard());
 
   // Scroll to bottom when switching conversations so the latest response is visible
   useEffect(() => {
@@ -750,7 +959,9 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   }, [scrollContainerRef]);
 
   const isMessageHidden = useCallback(
-    (idx: number) => {
+    // `ignoreFolds`: search still matches output behind a closed fold row (the
+    // jump lands on that row).
+    (idx: number, ignoreFolds = false) => {
       // idx is a LOCAL index (array position in the current log window).
       const messages = conversation$.data.log.get();
       const msg = messages?.[idx];
@@ -774,9 +985,10 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         return true;
       }
 
-      return false;
+      return !ignoreFolds && toolFoldView.dropped.has(idx);
     },
     [
+      toolFoldView,
       conversation$,
       expandedGroups$,
       firstNonSystemIndex$,
@@ -797,6 +1009,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       for (const [head, run] of userRunsRef.current) {
         if (run.includes(localIndex)) localIndex = head;
       }
+      // A message inside a closed fold is found at the row standing in for it.
+      localIndex = foldStandIn(toolFoldsRef.current.folds, toolFoldsRef.current.view, localIndex);
       const virtualIndex = visibleMessageIndicesRef.current.indexOf(localIndex);
       if (virtualIndex === -1) return;
       const rowIndex = logOff + localIndex;
@@ -825,6 +1039,31 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     [clearSearchHighlights, conversation$]
   );
 
+  // The target may be virtualized out of the DOM. Reuse the search jump's
+  // absolute-index handling and bounded wait for the row to mount.
+  useEffect(() => {
+    const jump = (event: Event) => {
+      const { detail } = event as CustomEvent<{ conversationId: string; messageIndex: number }>;
+      if (detail?.conversationId !== conversationId) return;
+      if (scrollRAFRef.current !== null) {
+        cancelAnimationFrame(scrollRAFRef.current);
+        scrollRAFRef.current = null;
+      }
+      jumpGenRef.current++;
+      autoScrollAborted$.set(true);
+      highlightSearchMatch(detail.messageIndex);
+      requestAnimationFrame(() => {
+        const el = scrollContainerRef.current;
+        if (!el) return;
+        const atBottom = Math.abs(el.scrollHeight - (el.scrollTop + el.clientHeight)) <= 1;
+        autoScrollAborted$.set(!atBottom);
+        isScrolledUp$.set(!atBottom);
+      });
+    };
+    window.addEventListener('gptme:jump-to-message', jump);
+    return () => window.removeEventListener('gptme:jump-to-message', jump);
+  }, [conversationId, highlightSearchMatch, autoScrollAborted$, isScrolledUp$]);
+
   const computeSearchMatches = useCallback(
     (query: string): number[] => {
       if (!query.trim()) return [];
@@ -837,7 +1076,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         .map((msg, i) => {
           const content = typeof msg.content === 'string' ? msg.content.toLowerCase() : '';
           // Return ABSOLUTE index so highlightSearchMatch finds the right data-message-index.
-          return !isMessageHidden(i) && content.includes(q) ? logOffset + i : -1;
+          return !isMessageHidden(i, true) && content.includes(q) ? logOffset + i : -1;
         })
         .filter((i) => i >= 0);
     },
@@ -945,7 +1184,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     const count = visibleMessageIndicesRef.current.length;
     if (count > 0) {
       isAutoScrolling$.set(true);
-      virtualizerRef.current.scrollToIndex(count - 1, { align: 'end', behavior: 'smooth' });
+      virtualizerRef.current.scrollToEnd({ behavior: 'smooth' });
       const container = scrollContainerRef.current;
       if (container) {
         container.addEventListener('scrollend', () => isAutoScrolling$.set(false), {
@@ -957,28 +1196,39 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     isScrolledUp$.set(false);
   };
 
-  const handleForkMessage = useCallback(
-    async (index: number) => {
-      const forkedConversationId = await forkConversation(index);
-      if (!forkedConversationId) return;
+  const handleForkMessage = async (index: number) => {
+    const forkedConversationId = await forkConversation(index);
+    if (!forkedConversationId) return;
 
-      await queryClient.invalidateQueries({
-        predicate: (query) => {
-          const key = query.queryKey[0];
-          return typeof key === 'string' && key.startsWith('conversation');
-        },
-      });
+    await queryClient.invalidateQueries({
+      predicate: (query) => {
+        const key = query.queryKey[0];
+        return typeof key === 'string' && key.startsWith('conversation');
+      },
+    });
 
-      const params = new URLSearchParams(window.location.search);
-      params.delete('split');
-      if (serverId) {
-        params.set('server', serverId);
-      } else {
-        params.delete('server');
-      }
-      navigate(chatRoute(forkedConversationId, params.toString()));
+    const params = new URLSearchParams(window.location.search);
+    params.delete('split');
+    if (serverId) {
+      params.set('server', serverId);
+    } else {
+      params.delete('server');
+    }
+    navigate(chatRoute(forkedConversationId, params.toString()));
+  };
+
+  // Every message row gets these as props. This view re-renders on each scroll
+  // step and row measurement, so new functions would re-render every row.
+  const messageActions = useStableActions(
+    {
+      onRetry: retryMessage,
+      onEdit: editMessage,
+      onDelete: deleteMessage,
+      onRerun: rerunFromMessage,
+      onRegenerate: regenerateMessage,
+      onFork: handleForkMessage,
     },
-    [forkConversation, navigate, queryClient, serverId]
+    [conversationId, serverClient]
   );
 
   // Only surface the event-stream banner for a genuine problem: an established
@@ -994,15 +1244,23 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // connection drops mid-session. This fires on load when the server was never reachable.
   // Only once the server is genuinely unreachable — not during the initial probe or a
   // client swap (token refresh), which used to flash this banner on every load.
+  // A host such as gptme.ai drops the entry of a sleeping instance and shows its own
+  // notice with a wake button. Only the local preset is left then. With another server
+  // as the fallback the banner stays: the chat would silently use the wrong server.
+  const hostHandlesConnection =
+    hideLocalConnectionHelp && isDefaultLocalServerUrl(serverClient.baseUrl);
   const showServerDisconnectedBanner =
-    (serverNotFound || serverConnectionStatus === 'disconnected') && !isDemoMode();
+    (serverNotFound || serverConnectionStatus === 'disconnected') &&
+    !hostHandlesConnection &&
+    !isDemoMode();
 
   // Classify failure reason to give actionable guidance (mirrors WelcomeView logic).
   const disconnectedDesc = (() => {
     if (!lastConnectionResult || lastConnectionResult.ok) return null;
-    const { reason, url } = lastConnectionResult;
+    const { reason, url, blocker, message } = lastConnectionResult;
+    if (blocker === 'insecure_content') return message;
     if (reason === 'cors') {
-      return isLikelyChromeCorsPna(url)
+      return blocker !== 'cross_origin' && isLikelyChromeCorsPna(url)
         ? 'Chrome blocked this connection (Local Network Access). Allow the permission prompt, then retry.'
         : `The server rejected cross-origin requests from this page. Restart it with --cors-origin='${window.location.origin}' to allow this page.`;
     }
@@ -1164,19 +1422,10 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       >
         <Memo>
           {() => {
-            const log = conversation$.data.log.get();
-            let activeModel: string | undefined;
-            let activeResolvedModel: string | undefined;
-            if (log) {
-              for (let i = log.length - 1; i >= 0; i--) {
-                const msg = log[i];
-                if (msg.role === 'assistant' && msg.metadata?.model) {
-                  activeModel = msg.metadata.model;
-                  activeResolvedModel = msg.metadata.resolved_model;
-                  break;
-                }
-              }
-            }
+            const index = lastModelIndex$.get();
+            const metadata = index >= 0 ? conversation$.data.log[index].metadata.get() : undefined;
+            const activeModel = metadata?.model;
+            const activeResolvedModel = metadata?.resolved_model;
             return (
               <OpenConversationPathButton
                 logdir={conversation$.data.logdir.get()}
@@ -1207,6 +1456,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
             The outer div establishes the total scroll height; each item is
             absolutely positioned via transform so the container never reflows. */}
         <div
+          ref={readingAnchorRef}
           style={{
             height: `${virtualizer.getTotalSize()}px`,
             width: '100%',
@@ -1302,6 +1552,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
             const groupSummary =
               stepRole?.type === 'group-start' ? (
                 <CollapsedStepGroup
+                  // Same element collapsed and expanded, so its button keeps the focus.
+                  key="step-group"
                   count={stepRole.count}
                   tools={stepRole.tools}
                   steps={stepRole.steps}
@@ -1338,28 +1590,72 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
               );
             }
 
+            // Fold rows for a completed call or run starting here. While one is
+            // closed it stands in for the message, so only the rows render.
+            const foldRows = toolFoldView.rowsAt
+              .get(index)
+              ?.map((fold) => (
+                <ToolFoldRow
+                  key={fold.key}
+                  fold={fold}
+                  open={toolFoldView.open.get(fold.key) ?? false}
+                  onToggle={toggleFold}
+                />
+              ));
+            if (toolFoldView.replaced.has(index)) {
+              return (
+                <div
+                  key={virtualItem.key}
+                  data-index={virtualItem.index}
+                  data-step-group={groupSummary ? '' : undefined}
+                  ref={virtualizer.measureElement}
+                  style={wrapperStyle}
+                >
+                  <div data-message-index={absoluteIndex}>
+                    {groupSummary}
+                    {foldRows}
+                  </div>
+                </div>
+              );
+            }
+
             const baseUrl = connectionConfig.baseUrl.replace(/\/+$/, '');
             const agentAvatarUrl = conversation$.data.agent?.avatar?.peek()
               ? `${baseUrl}/api/v2/conversations/${encodeURIComponent(conversationId)}/agent/avatar`
               : undefined;
             const agentName = conversation$.data.agent?.name?.peek();
             const agentColor = conversation$.data.agent?.color?.peek();
+            // Bare plugin tool names are recognized by matching a following
+            // tool-result `call_id`. Peek (not get) so this stays a structural
+            // read; the parent re-renders when the log grows. Pass the
+            // serialized key, not a Set, so `memo(ChatMessage)` keeps skipping
+            // unchanged rows.
+            const knownCallIdsKey = followingToolCallIdsKey(
+              (conversation$.data.log.peek() ?? []) as Message[],
+              index + 1
+            );
+            // A tool result inside an expanded turn sits behind one row naming its call.
+            const toolResult =
+              stepRole?.type === 'tool-result' && !toolFoldView.unitResults.has(index)
+                ? describeToolResult((conversation$.data.log.peek() ?? []) as Message[], index)
+                : null;
             const messageProps = {
+              resultTool: toolResult?.tool,
+              resultSummary: toolResult?.summary,
+              resultLines: toolResult?.lines,
+              resultFailed: toolResult?.failed,
+              resultDenied: toolResult?.denied,
               previousMessage$,
               nextMessage$,
               nextLogMessage$,
               messagesAfterNextLog$,
+              knownCallIdsKey,
               conversationId,
               serverId,
               agentAvatarUrl,
               agentName,
               agentColor,
-              onRetry: isReadOnly ? undefined : retryMessage,
-              onEdit: isReadOnly ? undefined : editMessage,
-              onDelete: isReadOnly ? undefined : deleteMessage,
-              onRerun: isReadOnly ? undefined : rerunFromMessage,
-              onRegenerate: isReadOnly ? undefined : regenerateMessage,
-              onFork: isReadOnly ? undefined : handleForkMessage,
+              ...(isReadOnly ? undefined : messageActions),
               messageIndex: absoluteIndex,
               hideAvatar:
                 (stepRole?.type === 'group-start' && expandedGroups.has(stepRole.groupId)) ||
@@ -1381,8 +1677,15 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
               >
                 {/* data-message-index is used by search highlight and branch indicator */}
                 <div data-message-index={absoluteIndex}>
+                  {/* What the turn before this message changed in files */}
+                  {msg$.peek()?.role === 'user' &&
+                    !isCommandMessage(msg$.peek()?.content ?? '') &&
+                    fileChangesRow(
+                      turnBefore(fileChanges.turns, conversation$.data.log.peek(), index)
+                    )}
                   {/* Show summary bar above first message when group is expanded */}
                   {groupSummary}
+                  {foldRows}
                   {run ? (
                     // one message for the run; editing or deleting it would
                     // need to change several log messages, so it's not offered
@@ -1396,6 +1699,24 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
                     />
                   ) : (
                     <ChatMessage message$={msg$} {...messageProps} />
+                  )}
+                  {stepRole?.type === 'response' && stepRole.viewed && (
+                    <ReplyImages
+                      // The image arrives after the last scroll; follow it too.
+                      onImageLoad={followToolCard}
+                      images={stepRole.viewed}
+                      message$={msg$}
+                      // The last message may still turn out to be another step.
+                      isUnfinished={() =>
+                        !nextMessage$ &&
+                        (conversation$.isGenerating.get() ||
+                          !!conversation$.pendingTool.get() ||
+                          !!conversation$.executingTool.get() ||
+                          !!conversation$.pendingElicitation.get())
+                      }
+                      conversationId={conversationId}
+                      serverId={serverId}
+                    />
                   )}
                   {/* Branch indicator at fork points */}
                   <Memo>
@@ -1418,6 +1739,15 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
             );
           })}
         </div>
+
+        {/* What the newest turn changed in files */}
+        {fileChangesRow(
+          turnBefore(
+            fileChanges.turns,
+            conversation$?.data.log.peek() ?? [],
+            conversation$?.data.log.peek()?.length ?? 0
+          )
+        )}
 
         {/* Effective approval policy, revocable at any time (also mid-generation) */}
         {approvalPolicy === 'session' && !isReadOnly && (
@@ -1443,6 +1773,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         {/* Inline Tool Confirmation */}
         <InlineToolConfirmation
           pendingTool$={conversation$?.pendingTool}
+          executingTool$={conversation$?.executingTool}
           onConfirm={handleConfirmTool}
           onEdit={handleEditTool}
           onSkip={handleSkipTool}
@@ -1461,14 +1792,14 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
           />
         )}
 
-        {/* Inline Tool Execution */}
+        {/* Inline Tool Execution: one card for the turn's tools, finished ones included */}
         <InlineToolExecution
+          key={conversationId}
           executingTool$={conversation$?.executingTool}
-          onShown={followExecutingCard}
+          lastCompletedTool$={conversation$?.lastCompletedTool}
+          turnOpen$={toolTurnOpen$}
+          onShown={followToolCard}
         />
-
-        {/* Tool completion badge — briefly shows after tool finishes */}
-        <ToolCompletionBadge lastCompletedTool$={conversation$?.lastCompletedTool} />
 
         {/* Reserve room for the floating composer: never less than the old
             fixed 10rem, and as tall as the composer once a long draft grows it. */}
@@ -1494,7 +1825,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       <div
         ref={composerRef}
         data-testid="floating-composer"
-        className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-background via-background/80 to-transparent"
+        className="absolute bottom-0 left-0 right-0 z-10 bg-gradient-to-t from-background via-background/80 to-transparent"
       >
         <div className="mx-auto max-w-2xl p-4">
           {/* In flow, not absolute: an overlay covered the queued-message badge and
@@ -1518,6 +1849,20 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
                   <span className="truncate">{connectionError || 'Event stream disconnected'}</span>
                 </div>
               )}
+            </div>
+          )}
+          {generationRetry && (
+            <div
+              role="status"
+              className="mb-2 flex items-start gap-2 rounded-md border border-border bg-background/95 px-3 py-2 text-sm text-muted-foreground shadow-sm"
+            >
+              <RefreshCw className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-amber-500" />
+              <span className="min-w-0 break-words">
+                Model request failed:{' '}
+                {generationRetry.reason.replace(/[.?!]?$/, (end) => end || '.')} Retrying (attempt{' '}
+                {generationRetry.attempt + 1} of {generationRetry.maxAttempts}, pause{' '}
+                {Math.ceil(generationRetry.delay)}s).
+              </span>
             </div>
           )}
           <ChatInput

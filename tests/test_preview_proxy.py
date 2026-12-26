@@ -7,6 +7,7 @@ Covers:
 - ``_check_port`` boundary conditions.
 """
 
+import contextlib
 import socket
 import threading
 from contextlib import contextmanager
@@ -23,11 +24,13 @@ from gptme.server.preview_proxy_api import (  # fmt: skip
     _BLOCKED_PORTS,
     _MIN_ALLOWED_PORT,
     PREVIEW_CSP_SANDBOX,
+    _build_upstream_request_line,
     _check_port,
     _forward_request_headers,
     _forward_response_headers,
     _is_websocket_upgrade,
     _sanitize_query_string,
+    _websocket_tunnel,
 )
 
 pytestmark = [pytest.mark.timeout(10)]
@@ -466,6 +469,7 @@ class TestPreviewProxyHTTP:
             "text/plain,text/html",
             ["text/plain", "text/html"],  # repeated header, joined by requests
             "not a media type",
+            "multipart/x-mixed-replace; boundary=B",  # Firefox, Safari render text/html parts
         ],
     )
     def test_script_capable_or_untyped_response_is_sandboxed(
@@ -574,11 +578,85 @@ class TestPreviewProxyHTTP:
         assert resp.headers.get("Cache-Control") == "private, no-store"
 
 
+class TestUpstreamRequestLineValidation:
+    """Raw WebSocket upgrade bytes must not carry control chars or spaces."""
+
+    @staticmethod
+    def _build(client: FlaskClient, subpath: str, **kwargs) -> bytes:
+        import flask
+
+        with client.application.test_request_context(
+            "/preview/6080/ws",
+            headers={"Upgrade": "websocket", "Connection": "Upgrade"},
+        ):
+            return _build_upstream_request_line(
+                6080, subpath, dict(flask.request.environ), **kwargs
+            )
+
+    def test_clean_path_is_built(self, client: FlaskClient):
+        raw = self._build(client, "ws/stream", query="a=1")
+        assert raw.startswith(b"GET /ws/stream?a=1 HTTP/1.1\r\n")
+        assert b"Host: 127.0.0.1:6080\r\n" in raw
+
+    @pytest.mark.parametrize(
+        "subpath",
+        ["a\rX-Injected: 1", "a b", "a\x00b", "ws HTTP/1.1\r\nX-Injected: 1", "a\x7fb"],
+    )
+    def test_unsafe_subpath_rejected(self, client: FlaskClient, subpath: str):
+        with pytest.raises(ValueError, match="invalid character"):
+            self._build(client, subpath)
+
+    def test_unsafe_query_rejected(self, client: FlaskClient):
+        with pytest.raises(ValueError, match="invalid character"):
+            self._build(client, "ws", query="a=1 HTTP/1.1\r\nX-Injected: 1")
+
+    @pytest.mark.parametrize("value", ["v\r\nX-Injected: 1", "v\x00", "v\nX: 1"])
+    def test_unsafe_extra_header_rejected(self, client: FlaskClient, value: str):
+        with pytest.raises(ValueError, match="invalid character"):
+            self._build(client, "ws", extra_headers={"X-Secret": value})
+
+    def test_tunnel_returns_400_before_connecting(
+        self, client: FlaskClient, monkeypatch: pytest.MonkeyPatch
+    ):
+        import flask
+
+        import gptme.server.preview_proxy_api as mod
+
+        def _no_connect(*args, **kwargs):
+            raise AssertionError("must not open a socket for an invalid request")
+
+        monkeypatch.setattr(mod.socket, "create_connection", _no_connect)
+        monkeypatch.setattr(mod, "_get_raw_client_socket", lambda environ: object())
+        with client.application.test_request_context(
+            "/preview/6080/ws",
+            headers={"Upgrade": "websocket", "Connection": "Upgrade"},
+        ):
+            resp = _websocket_tunnel(6080, "a\rX: 1", dict(flask.request.environ))
+        assert resp.status_code == 400
+
+
 class TestHeaderHelpers:
     def test_sanitize_drops_token(self):
         assert _sanitize_query_string("token=secret&foo=bar") == "foo=bar"
         assert _sanitize_query_string("token=secret") == ""
         assert _sanitize_query_string("") == ""
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "X-authentik-jwt",
+            "X-Amzn-Oidc-Accesstoken",
+            "X-MS-TOKEN-AAD-ACCESS-TOKEN",
+            "X-MS-CLIENT-PRINCIPAL-NAME",
+            "X-Goog-Authenticated-User-Email",
+            "X-Vouch-IdP-AccessToken",
+            "Teleport-Jwt-Assertion",
+            "Tailscale-User-Login",
+            "X-WebAuth-User",
+        ],
+    )
+    def test_identity_proxy_headers_do_not_reach_the_preview(self, name: str):
+        assert _forward_request_headers([(name, "value")]) == {}
 
     def test_forward_request_headers_strips_identity(self):
         headers = [
@@ -590,6 +668,13 @@ class TestHeaderHelpers:
             ("x-user-llm-api-key", "key"),
             ("X-Remote-User", "bob"),
             ("X-Remote-Email", "bob@example.com"),
+            ("Remote-User", "bob"),
+            ("Remote-Email", "bob@example.com"),
+            ("Remote-Groups", "admins"),
+            ("Remote-Name", "Bob"),
+            ("Cf-Access-Jwt-Assertion", "jwt"),
+            ("X-Goog-Iap-Jwt-Assertion", "jwt"),
+            ("X-Pomerium-Jwt-Assertion", "jwt"),
             ("X-Api-Key", "app-key"),
             ("Accept", "text/html"),
             ("Host", "example.com"),
@@ -606,6 +691,18 @@ class TestHeaderHelpers:
         assert "x-user-llm-api-key" not in lower
         assert "x-remote-user" not in lower
         assert "x-remote-email" not in lower
+        assert (
+            not {
+                "remote-user",
+                "remote-email",
+                "remote-groups",
+                "remote-name",
+                "cf-access-jwt-assertion",
+                "x-goog-iap-jwt-assertion",
+                "x-pomerium-jwt-assertion",
+            }
+            & lower
+        )
         assert "host" not in lower
         assert "connection" not in lower
         # Generic app-facing credentials are intentionally forwarded.
@@ -625,6 +722,11 @@ class TestHeaderHelpers:
             "Cache-Control": "public, max-age=60",
             "Expires": "Wed, 01 Jan 2031 00:00:00 GMT",
             "Pragma": "cache",
+            "Service-Worker-Allowed": "/",
+            "NEL": '{"report_to": "x", "max_age": 9999, "success_fraction": 1}',
+            "Report-To": '{"group": "x", "max_age": 9999, "endpoints": []}',
+            "Strict-Transport-Security": "max-age=9999; includeSubDomains",
+            "Alt-Svc": 'h2=":9999"',
             "X-Custom": "keep",
         }
         forwarded = _forward_response_headers(headers)
@@ -636,5 +738,225 @@ class TestHeaderHelpers:
         assert "content-security-policy" not in lower
         assert "connection" not in lower
         assert not {"cache-control", "expires", "pragma"} & lower
+        assert "service-worker-allowed" not in lower
+        # Headers a browser applies to the whole origin.
+        assert (
+            not {
+                "nel",
+                "report-to",
+                "strict-transport-security",
+                "alt-svc",
+            }
+            & lower
+        )
         assert ("X-Custom", "keep") in forwarded
         assert ("Content-Type", "text/html") in forwarded
+
+
+# ---------------------------------------------------------------------------
+# WebSocket handshakes through a real Werkzeug server
+# ---------------------------------------------------------------------------
+
+
+_WS_TOKEN = "preview-ws-token"
+
+
+@contextmanager
+def _upgrade_echo_server(response: bytes | None = None):
+    """Accept connections, answer with *response* (a plain 101), then echo bytes.
+
+    Yields ``(port, requests)`` where *requests* collects the raw handshakes.
+    """
+    listener = socket.create_server(("127.0.0.1", 0))
+    requests: list[bytes] = []
+
+    def _serve():
+        while True:
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            with conn:
+                conn.settimeout(5)
+                head = b""
+                while b"\r\n\r\n" not in head:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    head += chunk
+                requests.append(head)
+                conn.sendall(
+                    response
+                    or b"HTTP/1.1 101 Switching Protocols\r\n"
+                    b"Upgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
+                )
+                if data := conn.recv(4096):
+                    conn.sendall(b"echo:" + data)
+
+    threading.Thread(target=_serve, daemon=True).start()
+    try:
+        yield listener.getsockname()[1], requests
+    finally:
+        listener.close()
+
+
+@pytest.fixture(params=["auth", "no-auth"])
+def preview_ws(request, monkeypatch):
+    """Handshake with a served app; returns ``(status, echoed, upstream_requests)``."""
+    from werkzeug.serving import make_server
+
+    from gptme.server import auth
+    from gptme.server.app import create_app
+
+    monkeypatch.setattr(auth, "_server_token", _WS_TOKEN)
+    monkeypatch.setattr(auth, "_auth_enabled", True)
+    if request.param == "no-auth":
+        monkeypatch.setenv("GPTME_DISABLE_AUTH", "true")
+    else:
+        monkeypatch.delenv("GPTME_DISABLE_AUTH", raising=False)
+    app = create_app(cors_origin="http://trusted.example")
+    monkeypatch.setattr(auth, "_auth_enabled", request.param == "auth")
+
+    server = make_server("127.0.0.1", 0, app, threaded=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def _connect(origin: str | None, *, path: str = "hmr", bearer: bool = False):
+        own = f"http://127.0.0.1:{server.server_port}"
+        with _upgrade_echo_server() as (port, requests):
+            lines = [
+                f"GET /preview/{port}/{path} HTTP/1.1",
+                f"Host: 127.0.0.1:{server.server_port}",
+                "Connection: keep-alive, Upgrade",
+                "Upgrade: websocket",
+                "Sec-WebSocket-Version: 13",
+                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+                f"Authorization: Bearer {_WS_TOKEN}"
+                if bearer
+                else f"Cookie: gptme_auth={_WS_TOKEN}",
+            ]
+            if origin is not None:
+                lines.append(f"Origin: {own if origin == 'own' else origin}")
+            with socket.create_connection(
+                ("127.0.0.1", server.server_port), timeout=5
+            ) as sock:
+                sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
+                head = b""
+                while b"\r\n\r\n" not in head:
+                    chunk = sock.recv(4096)
+                    if not chunk:
+                        break
+                    head += chunk
+                status = int(head.split(b" ", 2)[1])
+                echoed = b""
+                if status == 101:
+                    sock.sendall(b"ping")
+                    echoed = sock.recv(4096)
+            return status, echoed, list(requests)
+
+    try:
+        yield _connect
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("path", ["", "hmr"])
+@pytest.mark.parametrize("origin", ["own", "http://trusted.example", None])
+def test_websocket_from_allowed_origin_reaches_the_target(preview_ws, origin, path):
+    status, echoed, requests = preview_ws(origin, path=path)
+
+    assert (status, echoed) == (101, b"echo:ping")
+    assert requests[0].startswith(f"GET /{path} HTTP/1.1".encode())
+    assert _WS_TOKEN.encode() not in requests[0]
+
+
+@pytest.mark.parametrize(
+    "origin", ["http://127.0.0.1:8888", "https://evil.example", "null", ""]
+)
+def test_websocket_from_other_origin_is_rejected(preview_ws, origin):
+    status, _, requests = preview_ws(origin)
+
+    assert status == 403
+    assert requests == []
+
+
+def test_websocket_with_bearer_header_skips_the_origin_check(preview_ws):
+    status, echoed, _ = preview_ws("https://client.example", bearer=True)
+
+    assert (status, echoed) == (101, b"echo:ping")
+
+
+def _read_handshake(raw: bytes, *, chunk: int = 7) -> bytes | None:
+    """Feed *raw* to the handshake reader in small pieces, then close."""
+    from gptme.server.preview_proxy_api import _read_handshake_response
+
+    ours, theirs = socket.socketpair()
+
+    def feed() -> None:
+        # In a thread: a large input would fill the socket buffer before we read.
+        # The reader may hang up early, which ends the feed.
+        with contextlib.suppress(OSError):
+            for i in range(0, len(raw), chunk):
+                theirs.sendall(raw[i : i + chunk])
+            theirs.shutdown(socket.SHUT_WR)
+
+    with ours, theirs:
+        threading.Thread(target=feed, daemon=True).start()
+        result = _read_handshake_response(ours)
+        rest = b""
+        while result is not None and (data := ours.recv(4096)):
+            rest += data
+        return None if result is None else result + rest
+
+
+@pytest.mark.parametrize("eol", [b"\r\n", b"\n"])
+@pytest.mark.parametrize(
+    "header",
+    [
+        b"Set-Cookie: gptme_auth=x; Path=/preview/",
+        b"SET-COOKIE : gptme_auth=x",
+        b"Set-Cookie: a=b;<eol> Path=/preview/",
+        b"Clear-Site-Data: *",
+        b"Content-Security-Policy: sandbox",
+    ],
+)
+def test_handshake_response_drops_origin_wide_headers(header, eol):
+    frame = b"\x81\x04Set-"
+    raw = eol.join(
+        [b"HTTP/1.1 101 OK", b"Upgrade: websocket", header, b"X-App: 1", b"", b""]
+    ).replace(b"<eol>", eol)
+
+    assert _read_handshake(raw + frame) == (
+        b"HTTP/1.1 101 OK\r\nUpgrade: websocket\r\nX-App: 1\r\n\r\n" + frame
+    )
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 101 OK\r\nSet-Cookie: a=b\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nSet-Cookie: a=b\r\n\r\n",
+        b"HTTP/1.1 101 OK\r\nUpgrade: websocket\r\n",
+        b"not http\r\n\r\n",
+        b"",
+    ],
+)
+def test_other_handshake_responses_are_refused(raw):
+    assert _read_handshake(raw) is None
+
+
+def test_endless_handshake_response_is_refused():
+    assert (
+        _read_handshake(b"HTTP/1.1 101 OK\r\nX: " + b"a" * 100_000, chunk=4096) is None
+    )
+
+
+def test_refused_websocket_gets_a_502(preview_ws, monkeypatch):
+    refusal = b"HTTP/1.1 403 Forbidden\r\nSet-Cookie: a=b\r\nContent-Length: 0\r\n\r\n"
+    original = _upgrade_echo_server
+    monkeypatch.setitem(globals(), "_upgrade_echo_server", lambda: original(refusal))
+
+    status, _, requests = preview_ws("own")
+
+    assert status == 502
+    assert len(requests) == 1

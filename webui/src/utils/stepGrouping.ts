@@ -1,7 +1,7 @@
 import type { Message } from '@/types/conversation';
-import { nativeToolCalls } from './nativeToolCalls';
+import { followingToolCallIds, nativeToolCalls } from './nativeToolCalls';
 import { isKnownTool, parseToolCalls, getToolSummary } from './toolCallParser';
-import { viewedImages, type ViewedImage } from './viewedImages';
+import { isUpload, viewedImages, type ViewedImage } from './viewedImages';
 
 /** Detail about a single tool call within a step group */
 export interface ToolStepDetail {
@@ -19,6 +19,8 @@ export type StepRole =
       groupId: number;
       count: number;
       tools: string[];
+      /** Final reply in this turn, when present (absolute log index). */
+      responseIndex?: number;
       /** Rich detail for each tool call step (in order). Present when we have assistant
        *  messages with codeblock content to parse. */
       steps?: ToolStepDetail[];
@@ -31,7 +33,11 @@ export type StepRole =
     }
   | { type: 'grouped'; groupId: number } // hidden step (collapsed)
   | { type: 'tool-result'; groupId: number } // tool result indented under its step (hidden when collapsed)
-  | { type: 'response' }; // final assistant response — always visible
+  | {
+      type: 'response'; // final assistant response — always visible
+      /** Images its steps viewed that the user did not attach: possible results. */
+      viewed?: ViewedImage[];
+    };
 
 /**
  * Detect tool names from a system message's content.
@@ -65,9 +71,9 @@ function detectTool(content: string): string | null {
  *
  * Returns the tool name, a short arg for display, and a content snippet.
  */
-function extractToolSteps(content: string): ToolStepDetail[] {
+function extractToolSteps(content: string, knownCallIds?: ReadonlySet<string>): ToolStepDetail[] {
   const steps: (ToolStepDetail & { position: number })[] = [];
-  const native = nativeToolCalls(content);
+  const native = nativeToolCalls(content, knownCallIds);
   const regex = /```(\w+)(?:\s+([^\n]*))?\n([\s\S]*?)```/g;
 
   let match: RegExpExecArray | null;
@@ -109,7 +115,10 @@ function extractToolSteps(content: string): ToolStepDetail[] {
   }
 
   for (const span of native) {
-    for (const call of parseToolCalls(content.slice(span.start, span.end))) {
+    // Pass knownCallIds so a bare plugin name (e.g. `feedback-extra`) that was
+    // recognized in the first scan is not rejected again here; the second scan
+    // sees only the span and cannot re-derive the following tool result.
+    for (const call of parseToolCalls(content.slice(span.start, span.end), knownCallIds)) {
       const arg = getToolSummary(call);
       let snippet = '';
       if (call.kwargs && Object.keys(call.kwargs).length > 0) {
@@ -122,6 +131,18 @@ function extractToolSteps(content: string): ToolStepDetail[] {
   return steps
     .sort((a, b) => a.position - b.position)
     .map(({ position: _position, ...step }) => step);
+}
+
+/** A failed model request the server saved (e.g. 402), as opposed to a tool's own error. */
+function isRequestError(message: Message): boolean {
+  return (
+    message.role === 'system' &&
+    message.content.startsWith('Error') &&
+    !message.call_id &&
+    message.metadata?.tool_call == null &&
+    !message.metadata?.tool &&
+    !message.metadata?.tool_status
+  );
 }
 
 /**
@@ -142,6 +163,9 @@ export function buildStepRoles(
 ): Map<number, StepRole> {
   const roles = new Map<number, StepRole>();
 
+  // Files the user attached so far: showing those back is no result.
+  const attached = new Set<string>();
+
   // Walk through messages finding user-to-user spans
   let i = 0;
   while (i < messages.length) {
@@ -152,6 +176,10 @@ export function buildStepRoles(
     }
 
     // Found a user message at index i.
+    for (const file of messages[i].files ?? []) {
+      attached.add(file);
+    }
+
     // Scan forward to find the next user message (or end).
     let j = i + 1;
     while (j < messages.length && (messages[j].role !== 'user' || isHidden(j))) {
@@ -165,6 +193,20 @@ export function buildStepRoles(
       if (!isHidden(k)) {
         visibleIndices.push(k);
       }
+    }
+
+    // A request error that ends the turn is its outcome, not a step: leave it out of
+    // the group, or a reloaded job that failed looks like one that finished. An error
+    // right after the prompt has no work before it; the prompt shows that one itself.
+    // The server marks each tool result with metadata.tool_call, so next to a marked result an
+    // unmarked error is the request's. Without a mark on the last reply's own results (older
+    // conversations) the two cannot be told apart, and the error stays a step as before.
+    const lastReply = visibleIndices.map((idx) => messages[idx].role).lastIndexOf('assistant');
+    const marked =
+      lastReply >= 0 &&
+      visibleIndices.slice(lastReply + 1).some((idx) => messages[idx].metadata?.tool_call != null);
+    while (marked && isRequestError(messages[visibleIndices[visibleIndices.length - 1]])) {
+      visibleIndices.pop();
     }
 
     // Find the last assistant message that is NOT immediately followed by a tool result.
@@ -217,7 +259,7 @@ export function buildStepRoles(
           if (tool) toolSet.add(tool);
         } else if (msg.role === 'assistant' && msg.content) {
           // Extract rich tool-call detail from assistant messages
-          const extracted = extractToolSteps(msg.content);
+          const extracted = extractToolSteps(msg.content, followingToolCallIds(messages, idx + 1));
           allSteps.push(...extracted);
         }
       }
@@ -234,6 +276,7 @@ export function buildStepRoles(
         groupId: stableGroupId,
         count: toolCallCount || stepIndices.length,
         tools: Array.from(toolSet),
+        ...(responseIdx >= 0 ? { responseIndex: logOffset + responseIdx } : {}),
       };
 
       // Only include steps when we have useful detail (don't bloat the object)
@@ -270,7 +313,16 @@ export function buildStepRoles(
 
       // Mark response
       if (responseIdx >= 0) {
-        roles.set(logOffset + responseIdx, { type: 'response' });
+        const results = stepIndices
+          .filter((idx) => idx < responseIdx)
+          .flatMap((idx) => viewedImages(messages[idx]))
+          .filter(
+            (image) => !attached.has(image.path) && !isUpload(image, attached, logOffset > 0)
+          );
+        roles.set(logOffset + responseIdx, {
+          type: 'response',
+          ...(results.length > 0 ? { viewed: results } : {}),
+        });
       }
     }
 

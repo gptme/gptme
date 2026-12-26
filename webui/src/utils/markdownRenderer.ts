@@ -2,14 +2,15 @@ import * as smd from '@/utils/smd';
 import { highlightCode } from '@/utils/highlightUtils';
 import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
-import { renderToStaticMarkup } from 'react-dom/server';
 import { Brain } from 'lucide-react';
 import { codeBlockLabelHtml } from '@/utils/codeBlockIcons';
+import { iconHtml } from '@/utils/iconHtml';
 import { createRemoteImagePlaceholder, isRemoteImageUrl } from '@/utils/remoteImages';
 import { TabbedCodeBlock } from '@/components/TabbedCodeBlock';
 import { ToolPreview } from '@/components/ToolPreview';
 import type { ToolUse } from '@/types/conversation';
 import { registerToolPreviewBlock } from '@/utils/toolBlockPanel';
+import { getToolSummary } from '@/utils/toolCallParser';
 
 /**
  * Langtags whose blocks are collapsed by default: actual tool-use (executing
@@ -172,9 +173,7 @@ export function customRenderer(
           // Render the thinking summary with a lucide icon (smd.js sets the text
           // "Thinking" right after via add_text), matching the code-block labels.
           const summary = document.createElement('summary');
-          summary.innerHTML = `<span class="codeblock-icon">${renderToStaticMarkup(
-            createElement(Brain, { size: 14 })
-          )}</span>`;
+          summary.innerHTML = `<span class="codeblock-icon">${iconHtml(Brain)}</span>`;
           data.nodes[++data.index] = parent.appendChild(summary);
           break;
         }
@@ -223,6 +222,16 @@ export function customRenderer(
                 : data.codeText,
             toolUse
           );
+          // A closed call row says what it runs, not only which tool: the same one-line
+          // summary the paired result row shows. textContent only, never markup.
+          const callSummary = getToolSummary(toolUse);
+          if (callSummary && callSummary !== toolUse.tool) {
+            const label = document.createElement('span');
+            label.className = 'ml-2 min-w-0 truncate font-normal text-muted-foreground';
+            label.dataset.toolCallSummary = '';
+            label.textContent = callSummary;
+            data.summary.append(label);
+          }
           // ToolPreview owns the bounded/expanded height, not the output-pane cap.
           data.summary.parentElement?.classList.remove('tool-block');
           data.code.parentElement?.replaceWith(preview);

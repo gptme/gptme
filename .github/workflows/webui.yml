@@ -3,10 +3,20 @@ name: WebUI
 on:
   push:
     branches: [ master ]
+    # No `paths` on master pushes: release.yml judges only the runs on the release
+    # commit itself, and a path-filtered workflow creates no run at all, so an
+    # earlier commit's failure here would go unseen at a later docs-only HEAD.
   pull_request:
     branches: [ master, 'dev/*' ]
+    # ready_for_review is not in the default pull_request types; it starts the
+    # jobs that drafts skip.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'webui/**'
+      - 'media/chime.wav'
+      # The e2e exists to test the server code under review (#2943), so server
+      # PRs run it before merge instead of first on master.
+      - 'gptme/server/**'
       - 'pyproject.toml'
       - 'uv.lock'
       - 'Makefile'
@@ -60,28 +70,37 @@ jobs:
       run: npm run knip
 
     - name: Test
+      if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
       run: npm test
 
     - name: Build
+      if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
       run: npm run build
 
     - name: Install extension dependencies
+      if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
       working-directory: webui/extension
       run: npm ci
 
     - name: Typecheck browser extension
+      if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
       working-directory: webui/extension
       run: npm run typecheck
 
     - name: Build browser extension
+      if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
       working-directory: webui/extension
       run: npm run build
 
-    - uses: astral-sh/setup-uv@v7
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
       with:
         python-version: '3.12'
+        version: latest-known
+        prune-cache: true
 
     - name: Verify release package includes the built webui
+      if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
       working-directory: .
       run: |
         make bundle-webui
@@ -133,6 +152,7 @@ jobs:
     # 35m leaves room without letting a hung stable pass cancel the job.
     timeout-minutes: 35
     needs: build
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     steps:
     - uses: actions/checkout@v7
       with:
@@ -146,9 +166,11 @@ jobs:
         cache: 'npm'
         cache-dependency-path: webui/package-lock.json
 
-    - uses: astral-sh/setup-uv@v7
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         python-version: '3.11'
+        version: latest-known
+        prune-cache: true
 
     - name: Install frontend dependencies
       run: npm ci
@@ -208,20 +230,27 @@ jobs:
       env:
         EVENT_NAME: ${{ github.event_name }}
         HEAD_SHA: ${{ github.sha }}
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         REPO: ${{ github.repository }}
       run: |
-        # Always run the PyPI stable pass on webui PRs (which are already
-        # path-filtered to webui/**). On master pushes, diff against the last
-        # successful WebUI push run (not github.event.before) so a burst of
-        # merges collapsed by concurrency never skips an intermediate webui/**
-        # change. Fail open to run=true whenever the baseline SHA is unknown.
-        if [ "$EVENT_NAME" != "push" ]; then
+        # The PyPI stable pass checks this web UI against the latest released
+        # server, so it only has something new to say when webui/ changed. On
+        # PRs, diff against the PR base (server-only PRs also run this workflow,
+        # for the dev pass). On master pushes, diff against the last successful
+        # WebUI push run (not github.event.before) so a burst of merges collapsed
+        # by concurrency never skips an intermediate webui/** change. Other
+        # events always run it. Fail open to run=true whenever the baseline SHA
+        # is unknown.
+        if [ "$EVENT_NAME" = "pull_request" ]; then
+          base_sha=$PR_BASE_SHA
+        elif [ "$EVENT_NAME" = "push" ]; then
+          base_sha=$(gh api "repos/${REPO}/actions/workflows/webui.yml/runs?branch=master&event=push&status=success&per_page=1" \
+            --jq '.workflow_runs[0].head_sha // ""' 2>/dev/null || true)
+        else
           echo "run=true" >> "$GITHUB_OUTPUT"
           exit 0
         fi
-        base_sha=$(gh api "repos/${REPO}/actions/workflows/webui.yml/runs?branch=master&event=push&status=success&per_page=1" \
-          --jq '.workflow_runs[0].head_sha // ""' 2>/dev/null || true)
         if [ -z "$base_sha" ] || ! git cat-file -e "${base_sha}^{commit}" 2>/dev/null; then
           echo "run=true" >> "$GITHUB_OUTPUT"
           exit 0
@@ -325,7 +354,7 @@ jobs:
   # when visual changes are detected.  No gptme server is needed — the webui
   # runs in demo mode via `npm run dev`.
   screenshots:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 15
 

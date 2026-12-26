@@ -1494,6 +1494,36 @@ class TestSubagentCancel:
                 "cancelled", "Cancelled by orchestrator"
             )
 
+    def test_thread_exception_saves_how_long_the_run_took(self, monkeypatch, tmp_path):
+        """A restarted parent reads this; without it the time keeps growing."""
+        from gptme.tools.subagent.persistence import load_subagent_outcome
+
+        cli_main = importlib.import_module("gptme.cli.main")
+        llm_models = importlib.import_module("gptme.llm.models")
+        monkeypatch.setattr(cli_main, "get_logdir", lambda name: tmp_path / name)
+        monkeypatch.setattr(llm_models, "get_default_model", lambda: None)
+
+        def boom(**kwargs):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(subagent_api._exec, "_create_subagent_thread", boom)
+        # A slot taken by an earlier test must not hold this thread past the join.
+        sem = threading.Semaphore(10)
+        monkeypatch.setattr(subagent_api, "get_slot_sem", lambda: sem)
+
+        subagent("raised-agent", "do the thing")
+
+        with _subagents_lock:
+            sa = next(s for s in _subagents if s.agent_id == "raised-agent")
+        assert sa.thread is not None
+        sa.thread.join(timeout=5)
+        assert not sa.thread.is_alive()
+        outcome = load_subagent_outcome(sa)
+        assert outcome is not None
+        assert outcome.status == "failure"
+        assert outcome.duration_s is not None
+        assert 0 <= outcome.duration_s < 60
+
     def test_thread_exception_cleans_isolation_when_cancel_wins_race(
         self, monkeypatch, tmp_path
     ):
@@ -1692,9 +1722,10 @@ class TestSubagentCancel:
         launch_mock.assert_not_called()
         assert cleanup_calls == ["proc-agent"]
         with _subagent_results_lock:
-            assert _subagent_results["proc-agent"] == ReturnType(
-                "cancelled", "Cancelled by orchestrator"
-            )
+            cached = _subagent_results["proc-agent"]
+            assert cached.status == "cancelled"
+            assert cached.result == "Cancelled by orchestrator"
+            assert cached.duration_s is not None
 
     def test_cancelled_queued_thread_does_not_launch_after_slot_frees(
         self, monkeypatch, tmp_path
@@ -1736,9 +1767,10 @@ class TestSubagentCancel:
         launch_mock.assert_not_called()
         assert cleanup_calls == ["thread-agent"]
         with _subagent_results_lock:
-            assert _subagent_results["thread-agent"] == ReturnType(
-                "cancelled", "Cancelled by orchestrator"
-            )
+            cached = _subagent_results["thread-agent"]
+            assert cached.status == "cancelled"
+            assert cached.result == "Cancelled by orchestrator"
+            assert cached.duration_s is not None
 
     def test_cancelled_queued_planner_subprocess_does_not_launch_after_slot_frees(
         self, monkeypatch, tmp_path
@@ -1788,9 +1820,72 @@ class TestSubagentCancel:
         launch_mock.assert_not_called()
         assert cleanup_calls == ["planner-agent-verify"]
         with _subagent_results_lock:
-            assert _subagent_results["planner-agent-verify"] == ReturnType(
-                "cancelled", "Cancelled by orchestrator"
-            )
+            cached = _subagent_results["planner-agent-verify"]
+            assert cached.status == "cancelled"
+            assert cached.result == "Cancelled by orchestrator"
+            assert cached.duration_s is not None
+
+    def test_planner_thread_failure_saves_how_long_the_run_took(
+        self, monkeypatch, tmp_path
+    ):
+        cli_main = importlib.import_module("gptme.cli.main")
+        llm_models = importlib.import_module("gptme.llm.models")
+        profiles = importlib.import_module("gptme.profiles")
+        monkeypatch.setattr(cli_main, "get_logdir", lambda name: tmp_path / name)
+        monkeypatch.setattr(llm_models, "get_default_model", lambda: None)
+        monkeypatch.setattr(profiles, "get_profile", lambda _: None)
+
+        sem = threading.Semaphore(10)
+        monkeypatch.setattr(subagent_execution, "get_slot_sem", lambda: sem)
+        monkeypatch.setattr(subagent_execution, "_cleanup_isolation", lambda sa: None)
+
+        def boom(**kwargs):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(subagent_execution, "_create_subagent_thread", boom)
+
+        attempts: list = []
+        real_set = subagent_execution.set_subagent_result_if_absent
+
+        def spy(agent_id, result, *, attempt=None):
+            attempts.append(attempt)
+            return real_set(agent_id, result, attempt=attempt)
+
+        monkeypatch.setattr(subagent_execution, "set_subagent_result_if_absent", spy)
+        notified: list = []
+        real_notify = subagent_execution.notify_completion
+
+        def notify(*args, **kwargs):
+            notified.append(args)
+            real_notify(*args, **kwargs)
+
+        monkeypatch.setattr(subagent_execution, "notify_completion", notify)
+
+        subagent(
+            "planner-boom",
+            "context",
+            mode="planner",
+            subtasks=[
+                {"id": "implement", "description": "Implement it", "role": "implement"}
+            ],
+        )
+
+        with _subagents_lock:
+            sa = next(s for s in _subagents if s.agent_id == "planner-boom-implement")
+        assert sa.thread is not None
+        sa.thread.join(timeout=5)
+        assert not sa.thread.is_alive()
+        with _subagent_results_lock:
+            cached = _subagent_results["planner-boom-implement"]
+        assert cached.status == "failure"
+        assert cached.result == "boom"
+        assert cached.duration_s is not None
+        assert 0 <= cached.duration_s < 60
+        # Saved on this run, so a second holder of the same ID keeps its own.
+        assert attempts == [sa]
+        assert notified == [
+            ("planner-boom-implement", "failure", "Executor thread failed: boom")
+        ]
 
     def test_cancelled_queued_planner_thread_does_not_launch_after_slot_frees(
         self, monkeypatch, tmp_path
@@ -1839,9 +1934,10 @@ class TestSubagentCancel:
         launch_mock.assert_not_called()
         assert cleanup_calls == ["planner-agent-implement"]
         with _subagent_results_lock:
-            assert _subagent_results["planner-agent-implement"] == ReturnType(
-                "cancelled", "Cancelled by orchestrator"
-            )
+            cached = _subagent_results["planner-agent-implement"]
+            assert cached.status == "cancelled"
+            assert cached.result == "Cancelled by orchestrator"
+            assert cached.duration_s is not None
 
     def test_planner_thread_cleanup_failure_still_releases_semaphore(
         self, monkeypatch, tmp_path
@@ -1887,6 +1983,74 @@ class TestSubagentCancel:
         sem.release()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("choices", "expected"),
+    [
+        ([("yes", "allow_once"), ("no", "reject_once")], "no"),
+        ([("never", "reject_always"), ("deny", "reject_once")], "deny"),
+        ([("same", "allow_once"), ("same", "reject_once")], None),
+        ([("yes", "allow_always"), ("never", "reject_always")], None),
+        ([], None),
+    ],
+)
+async def test_acp_permission_declines_only_this_request(
+    choices: list[tuple[str, str]], expected: str | None
+) -> None:
+    schema = pytest.importorskip("acp.schema")
+    handler = subagent_api._AcpSubagentHandler()
+    handler.active_session = "active"
+    options = [
+        schema.PermissionOption(option_id=key, name=key, kind=kind)
+        for key, kind in choices
+    ]
+    response = await handler.request_permission("active", options, MagicMock())
+    assert handler.denied
+    if expected is None:
+        assert response.outcome.outcome == "cancelled"
+    else:
+        assert response.outcome.outcome == "selected"
+        assert response.outcome.option_id == expected
+
+
+def test_acp_permission_denial_preserves_recovered_json(tmp_path, monkeypatch, caplog):
+    from unittest.mock import AsyncMock
+
+    schema = pytest.importorskip("acp.schema")
+
+    def client_factory(**kwargs):
+        handler = kwargs["client_factory"]()
+
+        async def prompt(session_id, message):
+            await handler.request_permission(session_id, [], MagicMock())
+            await handler.session_update(
+                session_id,
+                schema.AgentMessageChunk(
+                    content=schema.TextContentBlock(type="text", text='{"score": 99}')
+                ),
+            )
+            return schema.PromptResponse(stop_reason="end_turn")
+
+        client = AsyncMock()
+        client.__aenter__.return_value = client
+        client.new_session.return_value = "session"
+        client.prompt = prompt
+        return client
+
+    monkeypatch.setattr("gptme.acp.client.GptmeAcpClient", client_factory)
+    subagent(
+        "acp-json",
+        "score",
+        use_acp=True,
+        workdir=tmp_path,
+        output_schema={"score": "integer"},
+    )
+    result = subagent_api.subagent_wait("acp-json", timeout=10)
+    assert result["status"] == "success", result
+    assert result["result"] == {"score": 99}
+    assert "ACP permission denied" in caplog.text
+
+
 # ---------------------------------------------------------------------------
 # Completed subagent continuation tests
 # ---------------------------------------------------------------------------
@@ -1912,7 +2076,7 @@ class TestSubagentContinue:
 
         class FailingAcpClient:
             def __init__(self, *args, **kwargs):
-                self.last_session_id = None
+                pass
 
             async def __aenter__(self):
                 return self
@@ -1920,8 +2084,10 @@ class TestSubagentContinue:
             async def __aexit__(self, *args):
                 return None
 
-            async def run(self, prompt, cwd=None):
-                self.last_session_id = "session-after-new"
+            async def new_session(self, cwd):
+                return "session-after-new"
+
+            async def prompt(self, session_id, message):
                 raise RuntimeError("prompt failed")
 
         import gptme.acp.client as acp_client
@@ -1951,7 +2117,7 @@ class TestSubagentContinue:
 
         class FailingAcpClient:
             def __init__(self, *args, **kwargs):
-                self.last_session_id = None
+                pass
 
             async def __aenter__(self):
                 return self
@@ -1959,8 +2125,10 @@ class TestSubagentContinue:
             async def __aexit__(self, *args):
                 return None
 
-            async def run(self, prompt, cwd=None):
-                self.last_session_id = "session-own"
+            async def new_session(self, cwd):
+                return "session-own"
+
+            async def prompt(self, session_id, message):
                 raise RuntimeError("own run failed")
 
         import gptme.acp.client as acp_client
@@ -2325,6 +2493,51 @@ class TestSubagentContinue:
         assert captured["resume"] is True
         assert captured["prompt"] == "follow up"
 
+    def test_acp_continuation_failure_saves_duration(self, tmp_path, monkeypatch):
+        from gptme.logmanager import Log
+        from gptme.message import Message
+        from gptme.tools.subagent.api import subagent_continue
+
+        logdir = tmp_path / "acp-failed-log"
+        logdir.mkdir()
+        Log([Message("assistant", "```complete\nFirst result\n```")]).write_jsonl(
+            logdir / "conversation.jsonl"
+        )
+        sa = Subagent(
+            agent_id="acp-failing-agent",
+            prompt="first task",
+            thread=None,
+            logdir=logdir,
+            model=None,
+            use_acp=True,
+            execution_mode="acp",
+            acp_command="fake-acp",
+            acp_session_id="session-123",
+            workdir=tmp_path,
+        )
+        with _subagents_lock:
+            _subagents.append(sa)
+
+        async def refused_turn(_sa, _workspace, _message):
+            return ReturnType("failure", "ACP stop_reason=refusal")
+
+        sem = threading.Semaphore(10)
+        monkeypatch.setattr(subagent_api, "get_slot_sem", lambda: sem)
+        monkeypatch.setattr(subagent_api, "_run_acp_turn", refused_turn)
+
+        subagent_continue(sa.agent_id, "follow up")
+        with _subagents_lock:
+            continued = next(s for s in _subagents if s.agent_id == sa.agent_id)
+        assert continued.thread is not None
+        continued.thread.join(timeout=5)
+        assert not continued.thread.is_alive()
+
+        with _subagent_results_lock:
+            cached = _subagent_results["acp-failing-agent"]
+        assert cached.status == "failure"
+        assert cached.duration_s is not None
+        assert 0 <= cached.duration_s < 60
+
     def test_acp_reloads_existing_session(self, tmp_path, monkeypatch):
         from gptme.logmanager import Log
         from gptme.message import Message
@@ -2353,8 +2566,8 @@ class TestSubagentContinue:
         calls: list[tuple] = []
 
         class FakeAcpClient:
-            def __init__(self, *args, on_update=None, **kwargs):
-                self.on_update = on_update
+            def __init__(self, *args, client_factory, **kwargs):
+                self.handler = client_factory()
 
             async def __aenter__(self):
                 return self
@@ -2367,11 +2580,29 @@ class TestSubagentContinue:
 
             async def prompt(self, session_id, message):
                 calls.append(("prompt", session_id, message))
-                chunk = MagicMock(text="Continued result")
-                self.on_update(
+
+                async def send(sid, kind, text, **metadata):
+                    await self.handler.session_update(
+                        sid,
+                        MagicMock(
+                            session_update=kind,
+                            content=MagicMock(type="text", text=text),
+                        ),
+                        **metadata,
+                    )
+
+                # The session banner can arrive after load_session returns.
+                await send(
                     session_id,
-                    MagicMock(type="agent_message_chunk", chunk=chunk),
+                    "agent_message_chunk",
+                    "Resumed session",
+                    gptme_session_open="resumed",
                 )
+                await send("different-session", "agent_message_chunk", "unrelated")
+                await send(session_id, "agent_thought_chunk", "thinking")
+                await send(session_id, "user_message_chunk", message)
+                await send(session_id, "agent_message_chunk", "Continued ")
+                await send(session_id, "agent_message_chunk", "result")
                 return MagicMock(stop_reason="end_turn")
 
         import gptme.acp.client as acp_client
@@ -6096,7 +6327,7 @@ class TestTokenBudgetTracking:
                 "metadata": {"usage": {"input_tokens": 150, "output_tokens": 80}},
             },
         ]
-        with open(conv_file, "w") as f:
+        with open(conv_file, "w", encoding="utf-8") as f:
             f.writelines(json.dumps(msg) + "\n" for msg in messages)
 
         sa = Subagent(
@@ -6132,7 +6363,7 @@ class TestTokenBudgetTracking:
                 },
             },
         ]
-        with open(conv_file, "w") as f:
+        with open(conv_file, "w", encoding="utf-8") as f:
             f.writelines(json.dumps(msg) + "\n" for msg in messages)
 
         sa = Subagent(
@@ -6213,7 +6444,7 @@ class TestTokenBudgetTracking:
             {"role": "system", "content": "System prompt."},
             {"role": "assistant", "content": "Response without metadata."},
         ]
-        with open(conv_file, "w") as f:
+        with open(conv_file, "w", encoding="utf-8") as f:
             f.writelines(json.dumps(msg) + "\n" for msg in messages)
 
         sa = Subagent(
@@ -6242,7 +6473,7 @@ class TestTokenBudgetTracking:
                 "metadata": {"usage": {"input_tokens": 0, "output_tokens": 0}},
             },
         ]
-        with open(conv_file, "w") as f:
+        with open(conv_file, "w", encoding="utf-8") as f:
             f.writelines(json.dumps(msg) + "\n" for msg in messages)
 
         sa = Subagent(
@@ -6288,15 +6519,15 @@ class TestTokenBudgetTracking:
                 break
 
         class FakeUpdate:
-            type = "agent_message_chunk"
-            chunk = {"text": "ACP completed."}
+            session_update = "agent_message_chunk"
+            content = MagicMock(type="text", text="ACP completed.")
 
         class FakeRunResult:
             stop_reason = "end_turn"
 
         class FakeAcpClient:
-            def __init__(self, *args, on_update=None, **kwargs):
-                self.on_update = on_update
+            def __init__(self, *args, client_factory, **kwargs):
+                self.handler = client_factory()
 
             async def __aenter__(self):
                 return self
@@ -6304,7 +6535,10 @@ class TestTokenBudgetTracking:
             async def __aexit__(self, exc_type, exc, tb):
                 return None
 
-            async def run(self, prompt, cwd=None):
+            async def new_session(self, cwd):
+                return "session-1"
+
+            async def prompt(self, session_id, message):
                 logdir.mkdir(parents=True, exist_ok=True)
                 (logdir / "conversation.jsonl").write_text(
                     json.dumps(
@@ -6321,8 +6555,7 @@ class TestTokenBudgetTracking:
                     )
                     + "\n"
                 )
-                if self.on_update:
-                    self.on_update("session-1", FakeUpdate())
+                await self.handler.session_update("session-1", FakeUpdate())
                 return FakeRunResult()
 
         monkeypatch.setattr(acp_client, "GptmeAcpClient", FakeAcpClient)
@@ -9421,6 +9654,51 @@ class TestReasoningEffort:
         continued.thread.join(timeout=5)
 
         assert captured["context_window"] == 0
+
+    def test_subprocess_continuation_without_result_saves_duration(
+        self, monkeypatch, tmp_path
+    ):
+        """A continuation that dies silently must not look like it is still running."""
+        from gptme.logmanager import Log
+        from gptme.message import Message
+        from gptme.tools.subagent.api import subagent_continue
+
+        logdir = tmp_path / "dead-continuation-log"
+        logdir.mkdir()
+        Log([Message("assistant", "```complete\nFirst result\n```")]).write_jsonl(
+            logdir / "conversation.jsonl"
+        )
+        sa = Subagent(
+            agent_id="dead-continuation-agent",
+            prompt="first task",
+            thread=None,
+            logdir=logdir,
+            model=None,
+            execution_mode="subprocess",
+        )
+        with _subagents_lock:
+            _subagents.append(sa)
+
+        sem = threading.Semaphore(10)
+        monkeypatch.setattr(subagent_api, "get_slot_sem", lambda: sem)
+        monkeypatch.setattr(
+            subagent_execution, "_run_subagent_subprocess", lambda **kw: MagicMock()
+        )
+        monkeypatch.setattr(subagent_execution, "_monitor_subprocess", lambda s: None)
+
+        subagent_continue(sa.agent_id, "follow up")
+        with _subagents_lock:
+            continued = next(s for s in _subagents if s.agent_id == sa.agent_id)
+        assert continued.thread is not None
+        continued.thread.join(timeout=5)
+        assert not continued.thread.is_alive()
+
+        with _subagent_results_lock:
+            cached = _subagent_results["dead-continuation-agent"]
+        assert cached.status == "failure"
+        assert "exited without a result" in str(cached.result)
+        assert cached.duration_s is not None
+        assert 0 <= cached.duration_s < 60
 
 
 class TestTimeoutCompletionContinuationHint:

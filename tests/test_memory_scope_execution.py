@@ -81,6 +81,35 @@ def test_native_destination_is_present_at_confirmation_before_write(
     assert messages[-1].call_id == call.call_id
 
 
+def test_confirmation_names_the_legacy_file_a_save_updates(tmp_path, monkeypatch):
+    """An older gptme dropped the letters it did not know: the prompt must name
+    the file that is written, not the one the name would get today."""
+    monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path))
+    legacy = tmp_path / "kaffe-p-morgonen.md"
+    legacy.write_text(
+        '---\nname: "kaffe-p-morgonen"\ndescription: "Före åtta"\nmetadata:\n'
+        '  type: user\n  source_name: "Kaffe på morgonen"\n---\n\nold\n',
+        encoding="utf-8",
+    )
+    call = ToolUse(
+        "memory",
+        None,
+        None,
+        kwargs={"name": "Kaffe på morgonen", "content": "Nu nio.", "scope": "explicit"},
+        call_id="call_memory_legacy_probe",
+    )
+    shown = []
+
+    def confirm(**kwargs):
+        shown.append(kwargs.get("preview_header", ""))
+        return ConfirmationResult.confirm()
+
+    with patch("gptme.hooks.get_confirmation", side_effect=confirm):
+        list(call.execute())
+    assert str(legacy) in shown[0]
+    assert not (tmp_path / "kaffe-på-morgonen.md").exists()
+
+
 @pytest.mark.parametrize("scope", ["user", "invalid"])
 def test_xml_scope_failure_never_falls_back(tmp_path, monkeypatch, scope):
     monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path / "only-root"))

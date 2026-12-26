@@ -21,9 +21,17 @@ Ollama's OpenAI-compatible API.
 
     # Install Ollama (https://ollama.com/download)
     ollama pull llama3.2:3b
-    ollama serve
+    OLLAMA_CONTEXT_LENGTH=32768 ollama serve
 
     OPENAI_BASE_URL="http://127.0.0.1:11434/v1" gptme 'hello' -m local/llama3.2:3b
+
+.. important::
+
+   Without ``OLLAMA_CONTEXT_LENGTH``, Ollama gives a model a window of 4,096 tokens on
+   machines with less than 24 GB of VRAM. gptme's instructions and tools take about
+   11,000. Ollama cuts off what doesn't fit, from the start and without an error. If it
+   already runs as an app or a service, set the window
+   `there <https://docs.ollama.com/context-length>`_; ``ollama ps`` shows the one in use.
 
 **Persistent config** (``~/.config/gptme/config.toml``):
 
@@ -62,7 +70,14 @@ Then: ``gptme 'hello' -m ollama/llama3.2:3b``
 +---------------------------+----------------------------------+------------------------------------------+
 | Unknown model X (warning) | Model not in gptme's known list  | Harmless; the model still works          |
 +---------------------------+----------------------------------+------------------------------------------+
-| Tool use fails or loops   | Model too small for tool format  | Use 7B+ (e.g. ``llama3.1:8b``, Mistral)  |
+| Answers miss the question | Ollama's default window is too   | ``OLLAMA_CONTEXT_LENGTH=32768 ollama     |
+| ("read only 2,050 of      | small and cut off gptme's        | serve``, or the setting in the app       |
+| about 11,000 tokens")     | instructions                     |                                          |
++---------------------------+----------------------------------+------------------------------------------+
+| "does not support tools"  | Model has no native tool calls   | ``gptme --tool-format markdown``         |
++---------------------------+----------------------------------+------------------------------------------+
+| Tool use fails or loops   | Window too small (see above), or | Use 7B+ (e.g. ``llama3.1:8b``, Mistral)  |
+|                           | model too small for tool format  |                                          |
 +---------------------------+----------------------------------+------------------------------------------+
 
 .. note::
@@ -126,6 +141,12 @@ Then: ``gptme 'hello' -m lmstudio``
 Connection refused :1234
   **Cause:** Server not started
   **Fix:** Open LM Studio → Local Server → Start
+
+"This is too long for the model", already at the first message
+  **Cause:** The model's context window is smaller than gptme's instructions, about
+  11,000 tokens
+  **Fix:** Give it 32768 or more: **My Models** → gear icon next to the model, or
+  ``lms load <model> --context-length 32768``
 
 Empty or broken responses
   **Cause:** No model loaded in server tab
@@ -202,6 +223,20 @@ named ``[[providers]]`` entry.
 
     OPENAI_BASE_URL="http://localhost:8000/v1" \
       gptme 'hello' -m local/meta-llama/Llama-3.1-8B-Instruct
+
+vLLM rejects tool calls unless it is started with ``--enable-auto-tool-choice`` and the
+``--tool-call-parser`` for your model
+(`vLLM docs <https://docs.vllm.ai/en/latest/features/tool_calling.html>`__). Without
+them, add ``--tool-format markdown`` to the ``gptme`` command.
+
+**Example (llama.cpp):**
+
+.. code-block:: sh
+
+    # -c is the context window: gptme's instructions alone take about 11,000 tokens
+    llama-server -m model.gguf -c 32768 --port 8080
+
+    OPENAI_BASE_URL="http://localhost:8080/v1" gptme 'hello' -m local/model
 
 **Or as a named provider entry:**
 

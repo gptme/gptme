@@ -18,6 +18,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+import kill_guard
 import pytest
 import requests
 import slow_budget
@@ -52,6 +53,9 @@ from gptme.tools.subagent import (
 from gptme.tools.subagent.concurrency import _reset_slot_sem
 
 logger = logging.getLogger(__name__)
+
+# From here on no test can signal a process that this test run didn't start.
+kill_guard.install()
 
 # Set at session start if Anthropic API quota is exhausted or API key is invalid
 _anthropic_quota_exhausted = False
@@ -339,6 +343,19 @@ def auth_headers():
     return {"Authorization": "Bearer test-token-for-server-thread"}
 
 
+@pytest.fixture(scope="session", autouse=True)
+def isolated_ipython_dir(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Give IPython shells a per-worker profile dir instead of ``~/.ipython``.
+
+    Otherwise every xdist worker (and the developer's own IPython) shares one
+    ``history.sqlite``; a busy machine then sees it locked and a test fails
+    while IPython cleans up.
+    """
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("IPYTHONDIR", str(tmp_path_factory.mktemp("ipython")))
+        yield
+
+
 @pytest.fixture(autouse=True)
 def restore_cwd():
     """Restore the process cwd after every test.
@@ -354,6 +371,38 @@ def restore_cwd():
     original_cwd = os.getcwd()
     yield
     os.chdir(original_cwd)
+
+
+def _is_pytest_log_handler(handler: logging.Handler) -> bool:
+    # pytest attaches and detaches its own capture handlers around each phase.
+    return type(handler).__module__ == "_pytest.logging"
+
+
+@pytest.fixture(autouse=True)
+def restore_root_log_handlers() -> Iterator[None]:
+    """Undo root-logger handler changes a test leaves behind.
+
+    CLI tests that run ``gptme.cli.main`` call ``init_logging``, which installs
+    a Rich handler on the root logger with ``basicConfig(force=True)``. In
+    interactive mode that handler writes to the shared Rich console, which
+    resolves ``sys.stdout`` at emit time. Left installed, it sends every later
+    warning on the same xdist worker to whatever stdout is current, so a
+    later ``CliRunner`` test that asserts clean JSONL stdout fails depending on
+    run order. Restore the non-pytest handlers to the pre-test set and the root
+    level that ``basicConfig(level=...)`` changes; pytest's own capture handlers
+    are managed by pytest and left alone.
+    """
+    root = logging.getLogger()
+    before = [h for h in root.handlers if not _is_pytest_log_handler(h)]
+    level = root.level
+    yield
+    root.setLevel(level)
+    for handler in list(root.handlers):
+        if not _is_pytest_log_handler(handler) and handler not in before:
+            root.removeHandler(handler)
+    for handler in before:
+        if handler not in root.handlers:
+            root.addHandler(handler)
 
 
 @pytest.fixture(autouse=True)
@@ -494,6 +543,8 @@ def reduce_anthropic_retries(monkeypatch):
     """
     # Set environment variable to limit retries during tests
     monkeypatch.setenv("GPTME_TEST_MAX_RETRIES", "2")
+    # A limit the developer exported for their own gptme must not decide a test.
+    monkeypatch.delenv("GPTME_LLM_MAX_RETRIES", raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -837,6 +888,14 @@ def cleanup_subagents_after(isolate_worktree_base):
 
 
 @pytest.fixture(autouse=True)
+def no_leaked_current_log():
+    """Start without a current conversation: file writes are recorded for it."""
+    from gptme.logmanager.manager import _current_log_var
+
+    _current_log_var.set(None)
+
+
+@pytest.fixture(autouse=True)
 def cleanup_confirm_hooks():
     """Clear leaked interactive confirmation hooks before and after each test.
 
@@ -859,7 +918,9 @@ def temp_file():
     @contextmanager
     def _temp_file(content):
         # Create a temporary file with the given content
-        temporary_file = tempfile.NamedTemporaryFile(delete=False, mode="w+")
+        temporary_file = tempfile.NamedTemporaryFile(
+            encoding="utf-8", delete=False, mode="w+"
+        )
         try:
             temporary_file.write(content)
             temporary_file.flush()
@@ -984,7 +1045,13 @@ def cleanup_tmux_sessions():
 
 
 @pytest.fixture
-def server_thread(monkeypatch):
+def server_state_home(tmp_path_factory, monkeypatch):
+    """Keep server-owned records (approvals, policies) out of the real state dir."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path_factory.mktemp("state")))
+
+
+@pytest.fixture
+def server_thread(monkeypatch, server_state_home):
     """Start a server in a thread for testing."""
     # Skip if flask not installed
     pytest.importorskip(
@@ -1072,7 +1139,7 @@ def server_error_records() -> Iterator[list[logging.LogRecord]]:
 
 
 @pytest.fixture
-def client(monkeypatch):
+def client(monkeypatch, server_state_home):
     pytest.importorskip("flask", reason="flask not installed; install -E server")
     from gptme.server.app import create_app  # fmt: skip
 
@@ -1106,6 +1173,8 @@ def setup_conversation(server_thread):
                 }
             },
         },
+        # pytest-timeout only covers the test body, not fixture setup.
+        timeout=10,
     )
     assert resp.status_code == 200
     session_id = resp.json()["session_id"]

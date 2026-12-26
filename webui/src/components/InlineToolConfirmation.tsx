@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
-import type { PendingTool } from '@/stores/conversations';
+import type { ExecutingTool, PendingTool } from '@/stores/conversations';
 import {
   Loader2,
   Play,
@@ -10,6 +10,7 @@ import {
   Settings,
   ChevronDown,
   ChevronsRight,
+  ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
 import { type Observable, observable } from '@legendapp/state';
@@ -42,6 +43,8 @@ function escapeInvisibleChars(text: string, keepNewlines = false): string {
 
 interface InlineToolConfirmationProps {
   pendingTool$: Observable<PendingTool | null>;
+  /** Set on tool_executing: proof that an approved tool left the pending state. */
+  executingTool$?: Observable<ExecutingTool | null>;
   onConfirm: () => Promise<void>;
   onEdit: (content: string) => Promise<void>;
   onSkip: () => Promise<void>;
@@ -54,6 +57,7 @@ interface InlineToolConfirmationProps {
 
 export function InlineToolConfirmation({
   pendingTool$,
+  executingTool$,
   onConfirm,
   onEdit,
   onSkip,
@@ -70,23 +74,38 @@ export function InlineToolConfirmation({
   const [customCount, setCustomCount] = useState(10);
   const [showCustomInput, setShowCustomInput] = useState(false);
   const pendingTool = use$(pendingTool$);
+  const executingToolId = use$(() => executingTool$?.get()?.id ?? null);
 
   // Use a ref to track pending requests synchronously (prevents render-time race conditions)
   const isConfirmingRef = React.useRef(false);
   // Track which tool was being confirmed so reconnect restoring the same tool doesn't
   // prematurely clear the lock (Greptile: "Reconnect releases confirmation lock").
   const confirmedToolId = React.useRef<string | null>(null);
+  // Skip has no tool_executing event, so a null releases its lock at once.
+  const isSkipLockRef = React.useRef(false);
+  // The tool whose content the editor was last reset to. Reconnect and
+  // tool_state snapshots re-deliver the same pending tool (often after a
+  // transient null); comparing against this, not only confirmedToolId, keeps
+  // an in-progress edit instead of silently reverting to the original (#6167).
+  const shownToolId = React.useRef<string | null>(null);
   // Safety timeout ref — releases the lock if tool_executing SSE is missed after a
   // successful POST (Greptile: "Missed SSE leaves controls locked").
   const lockTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Ownership token for the lock. Each request takes a fresh token and
+  // releaseLock() invalidates it, so a stale request that settles late can
+  // neither release a newer request's lock nor arm its timeout (#6887). The
+  // tool id alone can't tell them apart: both requests carry the same id.
+  const lockTokenRef = React.useRef(0);
 
   const releaseLock = React.useCallback(() => {
     if (lockTimeoutRef.current !== null) {
       clearTimeout(lockTimeoutRef.current);
       lockTimeoutRef.current = null;
     }
+    lockTokenRef.current += 1;
     isConfirmingRef.current = false;
     confirmedToolId.current = null;
+    isSkipLockRef.current = false;
     setConfirmLoading(false);
     setIsConfirmed(false);
   }, []);
@@ -103,27 +122,49 @@ export function InlineToolConfirmation({
     setIsConfirmed(true);
   }, []);
 
+  // Arm the safety timeout once a request resolves — but only if that request still
+  // owns the lock. A null/restore of the same tool while the request was in flight
+  // releases the lock; arming then would later swap the action buttons of a still-pending
+  // tool for the "Confirmed" banner.
+  const armLockTimeout = React.useCallback(
+    (token: number) => {
+      if (lockTokenRef.current !== token) return;
+      if (lockTimeoutRef.current !== null) clearTimeout(lockTimeoutRef.current);
+      lockTimeoutRef.current = setTimeout(releaseOnTimeout, 15_000);
+    },
+    [releaseOnTimeout]
+  );
+
   // Reset state when the pending tool changes (including when it becomes null after confirmation)
   React.useEffect(() => {
     if (pendingTool) {
-      // Only release the lock when a genuinely new tool arrives (different ID).
-      // If reconnect restores the same pending tool with a fresh object reference,
-      // pendingTool.id matches confirmedToolId — retain the lock to prevent a
-      // duplicate submission on that already-confirmed tool.
-      const isNewTool =
-        confirmedToolId.current === null || pendingTool.id !== confirmedToolId.current;
+      // Only reset when a genuinely new tool arrives (different ID). If reconnect
+      // restores the same pending tool with a fresh object reference, keep both the
+      // lock (no duplicate submission of a confirmed tool) and any in-progress edit.
+      const isNewTool = pendingTool.id !== shownToolId.current;
       if (isNewTool) {
+        shownToolId.current = pendingTool.id;
         setEditedContent(pendingTool.tooluse.content ?? '');
         setIsEditing(false);
         setShowCustomInput(false);
         releaseLock();
+      } else if (confirmedToolId.current !== pendingTool.id) {
+        // Same tool restored, but no confirmation of it is outstanding: the null
+        // in between released the lock, and a request still in flight (e.g. a
+        // failed Skip) may have armed a safety timeout since. Clear it, or it
+        // later swaps the action buttons for the "Confirmed" banner.
+        releaseLock();
       }
-      // else: same tool restored by reconnect — lock retained intentionally
+      // else: same tool restored while its confirmation is outstanding — keep the
+      // lock so it cannot be submitted twice.
     } else {
-      // pendingTool became null — tool_executing SSE arrived, canonical release point.
-      releaseLock();
+      // A reconnect can null the pending tool briefly and restore it (#6887), so
+      // an approval stays locked until that tool is seen executing. A new tool
+      // id or the safety timeout also ends the lock.
+      const approvedId = isSkipLockRef.current ? null : confirmedToolId.current;
+      if (approvedId === null || approvedId === executingToolId) releaseLock();
     }
-  }, [pendingTool, releaseLock]);
+  }, [pendingTool, executingToolId, releaseLock]);
 
   const handleConfirm = React.useCallback(async () => {
     // Check synchronously before any async work (prevents render-time race)
@@ -131,7 +172,9 @@ export function InlineToolConfirmation({
     // Block re-submission when the same tool was already confirmed but SSE was missed
     if (confirmedToolId.current !== null && confirmedToolId.current === pendingTool?.id) return;
     isConfirmingRef.current = true;
-    confirmedToolId.current = pendingTool?.id ?? null;
+    const requestedId = pendingTool?.id ?? null;
+    confirmedToolId.current = requestedId;
+    const token = ++lockTokenRef.current;
     setConfirmLoading(true);
     try {
       await onConfirm();
@@ -139,12 +182,13 @@ export function InlineToolConfirmation({
       // Safety timeout: if tool_executing SSE is missed during a disconnect, use
       // releaseOnTimeout (not releaseLock) so confirmedToolId is retained and blocks
       // re-submission of the already-confirmed tool.
-      lockTimeoutRef.current = setTimeout(releaseOnTimeout, 15_000);
+      armLockTimeout(token);
     } catch (error) {
       console.error('Error confirming tool:', error);
-      releaseLock();
+      // A newer request may own the lock by now (#6887).
+      if (lockTokenRef.current === token) releaseLock();
     }
-  }, [onConfirm, pendingTool, releaseLock, releaseOnTimeout]);
+  }, [onConfirm, pendingTool, releaseLock, armLockTimeout]);
 
   // Add keyboard handler for Enter key
   React.useEffect(() => {
@@ -152,7 +196,15 @@ export function InlineToolConfirmation({
       if (isActivePane && !isActivePane()) return;
       // Preview controls (copy, disclosure, wrapping) must not approve a tool
       // when activated from the keyboard.
+      // The empty composer is where the focus is after sending a message, so
+      // Enter there does approve; it must not also type a newline.
+      const inEmptyComposer =
+        e.target instanceof HTMLTextAreaElement &&
+        e.target.matches('[data-chat-composer]') &&
+        !e.target.value.trim();
+      if (inEmptyComposer && pendingTool && e.key === 'Enter' && !e.shiftKey) e.preventDefault();
       if (
+        !inEmptyComposer &&
         e.target instanceof Element &&
         e.target.closest('[data-tool-preview], button, input, textarea, summary, a')
       )
@@ -182,14 +234,17 @@ export function InlineToolConfirmation({
     if (isConfirmingRef.current) return;
     if (confirmedToolId.current !== null && confirmedToolId.current === pendingTool?.id) return;
     isConfirmingRef.current = true;
-    confirmedToolId.current = pendingTool?.id ?? null;
+    const requestedId = pendingTool?.id ?? null;
+    confirmedToolId.current = requestedId;
+    const token = ++lockTokenRef.current;
     setConfirmLoading(true);
     try {
       await onEdit(editedContent);
-      lockTimeoutRef.current = setTimeout(releaseOnTimeout, 15_000);
+      armLockTimeout(token);
     } catch (error) {
       console.error('Error confirming edited tool:', error);
-      releaseLock();
+      // A newer request may own the lock by now (#6887).
+      if (lockTokenRef.current === token) releaseLock();
     }
   };
 
@@ -198,14 +253,18 @@ export function InlineToolConfirmation({
     if (isConfirmingRef.current) return;
     if (confirmedToolId.current !== null && confirmedToolId.current === pendingTool?.id) return;
     isConfirmingRef.current = true;
-    confirmedToolId.current = pendingTool?.id ?? null;
+    const requestedId = pendingTool?.id ?? null;
+    confirmedToolId.current = requestedId;
+    isSkipLockRef.current = true;
+    const token = ++lockTokenRef.current;
     setConfirmLoading(true);
     try {
       await onSkip();
-      lockTimeoutRef.current = setTimeout(releaseOnTimeout, 15_000);
+      armLockTimeout(token);
     } catch (error) {
       console.error('Error skipping tool:', error);
-      releaseLock();
+      // A newer request may own the lock by now (#6887).
+      if (lockTokenRef.current === token) releaseLock();
     }
   };
 
@@ -214,14 +273,17 @@ export function InlineToolConfirmation({
     if (isConfirmingRef.current) return;
     if (confirmedToolId.current !== null && confirmedToolId.current === pendingTool?.id) return;
     isConfirmingRef.current = true;
-    confirmedToolId.current = pendingTool?.id ?? null;
+    const requestedId = pendingTool?.id ?? null;
+    confirmedToolId.current = requestedId;
+    const token = ++lockTokenRef.current;
     setConfirmLoading(true);
     try {
       await onAuto(999999);
-      lockTimeoutRef.current = setTimeout(releaseOnTimeout, 15_000);
+      armLockTimeout(token);
     } catch (error) {
       console.error('Error accepting all tools:', error);
-      releaseLock();
+      // A newer request may own the lock by now (#6887).
+      if (lockTokenRef.current === token) releaseLock();
     }
   };
 
@@ -230,14 +292,17 @@ export function InlineToolConfirmation({
     if (isConfirmingRef.current) return;
     if (confirmedToolId.current !== null && confirmedToolId.current === pendingTool?.id) return;
     isConfirmingRef.current = true;
-    confirmedToolId.current = pendingTool?.id ?? null;
+    const requestedId = pendingTool?.id ?? null;
+    confirmedToolId.current = requestedId;
+    const token = ++lockTokenRef.current;
     setConfirmLoading(true);
     try {
       await onAcceptSession();
-      lockTimeoutRef.current = setTimeout(releaseOnTimeout, 15_000);
+      armLockTimeout(token);
     } catch (error) {
       console.error('Error accepting tools for this session:', error);
-      releaseLock();
+      // A newer request may own the lock by now (#6887).
+      if (lockTokenRef.current === token) releaseLock();
     }
   };
 
@@ -247,17 +312,20 @@ export function InlineToolConfirmation({
       if (isConfirmingRef.current) return;
       if (confirmedToolId.current !== null && confirmedToolId.current === pendingTool?.id) return;
       isConfirmingRef.current = true;
-      confirmedToolId.current = pendingTool?.id ?? null;
+      const requestedId = pendingTool?.id ?? null;
+      confirmedToolId.current = requestedId;
+      const token = ++lockTokenRef.current;
       setConfirmLoading(true);
       try {
         await onAuto(count);
-        lockTimeoutRef.current = setTimeout(releaseOnTimeout, 15_000);
+        armLockTimeout(token);
       } catch (error) {
         console.error('Error auto-confirming tools:', error);
-        releaseLock();
+        // A newer request may own the lock by now (#6887).
+        if (lockTokenRef.current === token) releaseLock();
       }
     },
-    [onAuto, pendingTool, releaseLock, releaseOnTimeout]
+    [onAuto, pendingTool, releaseLock, armLockTimeout]
   );
 
   // Format args for display
@@ -301,7 +369,7 @@ export function InlineToolConfirmation({
                   </code>
                   ?
                 </h3>
-                <span className="ml-auto text-xs text-amber-600 dark:text-amber-400">
+                <span className="ml-auto text-xs text-amber-600 coarse:hidden dark:text-amber-400">
                   Press Enter to execute
                 </span>
               </div>
@@ -310,6 +378,15 @@ export function InlineToolConfirmation({
                 {pendingTool.tooluse.confirmation_header && (
                   <div className="whitespace-pre-wrap break-words text-sm text-amber-800 dark:text-amber-200">
                     {pendingTool.tooluse.confirmation_header}
+                  </div>
+                )}
+
+                {pendingTool.tooluse.guardrail_warning && (
+                  <div className="flex items-start gap-1.5 text-sm font-medium text-red-700 dark:text-red-300">
+                    <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+                    <span className="min-w-0 whitespace-pre-wrap break-words">
+                      Warning: {pendingTool.tooluse.guardrail_warning}
+                    </span>
                   </div>
                 )}
 
@@ -360,7 +437,7 @@ export function InlineToolConfirmation({
                             size="sm"
                             onClick={() => setIsEditing(!isEditing)}
                             disabled={confirmLoading}
-                            className="h-7 px-2 text-xs"
+                            className="h-7 px-2 text-xs coarse:h-11"
                           >
                             <Edit className="mr-1 h-3.5 w-3.5" />
                             {isEditing ? 'Cancel' : 'Edit'}
@@ -371,7 +448,7 @@ export function InlineToolConfirmation({
                           size="sm"
                           onClick={handleSkip}
                           disabled={confirmLoading}
-                          className="h-7 px-2 text-xs"
+                          className="h-7 px-2 text-xs coarse:h-11"
                         >
                           <SkipForward className="mr-1 h-3.5 w-3.5" />
                           Skip
@@ -386,7 +463,7 @@ export function InlineToolConfirmation({
                             size="sm"
                             onClick={handleAcceptAll}
                             disabled={confirmLoading}
-                            className="h-7 px-2 text-xs text-amber-700 hover:bg-amber-100 dark:text-amber-300 dark:hover:bg-amber-900/30"
+                            className="h-7 px-2 text-xs text-amber-700 hover:bg-amber-100 coarse:h-11 dark:text-amber-300 dark:hover:bg-amber-900/30"
                             title="Auto-accept the remaining tool confirmations until you send the next message"
                           >
                             <ChevronsRight className="mr-1 h-3.5 w-3.5" />
@@ -401,7 +478,7 @@ export function InlineToolConfirmation({
                             size="sm"
                             onClick={handleAcceptSession}
                             disabled={confirmLoading}
-                            className="h-7 px-2 text-xs text-amber-700 hover:bg-amber-100 dark:text-amber-300 dark:hover:bg-amber-900/30"
+                            className="h-7 px-2 text-xs text-amber-700 hover:bg-amber-100 coarse:h-11 dark:text-amber-300 dark:hover:bg-amber-900/30"
                             title="Auto-accept tool confirmations in this conversation on every turn until you choose Ask again"
                           >
                             <ShieldCheck className="mr-1 h-3.5 w-3.5" />
@@ -415,7 +492,7 @@ export function InlineToolConfirmation({
                             onClick={isEditing ? handleEdit : handleConfirm}
                             disabled={confirmLoading}
                             size="sm"
-                            className="h-7 rounded-r-none border-r-0 bg-amber-600 px-2 text-xs text-white hover:bg-amber-700"
+                            className="h-7 rounded-r-none border-r-0 bg-amber-600 px-2 text-xs text-white hover:bg-amber-700 coarse:h-11"
                           >
                             {confirmLoading && (
                               <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
@@ -430,7 +507,7 @@ export function InlineToolConfirmation({
                                 <Button
                                   disabled={confirmLoading}
                                   size="sm"
-                                  className="h-7 rounded-l-none border-l border-amber-500 bg-amber-600 px-1.5 text-white hover:bg-amber-700"
+                                  className="h-7 rounded-l-none border-l border-amber-500 bg-amber-600 px-1.5 text-white hover:bg-amber-700 coarse:h-11 coarse:min-w-11"
                                   title="Auto-confirm multiple tools"
                                 >
                                   <ChevronDown className="h-3.5 w-3.5" />
@@ -462,13 +539,13 @@ export function InlineToolConfirmation({
                                         onChange={(e) =>
                                           setCustomCount(parseInt(e.target.value, 10) || 1)
                                         }
-                                        className="h-6 w-14 px-1 text-xs"
+                                        className="h-6 w-14 px-1 text-xs coarse:h-11 coarse:w-16"
                                         autoFocus
                                       />
                                       <Button
                                         size="sm"
                                         variant="ghost"
-                                        className="h-6 px-2 text-xs"
+                                        className="h-6 px-2 text-xs coarse:h-11"
                                         onClick={() => {
                                           handleAuto(customCount);
                                           setShowCustomInput(false);
@@ -484,6 +561,13 @@ export function InlineToolConfirmation({
                           )}
                         </div>
                       </div>
+                      {!isEditing && !confirmLoading && (
+                        <p role="status" className="w-full text-xs text-muted-foreground">
+                          Waiting for your answer. Each tool waits here, also with the tab closed.
+                          {onAcceptSession &&
+                            ' Accept for this session lets the job go on without you.'}
+                        </p>
+                      )}
                     </>
                   )}
                 </div>

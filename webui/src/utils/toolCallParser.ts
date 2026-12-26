@@ -90,11 +90,11 @@ export function isNativeToolName(name: string): boolean {
  * where the "language" tag is the tool name, the first line(s) of
  * content are args, and the rest is the code/command body.
  */
-export function parseToolCalls(content: string): ToolUse[] {
+export function parseToolCalls(content: string, knownCallIds?: ReadonlySet<string>): ToolUse[] {
   const results: ToolUse[] = [];
   const codeblockRegex = /```(\w+)(?:\s+([^\n]*))?\n([\s\S]*?)```/g;
 
-  const native = nativeToolCalls(content);
+  const native = nativeToolCalls(content, knownCallIds);
   let match: RegExpExecArray | null;
   while ((match = codeblockRegex.exec(content)) !== null) {
     // File/patch payloads may themselves contain fenced tool examples.

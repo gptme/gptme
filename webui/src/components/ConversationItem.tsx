@@ -26,12 +26,14 @@ import {
 } from '@/components/ui/context-menu';
 import { getRelativeTimeString } from '@/utils/time';
 import { computeConversationCost, formatCost, formatTokens } from '@/utils/conversationCost';
+import { displayNameFromId } from '@/utils/conversationId';
 import { demoConversations } from '@/democonversations';
 import type { ConversationSummary } from '@/types/conversation';
 import { type FC, memo } from 'react';
-import { Computed } from '@legendapp/state/react';
+import { Computed, use$ } from '@legendapp/state/react';
 import { type Observable } from '@legendapp/state';
 import { conversations$ } from '@/stores/conversations';
+import { isImeKey } from '@/utils/ime';
 
 /** strip leading YYYY-MM-DD from name if present */
 export function stripDate(name: string): string {
@@ -63,7 +65,19 @@ export function storeEntryOwnedByRow(conv: Pick<ConversationSummary, 'id' | 'ser
 
 export function getConversationName(conv: ConversationSummary): string {
   const storeConv = storeEntryOwnedByRow(conv) ? conversations$.get(conv.id)?.peek() : undefined;
-  return storeConv?.data?.name || conv.name || stripDate(conv.id);
+  return storeConv?.data?.name || conv.name || stripDate(displayNameFromId(conv.id));
+}
+
+/** getConversationName that re-renders when the loaded name changes, e.g. when the server names a new chat. */
+export function useConversationName(conv: ConversationSummary | undefined): string | undefined {
+  return use$(() => {
+    if (!conv) return undefined;
+    // getConversationName only peeks, so subscribe to what it reads.
+    const entry = conversations$.get(conv.id);
+    entry?.serverId?.get();
+    entry?.data?.name?.get();
+    return getConversationName(conv);
+  });
 }
 
 export function highlightText(text: string, query: string): React.ReactNode {
@@ -170,6 +184,7 @@ const ConversationItemInner: FC<ConversationItemProps> = ({
                   value={renameValue}
                   onChange={(e) => setRenameValue(e.target.value)}
                   onKeyDown={(e) => {
+                    if (isImeKey(e)) return;
                     if (e.key === 'Enter') {
                       e.preventDefault();
                       onRenameSubmit(conv.id, conv.serverId, e.currentTarget.value);
@@ -193,7 +208,10 @@ const ConversationItemInner: FC<ConversationItemProps> = ({
                         'linear-gradient(to right, black 0%, black calc(100% - 2rem), transparent 100%)',
                     }}
                   >
-                    {highlightText(convName || conv.name || stripDate(conv.id), normalizedFilter)}
+                    {highlightText(
+                      convName || conv.name || stripDate(displayNameFromId(conv.id)),
+                      normalizedFilter
+                    )}
                   </div>
                   {!demoIds.has(conv.id) && (
                     <button

@@ -30,6 +30,7 @@ from .util._telemetry import (
 from .util._telemetry import init_telemetry as _init
 from .util._telemetry import is_telemetry_enabled as _is_enabled
 from .util._telemetry import shutdown_telemetry as _shutdown
+from .util.install import get_extras_install_command
 
 # Re-export conversation context functions for use by other modules
 __all__ = [
@@ -98,7 +99,8 @@ def init_telemetry(
         )
     except ImportError:
         logger.warning(
-            "Telemetry dependencies not available. Install with: pip install gptme[telemetry]"
+            "Telemetry dependencies not available. Install with: %s",
+            get_extras_install_command("telemetry"),
         )
 
 
@@ -485,7 +487,8 @@ def record_llm_request(
     if total_tokens:
         diff_pct = abs(total_tokens - (total_in + total_out)) / total_tokens
         if diff_pct > 0.01:  # Suppress if <1% discrepancy (normal for providers)
-            logger.warning(
+            # For developers: a provider reports usage in a way we don't handle.
+            logger.debug(
                 f"Total tokens {total_tokens} ({diff_pct:.1%} diff) does not match sum of parts {total_in + total_out}, this is an implementation issue."
             )
 

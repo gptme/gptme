@@ -167,7 +167,7 @@ docs-auto:
 site: site-assemble  ## Build gptme.org (new landing + Sphinx docs)
 	$(MAKE) site-check
 
-# Overlay the prerendered site/next tree, Sphinx HTML, downloads, badge, and
+# Overlay the prerendered site/next tree, Sphinx HTML, badge, and
 # the full media/ tree into site/dist. site/next/dist only ships logo.png and
 # icon.svg under media/; README rewrite and existing /media/* URLs need the rest.
 # Depend on the builds explicitly so `make -j site` cannot assemble early.
@@ -175,11 +175,9 @@ site-assemble: site-next docs
 	test -f site/next/dist/index.html
 	test -f docs/_build/html/index.html
 	rm -rf site/dist
-	mkdir -p site/dist/downloads
+	mkdir -p site/dist
 	cp -a site/next/dist/. site/dist/
 	cp -a docs/_build/html site/dist/docs
-	cp site/downloads.html site/dist/downloads/index.html
-	python3 scripts/build_releases_json.py site/dist/downloads/releases.json
 	cp site/badge.svg site/dist/badge.svg
 	mkdir -p site/dist/media
 	cp -a media/. site/dist/media/
@@ -199,6 +197,7 @@ site-check:  ## Verify the assembled gptme.org tree before deploy
 	test -f site/dist/media/logo.png
 	test -f site/dist/media/screenshots/tui.png
 	test -f site/dist/downloads/index.html
+	grep -F -q "pipx install gptme" site/dist/downloads/index.html
 	test -f site/dist/badge.svg
 	test -f site/dist/.nojekyll
 	grep -Fxq "Sitemap: https://gptme.org/docs/sitemap.xml" site/dist/robots.txt

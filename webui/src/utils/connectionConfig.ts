@@ -6,8 +6,10 @@ import {
   setActiveServer,
   updateServer,
   sameOriginServer$,
-  getBundledLoopbackOrigin,
+  serverRegistry$,
+  getBundledServerUrl,
 } from '@/stores/servers';
+import { clearCloudSignInStarted, takeCloudSignInStarted } from '@/utils/cloudSignIn';
 import { isViteDev } from '@/utils/viteEnv';
 import { isTauriEnvironment } from '@/utils/tauri';
 
@@ -273,6 +275,42 @@ function confirmUnregisteredBaseUrl(baseUrl: string): string | null {
     : null;
 }
 
+/** Drop the fragment of a declined link and stay on the current server. */
+function keepCurrentServer(): ConnectionConfig {
+  window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  const active = getActiveServer();
+  if (active) {
+    return {
+      baseUrl: active.baseUrl,
+      authToken: active.authToken,
+      useAuthToken: active.useAuthToken,
+      sseToken: active.sseToken,
+    };
+  }
+  return {
+    baseUrl: getEnvVar('VITE_GPTME_API_URL') || DEFAULT_API_URL,
+    authToken: null,
+    useAuthToken: false,
+  };
+}
+
+/**
+ * Whether an exchanged auth code would move an existing user to a server they
+ * have not added. The code only proves that somebody signed in, so ask unless
+ * this app started the sign-in. A first visit to the hosted app has no other
+ * server to be moved from and continues without a prompt.
+ */
+function authCodeNeedsConfirmation(instanceUrl: string, startedHere: boolean): boolean {
+  if (startedHere || typeof window === 'undefined' || findServerByUrl(instanceUrl)) {
+    return false;
+  }
+  return (
+    isTauriEnvironment() ||
+    Boolean(sameOriginServer$.peek() ?? getBundledServerUrl()) ||
+    serverRegistry$.peek().servers.some((server) => !server.isPreset)
+  );
+}
+
 export function getConnectionConfigFromSources(hash?: string): ConnectionConfig {
   const params = new URLSearchParams(hash || '');
 
@@ -281,9 +319,9 @@ export function getConnectionConfigFromSources(hash?: string): ConnectionConfig 
   // Only a discovered API (or the existing bundled-loopback contract) makes
   // token-only links origin-bound. Failed discovery cannot distinguish a LAN
   // server from a custom static frontend; retain selected-server routing there.
-  const pageOrigin = !isTauriEnvironment() ? getBundledLoopbackOrigin() : null;
+  const pageServer = !isTauriEnvironment() ? getBundledServerUrl() : null;
   let fragmentBaseUrl =
-    params.get('baseUrl') || (fragmentUserToken ? (sameOriginServer$.peek() ?? pageOrigin) : null);
+    params.get('baseUrl') || (fragmentUserToken ? (sameOriginServer$.peek() ?? pageServer) : null);
 
   // A link naming a server the user has never added could point the UI (and any
   // prompts typed into it) at someone else's server. Ask first; the page's own
@@ -293,7 +331,7 @@ export function getConnectionConfigFromSources(hash?: string): ConnectionConfig 
     explicitBaseUrl &&
     !findServerByUrl(explicitBaseUrl) &&
     explicitBaseUrl !== sameOriginServer$.peek() &&
-    explicitBaseUrl !== pageOrigin &&
+    explicitBaseUrl !== pageServer &&
     typeof window !== 'undefined';
   const approvedBaseUrl = needsConfirmation ? confirmUnregisteredBaseUrl(explicitBaseUrl) : null;
   if (approvedBaseUrl) {
@@ -301,20 +339,7 @@ export function getConnectionConfigFromSources(hash?: string): ConnectionConfig 
     fragmentBaseUrl = approvedBaseUrl;
   }
   if (needsConfirmation && !approvedBaseUrl) {
-    window.history.replaceState(null, '', window.location.pathname + window.location.search);
-    const active = getActiveServer();
-    if (active) {
-      return {
-        baseUrl: active.baseUrl,
-        authToken: active.authToken,
-        useAuthToken: active.useAuthToken,
-      };
-    }
-    return {
-      baseUrl: getEnvVar('VITE_GPTME_API_URL') || DEFAULT_API_URL,
-      authToken: null,
-      useAuthToken: false,
-    };
+    return keepCurrentServer();
   }
 
   // Register fragment values as a server in the registry
@@ -408,6 +433,15 @@ export async function processConnectionFromHash(hash?: string): Promise<Connecti
       const exchangeUrl = getExchangeUrl();
       const result = await exchangeAuthCode(authCodeParams.code, exchangeUrl);
 
+      // Read after the exchange, so backing out while it runs still counts.
+      const startedHere = takeCloudSignInStarted();
+      if (
+        authCodeNeedsConfirmation(result.instanceUrl, startedHere) &&
+        !confirmUnregisteredBaseUrl(result.instanceUrl)
+      ) {
+        return keepCurrentServer();
+      }
+
       // Register the exchanged server in the registry.
       // sseToken (if present) is stored separately so the webui can use it for
       // EventSource ?token= instead of the Supabase JWT (gptme-cloud#1076).
@@ -436,6 +470,8 @@ export async function processConnectionFromHash(hash?: string): Promise<Connecti
         sseToken: result.sseToken ?? null,
       };
     } catch (error) {
+      // A code that failed counts as used, or the next one would not be asked about.
+      clearCloudSignInStarted();
       console.error(`[ConnectionConfig] Auth code exchange failed: ${describeError(error)}`, error);
       throw error;
     }

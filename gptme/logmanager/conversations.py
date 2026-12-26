@@ -28,6 +28,7 @@ from ..config import ChatConfig, get_project_config
 from ..config.chat import chat_config_lock
 from ..config.user import _back_up_before_reencoding, _read_config_text
 from ..dirs import get_logs_dir
+from ..util.generate_name import display_name_from_id
 from .metadata import METADATA_READ_ERRORS, ConversationMetadata, read_metadata
 
 logger = logging.getLogger(__name__)
@@ -60,7 +61,8 @@ def _format_duration(seconds: float) -> str:
 
 def _conversation_files() -> list[Path]:
     # NOTE: only returns the main conversation, not branches (to avoid duplicates)
-    # returns the conversation files sorted by modified time (newest first)
+    # returns the conversation files sorted by modified time (newest first),
+    # then by id, so that the order is the one the server's cursors rely on
     logsdir = get_logs_dir()
 
     def _mtime(f: Path) -> float:
@@ -69,7 +71,11 @@ def _conversation_files() -> list[Path]:
         except FileNotFoundError:
             return 0.0
 
-    return sorted(logsdir.glob("*/conversation.jsonl"), key=lambda f: -_mtime(f))
+    return sorted(
+        logsdir.glob("*/conversation.jsonl"),
+        key=lambda f: (_mtime(f), f.parent.name),
+        reverse=True,
+    )
 
 
 def is_test_conversation_id(conv_id: str) -> bool:
@@ -144,6 +150,76 @@ class ConversationMeta:
         return output
 
 
+_THINK_OPEN = re.compile(r"<think(?:ing)?>")
+_THINK_CLOSE = re.compile(r"</think(?:ing)?>")
+
+
+def _strip_think_blocks(content: str) -> str:
+    """Drop <think>/<thinking> blocks; an unclosed opener drops the rest."""
+    # Lazy regex per opener rescans to the end when no closer exists (quadratic
+    # on large messages), so find each closer once and stop at the first miss.
+    parts: list[str] = []
+    pos = 0
+    while opener := _THINK_OPEN.search(content, pos):
+        parts.append(content[pos : opener.start()])
+        closer = _THINK_CLOSE.search(content, opener.end())
+        if closer is None:
+            return "".join(parts)
+        pos = closer.end()
+    parts.append(content[pos:])
+    return "".join(parts)
+
+
+def _short_tool_calls(content: str) -> str:
+    """Replace native tool calls (``@name(call_id): {...}``) with a short form.
+
+    A preview reader cannot use ``← @save(call_3332767284901225715): {"path"...``;
+    ``save: fib.py`` (the tool name and its first string argument) says the
+    same thing. Text around the calls is kept.
+    """
+    if "@" not in content:
+        return content
+    from ..tools.base import _codeblock_char_ranges, find_json_end, toolcall_re
+
+    # The helper knows backtick fences only. Rewriting ~ as ` (and blanking the real
+    # backticks) keeps every offset and makes it find the tilde fences.
+    fences = sorted(
+        _codeblock_char_ranges(content)
+        + _codeblock_char_ranges(content.replace("`", " ").replace("~", "`"))
+    )
+    parts: list[str] = []
+    pos = 0
+    while match := toolcall_re.search(content, pos):
+        # A call inside a fenced block is an example, not a call: leave it alone.
+        block_end = next((e for s, e in fences if s <= match.start() < e), None)
+        if block_end is not None:
+            parts.append(content[pos:block_end])
+            pos = block_end
+            continue
+        parts.append(content[pos : match.start()])
+        json_start = match.start(3)
+        json_end = find_json_end(content, json_start)
+        args: Any = None
+        # Not just JSONDecodeError: deeply nested text raises RecursionError and a
+        # 4300+ digit number raises a plain ValueError; neither may fail the listing.
+        with suppress(ValueError, RecursionError):
+            args = json.loads(content[json_start:json_end])
+        short = match.group(1)
+        if isinstance(args, dict):
+            first = next(
+                (v for v in args.values() if isinstance(v, str) and v.strip()), None
+            )
+            if first:
+                short += ": " + first.strip().splitlines()[0]
+        parts.append(f" {short} ")
+        if json_end is None:  # unterminated call (interrupted reply): drop the rest
+            pos = len(content)
+            break
+        pos = json_end
+    parts.append(content[pos:])
+    return "".join(parts)
+
+
 def _parse_preview(last_msg_line: bytes) -> tuple[str | None, str | None]:
     """Parse a JSONL line into (role, preview) for display."""
     try:
@@ -152,15 +228,7 @@ def _parse_preview(last_msg_line: bytes) -> tuple[str | None, str | None]:
         if role in ("user", "assistant"):
             content = msg.get("content", "")
             if content:
-                # Strip <think>/<thinking> tags and their content
-                content = re.sub(
-                    r"<think(?:ing)?>[\s\S]*?</think(?:ing)?>",
-                    "",
-                    content,
-                )
-                # Also strip unclosed opening tags and any trailing content
-                content = re.sub(r"<think(?:ing)?>[\s\S]*$", "", content)
-                content = content.strip()
+                content = _short_tool_calls(_strip_think_blocks(content)).strip()
             if content:
                 # Collapse whitespace first, then truncate to 100 chars
                 collapsed = " ".join(content.split())
@@ -498,7 +566,7 @@ def _fast_meta_cached(
         # every other conversation from listings.
         logger.warning(f"Using default chat config for {conv_id}: {e}")
         chat_config = ChatConfig(workspace=conv_dir.resolve())
-    display_name = chat_config.name or conv_id
+    display_name = chat_config.name or display_name_from_id(conv_id)
     # Both readers swallow read errors and return defaults. A transient failure
     # (e.g. a Windows sharing violation) must not be pinned under an unchanged
     # stat key, so such results are returned without being cached.
@@ -625,7 +693,7 @@ def _meta_from_file(conv_fn: Path, *, detail: bool = True) -> ConversationMeta:
             # every other conversation from listings.
             logger.warning(f"Using default chat config for {conv_id}: {e}")
             chat_config = ChatConfig(workspace=conv_fn.parent.resolve())
-        display_name = chat_config.name or conv_id
+        display_name = chat_config.name or display_name_from_id(conv_id)
         workspace = str(chat_config.workspace)
         agent_path = chat_config.agent
         n_branches = 1 + len(list(conv_fn.parent.glob("branches/*.jsonl")))
@@ -848,6 +916,10 @@ def rename_conversation(conv_id: str, new_name: str) -> bool:
             config_data = tomlkit.loads(_read_config_text(config_path))
         else:
             config_data = tomlkit.document()
+            # Without a config the workspace is <logdir>/workspace. A config
+            # lacking the key would fall back to the logdir itself (gptme#5993).
+            config_data.add("chat", tomlkit.table())
+            config_data["chat"]["workspace"] = "@log"
 
         if "chat" not in config_data:
             config_data.add("chat", tomlkit.table())
@@ -909,6 +981,18 @@ def rename_conversation(conv_id: str, new_name: str) -> bool:
     return True
 
 
+def remove_conversation_dir(conv_dir: Path) -> None:
+    """Remove a conversation directory; a symlinked one loses only the link.
+
+    ``shutil.rmtree`` refuses symlinks, and the link target may be shared
+    storage that is not ours to delete.
+    """
+    if conv_dir.is_symlink():
+        conv_dir.unlink()
+    else:
+        shutil.rmtree(conv_dir)
+
+
 def delete_conversation(conv_id: str) -> bool:
     """
     Delete a conversation by its ID.
@@ -934,6 +1018,6 @@ def delete_conversation(conv_id: str) -> bool:
 
     cost_session_id = session_id_for_logdir(conv_dir)
     # Delete the entire conversation directory
-    shutil.rmtree(conv_dir)
+    remove_conversation_dir(conv_dir)
     CostTracker.end_session(cost_session_id)
     return True

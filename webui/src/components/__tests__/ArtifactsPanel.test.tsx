@@ -105,6 +105,7 @@ describe('ArtifactsPanel', () => {
     expect(mockSetters.workspaceNavigate).toHaveBeenCalledWith({
       path: 'nested',
       root: 'attachments',
+      selectName: 'hero.png',
     });
     expect(mockSetters.rightSidebarVisible).toHaveBeenCalledWith(true);
     expect(mockSetters.rightSidebarActiveTab).toHaveBeenCalledWith('workspace');
@@ -146,6 +147,17 @@ describe('ArtifactsPanel', () => {
       expect(screen.getByText('Artifacts unavailable')).toBeInTheDocument();
     });
   });
+
+  it('starts a new preview for the same path in another conversation', async () => {
+    mockListArtifacts.mockResolvedValue([artifact]);
+    const { rerender } = render(<ArtifactsPanel conversationId="conv-1" />);
+    const first = await screen.findByTestId('file-preview');
+
+    rerender(<ArtifactsPanel conversationId="conv-2" />);
+    await waitFor(() => expect(first).not.toBeInTheDocument());
+    expect(await screen.findByTestId('file-preview')).toHaveTextContent('nested/hero.png');
+  });
+
   it('selects the artifact a focus request names, then clears the request', async () => {
     const second: Artifact = { ...artifact, id: 'art_second', title: 'second.png' };
     mockListArtifacts.mockResolvedValue([artifact, second]);

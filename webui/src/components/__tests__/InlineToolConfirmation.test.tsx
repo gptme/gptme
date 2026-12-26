@@ -8,7 +8,7 @@ import '@testing-library/jest-dom';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { observable } from '@legendapp/state';
 import { InlineToolConfirmation } from '../InlineToolConfirmation';
-import type { PendingTool } from '@/stores/conversations';
+import type { ExecutingTool, PendingTool } from '@/stores/conversations';
 
 function makePendingTool(overrides: Partial<PendingTool['tooluse']> = {}): PendingTool {
   return {
@@ -38,9 +38,11 @@ function renderConfirmation({
   onAcceptSession?: jest.Mock;
 } = {}) {
   const pendingTool$ = observable<PendingTool | null>(pendingTool);
+  const executingTool$ = observable<ExecutingTool | null>(null);
   render(
     <InlineToolConfirmation
       pendingTool$={pendingTool$}
+      executingTool$={executingTool$}
       onConfirm={onConfirm}
       onEdit={onEdit}
       onSkip={onSkip}
@@ -48,7 +50,7 @@ function renderConfirmation({
       onAcceptSession={onAcceptSession}
     />
   );
-  return { pendingTool$, onConfirm, onEdit, onSkip, onAuto };
+  return { pendingTool$, executingTool$, onConfirm, onEdit, onSkip, onAuto };
 }
 
 describe('InlineToolConfirmation — Accept All UX (gptme#3440)', () => {
@@ -97,6 +99,16 @@ describe('InlineToolConfirmation — Accept All UX (gptme#3440)', () => {
     fireEvent.change(editor, { target: { value: 'Edited preference' } });
     fireEvent.click(screen.getByRole('button', { name: /save & execute/i }));
     await waitFor(() => expect(onEdit).toHaveBeenCalledWith('Edited preference'));
+  });
+
+  it('shows why the guardrail warns, and nothing when it does not', () => {
+    const warning = "Secret path access: shell command references '~/.ssh/id_rsa'.";
+    const { pendingTool$ } = renderConfirmation({
+      pendingTool: makePendingTool({ guardrail_warning: warning }),
+    });
+    expect(screen.getByText(`Warning: ${warning}`)).toBeVisible();
+    act(() => pendingTool$.set(makePendingTool()));
+    expect(screen.queryByText(/^Warning:/)).not.toBeInTheDocument();
   });
 
   it('shows the tool name in the header', () => {
@@ -217,6 +229,45 @@ describe('InlineToolConfirmation — Accept All UX (gptme#3440)', () => {
 
     // Lock must NOT be released — buttons still disabled
     expect(screen.getByRole('button', { name: /execute/i })).toBeDisabled();
+  });
+
+  it('retains the lock across a transient null after a confirm (gptme#6887)', async () => {
+    const onConfirm = jest.fn().mockResolvedValue(undefined);
+    const { pendingTool$ } = renderConfirmation({ onConfirm });
+
+    fireEvent.click(screen.getByRole('button', { name: /execute/i }));
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
+
+    // A reconnect snapshot clears the card and then restores the same tool.
+    act(() => pendingTool$.set(null));
+    act(() => pendingTool$.set(makePendingTool()));
+
+    const execute = screen.getByRole('button', { name: /execute/i });
+    expect(execute).toBeDisabled();
+    fireEvent.click(execute);
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['with the null', true],
+    ['after the null', false],
+  ])('releases the lock when the tool starts executing %s (gptme#6887)', async (_, together) => {
+    const onConfirm = jest.fn().mockResolvedValue(undefined);
+    const { pendingTool$, executingTool$ } = renderConfirmation({ onConfirm });
+
+    fireEvent.click(screen.getByRole('button', { name: /execute/i }));
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
+
+    const { id, tooluse } = makePendingTool();
+    const start = () => executingTool$.set({ id, tooluse, startedAt: 0, partialOutput: '' });
+    act(() => {
+      pendingTool$.set(null);
+      if (together) start();
+    });
+    if (!together) act(start);
+    act(() => pendingTool$.set(makePendingTool()));
+
+    expect(screen.getByRole('button', { name: /execute/i })).not.toBeDisabled();
   });
 
   it('releases the lock after 15 s when tool_executing SSE is missed (safety timeout)', async () => {
@@ -445,6 +496,18 @@ it('does not execute when Enter activates a preview control', () => {
   expect(onConfirm).not.toHaveBeenCalled();
 });
 
+it.each([
+  ['', 1],
+  ['wait, not that file', 0],
+])('Enter in a composer holding %j approves %i time(s)', async (value, times) => {
+  const { onConfirm } = renderConfirmation();
+  render(<textarea data-chat-composer="" aria-label="composer" defaultValue={value} />);
+  await act(async () => {
+    fireEvent.keyPress(screen.getByLabelText('composer'), { key: 'Enter', charCode: 13 });
+  });
+  expect(onConfirm).toHaveBeenCalledTimes(times);
+});
+
 // gptme/gptme#6166: in split view the window-wide Enter handler approved the
 // pending tool in every pane, not only the active one.
 it('Enter approves only the tool in the active pane', async () => {
@@ -471,4 +534,209 @@ it('Enter approves only the tool in the active pane', async () => {
   });
   expect(confirmActive).toHaveBeenCalledTimes(1);
   expect(confirmOther).not.toHaveBeenCalled();
+});
+
+describe('InlineToolConfirmation — re-delivery of the same tool (gptme#6167)', () => {
+  const original = 'rm -rf /tmp/project/*';
+  const edited = 'rm -rf /tmp/project/build';
+  const placeholder = 'Edit the code to be executed...';
+
+  function startEditing() {
+    const ctx = renderConfirmation({ pendingTool: makePendingTool({ content: original }) });
+    fireEvent.click(screen.getByRole('button', { name: /^Edit$/ }));
+    fireEvent.change(screen.getByPlaceholderText(placeholder), { target: { value: edited } });
+    return ctx;
+  }
+
+  async function expectEditSubmitted(onConfirm: jest.Mock, onEdit: jest.Mock) {
+    expect(screen.getByPlaceholderText(placeholder)).toHaveValue(edited);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Execute/ }));
+    });
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(onEdit).toHaveBeenCalledWith(edited);
+  }
+
+  it('keeps the user edit when reconnect restores the same pending tool', async () => {
+    const { pendingTool$, onConfirm, onEdit } = startEditing();
+    // onReconnectState / onToolState: setPendingTool(null) then the same tool again.
+    act(() => {
+      pendingTool$.set(null);
+      pendingTool$.set(makePendingTool({ content: original }));
+    });
+    await expectEditSubmitted(onConfirm, onEdit);
+  });
+
+  it('keeps the user edit when the transient null renders before the same tool', async () => {
+    const { pendingTool$, onConfirm, onEdit } = startEditing();
+    act(() => {
+      pendingTool$.set(null);
+    });
+    act(() => {
+      pendingTool$.set(makePendingTool({ content: original }));
+    });
+    await expectEditSubmitted(onConfirm, onEdit);
+  });
+
+  it('does not show the Confirmed banner when a failed Skip leaves the tool pending', async () => {
+    // Skip clears pendingTool optimistically (releasing the lock), Skip resolves, and
+    // only then does the refresh restore the same tool. Order guard for the sibling
+    // test below, where the restore lands before Skip resolves.
+    jest.useFakeTimers();
+    try {
+      let resolveSkip: () => void = () => {};
+      const onSkip = jest.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveSkip = resolve;
+          })
+      );
+      const { pendingTool$ } = renderConfirmation({ onSkip });
+      act(() => {
+        fireEvent.click(screen.getByRole('button', { name: /^Skip$/ }));
+      });
+      act(() => {
+        pendingTool$.set(null);
+      });
+      await act(async () => {
+        resolveSkip();
+        await Promise.resolve();
+      });
+      act(() => {
+        pendingTool$.set(makePendingTool());
+      });
+      act(() => {
+        jest.advanceTimersByTime(15_000);
+      });
+      expect(screen.queryByText(/confirmed.*waiting for server/i)).toBeNull();
+      expect(screen.getByRole('button', { name: /Execute/ })).toBeEnabled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('does not show the Confirmed banner when the tool is restored before Skip resolves', async () => {
+    // The host's onSkip awaits a refresh that restores the tool before onSkip resolves,
+    // so the safety timeout would be armed after the lock was already released.
+    jest.useFakeTimers();
+    try {
+      let resolveSkip: () => void = () => {};
+      const onSkip = jest.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveSkip = resolve;
+          })
+      );
+      const { pendingTool$ } = renderConfirmation({ onSkip });
+      act(() => {
+        fireEvent.click(screen.getByRole('button', { name: /^Skip$/ }));
+      });
+      act(() => {
+        pendingTool$.set(null);
+      });
+      act(() => {
+        pendingTool$.set(makePendingTool());
+      });
+      await act(async () => {
+        resolveSkip();
+        await Promise.resolve();
+      });
+      act(() => {
+        jest.advanceTimersByTime(15_000);
+      });
+      expect(screen.queryByText(/confirmed.*waiting for server/i)).toBeNull();
+      expect(screen.getByRole('button', { name: /Execute/ })).toBeEnabled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('still resets the editor when a different tool arrives', () => {
+    const { pendingTool$ } = startEditing();
+    act(() => {
+      pendingTool$.set({ id: 'tool-2', tooluse: { tool: 'shell', args: [], content: 'pwd' } });
+    });
+    expect(screen.queryByPlaceholderText(placeholder)).toBeNull();
+  });
+});
+
+describe('InlineToolConfirmation — stale request ownership (gptme#6887)', () => {
+  it('a stale rejected request does not release a newer request lock', async () => {
+    let rejectFirst: (e: Error) => void = () => {};
+    const onSkip = jest.fn(
+      () =>
+        new Promise<void>((_, reject) => {
+          rejectFirst = reject;
+        })
+    );
+    const onConfirm = jest.fn(() => new Promise<void>(() => {}));
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { pendingTool$ } = renderConfirmation({ onConfirm, onSkip });
+      fireEvent.click(screen.getByRole('button', { name: /Skip/ }));
+      // Skip's optimistic null + same-tool restore releases request 1's lock.
+      act(() => {
+        pendingTool$.set(null);
+      });
+      act(() => {
+        pendingTool$.set(makePendingTool());
+      });
+      fireEvent.click(screen.getByRole('button', { name: /Execute/ }));
+      await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
+
+      await act(async () => {
+        rejectFirst(new Error('stale'));
+        await Promise.resolve();
+      });
+
+      // Request 2 is still in flight and still owns the lock.
+      expect(screen.getByRole('button', { name: /Execute/ })).toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: /Execute/ }));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(onConfirm).toHaveBeenCalledTimes(1);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('a stale resolved request does not arm the safety timeout for a newer request', async () => {
+    jest.useFakeTimers();
+    try {
+      let resolveFirst: () => void = () => {};
+      const onSkip = jest.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveFirst = resolve;
+          })
+      );
+      const onConfirm = jest.fn(() => new Promise<void>(() => {}));
+      const { pendingTool$ } = renderConfirmation({ onConfirm, onSkip });
+      fireEvent.click(screen.getByRole('button', { name: /Skip/ }));
+      // Skip's optimistic null + same-tool restore releases request 1's lock.
+      act(() => {
+        pendingTool$.set(null);
+      });
+      act(() => {
+        pendingTool$.set(makePendingTool());
+      });
+      fireEvent.click(screen.getByRole('button', { name: /Execute/ }));
+      expect(onConfirm).toHaveBeenCalledTimes(1);
+
+      // Request 1 succeeds late while request 2 is still pending.
+      await act(async () => {
+        resolveFirst();
+        await Promise.resolve();
+      });
+      act(() => {
+        jest.advanceTimersByTime(15_000);
+      });
+
+      expect(screen.queryByText(/confirmed.*waiting for server/i)).toBeNull();
+      expect(screen.getByRole('button', { name: /Execute/ })).toBeDisabled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

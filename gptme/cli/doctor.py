@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Literal
 
 import click
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
@@ -44,14 +45,16 @@ from ..credentials import (
     get_stored_api_key,
 )
 from ..info import get_config_info, get_installed_extras
-from ..llm import (
-    PROVIDER_API_KEYS,
-    get_plugin_api_keys,
-    is_plugin_provider,
-    list_available_providers,
+from ..util.install import (
+    detect_install_environment,
+    get_browser_install_command,
+    get_extras_install_command,
+    get_upgrade_command,
 )
-from ..llm.models import PROVIDERS, get_model, is_custom_provider
-from ..llm.validate import OAUTH_PROVIDERS, PROVIDER_DOCS, validate_api_key
+from ..util.stdio import allow_unencodable_stdout
+
+# NOTE: gptme.llm (providers/models/validate) is imported inside the checks that
+# need it: it costs ~100+ ms and `gptme-doctor --help` does not use it.
 
 if TYPE_CHECKING:
     from ..plugins import Plugin
@@ -114,6 +117,8 @@ def _resolve_provider_api_key(
       (``PROVIDER_API_KEYS`` entry or a plugin's ``api_key_env``).
       ``config.get_env`` prefers ``GPTME_<KEY>`` over ``<KEY>``.
     """
+    from ..llm import PROVIDER_API_KEYS, get_plugin_api_keys
+
     if source == "oauth":
         return None
     if source == STORED_CREDENTIALS_SOURCE:
@@ -149,6 +154,8 @@ def _usable_providers(config: Config | None = None) -> list[tuple[str, str]]:
     checks must not treat such a provider as usable, or doctor can report
     "All systems operational" for a model that cannot authenticate.
     """
+    from ..llm import list_available_providers
+
     cfg = config or _doctor_config()
     return [
         (str(provider), source)
@@ -238,7 +245,7 @@ def _oauth_token_expiry(provider: str) -> tuple[float | None, bool]:
         if not path.exists():
             continue
         try:
-            data = json.loads(path.read_text())
+            data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         entries = [data]
@@ -256,6 +263,10 @@ def _oauth_token_expiry(provider: str) -> tuple[float | None, bool]:
 
 def _check_api_keys(verbose: bool = False) -> list[CheckResult]:
     """Check API key configuration and validity."""
+    from ..llm import list_available_providers
+    from ..llm.models import PROVIDERS
+    from ..llm.validate import OAUTH_PROVIDERS, PROVIDER_DOCS, validate_api_key
+
     results = []
 
     # Get configured providers
@@ -269,6 +280,8 @@ def _check_api_keys(verbose: bool = False) -> list[CheckResult]:
     }
 
     for provider in PROVIDERS:
+        if provider == "mock":
+            continue  # offline, there is nothing to configure
         # Handle OAuth-based providers separately
         if provider in OAUTH_PROVIDERS:
             if provider in available_provider_map:
@@ -417,6 +430,10 @@ def _model_source_label(source: str) -> str:
 
 def _check_default_model(verbose: bool = False) -> list[CheckResult]:
     """Check that the selected model routes through an available provider."""
+    from ..llm import PROVIDER_API_KEYS, is_plugin_provider
+    from ..llm.models import PROVIDERS, get_model, is_custom_provider
+    from ..llm.validate import OAUTH_PROVIDERS
+
     config = _doctor_config()
     # A provider configured with only a placeholder key is not usable: it must not
     # let the selected default model report OK (see _usable_providers).
@@ -631,6 +648,32 @@ def _model_override_blocking_repair() -> str | None:
     return _model_source_label(source)
 
 
+def _gh_has_login(gh_path: str) -> bool:
+    """Whether gh has a stored login or token.
+
+    ``gh auth token`` only exists since gh 2.17 and asks for github.com, so a
+    nonzero exit is checked again with ``gh auth status`` (an older gh, or a
+    login for a GitHub Enterprise host only). That one also fails when it can't
+    reach GitHub, so its words decide and not its exit code.
+    """
+    for args in (["auth", "token"], ["auth", "status"]):
+        try:
+            result = subprocess.run(
+                [gh_path, *args],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+                timeout=5,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return True  # can't tell; don't report a missing login
+        if result.returncode == 0:
+            return True
+    return "not logged in" not in (result.stdout or "")
+
+
 def _check_tools(verbose: bool = False) -> list[CheckResult]:
     """Check required and optional tool dependencies."""
     results = []
@@ -680,7 +723,7 @@ def _check_tools(verbose: bool = False) -> list[CheckResult]:
         (
             "vips",
             "libvips - fast image processing, PDF rasterization fallback for browser tool",
-            "Install with: sudo apt install libvips-tools  or  brew install vips",
+            "Install from https://www.libvips.org/install.html (Debian/Ubuntu: libvips-tools, macOS: brew install vips)",
         ),
         ("rg", "ripgrep - fast file searching", None),
         ("ast-grep", "AST-based code search", None),
@@ -716,7 +759,17 @@ def _check_tools(verbose: bool = False) -> list[CheckResult]:
     # Check optional tools
     for tool, desc, fix_hint in optional_tools:
         path = shutil.which(tool)
-        if path:
+        if path and tool == "gh" and not _gh_has_login(path):
+            results.append(
+                CheckResult(
+                    name="Tool: gh",
+                    status=CheckStatus.WARNING,
+                    message="Installed but not logged in - GitHub integration fails",
+                    fix_hint="Run: gh auth login",
+                    details=path if verbose else None,
+                )
+            )
+        elif path:
             results.append(
                 CheckResult(
                     name=f"Tool: {tool}",
@@ -745,6 +798,11 @@ def _check_python_deps(verbose: bool = False) -> list[CheckResult]:
     # Use shared info module to get extras status
     extras = get_installed_extras()
 
+    # `uv tool install` replaces the list of extras, so a second hint would undo the first.
+    several = sum(not extra.installed for extra in extras) > 1
+    together = several and detect_install_environment() == "uvx"
+    note = "  (for several extras, name them all in one command)" if together else ""
+
     for extra in extras:
         if extra.installed:
             results.append(
@@ -760,7 +818,7 @@ def _check_python_deps(verbose: bool = False) -> list[CheckResult]:
                     name=f"Python: {extra.name}",
                     status=CheckStatus.SKIPPED,
                     message=f"Not installed - {extra.description}",
-                    fix_hint=f"pip install 'gptme[{extra.name}]'",
+                    fix_hint=get_extras_install_command(extra.name) + note,
                 )
             )
 
@@ -1138,11 +1196,11 @@ def _check_permissions(verbose: bool = False) -> list[CheckResult]:
 
 
 def _check_python_version(verbose: bool = False) -> list[CheckResult]:
-    """Check that Python version meets gptme's minimum requirement (3.10+)."""
+    """Check that Python version meets gptme's minimum requirement (3.11.5+)."""
     version = sys.version_info
     version_str = f"{version.major}.{version.minor}.{version.micro}"
 
-    if version >= (3, 10):
+    if version >= (3, 11, 5):
         return [
             CheckResult(
                 name="Version: Python",
@@ -1155,8 +1213,8 @@ def _check_python_version(verbose: bool = False) -> list[CheckResult]:
         CheckResult(
             name="Version: Python",
             status=CheckStatus.ERROR,
-            message=f"Python {version_str} is below minimum (3.10)",
-            fix_hint="Upgrade to Python 3.10 or newer",
+            message=f"Python {version_str} is below minimum (3.11.5)",
+            fix_hint="Upgrade to Python 3.11.5 or newer",
         )
     ]
 
@@ -1227,7 +1285,7 @@ def _check_version(verbose: bool = False) -> list[CheckResult]:
                                 name="Version: gptme",
                                 status=CheckStatus.WARNING,
                                 message=f"Update available: {current} → {latest}",
-                                fix_hint="pip install --upgrade gptme",
+                                fix_hint=get_upgrade_command(),
                             )
                         )
                     else:
@@ -1245,7 +1303,7 @@ def _check_version(verbose: bool = False) -> list[CheckResult]:
                         name="Version: gptme",
                         status=CheckStatus.WARNING,
                         message=f"Update available: {current} → {latest}",
-                        fix_hint="pip install --upgrade gptme",
+                        fix_hint=get_upgrade_command(),
                     )
                 )
     except Exception as e:
@@ -1522,7 +1580,7 @@ def _expected_playwright_browsers() -> list[str]:
     if not browsers_json.exists():
         return []
     try:
-        data = json.loads(browsers_json.read_text())
+        data = json.loads(browsers_json.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
 
@@ -1531,7 +1589,8 @@ def _expected_playwright_browsers() -> list[str]:
         name, revision = entry.get("name"), entry.get("revision")
         if not name or not revision or entry.get("installByDefault") is False:
             continue
-        expected.append(f"{name}-{revision}")
+        # The folder of chromium-headless-shell is called chromium_headless_shell-<revision>
+        expected.append(f"{name.replace('-', '_')}-{revision}")
     return expected
 
 
@@ -1552,6 +1611,13 @@ def _check_browser(verbose: bool = False) -> list[CheckResult]:
         else:
             browsers_path = str(Path.home() / ".cache" / "ms-playwright")
 
+    try:
+        engine = (_doctor_config().get_env("BROWSER_ENGINE") or "").strip().lower()
+    except Exception:  # a broken config has its own check; only the hint needs it here
+        engine = ""
+    install_command = get_browser_install_command(
+        *(["firefox"] if engine == "firefox" else [])
+    )
     browsers_dir = Path(browsers_path)
     if browsers_dir.exists():
         # Count installed browser directories (e.g., chromium-1148, firefox-1460)
@@ -1571,7 +1637,7 @@ def _check_browser(verbose: bool = False) -> list[CheckResult]:
                     message="Installed browsers do not match the Playwright "
                     f"library's expected revision ({expected[0]})",
                     details=", ".join(sorted(browser_dirs)) if verbose else None,
-                    fix_hint="playwright install",
+                    fix_hint=install_command,
                 )
             )
         elif browser_dirs:
@@ -1589,7 +1655,7 @@ def _check_browser(verbose: bool = False) -> list[CheckResult]:
                     name="Browser: Playwright",
                     status=CheckStatus.WARNING,
                     message="Playwright installed but no browsers found",
-                    fix_hint="playwright install chromium",
+                    fix_hint=install_command,
                 )
             )
     else:
@@ -1598,7 +1664,7 @@ def _check_browser(verbose: bool = False) -> list[CheckResult]:
                 name="Browser: Playwright",
                 status=CheckStatus.WARNING,
                 message="Playwright installed but no browsers found",
-                fix_hint="playwright install chromium",
+                fix_hint=install_command,
             )
         )
 
@@ -1981,11 +2047,16 @@ def _is_imported_copy(plugin: "Plugin") -> bool:
     """
     from ..plugins import _is_plugin_dir, _src_layout_packages
 
-    packages = (
-        [plugin.path]
-        if _is_plugin_dir(plugin.path)
-        else _src_layout_packages(plugin.path)
-    )
+    try:
+        # An unreadable package is skipped (discovery already warned about it)
+        # instead of failing the whole plugin report.
+        packages = (
+            [plugin.path]
+            if _is_plugin_dir(plugin.path)
+            else _src_layout_packages(plugin.path, [])
+        )
+    except OSError:
+        return False
     for package in packages:
         try:
             spec = importlib.util.find_spec(package.name)
@@ -2349,8 +2420,10 @@ def _check_plugins(verbose: bool = False) -> list[CheckResult]:
                             (
                                 f"The scan of {ep_name!r} exceeded its fixed work "
                                 "budget, so its source was not fully inspected; "
-                                "there is no setting to raise the budget. Reduce "
-                                "repeated open(/write( calls in the package, or "
+                                "there is no setting to raise the budget. The "
+                                "budget is shared across the package's files, so "
+                                "reduce its repetitive code overall (run with "
+                                "--verbose to see where the budget ran out), or "
                                 "remove it"
                             )
                             if all(
@@ -2633,7 +2706,7 @@ def print_results(
                 result.status in (CheckStatus.ERROR, CheckStatus.WARNING)
                 or (verbose and result.status == CheckStatus.SKIPPED)
             ):
-                table.add_row("", "", f"  [dim]→ {result.fix_hint}[/dim]")
+                table.add_row("", "", f"  [dim]→ {escape(result.fix_hint)}[/dim]")
 
         console.print(table)
         console.print()
@@ -2686,6 +2759,7 @@ def main(verbose: bool = False, output_json: bool = False, fix: bool = False):
         gptme-doctor --json       # Machine-readable output
         gptme-doctor --fix        # Repair config corruption and provider setup
     """
+    allow_unencodable_stdout()
     sys.exit(doctor(verbose, output_json, fix))
 
 

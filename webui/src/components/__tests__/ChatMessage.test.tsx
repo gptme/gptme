@@ -13,6 +13,9 @@ import { observable } from '@legendapp/state';
 import { SettingsProvider } from '@/contexts/SettingsContext';
 import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { NO_PROVIDER_ERROR_DESCRIPTION } from '@/utils/api';
+import { serverRegistry$ } from '@/stores/servers';
+import { setupWizard$ } from '@/stores/setupWizard';
 
 jest.mock('../ChatInput', () => ({
   ChatInput: ({ value, onChange, onEditSave, onEditCancel }: any) => (
@@ -150,6 +153,26 @@ describe('ChatMessage', () => {
       log$.splice(0, 1);
     });
     expect(view.container).not.toHaveTextContent('queued');
+  });
+
+  it('survives a row that turns empty and is written again (gptme/gptme#5743)', () => {
+    // Taking back a refused message moves the next reply into its row: the row
+    // reads "Thinking..." for a moment, then gets the reply's text.
+    const message$ = observable<StreamingMessage>({
+      role: 'assistant',
+      content: 'An earlier reply',
+      isComplete: false,
+    });
+    const view = renderWithProviders(
+      <ChatMessage message$={message$} conversationId={testConversationId} />
+    );
+    act(() => message$.content.set(''));
+    expect(screen.getByText('Thinking...')).toBeVisible();
+    expect(view.container).not.toHaveTextContent('An earlier');
+    act(() => message$.content.set('Another reply'));
+    expect(screen.getByText(/Another/)).toBeVisible();
+    expect(view.container).not.toHaveTextContent('Thinking...');
+    expect(view.container).not.toHaveTextContent('An earlier');
   });
 
   it('survives losing the tail of a merged run of user messages (gptme#5743)', () => {
@@ -313,6 +336,173 @@ describe('ChatMessage', () => {
     act(() => message$.isComplete.set(true));
     await waitFor(() => expect(view.container).toHaveTextContent('echo hello'));
     expect(view.container.querySelector('details')).not.toHaveAttribute('open');
+  });
+
+  it('renders a bare plugin call when a following tool result supplies its call_id', async () => {
+    const message$ = observable<Message>({
+      role: 'assistant',
+      content: 'Recorded.\n@feedback-extra(call_plugin_1): {"rating":5}',
+    });
+    const tree = (knownCallIdsKey: string) => (
+      <SettingsProvider>
+        <ChatMessage
+          message$={message$}
+          conversationId={testConversationId}
+          knownCallIdsKey={knownCallIdsKey}
+        />
+      </SettingsProvider>
+    );
+    const view = render(tree(''));
+    // No matching call_id yet: the bare plugin name stays raw prose.
+    expect(view.container).toHaveTextContent('@feedback-extra(call_plugin_1)');
+
+    // The tool result arrives after mount; the prop change must re-render it.
+    view.rerender(tree(JSON.stringify(['call_plugin_1'])));
+    await waitFor(() =>
+      expect(view.container).not.toHaveTextContent('@feedback-extra(call_plugin_1)')
+    );
+    expect(view.container).toHaveTextContent('feedback-extra');
+  });
+
+  it('keeps expanded blocks toggled when a following tool result rewrites a plugin call', async () => {
+    const message$ = observable<Message>({
+      role: 'assistant',
+      content: '@shell(call_1): {"command":"ls -la"}\n@feedback-extra(call_plugin_1): {"rating":5}',
+    });
+    const tree = (knownCallIdsKey: string) => (
+      <SettingsProvider>
+        <ChatMessage
+          message$={message$}
+          conversationId={testConversationId}
+          knownCallIdsKey={knownCallIdsKey}
+        />
+      </SettingsProvider>
+    );
+    const view = render(tree(''));
+    const block = () =>
+      [...view.container.querySelectorAll('details')].find((el) =>
+        el.textContent?.includes('ls -la')
+      );
+    expect(block()).toBeDefined();
+    const toggled = !block()!.open;
+    act(() => {
+      block()!.open = toggled;
+    });
+
+    // The tool result arrives after mount, so the plugin call is rewritten as a
+    // fence. Blocks before it render identically and must keep their state.
+    view.rerender(tree(JSON.stringify(['call_plugin_1'])));
+    await waitFor(() =>
+      expect(view.container).not.toHaveTextContent('@feedback-extra(call_plugin_1)')
+    );
+    expect(block()!.open).toBe(toggled);
+  });
+
+  it('keeps a later block toggled when a plugin call before it is rewritten', async () => {
+    const message$ = observable<Message>({
+      role: 'assistant',
+      content:
+        '@shell(call_1): {"command":"ls -la"}\n' +
+        '@feedback-extra(call_plugin_1): {"rating":5}\n' +
+        '@shell(call_2): {"command":"pwd"}',
+    });
+    const tree = (knownCallIdsKey: string) => (
+      <SettingsProvider>
+        <ChatMessage
+          message$={message$}
+          conversationId={testConversationId}
+          knownCallIdsKey={knownCallIdsKey}
+        />
+      </SettingsProvider>
+    );
+    const view = render(tree(''));
+    const block = (text: string) =>
+      [...view.container.querySelectorAll('details')].find((el) => el.textContent?.includes(text));
+    expect(view.container.querySelectorAll('details')).toHaveLength(2);
+    act(() => {
+      block('pwd')!.open = true;
+    });
+
+    // The tool result for the middle plugin call arrives, so that line is
+    // rewritten as a fence and a new block is inserted before the `pwd` block.
+    view.rerender(tree(JSON.stringify(['call_plugin_1'])));
+    await waitFor(() =>
+      expect(view.container).not.toHaveTextContent('@feedback-extra(call_plugin_1)')
+    );
+    expect(view.container.querySelectorAll('details')).toHaveLength(3);
+    expect(block('pwd')!.open).toBe(true);
+    expect(block('rating')!.open).toBe(false);
+  });
+
+  it('resets block state on a regenerated replacement sharing only prose', async () => {
+    const message$ = observable<Message>({
+      role: 'assistant',
+      content: 'Let me check:\n```shell\necho old-answer\n```\n',
+    });
+    const view = renderWithProviders(
+      <ChatMessage message$={message$} conversationId={testConversationId} />
+    );
+    const block = () =>
+      [...view.container.querySelectorAll('details')].find((el) =>
+        el.textContent?.includes('echo ')
+      );
+    await waitFor(() => expect(block()).toBeDefined());
+    const defaultOpen = block()!.open;
+    act(() => {
+      block()!.open = !defaultOpen;
+    });
+    act(() => message$.content.set('Let me check:\n```shell\necho unrelated-new-answer\n```\n'));
+    await waitFor(() => expect(view.container).toHaveTextContent('unrelated-new-answer'));
+    expect(block()!.open).toBe(defaultOpen);
+  });
+
+  it('resets block state when a cleared reply is streamed again', async () => {
+    // System role: an empty assistant message swaps in a React placeholder,
+    // which would discard the old DOM and hide a state leak.
+    const message$ = observable<StreamingMessage>({
+      role: 'system',
+      content: 'Let me check:\n```shell\necho old-answer\n```\n',
+      isComplete: false,
+    });
+    const view = renderWithProviders(
+      <ChatMessage message$={message$} conversationId={testConversationId} />
+    );
+    const block = () =>
+      [...view.container.querySelectorAll('details')].find((el) =>
+        el.textContent?.includes('echo ')
+      );
+    const defaultOpen = block()!.open;
+    act(() => {
+      block()!.open = !defaultOpen;
+    });
+    act(() => message$.content.set(''));
+    const next = 'Let me check:\n```shell\necho new-answer\n```\n';
+    act(() => message$.content.set(next.slice(0, 30)));
+    act(() => message$.content.set(next));
+    act(() => message$.isComplete.set(true));
+    await waitFor(() => expect(view.container).toHaveTextContent('new-answer'));
+    expect(block()!.open).toBe(defaultOpen);
+  });
+
+  it('renders existing content exactly once after cancelling an edit', () => {
+    const message$ = observable<Message>({ role: 'user', content: 'original' });
+    const view = renderWithProviders(
+      <ChatMessage
+        message$={message$}
+        conversationId={testConversationId}
+        messageIndex={0}
+        onEdit={jest.fn()}
+      />
+    );
+    expect(view.container.querySelector('.prose')?.textContent).toBe('original');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      fireEvent.click(screen.getByRole('button', { name: 'Edit message' }));
+      fireEvent.change(screen.getByRole('textbox', { name: 'Edit draft' }), {
+        target: { value: 'discarded draft' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel edit' }));
+      expect(view.container.querySelector('.prose')?.textContent).toBe('original');
+    }
   });
 
   it('keeps the edit draft open when saving is blocked, then closes after success', async () => {
@@ -853,6 +1043,128 @@ describe('isSystemSuccessContent', () => {
       }
     );
 
+    it.each([
+      ['unknown', false],
+      ['rejected', true],
+    ] as const)(
+      'offers Retry for a %s save only when it cannot duplicate',
+      (persistence, retry) => {
+        render(
+          <SettingsProvider>
+            <ChatMessage
+              message$={observable<Message>({
+                ...prompt,
+                _status: 'failed',
+                _error: 'Failed to fetch',
+                _retry: { persistence, options: {} },
+              })}
+              conversationId="test-conversation"
+              onRetry={jest.fn()}
+            />
+          </SettingsProvider>
+        );
+
+        expect(Boolean(screen.queryByRole('button', { name: 'Retry' }))).toBe(retry);
+        expect(Boolean(screen.queryByText(/Not confirmed saved/))).toBe(!retry);
+      }
+    );
+
+    it('keeps the credit link on an unconfirmed save', () => {
+      const error = 'Insufficient credits. Please add more credits to your account.';
+      render(
+        <EmbeddedContextProvider
+          getCreditPurchaseUrl={(text: string) => (text === error ? '/account/credits' : undefined)}
+        >
+          <SettingsProvider>
+            <ChatMessage
+              message$={observable<Message>({
+                ...prompt,
+                _status: 'failed',
+                _error: error,
+                _retry: { persistence: 'unknown', options: {} },
+              })}
+              conversationId="test-conversation"
+              onRetry={jest.fn()}
+            />
+          </SettingsProvider>
+        </EmbeddedContextProvider>
+      );
+
+      expect(screen.getByRole('link')).toHaveAttribute('href', '/account/credits');
+      expect(screen.getByText(/your account\. Not confirmed saved/)).toBeInTheDocument();
+    });
+
+    it('leads a no-provider refusal to the provider step of the setup wizard', () => {
+      setupWizard$.open.set(false);
+      render(
+        <SettingsProvider>
+          <ChatMessage
+            message$={observable<Message>({
+              ...prompt,
+              _status: 'failed',
+              _error: NO_PROVIDER_ERROR_DESCRIPTION,
+            })}
+            conversationId="test-conversation"
+            onRetry={jest.fn()}
+          />
+        </SettingsProvider>
+      );
+
+      expect(screen.getByText(NO_PROVIDER_ERROR_DESCRIPTION)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Set up provider' }));
+      expect(setupWizard$.open.get()).toBe(true);
+      expect(setupWizard$.step.get()).toBe('provider');
+    });
+
+    it('shows a saved no-provider refusal the same way after a reload', () => {
+      expect(
+        persistedPromptError(prompt, {
+          ...refusal,
+          content: 'Error: No model specified and no default model set',
+        })
+      ).toBe(NO_PROVIDER_ERROR_DESCRIPTION);
+    });
+
+    it.each([
+      ['the active server', (): string => serverRegistry$.activeServerId.get(), true],
+      ['another server', (): string => 'secondary', false],
+    ] as const)('offers provider setup for a conversation on %s', (_name, serverId, shown) => {
+      render(
+        <SettingsProvider>
+          <ChatMessage
+            message$={observable<Message>({
+              ...prompt,
+              _status: 'failed',
+              _error: NO_PROVIDER_ERROR_DESCRIPTION,
+            })}
+            conversationId="test-conversation"
+            serverId={serverId()}
+            onRetry={jest.fn()}
+          />
+        </SettingsProvider>
+      );
+      // The wizard would set up the active server, not the one that refused.
+      expect(Boolean(screen.queryByRole('button', { name: 'Set up provider' }))).toBe(shown);
+    });
+
+    it('offers no provider setup for other refusals', () => {
+      render(
+        <SettingsProvider>
+          <ChatMessage
+            message$={observable<Message>({
+              ...prompt,
+              _status: 'failed',
+              _error: 'Payment required — the model account has no credits left.',
+            })}
+            conversationId="test-conversation"
+            onRetry={jest.fn()}
+          />
+        </SettingsProvider>
+      );
+
+      expect(screen.queryByRole('button', { name: 'Set up provider' })).not.toBeInTheDocument();
+    });
+
     it('hides the saved error once an answer follows it', () => {
       const answer: Message = { role: 'assistant', content: 'hi', timestamp: '2026-11-29T07:48Z' };
       render(
@@ -1031,10 +1343,36 @@ describe('isSystemSuccessContent', () => {
       );
 
       expect(screen.queryByText(description)).not.toBeInTheDocument();
-      expect(view.container.querySelector('details')).toBeNull();
+      expect(view.container.querySelector('[data-tool-result-row]')).toBeNull();
+      // An unpaired row keeps an empty hidden summary (no visible disclosure control).
+      const summary = view.container.querySelector('details > summary');
+      expect(summary).not.toBeNull();
+      expect(summary).toHaveClass('hidden');
+      expect(summary).toBeEmptyDOMElement();
+      expect(view.container.querySelector('summary:not(.hidden)')).toBeNull();
       expect(view.container).toHaveTextContent(/previous_errors/);
       // Direct tool commands can follow a user row, not just an assistant.
       expect(persistedPromptError({ role: 'user', content: '/shell' }, toolError)).toBeUndefined();
+    });
+
+    it('renders a visible saved no-provider error row in words, with the setup button', () => {
+      setupWizard$.open.set(false);
+      render(
+        <SettingsProvider>
+          <ChatMessage
+            message$={observable<Message>({
+              role: 'system',
+              content: 'Error: No model specified and no default model set',
+            })}
+            conversationId="test-conversation"
+          />
+        </SettingsProvider>
+      );
+
+      expect(screen.getByText(NO_PROVIDER_ERROR_DESCRIPTION)).toBeInTheDocument();
+      expect(screen.queryByText(/No model specified/)).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Set up provider' }));
+      expect(setupWizard$.step.get()).toBe('provider');
     });
 
     it('renders the persisted credit-limit dump with collapsed technical details', () => {
@@ -1049,10 +1387,104 @@ describe('isSystemSuccessContent', () => {
 
       expect(screen.getByText(description)).toBeInTheDocument();
       expect(screen.getByText('Technical details')).toBeInTheDocument();
-      const details = view.container.querySelector('details');
+      const details = [...view.container.querySelectorAll('details')].find(
+        (el) => el.querySelector(':scope > summary')?.textContent === 'Technical details'
+      );
       expect(details).not.toHaveAttribute('open');
       expect(details).toHaveTextContent(/previous_errors/);
       expect(details).toHaveTextContent(/can only afford 9/);
     });
+  });
+});
+
+describe('tool result rows', () => {
+  const toolResult: Message = {
+    role: 'system',
+    content: 'Ran command: `pwd`\n\n```stdout\n/tmp\n```',
+    metadata: { tool: 'shell', tool_call: 0 },
+  };
+
+  const row = (resultTool?: string) => {
+    const message$ = observable<Message>(toolResult);
+    return (
+      <SettingsProvider>
+        <ChatMessage
+          message$={message$}
+          conversationId="test-conversation"
+          resultTool={resultTool}
+          resultSummary="pwd"
+          resultLines={1}
+        />
+      </SettingsProvider>
+    );
+  };
+
+  it('renders an unpaired result open, with no row summary', () => {
+    const view = render(row());
+    expect(view.container.querySelector('[data-tool-result-row]')).toBeNull();
+    const outer = view.container.querySelector('details')!;
+    expect(outer.hasAttribute('open')).toBe(true);
+    // No visible disclosure control: the only summary is the empty hidden one that
+    // stops Chromium painting its default "Details" label.
+    const summaries = [...outer.children].filter((child) => child.tagName === 'SUMMARY');
+    expect(summaries).toHaveLength(1);
+    expect(
+      summaries.every((summary) => summary.classList.contains('hidden') && !summary.textContent)
+    ).toBe(true);
+    expect(view.container).toHaveTextContent('/tmp');
+  });
+
+  it('reports the reader opening a paired result, so a later fold can keep it', () => {
+    const onResultOpenChange = jest.fn();
+    const view = render(
+      <SettingsProvider>
+        <ChatMessage
+          message$={observable<Message>(toolResult)}
+          conversationId="test-conversation"
+          resultTool="shell"
+          resultSummary="pwd"
+          resultLines={1}
+          resultOpenKey="c:0:2"
+          onResultOpenChange={onResultOpenChange}
+        />
+      </SettingsProvider>
+    );
+    const details = view.container.querySelector('details')!;
+    expect(details).not.toHaveAttribute('open');
+    details.open = true;
+    fireEvent(details, new Event('toggle'));
+    expect(onResultOpenChange).toHaveBeenCalledWith('c:0:2', true);
+  });
+
+  it('keeps the content mounted when pairing arrives after mount', () => {
+    // stepRole (and so resultTool) can resolve after the row first renders.
+    // Remounting here would rebuild the markdown parser and collapse any
+    // block the user had expanded.
+    const message$ = observable<Message>(toolResult);
+    const view = render(
+      <SettingsProvider>
+        <ChatMessage
+          message$={message$}
+          conversationId="test-conversation"
+          resultSummary="pwd"
+          resultLines={1}
+        />
+      </SettingsProvider>
+    );
+    const content = view.container.querySelector('.chat-message');
+    expect(content).not.toBeNull();
+    view.rerender(
+      <SettingsProvider>
+        <ChatMessage
+          message$={message$}
+          conversationId="test-conversation"
+          resultTool="shell"
+          resultSummary="pwd"
+          resultLines={1}
+        />
+      </SettingsProvider>
+    );
+    expect(view.container.querySelector('.chat-message')).toBe(content);
+    expect(view.container.querySelector('[data-tool-result-row="shell"]')).toHaveTextContent('pwd');
   });
 });

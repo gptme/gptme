@@ -10,6 +10,10 @@ export interface FileType {
 export interface TextPreview {
   type: 'text';
   content: string;
+  /** The file is larger than the server's preview cap; content is its start. */
+  truncated?: boolean;
+  /** Full file size in bytes, sent with `truncated`. */
+  total_size?: number;
 }
 
 export interface BinaryPreview {
@@ -30,4 +34,10 @@ export interface Model3DPreview {
   mime_type: string;
 }
 
-export type FilePreview = TextPreview | BinaryPreview | ImagePreview | Model3DPreview;
+export interface MediaPreview {
+  type: 'pdf' | 'audio' | 'video';
+  content: string; // blob URL
+}
+
+export type FilePreview =
+  TextPreview | BinaryPreview | ImagePreview | Model3DPreview | MediaPreview;

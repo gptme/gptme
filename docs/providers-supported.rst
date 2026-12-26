@@ -160,7 +160,7 @@ Use DeepSeek's official API with ``deepseek/<model>``:
 .. code-block:: sh
 
     export DEEPSEEK_API_KEY="your-api-key"   # or: gptme '/account setup deepseek'
-    gptme "hello" -m deepseek/deepseek-v4-flash
+    gptme "hello" -m deepseek/deepseek-flash
 
 DeepSeek models are also available through :ref:`openrouter`, where hosts differ
 in reliability and data policy; see :ref:`openrouter-hosts`.
@@ -170,15 +170,15 @@ in reliability and data policy; see :ref:`openrouter-hosts`.
 Moonshot
 ~~~~~~~~
 
-Use Moonshot's Kimi models with ``moonshot/<model>``, such as ``kimi-k3``,
-``kimi-k2.6``, or ``kimi-k2``:
+Use Moonshot's Kimi models with ``moonshot/<model>``, such as
+``kimi-k3.1-pro`` (the default) or ``kimi-k3``:
 
 .. code-block:: sh
 
     export MOONSHOT_API_KEY="your-api-key"
-    gptme "hello" -m moonshot/kimi-k3
+    gptme "hello" -m moonshot/kimi-k3.1-pro
 
-Kimi K3 accepts the ``low``, ``high``, and ``max`` levels of
+Kimi K3 and K3.1 Pro accept the ``low``, ``high``, and ``max`` levels of
 ``GPTME_THINKING_EFFORT``; see :ref:`reasoning-effort`.
 
 .. _nvidia:
@@ -358,7 +358,7 @@ Groq
 .. code-block:: sh
 
     export GROQ_API_KEY="gsk_..."
-    gptme "hello" -m groq/llama-3.3-70b-versatile
+    gptme "hello" -m groq/openai/gpt-oss-120b
 
 Or store the key via the interactive setup:
 
@@ -381,8 +381,17 @@ Or in ``~/.config/gptme/config.toml``:
 
 Popular Groq models:
 
-- ``groq/llama-3.3-70b-versatile`` — fast 70B Llama 3.3
-- ``groq/llama-3.1-8b-instant`` — fastest, smallest
+- ``groq/openai/gpt-oss-120b`` — the default for ``-m groq``
+- ``groq/openai/gpt-oss-20b`` — faster and cheaper
+- ``groq/qwen/qwen3.8-27b`` — can call several tools at once; Groq offers it as a preview, for evaluation only
+
+Groq shut down ``llama-3.3-70b-versatile`` and ``llama-3.1-8b-instant`` on 16 August 2026,
+except for enterprise contracts. If your config still names one of them, replace it with a
+model from this list.
+
+On Groq's free plan, start gptme with ``--system short -t shell,patch,save``: its limit of
+8,000 tokens a minute is too small for gptme's default instructions and tools plus any work.
+It also allows only 100 requests a day, and every step gptme takes is one.
 
 Subscriptions
 -------------
@@ -403,6 +412,12 @@ Authenticate using the OAuth command (opens browser for login):
 .. code-block:: sh
 
     gptme-auth openai-subscription
+
+On an SSH or headless host (no ``DISPLAY``), this uses device code login instead:
+open the printed URL on any device (phone, laptop) and enter the one-time code.
+Set ``GPTME_HEADLESS=1`` to use it on a desktop too, or pass ``--no-browser`` to
+use the browser login with its localhost callback instead. If device code login
+is not enabled for your account, the command falls back to the browser login.
 
 This stores credentials locally at ``~/.config/gptme/oauth/openai_subscription.json``.
 Access tokens are automatically refreshed before expiry, so you only need to authenticate once.
@@ -533,11 +548,14 @@ To achieve that with ``ollama``, install it then run:
 
 .. code-block:: sh
 
-    ollama pull llama3.2:1b
-    ollama serve
-    OPENAI_BASE_URL="http://127.0.0.1:11434/v1" gptme 'hello' -m local/llama3.2:1b
+    ollama pull llama3.1:8b
+    OLLAMA_CONTEXT_LENGTH=32768 ollama serve
+    OPENAI_BASE_URL="http://127.0.0.1:11434/v1" gptme 'hello' -m local/llama3.1:8b
 
 .. note::
+
+    Keep ``OLLAMA_CONTEXT_LENGTH``: with its default window Ollama cuts off gptme's
+    instructions without an error (see :doc:`providers-custom`).
 
     Small models won't work well with tools, severely limiting the usefulness of gptme. You can find an overview of how different models perform on the :doc:`evals` page.
 

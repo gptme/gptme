@@ -18,9 +18,11 @@ if TYPE_CHECKING:
     from .app import GptmeApp
 
 from ..cli.completion import complete_model
+from ..cli.fatal_error import ReportLogsDirError
+from ..commands.resume_prompt import ResumePromptArgs, append_cli_resume_prompt
 from ..config import setup_config_from_cli
 from ..config.trust import sanitize_for_prompt
-from ..dirs import get_logs_dir
+from ..dirs import create_logs_dir, get_logs_dir
 from ..init import init, init_logging
 from ..logmanager import LogManager
 from ..logmanager.manager import UnreadableConversationError
@@ -32,6 +34,7 @@ from ..util.conversation_ids import (
     conversation_id_error,
     conversation_id_lookup_error,
 )
+from ..util.install import get_extras_install_command
 from ..util.multiprompt import group_prompt_args, parse_args_keeping_dash_text
 from ..util.useredit import split_command
 
@@ -52,7 +55,7 @@ def _get_logdir(name: str) -> Path:
         # directory outside the logs dir.
         raise click.UsageError(f"Invalid --name {name!r}: {error}")
     logdir = logs_dir / name
-    logdir.mkdir(parents=True, exist_ok=True)
+    create_logs_dir(logdir)
     return logdir
 
 
@@ -87,6 +90,7 @@ def _print_history(manager: LogManager, limit: int = 50) -> None:
     """Print past messages to the terminal before an inline session starts."""
     from rich.console import Console
 
+    from ..util.rich_text import WithoutControls
     from .app import (
         _highlight_default,
         _show_hidden_default,
@@ -106,7 +110,7 @@ def _print_history(manager: LogManager, limit: int = 50) -> None:
         for renderable in renderables_for_message(
             msg, show_thinking=show_thinking, highlight=highlight
         ):
-            console.print(renderable)
+            console.print(WithoutControls(renderable))
 
 
 # Ctrl+C presses this soon after the TUI quits are treated as reflexive and
@@ -331,7 +335,7 @@ def _current_dir() -> Path:
         ) from None
 
 
-class _TuiCommand(click.Command):
+class _TuiCommand(ReportLogsDirError):
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
         return parse_args_keeping_dash_text(self, ctx, args, self._parse_args)
 
@@ -399,7 +403,7 @@ def _run_acp(
         from .acp import AcpApp
     except ImportError as e:
         raise click.ClickException(
-            "ACP mode requires both extras: pipx install 'gptme[tui,acp]'"
+            "ACP mode requires both extras: " + get_extras_install_command("tui", "acp")
         ) from e
 
     # ChatInput resolves file completions relative to the process cwd.
@@ -521,8 +525,8 @@ def main(
         from .app import GptmeApp
     except ImportError as e:
         raise click.ClickException(
-            "The TUI requires the 'textual' package. "
-            "Install with: pipx install 'gptme[tui]'"
+            "The TUI requires the 'textual' package. Install with: "
+            + get_extras_install_command("tui")
         ) from e
 
     from ..tools.mcp_adapter import close_mcp_clients
@@ -590,6 +594,14 @@ def main(
         # UnreadableConversationError (a ValueError): the transcript has bytes
         # but no readable rows; it was left untouched.
         raise click.ClickException(str(e)) from e
+    # A resume keeps the persisted system prompt. When -m switched the model,
+    # append a replacement prompt for the new model/tool format, as /model does.
+    if is_existing:
+        config._cli_resume_prompt = ResumePromptArgs()
+        append_cli_resume_prompt(
+            manager, model=config.chat.model, tool_format=config.chat.tool_format
+        )
+
     os.chdir(workspace_path)
 
     app = GptmeApp(

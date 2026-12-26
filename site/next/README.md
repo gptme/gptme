@@ -1,13 +1,13 @@
 # gptme.org (next)
 
 **Status: production landing page.** `make site` prerenders this tree, overlays
-Sphinx docs / downloads / media / CNAME, and `.github/workflows/docs.yml`
+Sphinx docs / media / CNAME, and `.github/workflows/docs.yml`
 publishes the result to GitHub Pages (gptme.org). The old pandoc homepage
 (`site/template.html`) is no longer part of the deploy. Same-repo PRs still
 get a Cloudflare Pages preview from `.github/workflows/site-next.yml`.
 
 This directory is the redesigned gptme.org open-source showcase (design v3).
-It has three pages:
+It has four pages:
 
 - `/` is the landing page: hero with install command, "See it work" terminal card, the
   six ways to run gptme, project stats, Bob and the open-source/managed comparison,
@@ -17,6 +17,8 @@ It has three pages:
   it is inserted into the page.
 - `/stats/` shows usage and community stats (stars, PyPI and release downloads,
   repository activity) from [gptme/stats](https://github.com/gptme/stats).
+- `/downloads/` has the install commands and the desktop and Android builds of the latest
+  stable release and dev build.
 
 ## Stack
 
@@ -32,8 +34,8 @@ Pages are **prerendered to static HTML** for SEO, not shipped as a client-side S
    button, the mobile menu and the history film dialog. There is no React hydration.
 2. `vite build --ssr src/entry-server.tsx` builds the server renderer.
 3. `scripts/prerender.mjs` renders each route with `react-dom/server` into
-   `dist/index.html`, `dist/readme/index.html` and `dist/stats/index.html`. It fails the
-   build if the hero or stats content is missing.
+   `dist/index.html` and `dist/<page>/index.html`. It fails the build if the hero, stats
+   or downloads content is missing.
 
 In dev, a small Vite middleware (`vite.config.ts`) renders pages through the same server
 entry.
@@ -69,6 +71,11 @@ The `/stats/` charts are the SVGs gptme/stats publishes under `charts/`, embedde
 each one and leaves out charts gptme/stats doesn't publish (yet), so a new chart can be
 listed before it exists. `docs.yml` rebuilds gptme.org daily at 05:07 UTC, after the stats
 collection run, so the numbers stay current without committing data to this repo.
+
+Release data for `/downloads/` comes from the GitHub releases API at build time
+(`src/lib/downloads.ts`), using `GITHUB_TOKEN` if set. `docs.yml` also rebuilds the site
+after a release's assets are uploaded. If the build couldn't fetch the releases, or the
+latest one was still missing installers, the browser asks the API again.
 
 ## Design tokens
 
@@ -111,6 +118,8 @@ src/
   routes/Home.tsx        landing page
   routes/Readme.tsx      rendered README
   routes/Stats.tsx       /stats/ page and its chart list
+  routes/Downloads.tsx   /downloads/ page
+  lib/downloads.ts       release data and download links, shared by build and browser
   lib/links.ts           outbound links (one place to update for docs.gptme.org)
   lib/stats.ts           build-time stats with fallback
   lib/readme.ts          README rendering

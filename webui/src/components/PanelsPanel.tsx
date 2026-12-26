@@ -121,6 +121,9 @@ export const PanelsPanel: FC<PanelsPanelProps> = ({ conversationId }) => {
   }, [load]);
 
   const selected = panels.find((p) => p.id === selectedId) ?? panels[0] ?? null;
+  // Each panel gets its own frame. Reusing one would leave the previous panel's
+  // page in it, able to talk to the host as the new panel until that one loads.
+  const panelKey = JSON.stringify([conversationId, selected?.id]);
 
   if (loading) {
     return (
@@ -201,7 +204,7 @@ export const PanelsPanel: FC<PanelsPanelProps> = ({ conversationId }) => {
         )}
         {selected && isIframe(selected) && (
           <SandboxedIframePanel
-            key={conversationId}
+            key={panelKey}
             descriptor={toDescriptor(selected)}
             conversationId={conversationId}
             apiBaseUrl={apiBaseUrl}
@@ -210,7 +213,7 @@ export const PanelsPanel: FC<PanelsPanelProps> = ({ conversationId }) => {
         )}
         {selected && isLiveApp(selected) && selected.status === 'running' && (
           <SandboxedIframePanel
-            key={conversationId}
+            key={panelKey}
             descriptor={{
               id: selected.id,
               kind: 'iframe',

@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { FilePreview } from '../workspace/FilePreview';
 import type { FileType } from '@/types/workspace';
 
@@ -22,15 +22,9 @@ jest.mock('@/components/CodeDisplay', () => ({
   ),
 }));
 
-// Mock MarkdownPreviewTabs
-jest.mock('../workspace/MarkdownPreviewTabs', () => ({
-  MarkdownPreviewTabs: ({ content }: { content: string }) => (
-    <div data-testid="markdown-preview">{content}</div>
-  ),
-}));
-
 // Mock lucide-react icons
 jest.mock('lucide-react', () => ({
+  ...jest.requireActual('lucide-react'),
   Download: () => <span data-testid="download-icon">Download</span>,
   Loader2: ({ className }: { className: string }) => (
     <span data-testid="loader" className={className}>
@@ -149,10 +143,127 @@ describe('FilePreview', () => {
     render(<FilePreview file={markdownFile} conversationId={conversationId} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('markdown-preview')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: 'Hello' })).toBeInTheDocument();
     });
 
-    expect(screen.getByTestId('markdown-preview')).toHaveTextContent('# Hello');
+    // The panel opens on the rendered preview; the source stays one tab away.
+    expect(screen.getByRole('tab', { name: /preview/i })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('code-display')).toHaveTextContent('# Hello');
+  });
+
+  it('renders an HTML file as a static sandboxed preview (gptme/gptme#6581)', async () => {
+    mockPreviewFile.mockResolvedValue({
+      type: 'text',
+      content: '<script>alert(1)</script><h1>Life</h1>',
+    });
+
+    render(
+      <FilePreview
+        file={{ ...textFile, name: 'game_of_life.html', mime_type: 'text/html' }}
+        conversationId={conversationId}
+      />
+    );
+
+    const frame = await screen.findByTitle('HTML Preview');
+    expect(frame.getAttribute('sandbox')).toBe('');
+    expect(frame.getAttribute('srcdoc')).toContain('Content-Security-Policy');
+    expect(screen.getByRole('button', { name: /run scripts/i })).toBeInTheDocument();
+  });
+
+  it('says when the server sent only the start of the file', async () => {
+    mockPreviewFile.mockResolvedValue({
+      type: 'text',
+      content: 'x = 1',
+      truncated: true,
+      total_size: 2 * 1024 * 1024,
+    });
+
+    render(<FilePreview file={textFile} conversationId={conversationId} />);
+
+    expect(await screen.findByText(/only the start of this file/i)).toHaveTextContent(
+      '2048.0 KB in total'
+    );
+  });
+
+  it('loads the start of a long file, then more on "Show more"', async () => {
+    mockPreviewFile.mockResolvedValue({
+      type: 'text',
+      content: 'x = 1',
+      truncated: true,
+      total_size: 2 * 1024 * 1024,
+    });
+
+    render(<FilePreview file={textFile} conversationId={conversationId} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Show more' }));
+    await waitFor(() => expect(mockPreviewFile).toHaveBeenCalledTimes(2));
+    expect(mockPreviewFile.mock.calls.map((call) => call[4])).toEqual([256 * 1024, 1024 * 1024]);
+  });
+
+  it('keeps the text view of a table while "Show more" loads', async () => {
+    const csv = { ...textFile, name: 'budget.csv', path: 'budget.csv', mime_type: 'text/csv' };
+    mockPreviewFile.mockResolvedValueOnce({ type: 'text', content: 'a,b\n1,2\n', truncated: true });
+    let answer!: (preview: unknown) => void;
+    mockPreviewFile.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    render(<FilePreview file={csv} conversationId={conversationId} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Show as text' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
+    expect(screen.getByTestId('loader')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Show as table' })).toBeInTheDocument();
+
+    await act(async () => answer({ type: 'text', content: 'a,b\n1,2\n3,4\n' }));
+    expect(screen.getByTestId('code-display')).toHaveTextContent('3,4');
+    expect(screen.getByRole('button', { name: 'Show as table' })).toBeInTheDocument();
+    expect(screen.queryByTestId('loader')).not.toBeInTheDocument();
+  });
+
+  it('keeps the view and the loaded length when gptme writes the open file again', async () => {
+    const csv = { ...textFile, name: 'log.csv', path: 'log.csv', mime_type: 'text/csv' };
+    mockPreviewFile.mockResolvedValue({ type: 'text', content: 'a,b\n1,2\n', truncated: true });
+    const { rerender } = render(<FilePreview file={csv} conversationId={conversationId} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Show as text' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
+    await waitFor(() => expect(screen.queryByTestId('loader')).not.toBeInTheDocument());
+
+    mockPreviewFile.mockResolvedValue({ type: 'text', content: 'a,b\n1,2\n3,4\n' });
+    // A coarse clock can leave `modified` as it was.
+    rerender(<FilePreview file={{ ...csv, size: csv.size + 4 }} conversationId={conversationId} />);
+    expect(screen.getByRole('button', { name: 'Show as table' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('code-display')).toHaveTextContent('3,4'));
+    expect(screen.getByRole('button', { name: 'Show as table' })).toBeInTheDocument();
+    expect(mockPreviewFile.mock.calls.map((call) => call[4])).toEqual([
+      256 * 1024,
+      1024 * 1024,
+      1024 * 1024,
+    ]);
+  });
+
+  it('offers "Show more" under a table cut short by the first part', async () => {
+    mockPreviewFile.mockResolvedValue({
+      type: 'text',
+      content: 'a,b\n1,2\n',
+      truncated: true,
+      total_size: 2 * 1024 * 1024,
+    });
+    const csv = { ...textFile, name: 'budget.csv', path: 'budget.csv', mime_type: 'text/csv' };
+
+    render(<FilePreview file={csv} conversationId={conversationId} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Show more' }));
+    await waitFor(() => expect(mockPreviewFile).toHaveBeenCalledTimes(2));
+    expect(mockPreviewFile.mock.calls[1][4]).toBe(1024 * 1024);
+  });
+
+  it('shows no truncation notice for a complete file', async () => {
+    mockPreviewFile.mockResolvedValue({ type: 'text', content: 'x = 1' });
+
+    render(<FilePreview file={textFile} conversationId={conversationId} />);
+
+    await screen.findByTestId('code-display');
+    expect(screen.queryByText(/only the start of this file/i)).not.toBeInTheDocument();
+    // Plain code gets no tab bar: there is nothing to preview.
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
   });
 
   it('renders image preview', async () => {
@@ -180,10 +291,20 @@ describe('FilePreview', () => {
     render(<FilePreview file={binaryFile} conversationId={conversationId} />);
 
     await waitFor(() => {
-      expect(screen.getByText(/Binary file/)).toBeInTheDocument();
+      expect(screen.getByText(/can't be shown here/)).toBeInTheDocument();
     });
 
-    expect(screen.getByText(/download button/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Download' })).toBeInTheDocument();
+  });
+
+  it('plays a sound file', async () => {
+    mockPreviewFile.mockResolvedValue({ type: 'audio', content: 'blob:http://localhost/sound' });
+
+    render(<FilePreview file={binaryFile} conversationId={conversationId} />);
+
+    const player = await screen.findByLabelText(binaryFile.name);
+    expect(player.tagName).toBe('AUDIO');
+    expect(player).toHaveAttribute('src', 'blob:http://localhost/sound');
   });
 
   it('shows error message on preview failure', async () => {
@@ -299,9 +420,10 @@ describe('FilePreview', () => {
 
     render(<FilePreview file={mdFile} conversationId={conversationId} />);
 
-    await waitFor(() => {
-      expect(screen.getByTestId('markdown-preview')).toBeInTheDocument();
-    });
+    expect(await screen.findByRole('tab', { name: /preview/i })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    );
   });
 
   describe('3D model preview', () => {

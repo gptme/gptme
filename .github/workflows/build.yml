@@ -3,6 +3,9 @@ name: Build
 on:
   push:
     branches: [ master ]
+    # No `paths` on master pushes: release.yml judges only the runs on the release
+    # commit itself, and a path-filtered workflow creates no run at all, so an
+    # earlier commit's failure here would go unseen at a later docs-only HEAD.
   pull_request:
     # Stacked PRs target feature branches before their base lands on master.
     branches: [ master, 'feat/*' ]
@@ -50,7 +53,7 @@ jobs:
   # its .dockerignore-filtered build context differs from the PyInstaller build.
   changes:
     name: Detect packaging and Docker changes
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -87,6 +90,7 @@ jobs:
             - 'scripts/Dockerfile.eval'
             - 'scripts/Dockerfile.eval.dockerignore'
             - '.dockerignore'
+            - 'scripts/check_npm_optional_deps.cjs'
             - 'scripts/stamp_dev_version.sh'
             - 'pyproject.toml'
             - 'uv.lock'
@@ -302,8 +306,10 @@ jobs:
       with:
         ref: ${{ inputs.tag || github.ref }}
 
-    - uses: astral-sh/setup-uv@v7
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
+        version: latest-known
+        prune-cache: true
         python-version: ${{ matrix.python_version }}
 
     - name: Install system dependencies (Ubuntu)
@@ -413,7 +419,7 @@ jobs:
         done
         gh release upload "$TAG" "dist/${ASSET_BASE}"* --clobber
 
-  # gptme.org/downloads/ serves a releases.json snapshot taken at docs build
+  # gptme.org/downloads/ is prerendered with the releases known at docs build
   # time; rebuild it once this release's server binaries are uploaded. Same
   # job as refresh-downloads in tauri.yml (see there).
   refresh-downloads:

@@ -40,6 +40,13 @@ ENV_AGENT_WORKSPACE = "GPTME_AGENT_WORKSPACE"
 SCOPES = ("explicit", "project", "cc", "agent", "user")
 
 
+class MemoryLookupError(KeyError):
+    """A missing root or entry. Unlike ``KeyError``, ``str()`` adds no quotes."""
+
+    def __str__(self) -> str:
+        return str(self.args[0]) if self.args else ""
+
+
 @dataclass(frozen=True)
 class MemoryRoot:
     scope: str
@@ -70,7 +77,9 @@ def resolve_roots(
 
     candidates: list[MemoryRoot] = []
     project = ws / "memory"
-    if project.is_dir():
+    # A checked-in ``memory/`` symlink must not pull a directory from outside
+    # the workspace (e.g. the user's own memory) into the prompt.
+    if project.is_dir() and project.resolve().is_relative_to(ws):
         candidates.append(MemoryRoot("project", project))
     # A rejected CLAUDE_CONFIG_DIR means the user pointed away from ~/.claude;
     # reading that profile's memory anyway would cross profiles.
@@ -94,7 +103,7 @@ def default_write_root(roots: list[MemoryRoot]) -> MemoryRoot:
     # No explicit/project/cc root (a rejected CLAUDE_CONFIG_DIR drops cc): fail
     # rather than silently saving workspace-specific memory to a user-wide root.
     available = ", ".join(r.scope for r in roots) or "none"
-    raise KeyError(
+    raise MemoryLookupError(
         f"no default memory root: set GPTME_MEMORY_DIRS, create memory/, or fix "
         f"CLAUDE_CONFIG_DIR, or pass a scope (available: {available})"
     )

@@ -189,10 +189,10 @@ describe('ApiClient API compatibility', () => {
     expect(client.compatibilityWarning$.get()).toBeNull();
   });
 
-  it('does not report connected when /api/v2 is open but conversations return 401', async () => {
+  it('does not report connected when /api/v2 is open but protected routes return 401', async () => {
     global.fetch = jest.fn().mockImplementation(async (input: RequestInfo) => {
       const url = String(input);
-      if (url.includes('/api/v2/conversations')) {
+      if (url.endsWith('/api/v2/user')) {
         return {
           ok: false,
           status: 401,
@@ -1423,7 +1423,7 @@ describe('ApiClient event stream reconnection', () => {
       json: async () => ({ status: 'queued' }),
     });
     const refresh = client.refreshEventState('conv-1');
-    stream.emitMessage({ type: 'message_added', message: { role: 'system', content: 'result' } });
+    stream.emitMessage({ type: 'message_added', message: { content: 'result' }, client_id: 'x' });
     await refresh;
     expect(global.fetch).toHaveBeenCalledWith(
       'http://127.0.0.1:5700/api/v2/conversations/conv-1/events/refresh',
@@ -1431,7 +1431,7 @@ describe('ApiClient event stream reconnection', () => {
     );
     expect(stream.close).not.toHaveBeenCalled();
     expect(MockEventSource.instances).toHaveLength(1);
-    expect(callbacks.onMessageAdded).toHaveBeenCalledWith({ role: 'system', content: 'result' });
+    expect(callbacks.onMessageAdded).toHaveBeenCalledWith({ content: 'result' }, 'x');
     stream.emitMessage({
       type: 'tool_state',
       generating: false,
@@ -1747,7 +1747,7 @@ describe('createConversationWithPlaceholder workspace defaults', () => {
 
   beforeEach(() => {
     Object.defineProperty(global, 'crypto', {
-      value: { ...originalCrypto, randomUUID: jest.fn(() => 'test-client-id') },
+      value: { ...originalCrypto, randomUUID: jest.fn(() => '00000000400080000000000000000000') },
       configurable: true,
     });
     (conversationsStore.initConversation as jest.Mock).mockClear();
@@ -1901,7 +1901,9 @@ describe('createConversationWithPlaceholder workspace defaults', () => {
     // Flush microtasks — idPromise should be resolved by now.
     await Promise.resolve();
     expect(idResolved).toBe(true);
-    expect(conversationId).toMatch(/^chat-/);
+    expect(conversationId).toMatch(/^\d{4}-\d{2}-\d{2}-[a-z]+-[a-z]+-[a-z]+/);
+    const [, placeholder] = (conversationsStore.initConversation as jest.Mock).mock.lastCall!;
+    expect(placeholder.name).toMatch(/^[A-Z][a-z]+ [A-Z][a-z]+ [A-Z][a-z]+( \d+)?$/);
     expect(fetchWasCalled).toBe(true); // fetch started in background
 
     // Now let the server respond and verify the pending creation settles.

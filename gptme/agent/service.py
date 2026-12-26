@@ -5,12 +5,15 @@ Provides a unified interface over systemd (Linux) and launchd (macOS)
 for managing gptme agent services.
 """
 
+import contextlib
 import logging
 import os
 import platform
 import plistlib
 import re
+import shutil
 import subprocess
+import sys
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
@@ -105,6 +108,42 @@ class ServiceManager(ABC):
         ...
 
 
+def service_path(*system_dirs: str) -> str:
+    """PATH for a scheduled agent: the installing shell's, plus ``system_dirs``.
+
+    launchd and a server's systemd user manager start agents without the user's
+    shell setup, so ~/.local/bin, where uv and pipx put gptme, is not on their PATH.
+    """
+    on_path = shutil.which("gptme")
+    own_bin = Path(sys.executable).parent
+    dirs = [
+        *os.environ.get("PATH", "").split(os.pathsep),
+        *system_dirs,
+        # Run by its full path, before the install directory is on PATH. Last, so
+        # the Python in there doesn't replace the system's.
+        *([str(own_bin)] if not on_path and (own_bin / "gptme").exists() else []),
+    ]
+    return ":".join(dict.fromkeys(d for d in dirs if os.path.isabs(d)))
+
+
+def systemd_path_line() -> str:
+    """The ``Environment=`` line that gives a systemd unit ``service_path()``."""
+    path = service_path(
+        "/usr/local/sbin",
+        "/usr/local/bin",
+        "/usr/sbin",
+        "/usr/bin",
+        "/sbin",
+        "/bin",
+        "/snap/bin",
+    )
+    # A directory with a line break in its name can't be written in a unit file
+    path = ":".join(d for d in path.split(":") if d.isprintable())
+    for char, escaped in (("\\", "\\\\"), ('"', '\\"'), ("%", "%%")):
+        path = path.replace(char, escaped)
+    return f'Environment="PATH={path}"'
+
+
 class SystemdManager(ServiceManager):
     """Systemd service manager for Linux."""
 
@@ -139,12 +178,16 @@ class SystemdManager(ServiceManager):
         """Install systemd service and timer files."""
         workspace = workspace.resolve()
 
-        # Environment variables
-        env_lines = ""
-        if env:
-            env_lines = "\n".join(f"Environment={k}={v}" for k, v in env.items())
+        # Environment variables; a PATH in env comes later, so it wins
+        env_lines = "\n".join(
+            [
+                systemd_path_line(),
+                *(f"Environment={k}={v}" for k, v in (env or {}).items()),
+            ]
+        )
 
-        # Service file content
+        # Service file content. The template's run script stops a session itself
+        # after 50 minutes and records it; systemd must not kill it before that.
         service_content = f"""[Unit]
 Description=gptme agent: {name}
 After=network.target
@@ -154,15 +197,27 @@ Type=oneshot
 WorkingDirectory={workspace}
 ExecStart={workspace}/scripts/runs/autonomous/autonomous-run.sh
 {env_lines}
-TimeoutStartSec=1800
+TimeoutStartSec=3600
 
 [Install]
 WantedBy=default.target
 """
 
-        # Write service file
+        # What is there now, to put back if systemd refuses the new files
         service_path = self._service_path(name)
-        service_path.write_text(service_content)
+        timer_path = self._timer_path(name)
+        previous = {
+            path: path.read_text(encoding="utf-8") if path.exists() else None
+            for path in (service_path, timer_path)
+        }
+        # Only a clear answer counts: if systemd can't say, leave the timer alone.
+        timer = f"gptme-agent-{name}.timer"
+        was_disabled = previous[timer_path] is None or (
+            self._run_systemctl("is-enabled", timer).stdout.strip() == "disabled"
+        )
+
+        # Write service file
+        service_path.write_text(service_content, encoding="utf-8")
         logger.info(f"Created service file: {service_path}")
 
         # Timer file (if schedule provided)
@@ -178,19 +233,43 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 """
-            timer_path = self._timer_path(name)
-            timer_path.write_text(timer_content)
+            timer_path.write_text(timer_content, encoding="utf-8")
             logger.info(f"Created timer file: {timer_path}")
 
-        # Reload systemd
-        self._run_systemctl("daemon-reload")
-
-        # Enable and start timer if schedule provided
+        # Reload systemd, then enable and start the timer if there is a schedule.
+        # Without a user session (su, containers, some SSH logins) every one of
+        # these fails, and the agent would never run.
+        commands: list[tuple[str, ...]] = [("daemon-reload",)]
         if schedule:
-            self._run_systemctl("enable", f"gptme-agent-{name}.timer")
-            self._run_systemctl("start", f"gptme-agent-{name}.timer")
+            commands += [
+                ("enable", f"gptme-agent-{name}.timer"),
+                ("start", f"gptme-agent-{name}.timer"),
+            ]
+        for command in commands:
+            result = self._run_systemctl(*command)
+            if result.returncode != 0:
+                logger.error(
+                    "systemctl --user %s failed: %s",
+                    " ".join(command),
+                    (result.stderr or "").strip() or f"exit code {result.returncode}",
+                )
+                self._undo_install(name, previous, was_disabled)
+                return False
 
         return True
+
+    def _undo_install(
+        self, name: str, previous: dict[Path, str | None], was_disabled: bool
+    ) -> None:
+        """Put back the unit files, and a new or paused agent's disabled timer."""
+        if was_disabled:
+            self._run_systemctl("disable", f"gptme-agent-{name}.timer")
+        for path, content in previous.items():
+            if content is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_text(content, encoding="utf-8")
+        self._run_systemctl("daemon-reload")
 
     def uninstall(self, name: str) -> bool:
         """Remove systemd service and timer files."""
@@ -231,7 +310,10 @@ WantedBy=timers.target
 
     def run(self, name: str) -> bool:
         """Trigger an immediate one-time run of the agent service."""
-        result = self._run_systemctl("start", f"gptme-agent-{name}.service")
+        # A oneshot service only counts as started when the whole run is over.
+        result = self._run_systemctl(
+            "start", "--no-block", f"gptme-agent-{name}.service"
+        )
         return result.returncode == 0
 
     def status(self, name: str) -> ServiceStatus | None:
@@ -265,7 +347,8 @@ WantedBy=timers.target
                 if "=" in line
             )
 
-        running = props.get("ActiveState") == "active"
+        # A oneshot service is "activating" for as long as it runs.
+        running = props.get("ActiveState") in ("active", "activating")
         enabled = (
             self._run_systemctl("is-enabled", f"gptme-agent-{name}.timer").returncode
             == 0
@@ -370,6 +453,18 @@ def parse_schedule(schedule: str) -> dict:
     return {"StartCalendarInterval": [{"Minute": 0}]}
 
 
+def launchd_path() -> str:
+    """PATH for a launchd agent, which would get /usr/bin:/bin:/usr/sbin:/sbin."""
+    return service_path(
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/usr/bin",
+        "/bin",
+        "/usr/sbin",
+        "/sbin",
+    )
+
+
 def _build_launchd_plist(
     name: str,
     workspace: Path,
@@ -399,8 +494,7 @@ def _build_launchd_plist(
         elif "StartCalendarInterval" in schedule_config:
             plist["StartCalendarInterval"] = schedule_config["StartCalendarInterval"]
 
-    if env:
-        plist["EnvironmentVariables"] = env
+    plist["EnvironmentVariables"] = {"PATH": launchd_path(), **(env or {})}
 
     return plistlib.dumps(plist, sort_keys=False)
 
@@ -549,15 +643,16 @@ class LaunchdManager(ServiceManager):
         pid = None
         exit_code = None
 
-        for line in result.stdout.strip().split("\n"):
-            parts = line.split()
-            if len(parts) >= 3:
-                # Format: PID Status Label
-                try:
-                    pid = int(parts[0]) if parts[0] != "-" else None
-                    exit_code = int(parts[1]) if parts[1] != "-" else None
-                except ValueError:
-                    pass
+        # `launchctl list LABEL` prints a dictionary, unlike the table of `list`:
+        #     "LastExitStatus" = 256;
+        #     "PID" = 1234;
+        values = dict(re.findall(r'"(\w+)" = (-?\d+);', result.stdout))
+        if "PID" in values:
+            pid = int(values["PID"])
+        if "LastExitStatus" in values:
+            exit_code = int(values["LastExitStatus"])
+            with contextlib.suppress(ValueError, OverflowError):  # not a wait status
+                exit_code = os.waitstatus_to_exitcode(exit_code)
 
         return ServiceStatus(
             name=name,

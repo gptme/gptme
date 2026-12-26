@@ -4,7 +4,7 @@ Alternatives
 ============
 
 .. meta::
-   :description: Compare gptme with Claude Code, Codex, OpenCode, Pi, Goose, Cursor, OpenClaw, Hermes Agent, Grok Bot, and other AI coding and personal agents. Open source, self-hosted, model-agnostic, terminal-native.
+   :description: Compare gptme with Claude Code, Codex, Antigravity CLI, OpenCode, Pi, Goose, Cursor, OpenClaw, Hermes Agent, Grok Bot, and other AI coding and personal agents. Open source, self-hosted, model-agnostic, terminal-native.
    :keywords: Claude Code alternative, OpenCode alternative, Goose alternative, Pi coding agent, OpenClaw alternative, Hermes Agent alternative, Grok Bot alternative, open source coding agent, self-hosted AI agent, persistent AI agent, autonomous agent comparison, gptme vs Claude Code, gptme vs OpenClaw
 
 Looking for an open source Claude Code alternative, or a self-hosted personal
@@ -617,6 +617,28 @@ Differences to gptme:
 
 Released April 16th, 2025. (Not to be confused with OpenAI's earlier Codex model.)
 
+Antigravity CLI
+^^^^^^^^^^^^^^^
+
+`Antigravity CLI <https://antigravity.google/product/antigravity-cli>`_ (``agy``)
+is Google's interactive multi-agent coding terminal. It replaced Gemini CLI for
+individual users: since June 18, 2026, free and Google AI Pro/Ultra access goes
+through Antigravity CLI, and `Gemini CLI <https://github.com/google-gemini/gemini-cli>`_
+is maintained for Gemini Code Assist Standard/Enterprise customers.
+
+Key features:
+
+- Multi-agent coding sessions in the terminal
+- Built for Gemini 4 Argon and later models
+- Included with free and Google AI Pro/Ultra accounts
+
+Differences to gptme:
+
+- Antigravity CLI is built around Google's models; gptme is model-agnostic
+- gptme runs unattended as a persistent agent with a git-based workspace
+- They work together: Bob, gptme's reference agent, runs Antigravity sessions
+  against the same workspace as his gptme sessions
+
 Cline
 ^^^^^
 
@@ -680,9 +702,10 @@ Hermes Agent
 ^^^^^^^^^^^^
 
 `Hermes Agent <https://github.com/nousresearch/hermes-agent>`_ is Nous Research's
-open-source personal agent, released February 2026. It lives on your own server,
-keeps long-term memory, and writes reusable skills from completed work — the
-closest analogue to the gptme agent pattern that exists.
+open-source personal agent, first released in February 2026. Version 1.0
+(December 2026) presents it as an agent you can leave running. It keeps long-term
+memory and writes reusable skills from completed work — the closest analogue to
+the gptme agent pattern that exists.
 
 Key features:
 
@@ -692,7 +715,13 @@ Key features:
 - Works with any LLM provider, including local models via Ollama
 - Seven terminal backends (local, Docker, SSH, Modal, and more), plus 20+
   messaging platforms through its gateway
-- MIT licensed, single-command install
+- Since 1.0: starts in the background at login, ships a desktop app and web app,
+  and lets an agent on a remote or hosted machine run commands on your own
+  computer when you allow it
+- Imports settings, memories and skills from OpenClaw, Claude Code, Codex and
+  Cursor
+- MIT licensed, single-command install; optional Nous Portal subscription and
+  hosted Hermes Cloud machines
 
 Differences to gptme:
 
@@ -704,8 +733,9 @@ Differences to gptme:
 - gptme's :doc:`memory` is shared with other harnesses (Claude Code, Codex)
   rather than being specific to gptme
 - gptme works in both MCP directions and supports :doc:`ACP <acp>` as both agent and client
-- Hermes has vastly more adoption; gptme has a longer autonomous track record
-  through :doc:`Bob <agents>`
+- Hermes has vastly more adoption and a larger product surface; gptme is a small
+  core you extend with your own tools, and the agent's identity, lessons, tasks
+  and journal stay plain files in your own repository
 
 Grok Bot
 ^^^^^^^^

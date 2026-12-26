@@ -57,7 +57,7 @@ def _active_conversations(pids: set[int]) -> dict[int, list[Path]]:
         ):
             continue
         try:
-            with lockfile.open("r+") as fd:
+            with lockfile.open("r+", encoding="utf-8") as fd:
                 pid = int(fd.read().strip())
                 if pid not in pids:
                     continue

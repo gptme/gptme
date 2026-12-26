@@ -70,7 +70,7 @@ def request_peer() -> str | None:
 def task_owner(task_id: str) -> str | None:
     """Return durable owner; a missing/contradictory ledger never grants access."""
     path = get_logs_dir() / task_id / MARKER
-    marker = json.loads(path.read_text())
+    marker = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(marker, dict) or marker.get("a2a_origin") is not True:
         raise ValueError("Invalid A2A origin marker")
     owner = marker.get("peer_grant_id")
