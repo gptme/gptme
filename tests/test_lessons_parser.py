@@ -1121,6 +1121,7 @@ def test_indented_unquoted_glob_after_blank_comment_keeps_metadata(tmp_path: Pat
         ("{a.py,b.py}", ["{a.py,b.py}"]),
         ("{01,null,~} # as written", ["{01,null,~}"]),
         ("&p {a.py,b.py}\nother: *p", ["{a.py,b.py}"]),
+        ("[&p {a.py,b.py}, *p]", ["{a.py,b.py}", "{a.py,b.py}"]),
         ('["é", {a.py,b.py}, {c, d}]', ["é", "{a.py,b.py}", "{c, d}"]),
         ("**/#*.py", ["**/#*.py"]),
         (r"{app,pages}/**/\[slug\].tsx", [r"{app,pages}/**/\[slug\].tsx"]),
@@ -1176,6 +1177,22 @@ def test_unquoted_glob_after_multiline_item_loads(tmp_path: Path, first: str):
     path.write_text(f"---\nglobs:\n  - {first}\n  - **/*.ts\n---\n# Rules\nBody\n")
     lesson = parse_lesson(path)
     assert [glob.strip() for glob in lesson.metadata.globs] == ["src/*.py", "**/*.ts"]
+
+
+@pytest.mark.parametrize("char", ["\u2028", "\u2029", "\x85"])
+@pytest.mark.parametrize("glob", ["*.py", "*.py # note", "{a.py,b.py}"])
+def test_unquoted_glob_after_unicode_line_break_loads(
+    tmp_path: Path, char: str, glob: str
+):
+    """YAML counts these characters as line breaks."""
+    path = tmp_path / "lesson.mdc"
+    path.write_text(
+        f'---\ndescription: "a{char}b"\nglobs: {glob}\npriority: high\n---\n# R\nB\n',
+        encoding="utf-8",
+    )
+    lesson = parse_lesson(path)
+    assert lesson.metadata.globs == [glob.removesuffix(" # note")]
+    assert lesson.metadata.priority == "high"
 
 
 @pytest.mark.parametrize("quote", ["'", '"'])

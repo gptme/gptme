@@ -270,7 +270,7 @@ def has_frontmatter_fence(content: str) -> bool:
 
 # An unquoted glob YAML cannot read: `globs: *.py`, `- {src,tests}/**  # note`.
 # A trailing YAML comment is not part of the pattern.
-_UNQUOTED_GLOB_RE = re.compile(r"^(\s*(?:globs:|-)\s+)([*{].*?)(\s+#.*|\s*)$")
+_UNQUOTED_GLOB_RE = re.compile(r"^(\s*(?:globs:|-)\s+)([*{].*?)(\s+#.*\s*|\s*)\Z")
 
 
 def _fix_unquoted_globs(frontmatter_str: str) -> str:
@@ -288,11 +288,12 @@ def _fix_unquoted_globs(frontmatter_str: str) -> str:
     Returns:
         Fixed frontmatter string with problematic values quoted
     """
-    lines = frontmatter_str.split("\n")
+    # The line breaks YAML counts in its marks, which include U+2028
+    lines = frontmatter_str.splitlines(keepends=True)
     root = None
     while True:
         try:
-            root = yaml.compose("\n".join(lines), Loader=_YamlSafeLoader)
+            root = yaml.compose("".join(lines), Loader=_YamlSafeLoader)
             break
         except yaml.MarkedYAMLError as e:
             mark = e.problem_mark
@@ -318,23 +319,28 @@ def _fix_unquoted_globs(frontmatter_str: str) -> str:
         escaped = value.replace("'", "''")
         lines[index] = f"{prefix}'{escaped}'{comment}"
 
+    # By identity, because aliases can name the same node more than once
+    globs: dict[int, yaml.Node] = {}
     for key, value in root.value if isinstance(root, yaml.MappingNode) else ():
-        if key.value != "globs":
-            continue
-        globs = value.value if isinstance(value, yaml.SequenceNode) else [value]
-        for glob in reversed(globs):  # from the right, so columns stay valid
-            start, end = glob.start_mark, glob.end_mark
-            if (
-                isinstance(glob, yaml.MappingNode)
-                and start.line == end.line
-                and all(v.value == "" and not v.style for _, v in glob.value)
-            ):
-                line = lines[start.line]
-                left = line.index("{", start.column)  # after an &anchor
-                text = line[left : end.column].replace("'", "''")
-                lines[start.line] = f"{line[:left]}'{text}'{line[end.column :]}"
+        if key.value == "globs":
+            nodes = value.value if isinstance(value, yaml.SequenceNode) else [value]
+            globs.update((id(node), node) for node in nodes)
+    # From the right, so columns stay valid
+    for node in sorted(
+        globs.values(), key=lambda node: node.start_mark.column, reverse=True
+    ):
+        start, end = node.start_mark, node.end_mark
+        if (
+            isinstance(node, yaml.MappingNode)
+            and start.line == end.line
+            and all(v.value == "" and not v.style for _, v in node.value)
+        ):
+            line = lines[start.line]
+            left = line.index("{", start.column)  # after an &anchor
+            text = line[left : end.column].replace("'", "''")
+            lines[start.line] = f"{line[:left]}'{text}'{line[end.column :]}"
 
-    return "\n".join(lines)
+    return "".join(lines)
 
 
 def _outside_code_fences(content: str) -> str:
