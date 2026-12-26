@@ -38,6 +38,7 @@ def _exercise_trust_gate(monkeypatch):
 @pytest.fixture
 def fake_tty(monkeypatch):
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdin, "readable", lambda: True)
 
 
 # ---------------------------------------------------------------------------
@@ -280,6 +281,29 @@ def test_interactive_without_tty_denies_without_prompt(tmp_path, monkeypatch):
     result = check_project_shell_trust("cmd", [], tmp_path, interactive=True)
     assert result is False
     assert called == []
+
+
+def test_unreadable_tty_stdin_does_not_prompt(tmp_path, monkeypatch, caplog):
+    """After a piped prompt the CLI sets stdin = stdout: a TTY we cannot read.
+
+    The question must not be asked (and answered "denied by user"); the run
+    gets the "has not been approved" notice instead.
+    """
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdin, "readable", lambda: False)
+    prompted: list[int] = []
+    monkeypatch.setattr(
+        trust_mod, "_prompt_user", lambda *a, **k: prompted.append(1) or False
+    )
+
+    with caplog.at_level("WARNING", logger="gptme.config.trust"):
+        result = check_project_shell_trust("cmd", [], tmp_path, interactive=True)
+
+    assert result is False
+    assert prompted == []
+    assert "has not been approved" in caplog.text
+    assert trust_mod.can_prompt() is False
 
 
 def test_interactive_prompt_shown_once(tmp_path, monkeypatch, fake_tty):
