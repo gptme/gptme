@@ -383,8 +383,15 @@ def _publish_patches(
     return None
 
 
+def _holds(path: Path, content: bytes) -> bool:
+    try:
+        return path.read_bytes() == content
+    except OSError:
+        return False
+
+
 def _aborted(text: str) -> Message:
-    """Result of a call that was refused before any file was written."""
+    """Result of a call that changed no file."""
     return Message("system", text, metadata={"tool_status": "failed"})
 
 
@@ -528,7 +535,10 @@ def execute_patch_many_impl(
     )
     if cleanup_errors:
         result += "\nTemporary-file cleanup incomplete:\n" + "\n".join(cleanup_errors)
-    yield Message("system", result)
+    if error and all(_holds(path, originals[path]) for path in order):
+        yield _aborted(result)
+    else:
+        yield Message("system", result)
 
 
 class _CallInputError(ValueError):

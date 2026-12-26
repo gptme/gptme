@@ -838,6 +838,8 @@ def test_publication_failure_restores_all_targets(tmp_path, monkeypatch, mutate_
     )
     assert failed
     assert "Original contents restored" in messages[0].content
+    # /undo leaves a call out that changed nothing in the end.
+    assert (messages[0].metadata or {}).get("tool_status") == "failed"
     assert {p: (p.read_bytes(), p.stat().st_mode) for p in before} == before
     assert sorted(p.name for p in tmp_path.iterdir()) == ["first", "second"]
 
@@ -869,6 +871,7 @@ def test_restore_failure_retains_original_and_reports_target(tmp_path, monkeypat
     )
     text = messages[0].content
     assert "Restoration incomplete" in text
+    assert "tool_status" not in (messages[0].metadata or {})
     assert "No files were modified" not in text
     assert str(first) in text
     retained = [p for p in tmp_path.iterdir() if p not in (first, second)]

@@ -1663,6 +1663,10 @@ class ToolUse:
             after = 0
             for function_calls in function_call_nodes:
                 for invoke in _invoke_nodes(function_calls):
+                    # Before the name check: a skipped invoke has a tag too.
+                    start_pos = cls._find_tag(content, "invoke", after)
+                    if start_pos is not None:
+                        after = start_pos + 1
                     # Get tool name from 'name' attribute
                     tool_name = invoke.get("name")
                     if not tool_name:
@@ -1673,10 +1677,6 @@ class ToolUse:
                     # Use itertext() to capture text across child elements
                     # (handles <, > in code and angle-bracket tokens like <filename>)
                     tool_content = "".join(invoke.itertext()).strip()
-
-                    start_pos = cls._find_tag(content, "invoke", after)
-                    if start_pos is not None:
-                        after = start_pos + 1
 
                     yield ToolUse(
                         tool_name,
@@ -1722,15 +1722,15 @@ class ToolUse:
             after = 0
             for function_calls in tree.findall(".//function_calls"):
                 for invoke in function_calls.findall(".//invoke"):
+                    start_pos = cls._find_tag(content, "invoke", after)
+                    if start_pos is not None:
+                        after = start_pos + 1
                     invoke_name = invoke.get("name")
                     if not invoke_name:
                         continue
                     tool_name = invoke_name
                     args = [v for k, v in invoke.attrib.items() if k != "name"]
                     tool_content = "".join(invoke.itertext()).strip()
-                    start_pos = cls._find_tag(content, "invoke", after)
-                    if start_pos is not None:
-                        after = start_pos + 1
                     yield ToolUse(
                         tool_name,
                         args,
