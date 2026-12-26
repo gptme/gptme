@@ -758,12 +758,12 @@ def test_default_tools_load_preserves_implicit_watch(tmp_path):
 @pytest.mark.parametrize(
     ("selection", "load", "kept"),
     [
-        (None, "read", False),
-        ("+todo", "read", False),
-        ("-watch", "read", False),
-        ("shell", "read", False),
-        ("+comp*", "read", True),
-        ("shell,complete", "read", True),
+        (None, "clarify", False),
+        ("+todo", "clarify", False),
+        ("-watch", "clarify", False),
+        ("shell", "clarify", False),
+        ("+comp*", "clarify", True),
+        ("shell,complete", "clarify", True),
     ],
 )
 def test_tools_load_saves_complete_only_if_chosen(tmp_path, selection, load, kept):
@@ -888,7 +888,7 @@ def test_excluded_watch_resume_and_load_do_not_warn(
     resumed = _setup(tmp_path, None, interactive)
     assert resumed.chat
     init_tools(resumed.chat.tools)
-    assert "read" not in [tool.name for tool in get_tools()]
+    assert "clarify" not in [tool.name for tool in get_tools()]
     monkeypatch.setattr(
         "gptme.commands.llm._replacement_prompt", lambda *a, **k: iter(())
     )
@@ -899,13 +899,13 @@ def test_excluded_watch_resume_and_load_do_not_warn(
     list(
         cmd_tools(
             CommandContext(
-                manager=manager, args=["load", "read"], full_args="load read"
+                manager=manager, args=["load", "clarify"], full_args="load clarify"
             )
         )
     )
-    assert "read" in [tool.name for tool in get_tools()]
+    assert "clarify" in [tool.name for tool in get_tools()]
     saved = ChatConfig.from_logdir(tmp_path / "logs")
-    assert "read" in (saved.tools or [])
+    assert "clarify" in (saved.tools or [])
     assert "watch" not in [tool.name for tool in get_tools()]
     assert "watch" not in (saved.tools or [])
     assert "cannot be excluded" not in caplog.text
