@@ -1106,6 +1106,41 @@ describe('first use', () => {
     expect(screen.getByRole('textbox')).toBeEnabled();
   });
 
+  it.each(['Run', 'Skip'])('discards a failed poll from before a %s reattach', async (button) => {
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    await send('write it');
+    const tool = { toolId: 't1', title: 'save a.txt', body: 'the body' };
+    await worker({ type: 'TOOL_PENDING', tool });
+    await worker({ type: 'STEP_COMPLETE' });
+    await act(async () => fromDisconnect());
+    await worker({ type: 'SNAPSHOT', pendingTools: [tool], runningTools: [], generating: false });
+    await act(async () => fromDisconnect());
+
+    answers.PING = { ok: false };
+    await act(async () => jest.advanceTimersByTimeAsync(3000));
+    let answer!: (value: unknown) => void;
+    const originalSend = chrome.runtime.sendMessage;
+    Object.assign(chrome.runtime, {
+      sendMessage: (msg: Record<string, unknown>) =>
+        msg.type === 'PING' ? new Promise((resolve) => (answer = resolve)) : originalSend(msg),
+    });
+    await act(async () => jest.advanceTimersByTimeAsync(3000));
+    portPosted.length = 0;
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: button })));
+    expect(sent.at(-1)).toMatchObject({
+      type: 'CONFIRM_TOOL',
+      toolId: 't1',
+      action: button === 'Run' ? 'confirm' : 'skip',
+    });
+    expect(portPosted).toContainEqual(expect.objectContaining({ type: 'ATTACH' }));
+    await worker({ type: 'SNAPSHOT', pendingTools: [], runningTools: [], generating: false });
+    await act(async () => answer({ ok: false }));
+    expect(screen.getByText('● Connected')).toBeInTheDocument();
+    expect(screen.getByRole('textbox')).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'New conversation' })).toBeEnabled();
+  });
+
   it('keeps trying when the server fails to start a conversation', async () => {
     answers.CREATE_CONV = { ok: false, error: 'Failed to fetch' };
     render(<ExtensionChat />);

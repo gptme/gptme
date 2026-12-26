@@ -1046,6 +1046,7 @@ export default function ExtensionChat() {
     async (tool: PendingTool, action: 'confirm' | 'skip') => {
       // The call belongs to a server the panel has left; the new one never saw it.
       if (!state.online || serverSwitchRef.current) return;
+      connectRunRef.current += 1;
       const convId = state.convId;
       // Before the request: the server's events can beat its response.
       dispatch({
