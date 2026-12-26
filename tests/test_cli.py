@@ -1895,6 +1895,7 @@ def test_attached_name_with_spaces_uses_the_saved_workspace_on_resume(
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.delenv("GPTME_LOGS_HOME", raising=False)
     prompts: list[str] = []
 
     def fake_chat(prompt_msgs, *args, **kwargs):
