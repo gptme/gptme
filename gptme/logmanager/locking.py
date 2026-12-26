@@ -93,7 +93,7 @@ def held_by_another_process(logdir: Path) -> bool:
         with _windows_lock_owners_guard:
             if lockfile.resolve() in _windows_lock_owners:
                 return False
-        with lockfile.open("r+") as fd:
+        with lockfile.open("r+", encoding="utf-8") as fd:
             try:
                 LogManager._platform_lock(fd)
             except OSError:

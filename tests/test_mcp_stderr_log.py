@@ -321,7 +321,7 @@ def test_no_log_is_named_when_it_could_not_be_written(
     crashing_server: Config, state_dir: Path
 ) -> None:
     state_dir.parent.mkdir(parents=True, exist_ok=True)
-    state_dir.write_text("a file where the directory should be")
+    state_dir.write_text("a file where the directory should be", encoding="utf-8")
     result = CliRunner().invoke(cmd_mcp.mcp, ["test", "crash"])
     assert "AttributeError: no attribute list_resources" in result.output
     assert "Full log" not in result.output

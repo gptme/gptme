@@ -1861,7 +1861,9 @@ def test_attached_name_with_spaces_is_looked_up_in_the_workspace(
     workspace = tmp_path / "proj"
     workspace.mkdir()
     (workspace / "my notes.txt").write_text("x")
-    Path("only here.txt").write_text("x")  # the runner starts in its own directory
+    Path("only here.txt").write_text(
+        "x", encoding="utf-8"
+    )  # the runner starts in its own directory
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
