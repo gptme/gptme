@@ -1444,6 +1444,42 @@ describe('SetupWizard', () => {
     });
   });
 
+  it('explains a malformed server address instead of showing the browser URL error', async () => {
+    mockIsTauriEnvironment.mockReturnValue(true);
+    mockUseTauriServerStatus.mockReturnValue({
+      isLoading: false,
+      managesLocalServer: false,
+      serverStatus: {
+        running: false,
+        port: 5700,
+        port_available: false,
+        manages_local_server: false,
+      },
+    });
+
+    render(
+      <SettingsProvider>
+        <SetupWizard />
+      </SettingsProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /get started/i }));
+    fireEvent.click(screen.getByRole('button', { name: /remote server/i }));
+    // What a phone keyboard left behind in the 0.40.1 walk: the old address with the new one appended.
+    fireEvent.change(screen.getByPlaceholderText('https://gptme.example.com'), {
+      target: { value: 'http://10.10.10.20:5799https://10.0.2.2:5899' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /connect/i }));
+
+    expect(
+      await screen.findByText(
+        'That is not a server address. It looks like https://gptme.example.com'
+      )
+    ).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/Failed to construct/);
+    expect(mockConnect).not.toHaveBeenCalled();
+  });
+
   it('submits remote server form when pressing Enter in the URL field', async () => {
     mockIsTauriEnvironment.mockReturnValue(true);
     mockUseTauriServerStatus.mockReturnValue({
