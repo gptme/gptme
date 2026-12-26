@@ -1,6 +1,7 @@
 """gptme fetches a bash on Windows computers without one, after one question."""
 
 import hashlib
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -167,7 +168,10 @@ def test_the_question_comes_before_the_command(monkeypatch):
     assert messages[-1].content == "no bash here"
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+@pytest.mark.skipif(
+    sys.platform != "win32" or not os.environ.get("GPTME_TEST_BASH_DOWNLOAD"),
+    reason="Windows only, downloads 70 MB: set GPTME_TEST_BASH_DOWNLOAD=1",
+)
 def test_windows_without_git_runs_a_command(tmp_path, monkeypatch):
     """The real download, on a computer whose Git is out of reach."""
     from gptme.tools.shell import ShellSession

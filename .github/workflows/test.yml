@@ -54,6 +54,8 @@ jobs:
       api-related: ${{ steps.filter.outputs.api-related == 'true' || steps.api-tests.outputs.hit == 'true' }}
       # Files the Windows path/config slice runs or depends on
       windows: ${{ steps.filter.outputs.windows }}
+      # Files that decide how gptme gets a bash on Windows
+      windows_bash: ${{ steps.filter.outputs.windows_bash }}
       # Files the macOS descriptor-walk slice runs or depends on
       macos: ${{ steps.filter.outputs.macos }}
       # Dependency or interpreter setup changed (gates the Python 3.15 job on PRs)
@@ -141,6 +143,11 @@ jobs:
             - 'uv.lock'
             - 'pyproject.toml'
             - 'Makefile'
+            - '.github/workflows/test.yml'
+          windows_bash:
+            - 'gptme/util/win_bash.py'
+            - 'gptme/util/bash_cmd.py'
+            - 'tests/test_win_bash.py'
             - '.github/workflows/test.yml'
           macos:
             - 'gptme/prompts/**'
@@ -671,6 +678,16 @@ jobs:
           tests/test_llm_openai.py::TestIsProxy `
           tests/test_cli.py::test_help `
           tests/test_cli.py::test_version
+
+    # A 70 MB download, so not on every PR: nightly, and when this code changes.
+    - name: Download Bash and run a command without Git
+      if: github.event_name != 'pull_request' || needs.changes.outputs.windows_bash == 'true'
+      timeout-minutes: 5
+      env:
+        GPTME_TEST_BASH_DOWNLOAD: '1'
+        TERM: xterm
+        MODEL: local/test
+      run: uv run pytest -v tests/test_win_bash.py::test_windows_without_git_runs_a_command
 
   # macOS has no O_PATH, so instruction-file reads take a different descriptor
   # walk than Linux (gptme/gptme#5538). A narrow slice, not a full matrix.
