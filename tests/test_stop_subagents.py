@@ -351,12 +351,21 @@ def test_continuation_stopped_while_launching_ends_its_process(tmp_path, monkeyp
     assert _wait_for(lambda: published == ["process"], 5)
 
 
-def test_partial_output_of_a_stopped_cell_is_kept():
+def test_partial_output_of_a_stopped_cell_is_kept(tmp_path):
     from gptme.util.interrupt import raise_in_thread
 
     main = threading.get_ident()
-    threading.Timer(1, raise_in_thread, (main, KeyboardInterrupt)).start()
-    code = "print('PARTIAL')\nimport time; time.sleep(9)"
+    printed = tmp_path / "printed"
+
+    def stop_once_printed():
+        if _wait_for(printed.exists):
+            raise_in_thread(main, KeyboardInterrupt)
+
+    threading.Thread(target=stop_once_printed, daemon=True).start()
+    code = (
+        "import time; from pathlib import Path\n"
+        f"print('PARTIAL'); Path({str(printed)!r}).touch(); time.sleep(9)"
+    )
     outputs = []
     with pytest.raises(KeyboardInterrupt):
         for message in python_tool.execute_python(code, [], None):
@@ -514,11 +523,11 @@ def test_stop_waits_for_thread_child_process_escalation(tmp_path):
     import subprocess
 
     from gptme.tools.subagent.stop import stop_turn_subagents
-    from gptme.util.interrupt import stoppable_worker
+    from gptme.util.interrupt import _hook_popen, stoppable_worker
 
     manager = LogManager([], logdir=tmp_path / "parent", lock=False)
     ready = tmp_path / "ready"
-    processes = []
+    processes: list[subprocess.Popen] = []
 
     def run():
         try:
@@ -538,6 +547,9 @@ def test_stop_waits_for_thread_child_process_escalation(tmp_path):
         except KeyboardInterrupt:
             pass
 
+    # Install gptme's own hook first, or it would wrap the patch below and be
+    # lost with it, leaving later tests without process tracking.
+    _hook_popen()
     # Keep the actual Popen handle so poll() also reaps a killed child.
     real_popen = subprocess.Popen.__init__
 
@@ -575,3 +587,36 @@ def test_stop_waits_for_thread_child_process_escalation(tmp_path):
                     process.kill()
                 process.wait(5)
             worker.join(5)
+
+
+def test_a_tool_run_by_a_tool_leaves_its_caller_stoppable():
+    from gptme.util.interrupt import (
+        enter_tool_window,
+        stop_worker_tool,
+        stoppable_worker,
+    )
+
+    nested_done = threading.Event()
+    stopped = threading.Event()
+
+    def run():
+        with stoppable_worker():
+            outer = enter_tool_window()
+            assert outer is not None
+            try:
+                inner = enter_tool_window()
+                if inner is not None:
+                    inner.end()
+                nested_done.set()
+                _wait_for(lambda: False, 5)
+            except KeyboardInterrupt:
+                stopped.set()
+            finally:
+                outer.end()
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    assert nested_done.wait(5)
+    stop_worker_tool(worker)
+    assert stopped.wait(2)
+    worker.join(5)

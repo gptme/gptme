@@ -211,6 +211,11 @@ class ToolInterrupt:
         with self._lock:
             self._thread_id = threading.get_ident()
 
+    @property
+    def active(self) -> bool:
+        with self._lock:
+            return self._thread_id is not None
+
     def end(self) -> None:
         # Set once this call has closed the window, so a retry after an
         # interrupt that landed below still stops the tracking.
@@ -268,10 +273,12 @@ def stoppable_worker() -> Generator[None, None, None]:
 def enter_tool_window() -> ToolInterrupt | None:
     """Open the window in which stop_worker_tool() reaches this thread.
 
-    Returns what to call end() on, or None on a thread that isn't stoppable.
+    Returns what to call end() on, or None on a thread that isn't stoppable
+    or whose window is already open: a tool run by another tool shares its
+    caller's window, and closing that would put the caller out of reach.
     """
     worker = _workers.get(threading.current_thread())
-    if worker is None:
+    if worker is None or worker[0].active:
         return None
     worker[0].start()
     return worker[0]
