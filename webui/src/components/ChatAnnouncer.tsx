@@ -26,8 +26,15 @@ function announceAnswer(markdown: string): string {
 }
 
 function announceTool({ tooluse }: NonNullable<ConversationState['pendingTool']>): string {
-  const path = typeof tooluse.kwargs?.path === 'string' ? tooluse.kwargs.path : '';
-  const command = [...(tooluse.args?.length ? tooluse.args : [path]), tooluse.content ?? '']
+  const spoken = [...(tooluse.args ?? []), tooluse.content ?? ''];
+  // Native calls carry everything here. Say every argument the call has: nobody
+  // should approve one that only the card shows.
+  for (const [key, value] of Object.entries(tooluse.kwargs ?? {})) {
+    const said = typeof value === 'string' ? value : JSON.stringify(value);
+    if (spoken.includes(said)) continue;
+    spoken.push(key === 'command' || key === 'path' ? said : `${key}: ${said}`);
+  }
+  const command = spoken
     .map((part) => escapeInvisibleChars(part.trim(), true))
     .filter(Boolean)
     .join(' ');

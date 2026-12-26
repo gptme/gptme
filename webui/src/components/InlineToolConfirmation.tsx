@@ -512,8 +512,6 @@ export function InlineToolConfirmation({
                                   size="sm"
                                   className="h-7 rounded-l-none border-l border-amber-500 bg-amber-600 px-1.5 text-white hover:bg-amber-700 coarse:h-11 coarse:min-w-11"
                                   title="Auto-confirm multiple tools"
-                                  onKeyDown={() => (menuByKeyboardRef.current = true)}
-                                  onPointerDown={() => (menuByKeyboardRef.current = false)}
                                 >
                                   <ChevronDown className="h-3.5 w-3.5" />
                                 </Button>
@@ -521,6 +519,9 @@ export function InlineToolConfirmation({
                               <DropdownMenuContent
                                 align="end"
                                 className="w-44"
+                                // How the choice is made counts, not how the menu was opened.
+                                onKeyDownCapture={() => (menuByKeyboardRef.current = true)}
+                                onPointerDownCapture={() => (menuByKeyboardRef.current = false)}
                                 onCloseAutoFocus={(e) => {
                                   // The trigger is disabled once a choice was made.
                                   if (!isConfirmingRef.current) return;

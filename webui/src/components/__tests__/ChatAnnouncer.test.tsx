@@ -7,7 +7,7 @@ import {
   setGenerating,
   setPendingTool,
 } from '@/stores/conversations';
-import type { Message } from '@/types/conversation';
+import type { Message, ToolUse } from '@/types/conversation';
 
 const id = 'announcer-test';
 const region = () => screen.getByRole('status');
@@ -70,4 +70,20 @@ it('says which command waits, with its warning and hidden characters', () => {
 it('says when the command is longer than what it reads', () => {
   act(() => setPendingTool(id, 'tool-1', { tool: 'shell', args: [], content: 'x'.repeat(300) }));
   expect(region()).toHaveTextContent('There is more of it.');
+});
+
+it.each([
+  ['shell', { command: 'rm -r build' }, 'Run shell? rm -r build Press Enter'],
+  [
+    'shell',
+    { command: 'sleep 9', background: true },
+    'Run shell? sleep 9 background: true Press Enter',
+  ],
+  ['save', { path: 'a.txt', content: 'hi' }, 'Run save? a.txt content: hi Press Enter'],
+  ['mcp', { ids: [1, 2] }, 'Run mcp? ids: [1,2] Press Enter'],
+])('says every argument of a native %s call', (tool, kwargs, said) => {
+  act(() =>
+    setPendingTool(id, 'tool-1', { tool, args: null, content: null, kwargs } as unknown as ToolUse)
+  );
+  expect(region()).toHaveTextContent(said);
 });

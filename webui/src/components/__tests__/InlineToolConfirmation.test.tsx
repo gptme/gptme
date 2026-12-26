@@ -778,4 +778,10 @@ describe('InlineToolConfirmation — focus after an answer', () => {
     await user.keyboard('{Enter}');
     await waitFor(() => expect(composer()).toHaveFocus());
   });
+  it('goes there when the mouse opened the menu and the keyboard chose', async () => {
+    const user = setup();
+    await user.click(screen.getByTitle('Auto-confirm multiple tools'));
+    await user.keyboard('{ArrowDown}{Enter}');
+    await waitFor(() => expect(composer()).toHaveFocus());
+  });
 });
