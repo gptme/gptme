@@ -96,12 +96,14 @@ from .session_models import (
     stop_running_tools,
 )
 from .session_step import (  # noqa: F401
+    NO_MODEL_ERROR,
     _append_and_notify,
     _append_steer_prompts,
     _close_revoked_calls,
     _continue_after_tools,
     _early_error_status,
     _get_use_acp_default,
+    _persist_no_model_error,
     _repair_dangling_calls,
     _run_health_check,
     _start_acp_step_thread,
@@ -685,9 +687,8 @@ def api_conversation_step(conversation_id: str):
                 workspace=chat_config.workspace
             ).get_env("MODEL")
         if not effective_model and not (use_acp or session.use_acp):
-            return flask.jsonify(
-                {"error": "No model specified and no default model set"}
-            ), 400
+            _persist_no_model_error(conversation_id, session, branch)
+            return flask.jsonify({"error": NO_MODEL_ERROR}), 400
         if effective_model:
             from ..llm.models.effort import validate_reasoning_effort
 
@@ -795,7 +796,7 @@ def api_conversation_step(conversation_id: str):
             # In ACP mode the subprocess manages its own model; skip this check
             return flask.jsonify(
                 {
-                    "error": "No model specified and no default model set",
+                    "error": NO_MODEL_ERROR,
                     "message": (
                         "Please specify a model in one of the following ways:\n"
                         "1. Include 'model' in the request JSON\n"
@@ -805,8 +806,7 @@ def api_conversation_step(conversation_id: str):
                     ),
                     "example_models": [
                         DEFAULT_FALLBACK_MODEL,
-                        "openai/gpt-4",
-                        "openai/gpt-4o-mini",
+                        "openai/gpt-6-luna",
                     ],
                 }
             ), 400

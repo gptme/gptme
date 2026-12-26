@@ -67,3 +67,10 @@ def test_project_config_names_the_file(tmp_path):
 
     with pytest.raises(InvalidConfigError, match=r"gptme\.toml.*max_selected"):
         get_project_config(tmp_path)
+
+
+def test_default_selection_model_is_not_being_retired():
+    """Nobody chose this model, so nobody would notice when it is switched off."""
+    from gptme.llm.models import get_model
+
+    assert not get_model(ContextSelectorConfig().llm_model).deprecated

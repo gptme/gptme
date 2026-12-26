@@ -102,13 +102,64 @@ def _words(text: str) -> list[str]:
     ).split()
 
 
+# Scripts written without spaces (Chinese, Japanese) or with particles joined to
+# the word (Korean). Runs of one script, so a word is not glued to its particle.
+_CJK_RUN = re.compile(
+    r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3005\U00020000-\U0003ffff]+"  # Han
+    r"|[\u30a1-\u30ff]+"  # Katakana
+    r"|[\u3041-\u309f]+"  # Hiragana
+    r"|[\uac00-\ud7a3]+"  # Hangul
+)
+
+
+def _pairs(run: str) -> list[str]:
+    """Neighboring characters, the usual stand-in for words in these scripts."""
+    return [run[i : i + 2] for i in range(len(run) - 1)] or [run]
+
+
+def _query_tokens(query: str) -> dict[str, str]:
+    """Like ``_tokens``, but leaves out what is weak evidence if there is better:
+    single characters and Hiragana, which is mostly grammar."""
+    tokens = _tokens(query)
+    strong = {
+        token: word
+        for token, word in tokens.items()
+        if not _CJK_RUN.fullmatch(token)
+        or (len(token) > 1 and not "\u3041" <= token[0] <= "\u309f")
+    }
+    return strong or tokens
+
+
+def _matched_terms(
+    query: str, query_tokens: dict[str, str], common: set[str]
+) -> list[str]:
+    """The words found, with overlapping pairs joined: 東京, 京都 → 東京都.
+
+    One long word then counts as one word in common, not as several.
+    """
+    terms = {query_tokens[t] for t in common if not _CJK_RUN.fullmatch(t)}
+    for run in _CJK_RUN.findall(unicodedata.normalize("NFC", query.lower())):
+        term = ""
+        for pair in _pairs(run):
+            if pair in common:
+                term = term + pair[1:] if term else pair
+            elif term:
+                terms.add(term)
+                term = ""
+        if term:
+            terms.add(term)
+    return sorted(terms)
+
+
 def _tokens(text: str) -> dict[str, str]:
     """Words worth matching, in any script: comparison form → word as written.
 
     A plural ``s`` is ignored, so "answer" finds "answers" and the reverse.
     """
-    tokens: dict[str, str] = {}
-    for word in _words(unicodedata.normalize("NFC", text.lower())):
+    text = unicodedata.normalize("NFC", text.lower())
+    tokens = {pair: pair for run in _CJK_RUN.findall(text) for pair in _pairs(run)}
+    text = _CJK_RUN.sub(" ", text)
+    for word in _words(text):
         if len(word) < 3 or word in STOPWORDS:
             continue
         plural = len(word) > 3 and word.endswith("s") and not word.endswith("ss")
@@ -133,15 +184,22 @@ def _entry_text(entry: MemoryEntry) -> str:
 def _recall_overlap(
     entries: list[MemoryEntry], query: str, limit: int, *, single_term: bool = False
 ) -> list[RecallHit]:
-    query_tokens = _tokens(query)
+    query_tokens = _query_tokens(query)
 
     hits: list[RecallHit] = []
     for entry in entries:
-        common = query_tokens.keys() & _tokens(_entry_text(entry)).keys()
+        text = _entry_text(entry)
+        common = query_tokens.keys() & _tokens(text).keys()
+        # One character on its own can be part of a longer word: 猫 in 黒猫.
+        common |= {
+            t
+            for t in query_tokens
+            if len(t) == 1 and t in unicodedata.normalize("NFC", text)
+        }
         if not common:
             continue
-        matched = sorted(query_tokens[token] for token in common)
-        score = round(len(matched) / len(query_tokens), 4)
+        matched = _matched_terms(query, query_tokens, common)
+        score = round(len(common) / len(query_tokens), 4)
         hits.append(RecallHit(entry=entry, score=score, matched_terms=matched[:5]))
     # One shared word is weak evidence: good enough for a direct question that
     # finds nothing better, too noisy to inject into every prompt.
@@ -216,7 +274,8 @@ def recall(
     query = query.strip()
     entries = store.entries(status="living")
 
-    if backend in {"auto", "tfidf"}:
+    # TF-IDF splits at spaces, so it finds only whole phrases in these scripts.
+    if backend == "tfidf" or (backend == "auto" and not _CJK_RUN.search(query)):
         try:
             return RecallResult(
                 backend="tfidf", hits=_recall_tfidf(entries, query, limit)

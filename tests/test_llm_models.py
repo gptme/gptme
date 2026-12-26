@@ -701,7 +701,7 @@ class TestClosestModelMatch:
         """Across a major gap, borrow the newest release of that major.
 
         Component-wise distance ranks grok-4 (1, 0) ahead of grok-4.6 (1, 6)
-        and gpt-6-sol ahead of gpt-6.2-sol.
+        and gpt-6-sol ahead of gpt-6.3-astra.
         """
         grok = get_model("xai/grok-5")
         assert grok.context == 500_000
@@ -709,16 +709,16 @@ class TestClosestModelMatch:
         assert grok.max_output == 128_000
 
         gpt7 = get_model("openai/gpt-7")
-        newest = get_model("openai/gpt-6.2-sol")
+        newest = get_model("openai/gpt-6.3-astra")
         assert gpt7.context == newest.context
         assert gpt7.price_input == newest.price_input
         assert gpt7.price_cache_read == newest.price_cache_read
 
     def test_tier_token_beats_a_closer_other_tier(self):
         """A tier word wins before version distance, so prices stay on that tier."""
-        astra = get_model("openai/gpt-6.2-astra")
-        assert astra.price_input == 10
-        assert astra.price_output == 50
+        astra = get_model("openai/gpt-6.9-astra")
+        assert astra.price_input == 8
+        assert astra.price_output == 40
 
         flash = get_model("deepseek/deepseek-v4.2-flash")
         assert flash.price_input == 0.15

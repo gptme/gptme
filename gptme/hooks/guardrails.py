@@ -60,6 +60,7 @@ import logging
 import os
 import re
 from collections.abc import Generator
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -1264,6 +1265,12 @@ def _blocks_in_shadow(tool_use: "ToolUse") -> bool:
 # The guardrail hook
 # ---------------------------------------------------------------------------
 
+# The call guardrail_pre_hook warned about last, and why. save, patch, tmux and others
+# are checked by both hooks, and one call should give one warning.
+_warned_call: ContextVar[tuple["ToolUse", str] | None] = ContextVar(
+    "guardrail_warned_call", default=None
+)
+
 
 def guardrail_hook(
     tool_use: "ToolUse",
@@ -1297,7 +1304,9 @@ def guardrail_hook(
         return None  # Allow — fall through to next hook
 
     if mode == "shadow" and not _blocks_in_shadow(tool_use):
-        _warn_not_blocked(block_reason)
+        warned = _warned_call.get()
+        if warned is None or warned[0] is not tool_use or warned[1] != block_reason:
+            _warn_not_blocked(block_reason)
         return None  # Shadow mode: log but don't actually block
 
     # Enforce mode — policy_block_message logs the block once at WARNING
@@ -1482,6 +1491,7 @@ def guardrail_pre_hook(
 
     if mode == "shadow" and not _blocks_in_shadow(tool_use):
         _warn_not_blocked(block_reason)
+        _warned_call.set((tool_use, block_reason))
         return
 
     data.deny(

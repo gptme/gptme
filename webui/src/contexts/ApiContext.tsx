@@ -430,16 +430,11 @@ export function ApiProvider({
               ' Server is running but rejected the request (401). Check the API key / auth token in settings.';
           } else if (probe.reason === 'http_error' && probe.status === 403) {
             errorMessage += ' Server returned 403 Forbidden — check auth token / permissions.';
-          } else if (probe.reason === 'http_error') {
-            errorMessage += ` ${probe.message}.`;
-          } else if (probe.reason === 'cors') {
-            errorMessage += ` ${probe.message}.`;
           } else if (probe.reason === 'parse_error') {
             errorMessage += ` ${probe.message} — is this URL really a gptme server?`;
-          } else if (probe.reason === 'timeout') {
-            errorMessage += ` ${probe.message}.`;
           } else {
-            errorMessage += ` ${probe.message}.`;
+            // Some reasons are whole sentences already.
+            errorMessage += ` ${probe.message.replace(/\.$/, '')}.`;
           }
         } else if (error instanceof Error) {
           if (error.message.includes('NetworkError') || error.message.includes('CORS')) {

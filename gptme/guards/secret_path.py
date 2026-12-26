@@ -137,6 +137,16 @@ _SECRET_ABS_PREFIXES: tuple[str, ...] = (
     "/boot/",
     "/etc/ssh/",
 )
+# Machine-wide statistics in /proc: read-only files without per-process data.
+# Exact paths, so ``/proc/self/environ`` and ``/proc/*`` stay refused.
+_PUBLIC_PROC_FILES = frozenset(
+    f"/proc/{name}"
+    for name in (
+        "cpuinfo", "diskstats", "filesystems", "loadavg", "meminfo", "stat",
+        "swaps", "uptime", "version", "vmstat",
+        "pressure/cpu", "pressure/io", "pressure/memory",
+    )
+)  # fmt: skip
 
 # File extension patterns that typically contain secrets.
 _SECRET_EXTENSIONS: tuple[str, ...] = (
@@ -260,6 +270,8 @@ def _is_secret_path(
 
 
 def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
+    if expanded in _PUBLIC_PROC_FILES:
+        return False
     for secret_dir in _SECRET_HOME_DIRS:
         if _path_has_prefix(expanded, _normalize_path_token(secret_dir)):
             return True

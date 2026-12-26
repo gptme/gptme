@@ -47,7 +47,7 @@ import { isTurnRunning } from '@/utils/turnState';
 import { selectedAgent$, rightSidebarVisible$, rightSidebarActiveTab$ } from '@/stores/sidebar';
 import { useNewChatWorkspaces } from '@/hooks/useNewChatWorkspaces';
 import { useWorkspaceSelection } from '@/hooks/useWorkspaceSelection';
-import { WorkspaceSelector } from '@/components/WorkspaceSelector';
+import { ServerDefaultWorkspaceSelector } from '@/components/WorkspaceSelector';
 import type { WorkspaceProject, Agent } from '@/utils/workspaceUtils';
 import { useModels } from '@/hooks/useModels';
 import { useToast } from '@/components/ui/use-toast';
@@ -236,7 +236,7 @@ const ChatOptionsPanel: FC<ChatOptionsProps> = ({
     )}
 
     {showWorkspaceSelector && (
-      <WorkspaceSelector
+      <ServerDefaultWorkspaceSelector
         selectedWorkspace={selectedWorkspace}
         onWorkspaceChange={setSelectedWorkspace}
         workspaces={availableWorkspaces}
@@ -1735,6 +1735,7 @@ export const ChatInput: FC<Props> = ({
                           workspace={selectedWorkspace}
                           isExplicit={workspaceExplicitlySelected}
                           serverDirectory={newChatWorkspaces.serverDirectory}
+                          serverDefault={newChatWorkspaces.serverDefault}
                           isDisabled={isDisabled}
                           onChange={handleWorkspaceChange}
                         />

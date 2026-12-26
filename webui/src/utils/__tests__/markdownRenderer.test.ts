@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { customRenderer } from '../markdownRenderer';
+import { customRenderer, withTextDirection } from '../markdownRenderer';
 import { act, within } from '@testing-library/react';
 import * as smd from '@/utils/smd';
 import { parseMarkdownContent } from '../markdownUtils';
@@ -1033,4 +1033,31 @@ describe('an unclosed equation before a block marker', () => {
       expect(items(div)).toEqual(['$$x$$ here', 'b']);
     });
   }
+});
+
+describe('withTextDirection', () => {
+  function directions(markdown: string) {
+    const div = document.createElement('div');
+    const parser = smd.parser(withTextDirection(customRenderer(div)));
+    smd.parser_write(parser, markdown);
+    smd.parser_end(parser);
+    return Array.from(div.querySelectorAll<HTMLElement>('[dir]'), (el) =>
+      [el.tagName, el.dir].join(' ')
+    );
+  }
+
+  // A nested `dir` would hide the text from the outer block's direction.
+  it.each([
+    ['one\n\n# two', ['P auto', 'H1 auto']],
+    ['- a\n  - b\n- c', ['UL auto']],
+    ['> quote', ['BLOCKQUOTE auto']],
+    ['| a |\n|---|\n| b |', ['TABLE auto']],
+    ['`a.txt` text', ['P auto', 'CODE ltr']],
+    ['```sh\nls\n```', []],
+    ['https://example.com text', ['P auto', 'A ltr']],
+    ['$x$ text', ['P auto', 'EQUATION-INLINE ltr']],
+    ['<thinking>why</thinking> text', ['P auto', 'DETAILS ltr', 'DIV auto']],
+  ])('marks only the outermost text block of %j', (markdown, expected) => {
+    expect(directions(markdown)).toEqual(expected);
+  });
 });

@@ -175,6 +175,7 @@ def create_app(
     default_profile: str | None = None,
     allowed_hosts: list[str] | None = None,
     tool_allowlist: list[str] | None = None,
+    default_workspace: str | Path | None = None,
 ) -> flask.Flask:
     """Create the Flask app.
 
@@ -196,6 +197,10 @@ def create_app(
             created. Useful for specialized deployments (e.g. the computer-use
             Docker container) where every session should use a specific
             backend-selection policy without requiring the client to set it.
+        default_workspace: Optional directory used as the workspace of new
+            conversations whose request names none. Without it they get an
+            isolated per-conversation workspace (``@log``). An explicit client
+            workspace, including ``@log``, always wins.
     """
     # Fail startup on an invalid operator-set A2A public URL instead of
     # advertising an unsafe endpoint on the agent card.
@@ -248,6 +253,16 @@ def create_app(
     # inject the profile's system prompt when the client doesn't set one.
     if default_profile is not None:
         app.config["SERVER_DEFAULT_PROFILE"] = default_profile
+
+    # Workspace for new conversations that don't name one (see the conversation
+    # PUT endpoint); advertised on /api/v2 so clients can show it before send.
+    if default_workspace is not None:
+        workspace_dir = Path(default_workspace).expanduser().resolve()
+        if not workspace_dir.is_dir():
+            raise ValueError(
+                f"default workspace is not a directory: {default_workspace}"
+            )
+        app.config["SERVER_DEFAULT_WORKSPACE"] = str(workspace_dir)
 
     # Server-level tool allowlist (``--tools``). init() stores it in a
     # ContextVar that request threads don't see, so keep it on the app and use

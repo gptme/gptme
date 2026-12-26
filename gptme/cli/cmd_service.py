@@ -10,7 +10,7 @@ For the full agent workspace template with examples and best practices, see:
 https://github.com/gptme/gptme-agent-template
 
 Usage:
-    gptme service init --name myagent --model gpt-4o-mini --work-dir ~/gptme-agent
+    gptme service init --name myagent --model openai/gpt-6-luna --work-dir ~/gptme-agent
     gptme service init --name myagent --timer-schedule hourly --platform linux
     gptme service init --name myagent --output-dir ~/.config/systemd/user --platform linux
     gptme service init --name myagent --output-dir ~/Library/LaunchAgents --platform macos
@@ -558,7 +558,7 @@ def cli() -> None:
     type=str,
     default=None,
     help=(
-        "Default model for the agent (default: gpt-4o-mini, or preserved from "
+        "Default model for the agent (default: openai/gpt-6-luna, or preserved from "
         "an existing systemd unit with --force on Linux). On macOS, pass "
         "--model when regenerating to retain your configured model."
     ),
@@ -633,7 +633,7 @@ def init(
 
         \b
         # Linux (systemd)
-        gptme service init --name myagent --model gpt-4o-mini --work-dir ~/gptme-agent
+        gptme service init --name myagent --model openai/gpt-6-luna --work-dir ~/gptme-agent
         gptme service init --name myagent --enable-health-check
         systemctl --user daemon-reload
         systemctl --user enable --now myagent.timer
@@ -655,7 +655,7 @@ def init(
 
     # Resolve model: when not explicitly passed, preserve an existing unit's
     # model so that `service init --force` doesn't silently downgrade it.
-    _DEFAULT_MODEL = "gpt-4o-mini"
+    _DEFAULT_MODEL = "openai/gpt-6-luna"
     if model is None:
         preserved: str | None = None
         if force:
@@ -670,6 +670,14 @@ def init(
                     preserved = _read_model_from_unit_file(_c)
                     if preserved:
                         break
+        if preserved == "gpt-4o-mini":
+            # Our own former default, shut down 2027-01-14.
+            click.echo(
+                f"  Replaced model {preserved!r}, which OpenAI switches off on "
+                f"2027-01-14, with {_DEFAULT_MODEL!r} (pass --model to override)",
+                err=True,
+            )
+            preserved = None
         if preserved:
             model = preserved
             click.echo(

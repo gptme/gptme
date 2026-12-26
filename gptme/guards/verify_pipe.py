@@ -9,6 +9,7 @@ pipeline exits with the status of its last stage, and shells run without
 from __future__ import annotations
 
 import re
+from bisect import bisect_left, bisect_right
 from typing import TYPE_CHECKING, Literal
 
 from .shell import Pipeline, Word, split_pipelines
@@ -67,11 +68,7 @@ _GIT_PUBLISH_RE = re.compile(r"(?<![\w.\-])(?:commit|push)(?![\w\-])")
 _GH_RE = re.compile(r"(?<![\w.\-])gh(?![\w.\-])")
 _PR_RE = re.compile(r"(?<![\w.\-])pr\s")
 _PR_PUBLISH_RE = re.compile(r"(?<![\w.\-])(?:create|merge)(?![\w\-])")
-_GIT_VARIABLE_SUBCOMMAND_RE = re.compile(
-    r"(?<![\w.\-])git"
-    r"(?:\s+(?:(?:-[Cc]|--git-dir|--work-tree|--namespace)\s+\S+"
-    r"|(?!(?:-[Cc]|--git-dir|--work-tree|--namespace)\s)-\S*))*\s+[$`]"
-)
+_GIT_WORD_END_RE = re.compile(r"(?<![\w.\-])git\Z")
 
 MASKED_REASON = (
     "Blocked: a pipeline can hide a failed verification before a later "
@@ -113,20 +110,44 @@ def _may_publish(segment: str) -> bool:
         and _PR_PUBLISH_RE.search(segment, pr.end())
     ):
         return True
-    return _GIT_VARIABLE_SUBCOMMAND_RE.search(segment) is not None
+    return _has_variable_subcommand(segment)
 
 
-# The rest of the header line after `<<'EOF'` is live shell code and is kept;
-# only the body lines up to the delimiter are data.
-_QUOTED_HEREDOC_RE = re.compile(
-    r"(?P<head><<-?[ \t]*(?P<q>['\"])(?P<d>\w+)(?P=q)[^\n]*)\n.*?^[ \t]*(?P=d)[ \t]*$",
-    re.DOTALL | re.MULTILINE,
-)
+def _has_variable_subcommand(segment: str) -> bool:
+    """Whether git's subcommand, past its own options, is held in a variable.
+
+    One walk over the words: a regex restarted at every ``git`` is quadratic.
+    """
+    after_git = takes_value = False
+    for word in segment.split():
+        if takes_value:
+            takes_value = False
+            continue
+        if after_git:
+            if word.startswith(("$", "`")):
+                return True
+            takes_value = word in _GIT_VALUE_OPTIONS
+            if word.startswith("-"):
+                continue
+        after_git = _GIT_WORD_END_RE.search(word, max(0, len(word) - 4)) is not None
+    return False
+
+
+_QUOTED_HEREDOC_RE = re.compile(r"<<-?[ \t]*(?P<q>['\"])(?P<d>\w+)(?P=q)")
 # Message text handed to a data-only option: a `|` there is data. Quoted text
 # elsewhere (`bash -c '...'`, `eval "..."`) stays visible as a possible pipe.
 _DATA_OPTION_TEXT_RE = re.compile(
     r"(?<=[ \t])(?:-m|--message|--body|-b|--title|-t|--notes)(?:=|[ \t]+)"
     r"(?:'[^']*'|\"[^\"$`\\]*\")"
+)
+_COMMAND_SEPARATORS = frozenset("\n;|&")
+_CASE_RE = re.compile(r"\bcase\s")
+# The commands whose options those are. Another command, above all a shell, may
+# run the same text as code.
+_MESSAGE_COMMAND_RE = re.compile(
+    r"\s*(?:(?:[{!]|then|do|else|if|while|until|time|command|nice"
+    r"|timeout[ \t]+[\d.]+[smhd]?|env|\w+=[\w./:,@%+\-]*)[ \t]+)*"
+    r"(?:[\w.\-~]*/)*(?:git|gh)[ \t]"
 )
 
 
@@ -164,22 +185,89 @@ _HEREDOC_CODE_CONSUMERS = _NESTED_SHELLS | {
 }
 
 
-def _heredoc_data_only(match: re.Match[str]) -> str:
-    """Drop a quoted heredoc body only when it is message text for git/gh."""
-    head = match.group("head")
-    # The header line around `<<` names the consumer (`env bash`, `sudo sh -s`,
+def _is_message_heredoc(header: str) -> bool:
+    """Whether a quoted heredoc on this header line is message text for git/gh."""
+    # The line around `<<` names the consumer (`env bash`, `sudo sh -s`,
     # `source /dev/stdin`, a trailing `| bash`).
-    line_start = match.string.rfind("\n", 0, match.start()) + 1
-    line = match.string[line_start : match.start()] + head
-    words = [
+    words = {
         w.strip("'\"").rsplit("/", 1)[-1]
-        for w in re.split(r"[\s;&|()]+", line.replace("<<", " "))
-    ]
-    if _HEREDOC_DATA_CONSUMERS & set(words) and not _HEREDOC_CODE_CONSUMERS & set(
-        words
-    ):
-        return head
-    return match.group(0)
+        for w in re.split(r"[\s;&|()]+", header.replace("<<", " "))
+    }
+    return bool(_HEREDOC_DATA_CONSUMERS & words) and not (
+        _HEREDOC_CODE_CONSUMERS & words
+    )
+
+
+def _drop_message_heredocs(text: str) -> str:
+    """Remove quoted heredoc bodies that are message text for git/gh.
+
+    The rest of the header line after ``<<'EOF'`` is live shell code and is
+    kept; only the body lines up to the delimiter are data. Walks the lines with
+    an index of the delimiters, so unterminated headers do not each rescan the
+    rest of the command.
+    """
+    lines = text.split("\n")
+    ends: dict[str, list[int]] = {}
+    for number, line in enumerate(lines):
+        ends.setdefault(line.strip(" \t"), []).append(number)
+    kept: list[str] = []
+    i = 0
+    while i < len(lines):
+        header = lines[i]
+        kept.append(header)
+        i += 1
+        for match in _QUOTED_HEREDOC_RE.finditer(header):
+            numbers = ends.get(match["d"], [])
+            at = bisect_left(numbers, i)
+            if at == len(numbers):
+                continue  # unterminated: keep what follows
+            if not _is_message_heredoc(header):
+                kept.extend(lines[i : numbers[at] + 1])
+            i = numbers[at] + 1
+            break
+    return "\n".join(kept)
+
+
+def _drop_message_options(text: str) -> str:
+    """Remove the message text of git's and gh's own data options."""
+    # Strip a span only where it starts outside any quote: inside one it could
+    # swallow live code (`echo " -m '"; (a | b) && git push; echo "'"`).
+    quote_at = _quote_state_at(text)
+    if any(not quote_at[m.start()] for m in _CASE_RE.finditer(text)):
+        return text  # the `)` of a case pattern closes nothing
+    # Where the command around each position starts. After `$(...)` the text
+    # belongs to the outer command again: `eval $(x) git -m '...'` is eval's.
+    changes, starts = [0], [0]
+    outer: list[tuple[str, int]] = []
+    escaped = False
+    for i, ch in enumerate(text):
+        if escaped:
+            escaped = False  # `\;` is an argument, not the end of a command
+        elif ch == "\\" and quote_at[i] != "'":
+            escaped = True
+        elif quote_at[i]:
+            continue
+        elif ch == ")" or (ch == "`" and outer and outer[-1][0] == "`"):
+            changes.append(i + 1)
+            starts.append(outer.pop()[1] if outer else i)
+        elif ch in _COMMAND_SEPARATORS or ch in "(`":
+            if ch in "(`":
+                outer.append((ch, starts[-1]))
+            changes.append(i + 1)
+            starts.append(i + 1)
+    is_message_command: dict[int, bool] = {}
+
+    def strip(match: re.Match[str]) -> str:
+        if quote_at[match.start()]:
+            return match.group(0)
+        start = starts[bisect_right(changes, match.start()) - 1]
+        if start not in is_message_command:
+            is_message_command[start] = (
+                _MESSAGE_COMMAND_RE.match(text, start, match.start()) is not None
+            )
+        return "" if is_message_command[start] else match.group(0)
+
+    return _DATA_OPTION_TEXT_RE.sub(strip, text)
 
 
 def _has_pipe(command: str) -> bool:
@@ -188,13 +276,7 @@ def _has_pipe(command: str) -> bool:
     Quoted heredoc bodies and message text given to a data option are not a
     pipeline: ``-m 'a | b'`` or a PR body table must not trip the guard.
     """
-    text = _QUOTED_HEREDOC_RE.sub(_heredoc_data_only, command)
-    # Strip a span only where it starts outside any quote: inside one it could
-    # swallow live code (`echo " -m '"; (a | b) && git push; echo "'"`).
-    quote_at = _quote_state_at(text)
-    text = _DATA_OPTION_TEXT_RE.sub(
-        lambda m: m.group(0) if quote_at[m.start()] else "", text
-    )
+    text = _drop_message_options(_drop_message_heredocs(command))
     return re.search(r"(?<!\|)\|(?!\|)", text) is not None
 
 

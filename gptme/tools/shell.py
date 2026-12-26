@@ -4567,15 +4567,18 @@ def _jobs_tool_loaded() -> bool:
 
 
 def _legacy_job_control_pointer(cmd: str) -> str | None:
-    """Point a bare legacy job control at the jobs tool, once per command text.
+    """Point a bare legacy job control at the jobs tool.
 
     ``job-kill N`` is not a Bash command, so it is always answered. ``jobs``,
-    ``output N``, ``wait N`` and ``kill N`` are Bash's own: they are answered
-    once when they name this conversation's managed jobs, then run as Bash.
+    ``output N`` and ``wait N`` are Bash's own: they are answered once per
+    command text when they name this conversation's managed jobs, then run as
+    Bash. ``kill N`` is answered for as long as job N runs: a repeat usually
+    still means the job, and Bash would signal whatever process has PID N.
     """
     if not jobs_controls_reachable():
         return None  # Nothing to point at: the command runs as Bash.
     always = False
+    tail = ""
     if cmd == "jobs":
         if not list_background_jobs():
             return None
@@ -4586,11 +4589,15 @@ def _legacy_job_control_pointer(cmd: str) -> str | None:
             return None
         verb, job_id = match.group("verb"), int(match.group("id"))
         always = verb == "job-kill"
-        if not always and get_background_job(job_id) is None:
+        job = get_background_job(job_id)
+        if not always and job is None:
             return None
         arg = match.group("arg")
         if arg and verb == "kill":
             return None  # `kill N SIG-or-PID`: not a job control, runs as Bash.
+        if verb == "kill" and job is not None and job.is_running():
+            always = True
+            tail = f" To signal PID {job_id} instead, use `command kill {job_id}`."
         if (
             arg
             and verb == "wait"
@@ -4614,7 +4621,8 @@ def _legacy_job_control_pointer(cmd: str) -> str | None:
         if not always and key in _legacy_pointer_shown:
             return None
         _legacy_pointer_shown.add(key)
-    tail = "" if always else " Send the same command again to run it as Bash."
+    if not always:
+        tail = " Send the same command again to run it as Bash."
     return (
         f"Not run: `{cmd}` is no longer a gptme job control. Managed background jobs "
         f"are controlled with the `jobs` tool: `{use}`. In the shell this is plain "
@@ -4654,7 +4662,7 @@ def execute_shell(
     )
 
     # Job control lives in the typed `jobs` tool. The shell runs everything as
-    # Bash, except that a bare legacy control naming a managed job gets one
+    # Bash, except that a bare legacy control naming a managed job gets a
     # pointer before it runs, so `kill 2` never silently means PID 2.
     if (pointer := _legacy_job_control_pointer(cmd_stripped)) is not None:
         yield Message("system", pointer)

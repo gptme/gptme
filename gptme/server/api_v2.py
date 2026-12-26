@@ -144,7 +144,7 @@ from .api_v2_common import (
 )
 from .api_v2_sessions import SessionManager, _publish_tool_state, sessions_api
 from .approval_policy import clear_approval_policy
-from .auth import require_auth
+from .auth import is_authenticated, require_auth
 from .conversation_listing import ConversationListing
 from .external_sessions import (
     CLIExternalSessionProvider,
@@ -1669,6 +1669,26 @@ def api_server_health():
     )
 
 
+def _server_default_workspace_info() -> dict | None:
+    """Describe the deployment's default workspace for new conversations, if set."""
+    path = flask.current_app.config.get("SERVER_DEFAULT_WORKSPACE")
+    if not path:
+        return None
+    agent_name = None
+    try:
+        project = get_project_config(Path(path), quiet=True)
+    except (OSError, ValueError) as error:
+        # A malformed or unreadable workspace gptme.toml must not take down
+        # /api/v2: clients use it for version and capability detection, and a
+        # 500 here reads as "server unreachable" and blocks the whole WebUI.
+        # The advertised path stays useful; only the cosmetic name is lost.
+        logger.warning("Could not read default workspace config: %s", error)
+    else:
+        if project is not None and project.agent is not None:
+            agent_name = project.agent.name
+    return {"path": path, "agent_name": agent_name}
+
+
 @v2_api.route("/api/v2")
 @api_doc_simple(responses={200: ApiRootResponse}, tags=["meta"])
 def api_root():
@@ -1686,6 +1706,12 @@ def api_root():
 
     provider_configured = get_default_model() is not None
 
+    # /api/v2 stays reachable without a token so clients can probe a server
+    # before they authenticate, but the default workspace's absolute path is
+    # deployment detail: anonymous callers get None, authenticated ones (the
+    # WebUI fetches this with credentials) get the advertised workspace.
+    default_workspace = _server_default_workspace_info() if is_authenticated() else None
+
     body = {
         "message": "gptme v2 API",
         "documentation": "https://gptme.org/docs/server.html",
@@ -1694,6 +1720,7 @@ def api_root():
         "contract_revision": CONTRACT_REVISION,
         "capabilities": capabilities,
         "provider_configured": provider_configured,
+        "default_workspace": default_workspace,
     }
     response = flask.jsonify(body)
     response.headers["X-API-Version"] = str(API_VERSION)
@@ -3006,7 +3033,12 @@ def _parse_conversation_create(
     config_dict.setdefault("chat", {})
     if not isinstance(config_dict["chat"], dict):
         return flask.jsonify({"error": "'config.chat' must be an object"}), 400
-    config_dict["chat"].setdefault("workspace", "@log")
+    # A deployment default (--default-workspace) replaces @log only when the
+    # client named no workspace; an explicit value, including "@log", wins.
+    config_dict["chat"].setdefault(
+        "workspace",
+        flask.current_app.config.get("SERVER_DEFAULT_WORKSPACE") or "@log",
+    )
     config_raw_workspace_is_log = config_dict["chat"]["workspace"] == "@log"
     if type_error := _validate_chat_config_types(config_dict["chat"]):
         return flask.jsonify({"error": type_error}), 400

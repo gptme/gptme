@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from 'react';
-import { customRenderer } from '@/utils/markdownRenderer';
+import { customRenderer, withTextDirection } from '@/utils/markdownRenderer';
 import { processNestedCodeBlocks } from '@/utils/markdownUtils';
 import { renderNativeToolCalls } from '@/utils/nativeToolCalls';
 import * as smd from '@/utils/smd';
@@ -26,7 +26,10 @@ export default function ExtensionMarkdown({ text, streaming = false }: Props) {
     // Only appended text can go to the open parser. A nested fence rewrites an earlier line.
     if (!current || !processedContent.startsWith(current.written)) {
       node.replaceChildren();
-      current = { parser: smd.parser(customRenderer(node, false, false, false)), written: '' };
+      current = {
+        parser: smd.parser(withTextDirection(customRenderer(node, false, false, false))),
+        written: '',
+      };
     }
     smd.parser_write(current.parser, processedContent.slice(current.written.length));
     current.written = processedContent;

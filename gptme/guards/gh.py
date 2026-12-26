@@ -194,10 +194,20 @@ _API_READ_VALUE_OPTIONS = frozenset(
         "--hostname", "--jq", "--method", "--preview", "--raw-field", "--template",
     }
 )  # fmt: skip
+# gh commands that can send text or key material to GitHub: a program named by an
+# expansion and followed by one of them is treated as gh. Commands that only read
+# or send no text stay out, because most share their name with a subcommand of
+# other tools (`$UV run pytest`, `$PIP cache purge`, `$CLOUD auth login`).
 _GH_OBJECTS = frozenset(
     {
+        "agent-task",
+        "agent-tasks",
         "api",
+        "codespace",
+        "cs",
         "discussion",
+        "gpg-key",
+        "ssh-key",
         "secret",
         "variable",
         "gist",

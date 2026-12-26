@@ -1613,6 +1613,10 @@ services with APIs, prefer shell or Python over scraping.""",
         ]
     ],
     available=has_browser_tool,
+    available_hint=(
+        "install the browser extra: pipx install --force 'gptme[browser]' "
+        "or uv tool install 'gptme[browser]'"
+    ),
     init=init,
     hints=frozenset({"web", "destructive"}),
 )

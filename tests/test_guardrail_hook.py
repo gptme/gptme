@@ -9,6 +9,7 @@ import pytest
 
 from gptme.hooks import HookType, get_hooks, register_hook, unregister_hook
 from gptme.hooks.confirm import ConfirmationResult
+from gptme.hooks.types import ToolExecutePreData
 from gptme.message import Message
 from gptme.tools.base import ToolSpec, ToolUse
 
@@ -941,6 +942,48 @@ class TestFileToolSecretPaths:
         out = self._execute(monkeypatch, use)
         assert "Secret path access blocked" in out
         assert not target.exists()
+
+    def test_shadow_warns_once_per_call(self, tmp_path, monkeypatch, caplog):
+        """Both hooks check a file tool; one call gives one warning, the next another."""
+        target = tmp_path / ".env"
+
+        for n in (1, 2):
+            use = ToolUse("save", [str(target)], f"A={n}\n")
+            self._execute(monkeypatch, use, mode="shadow")
+            assert target.read_text() == f"A={n}\n"
+            assert caplog.text.count("Guardrail warning: ") == n
+
+    def test_shadow_warns_when_only_the_confirm_hook_runs(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        """The confirm hook on its own still warns, also after an equal call."""
+        from gptme.hooks.guardrails import guardrail_hook
+
+        target = str(tmp_path / ".env")
+        self._execute(monkeypatch, ToolUse("save", [target], "x\n"), mode="shadow")
+        caplog.clear()
+
+        assert guardrail_hook(ToolUse("save", [target], "x\n")) is None
+        assert caplog.text.count("Guardrail warning: ") == 1
+
+    def test_shadow_warns_again_when_the_call_was_edited(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        """Editing a patch to write another secret file gives a warning of its own."""
+        from gptme.hooks.guardrails import guardrail_hook, guardrail_pre_hook
+
+        monkeypatch.setenv("GPTME_GUARDRAILS", "shadow")
+        patch = "<<<<<<< ORIGINAL\na\n=======\nb\n>>>>>>> UPDATED"
+        env, key = tmp_path / ".env", tmp_path / ".ssh" / "id_rsa"
+        use = ToolUse("patch_many", [str(env)], patch)
+
+        list(guardrail_pre_hook(ToolExecutePreData(tool_use=use, workspace=tmp_path)))
+        assert guardrail_hook(use, f"=== PATH: {env} ===\n{patch}") is None
+        assert caplog.text.count("Guardrail warning: ") == 1
+
+        assert guardrail_hook(use, f"=== PATH: {key} ===\n{patch}") is None
+        assert caplog.text.count("Guardrail warning: ") == 2
+        assert "id_rsa" in caplog.text
 
     def test_append_secret_path_denied(self, tmp_path, monkeypatch):
         target = tmp_path / ".env"

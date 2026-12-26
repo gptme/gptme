@@ -3822,6 +3822,20 @@ def _openai_compatible_model_to_modelmeta(
     )
 
 
+def _per_million(price_per_token: object) -> float:
+    """Convert an OpenRouter per-token price to a price per million tokens.
+
+    Raises ``ValueError`` for a price that is not a finite number (``NaN``,
+    ``1e999``, or one that only overflows after scaling), so the caller skips
+    the entry instead of storing ``inf``/``nan`` that would reach cost
+    accounting and serialise as the non-standard ``Infinity`` JSON token.
+    """
+    price = float(price_per_token) * 1_000_000  # type: ignore[arg-type]
+    if not math.isfinite(price):
+        raise ValueError(f"non-finite OpenRouter price: {price_per_token!r}")
+    return price
+
+
 def openrouter_model_to_modelmeta(
     model_data: dict, *, proxied: bool = False
 ) -> ModelMeta:
@@ -3830,10 +3844,10 @@ def openrouter_model_to_modelmeta(
     ``proxied`` marks data from the Supabase models proxy, which pre-prefixes IDs.
     """
     pricing = model_data.get("pricing", {})
-    price_input = float(pricing.get("prompt", 0)) * 1_000_000
-    price_output = float(pricing.get("completion", 0)) * 1_000_000
+    price_input = _per_million(pricing.get("prompt", 0))
+    price_output = _per_million(pricing.get("completion", 0))
     cache_read = pricing.get("input_cache_read")
-    price_cache_read = float(cache_read) * 1_000_000 if cache_read is not None else None
+    price_cache_read = _per_million(cache_read) if cache_read is not None else None
     # Long-context tiers: OpenRouter bills prompts at or above
     # ``min_prompt_tokens`` at the override rates instead of the base rates.
     price_tiers = tuple(
@@ -3841,12 +3855,18 @@ def openrouter_model_to_modelmeta(
             (
                 PriceTier(
                     min_prompt_tokens=int(tier["min_prompt_tokens"]),
-                    price_input=float(tier.get("prompt", price_input / 1_000_000))
-                    * 1_000_000,
-                    price_output=float(tier.get("completion", price_output / 1_000_000))
-                    * 1_000_000,
+                    price_input=(
+                        _per_million(tier["prompt"])
+                        if "prompt" in tier
+                        else price_input
+                    ),
+                    price_output=(
+                        _per_million(tier["completion"])
+                        if "completion" in tier
+                        else price_output
+                    ),
                     price_cache_read=(
-                        float(tier["input_cache_read"]) * 1_000_000
+                        _per_million(tier["input_cache_read"])
                         if tier.get("input_cache_read") is not None
                         else None
                     ),

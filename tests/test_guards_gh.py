@@ -138,6 +138,11 @@ ALLOWED_READS = [
     'gh pr view 1 && "$PYTHON" -m pytest -k api',
     "git commit -m 'gh: fix' && $MAKE release",
     "gh pr list; $CC -o repo repo.c",
+    # Subcommands that gh shares with other tools.
+    "gh pr checks 1; $UV run pytest",
+    "git commit -m 'gh: fix' && $NPM run build",
+    "gh pr view 1; $PIP cache purge",
+    "gh pr view 1; $CLOUD auth login",
     'if gh auth status; then gh search prs --author "$ME"; fi',
 ]
 
@@ -158,6 +163,11 @@ NOT_ONLY_READS = [
     'gh pr view 1; $GH pr comment 1 -b "$(cmd)"',
     'gh pr view 1; $GH {pr,} comment 1 -b "$(cmd)"',
     'gh pr view 1; $GH secret set TOKEN -b "$(cmd)"',
+    'gh pr view 1; $GH ssh-key add "$(cmd)"',
+    'gh pr view 1; $GH gpg-key add "$(cmd)"',
+    'gh pr view 1; $GH agent-task create "$(cmd)"',
+    'gh pr view 1; $GH codespace create -R o/r --display-name "$(cmd)"',
+    'gh pr view 1; $GH cs create -R o/r --display-name "$(cmd)"',
     'gh pr view 1; $GH variable set TOKEN -b "$(cmd)"',
     """gh pr view 1; g$'h' pr comment 1 -b "$(cmd)\"""",
     'gh pr view 1; g$()h issue create -t "$(cmd)"',

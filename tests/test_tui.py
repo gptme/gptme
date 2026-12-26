@@ -4907,3 +4907,40 @@ def test_waiting_tool_does_not_claim_to_run():
 
     running = _RunningTool.from_tool_use(ToolUse("save", ["a.py"], "print(1)"))
     assert running.render_waiting().plain.startswith("Waiting for your approval")
+
+
+@pytest.mark.parametrize(
+    ("typed", "paragraphs"),
+    [
+        ("- a\n- b\nthen this", ["a", "b", "then this"]),
+        ("1. a\n2) b\nthen\nthat", ["a", "b", "then\nthat"]),
+        ("- a\n  still a\nthen this", ["a\nstill a", "then this"]),
+        ("- a\n\nthen this", ["a", "then this"]),
+        ("plain\ntext - no list\nend", ["plain\ntext - no list\nend"]),
+    ],
+)
+def test_line_typed_after_a_list_is_its_own_paragraph(typed, paragraphs):
+    from gptme.tui.app import _user_parser
+
+    tokens = _user_parser().parse(typed)
+    assert [t.content for t in tokens if t.type == "inline"] == paragraphs
+    # Only the list's own lines are inside it.
+    end = max(
+        (i for i, t in enumerate(tokens) if t.type.endswith("list_close")), default=0
+    )
+    if "then" in typed:
+        assert "then" in tokens[end + 2].content
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "```yaml\n- a\nkey: b\n```\n~~~\n- a\n```\nb\n~~~",
+        # A fence that names a language opens a block, it does not close one.
+        "```\n```bash\n- a\nkey: b\n```",
+    ],
+)
+def test_code_that_looks_like_a_list_is_left_alone(code):
+    from gptme.tui.app import _end_lists
+
+    assert _end_lists(code) == code
