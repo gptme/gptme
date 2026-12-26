@@ -170,6 +170,30 @@ def test_the_warning_returns_with_the_approval(client, monkeypatch, tmp_path):
     assert warnings() == before
 
 
+@pytest.mark.parametrize("dropped", [False, True])
+def test_a_warning_found_later_returns_too(client, monkeypatch, dropped):
+    """The check runs again once the calls wait: after a ``cd``, or for tmux on rerun."""
+    from gptme.server import session_step
+
+    conversation_id = _waiting(client)
+    (session,) = SessionManager.get_sessions_for_conversation(conversation_id)
+
+    def check(tooluse):
+        if dropped and SessionManager.get_sessions_for_conversation(conversation_id):
+            _restart(conversation_id)  # the idle chat leaves memory during the check
+        return "Secret path"
+
+    monkeypatch.setattr(session_step, "guardrail_warning", check)
+    session_step.refresh_guardrail_warnings(conversation_id, session, "main")
+    if not dropped:
+        _restart(conversation_id)
+
+    pending = _connect(client, conversation_id)["pending_tools"]
+    warnings = [t["tooluse"].get("guardrail_warning") for t in pending]
+    # A dropped session no longer owns the record, so its calls stay as saved.
+    assert warnings == [None if dropped else "Secret path"] * 2
+
+
 def test_restored_approval_needs_a_click_each_even_under_session_policy(client):
     """Neither the reconnect nor a sibling's approval may start a restored call."""
     conversation_id = _waiting(client)
