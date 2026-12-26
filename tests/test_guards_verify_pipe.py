@@ -386,6 +386,8 @@ def test_allows(command: str) -> None:
         'git commit -m "$(cd repo; pytest | tail -1)"',
         'set -o pipefail; git commit -m "$(pytest | tail -1)"',
         'set -o pipefail; git commit -m "`pytest | tail -1`"',
+        # The check's pipe is in the substitution; a later pipe is outside it.
+        'set -o pipefail; git commit -m "$(pytest | tail)" | cat',
         'set -o pipefail; git commit -m "$(cd repo; pytest | tail -1)"',
         "(pytest>logs/results.txt | tail) && git push",
         "pytest>logs/results.txt | tail && git push",
@@ -665,6 +667,8 @@ def test_rewrite_changes_only_what_happens_after_a_failure(
         "pytest | tail -1 || echo failed; git push",
         "pytest | tail -1 && git push || git stash",
         "pytest - <<'EOF' | tail -1; git push\nx\nEOF",
+        # A masked pipeline in a loop body cannot be wrapped on its own.
+        './run-tests | cat; for f in a; do ./run-tests "$f" | cat; done; git push',
     ],
 )
 def test_no_rewrite_when_it_would_not_help_or_change_more(command: str) -> None:

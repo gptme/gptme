@@ -9,7 +9,9 @@ pipeline exits with the status of its last stage, and shells run without
 from __future__ import annotations
 
 import bisect
+import itertools
 import re
+import sys
 from typing import TYPE_CHECKING, Literal
 
 from .shell import Pipeline, Word, split_pipelines
@@ -295,6 +297,12 @@ def _substitution_spans(text: str) -> list[tuple[int, int]]:
     return spans if begin < 0 else [*spans, (begin, len(text))]
 
 
+def _span_at(spans: Sequence[tuple[int, int]], offset: int) -> int:
+    """Index of the span holding *offset*, or -1."""
+    at = bisect.bisect_right(spans, (offset, sys.maxsize)) - 1
+    return at if at >= 0 and offset < spans[at][1] else -1
+
+
 def _negated_between(negations: Sequence[int], start: int, end: int) -> bool:
     """Whether a sorted list of `!` offsets has one in ``[start, end)``."""
     return bisect.bisect_left(negations, start) < bisect.bisect_left(negations, end)
@@ -327,19 +335,28 @@ def _may_mask_known_check(command: str) -> bool:
     for operator in [*_LIST_OPERATOR_RE.finditer(text), None]:
         end = operator.start() if operator else len(text)
         *producers, last = _PIPE_RE.split(text[start:end])
-        if any(map(_runs_known_check, producers)) or (
-            checked
-            # `(pytest; ruff check .) | tail`, `if ...; fi | tail`
-            and any(
-                _COMPOUND_END_RE.search(_SUBSTITUTION_RE.sub("", stage))
-                for stage in producers
+        # Offset of the pipe after each producer (the split drops one character).
+        offsets = list(
+            itertools.accumulate((len(stage) + 1 for stage in producers), initial=start)
+        )[1:]
+        gating = [
+            offsets[k] - 1
+            for k, stage in enumerate(producers)
+            if _runs_known_check(stage)
+            or (
+                checked
+                # `(pytest; ruff check .) | tail`, `if ...; fi | tail`
+                and _COMPOUND_END_RE.search(_SUBSTITUTION_RE.sub("", stage))
             )
-        ):
+        ]
+        if gating:
             # `git commit -m "$(pytest | tail)"`: the status of a substitution does
             # not stop the command around it, so judge from where that one starts.
-            pipe = end - len(last)
-            span = bisect.bisect_right(spans, (pipe, len(text))) - 1
-            if span >= 0 and pipe < spans[span][1]:
+            # A check outside every substitution decides first; otherwise the first
+            # check, which may precede a later pipe outside the substitution.
+            pipe = next((p for p in gating if _span_at(spans, p) < 0), gating[0])
+            span = _span_at(spans, pipe)
+            if span >= 0:
                 before = _LIST_OPERATOR_RE.split(text[: spans[span][0]])[-1]
                 return _could_be_relevant(
                     text if reordered else text[spans[span][0] - len(before) :]
@@ -689,8 +706,21 @@ def rewrite(command: str) -> str | None:
         return None
     pipelines = split_pipelines(command, redirects=True, heredocs=True)
     masked = _masked(pipelines, _pipefail_before(pipelines))
+    # A pipeline at or after unread syntax may sit inside a construct (`for ...; do
+    # P | cat; done`) that the wrapper cannot enclose.
+    first_outside = min(
+        (
+            idx
+            for idx, pipeline in enumerate(pipelines)
+            if any(
+                _outside_grammar(stage, "<<" in command) for stage in pipeline.stages
+            )
+        ),
+        default=len(pipelines),
+    )
     if (
         not all(masked.values())
+        or any(idx >= first_outside for idx in masked)
         # The wrapper resets both statuses.
         or "pipestatus" in command.lower()
         or "lastpipe" in command.lower()
