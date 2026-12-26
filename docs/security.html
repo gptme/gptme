@@ -813,7 +813,7 @@ fine-grained tokens and a dedicated account for agent work.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">GPTME_GUARDRAILS=enforce</span></code> blocks reads of common secret paths such as
 <code class="docutils literal notranslate"><span class="pre">~/.ssh</span></code> and <code class="docutils literal notranslate"><span class="pre">.env</span></code>, and commands that print credentials (<code class="docutils literal notranslate"><span class="pre">env</span></code>,
 <code class="docutils literal notranslate"><span class="pre">set</span> <span class="pre">-x</span></code>). By default gptme only warns about them: in the terminal, and in the
-web UI on the card that asks you to approve the call.</p></li>
+web UI and the browser extension on the card that asks you to approve the call.</p></li>
 <li><p>Clearly destructive commands (<code class="docutils literal notranslate"><span class="pre">rm</span> <span class="pre">-rf</span> <span class="pre">/</span></code>, <code class="docutils literal notranslate"><span class="pre">curl</span> <span class="pre">…</span> <span class="pre">|</span> <span class="pre">bash</span></code>) are refused by the
 shell tool in every mode. Sent through tmux, watch or ipython, they are only
 blocked with <code class="docutils literal notranslate"><span class="pre">enforce</span></code>, and get a warning by default.</p></li>
