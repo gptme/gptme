@@ -96,3 +96,28 @@ export function equation_line_start(p, char, write) {
   write(p, held.slice(1));
   return true;
 }
+
+/**
+ * Display math is a `$$` or `\\[` alone on its line: a blank line stays in it and
+ * only the closing delimiter ends it. `p.eq_display` is 0 (not display math), 1 (a
+ * `$$` whose line has not ended yet) or 2 (display math; a `\\[` always is).
+ * @param   {number} state `p.eq_display` before `char`
+ * @param   {string} char
+ * @returns {number} */
+export function display_next(state, char) {
+  if (state !== 1 || char === ' ') return state;
+  return char === '\n' ? 2 : 0;
+}
+
+/**
+ * At a newline: the equation stays open. A `$` equation ends with its line;
+ * `\\(` and `$$` blocks end at a blank line, as in TeX; display math does not.
+ * @param   {import('./smd').Parser} p
+ * @param   {string} char The character after the newline
+ * @returns {boolean} */
+export function equation_continues(p, char) {
+  if (p.token === EQUATION_BLOCK && p.eq_display === 2) return true;
+  const open =
+    p.token === EQUATION_BLOCK || (p.token === EQUATION_INLINE && p.dollar_len !== p.len);
+  return open && char !== '\n';
+}
