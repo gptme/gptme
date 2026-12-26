@@ -846,6 +846,9 @@ The `gptme-agent-template <https://github.com/gptme/gptme-agent-template>`_ prov
    # Install as a recurring service (runs every 30 min by default)
    gptme-agent install
 
+   # Start the first run now instead of waiting for the schedule
+   gptme-agent run
+
    # Check on your agent
    gptme-agent status
    gptme-agent logs --follow
@@ -23428,7 +23431,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 391,938 source lines · 602,875 test lines · generated 2026-12-26T19:22:02+00:00
+Profile: **monorepo** · 392,005 source lines · 603,063 test lines · generated 2026-12-26T19:36:01+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23481,18 +23484,18 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 147,947 | 11,833 | 7% | 2026-12-26 |
+| Core | 147,971 | 11,833 | 7% | 2026-12-26 |
 | Tools | 69,430 | 0 | 0% | 2026-12-26 |
 | Web UI | 67,577 | 76,464 | 53% | 2026-12-26 |
 | Eval | 33,467 | 153 | 0% | 2026-12-26 |
-| Server | 33,306 | 0 | 0% | 2026-12-26 |
+| Server | 33,349 | 0 | 0% | 2026-12-26 |
 | LLM | 20,052 | 0 | 0% | 2026-12-26 |
 | scripts | 12,134 | 0 | 0% | 2026-12-26 |
 | Desktop | 3,769 | 267 | 7% | 2026-12-26 |
 | site | 3,437 | 353 | 9% | 2026-12-26 |
 | docs | 731 | 0 | 0% | 2026-12-26 |
 | .github | 88 | 0 | 0% | 2026-12-26 |
-| Tests | 0 | 513,805 | 100% | 2026-12-26 |
+| Tests | 0 | 513,993 | 100% | 2026-12-26 |
 
 # Trend (weekly git samples)
 
@@ -23505,7 +23508,7 @@ Counts exclude prose and configuration files.
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
-| 2026-W52 | 52c362b8ed | 391,938 | 602,875 | `gptme/server/api_v2.py` (6,793) |
+| 2026-W52 | 8fe4e6aa05 | 392,005 | 603,063 | `gptme/server/api_v2.py` (6,793) |
 
 
    :parser: myst_parser.parsers.docutils_
