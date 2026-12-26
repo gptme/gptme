@@ -342,6 +342,18 @@ def _send_raw(
     return response
 
 
+_SERVED_LOGDIR_DIRS = {"attachments", "files", "workspace"}
+
+
+def _is_internal_logdir_file(path: Path, logdir: Path) -> bool:
+    """True for a resolved path inside *logdir* outside the served subtrees."""
+    try:
+        rel = path.relative_to(logdir.resolve())
+    except ValueError:
+        return False  # resolved elsewhere (e.g. the symlinked workspace)
+    return bool(rel.parts) and rel.parts[0] not in _SERVED_LOGDIR_DIRS
+
+
 def safe_workspace_path(workspace: Path, path: str | None = None) -> Path:
     """
     Safely resolve a path within a workspace.
@@ -830,7 +842,10 @@ def serve_conversation_file(conversation_id: str, filepath: str):
                     {"error": "Path escapes conversation directory"}
                 ), 400
 
-        if not path.exists():
+        # The logdir also holds config.toml (per-conversation MCP secrets that
+        # the config API masks), the conversation log and lock files. Only the
+        # attachment and snapshot subtrees are meant to be served from it.
+        if _is_internal_logdir_file(path, logdir) or not path.exists():
             # Fallback: try workspace-relative (for backwards compat)
             try:
                 path = safe_workspace_path(workspace, filepath)
@@ -838,6 +853,9 @@ def serve_conversation_file(conversation_id: str, filepath: str):
                 # filepath is valid within logdir but escapes workspace
                 # (unusual config); fall through to 404
                 pass
+            # The logdir can be the workspace (no `workspace` link in it).
+            if _is_internal_logdir_file(path, logdir):
+                return flask.jsonify({"error": "File not found"}), 404
 
         # An attachment snapshot is stored under its attach-time suffix, which
         # for a symlinked file differs from the suffix of the path clients see.

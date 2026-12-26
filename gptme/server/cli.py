@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import signal
+import sys
 import threading
 import time
 from pathlib import Path
@@ -472,9 +473,12 @@ def serve(
         # IPv6 literals need square brackets in URLs (e.g. ::1 → [::1])
         if ":" in display_host:
             display_host = f"[{display_host}]"
-        click.echo(
-            f"Open the UI: http://{display_host}:{port}/#userToken={urlquote(token, safe='')}"
-        )
+        url = f"http://{display_host}:{port}/"
+        # A token from the environment goes only to a terminal: piped output
+        # ends up in log files (desktop app, service journal, container logs).
+        if shared_token or sys.stdout.isatty():
+            url += f"#userToken={urlquote(token, safe='')}"
+        click.echo(f"Open the UI: {url}")
 
     app = create_app(
         cors_origin=cors_origin,

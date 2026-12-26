@@ -47,6 +47,7 @@ from typing import (
 
 from dateutil.parser import isoparse
 from rich import print
+from rich.markup import escape
 
 from ..config import ChatConfig
 from ..dirs import get_logs_dir
@@ -66,6 +67,7 @@ from ..util.reduce import (
     _drop_orphaned_tool_pairs,
     limit_log,
 )
+from ..util.terminal import strip_escape_sequences
 from ..util.uri import URI
 from . import eventlog
 from .durability import existing_parent, sync_directories, sync_directory
@@ -2766,9 +2768,15 @@ class LogManager:
             undid = updated[-1]
             updated = updated.pop()
             if not quiet:
-                print(
-                    f"[red]  {undid.role}: {textwrap.shorten(undid.content.strip(), width=50, placeholder='...')}[/]",
+                # The model's or a tool's text: no sequence or markup of its own.
+                start = escape(
+                    textwrap.shorten(
+                        strip_escape_sequences(undid.content),
+                        width=50,
+                        placeholder="...",
+                    )
                 )
+                print(f"[red]  {undid.role}: {start}[/]")
             peek = updated[-1] if updated else None
         self._reconcile_branch_history(previous, updated)
         self.log = self._mark_deleted_acp_prompts(previous, updated)

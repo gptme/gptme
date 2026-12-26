@@ -34,7 +34,7 @@ from typing import Any
 from ..hooks import HookType, StopPropagation, register_hook
 from ..message import Message
 from ..prompts.workspace import has_no_workspace
-from ..util.git_cmd import git_inspect_cmd
+from ..util.git_cmd import git_inspect_cmd, git_inspect_env
 from ..util.redact import redact_secret_values_in_path, redact_secrets_from_text
 
 logger = logging.getLogger(__name__)
@@ -163,7 +163,7 @@ def _git_capture_bounded(
         raise ValueError("exactly one of max_chars/max_lines is required")
     try:
         proc = subprocess.Popen(
-            [*git_inspect_cmd(), "-C", str(workspace), *args],
+            [*git_inspect_cmd(workspace), "-C", str(workspace), *args],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             # Diffs and (with core.quotePath=false) paths are raw bytes in any
@@ -171,6 +171,7 @@ def _git_capture_bounded(
             # silently drop the section, so escape what isn't UTF-8.
             encoding="utf-8",
             errors="backslashreplace",
+            env=git_inspect_env(),
         )
     except OSError as e:
         logger.debug("dirty diff: git %s failed for %s: %s", args, workspace, e)
@@ -348,6 +349,7 @@ def _get_dirty_diff(workspace: Path) -> tuple[str, bool] | None:
         "diff",
         "--no-ext-diff",
         "--no-textconv",
+        "--ignore-submodules=dirty",
         "--no-color",
         "--no-renames",
         "--unified=1",
@@ -452,6 +454,7 @@ def _get_dirty_summary(workspace: Path) -> tuple[str, bool] | None:
         "diff",
         "--no-ext-diff",
         "--no-textconv",
+        "--ignore-submodules=dirty",
         "--no-color",
         "--no-renames",
         "--name-status",
