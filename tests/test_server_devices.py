@@ -187,6 +187,20 @@ def test_cookie_cannot_be_forged_from_the_stored_hash(client):
     assert client.get("/api/ping").status_code == 401
 
 
+def test_cookie_of_an_open_tab_survives_a_server_restart(client, monkeypatch):
+    import gptme.server.auth as auth
+
+    _, response = _pair(client)
+    key = {"Authorization": f"Bearer {response.get_json()['key']}"}
+    assert client.post("/api/v2/auth/cookie", headers=key).status_code == 200
+    assert client.get("/api/ping").status_code == 200
+
+    # A restart makes a new server token; the cookie of the open tab must still work.
+    monkeypatch.setenv("GPTME_SERVER_TOKEN", "the-new-server-token")
+    monkeypatch.setattr(auth, "_server_token", None)
+    assert client.get("/api/ping").status_code == 200
+
+
 def test_a_stale_copy_does_not_undo_a_removal(client):
     _, response = _pair(client)
     device_id = response.get_json()["device_id"]

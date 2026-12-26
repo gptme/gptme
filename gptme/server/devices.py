@@ -47,6 +47,24 @@ def get_devices_file() -> Path:
     return get_data_dir() / "devices.json"
 
 
+def cookie_secret() -> str:
+    """The server's secret for signing device cookies, kept in its own 0600 file.
+
+    It survives restarts (a cookie of an open tab keeps working) and is not in
+    ``devices.json``, so a copy of that file alone cannot forge a cookie.
+    """
+    path = get_devices_file().with_name("devices.secret")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        pass
+    else:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(secrets.token_urlsafe(32))
+    return path.read_text(encoding="utf-8").strip()
+
+
 @contextlib.contextmanager
 def _locked() -> Iterator[None]:
     """Serialize read-modify-write across threads and processes.
