@@ -1,6 +1,8 @@
 """Real SQLite tests for the independent, durable peer-task reservation ledger."""
 
 import sqlite3
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
@@ -246,6 +248,40 @@ def test_older_ledger_adds_acquisition_generation(tmp_path: Path) -> None:
     store.release("task", "grant", generation=0)
     assert store.reserve("task", "grant", 1, reuse_active=False)
     assert store.generation("task") == 1
+
+
+def test_older_ledger_keeps_released_ownership_after_the_upgrade(
+    tmp_path: Path,
+) -> None:
+    with sqlite3.connect(tmp_path / "a2a-reservations.sqlite3") as connection:
+        connection.execute(
+            "CREATE TABLE peer_tasks (task_id TEXT PRIMARY KEY NOT NULL, "
+            "grant_id TEXT NOT NULL, active INTEGER NOT NULL, "
+            "generation INTEGER NOT NULL DEFAULT 0)"
+        )
+        connection.execute("INSERT INTO peer_tasks VALUES ('finished', 'grant', 0, 1)")
+    store = PeerTaskStore(tmp_path)
+    assert store.reserve("next", "grant", 1)
+    assert store.owner("finished") == "grant"
+
+
+def test_reads_work_after_a_writer_crashed_mid_write(tmp_path: Path) -> None:
+    store = PeerTaskStore(tmp_path)
+    for index in range(300):
+        assert store.reserve(f"task-{index}", f"grant-{index}", 1)
+    database = tmp_path / "a2a-reservations.sqlite3"
+    # A tiny cache spills changed pages to the database file before the commit.
+    crash = """
+import os, sqlite3, sys
+connection = sqlite3.connect(sys.argv[1], isolation_level=None)
+connection.execute("PRAGMA cache_size = 1")
+connection.execute("BEGIN IMMEDIATE")
+connection.execute("UPDATE peer_tasks SET grant_id = grant_id || '-uncommitted'")
+os._exit(1)
+"""
+    subprocess.run([sys.executable, "-c", crash, str(database)], check=False)
+    assert Path(f"{database}-journal").stat().st_size > 0
+    assert store.owner("task-0") == "grant-0"
 
 
 def test_reads_do_not_create_ledger_or_take_write_lock(tmp_path: Path) -> None:

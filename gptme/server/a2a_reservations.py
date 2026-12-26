@@ -22,7 +22,7 @@ class PeerTaskStore:
 
     Each write operation opens its own connection and uses BEGIN IMMEDIATE so
     ownership checks and cap accounting cannot race across threads or processes.
-    Reads open the ledger read-only and never take SQLite's write lock; a missing
+    Reads never create the ledger or wait for another writer's lock; a missing
     ledger is treated as empty. SQLite/filesystem errors propagate; callers must
     never interpret a persistence failure as a granted reservation.
     """
@@ -78,6 +78,11 @@ class PeerTaskStore:
             connection.execute(
                 "ALTER TABLE peer_tasks ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0"
             )
+            # The age of these rows is unknown. Count it from now, or the next
+            # prune would delete the ownership of every task released so far.
+            connection.execute(
+                "UPDATE peer_tasks SET updated_at = ?", (int(time.time()),)
+            )
         connection.execute(
             "CREATE INDEX IF NOT EXISTS peer_tasks_active_grant "
             "ON peer_tasks (grant_id) WHERE active = 1"
@@ -104,7 +109,9 @@ class PeerTaskStore:
         """Run a single read without creating the file or taking a write lock."""
         if not self._path.exists():
             return None
-        uri = f"{self._path.resolve().as_uri()}?mode=ro"
+        # Not mode=ro: after a crash mid-write, a read-only connection cannot roll
+        # the journal back, and every read would fail until the next write.
+        uri = f"{self._path.resolve().as_uri()}?mode=rw"
         with closing(
             sqlite3.connect(uri, uri=True, timeout=5.0, isolation_level=None)
         ) as connection:

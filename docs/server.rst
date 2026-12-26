@@ -88,9 +88,8 @@ network isolation, proxy authentication, scopes or grant revocation. Peer work
 uses the instance's existing execution permissions and budget.
 
 All A2A requests consult ``a2a-reservations.sqlite3`` for ownership consistency,
-including instance-owner requests with peer-header trust disabled. Reads use a
-read-only SQLite connection and do not take the ledger write lock, so GetTask
-polls do not contend with writers. Writes (reserve/release/repair and schema
+including instance-owner requests with peer-header trust disabled. Reads do not
+take the ledger write lock, so GetTask polls do not contend with writers. Writes (reserve/release/repair and schema
 initialization when needed) take a bounded ``BEGIN IMMEDIATE`` lock; contention
 can delay or reject owner requests as well as peer requests. Keep the logs root
 and ``a2a-reservations.sqlite3`` on durable local storage. Active reservations
