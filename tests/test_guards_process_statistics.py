@@ -52,3 +52,37 @@ def test_statistics_are_not_secret(command: str, tmp_path: Path) -> None:
 )
 def test_other_files_stay_secret(command: str, tmp_path: Path) -> None:
     assert check(command, cwd=tmp_path, env={}).action == "deny"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 1 > /sys/fs/cgroup/cgroup.kill",
+        "echo $$ >> /sys/fs/cgroup/cgroup.procs",
+        "echo -1000 >/proc/self/oom_score_adj",
+        "echo max 2> /sys/fs/cgroup/memory.max",
+    ],
+)
+def test_redirect_into_statistics_stays_secret(command: str, tmp_path: Path) -> None:
+    assert check(command, cwd=tmp_path, env={}).action == "deny"
+
+
+def test_redirect_from_statistics_is_not_secret(tmp_path: Path) -> None:
+    command = "wc -l < /proc/self/io; cat /proc/self/io > /tmp/io.txt"
+    assert check(command, cwd=tmp_path, env={}).action == "allow"
+
+
+@pytest.mark.parametrize(
+    ("tool", "path"),
+    [
+        ("save", "/sys/fs/cgroup/cgroup.kill"),
+        ("append", "/proc/self/oom_score_adj"),
+        ("patch", "/sys/fs/cgroup/memory.max"),
+    ],
+)
+def test_file_tools_cannot_write_statistics(tool: str, path: str) -> None:
+    from gptme.hooks.guardrails import _file_tool_secret_path_reason
+    from gptme.tools.base import ToolUse
+
+    use = ToolUse(tool, [path], "1")
+    assert _file_tool_secret_path_reason(use) is not None
