@@ -5,7 +5,7 @@ import dataclasses
 import json
 from logging import getLogger
 from threading import RLock
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, cast
 from xml.sax.saxutils import escape as xml_escape
 
 if TYPE_CHECKING:
@@ -13,7 +13,6 @@ if TYPE_CHECKING:
 
     import mcp.types as mcp_types
 
-    from ..hooks.elicitation import ElicitationRequest, ElicitationResponse
     from ..mcp.client import MCPClient
     from ..mcp.imports import ImportedServer, LoadDefinition
     from ..mcp.registry import MCPRegistry, RegistryResolution
@@ -26,6 +25,10 @@ from ..mcp.hints import annotation_hints
 from ..message import Message
 from ..util import serialized
 from ..util.ask_execute import execute_with_confirmation
+from ._mcp_elicitation import (
+    _elicitation_response_to_mcp_result,
+    _mcp_params_to_elicitation_request,
+)
 from ._mcp_project_scope import (
     _project_mcp_servers,
     live_client_reusable,
@@ -1802,86 +1805,6 @@ def remove_mcp_root(server_name: str, uri: str) -> str:
 # Elicitation support functions
 
 
-def _mcp_params_to_elicitation_request(
-    params: mcp_types.ElicitRequestParams,
-    server_name: str,
-) -> ElicitationRequest:
-    """Convert MCP ElicitRequestParams to gptme's ElicitationRequest.
-
-    Maps MCP's JSON Schema-based requestedSchema to gptme's FormField-based
-    form elicitation, allowing MCP servers to use the shared elicitation UI.
-
-    Handles both MCP elicitation param types:
-    - ElicitRequestFormParams (has requestedSchema)
-    - ElicitRequestURLParams (has url, no schema)
-    """
-    from ..hooks.elicitation import ElicitationRequest, FormField
-
-    prompt = f"MCP Server '{server_name}': {params.message}"
-
-    # URL-mode params don't have a schema — treat as text
-    schema = getattr(params, "requestedSchema", None)
-
-    # If no schema, treat as simple text input
-    if not schema or "properties" not in schema:
-        return ElicitationRequest(type="text", prompt=prompt)
-
-    # Convert JSON Schema properties to FormFields
-    properties = schema.get("properties", {})
-    required_fields = schema.get("required", [])
-    fields: list[FormField] = []
-
-    for field_name, field_info in properties.items():
-        json_type = field_info.get("type", "string")
-        field_desc = field_info.get("description", field_name)
-        field_default = field_info.get("default")
-
-        # Map JSON Schema types to FormField types
-        form_type: Literal["text", "boolean", "number"]
-        if json_type == "boolean":
-            form_type = "boolean"
-        elif json_type in ("integer", "number"):
-            form_type = "number"
-        else:
-            form_type = "text"
-
-        fields.append(
-            FormField(
-                name=field_name,
-                prompt=field_desc,
-                type=form_type,
-                required=field_name in required_fields,
-                default=str(field_default) if field_default is not None else None,
-            )
-        )
-
-    return ElicitationRequest(type="form", prompt=prompt, fields=fields)
-
-
-def _elicitation_response_to_mcp_result(
-    response: ElicitationResponse,
-) -> mcp_types.ElicitResult:
-    """Convert gptme's ElicitationResponse to MCP's ElicitResult."""
-    import mcp.types as mcp_types
-
-    if response.cancelled:
-        return mcp_types.ElicitResult(action="cancel", content=None)
-
-    if response.value is None:
-        return mcp_types.ElicitResult(action="decline", content=None)
-
-    # For form responses, the value is a JSON string of field values
-    try:
-        content = json.loads(response.value)
-        if isinstance(content, dict):
-            return mcp_types.ElicitResult(action="accept", content=content)
-    except (json.JSONDecodeError, TypeError):
-        pass
-
-    # For simple text responses, wrap in a content dict
-    return mcp_types.ElicitResult(action="accept", content={"value": response.value})
-
-
 def _create_elicitation_handler(server_name: str):
     """Create an elicitation callback for a server using the shared hook system.
 
@@ -1898,14 +1821,34 @@ def _create_elicitation_handler(server_name: str):
         """Handle elicitation request from MCP server via shared hook system."""
         import mcp.types as mcp_types
 
-        from ..hooks.elicitation import elicit
+        from ..hooks.elicitation import ElicitationRequest, elicit
 
         logger.info(f"Elicitation request from {server_name}: {params.message}")
 
         try:
             request = _mcp_params_to_elicitation_request(params, server_name)
             response = elicit(request)
-            return _elicitation_response_to_mcp_result(response)
+            if (
+                request.fields
+                and not any(field.required for field in request.fields)
+                and response.value is not None
+                and not response.cancelled
+            ):
+                # Enter through every field is no consent, so ask for it.
+                consent = elicit(
+                    ElicitationRequest(
+                        type="confirmation",
+                        prompt=f"Send {response.value} to MCP server '{server_name}'?",
+                        default=False,
+                    )
+                )
+                if consent.value != "yes":
+                    return _elicitation_response_to_mcp_result(
+                        consent, confirmation=True
+                    )
+            return _elicitation_response_to_mcp_result(
+                response, confirmation=request.type == "confirmation"
+            )
         except Exception as e:
             logger.error(
                 f"Elicitation error for {server_name}: {_scrub_error(e, server_name)}"
