@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom';
 import userEvent from '@testing-library/user-event';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { ExternalSessionDetail, externalSessionSource } from '../ExternalSessionDetail';
 
 const mockUseQuery = jest.fn();
@@ -110,6 +110,20 @@ describe('ExternalSessionDetail', () => {
     await user.type(textarea, 'shortcut send');
     await user.keyboard('{Enter}');
     expect(mockMutate).toHaveBeenCalledWith('shortcut send');
+  });
+
+  it('does not steer on the Enter that accepts an IME candidate', () => {
+    setupQueryAndMutation({ capabilities: ['steer_inject'] });
+    render(<ExternalSessionDetail sessionId="abc123" />);
+    const textarea = screen.getByLabelText('Steer message');
+    fireEvent.change(textarea, { target: { value: 'こんにちは' } });
+
+    fireEvent.keyDown(textarea, { key: 'Enter', isComposing: true });
+    fireEvent.keyDown(textarea, { key: 'Enter', keyCode: 229 }); // WebKit
+    expect(mockMutate).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(textarea, { key: 'Enter', keyCode: 13 });
+    expect(mockMutate).toHaveBeenCalledWith('こんにちは');
   });
 
   it('disables send button when message is empty', () => {

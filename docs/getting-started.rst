@@ -14,7 +14,8 @@ The quickest way to install gptme is with the one-line installer:
 
     curl -sSf https://gptme.ai/install.sh | sh
 
-This auto-detects ``uv`` or ``pipx`` and installs gptme with browser support.
+This uses ``uv`` or ``pipx`` if you have one of them, and otherwise installs ``uv`` first,
+so it also works on a machine without Python. It installs gptme with browser support.
 Pass ``--help`` for options (``--dev``, ``--extras``, ``--no-extras``, ``--yes``).
 
 Alternatively, install directly with ``pipx`` or ``uv``:
@@ -38,7 +39,7 @@ If ``uv`` is not installed, you can install it using pip, pipx, or your system p
    To install the gptme desktop app on Windows, download and run the
    ``gptme_<version>_x64-setup.exe`` installer from the
    `latest GitHub release <https://github.com/gptme/gptme/releases/latest>`__.
-   For command-line use on Windows, you can run gptme in WSL or Docker.
+   For command-line use on Windows, you can run gptme in WSL or :doc:`Docker <docker>`.
 
 .. tip::
 
@@ -240,13 +241,19 @@ inference. Current catalog: https://openrouter.ai/models?max_price=0
     export GEMINI_API_KEY="your-key"
     gptme "hello" -m gemini  # uses the current recommended Gemini model
 
-**Groq** (fast inference, free tier)
+**Groq** (fast, but the free plan is small)
 
 .. code-block:: bash
 
-    # Get a free API key at https://console.groq.com (no credit card)
+    # Get a free API key at https://console.groq.com/keys (no credit card)
     export GROQ_API_KEY="your-key"
-    gptme "hello" -m groq/llama-3.3-70b-versatile
+    gptme "hello" -m groq --system short -t shell,patch,save
+
+Groq's free plan allows `8,000 tokens a minute and 100 requests a day
+<https://console.groq.com/docs/rate-limits>`_. gptme's default instructions and tools use
+nearly all of those tokens in the first message, so this command loads short instructions
+and three tools (about 1,500 tokens). Every step gptme takes is a request. For longer work,
+use a paid Groq plan or one of the providers above.
 
 .. tip::
 

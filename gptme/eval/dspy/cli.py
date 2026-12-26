@@ -226,7 +226,7 @@ def quick_test(prompt_files: tuple[str, ...], num_examples: int, model: str) -> 
         for file_path in prompt_files:
             path = Path(file_path)
             if path.exists():
-                prompts[path.stem] = path.read_text()
+                prompts[path.stem] = path.read_text(encoding="utf-8")
             else:
                 print(f"⚠️  Prompt file not found: {file_path}")
 

@@ -7,6 +7,7 @@ import { use$ } from '@legendapp/state/react';
 import type { ElicitFormField, PendingElicitation } from '@/stores/conversations';
 import type { ElicitationResponse } from '@/utils/api';
 import { MessageAvatar } from './MessageAvatar';
+import { isImeKey } from '@/utils/ime';
 
 type FormValues = Record<string, string | boolean>;
 
@@ -236,7 +237,7 @@ export function InlineElicitation({
                     autoComplete="off"
                     onChange={(e) => setText(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter') void submit();
+                      if (e.key === 'Enter' && !isImeKey(e)) void submit();
                     }}
                   />
                 )}

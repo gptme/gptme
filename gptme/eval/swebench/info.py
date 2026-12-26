@@ -49,12 +49,12 @@ class SWEBenchInfo:
         swe_bench_info_file = log_dir / "swe_bench_info.json"
         if not swe_bench_info_file.exists():
             return None
-        with swe_bench_info_file.open() as f:
+        with swe_bench_info_file.open(encoding="utf-8") as f:
             return cls.from_dict(json.load(f))
 
     def save_to_log_dir(self, log_dir: PathLike) -> None:
         log_dir = Path(log_dir)
         swe_bench_info_file = log_dir / "swe_bench_info.json"
         swe_bench_info_file.parent.mkdir(parents=True, exist_ok=True)
-        with swe_bench_info_file.open("w") as f:
+        with swe_bench_info_file.open("w", encoding="utf-8") as f:
             json.dump(self.to_dict(), f, indent=2)

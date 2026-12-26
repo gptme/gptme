@@ -1420,6 +1420,8 @@ def test_api_v2_skill_command_drains_prompt_queue(
         data = response.get_json()
         assert data.get("command") is True
         assert data.get("responses", 0) >= 1
+        # The queued prompt is in the log by now, so clients call /step for it.
+        assert data["awaiting_reply"] is True
 
         log = client.get(f"/api/v2/conversations/{conv}").get_json()["log"]
         user_contents = [m["content"] for m in log if m["role"] == "user"]

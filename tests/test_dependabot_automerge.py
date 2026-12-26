@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -34,8 +35,12 @@ def run_gate(
     (tmp_path / "clock").write_text("5400")
     (tmp_path / "poll").write_text("0")
     (tmp_path / "output").touch()
-    (tmp_path / "gh").write_text(
-        "#!/usr/bin/env python3\n"
+    # The script polls ~45 times and each poll starts this shim: run this
+    # interpreter directly (no PATH lookup or wrappers) and skip site imports,
+    # which dominate start-up on a busy machine. Its path goes through the
+    # environment because a shebang line breaks on spaces and long paths.
+    (tmp_path / "gh").write_text('#!/bin/sh\nexec "$PY" -IS "$CASE_DIR/gh.py" "$@"\n')
+    (tmp_path / "gh.py").write_text(
         "import json, os, pathlib, subprocess, sys\n"
         "root = pathlib.Path(os.environ['CASE_DIR'])\n"
         "args = sys.argv[1:]\n"
@@ -60,10 +65,10 @@ def run_gate(
     (tmp_path / "gh").chmod(0o755)
     shim = """
     date() {
-      if [ "$1" = +%s ]; then cat "$CASE_DIR/clock"; else echo 0; fi
+      if [ "$1" = +%s ]; then echo "$(<"$CASE_DIR/clock")"; else echo 0; fi
     }
     sleep() {
-      now=$(cat "$CASE_DIR/clock")
+      now=$(<"$CASE_DIR/clock")
       echo "$((now + $1))" > "$CASE_DIR/clock"
     }
     """
@@ -71,6 +76,7 @@ def run_gate(
         os.environ,
         PATH=f"{tmp_path}:{os.environ['PATH']}",
         CASE_DIR=str(tmp_path),
+        PY=sys.executable,
         SHA=HEAD,
         PR="123",
         REPO="gptme/gptme",
@@ -83,7 +89,9 @@ def run_gate(
         env=env,
         text=True,
         capture_output=True,
-        timeout=10,
+        # A hang guard only: the clock is virtual, but the ~45 polls still run
+        # real bash and jq, which takes several seconds on a loaded machine.
+        timeout=60,
         check=False,
     )
     assert result.returncode == 0, result.stderr

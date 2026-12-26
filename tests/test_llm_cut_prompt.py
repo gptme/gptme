@@ -1,6 +1,7 @@
 """A local server that cuts gptme's instructions without an error is reported."""
 
 import logging
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -93,6 +94,32 @@ def test_cut_tool_descriptions_are_reported(ask):
     assert shell
     chat = [Message("system", "Be brief."), Message("user", "hello")]
     assert "read only 20 of" in ask(20, messages=chat, tools=[shell])
+
+
+@pytest.mark.parametrize(("read", "maybe_left_out"), [(1010, True), (600, False)])
+def test_tools_the_chat_template_left_out(ask, read, maybe_left_out):
+    """llama.cpp does that without an error, and a larger window doesn't help there.
+
+    A window that cuts the prompt to that size looks the same, so both are named.
+    """
+    init_tools(allowlist=["shell"])
+    shell = get_tool("shell")
+    assert shell
+    shell = replace(shell, instructions="Run a command. " * 400)
+    chat = [Message("system", INSTRUCTIONS[:4000]), Message("user", "hello")]
+    said = ask(read, messages=chat, tools=[shell])
+    assert f"read only {read:,} of" in said
+    assert ("--tool-format markdown" in said) == maybe_left_out
+    assert "cut off the start" in said
+    assert "https://docs.ollama.com/context-length" in said
+
+
+def test_tools_with_an_empty_message_do_not_fail(ask):
+    """A message with only an image has no text, so nothing but the tools counts."""
+    init_tools(allowlist=["shell"])
+    shell = get_tool("shell")
+    assert shell
+    assert "read only 20 of" in ask(20, messages=[Message("user", "")], tools=[shell])
 
 
 @pytest.mark.parametrize("read", [8000, 7000, 9500, 0, None])

@@ -195,8 +195,8 @@ def test_function_only_tool_without_ipython_is_called_directly(caplog):
     assert {tool.name for tool in tools} == {"shell", "subagent"}
     assert "called as Python functions" not in caplog.text
 
-    # The call now reaches the tool; a call without code explains the format
-    # instead of claiming the tool is unavailable.
+    # The call reaches the tool: a call without its required `code` argument is
+    # rejected by name instead of being claimed unavailable or run.
     results = list(
         execute_msg(Message("assistant", '@subagent(call-sub): {"agent_id": "beta"}'))
     )
@@ -204,7 +204,9 @@ def test_function_only_tool_without_ipython_is_called_directly(caplog):
     assert len(results) == 1
     assert results[0].call_id == "call-sub"
     assert "not available for execution" not in results[0].content
-    assert "No function call given" in results[0].content
+    assert "missing required argument(s) code" in results[0].content
+    # It also says what `code` is, with an example call.
+    assert "- `code`: Exactly one call" in results[0].content
     assert "subagent(" in results[0].content
     assert "--tools +subagent" not in results[0].content
 
@@ -1189,7 +1191,9 @@ sample_tool = ToolSpec(
 
 def test_load_from_file():
     """Test loading a ToolSpec from a .py file."""
-    with tempfile.NamedTemporaryFile(suffix=".py", mode="w", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", suffix=".py", mode="w", delete=False
+    ) as f:
         f.write(_SAMPLE_TOOL_PY)
         f.flush()
         path = Path(f.name)
@@ -1210,7 +1214,9 @@ def test_load_from_file_not_found():
 
 def test_load_from_file_not_py():
     """Test that loading a non-.py file raises ValueError."""
-    with tempfile.NamedTemporaryFile(suffix=".txt", mode="w", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", suffix=".txt", mode="w", delete=False
+    ) as f:
         f.write("not a tool")
         path = Path(f.name)
 
@@ -1223,7 +1229,9 @@ def test_load_from_file_not_py():
 
 def test_init_tools_with_file_path():
     """Test that init_tools supports .py file paths in the allowlist."""
-    with tempfile.NamedTemporaryFile(suffix=".py", mode="w", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", suffix=".py", mode="w", delete=False
+    ) as f:
         f.write(_SAMPLE_TOOL_PY)
         f.flush()
         path = Path(f.name)
@@ -1240,7 +1248,9 @@ def test_init_tools_with_file_path():
 
 def test_init_tools_mixed_names_and_files():
     """Test init_tools with both tool names and file paths."""
-    with tempfile.NamedTemporaryFile(suffix=".py", mode="w", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", suffix=".py", mode="w", delete=False
+    ) as f:
         f.write(_SAMPLE_TOOL_PY)
         f.flush()
         path = Path(f.name)

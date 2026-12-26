@@ -68,30 +68,11 @@ export function parser_write(p: Parser, chunk: string): void;
  * @typedef {Renderer_Add_Text <Default_Renderer_Data>} Default_Renderer_Add_Text
  * @typedef {Renderer_Set_Attr <Default_Renderer_Data>} Default_Renderer_Set_Attr
  */
-/**
- * @param   {HTMLElement     } root
- * @returns {Default_Renderer} */
-export function default_renderer(root: HTMLElement): Default_Renderer;
 export function default_add_token(data: Default_Renderer_Data, type: Token): void;
 export function default_end_token(data: Default_Renderer_Data): void;
 export function default_add_text(data: Default_Renderer_Data, text: string): void;
 export function default_set_attr(data: Default_Renderer_Data, type: Attr, value: string): void;
 export function default_unwrap_token(data: Default_Renderer_Data, literal: string): void;
-/**
- * @typedef {undefined} Logger_Renderer_Data
- *
- * @typedef {Renderer          <Logger_Renderer_Data>} Logger_Renderer
- * @typedef {Renderer_Add_Token<Logger_Renderer_Data>} Logger_Renderer_Add_Token
- * @typedef {Renderer_End_Token<Logger_Renderer_Data>} Logger_Renderer_End_Token
- * @typedef {Renderer_Add_Text <Logger_Renderer_Data>} Logger_Renderer_Add_Text
- * @typedef {Renderer_Set_Attr <Logger_Renderer_Data>} Logger_Renderer_Set_Attr
- */
-/** @returns {Logger_Renderer} */
-export function logger_renderer(): Logger_Renderer;
-export function logger_add_token(data: undefined, type: Token): void;
-export function logger_end_token(data: undefined): void;
-export function logger_add_text(data: undefined, text: string): void;
-export function logger_set_attr(data: undefined, type: Attr, value: string): void;
 export const DOCUMENT: 1;
 export const PARAGRAPH: 2;
 export const HEADING_1: 3;
@@ -223,12 +204,6 @@ export type Default_Renderer_Add_Token = Renderer_Add_Token<Default_Renderer_Dat
 export type Default_Renderer_End_Token = Renderer_End_Token<Default_Renderer_Data>;
 export type Default_Renderer_Add_Text = Renderer_Add_Text<Default_Renderer_Data>;
 export type Default_Renderer_Set_Attr = Renderer_Set_Attr<Default_Renderer_Data>;
-export type Logger_Renderer_Data = undefined;
-export type Logger_Renderer = Renderer<Logger_Renderer_Data>;
-export type Logger_Renderer_Add_Token = Renderer_Add_Token<Logger_Renderer_Data>;
-export type Logger_Renderer_End_Token = Renderer_End_Token<Logger_Renderer_Data>;
-export type Logger_Renderer_Add_Text = Renderer_Add_Text<Logger_Renderer_Data>;
-export type Logger_Renderer_Set_Attr = Renderer_Set_Attr<Logger_Renderer_Data>;
 export type Parser = {
   /**
    * - {@link Renderer} interface
@@ -285,5 +260,9 @@ export type Parser = {
    */
   hr_chars: number;
   table_state: number;
+  /** Text was already flushed on the current line */
+  line_has_text: boolean;
+  /** Opener of the open equation, if it began after text */
+  eq_literal: string;
 };
 //# sourceMappingURL=smd.d.ts.map

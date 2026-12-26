@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   check:
-    name: Check OpenRouter model IDs
+    name: Check model IDs
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -23,3 +23,7 @@ jobs:
 
       - name: Check model freshness
         run: python3 scripts/check_model_freshness.py
+
+      - name: Check the models gptme picks by itself
+        if: ${{ !cancelled() }}
+        run: python3 scripts/check_default_models.py

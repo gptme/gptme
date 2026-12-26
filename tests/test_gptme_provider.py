@@ -680,7 +680,7 @@ def test_model_listing_ignores_url_overrides_with_device_token(
         trust_hash = trust_mod.compute_project_hash(trust_mod.trust_source(project))
         trust_mod._record(trust_hash, approved=True, workspace=tmp_path)
     elif source == "user":
-        isolate_user_config.write_text(env_toml)
+        isolate_user_config.write_text(env_toml, encoding="utf-8")
     elif source == "base-url":
         monkeypatch.setenv("GPTME_CLOUD_BASE_URL", url)
 

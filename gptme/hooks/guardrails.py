@@ -28,7 +28,8 @@ BELOW the model and ABOVE the OS that:
    lists names only. Existing secret-path rules still apply independently.
 
 **Modes** (set via ``GPTME_GUARDRAILS`` env var):
-  ``shadow``  — log what would be blocked, return ``None`` (allow, fall through).
+  ``shadow``  — warn about what ``enforce`` would block, return ``None`` (allow,
+                fall through).
                 This is the default — zero behavior change, fully observable.
   ``enforce`` — return ``ConfirmationResult.skip(reason)`` to block execution.
   ``off``     — return ``None`` always (hook is a no-op; disable fully).
@@ -236,6 +237,8 @@ _FILE_PATH_TOOLS: tuple[str, ...] = (
     "patch",
     "morph",
     "hashline_edit",
+    # convert reads input_path and writes output_path (see _file_tool_paths).
+    "convert",
 )
 
 # ipython helper confirmation rewrites a ``rag_index(...)`` cell as tool="rag"
@@ -247,11 +250,14 @@ _RAG_INDEX_TOOLS: tuple[str, ...] = (
 
 
 def _file_tool_paths(tool_use: "ToolUse") -> list[str]:
-    """Every spelling of the target a save/append/patch/morph call may write."""
+    """Every spelling of the paths a save/append/patch/morph/convert call touches."""
     candidates: list[str] = []
     kwargs = getattr(tool_use, "kwargs", None) or {}
     if kwargs.get("path"):
         candidates.append(str(kwargs["path"]))
+    candidates.extend(
+        str(kwargs[key]) for key in ("input_path", "output_path") if kwargs.get(key)
+    )
     args = getattr(tool_use, "args", None)
     if args:
         fn = " ".join(args)
@@ -1118,7 +1124,7 @@ def _shell_text_block_reason(
         # gptme's confirmation chain would auto-run under auto-confirm.
         return (
             f"{reason} [rule: {decision.rule}; the rule asked for "
-            "confirmation, which gptme's guardrail treats as a block]"
+            f"confirmation{_ASK_IS_A_BLOCK}]"
         )
     return f"{reason} [rule: {decision.rule}]"
 
@@ -1194,6 +1200,8 @@ def _tmux_block_reason(tool_use: "ToolUse") -> str | None:
 
 _GUARDRAILS_MODE_ENV = "GPTME_GUARDRAILS"
 _VALID_MODES = {"shadow", "enforce", "off"}
+# Ends the reason for a rule that answered ``ask``; not true in shadow mode.
+_ASK_IS_A_BLOCK = ", which gptme's guardrail treats as a block"
 
 
 def _get_mode() -> str:
@@ -1208,6 +1216,29 @@ def _get_mode() -> str:
     return raw
 
 
+def _warning_reason(block_reason: str) -> str:
+    """Reword a block reason for shadow mode, where the guardrail only warns.
+
+    The reasons are written for a refusal ("Secret path access blocked: ...",
+    "Blocked: ...", "... operations are blocked.", "... (fail closed)"), which would be
+    wrong here. Don't say that the call ran, either: the user may still decline it.
+    """
+    reason = block_reason.removeprefix("Blocked: ").replace(" blocked: ", ": ", 1)
+    reason = re.sub(r"\b(is|are) blocked\.", r"\1 risky.", reason, count=1)
+    reason = reason.replace(" (fail closed)", "").rstrip()
+    reason = reason.replace(_ASK_IS_A_BLOCK, "")
+    return reason if reason.endswith(".") else f"{reason}."
+
+
+def _warn_not_blocked(block_reason: str) -> None:
+    """Tell the user about a match in shadow mode, where the guardrail only warns."""
+    logger.warning(
+        "Guardrail warning: %s Not blocked: guardrails only warn by default. "
+        "Set GPTME_GUARDRAILS=enforce to block this, or =off to hide the warning.",
+        _warning_reason(block_reason),
+    )
+
+
 # ---------------------------------------------------------------------------
 # The guardrail hook
 # ---------------------------------------------------------------------------
@@ -1220,7 +1251,7 @@ def guardrail_hook(
 ) -> ConfirmationResult | None:
     """Deterministic pre-execution guardrail hook (TOOL_CONFIRM, priority 200).
 
-    In shadow mode (default) — logs what would be blocked but returns ``None``
+    In shadow mode (default) — warns about what it would block but returns ``None``
     to fall through to the next hook (no behavior change).
 
     In enforce mode — returns ``ConfirmationResult.skip(reason)`` to prevent
@@ -1244,7 +1275,7 @@ def guardrail_hook(
         return None  # Allow — fall through to next hook
 
     if mode == "shadow":
-        logger.warning("Guardrail (shadow): would block — %s", block_reason)
+        _warn_not_blocked(block_reason)
         return None  # Shadow mode: log but don't actually block
 
     # Enforce mode — policy_block_message logs the block once at WARNING
@@ -1312,7 +1343,64 @@ def _tool_block_reason(
     elif tool_use.tool in _RAG_INDEX_TOOLS:
         block_reason = _rag_index_secret_path_reason(tool_use, preview)
 
-    return block_reason
+    return block_reason or _helper_call_secret_path_reason(tool_use)
+
+
+def guardrail_warning(tool_use: "ToolUse") -> str | None:
+    """The warning to show next to a call that waits for approval, or None.
+
+    The hooks below warn in the log, when the call is already approved. A client
+    that asks for the approval elsewhere (the web UI) needs the reason before that.
+    Paths resolve against the current workspace.
+
+    Only for shadow mode: ``enforce`` refuses the call itself, ``off`` says nothing.
+    Nor does a ``HOOK_ALLOWLIST`` without the guardrail. It is read here because hooks
+    are registered per context, and a server request thread has none to look at.
+    """
+    from ..config import get_config
+
+    if _get_mode() != "shadow":
+        return None
+    allowlist = get_config().get_env("HOOK_ALLOWLIST")
+    if allowlist and "guardrails" not in allowlist.split(","):
+        return None
+    try:
+        block_reason = _tool_block_reason(tool_use, None, None)
+    except Exception:
+        logger.exception("Guardrail check failed")
+        block_reason = "guardrail check failed internally"
+    if block_reason is None:
+        return None
+    # The rule's name helps in a log, not on an approval card.
+    return _warning_reason(re.sub(r"\s*\[rule: [^\]]*\]$", "", block_reason))
+
+
+# Helpers whose string arguments are search queries, not paths.
+_QUERY_HELPERS = frozenset({"rag_search", "search", "search_chats"})
+
+
+def _helper_call_secret_path_reason(tool_use: "ToolUse") -> str | None:
+    """Apply the ``ipython`` rule to a cell that is one registered helper call.
+
+    ``execute_python`` confirms ``view_image("x")`` as the helper's owning tool,
+    with the cell as content, so the ``ipython`` branch above never sees it.
+    """
+    from ..tools.python import (
+        _single_registered_function_owner,
+        registered_function_tools,
+    )
+
+    # Only tools that own helpers: a file tool's content is not Python.
+    if tool_use.tool not in registered_function_tools.values():
+        return None
+    code = (tool_use.content or "").strip()
+    if _single_registered_function_owner(code) != tool_use.tool:
+        return None
+    # The owner check guarantees one call to a plain name with literal arguments.
+    call = ast.parse(code).body[0].value  # type: ignore[attr-defined]
+    if call.func.id in _QUERY_HELPERS:
+        return None
+    return _ipython_secret_path_reason(code)
 
 
 def guardrail_pre_hook(
@@ -1370,7 +1458,7 @@ def guardrail_pre_hook(
         return
 
     if mode == "shadow":
-        logger.warning("Guardrail (shadow): would block — %s", block_reason)
+        _warn_not_blocked(block_reason)
         return
 
     data.deny(

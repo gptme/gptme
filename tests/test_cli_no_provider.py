@@ -131,6 +131,51 @@ def test_log_fatal_error_without_gptme_frames_omits_the_location(caplog):
     assert messages == ["Fatal error occurred", "boom"]
 
 
+def test_log_fatal_error_prints_only_the_reason_for_a_provider_refusal(caplog):
+    from gptme.cli.fatal_error import _log_fatal_error
+
+    class Refusal(Exception):
+        status_code = 402
+        _gptme_from_llm_reply = True
+
+    with caplog.at_level("ERROR", logger="gptme.cli.fatal_error"):
+        _log_fatal_error(
+            Refusal("Error code: 402 - Insufficient credits"), verbose=False
+        )
+
+    messages = [r.getMessage() for r in caplog.records]
+    assert "Fatal error occurred" not in messages
+    assert not any(m.lstrip().startswith("at ") for m in messages)
+    assert any("Insufficient credits" in m for m in messages)
+
+
+def test_log_fatal_error_keeps_the_location_for_an_untagged_403(caplog):
+    from gptme.cli.fatal_error import _log_fatal_error
+
+    class Forbidden(Exception):
+        status_code = 403
+
+    with caplog.at_level("ERROR", logger="gptme.cli.fatal_error"):
+        _log_fatal_error(Forbidden("Error code: 403"), verbose=False)
+
+    assert caplog.records[0].getMessage() == "Fatal error occurred"
+
+
+@pytest.mark.parametrize("status", [404, 429])
+def test_log_fatal_error_prints_only_the_reason_for_a_model_or_limit(caplog, status):
+    from gptme.cli.fatal_error import _log_fatal_error
+
+    class Refusal(Exception):
+        status_code = status
+        _gptme_from_llm_reply = True
+
+    with caplog.at_level("ERROR", logger="gptme.cli.fatal_error"):
+        _log_fatal_error(Refusal(f"Error code: {status} - nope"), verbose=False)
+
+    messages = [r.getMessage() for r in caplog.records]
+    assert messages == [f"Error code: {status} - nope"]
+
+
 def test_ctrl_d_at_setup_is_a_missing_provider(monkeypatch):
     from gptme import init
 
