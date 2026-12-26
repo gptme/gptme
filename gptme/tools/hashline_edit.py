@@ -544,6 +544,16 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
         elif line.lstrip().startswith("#"):
             i += 1  # comments may separate continuation clauses
         elif (
+            header_opens_brace
+            and not code[i - start + 1].strip()
+            and _opens_c_brace("\n".join(code[: i - start + 1]))
+        ):
+            # A line of a multi-line `/* ... */` comment while the header's brace
+            # is still open: code commented out at the header's indent does not
+            # end the block. After the closing `}` it does, or the indented lines
+            # of the next function's doc comment would join this block.
+            i += 1
+        elif (
             python_compound
             and indent == header_indent
             and _RE_CONTINUATION_CLAUSE.match(line.lstrip())

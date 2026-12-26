@@ -133,6 +133,14 @@ from gptme.tools.hashline_edit import _resolve_block_end
         ("void f() {\n  work()/*\n   * }\n   */;\n}\nafter();\n", 5),
         # A bare rescued `}` does not end the statement before its `else`.
         ("if (ready) {\n  // done }\n  a();\n}\nelse {\n  b();\n}\nafter();\n", 7),
+        # Code commented out at the header's indent does not end the block.
+        (
+            "void f() {\n/*\nif (x) {\n}\n}\n*/\n  g();\n}\nafter();\n",
+            8,
+        ),
+        # ... but a doc comment after the closing `}` belongs to what follows.
+        ("void f() {\n  g();\n}\n/*\n * doc\n */\nvoid h() {\n}\n", 3),
+        ("fn f<'a>(x: &'a str) {\n  g();\n}\n/*\n * doc\n */\nfn h() {\n}\n", 3),
     ],
 )
 def test_brace_block_survives_miscounted_header(content: str, end: int):
