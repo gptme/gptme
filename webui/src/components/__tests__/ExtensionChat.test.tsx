@@ -1468,6 +1468,64 @@ describe('first use', () => {
     expect(portPosted.filter((m) => m.type === 'SEND_AND_STEP')).toHaveLength(1);
   });
 
+  it.each(['new', 'load', 'reconnect'])(
+    'does not stay locked after a %s click while it switches to another server',
+    async (kind) => {
+      answers.LIST_CONVS = { ok: true, conversations: [{ id: 'other', name: 'other chat' }] };
+      let answerPing: ((resp: unknown) => void) | undefined;
+      let holdPing = false;
+      Object.assign(chrome.runtime, {
+        sendMessage: (msg: Record<string, unknown>) => {
+          sent.push(msg);
+          if (msg.type === 'PING' && holdPing)
+            return new Promise((resolve) => (answerPing = resolve));
+          return Promise.resolve(answers[String(msg.type)] ?? { ok: true });
+        },
+      });
+      render(<ExtensionChat />);
+      await screen.findByText('● Connected');
+      if (kind === 'reconnect') {
+        // An answer whose stream dropped twice: the panel offers Reconnect.
+        await send('hello');
+        await worker({ type: 'GENERATING' });
+        await act(async () => fromDisconnect());
+        await worker({ type: 'SNAPSHOT', pendingTools: [], runningTools: [], generating: true });
+        await act(async () => fromDisconnect());
+      }
+      const control =
+        kind === 'load'
+          ? screen.getByRole('combobox')
+          : screen.getByRole('button', {
+              name: kind === 'new' ? 'New conversation' : 'Reconnect',
+            });
+      expect(control).toBeEnabled();
+
+      holdPing = true;
+      await act(async () => {
+        onSettings({ serverUrl: { oldValue: 'http://one:5700', newValue: 'http://other:5700' } });
+        jest.advanceTimersByTime(200);
+      });
+      sent.length = 0;
+      portPosted.length = 0;
+      expect(control).toBeDisabled();
+      await act(async () => {
+        if (kind === 'load') fireEvent.change(control, { target: { value: 'other' } });
+        else fireEvent.click(control);
+      });
+      // Nothing about the old conversation goes to a server that has not answered yet.
+      expect(sent).toHaveLength(0);
+      expect(portPosted).toHaveLength(0);
+
+      await act(async () => {
+        holdPing = false;
+        answerPing?.({ ok: true });
+      });
+      expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
+      await send('are you there?');
+      expect(portPosted.filter((m) => m.type === 'SEND_AND_STEP')).toHaveLength(1);
+    }
+  );
+
   it('lets a question go out on the new server after one was still waiting on the old', async () => {
     render(<ExtensionChat />);
     await screen.findByText('● Connected');

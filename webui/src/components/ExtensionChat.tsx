@@ -954,7 +954,7 @@ export default function ExtensionChat() {
 
   const loadConversation = useCallback(
     async (convId: string) => {
-      if (!state.online || state.stream.generating) return;
+      if (!state.online || state.stream.generating || serverSwitchRef.current) return;
       const sameConv = convId === state.convId;
       // Same id with a live port is a no-op; a dropped port must re-attach.
       if (sameConv && streamPortRef.current) return;
@@ -989,7 +989,7 @@ export default function ExtensionChat() {
   // snapshot is the only thing allowed to release the composer; an idle snapshot
   // reloads the log through the recovering path.
   const reconnect = useCallback(() => {
-    if (!state.online) return;
+    if (!state.online || serverSwitchRef.current) return;
     connectRunRef.current += 1;
     // Hide the button now: the attach round-trip is long enough for a second click,
     // which would close the port this one just opened.
@@ -1003,7 +1003,9 @@ export default function ExtensionChat() {
   }, [openStream, state.online, state.convId]);
 
   const newConversation = useCallback(async () => {
-    if (!state.online || state.stream.generating) return;
+    // The switch opens a conversation itself. Taking over its run would leave the
+    // panel locked: only the connect that owns the run lifts the lock.
+    if (!state.online || state.stream.generating || serverSwitchRef.current) return;
     connectRunRef.current += 1;
     dropStream(state.convId);
 
@@ -1177,7 +1179,9 @@ export default function ExtensionChat() {
           <select
             aria-label="Conversation history"
             value={selectedHistoryValue}
-            disabled={!state.online || state.stream.generating || state.historyLoading}
+            disabled={
+              !state.online || state.stream.generating || state.historyLoading || serverSwitch
+            }
             onChange={(e) => {
               if (e.target.value) void loadConversation(e.target.value);
             }}
@@ -1193,7 +1197,7 @@ export default function ExtensionChat() {
           {state.detached && busy && (
             <button
               onClick={reconnect}
-              disabled={!state.online}
+              disabled={!state.online || serverSwitch}
               className="h-7 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
               title="Re-attach to this conversation"
             >
@@ -1211,7 +1215,7 @@ export default function ExtensionChat() {
           </button>
           <button
             onClick={() => void newConversation()}
-            disabled={!state.online || state.stream.generating}
+            disabled={!state.online || state.stream.generating || serverSwitch}
             className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
             title="New conversation"
             aria-label="New conversation"
