@@ -60,11 +60,11 @@ function watchUnconfirmedSteer(
   text: string,
   id: string,
   arrived: () => boolean,
-  retryOf?: { forget: () => void }
+  slotAtStart?: { forget: () => void }
 ): Promise<void> {
   const current = unconfirmedSteers.get(conversationId);
-  // An older retry that fails late does not displace a newer message.
-  const yields = !!retryOf && !!current && current !== retryOf;
+  // A request that fails late does not displace a message that failed after it started.
+  const yields = !!current && current !== slotAtStart;
   if (!yields) current?.forget();
   return new Promise((resolve) => {
     let dispose = () => {};
@@ -133,7 +133,7 @@ export function conversationTurnActions(api: IApiClient, conversationId: string)
         message,
         id,
         () => copies() > before,
-        again
+        earlier
       );
       throw new SteerUnconfirmedError(error, delivered);
     }
