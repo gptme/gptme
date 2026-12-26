@@ -284,7 +284,7 @@ def describe_missing_model(error: BaseException) -> str | None:
     is not a choice the user remembers making.
     """
     from ..config import config_path, get_config, get_default_model_source
-    from .models import RECOMMENDED_MODELS
+    from .models import PROVIDERS, RECOMMENDED_MODELS
 
     model = getattr(error, MODEL_ATTR, None)
     if not model or "/" not in model:
@@ -294,17 +294,24 @@ def describe_missing_model(error: BaseException) -> str | None:
     if _status_code(error) != 404 and "not supported when using Codex" not in text:
         return None
     provider, name = model.split("/", 1)
+    if provider == "local" or provider not in PROVIDERS:
+        # The user's own server: its text says more ("try pulling it first").
+        return None
     # The provider gets the name without a pinned host (``model@host``) or a
-    # reasoning level (``model:high``).
+    # reasoning level (``model:high``), gptme.ai's backends without their prefix.
     name = name.split("@", 1)[0]
     if provider == "openai-subscription":
         name = name.split(":", 1)[0]
+    sent = name.rsplit("/", 1)[-1] if provider == "gptme" else name
     # An error that doesn't name the model is about something else, like the URL
     # or a longer name (gpt-4o-mini, not gpt-4o). A full stop may end a sentence.
-    if not re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w-]|[.:]\w)", text):
+    if not re.search(rf"(?<![\w.-]){re.escape(sent)}(?![\w-]|[.:]\w)", text):
         return None
 
     recommended = RECOMMENDED_MODELS.get(provider)
+    if provider == "openai-subscription" and recommended == name:
+        # OpenAI names this one for the plans without the larger models.
+        recommended = "gpt-6-luna"
     example = (
         f"such as {provider}/{recommended}"
         if recommended and recommended != name

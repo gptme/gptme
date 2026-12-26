@@ -25,6 +25,52 @@ _OPENAI_MODELS_ACTIVE: dict[str, "_ModelDictMeta"] = {
         "supports_strict_tools": True,
         "preferred_edit_format": "diff",
     },
+    # GPT-6.3 / 6.2 Astra — successors to GPT-6 Astra (prices verified 2026-12-26)
+    # https://developers.openai.com/api/docs/models/gpt-6.3-astra
+    "gpt-6.3-astra": {
+        "context": 1_050_000,
+        "max_output": 128_000,
+        "price_input": 8,
+        "price_output": 40,
+        "price_cache_read": 0.4,
+        "supports_vision": True,
+        "supports_reasoning": True,
+        "supports_responses_api": True,
+        "supports_parallel_tool_calls": True,
+        "supports_strict_tools": True,
+        "preferred_edit_format": "diff",
+        "knowledge_cutoff": datetime(2026, 5, 18, tzinfo=timezone.utc),
+    },
+    "gpt-6.2-astra": {
+        "context": 1_050_000,
+        "max_output": 128_000,
+        "price_input": 8,
+        "price_output": 40,
+        "price_cache_read": 0.4,
+        "supports_vision": True,
+        "supports_reasoning": True,
+        "supports_responses_api": True,
+        "supports_parallel_tool_calls": True,
+        "supports_strict_tools": True,
+        "preferred_edit_format": "diff",
+        "knowledge_cutoff": datetime(2026, 5, 18, tzinfo=timezone.utc),
+    },
+    # GPT-6.1 Terra — replaces GPT-5.6 Terra (prices verified 2026-12-26)
+    # https://developers.openai.com/api/docs/models/gpt-6.1-terra
+    "gpt-6.1-terra": {
+        "context": 1_050_000,
+        "max_output": 128_000,
+        "price_input": 1,
+        "price_output": 5,
+        "price_cache_read": 0.05,
+        "supports_vision": True,
+        "supports_reasoning": True,
+        "supports_responses_api": True,
+        "supports_parallel_tool_calls": True,
+        "supports_strict_tools": True,
+        "preferred_edit_format": "diff",
+        "knowledge_cutoff": datetime(2026, 6, 1, tzinfo=timezone.utc),
+    },
     # GPT-6.2 Sol — successor to GPT-6.1 Sol at the same list price. 1.05M context.
     # $2/$10 per 1M (cache read $0.10).
     # https://openrouter.ai/openai/gpt-6.2-sol (pricing verified 2026-11-26)

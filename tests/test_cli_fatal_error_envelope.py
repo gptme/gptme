@@ -1281,6 +1281,39 @@ def test_model_the_chatgpt_login_refuses(saved_model: Path, suffix: str) -> None
     assert f"openai-subscription/{recommended}" in first
 
 
+def test_default_model_the_chatgpt_login_refuses(saved_model: Path) -> None:
+    """The advice must not name the model that was just refused."""
+    from gptme.llm.credential_errors import describe_missing_model
+    from gptme.llm.models import get_recommended_model
+
+    name = get_recommended_model("openai-subscription")
+    text = (
+        f"The '{name}' model is not supported when using Codex with a ChatGPT account"
+    )
+    message = describe_missing_model(_refused(f"openai-subscription/{name}", text, 400))
+    assert message
+    assert "such as openai-subscription/gpt-6-luna" in message
+
+
+def test_retired_model_through_gptme_ai(saved_model: Path) -> None:
+    """The backend gets, and names, the model without its prefix."""
+    from gptme.llm.credential_errors import describe_missing_model
+
+    message = describe_missing_model(
+        _refused("gptme/anthropic/claude-old", "404: model: claude-old")
+    )
+    assert message
+    assert "gptme may have retired anthropic/claude-old," in message
+
+
+@pytest.mark.parametrize("provider", ["local", "my-own-server"])
+def test_own_server_without_the_model(saved_model: Path, provider: str) -> None:
+    from gptme.llm.credential_errors import describe_provider_failure
+
+    text = 'model "llama3" not found, try pulling it first'
+    assert describe_provider_failure(_refused(f"{provider}/llama3", text)) == text
+
+
 def test_retired_model_with_a_pinned_host(saved_model: Path) -> None:
     from gptme.llm.credential_errors import describe_missing_model
 

@@ -225,6 +225,8 @@ class TestAliasResolution:
         assert "gpt-6-luna" in offered
         old = ("gpt-5.1", "gpt-5.2", "gpt-5.3", "gpt-5.4", "gpt-5.5")
         assert not [name for name in offered if name.startswith(old)]
+        # A bare name goes to the API, as for the other models that both have.
+        assert get_model("gpt-6.3-astra").provider == "openai"
         # Still known, so that a saved one keeps its limits in the error path.
         assert get_model(f"{provider}/gpt-5.4").context == 1_050_000
 
