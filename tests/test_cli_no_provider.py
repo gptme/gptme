@@ -1,8 +1,10 @@
 """What a new user sees when gptme runs before any provider is set up."""
 
 import os
+import select
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -110,14 +112,22 @@ def test_piped_prompt_in_a_terminal_prints_setup_steps(
         proc.stdin.write(piped)
         proc.stdin.close()
         chunks = []
+        deadline = time.monotonic() + 60
         try:
-            while chunk := os.read(terminal, 4096):
+            while select.select(
+                [terminal], [], [], max(0, deadline - time.monotonic())
+            )[0]:
+                chunk = os.read(terminal, 4096)
+                if not chunk:
+                    break
                 chunks.append(chunk)
+            else:
+                proc.kill()  # It waits for an answer that can't come.
         except OSError:  # Linux reports the closed terminal as EIO
             pass
         finally:
             os.close(terminal)
-        returncode = proc.wait(timeout=120)
+        returncode = proc.wait(timeout=30)
     output = b"".join(chunks).decode("utf-8", errors="replace")
 
     assert returncode == 1, output
