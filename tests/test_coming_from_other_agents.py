@@ -116,6 +116,20 @@ class TestOtherAgentFilesNotice:
             "Agent files: using AGENTS.md (not loaded: .cursor/rules, .claude/skills)"
         )
 
+    def test_rules_are_not_loaded_without_auto_inclusion(
+        self, tmp_path: Path, monkeypatch
+    ):
+        monkeypatch.setenv("GPTME_LESSONS_AUTO_INCLUDE", "false")
+        for rel, text in (
+            (".cursor/rules/a.mdc", "---\nalwaysApply: true\n---\nrule\n"),
+            (".claude/skills/a/SKILL.md", "---\nname: a\ndescription: b\n---\n# a\n"),
+        ):
+            (tmp_path / rel).parent.mkdir(parents=True)
+            (tmp_path / rel).write_text(text, encoding="utf-8")
+        assert format_other_agent_files_notice(tmp_path) == (
+            "Agent files: using .claude/skills (not loaded: .cursor/rules)"
+        )
+
     def test_links_out_of_the_project_are_not_used(self, tmp_path: Path):
         (tmp_path / "shared" / "s").mkdir(parents=True)
         (tmp_path / "shared" / "CLAUDE.md").write_text("x", encoding="utf-8")

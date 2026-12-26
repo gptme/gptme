@@ -1414,6 +1414,8 @@ def format_other_agent_files_notice(
         if _dir_has_entries(workspace / name)
     ]
     lessons = _loaded_lessons(workspace) if lesson_dirs else {}
+    # Rules only arrive by auto-inclusion; skills can also be read when asked for.
+    rules_arrive = get_config().get_env_bool("GPTME_LESSONS_AUTO_INCLUDE", True)
     for name in lesson_dirs:
         loaded = any(
             path.is_relative_to(name)
@@ -1421,8 +1423,8 @@ def format_other_agent_files_notice(
             # listed by path.
             and (
                 name != ".cursor/rules"
-                or lesson.metadata.always_apply
-                or lesson.metadata.globs
+                or rules_arrive
+                and (lesson.metadata.always_apply or lesson.metadata.globs)
             )
             for path, lesson in lessons.items()
         )
