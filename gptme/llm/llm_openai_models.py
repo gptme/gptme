@@ -146,42 +146,27 @@ _OPENAI_MODELS_ACTIVE: dict[str, "_ModelDictMeta"] = {
         "supports_strict_tools": True,
         "preferred_edit_format": "diff",
     },
-    # GPT-5.4 and GPT-5.2: https://developers.openai.com/api/docs/models/gpt-5.4 (verified 2026-12-26)
-    # Prompts above 272K tokens cost $5/$22.50 with gpt-5.4; not modelled here.
-    "gpt-5.4": {
+    # Responses API only: https://developers.openai.com/api/docs/models/gpt-5.4-pro
+    # (verified 2026-12-26). Prompts above 272K tokens cost more; not modelled here.
+    "gpt-5.4-pro": {
         "context": 1_050_000,
         "max_output": 128_000,
-        "price_input": 2.5,
-        "price_output": 15,
-        "price_cache_read": 0.25,
+        "price_input": 30,
+        "price_output": 180,
         "supports_vision": True,
         "supports_reasoning": True,
         "supports_responses_api": True,
         "supports_parallel_tool_calls": True,
-        "supports_strict_tools": True,
         "preferred_edit_format": "diff",
         "knowledge_cutoff": datetime(2025, 8, 31, tzinfo=timezone.utc),
     },
+    # https://developers.openai.com/api/docs/models/gpt-5.4-mini (verified 2026-12-26)
     "gpt-5.4-mini": {
         "context": 400_000,
         "max_output": 128_000,
         "price_input": 0.75,
         "price_output": 4.5,
         "price_cache_read": 0.075,
-        "supports_vision": True,
-        "supports_reasoning": True,
-        "supports_responses_api": True,
-        "supports_parallel_tool_calls": True,
-        "supports_strict_tools": True,
-        "preferred_edit_format": "diff",
-        "knowledge_cutoff": datetime(2025, 8, 31, tzinfo=timezone.utc),
-    },
-    "gpt-5.2": {
-        "context": 400_000,
-        "max_output": 128_000,
-        "price_input": 1.75,
-        "price_output": 14,
-        "price_cache_read": 0.175,
         "supports_vision": True,
         "supports_reasoning": True,
         "supports_responses_api": True,

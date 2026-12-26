@@ -15,36 +15,6 @@ if TYPE_CHECKING:
 
 OPENAI_MODELS_DEPRECATED: dict[str, "_ModelDictMeta"] = {
     # Shut down 2027-04-01: https://developers.openai.com/api/docs/deprecations
-    "gpt-5.1": {
-        "context": 400_000,
-        "max_output": 128_000,
-        "price_input": 1.25,
-        "price_output": 10,
-        "price_cache_read": 0.125,
-        "supports_vision": True,
-        "supports_reasoning": True,
-        "supports_responses_api": True,
-        "supports_parallel_tool_calls": True,
-        "supports_strict_tools": True,
-        "preferred_edit_format": "diff",
-        "knowledge_cutoff": datetime(2024, 9, 30, tzinfo=timezone.utc),
-        "deprecated": True,
-    },
-    "gpt-5.3-codex": {
-        "context": 400_000,
-        "max_output": 128_000,
-        "price_input": 1.75,
-        "price_output": 14,
-        "price_cache_read": 0.175,
-        "supports_vision": True,
-        "supports_reasoning": True,
-        "supports_responses_api": True,
-        "supports_parallel_tool_calls": True,
-        "supports_strict_tools": True,
-        "preferred_edit_format": "diff",
-        "knowledge_cutoff": datetime(2025, 8, 31, tzinfo=timezone.utc),
-        "deprecated": True,
-    },
     "gpt-5.4-nano": {
         "context": 400_000,
         "max_output": 128_000,

@@ -66,18 +66,17 @@ Use the direct OpenAI Platform provider with ``openai/<model>``:
 
 .. code-block:: sh
 
-    gptme "hello" -m openai/gpt-4o
-    gptme "hello" -m openai/gpt-5
+    gptme "hello" -m openai/gpt-6-luna
     gptme "fix this bug" -m openai/gpt-5.5
 
-GPT-5-class ``openai/*`` models (``gpt-5``, ``gpt-5.5``, ``gpt-5-mini``, and
-``gpt-5-nano``) and o-series models automatically use the OpenAI Responses API.
-gptme routes these models through ``/v1/responses`` by default:
+GPT-5-class ``openai/*`` models (such as ``gpt-5.5`` and ``gpt-5.4-mini``) and
+o-series models automatically use the OpenAI Responses API. gptme routes these
+models through ``/v1/responses`` by default:
 
 .. code-block:: sh
 
     export OPENAI_API_KEY="your-api-key"
-    gptme "solve this problem" -m openai/gpt-5
+    gptme "solve this problem" -m openai/gpt-5.5
 
 Non-GPT-5 models, proxy providers such as OpenRouter, and other
 OpenAI-compatible backends continue using the chat-completions path.
@@ -88,7 +87,7 @@ To force the legacy chat-completions path for debugging or comparison, set
 .. code-block:: sh
 
     export GPTME_OPENAI_RESPONSES_API=0
-    gptme "solve this problem" -m openai/gpt-5
+    gptme "solve this problem" -m openai/gpt-5.5
 
 In addition to ``0``, the flag also accepts ``false``, ``no``, and ``off`` as
 falsy values.
