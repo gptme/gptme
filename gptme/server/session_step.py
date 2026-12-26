@@ -3494,11 +3494,28 @@ def start_tool_execution(
             # An approved tool starts from the HTTP request's context, where the
             # default is still the server's model. Hooks and compaction must use
             # the conversation's.
-            from ..llm.models import get_default_model, get_model, set_default_model
+            from ..llm.models import (
+                ModelMeta,
+                get_default_model,
+                get_model,
+                set_default_model,
+            )
 
             current_default = get_default_model()
             if current_default is None or current_default.full != model:
-                set_default_model(get_model(model))
+                try:
+                    model_meta = get_model(model)
+                except Exception:
+                    # A failed catalog lookup must not stop an approved tool.
+                    logger.warning(
+                        "Could not look up model %s; assuming a 128k context",
+                        model,
+                        exc_info=True,
+                    )
+                    model_meta = ModelMeta(
+                        provider="unknown", model=model, context=128_000
+                    )
+                set_default_model(model_meta)
 
             # Execute tools serially. When break_on_tooluse=False, a single
             # assistant message may contain multiple tool uses. After completing

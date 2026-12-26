@@ -1,6 +1,7 @@
 """What an approved or skipped tool call leaves for the rest of the turn."""
 
 import time
+import traceback
 import uuid
 from unittest import mock
 
@@ -87,3 +88,25 @@ def test_tool_result_after_choice(client, action):
     assert len(results) == 1
     assert "interrupted" not in results[0]
     assert ("chose not to execute" in results[0]) == (action == "skip")
+
+
+def test_failed_model_lookup_does_not_stop_an_approved_tool(client):
+    from gptme.llm.models import get_default_model, get_model
+
+    client.application.config["SERVER_DEFAULT_MODEL"] = get_model("openai/gpt-4")
+    used = []
+
+    def probe(*a, **k):
+        used.append(getattr(get_default_model(), "full", None))
+
+    def lookup(model):
+        # Fail in the tool thread only: the step resolves the model as well.
+        if any(f.name == "execute_tool_thread" for f in traceback.extract_stack()):
+            raise ConnectionError("catalog unreachable")
+        return get_model(model)
+
+    with mock.patch("gptme.llm.models.get_model", lookup):
+        log, _ = _tool_turn(client, "confirm", probe)
+
+    assert any(m.call_id == "call_1" and "hi" in m.content for m in log)
+    assert used == ["anthropic/claude-sonnet-4-6"]
