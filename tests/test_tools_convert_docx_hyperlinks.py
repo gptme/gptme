@@ -57,7 +57,7 @@ def test_docx_markdown_keeps_link_labels_in_inline_order(
     result = convert_file(source, destination)
 
     assert result.success, result.error
-    assert result.converter_used == "python-docx"
+    assert result.converter_used == "built-in"
     assert destination.read_text() == f"{prefix}before FIRST between SECOND after"
 
 

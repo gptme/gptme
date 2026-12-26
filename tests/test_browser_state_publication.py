@@ -27,7 +27,7 @@ def test_state_private_before_serialization(
         staging = Path(path)
         assert staging.exists()
         assert stat.S_IMODE(staging.stat().st_mode) == 0o600
-        staging.write_text('{"cookies":[],"origins":[]}')
+        staging.write_text('{"cookies":[],"origins":[]}', encoding="utf-8")
         assert stat.S_IMODE(staging.stat().st_mode) == 0o600
         assert target.read_text() == "OLD" if existing else not target.exists()
 
@@ -55,7 +55,7 @@ def test_state_failure_preserves_destination(
     context = MagicMock()
 
     def serialize(*, path: str) -> None:
-        Path(path).write_text("PARTIAL")
+        Path(path).write_text("PARTIAL", encoding="utf-8")
         if failure == "serialize":
             raise OSError("serialization failed")
 
@@ -85,7 +85,9 @@ def test_state_publication_replaces_symlink_not_referent(
     target = tmp_path / "state.json"
     target.symlink_to(referent)
     context = MagicMock()
-    context.storage_state.side_effect = lambda *, path: Path(path).write_text("NEW")
+    context.storage_state.side_effect = lambda *, path: Path(path).write_text(
+        "NEW", encoding="utf-8"
+    )
     monkeypatch.setattr(bp, "_current_context", context)
     bp._do_save_browser_state(MagicMock(), str(target))
     assert not target.is_symlink()

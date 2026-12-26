@@ -18,10 +18,11 @@ if TYPE_CHECKING:
     from .app import GptmeApp
 
 from ..cli.completion import complete_model
+from ..cli.fatal_error import ReportLogsDirError
 from ..commands.resume_prompt import ResumePromptArgs, append_cli_resume_prompt
 from ..config import setup_config_from_cli
 from ..config.trust import sanitize_for_prompt
-from ..dirs import get_logs_dir
+from ..dirs import create_logs_dir, get_logs_dir
 from ..init import init, init_logging
 from ..logmanager import LogManager
 from ..logmanager.manager import UnreadableConversationError
@@ -54,7 +55,7 @@ def _get_logdir(name: str) -> Path:
         # directory outside the logs dir.
         raise click.UsageError(f"Invalid --name {name!r}: {error}")
     logdir = logs_dir / name
-    logdir.mkdir(parents=True, exist_ok=True)
+    create_logs_dir(logdir)
     return logdir
 
 
@@ -334,7 +335,7 @@ def _current_dir() -> Path:
         ) from None
 
 
-class _TuiCommand(click.Command):
+class _TuiCommand(ReportLogsDirError):
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
         return parse_args_keeping_dash_text(self, ctx, args, self._parse_args)
 

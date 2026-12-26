@@ -4,13 +4,23 @@ Handles initialization of configuration from CLI arguments,
 resolving precedence between CLI args, saved configs, env vars, and defaults.
 """
 
+import errno
 import logging
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
+import click
+
 from ..context.config import parse_context_budget
-from ..tools import get_available_tools, get_toolchain, resolve_tool_allowlist_spec
+from ..dirs import create_logs_dir
+from ..tools import (
+    ToolSettingError,
+    get_available_tools,
+    get_toolchain,
+    resolve_tool_allowlist_spec,
+    unavailable_tools,
+)
 from ..tools._allowlist import (
     TOOL_PRESETS,
     canonicalize_relative_spec,
@@ -32,7 +42,9 @@ from .core import (
 )
 
 if TYPE_CHECKING:
-    from ..tools.base import ToolFormat
+    from collections.abc import Callable
+
+    from ..tools.base import ToolFormat, ToolSpec
 
 logger = logging.getLogger(__name__)
 
@@ -137,6 +149,60 @@ def _normalize_tool_allowlist(allowlist: list[str] | None) -> list[str] | None:
     return list(dict.fromkeys(normalized))
 
 
+def _parse_tool_setting(value: str) -> str | None:
+    """:func:`parse_tool_specs` for a ``TOOL_ALLOWLIST`` value.
+
+    An invalid value is an error, like an unknown name in it: whoever wrote it
+    wanted other tools than the defaults, usually fewer.
+    """
+    try:
+        return parse_tool_specs([value])
+    except ValueError as e:
+        raise ToolSettingError(f"Invalid TOOL_ALLOWLIST {value!r}: {e}") from e
+
+
+def tools_from_setting(
+    value: str,
+    default_tools: "Callable[[], list[ToolSpec]]",
+    *,
+    keep_relative: bool = False,
+) -> list[str] | None:
+    """The tools a ``TOOL_ALLOWLIST`` value names, or None for the defaults.
+
+    ``default_tools`` is what ``+a`` adds to and ``-a`` removes from.
+    With ``keep_relative`` a ``+a``/``-a`` value comes back as the one-element
+    spec ``["+a"]``, for a caller that expands it itself (see ``init_tools``).
+
+    For callers outside :func:`setup_config_from_cli`, which resolves the value
+    itself. Raises :class:`ToolSettingError` for an invalid value.
+    """
+    if not any(name.strip() for name in value.split(",")):
+        return []  # only separators: selects nothing
+    spec = _parse_tool_setting(value)
+    if spec is None:
+        return None
+    has_mode = spec.startswith(("+", "-"))
+    if has_mode and keep_relative:
+        return [spec]
+    names = [t for t in spec[has_mode:].split(",") if t]
+    if has_mode:
+        defaults = [t.name for t in default_tools()]
+        if spec.startswith("+"):
+            names = list(dict.fromkeys([*defaults, *names]))
+        else:
+            if unknown := [t for t in names if t not in defaults]:
+                logger.warning(
+                    "Tool(s) %s are not in the default toolset and cannot be excluded",
+                    ", ".join(unknown),
+                )
+            names = [t for t in defaults if t not in names]
+    try:
+        expand_tool_allowlist_presets(names)  # rejects a preset mixed with tools
+    except ValueError as e:
+        raise ToolSettingError(f"Invalid TOOL_ALLOWLIST {value!r}: {e}") from e
+    return names
+
+
 def setup_config_from_cli(
     workspace: Path,
     logdir: Path,
@@ -235,20 +301,7 @@ def setup_config_from_cli(
                 # tools before the shared parser; it must not enable defaults.
                 allowlist_spec = ""
             else:
-                try:
-                    allowlist_spec = parse_tool_specs([tools_env])
-                except ValueError as e:
-                    # TOOL_ALLOWLIST is ambient configuration (environment or
-                    # [env]) that can outlive the version which accepted it, so
-                    # a syntax error must not make every new conversation
-                    # unstartable. Warn and fall back to the default toolset,
-                    # matching how invalid [env] values are skipped. An explicit
-                    # --tools still fails hard (main.py raises UsageError).
-                    logger.warning(
-                        "Ignoring invalid TOOL_ALLOWLIST %r: %s. Using default tools.",
-                        tools_env,
-                        e,
-                    )
+                allowlist_spec = _parse_tool_setting(tools_env)
     implicit_watch = (
         existing_chat_config.implicit_watch if existing_chat_config else False
     )
@@ -257,9 +310,11 @@ def setup_config_from_cli(
     # stay frozen. Watch on a relative spec is re-derived each run, so disk
     # ``implicit_watch`` is False for those conversations.
     persist_relative_spec: str | None = None
+    resumed_selector = False
     if allowlist_spec is None and saved_tools is not None:
         if spec := relative_tool_selector(saved_tools):
             allowlist_spec = spec
+            resumed_selector = True
     if allowlist_spec is not None:
         # Resolve registry plugins before expanding relative defaults or
         # validating plugin names; TUI init() otherwise discovers them too late.
@@ -280,6 +335,15 @@ def setup_config_from_cli(
         )
         if allowlist_spec.startswith(("+", "-")):
             persist_relative_spec = canonicalize_relative_spec(allowlist_spec)
+        if resumed_selector and allowlist_spec.startswith("+"):
+            # A saved ``+x`` that cannot run here is skipped with a warning, like
+            # a saved plain name (init_tools); the selector on disk keeps it.
+            unavailable = unavailable_tools(tuple(allowlist_spec[1:].split(",")))
+            for reason in unavailable.values():
+                logger.warning("%s Skipping.", reason)
+            resolved_tool_allowlist = [
+                name for name in resolved_tool_allowlist if name not in unavailable
+            ]
     elif saved_tools is not None:
         # When resuming, use saved conversation tools unless CLI override provided.
         # Copy: the non-interactive 'complete' append below must not mutate
@@ -379,24 +443,33 @@ def setup_config_from_cli(
     )
 
     # Create or load chat config with CLI overrides
-    logdir.mkdir(parents=True, exist_ok=True)
-    config.chat = ChatConfig.load_or_create(
-        logdir=logdir,
-        cli_config=ChatConfig(
-            model=resolved_model,
-            tool_format=resolved_tool_format,
-            # Dataclass default: load_or_create then leaves a saved stream alone.
-            stream=ChatConfig().stream,
-            interactive=interactive,
-            no_confirm=resolved_no_confirm,
-            workspace=workspace,
-            agent=resolved_agent_path,
-            allow_hosts=allow_hosts,
-            context_budget=context_budget,
-            agent_profile=agent_profile,
-        ),
-        workspace_explicit=workspace_explicit,
-    )
+    create_logs_dir(logdir)
+    try:
+        config.chat = ChatConfig.load_or_create(
+            logdir=logdir,
+            cli_config=ChatConfig(
+                model=resolved_model,
+                tool_format=resolved_tool_format,
+                # Dataclass default: load_or_create then leaves a saved stream alone.
+                stream=ChatConfig().stream,
+                interactive=interactive,
+                no_confirm=resolved_no_confirm,
+                workspace=workspace,
+                agent=resolved_agent_path,
+                allow_hosts=allow_hosts,
+                context_budget=context_budget,
+                agent_profile=agent_profile,
+            ),
+            workspace_explicit=workspace_explicit,
+        )
+    except OSError as e:
+        if e.errno != errno.ENOSPC:
+            raise
+        target = e.filename or (logdir / "workspace")
+        raise click.ClickException(
+            f"No space left on device: can't create {target}. "
+            "Free some disk space and try again."
+        ) from e
     # stream/interactive/no_confirm describe this run, not the conversation.
     # load_or_create only applies CLI values that differ from the dataclass
     # defaults, so a plain interactive resume of a conversation started with
@@ -457,7 +530,15 @@ def setup_config_from_cli(
             implicit_watch=False,
             _relative_tool_spec=persist_relative_spec,
         )
-    persist_chat.save()
+    try:
+        persist_chat.save()
+    except OSError as e:
+        if e.errno != errno.ENOSPC:
+            raise
+        raise click.ClickException(
+            f"No space left on device: can't save {logdir / 'config.toml'}. "
+            "Free some disk space and try again."
+        ) from e
     # save() retires preservation for concrete replacements. Resume writes a
     # run-mode copy, so carry that successful-write metadata back to the live
     # object as well (otherwise clearing an explicit format keeps the old one).

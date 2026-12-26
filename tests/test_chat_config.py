@@ -208,7 +208,7 @@ def test_chat_config_save_roundtrip(tmp_path: Path):
 
     # Verify file is valid TOML
     config_path = tmp_path / "config.toml"
-    with open(config_path) as f:
+    with open(config_path, encoding="utf-8") as f:
         data = tomlkit.load(f).unwrap()
     assert data["chat"]["model"] == "test/model"
     assert data["chat"]["stream"] is False
@@ -391,3 +391,28 @@ def test_saved_wrong_type_is_dropped_and_degraded(tmp_path, key):
     config = ChatConfig.load_or_create(tmp_path)
     assert getattr(config, key) is None
     assert config._degraded
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"this is = = not toml",
+        b'[chat]\nmodel = "unterminated\n',
+        b"\xff\xfe[chat]\nmodel = 'x'\n",
+    ],
+    ids=["bad-syntax", "unterminated-string", "not-utf8"],
+)
+def test_unreadable_config_save_names_the_file(tmp_path, raw):
+    """Resume on a config.toml that cannot be parsed must name the file, not
+    report the internal 'ChatConfig has no logdir set' invariant."""
+    (tmp_path / "config.toml").write_bytes(raw)
+    config = ChatConfig.load_or_create(tmp_path)
+    with pytest.raises(ValueError, match=r"could not read .*config\.toml"):
+        config.save()
+    assert "_load_failure" not in config.to_dict().get("chat", {})
+    assert (tmp_path / "config.toml").read_bytes() == raw
+
+
+def test_readable_config_has_no_load_failure(tmp_path):
+    (tmp_path / "config.toml").write_text('[chat]\nmodel = "x"\n')
+    assert ChatConfig.load_or_create(tmp_path)._load_failure is None

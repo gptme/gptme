@@ -146,7 +146,7 @@ export function VoiceButton({ conversationId, serverId, startConversation }: Pro
             size="icon"
             onClick={handleClick}
             className={[
-              'relative h-7 w-7 shrink-0 rounded-full transition-colors',
+              'relative h-7 w-7 shrink-0 rounded-full transition-colors coarse:h-11 coarse:w-10',
               hasError ? 'text-destructive' : '',
               isActive && !isLoading ? 'text-red-500 hover:text-red-600' : 'text-muted-foreground',
             ].join(' ')}
@@ -185,7 +185,7 @@ export function VoiceButton({ conversationId, serverId, startConversation }: Pro
               variant="ghost"
               size="icon"
               disabled={isActive}
-              className="h-7 w-4 shrink-0 text-muted-foreground"
+              className="h-7 w-4 shrink-0 text-muted-foreground coarse:h-11 coarse:w-8"
               aria-label="Choose voice provider"
             >
               <ChevronDown className="h-3 w-3" />

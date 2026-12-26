@@ -4,8 +4,10 @@ import dataclasses
 import importlib
 import logging
 import pkgutil
+import re
 import threading
 import time
+from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, overload
@@ -24,7 +26,7 @@ from ._allowlist import (
     is_mcp_allowlist_entry,
     is_tool_file_path,
     matching_allowlist_tools,
-    parse_tool_specs,
+    reject_excluded_presets,
     relative_tool_selector,
     tool_matches_allowlist,
 )
@@ -134,6 +136,18 @@ def _get_loaded_tools() -> list[ToolSpec]:
         tools = []
         _loaded_tools_var.set(tools)
     return tools
+
+
+@contextmanager
+def tools_loaded_as(tools: list[ToolSpec]) -> Generator[None, None, None]:
+    """Treat ``tools`` as the loaded tools in this context, without initializing them."""
+    loaded = _loaded_tools_var.set(list(tools))
+    initialized = _tools_initialized_var.set(True)
+    try:
+        yield
+    finally:
+        _tools_initialized_var.reset(initialized)
+        _loaded_tools_var.reset(loaded)
 
 
 def _get_available_tools_cache() -> list[ToolSpec] | None:
@@ -635,13 +649,7 @@ def resolve_tool_allowlist_spec(
         return resolved, implicit_watch
     if spec.startswith("-"):
         excluded_tools = [tool.strip() for tool in spec[1:].split(",") if tool.strip()]
-        preset_exclusions = [t for t in excluded_tools if t in TOOL_PRESETS]
-        if preset_exclusions:
-            raise ValueError(
-                f"Cannot exclude preset name '{preset_exclusions[0]}' with '-' syntax. "
-                f"Presets select an exclusive tool boundary — use "
-                f"'--tools {preset_exclusions[0]}' to select one."
-            )
+        reject_excluded_presets(excluded_tools)
         default_tools = [
             tool.name for tool in get_toolchain(None, include_mcp=include_mcp)
         ]
@@ -679,6 +687,7 @@ def init_tools(
     include_mcp: bool = True,
     read_only: bool = False,
     interactive: bool | None = None,
+    saved_tools: tuple[str, ...] | None = None,
 ) -> list[ToolSpec]:
     """Initialize tools in a thread-safe manner.
 
@@ -703,6 +712,11 @@ def init_tools(
     ``interactive`` is the current frontend's mode when it is known. ``None``
     falls back to the chat config, which is persisted and may describe the run
     that created the conversation rather than the one resuming it.
+
+    ``saved_tools`` is the list a conversation already had on disk. Its entries
+    that cannot run on this machine are skipped with a warning instead of
+    raising. By default it applies only when the list being loaded is the
+    current chat config's own, so any other explicit list stays strict.
     """
     from ..config import get_config  # fmt: skip
 
@@ -713,27 +727,22 @@ def init_tools(
         if allowlist is None:
             env_allowlist = config.get_env("TOOL_ALLOWLIST")
             if env_allowlist:
-                if not any(token.strip() for token in env_allowlist.split(",")):
-                    allowlist = []
-                else:
-                    try:
-                        spec = parse_tool_specs([env_allowlist])
-                    except ValueError as e:
-                        raise ValueError(
-                            f"Invalid TOOL_ALLOWLIST {env_allowlist!r}: {e}"
-                        ) from e
-                    if spec is None:
-                        allowlist = None
-                    elif spec == "":
-                        allowlist = []
-                    elif spec.startswith(("+", "-")):
-                        allowlist = [spec]
-                    else:
-                        allowlist = [
-                            tool.strip() for tool in spec.split(",") if tool.strip()
-                        ]
-            if allowlist is None and config.chat and config.chat.tools is not None:
+                from ..config.cli_setup import tools_from_setting  # fmt: skip
+
+                allowlist = tools_from_setting(
+                    env_allowlist,
+                    lambda: get_toolchain(None, strict=False, include_mcp=include_mcp),
+                    keep_relative=True,
+                )
+            elif config.chat and config.chat.tools is not None:
                 allowlist = config.chat.tools
+
+        if (
+            saved_tools is None
+            and config.chat is not None
+            and allowlist == config.chat.tools
+        ):
+            saved_tools = config.chat._saved_tools
 
         # `complete` ends a turn, so it belongs to autonomous sessions only. The
         # current frontend's mode is authoritative: a resumed conversation can
@@ -761,11 +770,26 @@ def init_tools(
                 and "complete" not in allowlist
             ):
                 allowlist.append("complete")
+            # A saved selector skips a tool it adds that cannot run here, like
+            # a saved plain name does. Its entries are the names after the sign.
+            if saved_tools and relative_tool_selector(list(saved_tools)) == spec:
+                saved_tools = tuple(spec[1:].split(",")) if spec.startswith("+") else ()
 
         allowlist = expand_tool_allowlist_presets(allowlist)
+        # Startup initializes the same list twice; report skipped tools once.
+        repeated = tools_initialized() and get_session_allowlist() == allowlist
+        # The permission boundary keeps skipped names: a tool that becomes
+        # available during the conversation may still be enabled.
         set_session_allowlist(allowlist)
         if read_only:
             _read_only_session_var.set(True)
+
+        if allowlist and saved_tools:
+            unavailable = unavailable_tools(saved_tools, include_mcp=include_mcp)
+            for name in allowlist:
+                if name in unavailable and not repeated:
+                    logger.warning("%s Skipping.", unavailable[name])
+            allowlist = [name for name in allowlist if name not in unavailable]
 
         # Partition allowlist into file paths and tool names
         file_paths: list[str] = []
@@ -901,6 +925,75 @@ class UnknownToolError(ValueError):
     ValueError so existing handlers keep working; CLI entry points catch it to
     report a one-line error instead of a traceback.
     """
+
+
+class ToolSettingError(UnknownToolError):
+    """``TOOL_ALLOWLIST`` holds a value that cannot be parsed.
+
+    Reported like an unknown name in it. Falling back to the default tools would
+    turn on what the setting was meant to leave out.
+    """
+
+
+_PLAIN_TOOL_NAME = re.compile(r"[A-Za-z0-9_]+")
+
+
+def unavailable_tools(
+    names: tuple[str, ...], *, include_mcp: bool = True
+) -> dict[str, str]:
+    """Map each name of a known tool that cannot run here to the reason.
+
+    A plain name that no tool has here (``todoread``, which 0.31 renamed to
+    ``todo``, or a plugin tool whose plugin is not installed) is included too: it
+    is as little use to the conversation as an unavailable one. File paths, presets, hint patterns, globs and dotted MCP
+    names are left out, since they may match something that needs live discovery.
+    """
+    available = get_available_tools(include_mcp=include_mcp)
+    by_name = {tool.name: tool for tool in available}
+    matches: dict[str, list[ToolSpec]] = {}
+    unavailable: dict[str, str] = {}
+    for name in names:
+        if is_tool_file_path(name) or is_hint_pattern(name):
+            continue
+        matched = matching_allowlist_tools(name, available)
+        if matched:
+            matches[name] = matched
+        elif _PLAIN_TOOL_NAME.fullmatch(name):
+            unavailable[name] = f"Tool '{name}' is not known here."
+
+    skipped: set[str] = set()
+    for name, matched in matches.items():
+        if not any(tool.is_available for tool in matched):
+            unavailable[name] = _unavailable_message(name, matched)
+            skipped.update(tool.name for tool in matched)
+
+    def blocked_by(tool: ToolSpec) -> str | None:
+        """The first companion this tool needs that cannot be loaded here."""
+        for req in tool.requires_tools:
+            dep = by_name.get(req)
+            if req in skipped or dep is None or not dep.is_available:
+                return req
+        return None
+
+    # A tool that needs a skipped or missing companion cannot run either, and
+    # dropping it can block another tool in turn.
+    changed = True
+    while changed:
+        changed = False
+        for name, matched in matches.items():
+            if name in unavailable:
+                continue
+            runnable = [t for t in matched if t.is_available and not blocked_by(t)]
+            if runnable:
+                continue
+            tool = next(t for t in matched if t.is_available)
+            unavailable[name] = (
+                f"Tool '{tool.name}' requires '{blocked_by(tool)}', "
+                "which is not available."
+            )
+            skipped.update(t.name for t in matched)
+            changed = True
+    return unavailable
 
 
 def get_toolchain(

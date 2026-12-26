@@ -30,7 +30,7 @@ from gptme.tools.shell import ShellSession
 )
 def test_pipeline_matches_bash(command: str) -> None:
     with tempfile.TemporaryDirectory() as directory:
-        Path(directory, "input.txt").write_text("explicit input\n")
+        Path(directory, "input.txt").write_text("explicit input\n", encoding="utf-8")
         expected = subprocess.run(
             ["bash", "--noprofile", "--norc", "-c", command],
             input="",

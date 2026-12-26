@@ -1,5 +1,6 @@
 """Cleanup must not discard owned histories or pending user work."""
 
+import errno
 import json
 import os
 import subprocess
@@ -340,6 +341,35 @@ def test_cleanup_wins_queue_publication_race(
     assert deleted == [True]
     assert len(errors) == 1 and isinstance(errors[0], FileNotFoundError)
     assert not directory.exists()
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+def test_one_failed_deletion_does_not_stop_the_rest(
+    histories: Path, json_output: bool
+) -> None:
+    from gptme.logmanager.cleanup import remove_conversation_dir
+
+    stuck = make_history(histories, "stuck")
+    others = [make_history(histories, "a"), make_history(histories, "z")]
+
+    def remove(logdir: Path) -> None:
+        if logdir.name == "stuck":
+            raise OSError(errno.EBUSY, "Device or resource busy")
+        remove_conversation_dir(logdir)
+
+    args = ["--include-test", "--delete", *(["--json"] if json_output else [])]
+    with patch("gptme.logmanager.cleanup.remove_conversation_dir", side_effect=remove):
+        result = CliRunner().invoke(chats_clean, args)
+    assert result.exit_code == 0, result.output
+    assert "could not delete stuck" in result.output
+    assert stuck.exists()
+    assert not any(other.exists() for other in others)
+
+
+def test_listed_chat_with_dots_in_its_name_is_deleted(histories: Path) -> None:
+    dotted = make_history(histories, "draft..notes")
+    assert clean("--delete")["deleted"] == 1
+    assert not dotted.exists()
 
 
 def test_deletion_permission_failure_is_observable(histories: Path) -> None:

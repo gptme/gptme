@@ -200,6 +200,13 @@ absolute so resume does not depend on the later cwd. An exact list, ``none``,
 or a named preset is a frozen boundary. ``/tools load`` replaces a stored
 selector with the resolved names.
 
+In ``gptme-server``, ``TOOL_ALLOWLIST`` sets the tools a new conversation starts
+with (from the environment or your user config, not a project's), and a client can
+still pick others. A value that cannot be parsed, or names an unknown tool, stops
+the server at startup with an error, not a fallback to the defaults. If you edit
+the value while the server runs, a new conversation takes the tools it names and
+leaves out one it does not know.
+
 Glob patterns (``*``, ``?``, ``[...]``) are also supported, matched against tool
 names with :func:`fnmatch.fnmatchcase`.
 

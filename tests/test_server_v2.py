@@ -4453,6 +4453,22 @@ def test_v2_conversation_post_rejected_during_generation(client: FlaskClient):
     assert all(msg["content"] != "This should wait" for msg in conversation["log"])
 
 
+@pytest.mark.parametrize(
+    ("command", "awaiting_reply"),
+    [("/skills list", False), ("/shell echo marker", True)],
+)
+def test_v2_command_says_whether_a_reply_is_awaited(
+    v2_conv, client: FlaskClient, command: str, awaiting_reply: bool
+):
+    """Clients skip /step when a command left nothing for the model to answer."""
+    response = client.post(
+        f"/api/v2/conversations/{v2_conv['conversation_id']}",
+        json={"role": "user", "content": command},
+    )
+    assert response.status_code == 200, response.get_json()
+    assert response.get_json()["awaiting_reply"] is awaiting_reply
+
+
 def test_v2_conversation_command_releases_lock_while_reserved(client: FlaskClient):
     """Slow commands reserve the conversation without retaining its lock."""
     from gptme.server.session_models import SessionManager
@@ -8163,7 +8179,7 @@ def test_v2_create_conversation_model_tool_format(
         unittest.mock.patch("gptme.server.session_step._start_step_thread"),
         unittest.mock.patch(
             "gptme.server.session_step._stream",
-            return_value=iter(['@shell(call_1): {"command": "echo hi"}']),
+            return_value=iter(['@shell(call_1): {"command": "touch hi"}']),
         ) as stream,
     ):
         step(
@@ -9144,6 +9160,78 @@ def test_v2_conversation_config_patch_rejected_restore_creates_no_workspace(
     assert not workspace.exists()
 
 
+@pytest.mark.parametrize("content", ["hello", "/help"])
+def test_v2_message_sent_again_is_saved_once(client: FlaskClient, content: str):
+    """A client whose answer got lost sends the message again with its id."""
+    from gptme.server.api_v2_sessions import SessionManager
+
+    conv_id = create_conversation(client)["conversation_id"]
+
+    def post(client_id: str) -> list[str]:
+        """Send it, and return the ids of the messages this added."""
+        with unittest.mock.patch.object(SessionManager, "add_event") as add_event:
+            response = client.post(
+                f"/api/v2/conversations/{conv_id}",
+                json={"role": "user", "content": content, "client_id": client_id},
+            )
+        assert response.status_code == 200
+        events = [call.args[1] for call in add_event.call_args_list]
+        return [e["client_id"] for e in events if "client_id" in e]
+
+    assert post("a") == ["a"]
+    assert post("a") == []
+    assert post("b") == ["b"]  # the same words, but another message
+
+
+def test_v2_message_sent_again_after_it_was_deleted_is_saved_again(
+    client: FlaskClient,
+):
+    """Another window removed the message before the sender's Retry came."""
+    conv_id = create_conversation(client)["conversation_id"]
+
+    def count() -> int:
+        log = client.get(f"/api/v2/conversations/{conv_id}").get_json()["log"]
+        return len([m for m in log if m["content"] == "hello"])
+
+    body = {"role": "user", "content": "hello", "client_id": "lost-answer"}
+    assert client.post(f"/api/v2/conversations/{conv_id}", json=body).status_code == 200
+    log = client.get(f"/api/v2/conversations/{conv_id}").get_json()["log"]
+    index = max(i for i, m in enumerate(log) if m["content"] == "hello")
+    assert (
+        client.delete(f"/api/v2/conversations/{conv_id}/messages/{index}").status_code
+        == 200
+    )
+    assert count() == 0
+
+    assert client.post(f"/api/v2/conversations/{conv_id}", json=body).status_code == 200
+    assert count() == 1
+
+
+@pytest.mark.parametrize("content", ["hello", "/help"])
+@pytest.mark.parametrize(
+    ("sent", "echoed"), [("abc-1", "abc-1"), (None, None), (7, None), ("x" * 101, None)]
+)
+def test_v2_message_added_echoes_the_client_id(
+    client: FlaskClient, content, sent, echoed
+):
+    """How a client recognizes its own message when the POST's answer gets lost."""
+    from gptme.server.api_v2_sessions import SessionManager
+
+    conv_id = create_conversation(client)["conversation_id"]
+    with unittest.mock.patch.object(SessionManager, "add_event") as add_event:
+        response = client.post(
+            f"/api/v2/conversations/{conv_id}",
+            json={"role": "user", "content": content, "client_id": sent},
+        )
+    assert response.status_code == 200
+    events = [call.args[1] for call in add_event.call_args_list]
+    own = [e for e in events if e["type"] == "message_added"]
+    assert [e.get("client_id") for e in own if e["message"]["role"] == "user"] == [
+        echoed
+    ]
+    assert not any("client_id" in e for e in own if e["message"]["role"] != "user")
+
+
 def test_v2_conversation_step_config_changed_event_redacts_mcp_secrets(
     client: FlaskClient, mcp_empty_user_config
 ):
@@ -9253,15 +9341,55 @@ def test_auto_name_config_changed_event_redacts_mcp_secrets(
         ),
         unittest.mock.patch.object(session_step.SessionManager, "add_event") as add,
     ):
-        session_step._try_auto_name_and_notify(
-            config, [], "openai/gpt-4o", conversation_id
-        )
+        session_step._auto_name_and_notify(config, [], "openai/gpt-4o", conversation_id)
     [(_, event), _kwargs] = add.call_args
     assert event["type"] == "config_changed"
     _assert_conv_mcp_redacted(event["config"])
     # The live config object itself keeps the real secrets.
     assert config.mcp is not None
     assert config.mcp.servers[0].env["SEARCH_API_KEY"] == "sk-real"
+
+
+def test_title_that_arrives_during_a_settings_change_keeps_both(client: FlaskClient):
+    """The title is saved in the background, while a PATCH may hold an older copy."""
+    import threading
+
+    from gptme.dirs import get_logs_dir
+    from gptme.message import Message
+    from gptme.server import session_step
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    logdir = get_logs_dir() / conversation_id
+    config = ChatConfig.from_logdir(logdir)
+    config.name = None
+    config.save()
+    title_ready = threading.Event()
+
+    def title(*args, **kwargs):
+        title_ready.set()
+        return "A title"
+
+    messages = [Message("user", "hi"), Message("assistant", "hello")]
+    naming = threading.Thread(
+        target=session_step._auto_name_and_notify,
+        args=(config, messages, "openai/gpt-4o", conversation_id),
+    )
+    with unittest.mock.patch(
+        "gptme.util.auto_naming.auto_generate_display_name", side_effect=title
+    ):
+        # What a PATCH does: read, change and save under this lock.
+        with session_step.SessionManager.conversation_lock(conversation_id):
+            changed = ChatConfig.from_logdir(logdir)
+            naming.start()
+            assert title_ready.wait(timeout=5)
+            naming.join(timeout=0.5)
+            changed.stream = not changed.stream
+            changed.save()
+        naming.join(timeout=5)
+
+    saved = ChatConfig.from_logdir(logdir)
+    assert saved.name == "A title"
+    assert saved.stream == changed.stream
 
 
 def test_v2_conversation_config_patch_rejects_redacted_secret_without_saved_value(
@@ -9509,3 +9637,20 @@ def test_v2_create_conversation_does_not_share_loaded_agent_files_set(
         assert leftover == {"/conversation-a/AGENTS.md"}
     finally:
         _loaded_agent_files_var.reset(token)
+
+
+def test_v2_command_work_is_awaited_without_an_earlier_user_message(
+    v2_conv, client: FlaskClient
+):
+    """/pre-commit removes its own line, which may be the only user message."""
+    with unittest.mock.patch(
+        "gptme.tools.precommit.run_precommit_checks",
+        return_value=(False, "ruff failed"),
+    ):
+        response = client.post(
+            f"/api/v2/conversations/{v2_conv['conversation_id']}",
+            json={"role": "user", "content": "/pre-commit"},
+        )
+    assert response.status_code == 200, response.get_json()
+    assert response.get_json()["responses"] == 1
+    assert response.get_json()["awaiting_reply"] is True

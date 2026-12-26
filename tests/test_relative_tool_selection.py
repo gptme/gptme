@@ -144,12 +144,16 @@ def test_minus_watch_persists_and_picks_up_new_default(tmp_path):
 
 
 @pytest.mark.parametrize("saved", ["+resume_unknown_tool", "resume_unknown_tool"])
-def test_saved_unknown_tool_is_not_silently_dropped(tmp_path, saved):
+def test_saved_unknown_tool_is_skipped_with_a_warning(tmp_path, saved, caplog):
+    """A saved tool that cannot be found here is skipped, plain or after a ``+``."""
     ChatConfig(_logdir=tmp_path / "logs", tools=[saved]).save()
-    with pytest.raises(ValueError, match="Tool 'resume_unknown_tool'"):
-        resumed = _setup(tmp_path, None, True)
-        assert resumed.chat
-        init_tools(resumed.chat.tools, interactive=True)
+    resumed = _setup(tmp_path, None, True)
+    assert resumed.chat
+    loaded = [t.name for t in init_tools(resumed.chat.tools, interactive=True)]
+    assert "resume_unknown_tool" not in loaded
+    assert "'resume_unknown_tool' is not known here" in caplog.text
+    # The saved choice stays on disk, so the tool returns where it exists.
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == [saved]
 
 
 @pytest.mark.parametrize("selection", ["+typo_tool", "+./missing.py"])

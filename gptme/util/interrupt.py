@@ -5,6 +5,8 @@ Sets up a KeyboardInterrupt handler to handle Ctrl-C during the chat loop.
 import os
 import threading
 import time
+from collections.abc import Generator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import SupportsIndex
 
@@ -57,6 +59,17 @@ def clear_interruptible():
     _interruptible_var.set(False)
 
 
+@contextmanager
+def interruptible() -> Generator[None, None, None]:
+    """Let Ctrl-C raise KeyboardInterrupt in this block, then restore the flag."""
+    before = _interruptible_var.get()
+    _interruptible_var.set(True)
+    try:
+        yield
+    finally:
+        _interruptible_var.set(before)
+
+
 # --- Interrupting a tool on another thread -----------------------------------
 #
 # Tools run on whatever thread runs the chat loop. In the TUI that is a worker
@@ -67,10 +80,14 @@ def clear_interruptible():
 # started unblocks a subprocess wait; interruptible_sleep() covers time.sleep.
 
 
+_raised_in: set[int] = set()  # threads that clear_pending() has something to do for
+
+
 def raise_in_thread(thread_id: int, exc: type[BaseException]) -> bool:
     """Raise ``exc`` in another thread at its next bytecode."""
     import ctypes
 
+    _raised_in.add(thread_id)
     return (
         ctypes.pythonapi.PyThreadState_SetAsyncExc(
             ctypes.c_ulong(thread_id), ctypes.py_object(exc)
@@ -80,9 +97,16 @@ def raise_in_thread(thread_id: int, exc: type[BaseException]) -> bool:
 
 
 def clear_pending(thread_id: int) -> None:
-    """Drop an exception raised with raise_in_thread() that hasn't landed yet."""
+    """Drop an exception raised with raise_in_thread() that hasn't landed yet.
+
+    Does nothing when none was raised: on Python 3.11, clearing an empty slot
+    makes the thread spin forever under a profiler or tracer (``--profile``).
+    """
+    if thread_id not in _raised_in:
+        return
     import ctypes
 
+    _raised_in.discard(thread_id)
     ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(thread_id), None)
 
 
@@ -162,6 +186,52 @@ def kill_processes(pids: set[int]) -> None:
                 pass
         if sig == signal.SIGTERM and targets:
             time.sleep(0.2)
+
+
+class ToolInterrupt:
+    """Lets another thread stop the tool that this thread is running.
+
+    The worker calls start() before a tool and end() after it. interrupt()
+    does nothing outside that window, so it never lands in other code.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._thread_id: int | None = None
+        self._processes: set[int] = set()
+
+    def start(self) -> None:
+        self._processes = start_tracking()
+        with self._lock:
+            self._thread_id = threading.get_ident()
+
+    def end(self) -> None:
+        # Set once this call has closed the window, so a retry after an
+        # interrupt that landed below still stops the tracking.
+        closed = False
+        while True:
+            # The interrupt can still land here, or be pending.
+            try:
+                with self._lock:
+                    if self._thread_id is not None:
+                        closed = True
+                        self._thread_id = None
+                    elif not closed:
+                        return
+                    clear_pending(threading.get_ident())
+                break
+            except KeyboardInterrupt:
+                continue
+        stop_tracking(self._processes)
+
+    def interrupt(self) -> None:
+        with self._lock:
+            if self._thread_id is None:
+                return
+            raise_in_thread(self._thread_id, KeyboardInterrupt)
+            processes = set(self._processes)
+        # Unblocks a tool that waits for a process. Takes a moment, so not here.
+        threading.Thread(target=kill_processes, args=(processes,), daemon=True).start()
 
 
 _real_sleep = time.sleep

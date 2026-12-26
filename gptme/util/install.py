@@ -57,7 +57,9 @@ def _uvx_package(*extras: str) -> str:
 def _uv_tool_requirements() -> list[dict[str, Any]]:
     """What gptme was installed with, from the receipt that `uv tool` keeps."""
     try:
-        receipt = tomllib.loads((Path(sys.prefix) / "uv-receipt.toml").read_text())
+        receipt = tomllib.loads(
+            (Path(sys.prefix) / "uv-receipt.toml").read_text(encoding="utf-8")
+        )
         requirements = receipt["tool"]["requirements"]
         return [r for r in requirements if isinstance(r["name"], str)]
     except (OSError, ValueError, KeyError, TypeError):
@@ -218,6 +220,11 @@ def get_browser_install_command(browser: str = "chromium-headless-shell") -> str
     on the PATH, and every version of it needs its own build of the browser.
     """
     return _shell_join([sys.executable, "-m", "playwright", "install", browser])
+
+
+def get_browser_deps_command(browser: str = "chromium-headless-shell") -> str:
+    """The command that installs a browser's system libraries (Debian and Ubuntu)."""
+    return _shell_join([sys.executable, "-m", "playwright", "install-deps", browser])
 
 
 def get_browser_setup_commands(browser: str = "chromium-headless-shell") -> str:

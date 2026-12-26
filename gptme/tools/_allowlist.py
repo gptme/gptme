@@ -108,7 +108,7 @@ def parse_tool_specs(specs: Iterable[str]) -> str | None:
 
     Raises:
         ValueError: on ``none`` combined with other tools, mixed ``+``/``-``
-            syntax, or bare names mixed with ``-`` exclusions.
+            syntax, bare names mixed with ``-`` exclusions, or an excluded preset.
     """
     tools_list = [t.strip() for spec in specs for t in spec.split(",") if t.strip()]
 
@@ -147,9 +147,20 @@ def parse_tool_specs(specs: Iterable[str]) -> str | None:
                 "Prefix all tools with '-' to exclude them."
             )
         excluded_tools = [t for t in (t.removeprefix("-") for t in tools_list) if t]
+        reject_excluded_presets(excluded_tools)
         return "-" + ",".join(excluded_tools) if excluded_tools else None
 
     return ",".join(tools_list) if tools_list else None
+
+
+def reject_excluded_presets(excluded: list[str]) -> None:
+    """Refuse ``-read-only``: a preset is no default tool, so it would remove nothing."""
+    if presets := [t for t in excluded if t in TOOL_PRESETS]:
+        raise ValueError(
+            f"Cannot exclude preset name '{presets[0]}' with '-' syntax. "
+            f"Presets select an exclusive tool boundary — use "
+            f"'{presets[0]}' without the '-' to select one."
+        )
 
 
 def expand_tool_allowlist_presets(allowlist: list[str] | None) -> list[str] | None:

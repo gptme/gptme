@@ -260,6 +260,7 @@ def cmd_tools(ctx: CommandContext):
         relative_tool_selector,
         resolve_tool_allowlist_spec,
         tool_matches_allowlist,
+        unavailable_tools,
     )
     from ..tools.base import get_tool_format  # fmt: skip
     from ..util.tool_format import (  # fmt: skip
@@ -315,6 +316,16 @@ def cmd_tools(ctx: CommandContext):
             # concrete list replaces ``None``, or a later non-interactive resume
             # treats the automatic tool as explicitly chosen.
             chat_config.implicit_watch = "watch" in resolved_names
+        # Keep saved tools that cannot run here, so they return where they can.
+        kept = unavailable_tools(
+            tuple(
+                chosen_name
+                for saved in chat_config._saved_tools
+                for chosen_name in (
+                    saved[1:].split(",") if saved.startswith("+") else [saved]
+                )
+            )
+        )
         persisted_tools = list(
             dict.fromkeys(
                 str(tool.source_path) if tool.source_path else tool.name
@@ -325,6 +336,7 @@ def cmd_tools(ctx: CommandContext):
                 or tool_matches_allowlist(tool.name, chosen, tool.hints)
             )
         )
+        persisted_tools = list(dict.fromkeys([*persisted_tools, *kept]))
         chat_config.tools = persisted_tools
         # A load is an explicit replacement: freeze the resolved names so a
         # stored ``+x``/``-x`` selector cannot reappear on CLI resume.

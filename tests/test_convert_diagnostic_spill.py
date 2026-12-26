@@ -97,7 +97,7 @@ def test_libreoffice_failure_exposes_diagnostic_in_summary(
     with (
         patch(
             "gptme.tools.convert.get_availability",
-            return_value=SimpleNamespace(python_docx=False, libreoffice=True),
+            return_value=SimpleNamespace(libreoffice=True),
         ),
         patch(
             "gptme.tools.convert.subprocess.run",
@@ -139,7 +139,7 @@ def test_libreoffice_zero_exit_without_output(
     with (
         patch(
             "gptme.tools.convert.get_availability",
-            return_value=SimpleNamespace(python_docx=False, libreoffice=True),
+            return_value=SimpleNamespace(libreoffice=True),
         ),
         patch(
             "gptme.tools.convert.subprocess.run",
