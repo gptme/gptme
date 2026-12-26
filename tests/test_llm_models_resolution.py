@@ -27,7 +27,7 @@ from gptme.llm.models.resolution import (
     log_warn_once,
     set_default_model,
 )
-from gptme.llm.models.types import MODEL_ALIASES, PROVIDER_ALIASES
+from gptme.llm.models.types import MODEL_ALIASES, PROVIDER_ALIASES, Provider
 
 # ── Fixtures ─────────────────────────────────────────────────────────────
 
@@ -219,7 +219,7 @@ class TestAliasResolution:
         """OpenAI retired GPT-5.5 and older for ChatGPT logins, not for API keys."""
         from gptme.llm.models import MODELS, get_recommended_model
 
-        provider = "openai-subscription"
+        provider: Provider = "openai-subscription"
         offered = {n for n, m in MODELS[provider].items() if not m.get("deprecated")}
         assert get_recommended_model(provider) in offered
         assert "gpt-6-luna" in offered
