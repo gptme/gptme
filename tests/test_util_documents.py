@@ -981,7 +981,7 @@ def test_convert_pdf_stopped_early_finishes_with_pdftotext(tmp_path, monkeypatch
     monkeypatch.setattr(convert, "get_availability", lambda: avail)
 
     def fake_run(cmd, **kwargs):
-        Path(cmd[-1]).write_text("ALL THREE PAGES")
+        Path(cmd[-1]).write_text("ALL THREE PAGES", encoding="utf-8")
         return MagicMock(returncode=0, stderr=b"")
 
     monkeypatch.setattr(convert.subprocess, "run", fake_run)
