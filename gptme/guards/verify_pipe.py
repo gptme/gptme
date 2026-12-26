@@ -192,7 +192,8 @@ _CONTINUATION_RE = re.compile(r"^([^#\n]*(?<!\\))\\\n", re.MULTILINE)
 def _join_continuations(command: str) -> str:
     # In a quoted heredoc body a backslash is literal, so joining `msg \` with
     # the delimiter line would move the end of the body and hide live code.
-    if "<<" in command:
+    # In single quotes bash keeps the backslash and the newline: `'pipe\<nl>fail'`.
+    if "<<" in command or "'" in command:
         return command
     # Removed, not replaced by a space: `git com\` + `mit` is `git commit`.
     return _CONTINUATION_RE.sub(r"\1", command)
@@ -296,6 +297,9 @@ def _pipes_only_after_publishing(command: str) -> bool:
         return False
     # Message heredocs are gone by now; the body of any other may be code.
     if "`" in command or "<<" in command:
+        return False
+    # `(git push) | pytest`: a group on the left runs beside the check.
+    if re.search(r"\)[ \t]*\|(?!\|)", command) and re.search(r"(?<!\$)\(", command):
         return False
     # Inside `git commit -m "$(pytest | tail)"` the pipe runs first.
     if _may_be_nested(command[: pipe.start()]):

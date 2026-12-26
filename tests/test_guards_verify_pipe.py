@@ -503,6 +503,8 @@ def test_message_heredoc_does_not_make_a_harmless_pipe_unsupported(
         # Bash removes the backslash and the newline, so a word can be split.
         ("pytest -q | tail -1 && git com\\\nmit -m x", MASKED),
         ("pytest -q | tail -1 && gi\\\nt pu\\\nsh", MASKED),
+        # In single quotes the backslash and the newline stay: not `pipefail`.
+        ("set -o 'pipe\\\nfail'; pytest | cat && git push", MASKED),
         # A comment does not continue on the next line.
         ("git status # note \\\npytest | tail -1; git push", MASKED),
         # A backslash in a quoted heredoc body does not join the delimiter line.
@@ -605,6 +607,8 @@ def test_pipe_after_the_last_publication_is_allowed(command: str) -> None:
         "alias p='git push'; (pytest | tail -1); p",
         "bash -c 'git push' <(pytest | tail -1)",
         # Process substitution does not wait: the push can land after the check.
+        "(git push) | pytest -q",
+        "pytest | tail -1; (git push) | cat",
         ": <(sleep 1; git push); pytest -q | tail -1",
         "echo hi > >(sleep 2; git push); pytest -q | tail -1",
     ],
