@@ -2,32 +2,32 @@
 
 A server tells the user when a background job ends, but it knows its jobs only in
 memory. Each job of a server conversation therefore leaves a small file while it
-runs. A file from before this process started is a job that nobody reports any more.
+runs, locked by the server. The lock goes with the process, however that ends, so
+a file that nobody locks is a job that nobody reports any more.
 """
 
 import json
 import logging
 import threading
+from io import FileIO
 from pathlib import Path
 
 from ..util.output_storage import (
     TOOL_OUTPUTS_DIRNAME,
+    PrivateOutputFile,
     UnsafeOutputPathError,
-    _write_private_output,
+    open_private_output_file,
 )
 
 logger = logging.getLogger(__name__)
 
+_OUTPUT_TYPE = "shell-jobs"
 _PREFIX = "running-job-"
 _MAX_COMMAND = 500
 
 _lock = threading.Lock()
-# (logdir, job id) of the jobs that run in this process
-_markers: dict[tuple[Path, int], Path] = {}
-
-
-def _jobs_dir(logdir: Path) -> Path:
-    return logdir / TOOL_OUTPUTS_DIRNAME / "shell-jobs"
+# (logdir, job id) of the jobs that run in this process, with their locked files
+_markers: dict[tuple[Path, int], PrivateOutputFile] = {}
 
 
 def mark_running(logdir: Path | None, job_id: int, command: str, branch: str) -> None:
@@ -36,16 +36,24 @@ def mark_running(logdir: Path | None, job_id: int, command: str, branch: str) ->
         return
     if len(command) > _MAX_COMMAND:
         command = command[:_MAX_COMMAND] + " …"
+    from ..logmanager import LogManager
+
     data = json.dumps({"id": job_id, "command": command, "branch": branch}).encode()
     try:
-        path = _write_private_output(
-            logdir, _jobs_dir(logdir) / f"{_PREFIX}{job_id}.json", data
-        )
+        mark = open_private_output_file(logdir, _OUTPUT_TYPE, f"{_PREFIX}{job_id}.json")
+        try:
+            # Locked before it has content: another server never reads it as lost.
+            LogManager._platform_lock(FileIO(mark.fileno(), closefd=False))
+            mark.append(data)
+        except OSError:
+            mark.close()
+            _remove(mark.path)
+            raise
     except (OSError, UnsafeOutputPathError):
         logger.warning("Could not note that job #%s is running", job_id, exc_info=True)
         return
     with _lock:
-        _markers[logdir, job_id] = path
+        _markers[logdir, job_id] = mark
 
 
 def mark_ended(logdir: Path | None, job_id: int) -> None:
@@ -53,9 +61,10 @@ def mark_ended(logdir: Path | None, job_id: int) -> None:
     if logdir is None:
         return
     with _lock:
-        path = _markers.pop((logdir, job_id), None)
-    if path is not None:
-        _remove(path)
+        mark = _markers.pop((logdir, job_id), None)
+    if mark is not None:
+        mark.close()  # Windows does not remove an open file
+        _remove(mark.path)
 
 
 def _remove(path: Path) -> None:
@@ -66,15 +75,21 @@ def _remove(path: Path) -> None:
 
 
 def lost_jobs(logdir: Path) -> list[tuple[Path, dict]]:
-    """The jobs that ran in an earlier process and were never reported, by id."""
-    with _lock:
-        ours = set(_markers.values())
+    """The jobs whose server ended before it could report them, by id."""
+    from ..logmanager import LogManager
+
     jobs = []
-    for path in _jobs_dir(logdir).glob(f"{_PREFIX}*.json"):
-        if path in ours or path.is_symlink():
+    for path in (logdir / TOOL_OUTPUTS_DIRNAME / _OUTPUT_TYPE).glob(f"{_PREFIX}*.json"):
+        if path.is_symlink():
             continue
         try:
-            job = json.loads(path.read_bytes())
+            with path.open("rb", buffering=0) as file:
+                try:
+                    LogManager._platform_lock(file)
+                except OSError:
+                    continue  # its server, this one or another, still runs
+                LogManager._platform_unlock(file)
+                job = json.loads(file.read())
             jobs.append(
                 (
                     path,

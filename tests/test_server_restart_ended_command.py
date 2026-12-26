@@ -5,6 +5,8 @@ conversation ended on a command that seemed to run forever.
 """
 
 import json
+import subprocess
+import sys
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -173,6 +175,8 @@ def _notes(conversation_id: str) -> list[str]:
 def _new_process(conversation_id: str) -> None:
     _restart(conversation_id)
     session_step._opened_conversations.discard(conversation_id)
+    for mark in shell_job_marker._markers.values():
+        mark.close()
     shell_job_marker._markers.clear()
 
 
@@ -215,5 +219,34 @@ def test_a_job_that_ended_before_the_restart_is_not_named(client, job, ending):
 def test_an_unreadable_mark_does_not_break_the_stream(client, job):
     [mark] = shell_job_marker._markers.values()
     _new_process(job.conversation_id)
-    mark.write_text("[]")
+    mark.path.write_text("[]")
     assert _open(client, job.conversation_id)[-1]["type"] == "connected"
+
+
+def test_the_job_of_another_running_server_is_not_lost(client, job):
+    """Two servers can share a log folder; only the end of the owner loses a job."""
+    conversation_id = job.conversation_id
+    shell_background.reset_background_jobs(conversation_id, all_conversations=False)
+    code = (
+        "import sys, pathlib; from gptme.tools.shell_job_marker import mark_running; "
+        "mark_running(pathlib.Path(sys.argv[1]), 7, 'make', 'main'); "
+        "print('ready', flush=True); sys.stdin.read()"
+    )
+    with subprocess.Popen(
+        [sys.executable, "-c", code, str(job.log_dir)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as other:
+        try:
+            assert other.stdout is not None
+            assert "ready" in other.stdout.readline()
+            _new_process(conversation_id)
+            _open(client, conversation_id)
+            assert _notes(conversation_id) == []
+        finally:
+            other.kill()
+    _new_process(conversation_id)
+    _open(client, conversation_id)
+    [note] = _notes(conversation_id)
+    assert "job #7 was running: `make`" in note
