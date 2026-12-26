@@ -208,6 +208,9 @@ def test_init_tools_reads_the_setting_like_the_cli(
         ("+form", True, True, False),
         ("+form", False, False, True),
         ("-watch", True, False, False),
+        ("-complete", True, True, False),
+        ("-complete", False, False, False),
+        ("-shell, -complete", False, False, False),
     ],
 )
 def test_init_tools_matches_cli_for_relative_tool_allowlist(
