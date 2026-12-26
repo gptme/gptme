@@ -510,3 +510,17 @@ def test_a_lock_that_cannot_be_taken_stops_the_change(data_dir, monkeypatch):
     with pytest.raises(OSError, match="locked"):
         devices.remove_device(device_id)
     assert devices.get_devices_file().read_text() == before
+
+
+def test_a_code_that_expires_while_the_lock_is_awaited_is_refused(
+    data_dir, monkeypatch
+):
+    code, _ = devices.create_pairing_code()
+    clock = [devices.time.time()]
+    monkeypatch.setattr(devices.time, "time", lambda: clock[0])
+
+    def slow_lock(handle):
+        clock[0] += devices.PAIRING_CODE_TTL + 1  # another process held it
+
+    monkeypatch.setattr(devices, "_acquire", slow_lock)
+    assert devices.redeem_pairing_code(code) is None
