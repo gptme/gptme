@@ -1627,6 +1627,7 @@ def _spawn_subagent(
             process=None,
             execution_mode="thread",
             parent_tool_allowlist=parent_tool_allowlist,
+            parent_allow_hosts=parent_allow_hosts,
             workdir=workspace,
             base_workdir=base_workdir,
             isolated=bool(isolated),

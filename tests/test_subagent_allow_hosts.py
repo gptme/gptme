@@ -7,6 +7,7 @@ parent restriction, so ``_validate_url_scheme`` allowed excluded hosts.
 """
 
 import threading
+from contextvars import copy_context
 from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
@@ -20,7 +21,8 @@ from gptme.tools._url_safety import (
     _validate_url_scheme,
     set_session_allow_hosts,
 )
-from gptme.tools.subagent import _subagents, execution, subagent
+from gptme.tools.subagent import _subagents, api, execution, subagent
+from gptme.tools.subagent.types import Subagent
 
 BLOCKED_URL = "https://evil.example.test/"
 ALLOWED_URL = "https://github.com/gptme/gptme"
@@ -415,3 +417,48 @@ def test_run_subagent_subprocess_forwards_empty_allowlist(tmp_path, monkeypatch)
     command = popen.call_args.args[0]
     flags = [a for a in command if a.startswith("--allow-hosts")]
     assert flags == ["--allow-hosts="]
+
+
+@pytest.mark.parametrize("planner", [False, True], ids=["direct", "planner"])
+def test_continued_thread_subagent_keeps_parent_allow_hosts(
+    tmp_path, monkeypatch, planner
+):
+    """Continuing from an unrestricted session must not lift the restriction."""
+    launched: list[Any] = []
+    monkeypatch.setattr(
+        execution,
+        "_create_subagent_thread",
+        lambda *a, **kw: launched.append(kw["parent_allow_hosts"]),
+    )
+    monkeypatch.setattr(
+        import_module("gptme.cli.main"), "get_logdir", lambda name: tmp_path / name
+    )
+    monkeypatch.setattr(api, "get_session_allowlist", lambda: None)
+    monkeypatch.setattr(execution, "get_session_allowlist", lambda: None)
+    monkeypatch.setattr(Subagent, "continuation_blocker", lambda *a, **kw: None)
+    before = len(_subagents)
+
+    def start() -> None:
+        set_session_allow_hosts(["github.com"])
+        if planner:
+            subtasks: list[Any] = [{"id": "e", "description": "look it up"}]
+            subagent("hosts-kept", "plan", mode="planner", subtasks=subtasks)
+        else:
+            subagent("hosts-kept", "look it up")
+
+    def continue_unrestricted() -> None:
+        set_session_allow_hosts(None)
+        api.subagent_continue(child.agent_id, "go on")
+
+    try:
+        copy_context().run(start)
+        _wait_for_new_subagents(before)
+        child = _subagents[-1]
+        assert child.execution_mode == "thread"
+        assert child.parent_allow_hosts == ["github.com"]
+
+        copy_context().run(continue_unrestricted)
+        _wait_for_new_subagents(before)
+        assert launched == [["github.com"], ["github.com"]]
+    finally:
+        del _subagents[before:]

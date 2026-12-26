@@ -2439,6 +2439,7 @@ def _run_planner(
                 logdir,
                 model,
                 parent_tool_allowlist=parent_tool_allowlist,
+                parent_allow_hosts=parent_allow_hosts,
                 context_mode=context_mode,
                 context_include=context_include,
                 profile=resolved_profile,
