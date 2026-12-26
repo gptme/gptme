@@ -973,15 +973,13 @@ def _has_sensitive_args(cmd: str, cwd: Path | None = None) -> bool:
             if (value := _attached_option_value(name, token)) is not None:
                 candidates.append((value, False))
         skip_name_rule = _only_reports_names(name, args)
-        # A bare ``*`` can match any visible name, so look at what it matches.
-        # Only in the start directory, and not beside a redirection or heredoc:
-        # ``reads_secret``, which looks into subdirectories for ``grep -r KEY *``,
-        # does not see the words after one.
+        # A bare ``*`` can match any visible name, so look at what it matches
+        # in the start directory; ``reads_secret`` checks subdirectories for
+        # recursive readers like ``grep -r KEY *``.
         star_is_harmless = False
         if (
             not skip_name_rule
             and len(cwds) == 1
-            and "<" not in cmd
             and any(token and not token.strip("*") for token in args)
         ):
             if star_reaches_secret is None:
