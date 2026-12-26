@@ -187,15 +187,19 @@ export function buildStepRoles(
     // A request error that ends the turn is its outcome, not a step: leave it out of
     // the group, or a reloaded job that failed looks like one that finished. An error
     // right after the prompt has no work before it; the prompt shows that one itself.
-    // Results of fenced tool calls carry no call_id, so the messages answering the last
-    // reply's calls are never taken for a request error.
+    // The server marks each tool result (call_id or metadata.tool_call), so an unmarked error
+    // is the request's. In older conversations fenced calls' results are unmarked: there the
+    // messages answering the last reply's calls are never taken for a request error.
     const lastReply = visibleIndices.map((idx) => messages[idx].role).lastIndexOf('assistant');
     if (lastReply >= 0) {
       const replyIdx = visibleIndices[lastReply];
-      const calls = extractToolSteps(
-        messages[replyIdx].content,
-        followingToolCallIds(messages, replyIdx + 1)
-      ).length;
+      const marked = visibleIndices.some(
+        (idx) => messages[idx].call_id || messages[idx].metadata?.tool_call != null
+      );
+      const calls = marked
+        ? 0
+        : extractToolSteps(messages[replyIdx].content, followingToolCallIds(messages, replyIdx + 1))
+            .length;
       const keep = lastReply + 1 + calls;
       while (
         visibleIndices.length > keep &&

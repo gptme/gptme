@@ -634,6 +634,22 @@ describe('a request error that ends the turn', () => {
     expect(refused.has(4)).toBe(false);
   });
 
+  it('is not hidden by a call without a result or a hook message, once results say whose they are', () => {
+    const fenced = msg('assistant', '```shell\nmake\n```\n```shell\nmake test\n```');
+    const stamped = (content: string): Message => ({
+      ...msg('system', content),
+      metadata: { tool_call: 0 },
+    });
+    // Two calls, but the first one failed and the second never ran.
+    const stopped = build([msg('user', 'go'), fenced, stamped('Error: exit 2'), refusal]);
+    expect(stopped.get(2)).toMatchObject({ type: 'tool-result', groupId: 1 });
+    expect(stopped.has(3)).toBe(false);
+
+    const hook = msg('system', '# Relevant Lessons');
+    const roles = build([msg('user', 'go'), fenced, hook, stamped('Error: exit 2')]);
+    expect(roles.has(3)).toBe(true);
+  });
+
   it('leaves an error right after the prompt to the prompt', () => {
     const roles = build([msg('user', 'go'), refusal]);
     expect(roles.get(1)).toMatchObject({ type: 'group-start', count: 1 });
