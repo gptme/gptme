@@ -1979,9 +1979,14 @@ is_complete() to check status, and get_completed() for partial results.</p>
 <p>For subprocess-mode subagents, writes a cancel op to <code class="docutils literal notranslate"><span class="pre">logdir/control.jsonl</span></code>
 so the agent’s cooperative checkpoint can exit cleanly before SIGTERM arrives,
 then sends SIGTERM (and SIGKILL after 5s) as escalation.</p>
-<p>For thread-mode subagents, writes the cancel op and marks the result cache so
-callers don’t block.  The thread stops at its next STEP_PRE checkpoint and
-releases its concurrency slot.</p>
+<p>For thread-mode subagents, writes the cancel op and marks the result cache.
+A non-streaming read on that worker’s private HTTP client is aborted once
+its socket is registered, so a call blocked before response headers can
+raise and the worker can exit. The shared provider client is not closed
+and the thread is not killed. A call that has not reached the provider
+stops at the cancel flag or its next STEP_PRE checkpoint. A user-supplied
+transport is not replaced, and a connect that has not exposed a socket yet
+is not aborted.</p>
 <p>ACP-mode subagents keep today’s cache-mark-only behavior (no control file).</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
