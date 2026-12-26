@@ -3032,6 +3032,19 @@ class TestSharedSecretCheck:
         (project / "readme").symlink_to(project / ".env")
         assert not is_allowlisted("cat *", cwd=project)
 
+    def test_bare_star_asks_beside_a_file_named_like_an_option(self, project: Path):
+        (project / "-r").touch()
+        assert not is_allowlisted("grep KEY *", cwd=project)
+
+    def test_bare_star_asks_when_the_directory_is_gone(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        def gone() -> str:
+            raise FileNotFoundError
+
+        monkeypatch.setattr("os.getcwd", gone)
+        assert not is_allowlisted("cat *")
+
     @pytest.mark.parametrize(
         "cmd",
         [

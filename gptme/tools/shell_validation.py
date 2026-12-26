@@ -852,20 +852,29 @@ def _mark_parameters(cmd: str) -> str:
     return "".join(out)
 
 
-def _lists_visible_secret(cwd: Path | None) -> bool:
-    """Whether a bare ``*`` in ``cwd`` matches a secret file or a link to one."""
-    from ..guards.secret_path import _is_secret_target  # local: avoids a cycle
+def _star_may_reach_secret(cwd: Path | None) -> bool:
+    """Whether a bare ``*`` in ``cwd`` matches a secret file or a link to one.
 
-    base = os.path.abspath(cwd or ".")
+    A file named like an option (``-r``) counts too: the shell passes it on as one.
+    """
+    from ..guards.secret_path import (  # local: avoids a cycle
+        _credential_files_scoped,
+        _is_secret_target,
+    )
+
+    @_credential_files_scoped
+    def scan() -> bool:
+        base = os.path.abspath(cwd or ".")
+        return any(
+            name.startswith("-") or _is_secret_target(os.path.join(base, name), base)
+            for name in os.listdir(base)
+            if not name.startswith(".")
+        )
+
     try:
-        names = os.listdir(base)
+        return scan()
     except OSError:
         return True
-    return any(
-        _is_secret_target(os.path.join(base, name), base)
-        for name in names
-        if not name.startswith(".")
-    )
 
 
 def _has_sensitive_args(cmd: str, cwd: Path | None = None) -> bool:
@@ -918,6 +927,7 @@ def _has_sensitive_args(cmd: str, cwd: Path | None = None) -> bool:
     # subshell, pipeline or failed ``cd`` leaves the old directory in effect,
     # so checking all of them never under-approximates.
     cwds: list[Path | None] = [cwd]
+    star_reaches_secret: bool | None = None  # listed at most once per command
     for index, (segment, targets, quoted) in enumerate(segments):
         if any(
             _UNKNOWN_VALUE in target or _token_is_sensitive(target, base)
@@ -967,12 +977,16 @@ def _has_sensitive_args(cmd: str, cwd: Path | None = None) -> bool:
         # Only in the start directory, and not beside a redirection or heredoc:
         # ``reads_secret``, which looks into subdirectories for ``grep -r KEY *``,
         # does not see the words after one.
-        star_is_harmless = (
-            any(token and not token.strip("*") for token in args)
+        star_is_harmless = False
+        if (
+            not skip_name_rule
             and len(cwds) == 1
             and "<" not in cmd
-            and not _lists_visible_secret(cwd)
-        )
+            and any(token and not token.strip("*") for token in args)
+        ):
+            if star_reaches_secret is None:
+                star_reaches_secret = _star_may_reach_secret(cwd)
+            star_is_harmless = not star_reaches_secret
         for token, is_pattern in candidates:
             if any(
                 _token_is_sensitive(
