@@ -2478,11 +2478,18 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
     # on_mount decides who gets the keyboard: the answer or an unsent message
     AUTO_FOCUS = ""
 
-    def __init__(self, request: ElicitationRequest, follow_up: bool = False) -> None:
+    def __init__(
+        self,
+        request: ElicitationRequest,
+        follow_up: bool = False,
+        secret_form: bool = False,
+    ) -> None:
         super().__init__()
         self.request = request
         self.follow_up = follow_up
-        if request.type == "secret":
+        # A login typed in one go starts at the user name, before the password.
+        self.hold_message = secret_form or request.type == "secret"
+        if self.hold_message:
             self.DRAFT_HELP = (
                 "[esc] answer   (you are writing: keys go to your message, "
                 "[enter] doesn't send it now)"
@@ -2572,6 +2579,11 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
         for widget in self.query(
             "#elicit-preview, #elicit-choice, #elicit-multi, #elicit-input"
         ):
+            if isinstance(widget, Input):
+                # Select now: the focus arrives later, and selecting then would
+                # let the next key replace what was typed in between.
+                widget.select_on_focus = False
+                widget.select_all()
             widget.focus()
 
     async def on_paste(self, event: events.Paste) -> None:
@@ -2580,6 +2592,13 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
         In the message, a pasted key would be readable, saved in the input
         history and sent to the model.
         """
+        if self.answering:
+            for answer in self.query("#elicit-input").results(Input):
+                # pasted right after Esc, before the field had the focus
+                event.stop()
+                event.prevent_default()
+                answer._on_paste(event)
+            return
         if self.request.type != "secret" or self._sync_draft() is None:
             return  # DialogScreen.on_paste handles the rest
         event.stop()
@@ -2588,7 +2607,6 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
     def _paste_secret(self, event: events.Paste) -> None:
         self._start_answering()
         answer = self.query_one("#elicit-input", Input)
-        answer.select_on_focus = False  # the next key must not replace the paste
         answer.value = ""  # a paste replaces the default, as when it has the focus
         answer._on_paste(event)
 
@@ -2610,7 +2628,7 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
             self._paste_secret(events.Paste(self.app.clipboard))
             return
         if (
-            req.type == "secret"
+            self.hold_message
             and event.key == "enter"
             and self._sync_draft() is not None
         ):
@@ -2622,6 +2640,11 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
             return
         if await self._type_into_draft(event):
             return
+        if self.answering and event.is_printable:
+            for answer in self.query("#elicit-input").results(Input):
+                # typed right after Esc, before the field had the focus
+                await answer._on_key(event)
+                return
         if req.type == "confirmation":
             if event.key == "y":
                 self._answer_yes_no(True)
@@ -6088,11 +6111,12 @@ class GptmeApp(App):
         """ELICIT hook; called from the worker thread, blocks on the dialog."""
         if request.type == "form":
             asked = False
+            secret_form = any(f.type == "secret" for f in request.fields or [])
 
             def ask(question: ElicitationRequest) -> ElicitationResponse:
                 nonlocal asked
                 follow_up, asked = asked, True
-                return self._ask_elicit(question, follow_up)
+                return self._ask_elicit(question, follow_up, secret_form)
 
             return _cli_form(request, ask=ask, say=self._elicit_notice)
         return self._ask_elicit(request)
@@ -6102,7 +6126,10 @@ class GptmeApp(App):
             self.call_from_thread(self.notify, message, severity="warning")
 
     def _ask_elicit(
-        self, request: ElicitationRequest, follow_up: bool = False
+        self,
+        request: ElicitationRequest,
+        follow_up: bool = False,
+        secret_form: bool = False,
     ) -> ElicitationResponse:
         if request.type == "confirmation":
             try:
@@ -6131,7 +6158,7 @@ class GptmeApp(App):
                 result["r"] = r or ElicitationResponse.cancel()
                 done.set()
 
-            dialog = ElicitScreen(request, follow_up)
+            dialog = ElicitScreen(request, follow_up, secret_form)
             if self._child_view is not None:
                 self._pending_parent_confirm = (dialog, on_result)
             else:

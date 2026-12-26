@@ -4,6 +4,7 @@
 when the dialog opened just before the "a" of "also".
 """
 
+import asyncio
 from unittest.mock import Mock
 
 import pytest
@@ -451,10 +452,71 @@ async def test_next_dialog_has_to_be_read_first(app, kind):
         assert not app.auto_confirm
 
 
+@pytest.mark.asyncio
+async def test_login_typed_in_one_go_is_never_sent(app):
+    """The user name comes first; Enter there sent the message, then the password."""
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        app.generating = True  # submissions queue
+        composer = app.query_one("#input", ChatInput)
+        history = list(composer._history)
+        await pilot.press(*"check ")
+        form = ElicitationRequest(
+            type="form",
+            prompt="Login",
+            fields=[
+                FormField(name="user", prompt="User?"),
+                FormField(name="password", prompt="Password?", type="secret"),
+            ],
+        )
+        worker = asyncio.create_task(asyncio.to_thread(app._tui_elicit_hook, form))
+        while not isinstance(app.screen, ElicitScreen):
+            await pilot.pause(0.01)
+        await pilot.press(*"al", "enter", *"hunter2", "enter")
+        await pilot.pause()
+        assert app.prompt_queue == []
+        assert composer._history == history
+        assert composer.text == "check alhunter2"
+        app.screen.dismiss(ElicitationResponse.cancel())
+        assert (await worker).cancelled
+        app.generating = False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["text", "secret"])
+@pytest.mark.parametrize("burst", ["typed", "pasted", "pasted, then typed"])
+async def test_nothing_is_lost_right_after_esc(app, kind, burst):
+    """Keys that arrive before the field has the focus were dropped."""
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        await pilot.press(*"check ")
+        answered = Mock()
+        app.push_screen(
+            ElicitScreen(ElicitationRequest(type=kind, prompt="?", default="old")),
+            answered,
+        )
+        await pilot.pause()
+
+        def key(name):
+            app.post_message(events.Key(name, name if len(name) == 1 else None))
+
+        key("escape")
+        pasted = {"typed": "", "pasted": "hunter2"}.get(burst, "hunt")
+        if pasted:
+            app.post_message(events.Paste(pasted))
+        for char in "hunter2"[len(pasted) :]:
+            key(char)
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+        assert answered.call_args.args[0].value == "hunter2"
+        assert app.query_one("#input", ChatInput).text == "check "
+
+
 def test_only_later_questions_of_a_form_follow_up(app, monkeypatch):
     asked = []
 
-    def ask(request, follow_up=False):
+    def ask(request, follow_up=False, secret_form=False):
         asked.append((request.prompt, follow_up))
         return ElicitationResponse.text("x")
 
