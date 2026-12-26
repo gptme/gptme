@@ -1442,3 +1442,227 @@ def test_force_replaces_only_our_former_default_model(
     unit = next(out.glob("*.service")).read_text()
     assert f'"GPTME_AGENT_MODEL={expected or saved}"' in unit
     assert (f"Replaced model {saved!r}" in output) == (expected is not None)
+
+
+def test_force_preserves_existing_schedule_and_work_dir(tmp_path: Path) -> None:
+    """--force without --timer-schedule or --work-dir must preserve both."""
+    out_dir = tmp_path / "systemd"
+    custom_work = tmp_path / "mine"
+    runner = CliRunner()
+
+    result = runner.invoke(
+        cli,
+        [
+            "init",
+            "--name",
+            "testagent",
+            "--work-dir",
+            str(custom_work),
+            "--output-dir",
+            str(out_dir),
+            "--timer-schedule",
+            "hourly",
+            "--platform",
+            "linux",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+
+    # Re-run with --force, omitting --timer-schedule and --work-dir
+    result = runner.invoke(
+        cli,
+        [
+            "init",
+            "--name",
+            "testagent",
+            "--output-dir",
+            str(out_dir),
+            "--force",
+            "--platform",
+            "linux",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+
+    service_text = (out_dir / "testagent.service").read_text()
+    timer_text = (out_dir / "testagent.timer").read_text()
+    assert f"WorkingDirectory={custom_work.resolve()}" in service_text
+    assert "OnCalendar=*-*-* *:00:00" in timer_text
+
+
+def test_force_explicit_schedule_and_work_dir_override(tmp_path: Path) -> None:
+    """Explicit --timer-schedule and --work-dir with --force must override."""
+    out_dir = tmp_path / "systemd"
+    work_a = tmp_path / "work_a"
+    work_b = tmp_path / "work_b"
+    runner = CliRunner()
+
+    result = runner.invoke(
+        cli,
+        [
+            "init",
+            "--name",
+            "testagent",
+            "--work-dir",
+            str(work_a),
+            "--output-dir",
+            str(out_dir),
+            "--timer-schedule",
+            "hourly",
+            "--platform",
+            "linux",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+
+    result = runner.invoke(
+        cli,
+        [
+            "init",
+            "--name",
+            "testagent",
+            "--work-dir",
+            str(work_b),
+            "--output-dir",
+            str(out_dir),
+            "--timer-schedule",
+            "daily",
+            "--force",
+            "--platform",
+            "linux",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+
+    service_text = (out_dir / "testagent.service").read_text()
+    timer_text = (out_dir / "testagent.timer").read_text()
+    assert f"WorkingDirectory={work_b.resolve()}" in service_text
+    assert "OnCalendar=*-*-* 00:00:00" in timer_text
+
+
+def test_force_preserves_on_demand_when_no_timer_exists(tmp_path: Path) -> None:
+    """--force without --timer-schedule on an on-demand service must not create a timer."""
+    out_dir = tmp_path / "systemd"
+    work = tmp_path / "mine"
+    runner = CliRunner()
+
+    result = runner.invoke(
+        cli,
+        [
+            "init",
+            "--name",
+            "testagent",
+            "--work-dir",
+            str(work),
+            "--output-dir",
+            str(out_dir),
+            "--timer-schedule",
+            "on-demand",
+            "--platform",
+            "linux",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert not (out_dir / "testagent.timer").exists()
+
+    result = runner.invoke(
+        cli,
+        [
+            "init",
+            "--name",
+            "testagent",
+            "--output-dir",
+            str(out_dir),
+            "--force",
+            "--platform",
+            "linux",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert not (out_dir / "testagent.timer").exists()
+
+
+def test_force_preserves_custom_on_calendar(tmp_path: Path) -> None:
+    """--force without --timer-schedule preserves a custom OnCalendar value."""
+    out_dir = tmp_path / "systemd"
+    work = tmp_path / "mine"
+    runner = CliRunner()
+
+    result = runner.invoke(
+        cli,
+        [
+            "init",
+            "--name",
+            "testagent",
+            "--work-dir",
+            str(work),
+            "--output-dir",
+            str(out_dir),
+            "--platform",
+            "linux",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    timer_path = out_dir / "testagent.timer"
+    timer_path.write_text(
+        timer_path.read_text().replace("*-*-* 00:00:00", "*-*-* 09:30:00")
+    )
+
+    result = runner.invoke(
+        cli,
+        [
+            "init",
+            "--name",
+            "testagent",
+            "--output-dir",
+            str(out_dir),
+            "--force",
+            "--platform",
+            "linux",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "OnCalendar=*-*-* 09:30:00" in timer_path.read_text()
+
+
+def test_force_preserves_work_dir_with_percent(tmp_path: Path) -> None:
+    """--force must unescape '%%' when reading WorkingDirectory so it isn't double-escaped."""
+    out_dir = tmp_path / "systemd"
+    work = tmp_path / "dir%20name"
+    runner = CliRunner()
+
+    result = runner.invoke(
+        cli,
+        [
+            "init",
+            "--name",
+            "testagent",
+            "--work-dir",
+            str(work),
+            "--output-dir",
+            str(out_dir),
+            "--platform",
+            "linux",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    escaped = str(work.resolve()).replace("%", "%%")
+    assert f"WorkingDirectory={escaped}" in (out_dir / "testagent.service").read_text()
+
+    result = runner.invoke(
+        cli,
+        [
+            "init",
+            "--name",
+            "testagent",
+            "--output-dir",
+            str(out_dir),
+            "--force",
+            "--platform",
+            "linux",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    service_text = (out_dir / "testagent.service").read_text()
+    assert f"WorkingDirectory={escaped}" in service_text
+    assert "%%%%" not in service_text
