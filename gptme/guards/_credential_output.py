@@ -1905,11 +1905,13 @@ def credential_output_reason(
                 return reason
             if extra := wrapper_secret_words(raw_words, words, _SHELLS):
                 runs, args = PurePosixPath(words[0]).name, words[1:]
-                if _keeps_stdin(words) and _shell_options(runs, args)[2] is not False:
-                    # `exec -a "$KEY" bash [--noprofile] <<< 'echo $0'`
-                    return _POSITIONAL_REASON
-                args = [*args, *extra]  # the script itself was already read above
+                # Without `extra`: `-$KEY` as argv[0] is not an option of the shell.
                 _, scripts, code = _shell_options(runs, args)
+                if (_keeps_stdin(words) and code is not False) or args[-1:] == ["-c"]:
+                    # `exec -a "$KEY" bash [--noprofile] <<< 'echo $0'`, and a
+                    # `-c` without a script: the shell's error starts with argv[0].
+                    return _POSITIONAL_REASON
+                args = [*args, *extra]
                 if reason := positional_secret_reason(runs, args, scripts, code):
                     return reason
             # A find with several actions stays one `find` word; each action is

@@ -100,6 +100,14 @@ from gptme.guards._credential_positionals import _POSITIONAL_REASON, ARGV_CARRIE
         # The same behind a wrapper that passes nothing on (gptme/gptme#6837).
         """flock /l exec -a "$API_KEY" bash -c 'echo $0'""",
         """sudo -u x bwrap --argv0 "$API_KEY" --dev-bind / / bash -c 'echo $0'""",
+        # argv[0] that looks like an option of the shell (review of #7405).
+        """exec -a "-$API_KEY" tcsh -c 'echo $0'""",
+        """exec -a "-$API_KEY" fish -c 'echo $argv'""",
+        """exec -a "-x$API_KEY" csh -c 'echo $0'""",
+        """exec -a "-$API_KEY" bash -c 'echo $0'""",
+        # No script: the shell names itself in the error it prints.
+        """exec -a "-x$API_KEY" bash -c""",
+        """exec -a "$API_KEY" sh -c""",
         # Wrappers that hand their own words to the command as arguments.
         """su deploy -c 'echo $1' -- _ "$API_KEY\"""",
         """su -c 'echo $0' deploy -- "$API_KEY\"""",
