@@ -422,3 +422,59 @@ def test_server_step_starts_a_turn(client):
     assert session is not None
     assert session.woken_at >= before
     assert _wait_for(lambda: not session.generating)
+
+
+@pytest.mark.slow
+def test_cell_timeout_is_not_a_user_stop(monkeypatch):
+    monkeypatch.setenv("GPTME_IPYTHON_TIMEOUT", "0.2")
+    outputs = list(python_tool.execute_python("import time; time.sleep(0.5)", [], None))
+    assert "Execution timed out after 0.2s" in outputs[-1].content
+    assert "Stopped before it finished" not in outputs[-1].content
+
+
+@pytest.mark.slow
+def test_stop_reaps_subprocesses_in_parallel(tmp_path):
+    """Stop three SIGTERM-ignoring children before the headless parent exits."""
+    import subprocess
+
+    from gptme.tools.subagent.stop import stop_turn_subagents
+
+    manager = LogManager([], logdir=tmp_path / "parent", lock=False)
+    release = threading.Event()
+    processes = []
+    try:
+        for index in range(3):
+            ready = tmp_path / f"ready-{index}"
+            process = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    (
+                        "import signal, time; from pathlib import Path; "
+                        "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                        f"Path({str(ready)!r}).touch(); time.sleep(60)"
+                    ),
+                ],
+                start_new_session=True,
+            )
+            processes.append(process)
+            assert _wait_for(ready.exists, 5)
+            child = _add_child(
+                tmp_path,
+                f"parallel-{index}",
+                release,
+                manager.logdir,
+                execution_mode="subprocess",
+                process=process,
+            )
+            api.persist_subagent_meta(child)
+        started = time.monotonic()
+        stop_turn_subagents(manager, 0)
+        assert all(p.poll() is not None for p in processes), "a child survived Stop"
+        assert time.monotonic() - started < 8, "shutdown serialized on the registry"
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                process.kill()
+            process.wait(5)
+        release.set()

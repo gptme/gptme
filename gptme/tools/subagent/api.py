@@ -1878,11 +1878,10 @@ def _cancel_run(
                 logger.warning(
                     "Failed to write cancel control op for '%s': %s", agent_id, e
                 )
-            # Shell PGIDs also live in the shared logdir: finish escalation before
-            # a continuation can publish a new attempt and replace that file.
-            _exec._terminate_subprocess(
-                process, sa.logdir / _exec._SHELL_PGIDS_FILENAME
-            )
+        # Reap outside the registry lock so independent children stop in parallel.
+        # This reaper fences shared shell PGIDs with the writer lease and attempt
+        # metadata, so a continuation's shell groups cannot be killed by this run.
+        _exec._reap_pipeline_subprocess(sa, process)
         logger.info(f"Subagent '{agent_id}' subprocess terminated.")
         if _play_cue:
             play_tool_sound("cancel")
