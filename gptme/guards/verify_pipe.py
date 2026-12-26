@@ -83,7 +83,7 @@ MASKED_REASON = (
 )
 REWRITE_NOTE = (
     "A pipe could hide a failed check from a later commit, push or pr create/merge, "
-    "so that pipeline was wrapped in `{ set -o pipefail; ... || exit $?; ...; }`. If "
+    "so that pipeline was wrapped in `{ ( set -o pipefail; ... ) || exit $?; }`. If "
     "any stage fails, the call ends there with its status and nothing after it runs. "
     "That includes `grep` finding nothing and a command cut off by `head` (141): "
     "run the check in its own call if that happens."
@@ -467,9 +467,10 @@ def rewrite(command: str) -> str | None:
     """*command* with every masked check stopping the call when it fails.
 
     Each such pipeline ``P`` becomes
-    ``{ set -o pipefail; P || exit $?; set +o pipefail; }``. The braces run in the
-    current shell, so ``exit`` ends the whole call, and after a success the rest
-    runs as written. None when that could change what the command does otherwise.
+    ``{ ( set -o pipefail; P ) || exit $?; }``. The braces run in the current shell,
+    so ``exit`` ends the whole call. The stages of ``P`` run in subshells anyway, so
+    the parentheses change nothing but keep ``pipefail`` from the rest, which runs as
+    written after a success. None when more than that would change.
     """
     if evaluate(command) != MASKED_REASON:
         return None
@@ -477,9 +478,9 @@ def rewrite(command: str) -> str | None:
     masked = _masked(pipelines, _pipefail_before(pipelines))
     if (
         not all(masked.values())
-        # The braces reset PIPESTATUS, and `set +o` must not undo the command's own.
+        # The wrapper resets both statuses.
         or "pipestatus" in command.lower()
-        or any(_set_effect(pipeline) is not None for pipeline in pipelines)
+        or any("$?" in command[slice(*pipelines[idx].span)] for idx in masked)
         # `check | tail || fallback` handles the failure itself.
         or any(pipeline.separator == "||" for pipeline in pipelines)
         or any(any(pipelines[idx].heredoc_bodies) for idx in masked)
@@ -488,7 +489,7 @@ def rewrite(command: str) -> str | None:
     for idx in reversed(masked):
         start, end = pipelines[idx].span
         command = (
-            f"{command[:start]}{{ set -o pipefail; {command[start:end]}"
-            f" || exit $?; set +o pipefail; }}{command[end:]}"
+            f"{command[:start]}{{ ( set -o pipefail; {command[start:end]} )"
+            f" || exit $?; }}{command[end:]}"
         )
     return command

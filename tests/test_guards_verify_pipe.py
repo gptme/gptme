@@ -490,6 +490,11 @@ def test_unknown_git_global_options_remain_conservative(options: str) -> None:
         "check 'a;b' \"c # d\" | tail -1 >out; git push",
         "check | tail -1; check two | tail -1; git push",
         "echo $HOME | cat; check | tail -1; git push && echo done",
+        "false; check | tail -1; echo $?; git push",
+        "cd . && check | tail -1; git push",
+        # The caller's own pipefail setting survives.
+        "set -o pipefail; check | tail -1; git push; false | cat && echo no",
+        "check | tail -1; git push; false | cat && echo yes",
         "check | tail -1; git commit -F - <<'EOF'\na | b\nEOF",
     ],
 )
@@ -526,7 +531,7 @@ def test_rewrite_changes_only_what_happens_after_a_failure(
         "pytest | tail -1; for x in a; do git push; done",  # not understood
         "pytest | tail -1; echo ${PIPESTATUS[0]}; git push",
         "pytest | tail -1; echo $PIPESTATUS; git push",
-        "set -o pipefail; pytest | tail -1; git push",
+        'git diff --quiet; test "$?" -eq 0 | cat; git push',
         "eval x; pytest | tail -1; git push",
         "pytest | tail -1 || echo failed; git push",
         "pytest - <<'EOF' | tail -1; git push\nx\nEOF",

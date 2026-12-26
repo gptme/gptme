@@ -92,7 +92,8 @@ def _claude_rewrite(
 ) -> dict[str, Any] | None:
     """Run the masked check so that its failure stops the call, instead of denying.
 
-    No ``permissionDecision``: Claude Code still asks as it would have.
+    No ``permissionDecision``: Claude Code applies ``updatedInput`` without one
+    (seen live on 2026-12-26), and still asks as it would have.
     """
     try:
         command = verify_pipe.rewrite(tool_input["command"])
