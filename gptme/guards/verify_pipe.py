@@ -295,6 +295,7 @@ def _may_mask_known_check(command: str) -> bool:
 
     text = _live_text(_QUOTED_HEREDOC_RE.sub(_heredoc_unless_code, command))
     text = text.replace("\\\n", "").translate(str.maketrans("", "", "'\"\\"))
+    text = re.sub(r"`([^`]*)`", r"$(\1)", text)  # one spelling for substitutions
     reordered = _REORDERING_RE.search(text) is not None
     nested_shell = re.search(
         r"(?<![\w.-])(?:bash|sh|dash|zsh|ksh|fish)(?![\w./-])", text

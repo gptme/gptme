@@ -365,6 +365,7 @@ def test_allows(command: str) -> None:
         "set -o pipefail; (pytest | git commit -F -)",
         'git commit -m "$(cd repo; pytest | tail -1)"',
         'set -o pipefail; git commit -m "$(pytest | tail -1)"',
+        'set -o pipefail; git commit -m "`pytest | tail -1`"',
         'set -o pipefail; git commit -m "$(cd repo; pytest | tail -1)"',
         "(pytest>logs/results.txt | tail) && git push",
         "pytest>logs/results.txt | tail && git push",
