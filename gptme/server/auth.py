@@ -861,7 +861,13 @@ def list_paired_devices() -> ResponseReturnValue:
     tags=["auth"],
 )
 def remove_paired_device(device_id: str) -> ResponseReturnValue:
-    if not devices.remove_device(device_id):
+    try:
+        found = devices.remove_device(device_id)
+    except OSError:
+        return jsonify(
+            {"error": "Could not save the removal; the device is still paired"}
+        ), 500
+    if not found:
         return jsonify({"error": "No such device"}), 404
     logger.info("Device removed: %s", device_id)
     return jsonify({"ok": True})
