@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from gptme.guards._bash_parse import without_closes
 from gptme.guards.secret_path import _find_secret_path_in_cmd
 from gptme.tools.shell_validation import is_allowlisted
 
@@ -86,3 +87,36 @@ def test_closed_descriptors_do_not_refuse_plain_files(
     (tmp_path / "b.txt").write_text("also plain\n", encoding="utf-8")
 
     assert _find_secret_path_in_cmd(command, tmp_path) is None
+
+
+@pytest.mark.parametrize(
+    ("command", "blanked"),
+    [
+        ("cat 2>&- a", "cat      a"),
+        ("2>&- cat a", "     cat a"),
+        ("cat 10<&- {fd}>&- a", "cat               a"),
+        ("cat \\\n2<&- a", "cat        a"),
+        # These digits belong to the word before them.
+        (r"cat a\ 2<&- b", r"cat a\ 2    b"),
+        (r"cat a\\ 2<&- b", r"cat a\\      b"),
+        ("cat a2<&- b", "cat a2    b"),
+        ("cat $(ls)2<&- b", "cat $(ls)2    b"),
+        ("cat 'a 2'<&- b", "cat 'a 2'    b"),
+        ("cat a\\\n2<&- b", "cat a\\\n2    b"),
+        ("echo '2>&- a'", "echo '2>&- a'"),
+        ("cat <&3 a", "cat <&3 a"),
+    ],
+)
+def test_without_closes_blanks_only_the_redirect(command: str, blanked: str) -> None:
+    assert without_closes(command.encode()).decode() == blanked
+
+
+def test_escaped_space_before_a_closed_descriptor_stays_in_the_name(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "backup 2").mkdir()
+    (tmp_path / "backup 2" / ".env").write_text("SECRET=1\n", encoding="utf-8")
+    command = r"grep -r SECRET backup\ 2<&-"
+
+    assert _find_secret_path_in_cmd(command, tmp_path) is not None
+    assert not is_allowlisted(command, cwd=tmp_path)

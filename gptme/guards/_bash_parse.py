@@ -6,6 +6,7 @@ Kept in ``gptme.guards`` so guard rules can parse bash without importing
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -18,6 +19,61 @@ def _parse_bash(source: bytes) -> Node:
     from tree_sitter import Language, Parser
 
     return Parser(Language(tree_sitter_bash.language())).parse(source).root_node
+
+
+# A descriptor glued to the front of a redirect (`2>&-`, `{fd}<&-`), and the byte
+# that ends the word before it. A backslash-newline can stand anywhere between.
+_GLUED_DESCRIPTOR = re.compile(
+    rb"[\s;|&(](?P<fd>(?:\\\n)*(?:(?:\d(?:\\\n)*)+|\{\w+\}(?:\\\n)*))\Z"
+)
+
+
+def _redirect_start(source: bytes, operator: int) -> int:
+    """Where the redirect at `operator` starts, with its descriptor if it has one.
+
+    The digits must be a word of their own: `a\\ 2<&-` has the argument `a 2`.
+    """
+    # No real descriptor is longer than this; it keeps many redirects linear.
+    before = (b"\n" + source[max(0, operator - 256) : operator])[-256:]
+    match = _GLUED_DESCRIPTOR.search(before)
+    if match is None:
+        return operator
+    start = operator - len(match["fd"])
+    separator = start - 1
+    escapes = separator
+    while escapes > 0 and source[escapes - 1] == ord("\\"):
+        escapes -= 1
+    return operator if (separator - escapes) % 2 else start
+
+
+def without_closes(source: bytes) -> bytes:
+    """`source` with every `<&-` and `>&-` blanked out, at the same length.
+
+    Closing a descriptor takes no operand, but tree-sitter reads one word after
+    it as a destination and drops the rest from the command, as an ERROR node or
+    as a command of its own (`cat <&- a.txt *`). Blanks leave those words as
+    ordinary arguments and keep every byte offset.
+    """
+    while b"<&-" in source or b">&-" in source:
+        blanked = bytearray(source)
+        pending = [_parse_bash(source)]
+        while pending:
+            node = pending.pop()
+            pending.extend(node.children)
+            if node.type not in {"<&-", ">&-"} or node.start_byte == node.end_byte:
+                continue
+            start = _redirect_start(source, node.start_byte)
+            blanked[start : node.end_byte] = b" " * (node.end_byte - start)
+        if blanked == source:
+            break
+        # An unread part of the script can hold another one, so look again.
+        source = bytes(blanked)
+    return source
+
+
+def parse_without_closes(source: bytes) -> Node:
+    """Parse `source` as `without_closes` leaves it."""
+    return _parse_bash(without_closes(source))
 
 
 def _split_lines(cmd: str) -> list[str]:
