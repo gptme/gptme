@@ -362,6 +362,19 @@ def main():
     ),
 )
 @click.option(
+    "--default-workspace",
+    default=None,
+    envvar="GPTME_SERVER_DEFAULT_WORKSPACE",
+    type=click.Path(exists=True, file_okay=False, resolve_path=True),
+    help=(
+        "Default workspace for new conversations that don't specify one, e.g. "
+        "an agent's repository on a deployment that serves that agent. Without "
+        "it, new conversations get an isolated per-conversation workspace "
+        "(@log). An explicit client workspace, including '@log', still wins. "
+        "Can also be set via the GPTME_SERVER_DEFAULT_WORKSPACE environment variable."
+    ),
+)
+@click.option(
     "--voice",
     is_flag=True,
     default=False,
@@ -384,6 +397,7 @@ def serve(
     exit_on_parent_death: bool,
     watch_pid: int | None,
     default_profile: str | None,
+    default_workspace: str | None,
     voice: bool,
 ):  # pragma: no cover
     """Starts a server and web UI for gptme."""
@@ -516,6 +530,7 @@ def serve(
         host=host,
         webui_dir=webui_dir,
         default_profile=default_profile,
+        default_workspace=default_workspace,
         tool_allowlist=_parse_tools_allowlist(tools),
         allowed_hosts=[h.strip() for h in allowed_hosts.split(",") if h.strip()]
         if allowed_hosts

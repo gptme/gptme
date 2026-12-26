@@ -356,3 +356,154 @@ class TestDockerEntrypointUsesDefaultProfile:
             "without requiring the client to set --agent-profile."
         )
         assert "computer-use" in text
+
+
+# ---------------------------------------------------------------------------
+# --default-workspace (gptme/gptme#6133)
+# ---------------------------------------------------------------------------
+
+
+def _workspace_client(default_workspace: Path | None) -> FlaskClient:
+    from gptme.server.app import create_app  # fmt: skip
+
+    app = create_app(default_workspace=default_workspace)
+    app.config["TESTING"] = True
+    return app.test_client()
+
+
+def _created_workspace(client: FlaskClient, chat: dict | None = None) -> str:
+    conv_id = f"test-default-workspace-{random.randint(0, 10_000_000)}"
+    body: dict = {"config": {"chat": chat}} if chat is not None else {}
+    resp = client.put(f"/api/v2/conversations/{conv_id}", json=body)
+    assert resp.status_code == 200, resp.get_json()
+    resp = client.get(f"/api/v2/conversations/{conv_id}/config")
+    assert resp.status_code == 200, resp.get_json()
+    return resp.get_json()["chat"]["workspace"]
+
+
+class TestDefaultWorkspace:
+    def test_no_opt_in_keeps_isolated_log_workspace(self):
+        client = _workspace_client(None)
+        workspace = _created_workspace(client)
+        assert workspace.endswith("/workspace")
+        assert client.get("/api/v2").get_json()["default_workspace"] is None
+
+    def test_opt_in_default_applies_when_client_names_none(self, tmp_path):
+        (tmp_path / "gptme.toml").write_text('[agent]\nname = "Bob"\n')
+        client = _workspace_client(tmp_path)
+        assert _created_workspace(client) == str(tmp_path.resolve())
+        assert client.get("/api/v2").get_json()["default_workspace"] == {
+            "path": str(tmp_path.resolve()),
+            "agent_name": "Bob",
+        }
+
+    def test_explicit_client_workspace_wins(self, tmp_path):
+        other = tmp_path / "other"
+        other.mkdir()
+        default = tmp_path / "default"
+        default.mkdir()
+        client = _workspace_client(default)
+        assert _created_workspace(client, {"workspace": str(other)}) == str(other)
+        log_workspace = _created_workspace(client, {"workspace": "@log"})
+        assert log_workspace != str(default.resolve())
+        assert log_workspace.endswith("/workspace")
+
+    def test_rejects_missing_directory(self, tmp_path):
+        with pytest.raises(ValueError, match="not a directory"):
+            _workspace_client(tmp_path / "missing")
+
+    def test_invalid_workspace_config_keeps_api_root_alive(self, tmp_path):
+        # An operator editing the agent workspace's gptme.toml into invalid
+        # TOML while the server runs must not turn /api/v2 into a 500: clients
+        # treat that as an unreachable server and lose the whole connection.
+        (tmp_path / "gptme.toml").write_text("[agent\nname = 'Bob'\n")
+        client = _workspace_client(tmp_path)
+        resp = client.get("/api/v2")
+        assert resp.status_code == 200, resp.get_data(as_text=True)
+        assert resp.get_json()["default_workspace"] == {
+            "path": str(tmp_path.resolve()),
+            "agent_name": None,
+        }
+
+
+class TestDefaultWorkspaceOnlyAdvertisedToAuthenticatedCallers:
+    """/api/v2 answers unauthenticated probes, but the workspace path is not public.
+
+    The WebUI probes /api/v2 before it has a token, so the route cannot require
+    auth; the absolute path of the deployment's workspace (and the agent name
+    read from its gptme.toml) is still deployment detail, and the WebUI's
+    server-info query is authenticated.
+    """
+
+    TOKEN = "test-default-workspace-token"
+
+    @pytest.fixture
+    def client(self, monkeypatch, tmp_path):
+        from gptme.server import auth as auth_mod  # fmt: skip
+
+        monkeypatch.delenv("GPTME_DISABLE_AUTH", raising=False)
+        monkeypatch.setenv("GPTME_SERVER_TOKEN", self.TOKEN)
+        monkeypatch.setattr(auth_mod, "_auth_enabled", True)
+        monkeypatch.setattr(auth_mod, "_server_token", None)
+        (tmp_path / "gptme.toml").write_text('[agent]\nname = "Bob"\n')
+        return _workspace_client(tmp_path)
+
+    def test_anonymous_caller_does_not_learn_the_path(self, client):
+        resp = client.get("/api/v2")
+        assert resp.status_code == 200, resp.get_data(as_text=True)
+        body = resp.get_json()
+        assert body["default_workspace"] is None
+        # Discovery data clients need before authenticating still works.
+        version = client.get("/api/v2/version").get_json()
+        assert body["api_version"] == version["api_version"]
+        assert body["contract_revision"] == version["contract_revision"]
+
+    @pytest.mark.parametrize(
+        "headers",
+        [
+            {},  # the WebUI's probeConnection sends no credentials
+            {"Authorization": "Basic dXNlcjpwYXNz"},  # reverse-proxy basic auth
+            {"Authorization": "malformed"},
+        ],
+    )
+    def test_anonymous_probe_does_not_log_an_auth_failure(
+        self, client, caplog, headers
+    ):
+        """An expected anonymous probe must not look like a brute-force attempt."""
+        with caplog.at_level("WARNING", logger="gptme.server.auth"):
+            resp = client.get("/api/v2", headers=headers)
+        assert resp.status_code == 200
+        assert resp.get_json()["default_workspace"] is None
+        assert [r.getMessage() for r in caplog.records] == []
+
+    @pytest.mark.parametrize("via", ["header", "cookie", "signed-cookie", "query"])
+    def test_wrong_token_on_a_probe_still_logs_a_failure(self, client, caplog, via):
+        """Token guessing against /api/v2 must stay visible to log monitoring."""
+        from gptme.server.auth import AUTH_COOKIE_NAME, _make_auth_cookie  # fmt: skip
+
+        headers = {}
+        if via == "header":
+            headers["Authorization"] = "Bearer guess"
+        elif via != "query":
+            guess = "guess" if via == "cookie" else _make_auth_cookie("guess", "/api/")
+            client.set_cookie(AUTH_COOKIE_NAME, guess, path="/api/")
+        url = "/api/v2?token=guess" if via == "query" else "/api/v2"
+        with caplog.at_level("WARNING", logger="gptme.server.auth"):
+            resp = client.get(url, headers=headers)
+        assert resp.status_code == 200
+        assert resp.get_json()["default_workspace"] is None
+        assert "Invalid or expired token" in caplog.text
+
+    def test_protected_route_still_logs_a_rejection(self, client, caplog):
+        """The quiet probe must not leak into the real decorator."""
+        with caplog.at_level("WARNING", logger="gptme.server.auth"):
+            assert client.get("/api/v2/conversations").status_code == 401
+        assert "Missing authentication credentials" in caplog.text
+
+    def test_authenticated_caller_sees_the_path(self, client, tmp_path):
+        resp = client.get("/api/v2", headers={"Authorization": f"Bearer {self.TOKEN}"})
+        assert resp.status_code == 200, resp.get_data(as_text=True)
+        assert resp.get_json()["default_workspace"] == {
+            "path": str(tmp_path.resolve()),
+            "agent_name": "Bob",
+        }

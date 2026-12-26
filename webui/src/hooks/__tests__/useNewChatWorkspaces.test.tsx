@@ -6,9 +6,10 @@ import { useNewChatWorkspaces, withServerDirectory } from '../useNewChatWorkspac
 import type { WorkspaceProject } from '@/utils/workspaceUtils';
 
 const mockGetServerDirectory = jest.fn();
+const mockGetServerInfo = jest.fn();
 jest.mock('@/contexts/ApiContext', () => ({
   useApi: () => ({
-    api: { getServerDirectory: mockGetServerDirectory },
+    api: { getServerDirectory: mockGetServerDirectory, getServerInfo: mockGetServerInfo },
     isConnected$: mockConnected$,
     connectionConfig: { baseUrl: 'http://localhost:5700', authToken: null, useAuthToken: false },
   }),
@@ -66,13 +67,26 @@ describe('useNewChatWorkspaces', () => {
     );
     return renderHook(() => useNewChatWorkspaces(isNewChat), { wrapper });
   };
-  beforeEach(() => mockGetServerDirectory.mockReset());
+  beforeEach(() => {
+    mockGetServerDirectory.mockReset();
+    mockGetServerInfo.mockReset().mockResolvedValue({});
+  });
 
   it('offers the folder the server names', async () => {
     mockGetServerDirectory.mockResolvedValue('/home/me/proj');
     const { result } = setup(true);
     await waitFor(() => expect(result.current.serverDirectory?.path).toBe('/home/me/proj'));
     expect(result.current.workspaces).toHaveLength(1);
+  });
+
+  it('names the default workspace of the server beside its start folder', async () => {
+    mockGetServerDirectory.mockResolvedValue('/home/me/proj');
+    mockGetServerInfo.mockResolvedValue({ default_workspace: { path: '/home/me/bob' } });
+    const { result } = setup(true);
+    await waitFor(() =>
+      expect(result.current.serverDefault).toEqual({ name: 'bob', path: '/home/me/bob' })
+    );
+    await waitFor(() => expect(result.current.serverDirectory?.path).toBe('/home/me/proj'));
   });
 
   it('offers nothing, and asks once, on an older server', async () => {

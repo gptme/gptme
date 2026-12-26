@@ -16,6 +16,7 @@ import logging
 import os
 import secrets
 import time
+from contextvars import ContextVar
 from functools import wraps
 from urllib.parse import urlsplit
 
@@ -432,6 +433,18 @@ def _is_valid_auth_cookie(value: str, server_token: str) -> bool:
     return secrets.compare_digest(signature, expected) and time.time() < int(expires)
 
 
+# Set while is_authenticated() probes a request that stays reachable without a
+# token. Credentials that are absent or not ours are an expected anonymous call
+# there. A wrong token still logs as a failure wherever it came from, cookies
+# included: a script can guess through any of them.
+_probing: ContextVar[bool] = ContextVar("gptme_auth_probing", default=False)
+
+
+def _log_denied(message: str) -> None:
+    """Log a rejected request, quietly when the caller is only probing."""
+    (logger.debug if _probing.get() else logger.warning)(message)
+
+
 def require_auth(f):
     """Decorator to require bearer token authentication.
 
@@ -470,7 +483,7 @@ def require_auth(f):
             try:
                 scheme, token = auth_header.split(" ", 1)
             except ValueError:
-                logger.warning("Invalid Authorization header format")
+                _log_denied("Invalid Authorization header format")
                 return jsonify({"error": "Invalid authorization header format"}), 401
             if scheme.lower() != "bearer":
                 # Not ours: e.g. a basic-auth reverse proxy in front of the
@@ -507,9 +520,9 @@ def require_auth(f):
 
         if not token:
             if foreign_scheme:
-                logger.warning(f"Invalid authentication scheme: {foreign_scheme}")
+                _log_denied(f"Invalid authentication scheme: {foreign_scheme}")
                 return jsonify({"error": "Invalid authentication scheme"}), 401
-            logger.warning("Missing authentication credentials")
+            _log_denied("Missing authentication credentials")
             return jsonify({"error": "Missing authentication credentials"}), 401
 
         # WSGI exposes raw Authorization header bytes as Latin-1 text. Query
@@ -535,6 +548,33 @@ def require_auth(f):
         return f(*args, **kwargs)
 
     return decorated_function
+
+
+def is_authenticated() -> bool:
+    """Whether the current request would pass :func:`require_auth`.
+
+    For endpoints that stay reachable without a token, so clients can probe a
+    server before they authenticate, but that return deployment detail only to
+    authenticated callers.
+
+    Runs the real decorator over a no-op so the accepted credentials (bearer
+    header, cookie, deprecated query parameter, and the Latin-1 header-byte
+    handling) can never drift from :func:`require_auth`. A request without a
+    token is logged at debug level, since an anonymous probe is expected; a wrong
+    token still logs a warning.
+    """
+    granted: list[bool] = []
+
+    @require_auth
+    def _probe() -> None:
+        granted.append(True)
+
+    token = _probing.set(True)
+    try:
+        _probe()
+    finally:
+        _probing.reset(token)
+    return bool(granted)
 
 
 def init_auth(host: str = "127.0.0.1", display: bool = True) -> str | None:
