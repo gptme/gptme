@@ -716,7 +716,7 @@ class TestClosestModelMatch:
 
     def test_tier_token_beats_a_closer_other_tier(self):
         """A tier word wins before version distance, so prices stay on that tier."""
-        astra = get_model("openai/gpt-6.9-astra")
+        astra = get_model("openai/gpt-6.2-astra")
         assert astra.price_input == 10
         assert astra.price_output == 50
 
