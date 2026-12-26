@@ -537,13 +537,13 @@ def main(
     # messages itself (streaming via on_token, results via step() yields)
     set_output_format("quiet")
 
-    logdir = _select_logdir(name, resume)
+    # Check before _select_logdir creates the conversation's directory.
     workspace_path = (
         Path(workspace).expanduser().resolve() if workspace else _current_dir()
     )
-    # Check before setup_config_from_cli saves it with the conversation.
     if not workspace_path.is_dir():
         raise click.UsageError(f"Workspace is not a directory: {workspace_path}")
+    logdir = _select_logdir(name, resume)
 
     config = setup_config_from_cli(
         workspace=workspace_path,

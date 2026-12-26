@@ -527,6 +527,11 @@ def test_tui_resume_missing_workspace(
     assert "Workspace is not a directory" in result.output
     assert ChatConfig.from_logdir(logs / "conv").workspace.resolve() == ws.resolve()
 
+    # A new conversation with a bad -w leaves no empty directory behind.
+    result = CliRunner().invoke(tui_main.main, ["-w", "typo"])
+    assert result.exit_code == 2, result.output
+    assert [p.name for p in logs.iterdir()] == ["conv"]
+
     ws.rmdir()
     result = CliRunner().invoke(tui_main.main, ["-r", "conv"])
     assert result.exit_code == 1, result.output
