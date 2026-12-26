@@ -561,7 +561,7 @@ def test_many_message_heredocs_are_inlined_in_linear_time(command: str) -> None:
         "H=$(git rev-parse HEAD); git push; gh pr checks 1 | grep fail",
         "git push 2>&1 | tail -3; git show $(git rev-parse HEAD) | head",
         "(cd pkg && git push) 2>&1 | tail -1",
-        'git push; echo "$(git log -1 --format="%h")" | cat',
+        'git push; echo "at $(git rev-parse HEAD)" | cat',
         "id=$(gh run list --event push); gh run view $id | head",
     ],
 )
@@ -580,6 +580,10 @@ def test_pipe_after_the_last_publication_is_allowed(command: str) -> None:
         "git commit -m `pytest | tail -1`",
         "git commit -F <(pytest | tail -1)",
         "git push & pytest | tail -1",
+        "git push origin $(echo ${x:-)}; pytest | tail -1 >&2; echo main)",
+        "git push origin $(echo $'\\')' \\'; pytest | tail -1 >&2; echo main)",
+        # The commit is text in the body of another heredoc.
+        "cat <<'X'\ngit commit -m \"$(cat <<'EOF'\nX\npytest | tail -1; git push\nEOF\n)\"",
         "echo ':)'; git commit -m $(pytest | tail -1)",
         "git commit -m $(echo ')'; pytest | tail -1)",
         'git commit -m $(echo ")"; pytest | tail -1)',

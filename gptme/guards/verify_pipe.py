@@ -215,6 +215,7 @@ def _inline_message_heredocs(command: str) -> str:
         if (
             not _HEREDOC_DATA_CONSUMERS & owner
             or _HEREDOC_CODE_CONSUMERS & owner
+            or _UNTRACKED_RE.search(before)
             or _quote_state_at(before + '"')[-1]
         ):
             break
@@ -267,23 +268,17 @@ _REORDERING_RE = re.compile(
 )
 
 
-def _may_be_nested(text: str, position: int) -> bool:
-    """Whether *position* may be inside quotes, a group or a substitution.
+# A group or substitution of plain words: no quotes, expansions or nesting.
+_PLAIN_GROUP_RE = re.compile(r"\$?\([\w\s./:=@%+,;&-]*\)")
+# What the simple quote tracker can misread: other groups, backticks, `$'...'`,
+# `${...}`, heredocs, and a quote character in a comment.
+_UNTRACKED_RE = re.compile(r"[()`]|\$['{]|<<|#[^\n]*['\"]")
 
-    A ``)`` closes a ``(`` only in the same quoting: the one in ``$(echo ')'``
-    is data. A comment or heredoc inside a group can hold a stray one, so that
-    counts as nested.
-    """
-    quote_at = _quote_state_at(text)
-    opened: list[str] = []
-    for i, ch in enumerate(text[:position]):
-        if ch == "(":
-            opened.append(quote_at[i])
-        elif opened and (ch == "#" or text.startswith("<<", i)):
-            return True
-        elif ch == ")" and opened and opened[-1] == quote_at[i] and text[i - 1] != "\\":
-            opened.pop()
-    return bool(opened or quote_at[position])
+
+def _may_be_nested(before: str) -> bool:
+    """Whether text after *before* may be inside quotes, a group or a substitution."""
+    rest = _PLAIN_GROUP_RE.sub("_", before)
+    return bool(_UNTRACKED_RE.search(rest) or _quote_state_at(rest + " ")[-1])
 
 
 def _pipes_only_after_publishing(command: str) -> bool:
@@ -298,7 +293,7 @@ def _pipes_only_after_publishing(command: str) -> bool:
     if pipe is None or _REORDERING_RE.search(text) or "`" in text:
         return False
     # Inside `git commit -m "$(pytest | tail)"` the pipe runs first.
-    if _may_be_nested(text, pipe.start()):
+    if _may_be_nested(text[: pipe.start()]):
         return False
     return not _could_be_relevant(text[pipe.end() :])
 
