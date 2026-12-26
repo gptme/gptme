@@ -97,7 +97,7 @@ from ..util.context import md_codeblock
 from ..util.context_savings import record_context_savings
 from ..util.output_storage import save_large_output
 from ..util.redact import redact_secret_values_from_output
-from ..util.terminal import strip_csi_sequences
+from ..util.terminal import LiveEchoFilter, strip_escape_sequences
 from ..util.tokens import get_tokenizer, len_tokens
 from ..util.workspace import (
     _promoted_next_cwd as _promoted_next_cwd,
@@ -215,7 +215,7 @@ def _restart_on_timeout(command: str) -> bool:
 
 
 def strip_ansi_codes(text: str) -> str:
-    """Strip ANSI escape sequences from text.
+    """Strip escape sequences and stray control characters from text.
 
     The pattern is the shared one, so a private-mode sequence like the
     ``\x1b[?25l`` that hides the cursor is removed too; the local pattern only
@@ -223,7 +223,7 @@ def strip_ansi_codes(text: str) -> str:
     output. Carriage returns are kept: they are how a progress line is meant to
     read, and the caller counts lines after this.
     """
-    return strip_csi_sequences(text)
+    return strip_escape_sequences(text)
 
 
 def trim_blank_lines(text: str) -> str:
@@ -653,6 +653,7 @@ class ShellSession:
         self._capture_segments = None
         self._foreground_capture: BackgroundJob | None = None
         self._capture_chars = 0
+        self._echo_filters = (LiveEchoFilter(), LiveEchoFilter())
         self._output_lock = threading.Lock()
         # Snapshot at construction: promotion runs ``shell.run()`` on a worker
         # thread, and ``threading.Thread`` does not copy ContextVars, so a
@@ -830,6 +831,11 @@ class ShellSession:
         """
         return getattr(self, "_capture_segments", None)
 
+    def _echo(self, text: str, stream: IO[str]) -> None:
+        """Show command output on the terminal as it arrives."""
+        echo_filter = self._echo_filters[stream is sys.stderr]
+        print(echo_filter.feed(text), end="", file=stream)
+
     def _capture_output(
         self, target: list[str], text: str, *, stream: IO[str], output: bool
     ) -> None:
@@ -848,7 +854,7 @@ class ShellSession:
                 ):
                     self._foreground_capture = None  # do not retry every chunk
         if output:
-            print(text, end="", file=stream)
+            self._echo(text, stream)
 
     def consume_restart_notice(self) -> str | None:
         """Return (and clear) the pending note about a shell restart, if any."""
@@ -907,6 +913,7 @@ class ShellSession:
         self._capture_segments = []
         self._foreground_capture = capture
         self._capture_chars = 0
+        self._echo_filters = (LiveEchoFilter(), LiveEchoFilter())
         result: tuple[int | None, str, str] | None = None
         error_text: str | None = None
         try:
@@ -1148,11 +1155,11 @@ class ShellSession:
                 if tag == "out":
                     stdout_chunks.append(text)
                     if output:
-                        print(text, end="", file=sys.stdout)
+                        self._echo(text, sys.stdout)
                 else:
                     stderr_chunks.append(text)
                     if output:
-                        print(text, end="", file=sys.stderr)
+                        self._echo(text, sys.stderr)
 
             def consume(item: tuple[str, bytes] | None) -> None:
                 nonlocal sentinels
@@ -1661,7 +1668,7 @@ class ShellSession:
                         )
                         stdout.append(trunc_msg)
                         if output:
-                            print(trunc_msg, end="", file=sys.stdout)
+                            self._echo(trunc_msg, sys.stdout)
                         logger.warning(
                             "Shell output cap (%d MiB) exceeded; killing process",
                             int(cap_mib),
@@ -1708,7 +1715,7 @@ class ShellSession:
                                 prefix = line[:rc_pos]
                                 stdout.append(prefix)
                                 if output:
-                                    print(prefix, end="", file=sys.stdout)
+                                    self._echo(prefix, sys.stdout)
 
                             logger.debug(
                                 f"Shell: Delimiter detected in line: {line.strip()[:200]}"
@@ -1739,7 +1746,7 @@ class ShellSession:
                                     err_data = stderr_queue.get_nowait()
                                     stderr.append(err_data)
                                     if output:
-                                        print(err_data, end="", file=sys.stderr)
+                                        self._echo(err_data, sys.stderr)
                                 except Empty:
                                     break
                             # If the cap was tripped (producer set the flag) we
@@ -1753,7 +1760,7 @@ class ShellSession:
                                 )
                                 stdout.append(trunc_msg)
                                 if output:
-                                    print(trunc_msg, end="", file=sys.stdout)
+                                    self._echo(trunc_msg, sys.stdout)
                                 logger.warning(
                                     "Shell output cap (%d MiB) exceeded;"
                                     " killing process",
@@ -1774,7 +1781,7 @@ class ShellSession:
 
                         stdout.append(line)
                         if output:
-                            print(line, end="", file=sys.stdout)
+                            self._echo(line, sys.stdout)
                         if cap_state["over"]:
                             cap_mib = max_output_bytes / (1024 * 1024)
                             trunc_msg = (
@@ -1783,7 +1790,7 @@ class ShellSession:
                             )
                             stdout.append(trunc_msg)
                             if output:
-                                print(trunc_msg, end="", file=sys.stdout)
+                                self._echo(trunc_msg, sys.stdout)
                             logger.warning(
                                 "Shell output cap (%d MiB) exceeded; killing process",
                                 int(cap_mib),
@@ -1811,7 +1818,7 @@ class ShellSession:
                         )
                         stdout.append(trunc_msg)
                         if output:
-                            print(trunc_msg, end="", file=sys.stdout)
+                            self._echo(trunc_msg, sys.stdout)
                         logger.warning(
                             "Shell output cap (%d MiB) exceeded; killing process",
                             int(cap_mib),
@@ -1827,7 +1834,7 @@ class ShellSession:
                     for line in lines:
                         stderr.append(line)
                         if output:
-                            print(line, end="", file=sys.stderr)
+                            self._echo(line, sys.stderr)
                         # Marker is always appended to stdout (consistent with the
                         # Unix path and documented behavior), even when the cap
                         # was tripped by a stderr line.
@@ -1839,7 +1846,7 @@ class ShellSession:
                             )
                             stdout.append(trunc_msg)
                             if output:
-                                print(trunc_msg, end="", file=sys.stdout)
+                                self._echo(trunc_msg, sys.stdout)
                             logger.warning(
                                 "Shell output cap (%d MiB) exceeded; killing process",
                                 int(cap_mib),
@@ -1868,7 +1875,7 @@ class ShellSession:
                                 break
                             stdout.append(leftover)
                             if output:
-                                print(leftover, end="", file=sys.stdout)
+                                self._echo(leftover, sys.stdout)
                         while True:
                             try:
                                 leftover = stderr_queue.get_nowait()
@@ -1876,7 +1883,7 @@ class ShellSession:
                                 break
                             stderr.append(leftover)
                             if output:
-                                print(leftover, end="", file=sys.stderr)
+                                self._echo(leftover, sys.stderr)
 
                     _drain_win_queues()
                     if cap_state["over"]:
@@ -1887,7 +1894,7 @@ class ShellSession:
                         )
                         stdout.append(trunc_msg)
                         if output:
-                            print(trunc_msg, end="", file=sys.stdout)
+                            self._echo(trunc_msg, sys.stdout)
                         logger.warning(
                             "Shell output cap (%d MiB) exceeded; killing process",
                             int(cap_mib),
@@ -3019,6 +3026,8 @@ def get_shell_command(
         cmd = cmd.removeprefix("$ ")
     elif kwargs is not None:
         cmd = kwargs.get("command", "")
+        if not cmd or not cmd.strip():
+            raise ValueError("the shell call's `command` is empty, so nothing was run")
     else:
         raise ValueError("No command provided")
     return cmd
@@ -3657,9 +3666,9 @@ def execute_shell_impl(
                 raise error[0]
             returncode, stdout, stderr = result["value"]
             if stdout:
-                print(stdout, file=sys.stdout)
+                print(LiveEchoFilter().feed(stdout), file=sys.stdout)
             if stderr:
-                print(stderr, file=sys.stderr)
+                print(LiveEchoFilter().feed(stderr), file=sys.stderr)
     else:
         try:
             returncode, stdout, stderr = shell.run(
@@ -4271,6 +4280,8 @@ def _shorten_stdout(
     will_truncate_by_tokens = False
     tokenizer = None
     tokens: list[int] = []
+    # Model whose tokenizer produced ``tokens`` from ``stdout``, if any.
+    stdout_tokens_model: str | None = None
     # Resolved lazily on first use, reused by tokenizer + savings-recording paths.
     model_name: str | None = None
     if pre_tokens is not None and post_tokens is not None:
@@ -4284,6 +4295,7 @@ def _shorten_stdout(
             # matching len_tokens(); default encode() raises ValueError on them,
             # which would fail the whole tool call.
             tokens = tokenizer.encode(stdout, disallowed_special=[])
+            stdout_tokens_model = model_name
             will_truncate_by_tokens = len(tokens) > pre_tokens + post_tokens
         else:
             # Char-based approximation (~4 chars/token) when tokenizer unavailable
@@ -4379,9 +4391,11 @@ def _shorten_stdout(
             from ..llm.models import get_default_model  # fmt: skip
 
             model = get_default_model()
-            tokenizer = get_tokenizer(model.model if model else "gpt-4")
+            model_name = model.model if model else "gpt-4"
+            tokenizer = get_tokenizer(model_name)
             if tokenizer is not None:
                 tokens = tokenizer.encode(stdout, disallowed_special=[])
+                stdout_tokens_model = model_name
         if tokenizer is not None and len(tokens) > pre_tokens + post_tokens:
             truncation_msg = "... (output truncated"
             if saved_path:
@@ -4413,7 +4427,11 @@ def _shorten_stdout(
         record_context_savings(
             logdir=logdir,
             source="shell",
-            original_tokens=len_tokens(stdout, model_name),
+            # Reuse the encoding made above for the same model and text: a
+            # second pass over a multi-MiB output costs as much as the first.
+            original_tokens=len(tokens)
+            if stdout_tokens_model == model_name
+            else len_tokens(stdout, model_name),
             kept_tokens=len_tokens(result, model_name),
             command_info=cmd,
             saved_path=saved_path,

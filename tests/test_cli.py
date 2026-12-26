@@ -1799,6 +1799,58 @@ def test_cli_lone_separator_prepends_to_piped_stdin(
     assert "hello" in content
 
 
+@pytest.mark.parametrize("name", ["Screenshot 2026-12-25 at 10.11.12.png", "my dir"])
+def test_attached_name_with_spaces_stays_whole(tmp_path, monkeypatch, name) -> None:
+    """The shell passes such a name as one argument; it must still be attached."""
+    from gptme.util.context import _find_potential_paths
+
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / name
+    path.mkdir() if name == "my dir" else path.write_bytes(b"x")
+
+    for arg in (f"@{name}", f"@{path}"):
+        [prompt] = cli._group_prompt_args(("what is this?", arg))
+        assert _find_potential_paths(prompt, auto_include=False) == [arg[1:]]
+
+
+@pytest.mark.parametrize(
+    "arg",
+    ["@notes.txt", "@bob look at this", "`@my notes.txt`", "my notes.txt", "@~x y"],
+)
+def test_other_arguments_are_not_quoted(tmp_path, monkeypatch, arg) -> None:
+    monkeypatch.chdir(tmp_path)
+    for name in ("notes.txt", "my notes.txt"):
+        (tmp_path / name).write_text("x")
+
+    assert cli._group_prompt_args((arg,)) == [arg]
+
+
+def test_attached_name_with_spaces_is_looked_up_in_the_workspace(
+    tmp_path, monkeypatch, runner: CliRunner
+) -> None:
+    """With -w, the name is relative to the workspace, not to where gptme started."""
+    workspace = tmp_path / "proj"
+    workspace.mkdir()
+    (workspace / "my notes.txt").write_text("x")
+    Path("only here.txt").write_text("x")  # the runner starts in its own directory
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    prompts: list[str] = []
+
+    def fake_chat(prompt_msgs, *args, **kwargs):
+        prompts.extend(msg.content for msg in prompt_msgs)
+
+    monkeypatch.setattr("gptme.prompts.get_prompt", lambda **kwargs: [])
+    monkeypatch.setattr(importlib.import_module("gptme.chat"), "chat", fake_chat)
+    monkeypatch.setattr("gptme.telemetry.init_telemetry", lambda **kwargs: None)
+    args = ["--non-interactive", "-w", str(workspace), "hi"]
+    result = runner.invoke(cli.main, [*args, "@my notes.txt", "@only here.txt"])
+
+    assert result.exit_code == 0, result.output
+    assert prompts == ["hi\n\n`@my notes.txt`\n\n@only here.txt"]
+
+
 def test_group_prompt_args_joins_non_separator_arguments() -> None:
     assert cli._group_prompt_args(("first", "second")) == ["first\n\nsecond"]
 

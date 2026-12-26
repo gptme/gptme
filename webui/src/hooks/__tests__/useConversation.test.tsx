@@ -1497,6 +1497,45 @@ describe('useConversation', () => {
     expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('approval');
   });
 
+  it('does not start a new task that was stopped while its history loads', async () => {
+    initConversation('task-1-0', undefined, { needsInitialStep: true });
+    conversations$.get('task-1-0')!.isGenerating.set(true);
+    let load!: (data: unknown) => void;
+    primaryClient.getConversation = jest.fn(() => new Promise((resolve) => (load = resolve)));
+    const { result } = renderHook(() => useConversation('task-1-0'));
+    await waitFor(() => expect(primaryClient.getConversation).toHaveBeenCalled());
+
+    await act(async () => result.current.interruptGeneration());
+    expect(conversations$.get('task-1-0')!.isGenerating.get()).toBe(false);
+    await act(async () =>
+      load({
+        id: 'task-1-0',
+        name: 'Task',
+        log: [{ role: 'user', content: 'ship it', timestamp: '2026-12-25T12:00:00Z' }],
+        logfile: 'task-1-0',
+        branches: {},
+        workspace: '.',
+      })
+    );
+    await waitFor(() => expect(subscribeToEvents).toHaveBeenCalled());
+    act(() => eventHandlers!.onConnected!());
+
+    expect(step).not.toHaveBeenCalled();
+    expect(conversations$.get('task-1-0')!.isGenerating.get()).toBe(false);
+  });
+
+  it('does not show a new task as running when its history fails to load', async () => {
+    initConversation('task-2-0', undefined, { needsInitialStep: true });
+    conversations$.get('task-2-0')!.isGenerating.set(true);
+    primaryClient.getConversation = jest.fn().mockRejectedValue(new Error('offline'));
+    renderHook(() => useConversation('task-2-0'));
+
+    await waitFor(() => expect(conversations$.get('task-2-0')!.loadError.get()).toBe('offline'));
+    expect(conversations$.get('task-2-0')!.isGenerating.get()).toBe(false);
+    // Retry still starts it
+    expect(conversations$.get('task-2-0')!.needsInitialStep.get()).toBe(true);
+  });
+
   it('retries generation without reposting a saved user message', async () => {
     conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
     step.mockRejectedValueOnce(new Error('generation unavailable'));

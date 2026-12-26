@@ -697,7 +697,7 @@ def _check_tools(verbose: bool = False) -> list[CheckResult]:
         (
             "vips",
             "libvips - fast image processing, PDF rasterization fallback for browser tool",
-            "Install with: sudo apt install libvips-tools  or  brew install vips",
+            "Install from https://www.libvips.org/install.html (Debian/Ubuntu: libvips-tools, macOS: brew install vips)",
         ),
         ("rg", "ripgrep - fast file searching", None),
         ("ast-grep", "AST-based code search", None),

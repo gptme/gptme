@@ -13,6 +13,8 @@ from opentelemetry.sdk.util import BoundedList
 from opentelemetry.trace import Status
 from opentelemetry.util.types import Attributes
 
+from .url_redaction import redact_url_attributes
+
 # Error labels are caller-controlled. Keep a finite vocabulary, not arbitrary
 # class names or a credential-pattern blacklist. Unknown types remain errors.
 _ERROR_TYPES = frozenset(
@@ -144,6 +146,33 @@ def _without_error_content(span: ReadableSpan) -> ReadableSpan:
     )
 
 
+def _without_url_tokens(span: ReadableSpan) -> ReadableSpan:
+    """Copy the export view with ``token=`` removed from URL attributes."""
+    redacted = redact_url_attributes(span.attributes)
+    if redacted is None:
+        return span
+    attributes = BoundedAttributes(attributes=redacted)
+    attributes.dropped = span.dropped_attributes
+    events = BoundedList.from_seq(None, span.events)
+    events.dropped = span.dropped_events
+    links = BoundedList.from_seq(None, span.links)
+    links.dropped = span.dropped_links
+    return ReadableSpan(
+        name=span.name,
+        context=span.context,
+        parent=span.parent,
+        resource=span.resource,
+        attributes=attributes,
+        events=events,
+        links=links,
+        kind=span.kind,
+        status=span.status,
+        start_time=span.start_time,
+        end_time=span.end_time,
+        instrumentation_scope=span.instrumentation_scope,
+    )
+
+
 class ErrorSafeOTLPSpanExporter(OTLPSpanExporter):
     """Apply error policy immediately before OTLP encoding and transport."""
 
@@ -157,4 +186,5 @@ class ErrorSafeOTLPSpanExporter(OTLPSpanExporter):
     def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
         if not self._include_error_content:
             spans = tuple(_without_error_content(span) for span in spans)
-        return super().export(spans)
+        # The server token must never leave the process, whatever the error policy.
+        return super().export(tuple(_without_url_tokens(span) for span in spans))

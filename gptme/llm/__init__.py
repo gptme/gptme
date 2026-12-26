@@ -26,6 +26,7 @@ from ..message import (
 from ..telemetry import trace_function
 from ..tools import ToolSpec, ToolUse, get_tool_format
 from ..util import console
+from ..util.terminal import strip_escape_sequences
 from ..util.tool_display import ToolCallDisplay, ToolCodeDisplay
 from .models import (
     MODELS,
@@ -1092,6 +1093,10 @@ def _reply_stream(
         for part in tool_display.feed(text):
             _print_reply_part(part)
 
+    def _display_thinking(text: str) -> None:
+        # Strip the whole line: a sequence spans several characters.
+        rprint(Text(strip_escape_sequences(text), style="dim"), end="")
+
     # Creation can itself send a request (plugin/non-generator adapters).
     try:
         stream = _stream(
@@ -1193,7 +1198,7 @@ def _reply_stream(
                         normal_display_buffer.clear()
                     if think_display_buffer:
                         # Emit the entire buffered line dimly in one shot.
-                        rprint(Text("".join(think_display_buffer), style="dim"), end="")
+                        _display_thinking("".join(think_display_buffer))
                         think_display_buffer.clear()
                     _display_normal(char)
             else:
@@ -1292,7 +1297,7 @@ def _reply_stream(
             _display_normal("".join(normal_display_buffer))
             normal_display_buffer.clear()
         if display_enabled and think_display_buffer:
-            rprint(Text("".join(think_display_buffer), style="dim"), end="")
+            _display_thinking("".join(think_display_buffer))
             think_display_buffer.clear()
         if emit_active and line_buffer and not are_thinking:
             _emit_chunk("".join(line_buffer))

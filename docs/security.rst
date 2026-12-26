@@ -157,8 +157,11 @@ your model provider, and tools like the shell and browser can send it anywhere e
   fine-grained tokens and a dedicated account for agent work.
 - ``GPTME_GUARDRAILS=enforce`` blocks reads of common secret paths such as
   ``~/.ssh`` and ``.env``, and commands that print credentials (``env``,
-  ``set -x``). By default gptme only warns about them. The shell tool refuses
-  clearly destructive commands (``rm -rf /``, ``curl … | bash``) in every mode.
+  ``set -x``). By default gptme only warns about them: in the terminal, and in the
+  web UI on the card that asks you to approve the call.
+- Clearly destructive commands (``rm -rf /``, ``curl … | bash``) are refused by the
+  shell tool in every mode. Sent through tmux, watch or ipython, they are only
+  blocked with ``enforce``, and get a warning by default.
 - With a router such as OpenRouter, "your model provider" can be any of several
   third-party hosts, with different data policies, jurisdictions, and
   trustworthiness. Pin hosts you trust for sensitive work; see
@@ -238,6 +241,10 @@ text points at: a later edit of a ``context_cmd`` script, hook or MCP command,
 plugin directory, or ``repo: local`` pre-commit entry still runs under the stored
 approval until the config string itself changes. Review those files with the
 config.
+
+The same approval covers ``[lessons] dirs`` entries that lead outside the
+workspace, including through a symlink. Until then they are ignored; entries
+inside the workspace always load.
 
 ``[plugin.*]`` tables, ``base_prompt`` / ``prompt``, and
 ``context.scout_model`` shape the model prompt rather than executing code, so

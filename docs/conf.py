@@ -371,6 +371,7 @@ nitpick_ignore = [
     ("py:class", "threading.Thread"),
     ("py:class", "gptme.tools.computer.ScalingSource"),
     ("py:class", "gptme.tools.computer.ScreenRecording"),
+    ("py:class", "gptme.tools.convert._DestinationBaseline"),
     ("py:class", "gptme.config.RagConfig"),
     ("py:class", "ToolFormat"),
     ("py:class", "ConfirmFunc"),
@@ -379,6 +380,8 @@ nitpick_ignore = [
     ("py:class", "gptme.tools.subagent.SubtaskDef"),
     ("py:class", "gptme.tools.shell.BackgroundJob"),
     ("py:class", "gptme.tools.shell.ShellSession"),
+    # TeeIO.__init__ takes the internal per-cell output scope, which has no API page.
+    ("py:class", "gptme.util.output_scope.OutputScope"),
     # Save's confirmation baseline is private, not a public autodoc target.
     ("py:class", "gptme.tools.save._SaveBaseline"),
     # replace_lesson_index (tools/lessons.py) takes the internal index type,
