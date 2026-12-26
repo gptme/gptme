@@ -219,6 +219,36 @@ def test_stop_spares_other_turns_and_conversations(tmp_path, monkeypatch):
         release.set()
 
 
+@pytest.mark.parametrize("ctrl_c", [False, True])
+def test_a_decline_spares_the_subagents_unless_ctrl_c_came_with_it(
+    tmp_path, monkeypatch, ctrl_c
+):
+    """A step that declines one call and consumes Ctrl+C ends the turn's sub-agents."""
+    chat = importlib.import_module("gptme.chat")
+    release = threading.Event()
+    manager = LogManager(
+        [Message("user", "go"), Message("assistant", "calling tools")],
+        logdir=tmp_path / "log",
+        lock=False,
+    )
+    started: list[Subagent] = []
+
+    def step(log, *args, **kwargs):
+        started.append(_add_child(tmp_path, "now", release, manager.logdir))
+        yield Message("system", chat.DECLINED_CONTENT)
+        if ctrl_c:
+            yield Message(
+                "system", chat.INTERRUPT_CONTENT, metadata={"interrupt_marker": True}
+            )
+
+    monkeypatch.setattr(chat, "step", step)
+    try:
+        chat._process_message_conversation(manager, False, "markdown", "mock/echo")
+        assert started[0].status().status == ("cancelled" if ctrl_c else "running")
+    finally:
+        release.set()
+
+
 def test_steering_and_hook_prompts_do_not_start_a_turn():
     from gptme.tools.subagent.stop import last_prompt_at
 
