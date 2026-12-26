@@ -1,5 +1,6 @@
 """CLI commands for MCP (Model Context Protocol) server management."""
 
+import itertools
 import json
 import sys
 from pathlib import Path
@@ -944,4 +945,126 @@ def mcp_search(query: str, registry: str, limit: int):
             click.echo("No servers found.")
     except Exception as e:
         click.echo(f"❌ Search failed: {e}")
+        sys.exit(1)
+
+
+@mcp.command("strip-secrets")
+@click.argument(
+    "roots",
+    nargs=-1,
+    required=True,
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+)
+@click.option(
+    "--apply",
+    is_flag=True,
+    help="Write the changes. Without it, only report what would change.",
+)
+def mcp_strip_secrets(roots: tuple[Path, ...], apply: bool) -> None:
+    """Remove inherited MCP secrets from saved conversation configs.
+
+    ROOTS are conversation-log directories (such as ~/.local/share/gptme/logs)
+    or single conversation directories; none is assumed. Nothing is written
+    unless --apply is given, and secret values are never printed.
+
+    A server is cleaned only when it matches a server in your *current* user or
+    project config by name and destination. Servers that hold credentials but
+    do not match (conversation-only servers, or ones whose global definition
+    has since changed or been removed) are listed and left alone. User and
+    project config are only read; no MCP server is started.
+
+    This covers the files under ROOTS only, not backups, synced copies or other
+    machines: revoke any credential that was exposed. Only env and header values
+    with secret-looking names are recognised, not credentials in args, a URL or
+    a conversation's own [env] table. Stop gptme and pause directory sync first;
+    a file edited during the run is skipped, and an older synced copy can bring
+    removed secrets back.
+    """
+    from ..config.project import get_project_config
+    from ..mcp.snapshot_cleanup import (
+        APPLIED,
+        CHANGED,
+        CLEAN,
+        FAILED,
+        KEPT,
+        KEPT_DESTINATION_CHANGED,
+        KEPT_NO_GLOBAL,
+        PLANNED,
+        SKIPPED,
+        UNVERIFIED,
+        FileReport,
+        apply_file,
+        ensure_project_config_readable,
+        find_conversation_configs,
+        plan_file,
+    )
+
+    # Read-only: a preview must not create the config or strip unknown keys.
+    # No existence gate: servers may come from config.local.toml or
+    # config.runtime.toml, which this load merges. With no config at all every
+    # credential-bearing row is reported as kept and nothing is written.
+    user_mcp = user_config.load_user_config(read_only=True).mcp
+
+    def load_project_mcp(workspace: Path):
+        ensure_project_config_readable(workspace)
+        project = get_project_config(workspace, quiet=True)
+        return project.mcp if project else None
+
+    labels = {
+        "remove": "remove row (same server as in your config)",
+        "strip": "drop secret keys",
+        "kept-no-global": "kept: no current global server of this name",
+        "kept-destination-changed": "kept: global server differs (changed since?)",
+    }
+    totals = {
+        CLEAN: 0,
+        KEPT: 0,
+        PLANNED: 0,
+        APPLIED: 0,
+        SKIPPED: 0,
+        UNVERIFIED: 0,
+        FAILED: 0,
+        CHANGED: 0,
+    }
+    kept_rows = 0
+    kept_files = 0
+    configs, linked, unlistable = find_conversation_configs(roots)
+    if not configs and not linked and not unlistable:
+        click.echo("No conversations found directly under the given directories.")
+    reason = "the directory is a symlink; name it directly to clean it"
+    skipped = [FileReport(path, SKIPPED, reason=reason) for path in linked]
+    skipped += [FileReport(path, UNVERIFIED, reason=why) for path, why in unlistable]
+
+    def check(path: Path) -> FileReport:
+        report = plan_file(path, user_mcp, load_project_mcp)
+        return apply_file(report) if apply else report
+
+    # Lazy, so each file is reported as soon as it is handled.
+    for report in itertools.chain(skipped, map(check, configs)):
+        totals[report.status] = totals.get(report.status, 0) + 1
+        if report.status == CLEAN:
+            continue
+        suffix = f": {report.reason}" if report.reason else ""
+        click.echo(f"{path_with_tilde(report.path)} [{report.status}]{suffix}")
+        file_kept_rows = 0
+        for finding in report.findings:
+            if finding.action in (KEPT_NO_GLOBAL, KEPT_DESTINATION_CHANGED):
+                file_kept_rows += 1
+            keys = ", ".join(finding.keys) or "no secret keys"
+            click.echo(f"  {finding.server}: {labels[finding.action]} ({keys})")
+        if file_kept_rows:
+            kept_rows += file_kept_rows
+            kept_files += 1
+
+    click.echo(
+        f"\n{totals[APPLIED]} written, {totals[PLANNED]} to change, "
+        f"{kept_rows} secret-bearing row(s) left in place in "
+        f"{kept_files} file(s), "
+        f"{totals[CHANGED]} changed during run, {totals[FAILED]} failed, "
+        f"{totals[UNVERIFIED]} unverified, {totals[SKIPPED]} skipped, "
+        f"{totals[CLEAN]} with no recognised secret env/header keys."
+    )
+    if not apply and totals[PLANNED]:
+        click.echo("Dry run. Re-run with --apply to write these changes.")
+    if totals[CHANGED] or totals[FAILED] or totals[UNVERIFIED]:
         sys.exit(1)

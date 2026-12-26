@@ -11,7 +11,6 @@ import errno
 import locale
 import logging
 import os
-import re
 import stat
 import tempfile
 import threading
@@ -44,6 +43,7 @@ from .._providers import PROVIDERS
 from ..context.config import parse_context_budget as _parse_context_budget
 from ..util import path_with_tilde, resolve_path
 from ._plugins_migration import note_generated_empty_enabled
+from ._providers_repair import _repair_providers_corruption
 from .mcp_flags import InvalidConfigError, _validate_mcp_server_flags
 from .models import (
     ContextConfig,
@@ -560,7 +560,7 @@ def get_user_config_runtime_info(path: str | None = None) -> dict[str, str | boo
     }
 
 
-def load_user_config(path: str | None = None) -> UserConfig:
+def load_user_config(path: str | None = None, *, read_only: bool = False) -> UserConfig:
     """Load the user configuration from the config file.
 
     Loads optional read-only config.runtime.toml defaults, then config.toml,
@@ -569,10 +569,14 @@ def load_user_config(path: str | None = None) -> UserConfig:
     layer. Without it, retain the existing first-run initialization and dataclass
     fallbacks for existing files.
     This allows committing preferences to dotfiles while keeping secrets separate.
+
+    With ``read_only=True`` no file is created or rewritten: a missing config
+    yields built-in defaults, and unknown keys are reported but not stripped.
+    Use it from commands that promise not to modify user settings (a preview).
     """
     runtime_doc = _load_runtime_config_doc(path)
     try:
-        return _load_user_config(path, runtime_doc)
+        return _load_user_config(path, runtime_doc, read_only=read_only)
     except (AttributeError, KeyError, TypeError, ValueError) as exc:
         # An InvalidConfigError already names its file; re-wrapping it would
         # blame the runtime defaults for a broken config.toml.
@@ -671,10 +675,12 @@ def _drop_malformed_config_env(config: dict, source: str | Path) -> None:
         _drop_malformed_env_entries(env, source)
 
 
-def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> UserConfig:
+def _load_user_config(
+    path: str | None, runtime_doc: TOMLDocument | None, *, read_only: bool = False
+) -> UserConfig:
     config_file_path = path or config_path
     config_file, local_path = get_user_config_paths(config_file_path)
-    main_config = _load_config_doc(path).unwrap()
+    main_config = _load_config_doc(path, read_only=read_only).unwrap()
     _drop_malformed_config_env(main_config, path_with_tilde(config_file))
     _validate_mcp_server_flags(main_config, path_with_tilde(config_file))
     # Validate operator-managed providers before merging: a user/local overlay
@@ -695,7 +701,7 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
     # Look for local config file in the same directory
     has_local = local_path.exists()
     if has_local:
-        local_config = _load_config_doc(str(local_path)).unwrap()
+        local_config = _load_config_doc(str(local_path), read_only=read_only).unwrap()
         _drop_malformed_config_env(local_config, path_with_tilde(local_path))
         _validate_mcp_server_flags(local_config, path_with_tilde(local_path))
         writable_keys.update(local_config)
@@ -1021,7 +1027,12 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
             f" {sorted(runtime_unknown)} (ignored; file is read-only)"
         )
     unknown &= writable_keys
-    if unknown:
+    if unknown and read_only:
+        logger.warning(
+            f"Unknown keys in config: {sorted(unknown)} (ignored; read-only load,"
+            " not stripped)"
+        )
+    elif unknown:
         strip_targets = str(path_with_tilde(config_file))
         if has_local:
             strip_targets += f" and {path_with_tilde(local_path)}"
@@ -1072,146 +1083,6 @@ def _strip_none(d: dict) -> dict:
         for k, v in d.items()
         if v is not None
     }
-
-
-def _split_outside_quotes(text: str) -> list[str]:
-    """Split provider entries at commas that fall outside quoted strings.
-
-    A URL value like ``base_url = "http://host/v1?a=1,b=2"`` must not be
-    split at the inner comma.  Walk the text, track double-quote depth
-    (TOML only uses double quotes for basic strings here), and emit a split
-    only when the comma is followed by ``word =`` outside any string or comment.
-    """
-    entries: list[str] = []
-    current: list[str] = []
-    in_string = False
-    in_comment = False
-    backslashes = 0
-    i = 0
-    while i < len(text):
-        c = text[i]
-        if in_comment:
-            current.append(c)
-            if c == "\n":
-                in_comment = False
-        elif in_string:
-            current.append(c)
-            # Only an odd run of backslashes escapes the following quote.
-            if c == '"' and backslashes % 2 == 0:
-                in_string = False
-            backslashes = backslashes + 1 if c == "\\" else 0
-        elif c == '"':
-            in_string = True
-            current.append(c)
-        elif c == "#":
-            in_comment = True
-            current.append(c)
-        elif c == ",":
-            rest = text[i + 1 :].lstrip()
-            if re.match(r"\w+\s*=", rest):
-                entries.append("".join(current))
-                current = []
-            else:
-                current.append(c)
-        else:
-            current.append(c)
-        i += 1
-    if any(ch.strip() for ch in current):
-        entries.append("".join(current))
-    return entries
-
-
-def _repair_providers_corruption(raw: str, path: str) -> "tomlkit.TOMLDocument | None":
-    """Detect and auto-repair the ``providers = [...]`` inline-table corruption.
-
-    When gptme appended a tomlkit ``Table`` to a generated ``providers = []``
-    ``Array``, the resulting TOML was invalid (table key=value syntax inside
-    square brackets).  Detect that exact pattern and rewrite the providers block
-    as proper ``[[providers]]`` array-of-tables so the file parses again.
-
-    On success, returns the repaired ``TOMLDocument`` in memory only. Loading
-    must not overwrite a concurrent save or risk credentials during startup.
-    An explicit config save will persist the recovered document.
-    Returns ``None`` when the pattern is not recognised so
-    the caller can re-raise the original ``TOMLKitError``.
-    """
-    # Match the corrupted block: providers = [<multi-line table entries>]
-    # Valid empty arrays ("providers = []") and simple-value arrays won't match
-    # because they don't contain "key =" inside the brackets. Consume complete
-    # basic strings (including escapes) before looking for the closing bracket:
-    # a value such as "token]#suffix" is not an array boundary. Comments also
-    # consume to end-of-line, so their quotes and brackets cannot be syntax.
-    match = re.search(
-        r'^(providers\s*=\s*\[)((?:"(?:[^"\\]|\\.)*"|#[^\r\n]*|[^"\]#])*)(\])[ \t]*(?=#|\r?\n|$)',
-        raw,
-        re.DOTALL | re.MULTILINE,
-    )
-    if not match:
-        return None
-
-    # Ask TOML to determine the assignment's scope. A nested setting named
-    # providers is not the root-level provider array written by the old saver.
-    try:
-        prefix = tomlkit.loads(raw[: match.start()] + "providers = []\n")
-    except tomlkit.exceptions.TOMLKitError:
-        return None
-    if prefix.get("providers") != []:
-        return None
-
-    content = match.group(2)
-
-    # Require at least one key = "value" pair inside the brackets.
-    if not re.search(r'\w+\s*=\s*"', content):
-        return None
-
-    # Split into individual provider entries, respecting quoted strings.
-    # A base_url like "http://host/v1?a=1,b=2" must not split at the inner comma.
-    provider_texts = _split_outside_quotes(content)
-
-    aot = tomlkit.aot()
-    for ptext in provider_texts:
-        ptext = ptext.strip().strip(",").strip()
-        if not ptext:
-            continue
-        try:
-            parsed = tomlkit.loads(f"[__p__]\n{ptext}\n")
-        except tomlkit.exceptions.TOMLKitError:
-            return None  # Unrecognised structure — don't attempt a lossy repair
-        t = tomlkit.table()
-        for k, v in parsed["__p__"].items():
-            t.add(k, v)
-        aot.append(t)
-
-    if not aot:
-        return None
-
-    # Rebuild: remove the corrupted block and append the AoT at the end.
-    # Putting [[providers]] at the end avoids absorbing any root-level settings
-    # that follow the providers block into the last provider table.
-    aot_doc = tomlkit.document()
-    aot_doc.add("providers", aot)
-    replacement = tomlkit.dumps(aot_doc).strip()
-
-    pre = raw[: match.start()]
-    post = raw[match.end() :]
-    repaired = (pre + post).rstrip("\n") + "\n" + replacement + "\n"
-
-    try:
-        doc = tomlkit.loads(repaired)
-    except tomlkit.exceptions.TOMLKitError:
-        return None
-
-    # Keep this on the document, not a path registry: a later explicit save or
-    # external repair must not leave a stale cleanup prohibition for that path.
-    doc._providers_recovered = True  # type: ignore[attr-defined]
-    logger.warning(
-        "Using repaired providers in memory only for %s. "
-        "This was caused by a bug in an older version of gptme. "
-        "Save your config explicitly to persist the repair; "
-        "the original file has not been changed.",
-        path,
-    )
-    return doc
 
 
 def _is_private_config(path: Path) -> bool:
@@ -1539,7 +1410,9 @@ def _initial_config_data(path: str) -> dict[str, Any]:
     return starter
 
 
-def _load_config_doc(path: str | None = None) -> tomlkit.TOMLDocument:
+def _load_config_doc(
+    path: str | None = None, *, read_only: bool = False
+) -> tomlkit.TOMLDocument:
     if path is None:
         path = config_path
     # Do not mistake an inaccessible existing config for a missing one.
@@ -1558,6 +1431,9 @@ def _load_config_doc(path: str | None = None) -> tomlkit.TOMLDocument:
             f"Invalid config {path}: cannot read it ({exc.strerror or exc})"
         ) from exc
     if missing:
+        if read_only:
+            # A read-only load must not create the file (or its directory).
+            return tomlkit.document()
         # If not, create it and write some default settings
         # A pre-existing runtime layer makes the built-in defaults its business,
         # not this file's: writing them here would turn runtime defaults into

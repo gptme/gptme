@@ -733,6 +733,65 @@ name, unless the name says the value is run or it is the operand of a code flag.
 ``password=x ./run.sh`` is not a connection string: it may be a command line, so
 all of it is shown.
 
+Cleaning old conversation snapshots
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Older versions copied the global MCP servers, credentials included, into each
+conversation's ``config.toml``. Current versions no longer do this and clean a
+conversation when it is saved, but a conversation you never reopen keeps its old
+copy. ``strip-secrets`` cleans those on request:
+
+.. code-block:: bash
+
+    # Preview: names the files, servers and key names; prints no values, writes nothing
+    gptme-util mcp strip-secrets ~/.local/share/gptme/logs
+
+    # Write the changes
+    gptme-util mcp strip-secrets --apply ~/.local/share/gptme/logs
+
+You must name the directories to clean; it never runs on its own. Each
+directory is a folder of conversations or one conversation. It reads, but never
+changes, your user and project config and starts no MCP server. Servers in
+``config.local.toml`` or ``config.runtime.toml`` count as globals too, since the
+user config is loaded with those layers merged.
+
+A server is cleaned only if it matches a server in your *current* user or
+project config by name, command, arguments, URL, transport and non-secret
+settings. A row that only repeats the global server is removed, so the global
+definition applies from then on. A row whose ``enabled`` differs from the global
+server stays, with its secret env/header values dropped. Other settings and the
+rest of the file are left as they are.
+
+Servers that hold credentials but do not match are listed and left alone: a
+server only that conversation has, or one whose global definition has since
+changed or been removed. A stored credential cannot be told apart from an
+intentional one, so decide those yourself.
+
+Running it again changes nothing. A file that is edited while the command runs is
+skipped, not overwritten. A symlinked conversation subdirectory or
+``config.toml`` inside a named directory is skipped, so a link cannot redirect a
+write outside the directories you named; the output names what was skipped. A
+directory you name yourself is resolved as given. Your user config is refused
+even if you name its directory. A UTF-8 byte order mark is accepted and kept.
+
+A file the command cannot read or check is reported as ``unverified``: it is not
+UTF-8, its TOML does not parse, its ``chat.workspace`` cannot be resolved, its
+project config fails to load (including a ``gptme.toml`` that exists but cannot be
+read), or a directory you named cannot be listed. Such a file may still hold credentials, so the
+command exits non-zero for it, as it does when a planned write fails or a file
+changed during the run. Skipped symlinks and servers left alone do not change the
+exit code, so read the summary too. Stop gptme first, and pause any tool that syncs the
+directory: an older synced copy can bring the removed values back, and removing
+a row changes which server the conversation starts.
+
+Only env and header values whose names look like secrets are recognised.
+Credentials in ``args``, in a URL or in a conversation's own ``[env]`` table are
+not looked at and not reported.
+
+It covers the files under the directories you name. It does not touch backups,
+sync history or other machines. Revoke any credential that may have been
+exposed, whether or not you clean up.
+
 gptme as an MCP Server
 -----------------------
 
