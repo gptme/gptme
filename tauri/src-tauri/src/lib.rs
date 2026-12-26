@@ -924,9 +924,17 @@ pub fn run() {
                         "tauri.conf.json must define a window labelled \"main\"",
                     )
                 })?;
-            tauri::WebviewWindowBuilder::from_config(app.handle(), &window_config)?
+            let window = tauri::WebviewWindowBuilder::from_config(app.handle(), &window_config)?
                 .on_download(|webview, event| handle_download(&webview, event))
                 .build()?;
+            // The colours of the boot screen in webui/index.html, until it is loaded.
+            let background = match window.theme() {
+                Ok(tauri::Theme::Dark) => tauri::window::Color(0x12, 0x12, 0x12, 0xff),
+                _ => tauri::window::Color(0xff, 0xff, 0xff, 0xff),
+            };
+            if let Err(e) = window.set_background_color(Some(background)) {
+                log::warn!("Could not set the window background: {}", e);
+            }
 
             #[cfg(desktop)]
             if cfg!(any(debug_assertions, target_os = "linux")) {

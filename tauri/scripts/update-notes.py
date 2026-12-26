@@ -1,15 +1,12 @@
-"""Put a short summary of the release notes into the updater's latest.json.
+"""Print what is new in a release in a few sentences, on one line.
 
-Usage: python3 tauri/scripts/latest-json-notes.py latest.json release_body.md
+Usage: python3 tauri/scripts/update-notes.py < release_body.md
 
-The desktop app shows this text when it offers the update. Notes that are
-already in the manifest are kept.
+The desktop app shows this text when it offers the update.
 """
 
-import json
 import re
 import sys
-from pathlib import Path
 
 MAX_SENTENCES = 3
 MAX_CHARS = 400
@@ -46,19 +43,6 @@ def summarize(body: str) -> str:
     return " ".join(sentences)
 
 
-def main() -> None:
-    manifest_path, body_path = Path(sys.argv[1]), Path(sys.argv[2])
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    notes = summarize(body_path.read_text(encoding="utf-8"))
-    if manifest.get("notes") or not notes:
-        print("latest.json left as it is")
-        return
-    manifest["notes"] = notes
-    manifest_path.write_text(
-        json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8"
-    )
-    print(f"Notes: {notes}")
-
-
 if __name__ == "__main__":
-    main()
+    # Bytes: on the Windows runner, text mode is neither UTF-8 nor free of CR.
+    sys.stdout.buffer.write(summarize(sys.stdin.buffer.read().decode()).encode())

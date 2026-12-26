@@ -660,7 +660,8 @@ jobs:
 
       # Resolve the existing GitHub release (created by release.yml with a
       # proper changelog) and pass its ID to tauri-action. With releaseId,
-      # tauri-action only uploads assets; with tagName/releaseName/releaseBody,
+      # tauri-action only uploads assets, and releaseBody only becomes the notes
+      # in latest.json (what the app says is new); with tagName/releaseName,
       # tauri-action@v1 PATCHes existing published releases and overwrites the
       # changelog with the placeholder body (regression vs @v0, which left
       # existing releases untouched).
@@ -677,6 +678,10 @@ jobs:
             exit 1
           fi
           echo "id=${RELEASE_ID}" >> "$GITHUB_OUTPUT"
+          # An update without notes is better than no release.
+          NOTES=$(gh api "repos/${{ github.repository }}/releases/tags/${TAG}" --jq '.body // ""' \
+            | python3 .workflow-actions/tauri/scripts/update-notes.py) || NOTES=""
+          echo "notes=${NOTES}" >> "$GITHUB_OUTPUT"
 
       - name: Require signing for macOS recovery
         if: inputs.macos_only
@@ -715,6 +720,7 @@ jobs:
         with:
           projectPath: tauri
           releaseId: ${{ steps.release.outputs.id }}
+          releaseBody: ${{ steps.release.outputs.notes }}
           args: ${{ matrix.args }} ${{ steps.updater.outputs.extra }}
 
       - name: Write Windows signing --config override
@@ -740,6 +746,7 @@ jobs:
         with:
           projectPath: tauri
           releaseId: ${{ steps.release.outputs.id }}
+          releaseBody: ${{ steps.release.outputs.notes }}
           args: ${{ matrix.args }} ${{ steps.updater.outputs.extra }} --config "${{ steps.winsign.outputs.path }}"
 
       - name: Build and publish release (unsigned/fallback)
@@ -752,6 +759,7 @@ jobs:
         with:
           projectPath: tauri
           releaseId: ${{ steps.release.outputs.id }}
+          releaseBody: ${{ steps.release.outputs.notes }}
           # Finish Linux patching/signing before the action uploads artifacts
           # and merges latest.json. Never delete a manifest-referenced asset.
           tauriScript: ${{ matrix.platform == 'ubuntu-24.04' && 'bash scripts/release-appimage.sh' || '' }}
@@ -1062,42 +1070,6 @@ jobs:
             echo "Uploading $new"
             gh release upload "$TAG" "$(dirname "$f")/$new" --clobber
           done
-
-  populate-latest-json-notes:
-    name: Populate release notes in latest.json
-    needs: [release]
-    if: >-
-      !cancelled() &&
-      (startsWith(github.ref, 'refs/tags/v') || inputs.tag != '')
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    steps:
-      - name: Check out workflow actions
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.workflow_sha }}
-          path: .workflow-actions
-          sparse-checkout: tauri/scripts
-          persist-credentials: false
-
-      - name: Copy release summary into latest.json notes
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ inputs.tag || github.ref_name }}
-        run: |
-          if ! gh release download "$TAG" --pattern "latest.json" --clobber; then
-            echo "No latest.json on release $TAG; skipping."
-            exit 0
-          fi
-          gh api "repos/${GH_REPO}/releases/tags/${TAG}" --jq '.body // ""' > release_body.md
-          cp latest.json before.json
-          python3 .workflow-actions/tauri/scripts/latest-json-notes.py latest.json release_body.md
-          if ! cmp -s before.json latest.json; then
-            gh release upload "$TAG" latest.json --clobber
-          fi
 
   # gptme.org/downloads/ is prerendered with the releases known at docs build
   # time. Installers land here long after the release commit triggered that

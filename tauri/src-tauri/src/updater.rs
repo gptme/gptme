@@ -91,10 +91,23 @@ fn short_notes(body: &str) -> String {
     format!("{}…", cut.trim_end())
 }
 
+/// Whether installing a package can ask for the rights it needs. Only Linux
+/// packages use a separate program for that.
+#[cfg(desktop)]
+fn has_privilege_helper() -> bool {
+    if cfg!(not(target_os = "linux")) {
+        return true;
+    }
+    std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path)
+            .any(|dir| dir.join("pkexec").is_file() || dir.join("sudo").is_file())
+    })
+}
+
 /// Format an update install error so the user gets a clear reason and a link
 /// to the download page instead of a raw OS error.
-pub(crate) fn format_install_error(version: &str, err: &str) -> String {
-    if cfg!(target_os = "linux") && err.contains("(os error 2)") {
+pub(crate) fn format_install_error(version: &str, err: &str, has_helper: bool) -> String {
+    if !has_helper && err.contains("(os error 2)") {
         return format!(
             "Could not install v{version} automatically because no privilege helper \
              (pkexec or sudo) was found. Download the installer from {RELEASES_URL} ({err})."
@@ -237,7 +250,7 @@ pub(crate) async fn install_update(
     log::info!("Downloading update v{}", version);
 
     let fail = |e: tauri_plugin_updater::Error| {
-        let msg = format_install_error(&version, &e.to_string());
+        let msg = format_install_error(&version, &e.to_string(), has_privilege_helper());
         log::error!("{}", msg);
         msg
     };
@@ -262,7 +275,7 @@ pub(crate) async fn install_update(
         // May wait for a password prompt, so keep it off the async workers.
         tauri::async_runtime::spawn_blocking(move || update.install(bytes))
             .await
-            .map_err(|e| format_install_error(&version, &e.to_string()))?
+            .map_err(|e| format_install_error(&version, &e.to_string(), has_privilege_helper()))?
             .map_err(fail)?;
     }
     log::info!("Update v{} is ready; waiting for user restart", version);
@@ -288,9 +301,9 @@ pub(crate) async fn restart_app(
     log::info!("Restarting app to apply update");
     if let Some((update, bytes)) = state.staged.lock().await.as_ref() {
         // Does not return on success: the installer starts the new version.
-        return update
-            .install(bytes)
-            .map_err(|e| format_install_error(&update.version, &e.to_string()));
+        return update.install(bytes).map_err(|e| {
+            format_install_error(&update.version, &e.to_string(), has_privilege_helper())
+        });
     }
     prepare_exit(&app);
     app.restart();
@@ -365,17 +378,19 @@ mod tests {
         assert!(long.ends_with('…'));
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn formats_missing_privilege_helper_error() {
-        let msg = format_install_error("0.41.0", "No such file or directory (os error 2)");
+        let msg = format_install_error("0.41.0", "No such file or directory (os error 2)", false);
         assert!(msg.contains("pkexec or sudo"));
+        // Another missing file must not be blamed on the helper.
+        let other = format_install_error("0.41.0", "No such file or directory (os error 2)", true);
+        assert!(!other.contains("pkexec"));
         assert!(msg.contains(RELEASES_URL));
     }
 
     #[test]
     fn formats_generic_install_error_with_releases_url() {
-        let msg = format_install_error("0.41.0", "signature mismatch");
+        let msg = format_install_error("0.41.0", "signature mismatch", true);
         assert!(msg.contains("signature mismatch"));
         assert!(msg.contains(RELEASES_URL));
     }
