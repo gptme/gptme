@@ -445,9 +445,10 @@ def auth_openai_subscription(no_browser: bool):
 
     console.print("\n[green bold]✓ Authentication successful![/green bold]")
     console.print(f"  Account ID: {escape(str(auth.account_id[:20]))}...")
-    console.print(
-        "\nYou can now use models like: [cyan]openai-subscription/gpt-5.2[/cyan]"
-    )
+    from ..llm.models import get_recommended_model  # slow to import
+
+    model = f"openai-subscription/{get_recommended_model('openai-subscription')}"
+    console.print(f"\nYou can now use models like: [cyan]{model}[/cyan]")
 
 
 def openai_subscription_login(no_browser: bool = False) -> "SubscriptionAuth":
