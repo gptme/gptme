@@ -15,7 +15,8 @@ A restored call always needs its own click. The saved session policy, risk
 approval and a sibling's approval do not cover it, so a reconnect never starts
 a command by itself.
 
-Every function here expects the caller to hold ``conversation_lock``.
+Every function here expects the caller to hold ``conversation_lock``, except
+``has_saved_approvals``.
 """
 
 from __future__ import annotations
@@ -27,8 +28,9 @@ import logging
 import os
 import tempfile
 from datetime import datetime
+from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 
 from ..dirs import get_logs_dir, get_state_dir
 from ..logmanager import LogManager
@@ -37,9 +39,13 @@ from ..tools import ToolUse
 from .session_models import ConversationSession, SessionManager, ToolExecution
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from ..message import Message
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 # Saved verbatim. Parsing the reply again would need the conversation's tools,
 # whose setup can wait on MCP discovery. Runtime-only fields (the memory and MCP
@@ -115,6 +121,7 @@ def _to_record(tool: ToolExecution) -> dict | None:
         "max_tokens": tool.max_tokens,
         "temperature": tool.temperature,
         "top_p": tool.top_p,
+        "guardrail_warning": tool.guardrail_warning,
         "tooluse": {name: getattr(tool.tooluse, name) for name in _TOOLUSE_FIELDS},
     }
 
@@ -159,6 +166,21 @@ def _write(conversation_id: str, *, without: str | None = None) -> None:
     # Last, since a record that can't be deleted leaves the call waiting.
     if not calls:
         _sync_hold(conversation_id, False)
+
+
+def has_saved_approvals(conversation_id: str) -> bool:
+    """Whether saved calls still wait, also when no client has restored them yet.
+
+    A record can outlive its calls, e.g. when a terminal answered them, so the
+    log decides as it does for a restore. This only looks and changes nothing.
+
+    Needs no lock: the record is replaced in one piece, and the task list, which
+    asks every few seconds, must not wait for a busy conversation. For the same
+    reason a broken record is no warning here; the restore gives it once.
+    """
+    return _record_path(conversation_id).is_file() and bool(
+        _read_record(conversation_id, _recorded_reply, log_level=logging.DEBUG)
+    )
 
 
 def save_pending_approvals(conversation_id: str) -> None:
@@ -218,6 +240,17 @@ def _waiting_reply(
         if call_id and msg.call_id == call_id:
             return None
     return messages[index]
+
+
+def _recorded_reply(record: dict, messages: list[Message]) -> Message | None:
+    """The reply of one recorded call, or None if it is no longer waiting."""
+    return _waiting_reply(
+        messages,
+        datetime.fromisoformat(record["reply_timestamp"]),
+        record["reply_sha256"],
+        record["tooluse"]["call_id"],
+        datetime.fromisoformat(record["registered_at"]),
+    )
 
 
 def _answered_in_log(tool: ToolExecution, messages: list[Message]) -> bool:
@@ -282,15 +315,7 @@ def _restore_call(
     record: dict, messages: list[Message], step_seq: int
 ) -> ToolExecution | None:
     """Rebuild one recorded call, or None if its reply is no longer waiting."""
-    timestamp = datetime.fromisoformat(record["reply_timestamp"])
-    registered_at = datetime.fromisoformat(record["registered_at"])
-    reply = _waiting_reply(
-        messages,
-        timestamp,
-        record["reply_sha256"],
-        record["tooluse"]["call_id"],
-        registered_at,
-    )
+    reply = _recorded_reply(record, messages)
     if reply is None:
         return None
     tooluse = ToolUse(**record["tooluse"], _source_content=reply.content)
@@ -299,15 +324,59 @@ def _restore_call(
         tool_id=record["tool_id"],
         tooluse=tooluse,
         branch=record["branch"],
-        assistant_msg_timestamp=timestamp,
-        registered_at=registered_at,
+        assistant_msg_timestamp=reply.timestamp,
+        registered_at=datetime.fromisoformat(record["registered_at"]),
         workspace=Path(workspace) if workspace else None,
         max_tokens=record["max_tokens"],
         temperature=record["temperature"],
         top_p=record["top_p"],
+        guardrail_warning=record.get("guardrail_warning"),
         step_seq=step_seq,
         restored=True,
     )
+
+
+def _read_record(
+    conversation_id: str,
+    read: Callable[[dict, list[Message]], T | None],
+    *,
+    log_level: int = logging.WARNING,
+) -> list[T]:
+    """What ``read`` makes of each recorded call and its log, without broken ones."""
+    # Losing an approval is what happened before; losing the stream is worse.
+    try:
+        records = list(
+            json.loads(_record_path(conversation_id).read_text(encoding="utf-8"))[
+                "calls"
+            ]
+        )
+    except Exception:
+        logger.log(
+            log_level,
+            "Could not restore pending approvals of %s",
+            conversation_id,
+            exc_info=True,
+        )
+        records = []
+    logs: dict[str, list[Message]] = {}
+    found: list[T] = []
+    for record in records:
+        try:
+            branch = record["branch"]
+            if branch not in logs:
+                logs[branch] = LogManager.load(
+                    conversation_id, branch=branch, lock=False
+                ).log.messages
+            if (result := read(record, logs[branch])) is not None:
+                found.append(result)
+        except Exception:
+            logger.log(
+                log_level,
+                "Could not restore a pending approval of %s",
+                conversation_id,
+                exc_info=True,
+            )
+    return found
 
 
 def restore_pending_approvals(
@@ -324,31 +393,9 @@ def restore_pending_approvals(
     # record stays; the next viewer after it closes checks the log.
     if held_by_another_process(get_logs_dir() / conversation_id):
         return
-    # Losing an approval is what happened before; losing the stream is worse.
-    try:
-        records = list(json.loads(path.read_text(encoding="utf-8"))["calls"])
-    except Exception:
-        logger.warning(
-            "Could not restore pending approvals of %s", conversation_id, exc_info=True
-        )
-        records = []
-    logs: dict[str, list[Message]] = {}
-    restored: list[ToolExecution] = []
-    for record in records:
-        try:
-            branch = record["branch"]
-            if branch not in logs:
-                logs[branch] = LogManager.load(
-                    conversation_id, branch=branch, lock=False
-                ).log.messages
-            if tool := _restore_call(record, logs[branch], session.step_seq):
-                restored.append(tool)
-        except Exception:
-            logger.warning(
-                "Could not restore a pending approval of %s",
-                conversation_id,
-                exc_info=True,
-            )
+    restored = _read_record(
+        conversation_id, partial(_restore_call, step_seq=session.step_seq)
+    )
     session.pending_tools.update({tool.tool_id: tool for tool in restored})
     save_pending_approvals(conversation_id)
 

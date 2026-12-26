@@ -30,7 +30,7 @@ from gptme.init import init
 from gptme.llm.models import set_default_model
 from gptme.logmanager import LogManager
 from gptme.message import Message, set_output_format
-from gptme.tools import init_tools
+from gptme.tools import _copy_hook_registry, _restore_hook_registry, init_tools
 from gptme.tools import python as python_tool
 from gptme.tui.app import (
     AssistantMessage,
@@ -72,7 +72,13 @@ async def wait_for(pilot, condition, timeout=GENERATION_TIMEOUT, what="condition
         await pilot.pause()
         if condition():
             return
-    raise AssertionError(f"Timed out waiting for {what}")
+    app = pilot.app
+    shown = [str(getattr(w, "content", w)) for w in app.query(SystemMessage)][-3:]
+    log = [f"{m.role}: {m.content[:200]}" for m in app.manager.log[-3:]]
+    raise AssertionError(
+        f"Timed out waiting for {what}; state={app.state!r}, "
+        f"generating={app.generating}, shown={shown}, log={log}"
+    )
 
 
 @pytest.mark.asyncio
@@ -128,9 +134,22 @@ async def test_e2e_tool_confirm_execute(mock_app, tmp_path):
         assert app.query(SystemMessage), "tool output should be rendered"
 
 
+@pytest.fixture
+def watch_hooks():
+    """The watch tool's hooks, as an earlier test that loaded it leaves them.
+
+    They stay registered when other tools are loaded, so a ``sleep`` meets the
+    watch tool's guard in any test order. Removed again for the tests after.
+    """
+    before = _copy_hook_registry()
+    init_tools(["shell", "watch"])
+    yield
+    _restore_hook_registry(before)
+
+
 @pytest.mark.slow
 @pytest.mark.asyncio
-async def test_ctrl_c_stops_shell_slash_command(mock_app, tmp_path):
+async def test_ctrl_c_stops_shell_slash_command(watch_hooks, mock_app, tmp_path):
     mock_app.auto_confirm = True
     started = tmp_path / "slash-started"
     late = tmp_path / "slash-late"
@@ -942,6 +961,28 @@ class TestTmuxInlineMode:
         # we compare against the re-rendered prompt AFTER the echo, not the
         # initial startup prompt that appears earlier in the scrollback.
         assert pane.index("Echo: hello inline") < pane.rindex("Ctrl+J newline")
+
+    @pytest.mark.slow
+    def test_inline_approval_shows_whole_command(self, tmp_path):
+        """On a full screen, neither the dialog nor the call above loses lines."""
+        command = [f"touch file{i}" for i in range(1, 13)]
+        tui = TmuxTUI(tmp_path, "-t shell --inline", size=(80, 24))
+        try:
+            tui.wait_ready()
+            for i, line in enumerate(["run this:", "```shell", *command, "```"]):
+                if i:
+                    tui.send_key("C-j")
+                tui.send(line)
+            tui.send_key("Enter")
+            tui.wait_for("Execute shell?")
+            time.sleep(0.7)  # the dialog settles
+            pane = tui.capture_scrollback()
+        finally:
+            tui.kill()
+        above, dialog = pane.rsplit("Execute shell?", 1)
+        call = above[above.rindex("shell: touch file1") :]
+        for part in (call, dialog):
+            assert [line for line in command if f"{line} " not in part] == [], pane
 
     @pytest.mark.slow
     def test_inline_tool_flow(self, tmux_tui, tmp_path):

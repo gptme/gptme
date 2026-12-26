@@ -33,7 +33,6 @@ from uuid import uuid4
 
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
-from rich.cells import cell_len, set_cell_size
 from rich.console import Console as RichConsole
 from rich.control import Control
 from rich.markdown import Markdown as RichMarkdown
@@ -146,6 +145,16 @@ from ..util.terminal import (
 from ..util.tokens import len_tokens
 from ..util.unrun_results import correction_after_step
 from .statusline import LogStats, build_payload, run_statusline
+from .work import (
+    _build_work_sections,
+    format_work_indicator,
+    is_unviewed,
+    load_viewed,
+    needs_attention,
+    save_viewed,
+    viewed_stamp,
+    work_key,
+)
 
 if TYPE_CHECKING:
     from textual.timer import Timer
@@ -2163,6 +2172,9 @@ class DialogScreen(ModalScreen[_DialogResult]):
     message (usually what the dialog asks about) scrolls into view above it.
     """
 
+    # what gives way when the dialog has less room than its content
+    SCROLL_AREAS = "#confirm-preview, #elicit-preview, #elicit-choice, #elicit-multi"
+
     # the chat we padded and its padding before, restored on close (by
     # then this screen is off the stack, so the chat can't be looked up)
     _padded: tuple[ChatScroll, Spacing] | None = None
@@ -2280,16 +2292,21 @@ class DialogScreen(ModalScreen[_DialogResult]):
 
     def on_mount(self) -> None:
         self._sync_draft()
+        # where each area was scrolled to while _refit_scroll_area works
+        self._scrolled: dict[Widget, int] = {}
         self._dock_above_input()
         self.call_after_refresh(self._reserve_chat_space)
         # the composer can move while the dialog is open without the screen
         # resizing: a held input height is released, the statusline wraps
         # ("awaiting confirmation"), the work indicator appears
         self.set_interval(0.25, self._dock_above_input)
+        self.call_after_refresh(self._fit_scroll_area)
+        self.set_interval(0.25, self._fit_scroll_area)
 
     def on_resize(self) -> None:
         self._dock_above_input()
         self.call_after_refresh(self._reserve_chat_space)
+        self._refit_scroll_area()
 
     def on_unmount(self) -> None:
         if self._padded is not None:
@@ -2328,6 +2345,40 @@ class DialogScreen(ModalScreen[_DialogResult]):
         for dialog in self.query("#confirm-dialog"):
             if dialog.styles.margin != Spacing(0, 1, offset, 1):
                 dialog.styles.margin = (0, 1, offset, 1)
+                self._refit_scroll_area()
+
+    def _refit_scroll_area(self) -> None:
+        """The room changed, maybe grew: start again from the stylesheet's height."""
+        for area in self.query(self.SCROLL_AREAS):
+            # at full height there is nothing to scroll, which resets the offset
+            self._scrolled.setdefault(area, area.scroll_offset.y)
+            area.styles.max_height = None
+        self.call_after_refresh(self._fit_and_scroll_back)
+
+    def _fit_and_scroll_back(self) -> None:
+        self._fit_scroll_area()
+        self.call_after_refresh(self._scroll_back)
+
+    def _scroll_back(self) -> None:
+        for area, y in self._scrolled.items():
+            if not isinstance(area, OptionList):  # shows its highlight instead
+                area.scroll_to(y=y, animate=False)
+        self._scrolled.clear()
+
+    def _fit_scroll_area(self) -> None:
+        """Shrink the part that scrolls to the rows the dialog has for it.
+
+        At its full height the dialog would cut off its last lines, out of
+        reach of scrolling and with no scrollbar to say that there is more.
+        """
+        for dialog in self.query("#confirm-dialog"):
+            room = dialog.content_size.height
+            missing = dialog.virtual_size.height - room
+            if room and missing > 0:
+                for area in dialog.query(self.SCROLL_AREAS):
+                    area.styles.max_height = max(area.outer_size.height - missing, 1)
+                    if isinstance(area, OptionList):  # Enter picks this one
+                        area.call_after_refresh(area.scroll_to_highlight)
 
     def _reserve_chat_space(self) -> None:
         """Pad the chat's end by the dialog's height, keeping it at the end."""
@@ -2725,223 +2776,6 @@ class _SequentialPrompt(str):
     the CLI), never joined into a running turn."""
 
 
-# ---------------------------------------------------------------------------
-# Work panel: compact children + monitors overview
-# ---------------------------------------------------------------------------
-
-
-def _fmt_elapsed(seconds: float) -> str:
-    """Format elapsed seconds as a compact string like '1m23s' or '45s'."""
-    s = int(seconds)
-    if s < 60:
-        return f"{s}s"
-    m, s = divmod(s, 60)
-    if m < 60:
-        return f"{m}m{s:02d}s"
-    h, m = divmod(m, 60)
-    return f"{h}h{m:02d}m"
-
-
-def _fmt_deadline(deadline: float | None) -> str:
-    """Format seconds remaining until a deadline."""
-    if deadline is None:
-        return "no deadline"
-    remaining = deadline - time.time()
-    if remaining <= 0:
-        return "overdue"
-    return f"{_fmt_elapsed(remaining)} left"
-
-
-def _build_work_summary(
-    logdir: Path | None,
-    branch: str | None,
-    *,
-    children: list | None = None,
-    cursor: int = 0,
-    unread: set[tuple[str, float, str]] | None = None,
-) -> str:
-    """Build a plain-text summary of children and watches for this conversation.
-
-    Returns an empty string when there is nothing to show.
-    """
-    return "\n".join(
-        section
-        for section in _build_work_sections(
-            logdir, branch, children=children, cursor=cursor, unread=unread
-        )
-        if section
-    )
-
-
-_CHILD_STATUS_ICONS = {
-    "running": "⏳",
-    "success": "✓",
-    "failure": "✗",
-    "timeout": "⏱",
-    "cancelled": "✗",
-    "budget_exceeded": "✗",
-    "clarification_needed": "?",
-    "blocked_external": "⏸",
-}
-# Short status labels for rows too narrow for the full ones.
-_CHILD_STATUS_SHORT = {
-    "running": "run",
-    "success": "ok",
-    "failure": "fail",
-    "timeout": "timeout",
-    "cancelled": "cancel",
-    "budget_exceeded": "budget",
-    "clarification_needed": "ask",
-    "blocked_external": "blocked",
-    "unknown": "?",
-}
-# Cells an agent id keeps before the task/progress get any room.
-_CHILD_ID_MIN_CELLS = 8
-# Cells an ordinary agent id keeps whole when the task still fits beside it.
-_CHILD_ID_CELLS = 24
-# Cells of task/progress worth shortening the status for.
-_CHILD_DETAIL_MIN_CELLS = 6
-
-
-def _cut_cells(text: str, max_cells: int) -> str:
-    """Cut ``text`` to ``max_cells`` terminal cells, ending in an ellipsis if cut."""
-    if max_cells <= 0:
-        return ""
-    if cell_len(text) <= max_cells:
-        return text
-    return set_cell_size(text, max_cells - 1).rstrip() + "…"
-
-
-def _format_child_row(
-    sa: "SubagentSnapshot", *, selected: bool, unread: bool, width: int | None = None
-) -> str:
-    """Format one child of the Work overview as a single line.
-
-    The line leads with what must stay visible: selection, status, elapsed
-    and unread, then the agent id, then the task and progress (the child's
-    transcript shows those in full). The overview cuts the line at its right
-    edge rather than wrapping it. With ``width`` (in terminal cells) the head
-    is fitted so that cut only takes task/progress: the status shortens when
-    the full one leaves no room for the id, and a long id is capped so the
-    task keeps a share of the row.
-    """
-    status = sa.status
-    icon = _CHILD_STATUS_ICONS.get(status, "·")
-    elapsed = _fmt_elapsed(sa.elapsed_s)
-    agent_id = " ".join(sa.agent_id.split())
-    detail = " ".join(sa.prompt_preview.split())
-    if sa.latest_progress:
-        detail += f" — {' '.join(sa.latest_progress.split())[:160]}"
-    marker = "> " if selected else "  "
-    prefix = f"{marker}{icon} [{status}] {elapsed}{' · unread' if unread else ''}  "
-    if width is None:
-        return f"{prefix}{agent_id}  {detail}"
-
-    wanted = _CHILD_ID_MIN_CELLS + (2 + _CHILD_DETAIL_MIN_CELLS if detail else 0)
-    if cell_len(prefix) + wanted > width:
-        short = _CHILD_STATUS_SHORT.get(status, status)
-        prefix = f"{marker}{icon} [{short}] {elapsed}{' •' if unread else ''} "
-    remaining = width - cell_len(prefix)
-    if remaining < min(4, cell_len(agent_id)):
-        # Below the label/elapsed floor, keep status and unread as icons and
-        # spend the rest on identity. At tiny widths even those must give way.
-        prefix = f"{marker}{icon}{'•' if unread else ''} "
-        if width - cell_len(prefix) < 3:
-            return _cut_cells(agent_id, width)
-        return f"{prefix}{_cut_cells(agent_id, width - cell_len(prefix))}"
-    # The id keeps half of what is left, or up to _CHILD_ID_CELLS while the
-    # task keeps its minimum; never less than _CHILD_ID_MIN_CELLS.
-    id_cells = max(
-        min(_CHILD_ID_MIN_CELLS, remaining),
-        remaining // 2,
-        min(_CHILD_ID_CELLS, remaining - 2 - _CHILD_DETAIL_MIN_CELLS),
-    )
-    shown_id = _cut_cells(agent_id, id_cells)
-    # Too narrow for even a glimpse of the task: the id takes the rest.
-    if not detail or remaining - cell_len(shown_id) - 2 < 3:
-        return f"{prefix}{_cut_cells(agent_id, remaining)}"
-    return f"{prefix}{shown_id}  {detail}"
-
-
-def _build_work_sections(
-    logdir: Path | None,
-    branch: str | None,
-    *,
-    children: list | None = None,
-    cursor: int = 0,
-    unread: set[tuple[str, float, str]] | None = None,
-    width: int | None = None,
-    watches: list | None = None,
-) -> tuple[str, str]:
-    """Build the children and monitors sections of the work summary.
-
-    They render differently: a child is one line cut at the right edge (its
-    transcript has the details), a monitor wraps (nothing else shows it).
-    With ``width`` (terminal cells), each child line is laid out to fit it;
-    see :func:`_format_child_row`. Either section is an empty string when
-    there is nothing to show. ``children`` and ``watches`` are read from disk
-    when omitted; a caller on the UI loop passes both, read off-loop.
-    """
-    lines: list[str] = []
-    now = time.time()
-
-    # --- children ---
-    if children is None:
-        try:
-            from ..tools.subagent import subagent_snapshots
-
-            children = (
-                subagent_snapshots(logdir, parent_branch=branch) if logdir else []
-            )
-        except Exception:
-            children = []
-
-    if children:
-        lines.append("Children:")
-        for index, sa in enumerate(children):
-            lines.append(
-                _format_child_row(
-                    sa,
-                    selected=index == cursor,
-                    unread=bool(
-                        unread and (sa.run_id, sa.started_at, sa.status) in unread
-                    ),
-                    width=width,
-                )
-            )
-
-    # --- watches ---
-    if watches is None:
-        try:
-            from ..tools.watch import watch_snapshots
-
-            watches = watch_snapshots(logdir, branch=branch) if logdir else []
-        except Exception:
-            watches = []
-
-    child_lines, lines = lines, []
-    if watches:
-        lines.append("Monitors:")
-        for w in watches:
-            state_str = w.status
-            if state_str == "expired":
-                icon = "⏱"
-            elif state_str == "cancelled":
-                icon = "✗"
-            elif state_str == "fired":
-                icon = "✓"
-            else:
-                icon = "👁"  # still armed
-            age = _fmt_elapsed(now - w.created)
-            deadline_str = _fmt_deadline(w.deadline)
-            lines.append(
-                f"  {icon} {w.id} ({w.kind})  [{state_str}] age={age} {deadline_str}"
-            )
-            lines.append(f"    {w.description[:80]}")
-
-    return "\n".join(child_lines), "\n".join(lines)
-
-
 def message_widget(
     msg: Message,
     *,
@@ -3285,14 +3119,8 @@ class WorkOverviewScreen(ModalScreen):
                 return
             self.dismiss()
             self.app.open_child(sa)
-            if isinstance(self.app, GptmeApp) and sa.status not in (
-                "running",
-                "unknown",
-            ):
-                self.app._work_acknowledged.add(
-                    self.app._work_key(self._logdir, self._branch, sa)
-                )
-                self.app.run_worker(self.app._update_work_indicator())
+            if isinstance(self.app, GptmeApp):
+                self.app._mark_child_viewed(self._logdir, self._branch, sa)
 
     def action_cursor_down(self) -> None:
         if self._cursor >= len(self._children) - 1:
@@ -3587,6 +3415,7 @@ class GptmeApp(App):
     /* inline: the conversation is in scrollback above; replace the region */
     DialogScreen:inline {
         background: ansi_default;
+        max-height: 80%;
     }
     #confirm-dialog {
         width: 1fr;
@@ -3595,6 +3424,11 @@ class GptmeApp(App):
         border: round $warning;
         background: $surface;
         padding: 0 1;
+    }
+    /* the inline region is already as high as the dialog: a share of it would
+       always cut off the end of the command */
+    DialogScreen:inline #confirm-dialog {
+        max-height: 100%;
     }
     #confirm-header {
         margin-top: 1;
@@ -3605,7 +3439,7 @@ class GptmeApp(App):
         margin: 1 0 0 0;
     }
     #elicit-preview {
-        height: 1fr;
+        height: auto;
         margin-top: 1;
     }
     #confirm-help {
@@ -3668,8 +3502,10 @@ class GptmeApp(App):
         ) = None
         self._parent_visibility: list[tuple[Widget, bool]] = []
         self._parent_scroll: tuple[float, float, bool, bool] | None = None
-        # User acknowledgements belong to this TUI, not the model delivery queues.
-        self._work_acknowledged: set[tuple[str, str, str, float, str]] = set()
+        # Opened transcripts belong to this TUI, not the model delivery queues.
+        self._work_viewed: set[tuple[str, str, str, float, str]] = set()
+        self._viewed_logdir: Path | None = None
+        self._viewed_stamp: tuple[int, int] | None = None
         self.tool_format: ToolFormat = tool_format
         self.workspace = workspace or manager.workspace
         self.auto_confirm = auto_confirm
@@ -3923,6 +3759,7 @@ class GptmeApp(App):
         # streaming, terminal titles, stray logs) writes to stdout, which
         # would corrupt the display. The Textual driver renders via
         # sys.__stderr__ and is unaffected.
+        self._reload_viewed_if_needed()
         self._stdio_sink = open(
             self.manager.logdir / "tui.log", "a", encoding="utf-8", buffering=1
         )
@@ -4396,16 +4233,15 @@ class GptmeApp(App):
         # Between frames the cursor is parked at the caret position, offset
         # from the region origin by App._previous_cursor_position (see
         # App._display's inline branch). Move back to the origin, clear the
-        # region, print (scrolling the terminal), and park the cursor at the
-        # caret offset again so the next frame's relative move stays correct.
+        # region and print (scrolling the terminal), which leaves the cursor at
+        # the new origin. Don't move it back to the caret: on the last row that
+        # goes nowhere, and the next frame would cover the last printed lines.
         caret = getattr(self, "_previous_cursor_position", None)
         sequence = ""
         if caret is not None:
             sequence += Control.move(-caret.x, -caret.y).segment.text
-        sequence += "\x1b[J" + buf.getvalue()
-        if caret is not None:
-            sequence += Control.move(caret.x, caret.y).segment.text
-        driver.write(sequence)
+        driver.write(sequence + "\x1b[J" + buf.getvalue())
+        self._previous_cursor_position = Offset(0, 0)
         self.refresh()
 
     def _show_message(self, msg: Message) -> None:
@@ -4618,20 +4454,58 @@ class GptmeApp(App):
     def _work_key(
         logdir: Path | None, branch: str | None, child: "SubagentSnapshot"
     ) -> tuple[str, str, str, float, str]:
-        return (
-            str(logdir.resolve()) if logdir else "",
-            branch or "main",
-            child.run_id,
-            child.started_at,
-            child.status,
-        )
+        return work_key(logdir, branch, child)
+
+    def _reload_viewed_if_needed(self) -> None:
+        logdir = self.manager.logdir
+        stamp = viewed_stamp(logdir)
+        if logdir == self._viewed_logdir:
+            if stamp == self._viewed_stamp:
+                return
+            # Another TUI on this conversation saved markers: keep ours too.
+            self._work_viewed |= load_viewed(logdir)
+        else:
+            self._work_viewed = load_viewed(logdir)
+        self._viewed_logdir = logdir
+        self._viewed_stamp = stamp
+
+    def _mark_child_viewed(
+        self,
+        logdir: Path | None,
+        branch: str | None,
+        child: "SubagentSnapshot",
+    ) -> None:
+        if child.status in ("running", "unknown"):
+            return
+        self._work_viewed.add(self._work_key(logdir, branch, child))
+        self.run_worker(self._persist_work_viewed(logdir, self._work_viewed.copy()))
+        self.run_worker(self._update_work_indicator())
+
+    async def _persist_work_viewed(
+        self, logdir: Path | None, viewed: set[tuple[str, str, str, float, str]]
+    ) -> None:
+        def persist() -> set[tuple[str, str, str, float, str]]:
+            # Both reads and the blocking cross-process save gate stay off the
+            # UI loop. Capture this conversation's markers before scheduling.
+            merged = viewed | load_viewed(logdir)
+            save_viewed(logdir, merged)
+            return merged
+
+        merged = await asyncio.to_thread(persist)
+        if self.manager.logdir == logdir:
+            self._work_viewed |= merged
 
     def _work_unread(
         self, logdir: Path | None, branch: str | None, child: "SubagentSnapshot"
     ) -> bool:
-        return (
-            child.status not in ("running", "unknown")
-            and self._work_key(logdir, branch, child) not in self._work_acknowledged
+        """True when a finished child's transcript has not been opened."""
+        return is_unviewed(self._work_viewed, logdir, branch, child)
+
+    def _work_attention(
+        self, logdir: Path | None, branch: str | None, child: "SubagentSnapshot"
+    ) -> bool:
+        return needs_attention(
+            child.status, viewed=not self._work_unread(logdir, branch, child)
         )
 
     async def _update_work_indicator(self) -> None:
@@ -4653,23 +4527,19 @@ class GptmeApp(App):
         ):
             return
         watches = watch_snapshots(logdir, branch=branch)
+        self._reload_viewed_if_needed()
         running = sum(c.status == "running" for c in children)
-        unread = sum(
-            self._work_unread(self.manager.logdir, self.manager.current_branch, c)
+        attention = sum(
+            self._work_attention(self.manager.logdir, self.manager.current_branch, c)
             for c in children
         )
         armed = sum(w.status == "armed" for w in watches)
         indicator = self.screen_stack[0].query_one("#work-indicator", Static)
         # one line that never wraps: a count change must not grow the bottom
         # area and push the composer around
-        indicator.update(
-            Text(
-                f"Work: {running} running · {armed} armed · {unread} unread · Ctrl+T",
-                no_wrap=True,
-                overflow="ellipsis",
-            )
-        )
-        self._set_parent_display(indicator, bool(running or armed or unread))
+        line = format_work_indicator(running=running, armed=armed, attention=attention)
+        indicator.update(Text(line or "", no_wrap=True, overflow="ellipsis"))
+        self._set_parent_display(indicator, line is not None)
 
     def _update_status(self, run_statusline: bool = True) -> None:
         parts = []
