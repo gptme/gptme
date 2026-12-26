@@ -120,6 +120,25 @@ def _load() -> dict[str, Any]:
     return data
 
 
+def _set_aside_unreadable(path: Path) -> None:
+    """Move a ``devices.json`` that cannot be read out of the way.
+
+    ``_load`` treats such a file as empty; writing that over it would destroy
+    every paired device and removal record. The copy stays for a person to fix.
+    """
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError):
+        pass
+    aside = path.with_name(f"{path.name}.unreadable-{int(time.time())}")
+    logger.warning(f"{path} is unreadable; keeping it as {aside.name}")
+    os.replace(path, aside)
+
+
 def _save(data: dict[str, Any]) -> bool:
     """Atomically write ``data`` (0600). Returns False if it could not be written."""
     global _cache
@@ -127,6 +146,7 @@ def _save(data: dict[str, Any]) -> bool:
     tmp = path.with_name(f".{path.name}.{os.getpid()}")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
+        _set_aside_unreadable(path)
         tmp.unlink(missing_ok=True)
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:

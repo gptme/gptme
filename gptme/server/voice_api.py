@@ -57,6 +57,7 @@ from ..config import get_config
 from ..dirs import get_logs_dir
 from .api_v2_common import _validate_conversation_id
 from .auth import require_auth
+from .devices import get_device
 from .openapi_docs import (
     CONVERSATION_ID_PARAM,
     ErrorResponse,
@@ -160,6 +161,8 @@ class _Ticket:
     conversation_id: str
     provider: str
     expires_at: float
+    #: The paired device that asked for it, if any: removing it ends the call.
+    device_id: str | None = None
 
 
 @dataclass
@@ -334,7 +337,9 @@ class VoiceManager:
             else None,
         }
 
-    def issue_ticket(self, conversation_id: str, provider: str) -> str:
+    def issue_ticket(
+        self, conversation_id: str, provider: str, device_id: str | None = None
+    ) -> str:
         ticket = secrets.token_urlsafe(24)
         now = time.monotonic()
         with self._lock:
@@ -342,7 +347,7 @@ class VoiceManager:
                 k: t for k, t in self._tickets.items() if t.expires_at > now
             }
             self._tickets[ticket] = _Ticket(
-                conversation_id, provider, now + TICKET_TTL_SECONDS
+                conversation_id, provider, now + TICKET_TTL_SECONDS, device_id
             )
         return ticket
 
@@ -354,6 +359,9 @@ class VoiceManager:
         # Conversation ids are not secret (and may be non-ASCII, which
         # compare_digest rejects); the ticket itself was matched exactly.
         if entry.conversation_id != conversation_id:
+            return None
+        # A device removed after it asked for the ticket gets no call.
+        if entry.device_id and get_device(entry.device_id) is None:
             return None
         return entry
 
@@ -504,7 +512,7 @@ def api_voice_session(conversation_id: str):
             }
         )
 
-    ticket = _manager.issue_ticket(conversation_id, provider)
+    ticket = _manager.issue_ticket(conversation_id, provider, flask.g.get("device_id"))
     return flask.jsonify(
         {
             "provider": provider,
@@ -570,4 +578,5 @@ def api_voice_websocket(conversation_id: str):
         flask.request.environ,
         query=query,
         extra_headers={SECRET_HEADER: _manager.secret},
+        device_id=entry.device_id,
     )

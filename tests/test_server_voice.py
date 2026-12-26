@@ -802,7 +802,9 @@ def test_websocket_route_tunnels_a_redeemed_ticket(client, manager, monkeypatch)
 
     captured: dict = {}
 
-    def _tunnel(port, subpath, environ, *, query=None, extra_headers=None):
+    def _tunnel(
+        port, subpath, environ, *, query=None, extra_headers=None, device_id=None
+    ):
         captured.update(
             port=port, subpath=subpath, query=query, extra_headers=extra_headers
         )
@@ -944,3 +946,17 @@ class TestGatewayMode:
         status = client.get("/api/v2/voice").get_json()
         assert status["available"] is False
         assert "no known provider" in status["reason"]
+
+
+def test_a_voice_ticket_of_a_removed_device_is_refused(manager, tmp_path, monkeypatch):
+    from gptme.server import devices
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setattr(devices, "_cache", None)
+    code, _ = devices.create_pairing_code()
+    device_id, _key = devices.redeem_pairing_code(code) or ("", "")
+    ticket = manager.issue_ticket("conv-a", "openai", device_id)
+    devices.remove_device(device_id)
+    assert manager.redeem_ticket(ticket, "conv-a") is None
+    paired = manager.issue_ticket("conv-a", "openai", None)  # no device: unchanged
+    assert manager.redeem_ticket(paired, "conv-a") is not None
