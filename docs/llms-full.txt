@@ -3701,6 +3701,8 @@ The project configuration file is intended to let the user configure how gptme w
 
 gptme will look for a ``gptme.toml`` file in the workspace root (this is the working directory if not overridden by the ``--workspace`` option). This file contains project-specific configuration options.
 
+Start gptme in that directory, not in a subfolder of it. In a subfolder of a git repository, only ``prompt`` and ``base_prompt`` are taken from the ``gptme.toml`` at the repository root. Its other settings and the root's ``lessons/`` and ``skills/`` are not loaded. To load them from anywhere, run ``gptme -w path/to/project``. If the root enables :ref:`rag`, its search functions are available in the subfolder, but context is not added automatically.
+
 Example ``gptme.toml``:
 
 .. code-block:: toml
@@ -23028,7 +23030,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 376,535 source lines · 576,089 test lines · generated 2026-12-26T03:43:50+00:00
+Profile: **monorepo** · 376,579 source lines · 576,176 test lines · generated 2026-12-26T03:57:22+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23081,8 +23083,8 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 140,475 | 11,741 | 8% | 2026-12-26 |
-| Tools | 67,819 | 0 | 0% | 2026-12-26 |
+| Core | 140,518 | 11,741 | 8% | 2026-12-26 |
+| Tools | 67,820 | 0 | 0% | 2026-12-26 |
 | Web UI | 64,805 | 71,572 | 52% | 2026-12-26 |
 | Eval | 33,467 | 153 | 0% | 2026-12-23 |
 | Server | 31,189 | 0 | 0% | 2026-12-26 |
@@ -23092,7 +23094,7 @@ Counts exclude prose and configuration files.
 | site | 3,437 | 353 | 9% | 2026-12-22 |
 | docs | 729 | 0 | 0% | 2026-12-26 |
 | .github | 88 | 0 | 0% | 2026-12-25 |
-| Tests | 0 | 492,003 | 100% | 2026-12-26 |
+| Tests | 0 | 492,090 | 100% | 2026-12-26 |
 
 # Trend (weekly git samples)
 
@@ -23105,7 +23107,7 @@ Counts exclude prose and configuration files.
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
-| 2026-W52 | 1436e52199 | 376,535 | 576,089 | `gptme/server/api_v2.py` (6,621) |
+| 2026-W52 | fb3dc33d12 | 376,579 | 576,176 | `gptme/server/api_v2.py` (6,621) |
 
 
    :parser: myst_parser.parsers.docutils_
