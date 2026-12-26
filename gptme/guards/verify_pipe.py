@@ -83,7 +83,7 @@ MASKED_REASON = (
 )
 REWRITE_NOTE = (
     "A pipe could hide a failed check from a later commit, push or pr create/merge, "
-    "so that pipeline was wrapped in `{ ( set -o pipefail; ... ) || exit $?; }`. If "
+    "so that pipeline was wrapped in a pipefail subshell with an explicit status check. If "
     "any stage fails, the call ends there with its status and nothing after it runs. "
     "That includes `grep` finding nothing and a command cut off by `head` (141): "
     "run the check in its own call if that happens."

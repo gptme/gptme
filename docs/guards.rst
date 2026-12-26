@@ -29,8 +29,9 @@ Rules
    * - ``verify-pipe``
      - ``pytest | tail -1 && git commit``: the pipe hides a failed check from the
        ``git commit``, ``git push`` or ``gh pr create``/``merge`` after it. Run
-       the check on its own, or start with ``set -o pipefail;``. Claude Code gets
-       the corrected command instead of a denial where one can be built.
+       the check on its own, or start with ``set -o pipefail;``. With the opt-in
+       ``--rewrite`` flag and Bash/Monitor matcher described below, Claude Code
+       gets a corrected command where one can be built; otherwise it is denied.
    * - ``gh-body-quoting``
      - ``gh`` commands whose text the shell would expand, and ``gh`` commands
        using redirections, substitutions or wrappers. Use single quotes or
