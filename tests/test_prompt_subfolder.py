@@ -60,6 +60,11 @@ def test_command_is_quoted_for_windows(repo, caplog, monkeypatch, name):
     assert f'gptme -w "{root}"' in caplog.text
 
 
+def test_windows_drive_root_does_not_escape_the_closing_quote(monkeypatch):
+    monkeypatch.setattr(templates.platform, "system", lambda: "Windows")
+    assert templates._quote_path("D:\\") == r'"D:\\"'
+
+
 def test_project_root_is_announced_as_before(repo, caplog):
     prompt, log = _start(repo, caplog)
     assert "a small bakery" in prompt
@@ -77,7 +82,7 @@ def test_subfolder_with_its_own_config(repo, caplog):
     (repo / "invoices" / "gptme.toml").write_text('prompt = "only invoices"\n')
     prompt, log = _start(repo / "invoices", caplog)
     assert "a small bakery" in prompt
-    assert f"Using project configuration at {repo}/gptme.toml" not in log
+    assert "Using project configuration" not in log
     assert "only invoices" not in prompt
     assert "has its own gptme.toml" in log
     # Its config may well name the root's lessons

@@ -427,6 +427,15 @@ def _get_project_dir() -> Path | None:
 _subfolder_logged: set[Path] = set()
 
 
+def _quote_path(path: str) -> str:
+    """Quote a path for a command that the user can paste into their shell."""
+    if platform.system() != "Windows":
+        return shlex.quote(path)
+    # cmd.exe does not know single quotes, and would split at a bare "&".
+    # A backslash before the closing quote (D:\) would escape it, so double it.
+    return f'"{path}\\"' if path.endswith("\\") else f'"{path}"'
+
+
 def _get_prompt_config(projectdir: Path | None) -> ProjectConfig | None:
     """The project config for the prompt options, and a word when only those apply.
 
@@ -447,10 +456,6 @@ def _get_prompt_config(projectdir: Path | None) -> ProjectConfig | None:
     config = get_project_config(projectdir, quiet=True)
     if config is not None and workspace not in _subfolder_logged:
         _subfolder_logged.add(workspace)
-        path = str(projectdir)
-        # cmd.exe does not know single quotes, and would split at a bare "&"
-        windows = platform.system() == "Windows"
-        quoted = f'"{path}"' if windows else shlex.quote(path)
         if get_project_config(workspace, quiet=True) is not None:
             message = (
                 "The workspace is a subfolder of %s and has its own gptme.toml, "
@@ -462,7 +467,7 @@ def _get_prompt_config(projectdir: Path | None) -> ProjectConfig | None:
                 "The workspace is a subfolder of %s: the lessons, skills and most "
                 "gptme.toml settings there are not loaded. To load them: gptme -w %s"
             )
-        logger.info(message, path_with_tilde(projectdir), quoted)
+        logger.info(message, path_with_tilde(projectdir), _quote_path(str(projectdir)))
     return config
 
 
