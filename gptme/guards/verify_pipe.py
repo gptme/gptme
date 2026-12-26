@@ -255,7 +255,7 @@ def _runs_known_check(text: str) -> bool:
             continue
         runner = False
         for word in words:
-            name = word.rstrip(")")
+            name = re.split(r"[<>]", word.rstrip(")"), maxsplit=1)[0]
             if name in _KNOWN_CHECKS or (runner and _CHECK_TARGET_RE.fullmatch(name)):
                 return True
             runner = runner or name in _CHECK_RUNNERS
@@ -449,7 +449,11 @@ def _set_effect(pipeline: Pipeline) -> SetEffect | Literal["unknown"]:
     if lead == len(stage):
         return None
     head = stage[lead]
-    if head.dynamic or _basename(head) in _OPTION_STATE_COMMANDS:
+    if (
+        head.dynamic
+        or head.value == "time"
+        or _basename(head) in _OPTION_STATE_COMMANDS
+    ):
         return "unknown"
     if head.value != "set":
         return None

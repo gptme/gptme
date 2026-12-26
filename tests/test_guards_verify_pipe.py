@@ -366,6 +366,8 @@ def test_allows(command: str) -> None:
         # Reading the status alone is not proof that publication depends on it.
         "pytest | tail -1; [ ${PIPESTATUS[0]} = 0 ] && git push",
         "set -o pipefail; time set +o pipefail; pytest | cat && git push",
+        "set -o pipefail; time set +o pipefail; ./run-tests | cat && git push",
+        "pytest>test.log | tail && git push",
     ],
 )
 def test_refuses_relevant_unsupported_syntax(command: str) -> None:
