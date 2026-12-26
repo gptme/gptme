@@ -1,6 +1,8 @@
 """A fork keeps its own files when the source's workspace is in its log folder."""
 
+import errno
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -128,6 +130,8 @@ def test_fork_links_into_the_workspace_point_at_the_copy(client, tmp_path):
     (workspace / "resolved").symlink_to(workspace.resolve() / "data" / "a.txt")
     (workspace / "relative").symlink_to("data")
     (workspace / "outside").symlink_to(tmp_path)
+    beside = f"{workspace}/../config.toml"
+    (workspace / "beside").symlink_to(beside)
 
     copy = _fork(client) / "workspace"
     assert client.delete(f"/api/v2/conversations/{_SRC}").status_code == 200
@@ -136,6 +140,7 @@ def test_fork_links_into_the_workspace_point_at_the_copy(client, tmp_path):
     assert (copy / "resolved").read_text() == "work"
     assert (copy / "relative" / "a.txt").read_text() == "work"
     assert os.readlink(copy / "outside") == str(tmp_path)
+    assert os.readlink(copy / "beside") == beside
 
 
 @pytest.mark.skipif(
@@ -157,17 +162,24 @@ def test_fork_skips_unreadable_files(client):
     assert [p.name for p in copy.iterdir()] == ["readable"]
 
 
-def test_fork_skips_a_file_deleted_during_the_copy(client, monkeypatch):
+@pytest.mark.parametrize("kind", ["file", "folder", "link"])
+def test_fork_skips_what_is_deleted_during_the_copy(client, monkeypatch, kind):
     _create(client)
     workspace = get_logs_dir() / _SRC / "workspace"
     (workspace / "kept").write_text("work")
-    (workspace / "gone").write_text("x")
+    gone = workspace / "gone"
+    if kind == "file":
+        gone.write_text("x")
+    elif kind == "folder":
+        gone.mkdir()
+    else:
+        gone.symlink_to("kept")
     is_copyable = fork_module._is_copyable
 
     def delete_after_check(path):
         result = is_copyable(path)
         if path.name == "gone":
-            path.unlink()
+            path.rmdir() if kind == "folder" else path.unlink()
         return result
 
     monkeypatch.setattr(fork_module, "_is_copyable", delete_after_check)
@@ -175,3 +187,17 @@ def test_fork_skips_a_file_deleted_during_the_copy(client, monkeypatch):
     copy = _fork(client) / "workspace"
 
     assert [p.name for p in copy.iterdir()] == ["kept"]
+
+
+def test_other_copy_errors_still_fail(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    (source / "workspace").mkdir(parents=True)
+    (source / "workspace" / "a.txt").write_text("work")
+
+    def disk_full(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr("shutil.copyfile", disk_full)
+
+    with pytest.raises(shutil.Error, match="No space left"):
+        copy_workspace_for_fork(source / "workspace", source, tmp_path / "dest")

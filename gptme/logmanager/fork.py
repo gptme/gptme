@@ -84,12 +84,21 @@ def _ignore_uncopyable(directory: str, names: list[str]) -> list[str]:
     return skipped
 
 
-def _copy_if_present(source: str, dest: str) -> None:
-    """``copy2`` for a workspace that another process may be changing."""
+def _copy_workspace_tree(source: Path, dest: Path) -> None:
+    """Copy a workspace that other processes may be changing.
+
+    Entries deleted during the copy are left out. Any other error propagates,
+    so the caller can discard the incomplete fork.
+    """
     try:
-        shutil.copy2(source, dest)
-    except FileNotFoundError:
-        logger.warning("Fork skips %s: deleted during the copy", source)
+        shutil.copytree(
+            source, dest, symlinks=True, ignore=_ignore_uncopyable, dirs_exist_ok=True
+        )
+    except shutil.Error as error:
+        failed = [entry[0] for entry in error.args[0]]
+        if any(os.path.lexists(path) for path in failed):
+            raise
+        logger.warning("Fork skips files deleted during the copy: %s", failed)
 
 
 def _retarget_links(dest: Path, roots: list[Path]) -> None:
@@ -98,7 +107,8 @@ def _retarget_links(dest: Path, roots: list[Path]) -> None:
         for path in (Path(directory) / name for name in dirs + files):
             if not path.is_symlink():
                 continue
-            target = Path(os.readlink(path))
+            # "workspace/../x" is outside the workspace.
+            target = Path(os.path.normpath(os.readlink(path)))
             for root in roots:
                 if target.is_relative_to(root):
                     is_dir = path.is_dir()
@@ -131,14 +141,7 @@ def copy_workspace_for_fork(
     if source == source_root:
         logger.warning("Fork does not copy workspace files stored in %s", source)
     elif source.is_dir():
-        shutil.copytree(
-            source,
-            dest,
-            symlinks=True,
-            ignore=_ignore_uncopyable,
-            copy_function=_copy_if_present,
-            dirs_exist_ok=True,
-        )
+        _copy_workspace_tree(source, dest)
         # The log folder may itself be reached through a link.
         relative = source.relative_to(source_root)
         _retarget_links(dest, [source, source_logdir.absolute() / relative])
