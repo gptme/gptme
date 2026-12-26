@@ -70,10 +70,15 @@ def _record_path(conversation_id: str) -> Path:
 # ``conversation_lock``, so no second lock guards it.
 _holds: dict[str, contextlib.ExitStack] = {}
 
+# Conversations that a terminal had open while a call waited here. It may have
+# answered the call, so the log decides whether the card still counts.
+_opened_elsewhere: set[str] = set()
+
 
 def _sync_hold(conversation_id: str, waiting: bool) -> None:
     held = _holds.get(conversation_id)
     if not waiting:
+        _opened_elsewhere.discard(conversation_id)
         if held is not None:
             del _holds[conversation_id]
             held.close()
@@ -84,7 +89,9 @@ def _sync_hold(conversation_id: str, waiting: bool) -> None:
     try:
         stack.enter_context(hold_conversation(get_logs_dir() / conversation_id))
     except (OSError, RuntimeError):
-        # A terminal got in first. Restore leaves the record to it.
+        # A terminal got in first. Restore leaves the record to it, and an
+        # answer given here is checked against the log.
+        _opened_elsewhere.add(conversation_id)
         logger.warning("Could not hold %s while approvals wait", conversation_id)
         return
     _holds[conversation_id] = stack
@@ -211,6 +218,64 @@ def _waiting_reply(
         if call_id and msg.call_id == call_id:
             return None
     return messages[index]
+
+
+def _answered_in_log(tool: ToolExecution, messages: list[Message]) -> bool:
+    source = tool.tooluse._source_content
+    if tool.assistant_msg_timestamp is None or source is None:
+        return False  # nothing to find the call by
+    call_id = tool.tooluse.call_id
+    reply = _waiting_reply(
+        messages,
+        tool.assistant_msg_timestamp,
+        _content_key(source),
+        call_id,
+        tool.registered_at,
+    )
+    # A markdown call has no ID to find its result by: anything written after
+    # the call was offered counts, since running it twice is worse than asking
+    # the user to run it again.
+    return reply is None or (
+        not call_id
+        and any(m.timestamp.astimezone() > tool.registered_at for m in messages)
+    )
+
+
+def refused_after_terminal(
+    conversation_id: str, session: ConversationSession, tool: ToolExecution
+) -> str | None:
+    """Why a click must not answer a call that a terminal had open, if so.
+
+    Only a terminal that got in before the server's hold can have answered it.
+    Without this, a click after it closed would run the same command a second
+    time. Drops every answered call of the session, since a batch runs together
+    once one call is approved.
+    """
+    if conversation_id not in _opened_elsewhere:
+        return None
+    # Own the conversation before reading the log: a terminal that still has it
+    # could write the result just after.
+    _sync_hold(conversation_id, True)
+    if conversation_id not in _holds:
+        return "This conversation is open in another gptme process. Close it there and try again."
+    messages = LogManager.load(
+        conversation_id, branch=tool.branch, lock=False
+    ).log.messages
+    answered = [
+        waiting.tool_id
+        for waiting in session.pending_tools.values()
+        if waiting.branch == tool.branch and _answered_in_log(waiting, messages)
+    ]
+    if answered:
+        for tool_id in answered:
+            del session.pending_tools[tool_id]
+        save_pending_approvals(conversation_id)
+        from .api_v2_sessions import _publish_tool_state  # fmt: skip
+
+        _publish_tool_state(conversation_id)  # their cards go away in every viewer
+    if tool.tool_id in answered:
+        return "This call was already answered in another gptme process."
+    return None
 
 
 def _restore_call(

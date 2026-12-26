@@ -11,15 +11,18 @@ Usage:
 """
 
 import logging
+import os
+import threading
 from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 if TYPE_CHECKING:
+    from ..message import Message
     from ..tools.base import ToolUse
 
 logger = logging.getLogger(__name__)
@@ -113,12 +116,15 @@ class ConfirmationResult:
         human: Whether a person answered this very request. Opt-in and False by
             default: a hook sets it only on the branch that read a person's
             answer, never on auto-confirm, read-only or no-hook paths.
+        ends_turn: Whether a skip hands control back, as a person's "no" does.
+            False lets the model read the reason and go on.
     """
 
     action: ConfirmAction
     edited_content: str | None = None
     message: str | None = None
     human: bool = False
+    ends_turn: bool = True
 
     @classmethod
     def confirm(cls, *, human: bool = False) -> "ConfirmationResult":
@@ -199,6 +205,43 @@ def approved_by_human(result: ConfirmationResult) -> bool:
         return False
     tool_use = get_current_tool_use()
     return result.human or (tool_use is not None and tool_use._human_approved)
+
+
+_GENERIC_SKIP_MESSAGES = frozenset({"Operation skipped", "Declined by user"})
+
+
+def skip_reason(result: ConfirmationResult) -> str | None:
+    """Return a skip's custom explanation, or None for a generic decline.
+
+    ConfirmationResult.skip() fills an omitted message with "Operation
+    skipped", and get_confirmation() maps a boolean False hook return to
+    "Declined by user". Those, and DECLINED_CONTENT itself, say nothing beyond
+    the decline, so callers that already report the decline should not repeat
+    them.
+    """
+    from ..constants import DECLINED_CONTENT
+
+    message = (result.message or "").strip()
+    if not message or message in _GENERIC_SKIP_MESSAGES or message == DECLINED_CONTENT:
+        return None
+    return message
+
+
+def decline_messages(result: ConfirmationResult) -> "Generator[Message, None, None]":
+    """Yield what a tool reports for a call that was not confirmed.
+
+    A hook's own reason comes first (#6729). DECLINED_CONTENT, which the chat
+    loop and the TUI match exactly to stop the turn, follows unless the skip
+    lets the model go on.
+    """
+    from ..constants import DECLINED_CONTENT
+    from ..message import Message
+
+    reason = skip_reason(result)
+    if reason:
+        yield Message("system", reason, metadata={"tool_status": "denied"})
+    if result.ends_turn or not reason:
+        yield Message("system", DECLINED_CONTENT)
 
 
 def get_confirmation(
@@ -308,3 +351,252 @@ def get_confirmation(
         return ConfirmationResult.confirm()
     logger.debug("No hook handled confirmation, auto-skipping")
     return ConfirmationResult.skip("No confirmation hook handled the request")
+
+
+# ============================================================================
+# Session Confirmation Mode Propagation to Subagents (#6729)
+# ============================================================================
+# Subagents run non-interactively (thread children call chat(interactive=False,
+# no_confirm=True); subprocess children are started with -n). When the parent
+# session asks the user before running tools, its subagents must not silently
+# auto-confirm what the user was never asked about. The mode is recorded per
+# execution context, so concurrent top-level sessions in one process (server
+# conversations, programmatic chat() calls in threads) do not overwrite each
+# other. A process-wide value is kept as the fallback for contexts that never
+# recorded a mode (e.g. server worker threads that do not inherit the startup
+# context), and it is only ever raised to True by a confirming session. The
+# spawning session captures its mode before starting launcher threads and
+# passes it to the child; subprocess children receive it through
+# SUBAGENT_REQUIRE_CONFIRMATION_ENV.
+
+SUBAGENT_REQUIRE_CONFIRMATION_ENV = "GPTME_SUBAGENT_REQUIRE_CONFIRMATION"
+_SUBAGENT_AGENT_ID_ENV = "GPTME_SUBAGENT_AGENT_ID"
+SUBAGENT_FAIL_CLOSED_HOOK = "subagent.fail_closed_confirm"
+SUBAGENT_SERVER_READ_HOOK = "subagent.server_read_check"
+
+_confirmation_mode_lock = threading.Lock()
+_session_requires_confirmation = False
+_session_is_server = False
+_context_requires_confirmation: ContextVar[bool | None] = ContextVar(
+    "gptme_session_requires_confirmation", default=None
+)
+_context_is_server: ContextVar[bool | None] = ContextVar(
+    "gptme_session_is_server", default=None
+)
+# True while running a tool of a session whose user waived confirmation for
+# everything by other means than _auto_override (server policy or client).
+_confirmation_waived: ContextVar[bool] = ContextVar(
+    "gptme_confirmation_waived", default=False
+)
+_subagent_thread = threading.local()
+
+
+def set_session_requires_confirmation(required: bool, *, server: bool = False) -> None:
+    """Record whether the top-level session requires interactive confirmation.
+
+    Records the mode in the current execution context and in the process-wide
+    fallback. Explicitly setting False also clears the fallback.
+    """
+    global _session_requires_confirmation, _session_is_server
+    effective_server = server and required
+    _context_requires_confirmation.set(required)
+    _context_is_server.set(effective_server)
+    with _confirmation_mode_lock:
+        _session_requires_confirmation = required
+        _session_is_server = effective_server
+
+
+def _record_session_requires_confirmation(
+    required: bool, *, server: bool = False
+) -> None:
+    """Record a session's mode from init(): context-local, fallback only raised."""
+    global _session_requires_confirmation, _session_is_server
+    effective_server = server and required
+    _context_requires_confirmation.set(required)
+    _context_is_server.set(effective_server)
+    if required:
+        with _confirmation_mode_lock:
+            _session_requires_confirmation = True
+            if effective_server:
+                _session_is_server = True
+
+
+def set_confirmation_waived(waived: bool) -> None:
+    """Record whether this context's user waived confirmation for every call.
+
+    Only an unlimited approval counts. An approval of this one call or of the
+    next N calls must not extend to everything a subagent then runs.
+    """
+    _confirmation_waived.set(waived)
+
+
+@contextmanager
+def confirmation_waived(waived: bool) -> Generator[None, None, None]:
+    """Scope ``_confirmation_waived`` to a single tool execution."""
+    token = _confirmation_waived.set(waived)
+    try:
+        yield
+    finally:
+        _confirmation_waived.reset(token)
+
+
+def inherit_confirmation_mode(required: bool, *, server: bool = False) -> None:
+    """Record the spawning session's mode in a thread subagent's own context.
+
+    Nested subagents read it there. Leaves the process-wide fallback alone.
+    """
+    _context_requires_confirmation.set(required)
+    _context_is_server.set(server and required)
+
+
+def session_requires_confirmation() -> bool:
+    """Whether the current session requires interactive confirmation.
+
+    False once the user approved everything ("always" in the CLI and TUI, or
+    the server equivalents): the session no longer asks, so neither must its
+    subagents refuse. Otherwise uses the mode recorded in the current execution
+    context, falling back to the process-wide value when this context never
+    recorded one.
+    """
+    if _auto_override.get() or _confirmation_waived.get():
+        return False
+    value = _context_requires_confirmation.get()
+    if value is not None:
+        return value
+    with _confirmation_mode_lock:
+        return _session_requires_confirmation
+
+
+def session_uses_server_read_checks() -> bool:
+    """Whether subagents must also apply server ``read`` risk checks."""
+    if not session_requires_confirmation():
+        return False
+    value = _context_is_server.get()
+    if value is not None:
+        return value
+    with _confirmation_mode_lock:
+        return _session_is_server
+
+
+def record_chat_confirmation_mode(
+    *, interactive: bool, no_confirm: bool, server: bool = False
+) -> None:
+    """Record the confirmation mode of a session for its subagents.
+
+    Called at the start of every ``init()``, which both the CLI ``chat()`` and
+    the TUI (``init()`` then ``step()``) and the server go
+    through. Subagent sessions never overwrite
+    the mode: thread children are marked with ``subagent_thread()`` and run
+    ``chat(interactive=False, no_confirm=True)``; a managed subprocess child is
+    identified by ``GPTME_SUBAGENT_AGENT_ID`` and takes the mode its parent
+    propagated through the environment, because ``-n`` forces it
+    non-interactive (which implies ``--no-confirm``).
+    """
+    if getattr(_subagent_thread, "active", False):
+        return
+    if os.environ.get(_SUBAGENT_AGENT_ID_ENV):
+        env_val = os.environ.get(SUBAGENT_REQUIRE_CONFIRMATION_ENV)
+        _record_session_requires_confirmation(
+            env_val in ("1", "server"),
+            server=env_val == "server",
+        )
+        return
+    # Server/WebUI sessions confirm through server_confirm, registered by
+    # init_hooks() when server and not no_confirm.
+    _record_session_requires_confirmation(
+        (interactive or server) and not no_confirm,
+        server=server and not no_confirm,
+    )
+
+
+@contextmanager
+def subagent_thread() -> Generator[None, None, None]:
+    """Mark the current thread as running a thread-mode subagent."""
+    previous = getattr(_subagent_thread, "active", False)
+    _subagent_thread.active = True
+    try:
+        yield
+    finally:
+        _subagent_thread.active = previous
+
+
+def subagent_fail_closed_confirm(
+    tool_use: "ToolUse",
+    preview: str | None = None,
+    workspace: Path | None = None,
+) -> ConfirmationResult:
+    """Skip tool calls that would need the user's confirmation (#6729).
+
+    Registered in subagents whose parent session confirms interactively, in
+    place of the parent's prompt (a subagent cannot prompt). Higher-priority
+    hooks still decide first: guardrails can block, and the shell allowlist can
+    approve. Read-only builtin tools are auto-confirmed exactly as the CLI
+    prompt does.
+    """
+    from ..tools import get_tool
+
+    tool = get_tool(tool_use.tool)
+    if tool and tool.read_only and not tool.is_mcp:
+        return ConfirmationResult.confirm()
+    result = ConfirmationResult.skip(
+        f"Skipped {tool_use.tool}: this call requires confirmation, and the "
+        "parent session asks the user before running tools. Subagents cannot "
+        "prompt, so unconfirmed calls are not run. Run it in the main session, "
+        "allowlist it, or start gptme with --no-confirm."
+    )
+    # Nobody is there to take over: let the subagent read why and report back.
+    result.ends_turn = False
+    return result
+
+
+def subagent_server_read_pre_hook(data: Any) -> Generator[Any, None, None]:
+    """TOOL_EXECUTE_PRE hook: apply server read-path checks to server subagents (#6729).
+
+    ``read`` never calls ``TOOL_CONFIRM``, so a subagent spawned by a confirming
+    server session would otherwise read files outside the workspace without the
+    parent's approval check.
+    """
+    tool_use = getattr(data, "tool_use", None)
+    if tool_use is None or tool_use.tool != "read":
+        return
+
+    from ..server.risk_approval import assess_tool_risk
+    from ..util.workspace import current_workspace, get_session_workspace
+
+    # Relative paths open in the session's live directory, which the child's
+    # shell may have moved out of the workspace.
+    cwd = current_workspace()
+    workspace = getattr(data, "workspace", None) or get_session_workspace() or cwd
+    if assess_tool_risk(tool_use, workspace, cwd=cwd) is None:
+        data.deny(
+            "Skipped read: this read requires confirmation, and the parent "
+            "server session asks the user before reading outside the "
+            "workspace. Subagents cannot prompt, so unconfirmed reads are "
+            "not run."
+        )
+    return
+    yield  # make generator (hook protocol shape)
+
+
+def register_subagent_fail_closed_confirm(*, server_read_checks: bool = False) -> None:
+    """Register the fail-closed confirmation hook in the current context."""
+    from . import HookType, register_hook
+
+    register_hook(
+        name=SUBAGENT_FAIL_CLOSED_HOOK,
+        hook_type=HookType.TOOL_CONFIRM,
+        func=subagent_fail_closed_confirm,
+        # Below cli_confirm (0) and the shell allowlist (10), so every hook
+        # that can approve or block a call is consulted first.
+        priority=-100,
+        enabled=True,
+    )
+    if server_read_checks:
+        register_hook(
+            name=SUBAGENT_SERVER_READ_HOOK,
+            hook_type=HookType.TOOL_EXECUTE_PRE,
+            func=subagent_server_read_pre_hook,
+            # Below guardrails (200) so secret-path denials still fire first.
+            priority=100,
+            enabled=True,
+        )

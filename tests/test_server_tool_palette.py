@@ -350,9 +350,9 @@ def test_tool_allowlist_setting_relative_values(client, monkeypatch):
     with client.application.app_context():
         defaults = set(_default_conversation_tools())
         assert "shell" in defaults
-        assert "read" not in defaults
+        assert "form" not in defaults
         for setting, expected in [
-            ("+read", defaults | {"read"}),
+            ("+form", defaults | {"form"}),
             ("-shell", defaults - {"shell"}),
             (
                 "-shell,-save",

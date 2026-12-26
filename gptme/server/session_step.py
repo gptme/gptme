@@ -33,7 +33,7 @@ from ..constants import INTERRUPTED_SUFFIX
 from ..dirs import get_logs_dir
 from ..executor import prepare_execution_environment
 from ..hooks import HookType, get_hooks, trigger_hook
-from ..hooks.confirm import ConfirmationResult
+from ..hooks.confirm import ConfirmationResult, confirmation_waived
 from ..hooks.guardrails import guardrail_warning
 from ..llm import EmptyStreamError, _chat_complete, _stream, mark_llm_reply_origin
 from ..llm.credential_errors import describe_provider_failure, tag_provider
@@ -3635,12 +3635,21 @@ def start_tool_execution(
                         }
                         if call_index is not None:
                             execute_kwargs["call_index"] = call_index
-                        tool_outputs, stopped = run_stoppable(
-                            conversation_id,
-                            tooluse.execute(**execute_kwargs),
-                            session._stopped_tools,
-                            current_tool_id,
-                        )
+                        # Subagents this call starts may run unasked only if the
+                        # user waived approval for the whole session. A step's
+                        # ``auto_confirm`` (True or N) covers its own calls, so
+                        # check the active session policy even when turn approval
+                        # took precedence on ``approval_source`` (#6729).
+                        with confirmation_waived(
+                            tool_exec.approval_source == SOURCE_SESSION_POLICY
+                            or session_policy_allows(conversation_id)
+                        ):
+                            tool_outputs, stopped = run_stoppable(
+                                conversation_id,
+                                tooluse.execute(**execute_kwargs),
+                                session._stopped_tools,
+                                current_tool_id,
+                            )
                         if stopped:
                             tool_exec.status = ToolStatus.FAILED
                         duration_ms = (time.monotonic() - tool_exec.started_at) * 1000
