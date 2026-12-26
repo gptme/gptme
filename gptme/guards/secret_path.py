@@ -687,6 +687,58 @@ def _substitution_read_secret(
     return None
 
 
+# `dd if=.env`, `curl -d @.env`, `curl -F f=@.env`, `-F 'f=<.env'`: the file name
+# sits behind a `key=` and/or a `@`/`<` that makes the program read the file.
+_FILE_MARKERS = "@<"
+
+
+def _decorated_files(word: str) -> Iterator[str]:
+    """Yield the file names ``word`` can carry behind ``key=``, ``@`` or ``<``.
+
+    Not ``word`` itself. A `;type=...` suffix (curl's form options) is cut off
+    from names behind a marker, and both readings are yielded.
+    """
+    seen = {word}
+    pending = [word]
+    for _ in range(3):
+        nxt: list[str] = []
+        for item in pending:
+            options = []
+            if "=" in item:
+                options.append(item.split("=", 1)[1])
+            if item[:1] and item[0] in _FILE_MARKERS:
+                rest = item[1:].strip("'\"")
+                options.extend((rest, rest.split(";", 1)[0]))
+            for option in options:
+                if option and option not in seen:
+                    seen.add(option)
+                    nxt.append(option)
+                    yield option
+        pending = nxt
+
+
+def _path_shaped(value: str) -> bool:
+    return (
+        "/" in value
+        or "~" in value
+        or "$HOME" in value
+        or "${HOME}" in value
+        or value.startswith(".")
+    )
+
+
+def _decorated_secret(
+    word: str, workspace: Path | None, exempt: Path | None
+) -> str | None:
+    """The file name behind a ``key=``/``@``/``<`` in ``word`` if it is a secret."""
+    for value in _decorated_files(word):
+        if _links_to_secret(value, workspace) or (
+            _path_shaped(value) and _is_secret_path(value, workspace, exempt)
+        ):
+            return value
+    return None
+
+
 _SHORT_CLUSTER = re.compile(r"-[A-Za-z0-9]+(-.+)\Z", re.DOTALL)
 # Option letters whose attached value is a pattern, delimiter or replace
 # string, not a file: grep/sed -e, xargs -d/-I. Not -i (`ssh -i~/.ssh/key`) and
@@ -716,14 +768,15 @@ def _attached_short_values(word: str) -> Iterator[str]:
         letter = word[i - 1]
         if not _OPTION_LETTER.match(letter):
             break
-        if letter in _SHORT_NON_PATH_OPTIONS:
+        # `curl -d@file` is an exempt letter, but `@` and `<` mark a file read.
+        if letter in _SHORT_NON_PATH_OPTIONS and word[i] not in _FILE_MARKERS:
             continue
         # `/`, `~` and `$` start a path anywhere. A `.` is also a file
         # extension, so it only counts after a short cluster (`-0rta.env`),
         # unless it is unmistakably a path (`./x`) or an env file (`.env*`),
         # which a longer cluster must not hide (`xargs -0prta.env`).
         first = word[i]
-        if first in "/~$" or (
+        if first in "/~$" + _FILE_MARKERS or (
             first == "."
             and (
                 i <= 5 or word.startswith("./", i) or word[i : i + 4].lower() == ".env"
@@ -813,6 +866,10 @@ def _scan_for_secret_path(
                 linked = operand.split("=", 1)[1]
                 if _links_to_secret(linked, workspace):
                     return linked
+                if decorated := _decorated_secret(
+                    operand.split("=", 1)[1], workspace, exempt
+                ):
+                    return decorated
             # A short option can carry a dash-named value without a separator
             # (`ssh -F-notes`, `xargs -a-notes`), including after other
             # switches in a cluster (`xargs -ra-notes`, `tar -xf-notes`).
@@ -829,8 +886,10 @@ def _scan_for_secret_path(
             # spaced one (`xargs -a.env`, `grep -f.env`, gptme#5954).
             if not is_operand and token.startswith("-") and not token.startswith("--"):
                 for value in _attached_short_values(token):
-                    if _is_secret_path(value, workspace, exempt) or _links_to_secret(
-                        value, workspace
+                    if (
+                        _is_secret_path(value, workspace, exempt)
+                        or _links_to_secret(value, workspace)
+                        or _decorated_secret(value, workspace, exempt)
                     ):
                         return value
             # After `--` or a redirect, a leading dash is part of a file name.
@@ -845,6 +904,8 @@ def _scan_for_secret_path(
         # before the path-shape heuristic below.
         if _links_to_secret(operand, workspace):
             return operand
+        if decorated := _decorated_secret(operand, workspace, exempt):
+            return decorated
         # Skip command names (heuristic: no path separators and no home marker)
         if (
             "/" not in token
