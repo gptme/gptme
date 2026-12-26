@@ -110,6 +110,13 @@ class TestDetectRuntime:
             ),
             (["/bin/bash", "-o", "pipefail", "/x/bin/tail"], None),
             (["env", "tail", "-f", "/x/gptme"], None),
+            # The program comes from stdin; what follows is data.
+            (["python3", "-", "/x/bin/gptme"], None),
+            (["node", "-", "/x/bin/claude"], None),
+            (["bash", "-s", "/x/bin/claude"], None),
+            (["bash", "-es", "--", "/x/bin/claude"], None),
+            # For a shell, a lone "-" only ends the options.
+            (["bash", "-", "/x/bin/claude"], "claude-code"),
             (["grep", "-r", "node", "/x/claude"], None),
             (["rg", "python", "/x/gptme"], None),
             (["/F/Python.app/Contents/MacOS/Python", "/x/bin/gptme"], "gptme"),
