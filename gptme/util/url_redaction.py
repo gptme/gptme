@@ -32,10 +32,15 @@ _PREVIEW_TICKET = re.compile(re.escape(PREVIEW_TICKET_PREFIX) + r"[A-Za-z0-9_-]+
 _URL_ATTRIBUTES = ("http.target", "http.url", "url.path", "url.query", "url.full")
 
 
+def redact_preview_tickets(text: str) -> str:
+    """Replace the preview tickets in ``text``."""
+    return _PREVIEW_TICKET.sub(PREVIEW_TICKET_PREFIX + REDACTED, text)
+
+
 def redact_url_token(text: str) -> str:
     """Replace preview tickets and the value of any ``token=`` parameter in ``text``."""
 
-    text = _PREVIEW_TICKET.sub(PREVIEW_TICKET_PREFIX + REDACTED, text)
+    text = redact_preview_tickets(text)
 
     parts: list[str] = []
     pos = 0

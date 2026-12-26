@@ -102,6 +102,7 @@ import requests as req_lib
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+from ..util.url_redaction import redact_preview_tickets
 from .auth import require_auth, validate_websocket_origin
 from .openapi_docs import ErrorResponse, PreviewTicketResponse, api_doc
 from .preview_tickets import TICKET_IDLE_SECONDS, preview_tickets
@@ -382,7 +383,11 @@ def _unreachable_response(port: int, exc: Exception) -> flask.Response:
 
 
 def _sanitize_query_string(qs: str) -> str:
-    """Drop the deprecated ``token`` auth query param before forwarding."""
+    """Drop the deprecated ``token`` auth query param and tickets before forwarding.
+
+    noVNC's page is told in its query where to connect, with the ticket. Only the
+    page reads that; the app and the logs on the way there must not get it.
+    """
     if not qs:
         return ""
     pairs = [
@@ -390,7 +395,7 @@ def _sanitize_query_string(qs: str) -> str:
         for key, value in parse_qsl(qs, keep_blank_values=True)
         if key.lower() != "token"
     ]
-    return urlencode(pairs)
+    return redact_preview_tickets(urlencode(pairs))
 
 
 def _forward_request_headers(

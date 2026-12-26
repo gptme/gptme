@@ -32,6 +32,7 @@ from gptme.server.preview_proxy_api import (  # fmt: skip
     _sanitize_query_string,
     _websocket_tunnel,
 )
+from gptme.server.preview_tickets import PreviewTickets  # fmt: skip
 
 pytestmark = [pytest.mark.timeout(10)]
 
@@ -640,6 +641,13 @@ class TestHeaderHelpers:
         assert _sanitize_query_string("token=secret&foo=bar") == "foo=bar"
         assert _sanitize_query_string("token=secret") == ""
         assert _sanitize_query_string("") == ""
+
+    def test_sanitize_drops_the_ticket_that_the_page_connects_with(self):
+        ticket = PreviewTickets().issue(6080)
+        query = f"path=preview%2F6080%2F~ticket%2F{ticket}%2Fwebsockify&autoconnect=1"
+        forwarded = _sanitize_query_string(query)
+        assert ticket not in forwarded
+        assert forwarded.endswith("&autoconnect=1")
 
     @pytest.mark.parametrize(
         "name",
