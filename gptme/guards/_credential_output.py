@@ -22,6 +22,13 @@ from ._credential_captured_stdin import (
     hoisted_operands,
     last_command_piped,
 )
+from ._credential_positionals import (
+    _POSITIONAL_REASON,
+    _SECRET_NAME,
+    _prints_secret_expansion,
+    positional_secret_reason,
+    wrapper_secret_words,
+)
 from ._credential_shells import (
     CSH_SHELLS,
     csh_options,
@@ -51,10 +58,6 @@ _SU_SHELLS = frozenset({"bash", "sh", "dash", "zsh", "ksh"})
 # so it follows the same secret-name rule as echo "$NAME"; compgen -e (names
 # only) is not a value dump.
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
-_SECRET_NAME = re.compile(
-    r"(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)(?:_|$)",
-    re.IGNORECASE,
-)
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*=")
 # GNU timeout DURATION: a number (`.5`, `0.5`, `5`, `+5`) with optional unit
 # suffixes (`5s`, `.5s`, `1h30m`), or the unbounded spellings `inf`/`infinity`.
@@ -1584,35 +1587,14 @@ def _command_reason(
         if stdin_code is None:
             return _SHELL_OPTION_REASON
         if name in _SHELLS:
+            if reason := positional_secret_reason(name, args, scripts, stdin_code):
+                return reason
             for script in scripts:
                 if reason := credential_output_reason(
                     script, depth + 1, shell=name, piped=piped
                 ):
                     return reason
     return None
-
-
-def _prints_secret_expansion(arguments: list["Node"]) -> bool:
-    pending = list(arguments)
-    while pending:
-        child = pending.pop()
-        # Substitutions execute their own commands; the main traversal checks
-        # those separately. Assignments and redirects are not printed argv.
-        if child.type == "command_substitution":
-            continue
-        if child.type == "variable_name" and _SECRET_NAME.search(
-            (child.text or b"").decode()
-        ):
-            parent_text = (child.parent.text or b"") if child.parent else b""
-            # Length/presence diagnostics do not print the value. Continue
-            # visiting children so ${TOKEN:+$OTHER_TOKEN} still gets checked.
-            suffix = parent_text[len(child.text or b"") + 2 :]
-            if not parent_text.startswith(b"${#") and not suffix.startswith(
-                (b":+", b"+")
-            ):
-                return True
-        pending.extend(child.named_children)
-    return False
 
 
 # Quoted and escaped text, which bash neither brace-expands nor word-splits.
@@ -1921,6 +1903,16 @@ def credential_output_reason(
                     return _REASON
             elif reason := _command_reason(words, depth, shell, feeds_code):
                 return reason
+            if extra := wrapper_secret_words(raw_words, words, _SHELLS):
+                if (
+                    _keeps_stdin(words)
+                    and _shell_options(PurePosixPath(words[0]).name, words[1:])[2]
+                    is not False
+                ):
+                    # `exec -a "$KEY" bash [--noprofile] <<< 'echo $0'`
+                    return _POSITIONAL_REASON
+                if reason := _command_reason([*words, *extra], depth, shell):
+                    return reason
             # A find with several actions stays one `find` word; each action is
             # a command of its own, so `-exec echo "$API_KEY" \\; -exec true \\;`
             # still prints the value.
