@@ -217,6 +217,9 @@ def _may_compute_gh(text: str) -> bool:
     ``$GH pr $VERB``, ``g$()h -R o/r issue ...``. The visible calls say nothing
     about such a one, so a read next to it must not vouch for it.
     """
+    # Do not erase a computed invocation when collapsing its substitution.
+    if re.search(r"\$\([ \t\n]*[$`]", text):
+        return True
     for _ in range(3):  # innermost first, for nested substitutions
         text = _SUBSTITUTION.sub("$", text)
     for segment in re.split(r"[\n;|&()]", text):

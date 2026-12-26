@@ -152,6 +152,7 @@ NOT_ONLY_READS = [
     'gh pr view 1; g$()h issue create -t "$(cmd)"',
     'gh pr view 1; $GH api repos/o/r/issues -f title="$(cmd)"',
     'gh pr view 1; $GH pr $SUB 1 -b "$(cmd)"',
+    'x=$($GH pr $SUB 1 -b "$(cmd)"); gh pr view 1',
     'gh pr view 1; $GH workflow run build -f value="$VALUE"',
     "gh api repos/o/r/issues --jq $FILTER",
     "gh api repos/o/r/issues --header $HEADER",
