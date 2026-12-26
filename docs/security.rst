@@ -125,7 +125,9 @@ Only test runners, linters, formatters and build tools gptme knows can be
 remembered, with options it knows to be harmless; everything else is asked about
 every time, as is whatever names a path outside the folder. Plain ``git status``,
 ``git diff`` and ``git log`` don't ask unless the repository's own settings could
-start another program or a file with secrets would be shown.
+start another program or a file with secrets would be shown, or the project is only
+a part of the repository. Programs that rewrite files, such as ``ruff`` and
+``prettier``, ask as long as a link in the project leads out of it.
 
 The list is kept in gptme's state directory, never in the project, so a repository
 cannot bring its own. An allowed program runs the project's code, including code

@@ -2469,9 +2469,11 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
         tool_use: ToolUseType | None,
         preview: str | None,
         offer: Offer | None = None,
+        root: Path | None = None,
     ):
         super().__init__()
         self.offer = offer
+        self.root = root  # only known in the conversation's context, not here
         self.tool_name = tool_use.tool if tool_use else "tool"
         self.confirmation_header = tool_use.confirmation_header if tool_use else None
         self.confirmation_default = tool_use.confirmation_default if tool_use else True
@@ -2535,10 +2537,10 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
         self.dismiss(ConfirmationResult.confirm(human=True))
 
     def action_remember(self) -> None:
-        if self.offer is None:
+        if self.offer is None or self.root is None:
             return
         try:
-            remember(session_root(), self.offer)
+            remember(self.root, self.offer)
         except OSError as e:
             self.app.notify(f"Could not keep this answer: {e}", severity="error")
         self.dismiss(ConfirmationResult.confirm(human=True))
@@ -6016,7 +6018,8 @@ class GptmeApp(App):
         set_confirmation_waived(self.auto_confirm)
         if self.auto_confirm:
             return ConfirmationResult.confirm()
-        verdict = assess(tool_use, session_root(), current_workspace(), command=preview)
+        root = session_root()
+        verdict = assess(tool_use, root, current_workspace(), command=preview)
         if verdict.reason:
             return ConfirmationResult.confirm()
 
@@ -6043,7 +6046,7 @@ class GptmeApp(App):
                 result["r"] = r or ConfirmationResult.skip("Dialog dismissed")
                 done.set()
 
-            dialog = ConfirmScreen(tool_use, preview, verdict.offer)
+            dialog = ConfirmScreen(tool_use, preview, verdict.offer, root)
             if self._child_view is not None:
                 self._pending_parent_confirm = (dialog, on_result)
             else:
