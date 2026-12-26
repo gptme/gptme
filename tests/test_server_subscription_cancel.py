@@ -254,6 +254,40 @@ def test_a_failed_save_is_not_reported_as_gone_through(client, monkeypatch):  # 
     assert "read-only" in resp.get_json()["error"]
 
 
+def test_a_result_stored_just_after_the_look_is_not_a_503(client):  # noqa: F811
+    task_id = "just-stored"
+
+    class StoredBetween(threading.Event):
+        """The worker finishes as soon as the cancel request lets go of the lock."""
+
+        def _finish(self):
+            if api_v2._subscription_tasks_lock.acquire(blocking=False):
+                api_v2._subscription_tasks[task_id]["status"] = "connected"
+                api_v2._subscription_tasks_lock.release()
+                self.set()
+
+        def is_set(self):
+            self._finish()
+            return super().is_set()
+
+        def wait(self, timeout=None):
+            self._finish()
+            return super().wait(timeout)
+
+    api_v2._subscription_tasks[task_id] = {
+        "status": "pending",
+        "committing": True,
+        "created_at": time.monotonic(),
+        "cancel": threading.Event(),
+        "finished": StoredBetween(),
+    }
+    try:
+        resp = client.delete(f"{URL}/{task_id}", headers=auth_headers())
+    finally:
+        api_v2._subscription_tasks.pop(task_id, None)
+    assert resp.status_code == 409
+
+
 def test_cancel_before_the_worker_runs(client, monkeypatch):  # noqa: F811
     called = []
     monkeypatch.setattr(
