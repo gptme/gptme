@@ -77,7 +77,7 @@ def test_failed_fork_leaves_no_partial_conversation(
     with monkeypatch.context() as m:
         inject(m)
         r = client.post(f"/api/v2/conversations/{_SRC}/fork?after_message={n - 1}")
-    assert r.status_code == 500
+    assert r.status_code == 507
 
     new = {p.name for p in get_logs_dir().iterdir()} - before
     assert not new, f"failed fork left conversation(s) behind: {new}"

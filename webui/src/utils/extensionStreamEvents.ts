@@ -31,6 +31,7 @@ type ToolPendingEvent = {
     args?: string[] | null;
     content?: string | null;
     kwargs?: Record<string, string> | null;
+    confirmation_header?: string | null;
   };
 };
 
@@ -69,6 +70,8 @@ export interface PendingToolCall {
   title: string;
   /** Exactly what would run: native-call arguments, or the block content. */
   body: string;
+  /** What the server needs shown before approval, e.g. what an MCP load will launch. */
+  header?: string;
 }
 
 export type ParsedExtensionStreamEvent =
@@ -101,13 +104,14 @@ function describeToolCall(
   toolId: string,
   event: Pick<ToolPendingEvent, 'tooluse'>
 ): PendingToolCall {
-  const { tool = 'tool', args, content, kwargs } = event.tooluse ?? {};
+  const { tool = 'tool', args, content, kwargs, confirmation_header } = event.tooluse ?? {};
   const header = args?.join(' ') ?? '';
   return {
     toolId,
     title: header === tool || header.startsWith(`${tool} `) ? header : `${tool} ${header}`.trim(),
     // Tools read kwargs before content, so show whichever will actually be used.
     body: kwargs ? JSON.stringify(kwargs, null, 2) : (content ?? ''),
+    ...(confirmation_header ? { header: confirmation_header } : {}),
   };
 }
 

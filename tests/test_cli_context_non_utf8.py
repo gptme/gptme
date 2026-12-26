@@ -30,7 +30,9 @@ def test_context_tree_matches_non_utf8_pattern_bytes(tmp_path: Path):
     name = b"f\xf6r.txt"
     (tmp_path / "a.txt").write_text("x")
     try:
-        with open(os.path.join(os.fsencode(tmp_path), name), "w") as f:
+        with open(
+            os.path.join(os.fsencode(tmp_path), name), "w", encoding="utf-8"
+        ) as f:
             f.write("x")
     except OSError:
         pytest.skip("filesystem rejects non-UTF-8 filenames")

@@ -323,7 +323,7 @@ def test_interrupt_defers_autowake_until_user_turn(tmp_path, monkeypatch):
             raise KeyboardInterrupt
         yield Message("assistant", "resumed")
 
-    def fake_cmd(msg, manager, *, from_user=False):
+    def fake_cmd(msg, manager, **_kwargs):
         if "help-cmd" not in msg.content:
             return False
         manager.undo(1, quiet=True)
@@ -875,9 +875,29 @@ def test_queued_user_resume_reenables_idle_wake(tmp_path, monkeypatch):
         return False
 
     monkeypatch.setattr(chat, "_process_message_conversation", process)
-    monkeypatch.setattr(chat, "execute_cmd", lambda *_args: False)
+    monkeypatch.setattr(chat, "execute_cmd", lambda *_args, **_kwargs: False)
     chat._run_chat_loop(manager, [Message("user", "resume")], False, interactive=False)
     assert decisions == [True]
+
+
+@pytest.mark.parametrize("interactive", [True, False])
+def test_failed_queued_command_ends_only_a_headless_run(
+    tmp_path, monkeypatch, capsys, interactive
+):
+    def fail(*_args, **_kwargs):
+        raise RuntimeError("no network")
+        yield
+
+    manager = manager_at(tmp_path)
+    monkeypatch.setattr("gptme.commands.base.handle_cmd", fail)
+    monkeypatch.setattr(chat, "_get_user_input", lambda *_a, **_kw: None)
+    queue = [Message("user", "/export x.html")]
+    if not interactive:
+        with pytest.raises(RuntimeError, match="no network"):
+            chat._run_chat_loop(manager, queue, False, interactive=False)
+        return
+    chat._run_chat_loop(manager, queue, False, interactive=True)
+    assert "/export failed: no network" in capsys.readouterr().out
 
 
 def test_chat_invocation_scopes_saved_idle_draft(tmp_path, monkeypatch):

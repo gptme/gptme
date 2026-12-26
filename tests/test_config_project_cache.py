@@ -23,7 +23,7 @@ def _clear_cache():
 
 
 def _write_pinned(path: Path, text: str) -> None:
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     os.utime(path, ns=(_T, _T))
 
 

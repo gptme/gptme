@@ -41,7 +41,7 @@ def load_conversations() -> tuple[list[str], list[list[dict]]]:
     names = []
     logs_new = []
     for log in logs:
-        with log.open() as f:
+        with log.open(encoding="utf-8") as f:
             msgs = [json.loads(line) for line in f]
         names.append(log.parent.name)
         logs_new.append(msgs)
@@ -151,7 +151,7 @@ def collect(model: str):
 
     # write to csv with "text" column
     # needs escaping for newlines etc.
-    with open("train.csv", "w") as f:
+    with open("train.csv", "w", encoding="utf-8") as f:
         writer = csv.writer(f)
         writer.writerow(["text"])
         for conv in convs_strs:
@@ -159,7 +159,7 @@ def collect(model: str):
     print("Wrote train.csv")
 
     # write to jsonl
-    with open("train.jsonl", "w") as f:
+    with open("train.jsonl", "w", encoding="utf-8") as f:
         f.writelines(json.dumps(conv_dict) + "\n" for conv_dict in convs_dicts)
     print("Wrote train.jsonl")
 

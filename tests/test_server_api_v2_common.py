@@ -61,6 +61,8 @@ def test_conversation_internal_error_respects_debug_gate(
         raise error_type("Cannot read /secret/path")
 
     monkeypatch.setattr("gptme.logmanager.LogManager.load", fail)
+    # The file endpoints find the conversation without loading it.
+    monkeypatch.setattr("gptme.server.workspace_api._find_conversation", fail)
     with caplog.at_level(logging.ERROR):
         response = client.open(
             f"/api/v2/conversations/example/{endpoint}", method=method

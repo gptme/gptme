@@ -361,7 +361,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     files = discover_test_files(args.roots)
     if args.only:
-        wanted = set(Path(args.only).read_text().split())
+        wanted = set(Path(args.only).read_text(encoding="utf-8").split())
         files = [f for f in files if f in wanted]
     weights = [analyze_file(p) for p in files]
     weight_by_path = {fw.path: fw for fw in weights}

@@ -125,3 +125,46 @@ def test_first_retry_notice_says_why(
     ]
     assert len(notices) == 1
     assert f"Could not connect to http://127.0.0.1:{closed_port}" in notices[0]
+
+
+def _failed(cause: Exception, url: str = "https://api.example.com/v1") -> Exception:
+    error = openai.APIConnectionError(request=httpx2.Request("POST", url))
+    error.__cause__ = cause
+    return error
+
+
+def test_proxy_that_wants_a_login_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ProxyError is not a ConnectError: it used to print no reason at all."""
+    monkeypatch.setenv("https_proxy", "http://proxy.example.com:3128")
+    message = recovery.describe_connection_failure(
+        _failed(httpx2.ProxyError("407 Proxy Authentication Required"))
+    )
+    assert message == (
+        "Could not connect to https://api.example.com "
+        "through the proxy http://proxy.example.com:3128 "
+        "(407 Proxy Authentication Required). The proxy wants a login: "
+        "put it in the proxy URL, as in http://user:password@host:port"
+    )
+
+
+@pytest.mark.parametrize(
+    ("verify_error", "hint"),
+    [
+        ("self-signed certificate", "SSL_CERT_FILE"),
+        ("self signed certificate in certificate chain", "SSL_CERT_FILE"),
+        ("unable to get local issuer certificate", "SSL_CERT_FILE"),
+        ("certificate is not yet valid", "date and time"),
+        ("certificate has expired", "date and time"),
+    ],
+)
+def test_certificate_failure_says_what_to_do(verify_error: str, hint: str) -> None:
+    """The server answered, so "Is the local server running?" would mislead."""
+    cause = httpx2.ConnectError(
+        f"[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: {verify_error}"
+    )
+    message = recovery.describe_connection_failure(
+        _failed(cause, "https://127.0.0.1:8443/v1")
+    )
+    assert message is not None
+    assert hint in message
+    assert "local server" not in message

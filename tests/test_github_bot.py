@@ -68,6 +68,28 @@ def test_post_resolve_failure_comment_marks_handled_failure(
     assert env_file.read_text(encoding="utf-8") == "GPTME_BOT_HANDLED_FAILURE=1\n"
 
 
+def test_run_gptme_attaches_the_issue(tmp_path: Path, monkeypatch) -> None:
+    from gptme.message import Message
+    from gptme.util.context import include_paths
+
+    monkeypatch.delenv("GPTME_AUTO_INCLUDE_PATHS", raising=False)
+    monkeypatch.delenv("GPTME_DISABLE_PATH_INCLUDE", raising=False)
+    monkeypatch.delenv("GPTME_FRESH", raising=False)
+    (tmp_path / "gh-issue.md").write_text("The parser drops the last line.\n")
+    commands: list[list[str]] = []
+
+    def run(cmd: list[str], **kwargs):
+        commands.append(cmd)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(github_bot.subprocess, "run", run)
+    assert github_bot.run_gptme("Fix it", str(tmp_path), str(tmp_path), "m")
+
+    # gptme joins its prompt arguments like this
+    prompt = "\n\n".join(commands[0][commands[0].index("Fix it") :])
+    assert "drops the last line" in include_paths(Message("user", prompt)).content
+
+
 def test_commit_and_push_refuses_default_branch(monkeypatch, tmp_path: Path):
     calls: list[list[str]] = []
 

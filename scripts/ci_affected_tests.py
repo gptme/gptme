@@ -283,7 +283,9 @@ def select(
     known = {m for f in [*files, *changed] if (m := module_name(f))}
     helpers = helper_modules([*files, *changed])
     tests = set(discover_test_files(roots))
-    sources = {f: (base / f).read_text(errors="replace") for f in files}
+    sources = {
+        f: (base / f).read_text(encoding="utf-8", errors="replace") for f in files
+    }
     imports = {f: imported_modules(f, sources[f], known, helpers) for f in files}
     importers: dict[str, set[str]] = defaultdict(set)
     for f, mods in imports.items():

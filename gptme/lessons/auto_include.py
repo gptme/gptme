@@ -545,7 +545,7 @@ def _log_dropout(
             "withheld": enriched_withheld,
             "matched": enriched_matched,
         }
-        with open(log_dir / f"{session_id}.jsonl", "a") as f:
+        with open(log_dir / f"{session_id}.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(record) + "\n")
         logger.debug(
             "Lesson dropout: withheld %d lesson(s) at epsilon=%s (session %s)",
