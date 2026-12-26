@@ -210,18 +210,10 @@ def _translate_cursor_metadata(frontmatter: dict) -> LessonMetadata:
     # Note: YAML parses empty values (e.g., "globs:") as None, not missing
     # Validate: bare string "globs: *.py" must become ["*.py"], not char iteration
     globs = frontmatter.get("globs") or []
-    if isinstance(globs, (str, dict)):
+    if isinstance(globs, str):
         globs = [globs]
     elif not isinstance(globs, list):
         globs = []
-    # YAML reads an unquoted {a.py,b.py} as a mapping with only keys
-    globs = [
-        "{" + ",".join(map(str, glob)) + "}"
-        if isinstance(glob, dict) and not any(glob.values())
-        else glob
-        for glob in globs
-    ]
-    globs = [glob for glob in globs if not isinstance(glob, dict)]
     keywords = []
     for glob in globs:
         keywords.extend(_glob_to_keywords(glob))
@@ -286,8 +278,9 @@ def _fix_unquoted_globs(frontmatter_str: str) -> str:
 
     Cursor .mdc files often have globs like `globs: *,**/*` (YAML reads a leading
     * as an alias) or `globs: {src,tests}/**` (a leading { opens a mapping).
-    Only a line the YAML parser rejects is changed, so quoted values, declared
-    aliases and examples inside a description stay as they are.
+    Only a line the YAML parser rejects is changed, or a bare `{a.py,b.py}` that
+    it reads as a mapping, so quoted values, declared aliases and examples inside
+    a description stay as they are.
 
     Args:
         frontmatter_str: Raw YAML frontmatter string
@@ -296,9 +289,10 @@ def _fix_unquoted_globs(frontmatter_str: str) -> str:
         Fixed frontmatter string with problematic values quoted
     """
     lines = frontmatter_str.split("\n")
+    root = None
     while True:
         try:
-            yaml.compose("\n".join(lines), Loader=_YamlSafeLoader)
+            root = yaml.compose("\n".join(lines), Loader=_YamlSafeLoader)
             break
         except yaml.MarkedYAMLError as e:
             mark = e.problem_mark
@@ -311,16 +305,35 @@ def _fix_unquoted_globs(frontmatter_str: str) -> str:
         prefix, value, comment = match.groups()
         if prefix.lstrip().startswith("-"):
             # Only list items directly under `globs:` are globs.
+            # Deeper lines belong to an earlier item.
+            indent = len(prefix) - len(prefix.lstrip())
             above = (
                 line
                 for line in reversed(lines[:index])
-                if not re.match(r"\s*(?:-\s|#|$)", line)
+                if not re.match(rf"\s*(?:-\s|#|$)|\s{{{indent + 1}}}", line)
             )
             if not next(above, "").lstrip().startswith("globs:"):
                 break
         # Single quotes: YAML keeps a backslash in them as it is.
         escaped = value.replace("'", "''")
         lines[index] = f"{prefix}'{escaped}'{comment}"
+
+    for key, value in root.value if isinstance(root, yaml.MappingNode) else ():
+        if key.value != "globs":
+            continue
+        globs = value.value if isinstance(value, yaml.SequenceNode) else [value]
+        for glob in reversed(globs):  # from the right, so columns stay valid
+            start, end = glob.start_mark, glob.end_mark
+            if (
+                isinstance(glob, yaml.MappingNode)
+                and start.line == end.line
+                and all(v.value == "" and not v.style for _, v in glob.value)
+            ):
+                line = lines[start.line]
+                text = line[start.column : end.column].replace("'", "''")
+                lines[start.line] = (
+                    f"{line[: start.column]}'{text}'{line[end.column :]}"
+                )
 
     return "\n".join(lines)
 

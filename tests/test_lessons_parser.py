@@ -1119,6 +1119,8 @@ def test_indented_unquoted_glob_after_blank_comment_keeps_metadata(tmp_path: Pat
         ("{src,tests}/**/user's*.py", ["{src,tests}/**/user's*.py"]),
         ('**/a"b.py', ['**/a"b.py']),
         ("{a.py,b.py}", ["{a.py,b.py}"]),
+        ("{01,null,~} # as written", ["{01,null,~}"]),
+        ('["é", {a.py,b.py}, {c, d}]', ["é", "{a.py,b.py}", "{c, d}"]),
         ("**/#*.py", ["**/#*.py"]),
         (r"{app,pages}/**/\[slug\].tsx", [r"{app,pages}/**/\[slug\].tsx"]),
         ("'{*.py,*.sql}'", ["{*.py,*.sql}"]),
@@ -1165,6 +1167,14 @@ def test_unquoted_block_list_globs_load(
     assert lesson.metadata.globs == [expected, "**/*.ts"]
     assert "typescript" in lesson.metadata.keywords
     assert lesson.metadata.priority == "high"
+
+
+@pytest.mark.parametrize("first", [">-\n    src/*.py", "'src/*.py\n    '"])
+def test_unquoted_glob_after_multiline_item_loads(tmp_path: Path, first: str):
+    path = tmp_path / "lesson.mdc"
+    path.write_text(f"---\nglobs:\n  - {first}\n  - **/*.ts\n---\n# Rules\nBody\n")
+    lesson = parse_lesson(path)
+    assert [glob.strip() for glob in lesson.metadata.globs] == ["src/*.py", "**/*.ts"]
 
 
 @pytest.mark.parametrize("quote", ["'", '"'])
