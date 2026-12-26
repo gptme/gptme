@@ -57,6 +57,9 @@ export function useOpenAtMessage({
       callbacksRef.current.showMain();
       return;
     }
+    // A new click replaces one that is still waiting for its frames.
+    cancelRef.current?.();
+    cancelRef.current = null;
     const end = logOffset + messageCount;
     const isOlder = openAt.messageIndex < logOffset;
     // A search also finds what another program wrote after this transcript was
