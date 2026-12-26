@@ -18,6 +18,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
+from xml.parsers.expat import ExpatError
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +56,9 @@ def detect_service_manager() -> ServiceManagerType:
 
 class ServiceManager(ABC):
     """Abstract base class for service managers."""
+
+    # How long a run that was asked for may take to start.
+    start_seconds = 1.0
 
     @abstractmethod
     def install(
@@ -520,6 +524,9 @@ def _build_launchd_plist(
 class LaunchdManager(ServiceManager):
     """Launchd service manager for macOS."""
 
+    # launchd leaves ten seconds between two starts of a job.
+    start_seconds = 11.0
+
     def __init__(self):
         self.agents_dir = Path.home() / "Library" / "LaunchAgents"
         self.agents_dir.mkdir(parents=True, exist_ok=True)
@@ -654,7 +661,7 @@ class LaunchdManager(ServiceManager):
         try:
             plist = plistlib.loads(self._plist_path(name).read_bytes())
             return Path(plist["WorkingDirectory"]), Path(plist["ProgramArguments"][0])
-        except (OSError, plistlib.InvalidFileException, LookupError):
+        except (OSError, ValueError, ExpatError, LookupError):
             return None
 
     def status(self, name: str) -> ServiceStatus | None:

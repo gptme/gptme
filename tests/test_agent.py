@@ -1070,11 +1070,15 @@ class TestRunCommand:
         monkeypatch.setattr("gptme.agent.cli.RUN_WATCH_SECONDS", 0.8)
         request = tmp_path / "state" / "run-requested"
 
-        def _invoke(on_start, *, running=(False,), exit_code=None, started=True):
+        def _invoke(
+            on_start, *, running=(False,), exit_code=None, started=True, start_seconds=1
+        ):
             states = list(running)
 
             def status(name):
                 now = states.pop(0) if len(states) > 1 else states[0]
+                if now is None:
+                    return None
                 return ServiceStatus(
                     name=name, running=now, enabled=True, exit_code=exit_code
                 )
@@ -1083,7 +1087,7 @@ class TestRunCommand:
                 on_start(request)
                 return started
 
-            manager = MagicMock()
+            manager = MagicMock(start_seconds=start_seconds)
             manager.status.side_effect = status
             manager.run.side_effect = run
             manager.launcher.return_value = (tmp_path, tmp_path / "launcher.sh")
@@ -1100,6 +1104,31 @@ class TestRunCommand:
         assert result.exit_code == 0
         assert "is running" in result.output
         assert "--follow" in result.output
+        assert "FORCE_SESSION" not in result.output
+
+    def test_older_launcher_still_deciding(self, invoke):
+        """Its checks can take longer than we watch, and then skip the run."""
+        result, _ = invoke(lambda request: None, running=(False, True))
+        assert result.exit_code == 0
+        assert "can still end early" in result.output
+        assert "FORCE_SESSION=1" in result.output
+
+    def test_starts_late(self, invoke):
+        """launchd delays a second start: that is no run that ended."""
+        result, _ = invoke(
+            lambda request: None,
+            running=(False, False, False, True),
+            exit_code=1,
+            start_seconds=5,
+        )
+        assert result.exit_code == 0
+        assert "is running" in result.output
+
+    def test_no_answer(self, invoke):
+        result, _ = invoke(lambda request: request.unlink(), running=(False, None))
+        assert result.exit_code == 0
+        assert "Run triggered" in result.output
+        assert "is running" not in result.output
 
     def test_older_launcher_skips(self, invoke, tmp_path):
         """It ignores the request, finds nothing new and ends without an error."""

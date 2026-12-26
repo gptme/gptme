@@ -587,17 +587,34 @@ def _leave_run_request(workspace: Path) -> Path | None:
     return request
 
 
-def _run_ended_early(manager: ServiceManager, name: str) -> bool:
-    """Watch the first seconds of a run. True if it is already over."""
-    deadline = time.monotonic() + RUN_WATCH_SECONDS
+def _watch_run(manager: ServiceManager, name: str, request: Path | None) -> bool | None:
+    """Watch the first seconds of a run.
+
+    True if it is still going, False if it is already over, None if the service
+    manager doesn't answer.
+    """
+    started = False
+    deadline = time.monotonic() + manager.start_seconds
     while time.monotonic() < deadline:
         time.sleep(0.5)
         status = manager.status(name)
         if status is None:
-            return False  # no answer is no proof that it ended
-        if not status.running:
-            return True
-    return False
+            return None
+        if not started and (status.running or (request and not request.exists())):
+            started = True
+            deadline = time.monotonic() + RUN_WATCH_SECONDS
+        if started and not status.running:
+            return False
+    # Never seen: it was over between two looks.
+    return started
+
+
+def _echo_forced_start(workspace: Path, script: Path) -> None:
+    """How to start a run with a launcher that doesn't know the request."""
+    click.echo(
+        f"  cd {shlex.quote(str(workspace))} && "
+        f"FORCE_SESSION=1 {shlex.quote(str(script))}"
+    )
 
 
 @main.command("run")
@@ -631,17 +648,24 @@ def run_cmd(name: str | None):
         if not manager.run(agent_name):
             click.echo("❌ Failed to trigger run")
             sys.exit(1)
-        ended = _run_ended_early(manager, agent_name)
+        running = _watch_run(manager, agent_name, request)
     finally:
         # Older launchers don't know the request: never leave it for a later run.
         ignored = request is not None and request.exists()
         if request:
             request.unlink(missing_ok=True)
+    # A unit of one's own may start an interpreter: no command to show then.
+    old_launcher = (
+        launcher if launcher and ignored and launcher[1].suffix == ".sh" else None
+    )
 
-    if not ended:
-        click.echo("✅ The agent is running")
+    if running is not False:
+        click.echo("✅ The agent is running" if running else "✅ Run triggered")
         click.echo()
         click.echo(f"Follow it: gptme-agent logs {agent_name} --follow")
+        if old_launcher:
+            click.echo("It can still end early if it finds nothing new to do. Then:")
+            _echo_forced_start(*old_launcher)
         return
 
     status = manager.status(agent_name)
@@ -653,14 +677,10 @@ def run_cmd(name: str | None):
     click.echo("The end of the agent's log:")
     click.echo()
     click.echo(manager.logs(agent_name, lines=10).rstrip() or "(empty)")
-    if launcher and ignored and not exit_code:
-        workspace, script = launcher
+    if old_launcher and not exit_code:
         click.echo()
         click.echo("If it found nothing new to do, this starts it anyway:")
-        click.echo(
-            f"  cd {shlex.quote(str(workspace))} && "
-            f"FORCE_SESSION=1 {shlex.quote(str(script))}"
-        )
+        _echo_forced_start(*old_launcher)
     if exit_code:
         sys.exit(1)
 
