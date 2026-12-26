@@ -58,6 +58,9 @@ def _mcp_params_to_elicitation_request(
         form_type: Literal["text", "boolean", "number"]
         if json_type == "boolean":
             form_type = "boolean"
+            # Enter must not approve; the web form's box starts unchecked too.
+            if field_default is None:
+                field_default = False
         elif json_type in ("integer", "number"):
             form_type = "number"
         else:

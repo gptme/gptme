@@ -21,6 +21,10 @@ except ImportError:
     pass
 
 
+_OPTIONAL_YES_NO = {"properties": {"ok": {"type": "boolean"}}}
+_REQUIRED_YES_NO = {**_OPTIONAL_YES_NO, "required": ["ok"]}
+
+
 @pytest.mark.skipif(
     not _has_mcp_elicitation,
     reason="MCP elicitation (ElicitRequestFormParams) requires mcp >= 1.22.0",
@@ -205,13 +209,24 @@ class TestMCPElicitationBridge:
         assert (url or "Approve?") in asked[0].prompt
 
     @pytest.mark.parametrize(
-        ("key", "action"),
-        [("y", "accept"), ("n", "decline"), ("\r", "decline"), ("\x03", "cancel")],
+        ("schema", "keys", "action", "content"),
+        [
+            ({}, "y", "accept", {}),
+            ({}, "n", "decline", None),
+            ({}, "\r", "decline", None),
+            ({}, "\x03", "cancel", None),
+            # A yes/no field without a default: Enter is a no.
+            (_REQUIRED_YES_NO, "y", "accept", {"ok": True}),
+            (_REQUIRED_YES_NO, "\r", "accept", {"ok": False}),
+            # Nothing is required: Enter through the fields does not send them.
+            (_OPTIONAL_YES_NO, "\r\r", "decline", None),
+            (_OPTIONAL_YES_NO, "yn", "decline", None),
+            (_OPTIONAL_YES_NO, "y\x03", "cancel", None),
+            (_OPTIONAL_YES_NO, "yy", "accept", {"ok": True}),
+        ],
     )
-    def test_terminal_question_works_inside_the_running_loop(
-        self, monkeypatch, key, action
-    ):
-        """The real terminal prompt, asked from the MCP client's event loop."""
+    def test_terminal_answers(self, monkeypatch, schema, keys, action, content):
+        """The real terminal prompt, asked from the MCP client's running loop."""
         from prompt_toolkit.application import create_app_session
         from prompt_toolkit.input import create_pipe_input
         from prompt_toolkit.output import DummyOutput
@@ -220,13 +235,13 @@ class TestMCPElicitationBridge:
         from gptme.tools.mcp_adapter import _create_elicitation_handler
 
         monkeypatch.setattr(elicitation, "elicit", elicitation.cli_elicit)
-        params = SimpleNamespace(message="Approve?", requestedSchema={})
+        params = SimpleNamespace(message="Approve?", requestedSchema=schema)
         with (
             create_pipe_input() as keyboard,
             create_app_session(input=keyboard, output=DummyOutput()),
         ):
-            keyboard.send_text(key)
+            keyboard.send_text(keys)
             result = asyncio.run(_create_elicitation_handler("bank")(params))
 
         assert isinstance(result, mcp_types.ElicitResult)
-        assert result.action == action
+        assert (result.action, result.content) == (action, content)

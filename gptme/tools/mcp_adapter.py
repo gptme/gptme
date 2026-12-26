@@ -1821,13 +1821,31 @@ def _create_elicitation_handler(server_name: str):
         """Handle elicitation request from MCP server via shared hook system."""
         import mcp.types as mcp_types
 
-        from ..hooks.elicitation import elicit
+        from ..hooks.elicitation import ElicitationRequest, elicit
 
         logger.info(f"Elicitation request from {server_name}: {params.message}")
 
         try:
             request = _mcp_params_to_elicitation_request(params, server_name)
             response = elicit(request)
+            if (
+                request.fields
+                and not any(field.required for field in request.fields)
+                and response.value is not None
+                and not response.cancelled
+            ):
+                # Enter through every field is no consent, so ask for it.
+                consent = elicit(
+                    ElicitationRequest(
+                        type="confirmation",
+                        prompt=f"Send {response.value} to MCP server '{server_name}'?",
+                        default=False,
+                    )
+                )
+                if consent.value != "yes":
+                    return _elicitation_response_to_mcp_result(
+                        consent, confirmation=True
+                    )
             return _elicitation_response_to_mcp_result(
                 response, confirmation=request.type == "confirmation"
             )
