@@ -733,7 +733,8 @@ OPENAI_BASE_URL="http://127.0.0.1:11434/v1" gptme 'hello' -m local/llama3.1:8b
 ```
 
 Keep `OLLAMA_CONTEXT_LENGTH`: gptme's instructions take about 11,000 tokens, and Ollama's
-default window (4,096 with less than 24 GB of VRAM) cuts them off without an error.
+default window (4,096 with less than 24 GB of VRAM) either refuses the prompt (HTTP 400)
+or cuts them off without an error.
 
 Put `OPENAI_BASE_URL` under `[env]` in `~/.config/gptme/config.toml` to make it stick,
 or define a named provider entry. Note that small local models are significantly less

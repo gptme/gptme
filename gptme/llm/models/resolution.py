@@ -414,7 +414,14 @@ def _resolve_model(model: str) -> ModelMeta:
         if custom_provider:
             # Custom provider - store full model path, use "unknown" as provider type
             # The routing logic in __init__.py handles custom providers via is_custom_provider()
-            return ModelMeta(provider="unknown", model=model, context=128_000)
+            # Another model of the same server may not support native tool calls.
+            is_default = model == f"{provider_prefix}/{custom_provider.default_model}"
+            return ModelMeta(
+                provider="unknown",
+                model=model,
+                context=128_000,
+                default_tool_format=custom_provider.tool_format if is_default else None,
+            )
 
         # Check if model starts with a plugin provider prefix
         from ..provider_plugins import get_provider_plugin  # fmt: skip

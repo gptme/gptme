@@ -6,17 +6,21 @@ import json
 import logging
 import os
 import re
+import sys
 import time
 import traceback
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from io import FileIO
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import click
 
 from ..dirs import LogsDirError
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +90,23 @@ def _is_users_to_fix(e: BaseException) -> bool:
         or describe_unsendable_request(e)
         or describe_missing_model(e)
     )
+
+
+@contextmanager
+def _ends_gptme_on_error(
+    clean_up: Callable[[], None], *, verbose: bool
+) -> Iterator[None]:
+    """Report an error before the chat has started, e.g. a sign-in that failed."""
+    try:
+        yield
+    except BaseException as e:
+        clean_up()
+        if isinstance(e, click.ClickException | EOFError) or not isinstance(
+            e, Exception
+        ):
+            raise  # Click reports these, Ctrl+C and Ctrl+D too
+        _log_fatal_error(e, verbose=verbose)
+        sys.exit(1)
 
 
 def _log_fatal_error(e: BaseException, *, verbose: bool) -> None:

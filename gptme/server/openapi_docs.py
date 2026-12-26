@@ -45,7 +45,8 @@ API_VERSION = 2
 # `tool_call`. An older server silently skips the unknown role (HTTP 200,
 # possibly `already_acked`), so a separately released voice sidecar needs the
 # revision to tell whether tool-call turns are stored.
-CONTRACT_REVISION = 5
+# Revision 6 — additive GET/POST /api/v2/user/local-models.
+CONTRACT_REVISION = 6
 
 logger = logging.getLogger(__name__)
 

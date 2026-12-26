@@ -175,7 +175,8 @@ def test_custom_provider_strips_matching_provider_prefix(monkeypatch):
 
 def test_provider_setup_forwards_default_model_requirement(monkeypatch):
     setup_custom = MagicMock(return_value=("custom", ""))
-    monkeypatch.setattr("gptme.cli.setup._choose_first_run_auth", lambda: "6")
+    monkeypatch.setattr("gptme.cli.setup.running_local_servers", lambda _: [])
+    monkeypatch.setattr("gptme.cli.setup._choose_first_run_auth", lambda _: "6")
     monkeypatch.setattr("gptme.cli.setup._setup_custom_provider", setup_custom)
 
     assert ask_for_api_key(require_default_model=True) == ("custom", "")
