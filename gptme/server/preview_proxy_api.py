@@ -106,9 +106,9 @@ if TYPE_CHECKING:
 
 from ..util.url_redaction import redact_preview_tickets
 from .auth import require_auth, validate_websocket_origin
+from .devices import get_device
 from .openapi_docs import ErrorResponse, PreviewTicketResponse, api_doc
 from .preview_tickets import TICKET_IDLE_SECONDS, preview_tickets
-from .devices import get_device
 
 logger = logging.getLogger(__name__)
 
