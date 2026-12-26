@@ -590,7 +590,11 @@ describe('groupMemberIndices', () => {
 describe('a request error that ends the turn', () => {
   const refusal = msg('system', 'Error: Payment required — no credits left.');
   const call: Message = { ...msg('assistant', '@shell(c1): {"command":"make"}') };
-  const result: Message = { ...msg('system', 'Ran command: `make`'), call_id: 'c1' };
+  const result: Message = {
+    ...msg('system', 'Ran command: `make`'),
+    call_id: 'c1',
+    metadata: { tool_call: 0 },
+  };
   const build = (messages: Message[]) => buildStepRoles(messages, () => false);
 
   it('stays visible below the steps that ran before it', () => {
@@ -622,26 +626,19 @@ describe('a request error that ends the turn', () => {
     }
   });
 
-  it("does not take a fenced call's error for it, which has no call_id", () => {
-    const fenced = msg('assistant', '```shell\nmake\n```\n```shell\nmake test\n```');
+  it('leaves an unmarked error a step when the last reply has no marked result', () => {
+    // Older servers did not mark results, so this can be the tool's own error, also for a
+    // tool the web UI does not know.
     const failed = msg('system', 'Error: exit 2');
-    const roles = build([msg('user', 'go'), fenced, msg('system', 'Ran command'), failed]);
-    expect(roles.get(1)).toMatchObject({ type: 'group-start', count: 2 });
-    expect(roles.get(3)).toMatchObject({ type: 'tool-result', groupId: 1 });
+    for (const block of ['```shell\nmake\n```', '```mytool\nx\n```']) {
+      const fenced = msg('assistant', block);
+      const roles = build([msg('user', 'go'), fenced, failed]);
+      expect(roles.get(2)).toMatchObject({ groupId: 1 });
 
-    // An older server marked native calls only, so a call_id says nothing about this one.
-    const mixed = build([msg('user', 'go'), call, result, fenced, failed]);
-    expect(mixed.has(4)).toBe(true);
-
-    // An earlier reply's mark says nothing about the last reply's results.
-    const stamped: Message = { ...msg('system', 'Ran command'), metadata: { tool_call: 0 } };
-    const single = msg('assistant', '```shell\nmake\n```');
-    const upgraded = build([msg('user', 'go'), call, stamped, single, failed]);
-    expect(upgraded.get(4)).toMatchObject({ type: 'tool-result', groupId: 1 });
-
-    const refused = build([msg('user', 'go'), fenced, failed, failed, refusal]);
-    expect(refused.get(3)).toMatchObject({ type: 'tool-result', groupId: 1 });
-    expect(refused.has(4)).toBe(false);
+      // An earlier reply's mark says nothing about the last reply's results.
+      const upgraded = build([msg('user', 'go'), call, result, fenced, failed]);
+      expect(upgraded.get(4)).toMatchObject({ groupId: 1 });
+    }
   });
 
   it('is not hidden by a call without a result or a hook message, once results say whose they are', () => {

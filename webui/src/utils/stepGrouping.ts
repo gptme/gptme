@@ -187,28 +187,15 @@ export function buildStepRoles(
     // A request error that ends the turn is its outcome, not a step: leave it out of
     // the group, or a reloaded job that failed looks like one that finished. An error
     // right after the prompt has no work before it; the prompt shows that one itself.
-    // The server marks each tool result with metadata.tool_call, so an unmarked error is the
-    // request's. Older conversations have no such marks: there the messages answering the
-    // last reply's calls are never taken for a request error.
+    // The server marks each tool result with metadata.tool_call, so next to a marked result an
+    // unmarked error is the request's. Without a mark on the last reply's own results (older
+    // conversations) the two cannot be told apart, and the error stays a step as before.
     const lastReply = visibleIndices.map((idx) => messages[idx].role).lastIndexOf('assistant');
-    if (lastReply >= 0) {
-      const replyIdx = visibleIndices[lastReply];
-      // Only the last reply's own results say whether it was marked: an earlier reply's
-      // mark (a conversation that went on after a server upgrade) says nothing about it.
-      const marked = visibleIndices
-        .slice(lastReply + 1)
-        .some((idx) => messages[idx].metadata?.tool_call != null);
-      const calls = marked
-        ? 0
-        : extractToolSteps(messages[replyIdx].content, followingToolCallIds(messages, replyIdx + 1))
-            .length;
-      const keep = lastReply + 1 + calls;
-      while (
-        visibleIndices.length > keep &&
-        isRequestError(messages[visibleIndices[visibleIndices.length - 1]])
-      ) {
-        visibleIndices.pop();
-      }
+    const marked =
+      lastReply >= 0 &&
+      visibleIndices.slice(lastReply + 1).some((idx) => messages[idx].metadata?.tool_call != null);
+    while (marked && isRequestError(messages[visibleIndices[visibleIndices.length - 1]])) {
+      visibleIndices.pop();
     }
 
     // Find the last assistant message that is NOT immediately followed by a tool result.
