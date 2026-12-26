@@ -399,3 +399,46 @@ def test_first_start_picks_the_format_of_the_chosen_model(tmp_path, explicit, ex
     saved = ChatConfig.from_logdir(tmp_path)
     for c in (chat, saved):
         assert (c.model, c.tool_format) == ("ollama/m", expected)
+
+
+@pytest.mark.parametrize(
+    ("error", "exit_code"),
+    [
+        (RuntimeError("ChatGPT sign-in did not finish"), 1),
+        (EOFError(), 1),
+        (KeyboardInterrupt(), 1),
+    ],
+)
+@pytest.mark.parametrize("picked_old_one", [False, True])
+def test_failed_first_setup_leaves_no_empty_conversation(
+    tmp_path, monkeypatch, capsys, error, exit_code, picked_old_one
+):
+    """Runs the real command: a started conversation stays, a new one goes."""
+    from gptme.cli import main as cli_main
+
+    monkeypatch.chdir(tmp_path)
+    logdir = tmp_path / "conversation"
+    logdir.mkdir()
+    if picked_old_one:
+        (logdir / "conversation.jsonl").write_text("{}\n")
+    monkeypatch.setattr(cli_main, "pick_log", lambda: logdir)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")  # it turns the interactive mode off
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True, raising=False)
+    with (
+        patch("gptme.cli.setup.set_up_first_provider", side_effect=error) as set_up,
+        pytest.raises(SystemExit) as exited,
+    ):
+        cli_main.main(args=[], prog_name="gptme")
+    set_up.assert_called_once()
+    assert exited.value.code == exit_code
+    assert "Traceback" not in capsys.readouterr().err
+    assert logdir.exists() is picked_old_one
+
+
+def test_window_advice_names_the_setting_of_ollama():
+    from gptme.tools.autocompact.recovery import _still_too_long, overflow_advice
+
+    error = RuntimeError("longer than the context length currently available")
+    with patch("gptme.tools.autocompact.recovery._is_own_server", return_value=True):
+        advice = overflow_advice(_still_too_long(error, "local/qwen3.5:4b"))
+    assert advice and "OLLAMA_CONTEXT_LENGTH=32768" in advice

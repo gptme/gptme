@@ -35,6 +35,7 @@ from .fatal_error import EXIT_RATE_LIMIT as EXIT_RATE_LIMIT
 from .fatal_error import (
     ReportLogsDirError,
     _classify_fatal_error,
+    _ends_gptme_on_error,
     _format_fatal_error,
     _log_fatal_error,
     _write_terminal_error_to_log,
@@ -1471,6 +1472,7 @@ def main(
         and sys.stdin.isatty()
     ):
         logdir = pick_log()
+        logdir_preexisting = (logdir / "conversation.jsonl").exists()
     else:
         logdir_preexisting = ensure_new_conversation(get_logs_dir() / name, new=new)
         logdir = get_logdir(name)
@@ -1542,7 +1544,11 @@ def main(
     if interactive and output_format != "json" and sys.stdin.isatty():
         from .setup import set_up_first_provider
 
-        set_up_first_provider(config, tool_format)
+        with _ends_gptme_on_error(
+            lambda: _cleanup_aborted_new_logdir(logdir, preexisting=logdir_preexisting),
+            verbose=verbose,
+        ):
+            set_up_first_provider(config, tool_format)
     assert config.chat and config.chat.tool_format
     # Only an explicit --system may override the conversation's own saved system
     # prompt on a resume; the defaults resolved below must not.
