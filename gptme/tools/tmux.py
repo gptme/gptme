@@ -17,8 +17,8 @@ from collections.abc import Generator
 from pathlib import Path
 from time import sleep
 
-from ..constants import DECLINED_CONTENT
 from ..hooks import ConfirmAction, get_confirmation
+from ..hooks.confirm import decline_messages
 from ..message import Message
 from ..sandbox import sandbox_enabled_from_env
 from ..util.context import md_codeblock
@@ -868,8 +868,7 @@ def execute_tmux(
     # Get confirmation via hook system (hook will display preview)
     confirm_result = get_confirmation()
     if confirm_result.action != ConfirmAction.CONFIRM:
-        # Use DECLINED_CONTENT so chat loop detects declined execution
-        yield Message("system", DECLINED_CONTENT)
+        yield from decline_messages(confirm_result)
         return
 
     # Execute each command

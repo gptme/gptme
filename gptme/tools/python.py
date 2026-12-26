@@ -41,13 +41,13 @@ from logging import getLogger
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from ..constants import DECLINED_CONTENT
 from ..hooks import (
     ConfirmAction,
     StopPropagation,
     current_conversation_id,
     get_confirmation,
 )
+from ..hooks.confirm import decline_messages
 from ..message import Message
 from ..util.context import md_codeblock
 from ..util.interrupt import (
@@ -1209,8 +1209,7 @@ def execute_python(
         confirmation_tool_use = ToolUse(tool=owner, args=[], content=code)
     confirm_result = get_confirmation(tool_use=confirmation_tool_use)
     if confirm_result.action != ConfirmAction.CONFIRM:
-        # early return - use DECLINED_CONTENT so chat loop detects declined execution
-        yield Message("system", DECLINED_CONTENT)
+        yield from decline_messages(confirm_result)
         return
 
     from ..util.sound import get_tool_sound_for_tool, play_tool_start

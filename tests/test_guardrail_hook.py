@@ -1323,6 +1323,46 @@ class TestFileToolSecretPaths:
                 )
                 assert guardrail_hook(use) is not None, (tool, path)
 
+    def test_credential_files_are_resolved_once_per_scan(self, tmp_path, monkeypatch):
+        """A scan of many words must not repeat the realpath calls per word."""
+        import os
+
+        from gptme.guards import secret_path
+        from gptme.guards.secret_path import detect
+
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+        calls: list[str] = []
+        real = os.path.realpath
+
+        def counting(path, *args, **kwargs):
+            calls.append(os.fspath(path))
+            return real(path, *args, **kwargs)
+
+        monkeypatch.setattr(secret_path.os.path, "realpath", counting)
+        words = " ".join(f"notes/file{i}.txt" for i in range(200))
+        assert detect(f"cat {words}", tmp_path) is None
+        credential_calls = [
+            c
+            for c in calls
+            if c.endswith(("claude/.credentials.json", "codex/auth.json"))
+        ]
+        assert len(credential_calls) == 2  # one per variable, not one per word
+
+    def test_credential_files_are_not_kept_between_scans(self, tmp_path, monkeypatch):
+        """A symlink made after one scan must show in the next one."""
+        from gptme.guards.secret_path import detect
+
+        real = tmp_path / "real"
+        real.mkdir()
+        (real / ".credentials.json").write_text("{}")
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "link"))
+        monkeypatch.delenv("CODEX_HOME", raising=False)
+        cmd = f"cat {real / '.credentials.json'}"
+        assert detect(cmd, tmp_path) is None
+        (tmp_path / "link").symlink_to(real)
+        assert detect(cmd, tmp_path) is not None
+
     def test_agent_dir_tilde_value_is_expanded(self, monkeypatch):
         import os
         from pathlib import Path

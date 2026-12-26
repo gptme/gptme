@@ -84,7 +84,7 @@ from ..constants import (
 from ..dirs import get_pt_history_file
 from ..hooks import HookType, register_hook, trigger_hook, unregister_hook
 from ..hooks.cli_confirm import _get_lang_for_tool
-from ..hooks.confirm import ConfirmationResult
+from ..hooks.confirm import ConfirmationResult, set_confirmation_waived
 from ..hooks.elicitation import (
     ElicitationRequest,
     ElicitationResponse,
@@ -5848,6 +5848,8 @@ class GptmeApp(App):
         workspace: Path | None = None,
     ) -> ConfirmationResult:
         """TOOL_CONFIRM hook; called from the worker thread, blocks on dialog."""
+        # Subagents this call starts inherit an "always" answer (#6729).
+        set_confirmation_waived(self.auto_confirm)
         if self.auto_confirm:
             return ConfirmationResult.confirm()
 
@@ -5886,6 +5888,7 @@ class GptmeApp(App):
                 return ConfirmationResult.skip("App exiting")
         self._restore_terminal()
         self.call_from_thread(self._after_confirm)
+        set_confirmation_waived(self.auto_confirm)
         return result["r"]
 
     # ---------------------------------------------------------- elicitation

@@ -108,26 +108,31 @@ def test_step_file_workspace_returns_400_without_persisting(tmp_path, step_clien
     assert _line_count(logdir) == before
 
 
-def test_step_unknown_saved_tool_is_skipped(tmp_path, step_client, monkeypatch):
+def test_step_unknown_saved_tool_is_skipped(tmp_path, step_client):
     """A saved tool that no longer exists is skipped on resume, not a 400."""
-    # Tests before this one leave a client with their key, which would be used.
-    monkeypatch.setattr("gptme.llm.llm_openai.clients", {})
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     client, headers, _, make_conv = step_client
     ws = tmp_path / "ws_tool"
     ws.mkdir()
-    logdir, sid = make_conv("c-bad-tool", ws, tools=["nosuch_tool_xyz"])
+    _, sid = make_conv("c-bad-tool", ws, tools=["nosuch_tool_xyz"])
 
-    resp = client.post(
-        "/api/v2/conversations/c-bad-tool/step",
-        json={"session_id": sid, "model": "openai/gpt-4o"},
-        headers=headers,
-    )
-    # Tool setup passed; the step goes on to the model, which has no key here.
-    body = str(resp.get_json())
-    assert resp.status_code != 400, body
-    assert "nosuch_tool_xyz" not in body
-    assert "OPENAI_API_KEY" in body
+    def start_worker(**kwargs):
+        # Stand-in for the generation thread: report progress like a real start.
+        SessionManager.add_event(
+            "c-bad-tool", {"type": "generation_progress", "token": ""}
+        )
+
+    with patch(
+        "gptme.server.api_v2_sessions._start_step_thread", side_effect=start_worker
+    ) as started:
+        resp = client.post(
+            "/api/v2/conversations/c-bad-tool/step",
+            json={"session_id": sid, "model": "openai/gpt-4o"},
+            headers=headers,
+        )
+    # Tool setup passed; the step reaches the generation worker with the saved list skipped.
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+    assert "nosuch_tool_xyz" not in resp.get_data(as_text=True)
+    started.assert_called_once()
 
 
 def test_step_missing_tool_file_returns_400(tmp_path, step_client):

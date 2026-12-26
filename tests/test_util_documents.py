@@ -732,22 +732,36 @@ def test_docx_table_with_one_wide_row_is_not_padded_without_limit(tmp_path):
     assert "too large to show" in document_to_text(path).text
 
 
-def test_docx_nested_spans_do_not_multiply_without_limit(tmp_path):
-    """Every level of a nested table repeats the text of the one inside it."""
-    table = "deep"
-    for _ in range(8):
-        cell = (
-            table
-            if table.startswith("<")
-            else f"<w:p><w:r><w:t>{table}</w:t></w:r></w:p>"
+@pytest.mark.parametrize("side_by_side", [1, 50])
+def test_docx_nested_spans_do_not_multiply(tmp_path, side_by_side):
+    """Repeating merged cells in nested tables made gigabytes of a tiny file."""
+    import tracemalloc
+
+    inner = "<w:p><w:r><w:t>inner text</w:t></w:r></w:p>"
+    for _ in range(3):
+        inner = (
+            '<w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan w:val="60"/></w:tcPr>'
+            f"{inner}</w:tc></w:tr></w:tbl>"
         )
-        table = (
-            '<w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan w:val="64"/></w:tcPr>'
-            f"{cell}</w:tc></w:tr></w:tbl>"
-        )
-    text = document_to_text(_word_table(tmp_path / "n.docx", table)).text
-    assert "too large to show" in text
-    assert len(text) <= documents.MAX_CHARS + 100
+    path = _word_table(
+        tmp_path / "nested.docx",
+        f"<w:tbl><w:tr><w:tc>{inner * side_by_side}</w:tc></w:tr></w:tbl>",
+    )
+    tracemalloc.start()
+    try:
+        text = document_to_text(path).text
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert text.count("inner text") == side_by_side
+    assert peak < 5_000_000
+
+
+def test_odt_runs_of_spaces_do_not_multiply(tmp_path):
+    """A run of spaces is one short tag, whatever length it claims."""
+    spaces = '<x:s x:c="1000000"/>' * 1000
+    path = _odf(tmp_path / "spaces.odt", f"<x:p>a{spaces}b</x:p>")
+    assert len(document_to_text(path).text) < 101_000
 
 
 def test_docx_many_padded_tables_are_refused_by_read_docx(tmp_path):
