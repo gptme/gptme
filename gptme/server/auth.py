@@ -424,19 +424,21 @@ def _make_auth_cookie(server_token: str, scope: str) -> str:
     return f"{expires}.{_sign_auth_cookie(server_token, scope, expires)}"
 
 
-def _device_cookie_secret(server_token: str, device: dict) -> str:
+def _device_cookie_secret(device: dict) -> str:
     """Signing secret of a device cookie.
 
     Not the stored hash alone: whoever reads ``devices.json`` must not be able to
-    forge a cookie. Removing the device still ends its cookies at the next request.
+    forge a cookie. Not the server token either: that is new at every start, and
+    an open tab would lose its event stream when the server restarts. Removing
+    the device still ends its cookies at the next request.
     """
-    return f"{server_token}:{device['key_hash']}"
+    return f"{devices.cookie_secret()}:{device['key_hash']}"
 
 
-def _make_device_cookie(server_token: str, device: dict, scope: str) -> str:
+def _make_device_cookie(device: dict, scope: str) -> str:
     """Like :func:`_make_auth_cookie`, bound to one device."""
     expires = str(int(time.time()) + AUTH_COOKIE_MAX_AGE)
-    secret = _device_cookie_secret(server_token, device)
+    secret = _device_cookie_secret(device)
     return f"{device['id']}:{expires}.{_sign_auth_cookie(secret, scope, expires)}"
 
 
@@ -448,7 +450,7 @@ def _is_valid_auth_cookie(value: str, server_token: str) -> bool:
         device = devices.get_device(device_id)
         if device is None:
             return False
-        secret = _device_cookie_secret(server_token, device)
+        secret = _device_cookie_secret(device)
     expires, _, signature = value.partition(".")
     if not (expires.isascii() and expires.isdigit() and signature.isascii()):
         return False
@@ -720,7 +722,7 @@ def set_auth_cookie():
     for cookie_path in AUTH_COOKIE_PATHS:
         response.set_cookie(
             AUTH_COOKIE_NAME,
-            _make_device_cookie(server_token, device, cookie_path)
+            _make_device_cookie(device, cookie_path)
             if device
             else _make_auth_cookie(server_token, cookie_path),
             max_age=AUTH_COOKIE_MAX_AGE,
