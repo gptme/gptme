@@ -246,6 +246,7 @@ def test_unproven_pipefail_still_denies(command: str) -> None:
     [
         "set -o pipefail; ! (pytest | tail) && git push",
         "set -o pipefail; echo ok && ! (pytest | tail) && git push",
+        "set -o pipefail; ! (echo ok && pytest | tail) && git push",
     ],
 )
 def test_negation_defeats_the_pipefail_proof(command: str) -> None:
@@ -416,9 +417,10 @@ def test_refuses_relevant_unsupported_syntax(command: str) -> None:
     [
         "git diff --exit-code | cat && git push; bash -c true",
         "./run-tests | cat && git push; trap 'rm -f tmp' EXIT",
+        "trap 'rm -f tmp' EXIT; ./run-tests | cat && git push",
     ],
 )
-def test_masked_pipeline_before_trailing_outside_stage_still_blocked(
+def test_masked_pipeline_beside_outside_stage_still_blocked(
     command: str,
 ) -> None:
     assert guard.evaluate(command) == MASKED
@@ -560,7 +562,7 @@ def test_heredoc_fed_to_any_other_consumer_is_not_message_text(command: str) -> 
 
 @pytest.mark.parametrize(
     "unit",
-    ["gh pr ", "git ", "$a ", "git -C a ", "--git-dir ", "-C ", "-x "],
+    ["gh pr ", "git ", "$a ", "git -C a ", "-C git ", "--git-dir ", "-C ", "-x "],
 )
 def test_screen_is_linear_in_the_command_length(unit: str) -> None:
     # 200 kB finishes in milliseconds; a backtracking pattern would take minutes.
@@ -568,6 +570,61 @@ def test_screen_is_linear_in_the_command_length(unit: str) -> None:
     start = time.perf_counter()
     guard._could_be_relevant(command)
     assert time.perf_counter() - start < 2
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["git commit <<'A'\n", "<<'A' ", " -m 'x'", "git commit -m 'x'; ", "x=1 ", "a/"],
+)
+def test_message_text_is_found_in_linear_time(unit: str) -> None:
+    command = "git push;" + unit * (200_000 // len(unit)) + " -m 'x' | cat"
+    start = time.perf_counter()
+    assert guard._has_pipe(command)
+    assert time.perf_counter() - start < 2
+
+
+@pytest.mark.parametrize("option", ["-b", "-t", "-m", "--body"])
+@pytest.mark.parametrize(
+    "shell", ["bash -c", "env bash -c", "/bin/sh -c", "git; sh -c"]
+)
+def test_a_shell_script_after_a_message_option_is_not_message_text(
+    shell: str, option: str
+) -> None:
+    command = f"{shell} {option} 'pytest | tail; git push'"
+    assert guard.evaluate(command) == UNSUPPORTED
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        r"eval true\; git",
+        "eval $(true) git",
+        "eval `true` git",
+        "eval $(git status)",
+        "eval $(a; git log) $(b)",
+        "git $(case a in a) bash -c",
+        "true) git",
+    ],
+)
+def test_message_options_belong_to_the_command_around_them(before: str) -> None:
+    command = f"{before} -m 'x; pytest | tail; git push'"
+    assert guard.evaluate(command) == UNSUPPORTED
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git commit -m 'a | b'",
+        "cd x && GIT_EDITOR=true timeout 60 git -C y commit -m 'a | b' && git push",
+        "git commit --date=$(date) --author=`id -un` -m 'a | b' && git push",
+        "x=$(git commit -m 'a | b'); git push",
+        "(git commit -m 'a | b' -m \"c | d\"); git push",
+        "if true; then gh pr create --title 'a | b' --body 'c | d'; fi",
+        "/usr/bin/gh pr create -t 'a | b' -b 'c | d' > out; (git push)",
+    ],
+)
+def test_message_text_of_git_and_gh_is_not_a_pipe(command: str) -> None:
+    assert guard.evaluate(command) is None
 
 
 @pytest.mark.parametrize("options", ["", "-C repo", "--no-pager", "-C repo --no-pager"])

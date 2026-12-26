@@ -80,6 +80,20 @@ function isSafeMarkdownUrl(type: 'href' | 'src', value: string): boolean {
  * CustomRendererData extends the default renderer data with additional properties
  * for tracking code blocks, their language, and content.
  */
+const TEXT_BLOCKS = new Set<smd.Token>([
+  smd.PARAGRAPH,
+  smd.HEADING_1,
+  smd.HEADING_2,
+  smd.HEADING_3,
+  smd.HEADING_4,
+  smd.HEADING_5,
+  smd.HEADING_6,
+  smd.BLOCKQUOTE,
+  smd.LIST_UNORDERED,
+  smd.LIST_ORDERED,
+  smd.TABLE,
+]);
+
 export type CustomRendererData = smd.Default_Renderer_Data & {
   placeholder: HTMLElement | null;
   summary: HTMLElement | null;
@@ -426,6 +440,36 @@ export function customRenderer(
       lang: null,
       code: null,
       codeText: '',
+    },
+  };
+}
+
+// Skipped by the browser for the same reason (see below), so that a file name, a
+// formula or the label "Thinking" does not decide the direction of the text around it.
+const LEFT_TO_RIGHT = new Set<smd.Token>([
+  smd.CODE_INLINE,
+  smd.RAW_URL,
+  smd.EQUATION_INLINE,
+  smd.EQUATION_BLOCK,
+  smd.THINKING_BLOCK,
+]);
+
+/**
+ * Let each block follow its own text, so Arabic and Hebrew run from right to
+ * left. Only the outermost block gets the attribute: the browser skips children
+ * that have their own `dir` when it looks for the first letter, so a list whose
+ * items all had one would keep its bullets on the left.
+ */
+export function withTextDirection(renderer: CustomRenderer): CustomRenderer {
+  return {
+    ...renderer,
+    add_token: (data, type) => {
+      renderer.add_token(data, type);
+      const node = data.nodes[data.index];
+      if (LEFT_TO_RIGHT.has(type)) node.dir = 'ltr';
+      else if (type === smd.THINKING_CONTENT) node.dir = 'auto';
+      else if (TEXT_BLOCKS.has(type) && !node.parentElement?.closest('[dir="auto"]'))
+        node.dir = 'auto';
     },
   };
 }

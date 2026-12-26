@@ -1161,3 +1161,18 @@ def test_claude_haiku_5_5_has_first_class_metadata():
     assert meta.max_output == 128_000
     assert meta.price_input == 0.1
     assert meta.price_output == 0.5
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "gemini-1.5-flash-latest",
+        "gemini-2.0-flash-lite",
+        "gemini-2.0-flash-thinking-exp-01-21",
+        "gemini-2.5-flash-preview-04-17",
+        "gemini-2.5-pro-preview-05-06",
+        "gemini-3-pro-preview",
+    ],
+)
+def test_gemini_models_that_google_retired_are_deprecated(name):
+    assert get_model(f"gemini/{name}").deprecated

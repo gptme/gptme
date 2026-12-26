@@ -295,6 +295,7 @@ export function createDemoApiClient(baseUrl: string = DEMO_BASE_URL): IApiClient
     authHeader: null,
     sseToken: null,
     isConnected$,
+    signInEnded$: observable(false),
     lastConnectionResult$,
     compatibilityWarning$,
     sessions$,
