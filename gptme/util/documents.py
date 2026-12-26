@@ -602,7 +602,10 @@ def _ooxml_text(el: ET.Element) -> str:
             parts.append("-")
         elif tag == "tbl":
             parts.append(
-                "\n" + "\n".join("\t".join(row) for row in _ooxml_table_rows(child))
+                "\n"
+                + "\n".join(
+                    "\t".join(row) for row in _ooxml_table_rows(child, nested=True)
+                )
             )
         elif tag not in _DOCX_SKIP:
             text = _ooxml_text(child)
@@ -656,7 +659,7 @@ def _docx_int(el: ET.Element | None, cap: int = 64) -> int:
         return 1
 
 
-def _ooxml_table_rows(tbl: ET.Element) -> list[list[str]]:
+def _ooxml_table_rows(tbl: ET.Element, nested: bool = False) -> list[list[str]]:
     """Table rows on the grid: a merged cell fills every column it spans.
 
     Markdown has no spans, so a horizontally merged cell (gridSpan) repeats its
@@ -665,7 +668,19 @@ def _ooxml_table_rows(tbl: ET.Element) -> list[list[str]]:
     header shifts every value after it into the wrong column.
 
     Spans and padding make a table larger than its file, so both are bounded.
+    A table inside a cell or text box becomes plain text and gets neither: each
+    level would multiply the one below, gigabytes from a file of a few hundred bytes.
     """
+    if nested:
+        return [
+            [
+                _ooxml_text(tc).removeprefix("\n")
+                for tc in _ooxml_children(tr)
+                if _local(tc.tag) == "tc"
+            ]
+            for tr in _ooxml_children(tbl)
+            if _local(tr.tag) == "tr"
+        ]
     rows: list[list[str]] = []
     width = chars = 0
     for tr in _ooxml_children(tbl):
@@ -949,7 +964,8 @@ def _odf_text(el: ET.Element) -> str:
     for child in el:
         tag = _local(child.tag)
         if tag == "s":  # a run of spaces
-            parts.append(" " * min(_odf_int(child, "c"), 1000))
+            # Capped: a tag of 20 bytes can claim any number.
+            parts.append(" " * min(_odf_int(child, "c"), 100))
         elif tag == "tab":
             parts.append("\t")
         elif tag == "line-break":

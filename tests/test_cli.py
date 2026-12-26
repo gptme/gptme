@@ -2194,7 +2194,8 @@ def test_tools_glob_matching_no_tool_fails_cli_validation(
         pytest.param(
             ["--tools", "+hashline_edit,read"],
             None,
-            ["hashline_edit", "read"],
+            # `read` is a default tool, so the additive entry is already present.
+            ["hashline_edit"],
             id="additive",
         ),
         pytest.param(

@@ -123,17 +123,15 @@ def test_disabled_by_default_tool_error_includes_enable_hint():
     """Error for a disabled-by-default tool should tell the user how to enable it."""
     clear_tools()
     set_tool_format("tool")
-    # Init without 'read' — it's disabled_by_default and not in the allowlist
+    # Init without 'restart' — it's disabled_by_default and not in the allowlist
     init_tools(allowlist=["shell"])
 
-    results = list(
-        execute_msg(Message("assistant", '@read(call-read): {"path": "x.txt"}'))
-    )
+    results = list(execute_msg(Message("assistant", "@restart(call-restart): {}")))
 
     assert len(results) == 1
-    assert results[0].call_id == "call-read"
+    assert results[0].call_id == "call-restart"
     assert "not available for execution" in results[0].content
-    assert "--tools +read" in results[0].content
+    assert "--tools +restart" in results[0].content
 
 
 def test_disabled_tool_hint_uses_cache_not_rediscovery(monkeypatch):
@@ -147,13 +145,11 @@ def test_disabled_tool_hint_uses_cache_not_rediscovery(monkeypatch):
 
     monkeypatch.setattr("gptme.tools._discover_tools", boom)
 
-    results = list(
-        execute_msg(Message("assistant", '@read(call-read): {"path": "x.txt"}'))
-    )
+    results = list(execute_msg(Message("assistant", "@restart(call-restart): {}")))
 
     assert len(results) == 1
-    assert results[0].call_id == "call-read"
-    assert "--tools +read" in results[0].content
+    assert results[0].call_id == "call-restart"
+    assert "--tools +restart" in results[0].content
 
 
 def test_unavailable_tool_error_pairs_when_cache_empty():
