@@ -6,7 +6,7 @@ with ``Origin: null``, which any site can produce. The web UI therefore asks for
 ticket and puts it in the path of the page; relative URLs then carry it.
 
 A ticket opens one port of the preview proxy and nothing else. It can be used many
-times, because a page reconnects on its own and cannot ask for a new one.
+times, because a page loads many files and may reconnect, and cannot ask for a new one.
 """
 
 from __future__ import annotations

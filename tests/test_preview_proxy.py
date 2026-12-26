@@ -1080,13 +1080,28 @@ def test_ticket_loads_the_page_but_nothing_else(ticket_app):
         assert resp.headers["Referrer-Policy"] == "no-referrer"
         assert client.get(path).status_code == 200
 
-        assert client.post(f"{path}form").status_code != 200
         assert client.get(f"/preview/{port}/app/ui.js").status_code == 401
 
     ticket = path.split("/")[-2]
     for headers in ({"Authorization": f"Bearer {ticket}"}, {}):
         resp = client.get(f"/api/v2/conversations?token={ticket}", headers=headers)
         assert resp.status_code == 401
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
+def test_ticket_only_reads_even_with_a_login(ticket_app, monkeypatch, method):
+    """Such a request must not reach the route that forwards the ticket to the app."""
+    client, _ = ticket_app
+    path = _mint(client, 6080)
+    monkeypatch.setattr(
+        "gptme.server.preview_proxy_api._http_stream_proxy",
+        lambda *args: pytest.fail(f"forwarded {args}"),
+    )
+    for url in (path, f"{path}form"):
+        resp = client.open(
+            url, method=method, headers={"Authorization": f"Bearer {_WS_TOKEN}"}
+        )
+        assert resp.status_code == 405
 
 
 def test_login_does_not_rescue_a_bad_ticket(ticket_app):

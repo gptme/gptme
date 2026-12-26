@@ -865,14 +865,16 @@ def preview_ticket(port: int) -> flask.typing.ResponseReturnValue:
     return response
 
 
+# All methods, though only reading is allowed: one that is missing here would match
+# the route above, which looks at the login and forwards the ticket to the app.
 @preview_proxy_api.route(
     "/preview/<int:port>/~ticket/<ticket>/",
     defaults={"subpath": ""},
-    methods=["GET", "HEAD"],
+    methods=_PROXY_METHODS,
 )
 @preview_proxy_api.route(
     "/preview/<int:port>/~ticket/<ticket>/<path:subpath>",
-    methods=["GET", "HEAD"],
+    methods=_PROXY_METHODS,
 )
 @preview_proxy_api.route(
     "/preview/<int:port>/~ticket/<ticket>/",
@@ -889,6 +891,10 @@ def preview_proxy_with_ticket(
     port: int, ticket: str, subpath: str
 ) -> flask.typing.ResponseReturnValue:
     """Proxy for a sandboxed page. No ``require_auth``: the ticket is the credential."""
+    if flask.request.method not in ("GET", "HEAD"):
+        response = _json_error("a preview ticket only allows GET and HEAD", 405)
+        response.headers["Allow"] = "GET, HEAD"
+        return response
     with preview_tickets.use(ticket, port) as valid:
         if not valid:
             return _json_error("invalid or expired preview ticket", 401)
