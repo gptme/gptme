@@ -1148,6 +1148,17 @@ def test_sleep_poll_guard_hook_ignores_other_tools_and_plain_commands():
     assert sleep_poll_guard_hook(ToolUse(tool="shell", args=[], content="ls")) is None
 
 
+def test_sleep_poll_guard_hook_lets_a_typed_command_run():
+    """``/shell a; sleep 30; b`` is the user's own command, not a poll."""
+    from gptme.tools.base import ToolUse
+    from gptme.tools.watch import sleep_poll_guard_hook
+
+    command = "touch a; sleep 30; touch b"
+    assert sleep_poll_guard_hook(ToolUse("shell", [], command)) is not None
+    typed = ToolUse("shell", [], command, _human_approved=True)
+    assert sleep_poll_guard_hook(typed) is None
+
+
 def test_execute_watch_skip_does_not_arm(tmp_path: Path):
     from gptme.hooks import HookType, register_hook, unregister_hook
     from gptme.hooks.confirm import ConfirmationResult
