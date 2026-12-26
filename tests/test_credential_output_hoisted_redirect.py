@@ -82,7 +82,7 @@ def test_pattern_allowed(command: str) -> None:
     assert credential_output_reason(command) is None
 
 
-@pytest.mark.parametrize("close", ["<&-", "2>&-", "0<&-", "{fd}<&-"])
+@pytest.mark.parametrize("close", ["<&-", "2>&-", "0<&-", "{fd}<&-", "2>&1<&-"])
 @pytest.mark.parametrize(
     "command",
     [

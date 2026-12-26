@@ -27,16 +27,22 @@ _GLUED_DESCRIPTOR = re.compile(
     rb"[\s;|&(](?P<fd>(?:\\\n)*(?:(?:\d(?:\\\n)*)+|\{\w+\}(?:\\\n)*))\Z"
 )
 
+# An operator that still waits for its target: the `2` of `>&2<&-` is that.
+_OPEN_OPERATOR = re.compile(rb"[<>][&|](?:\s|\\\n)*\Z")
+
 
 def _redirect_start(source: bytes, operator: int) -> int:
     """Where the redirect at `operator` starts, with its descriptor if it has one.
 
-    The digits must be a word of their own: `a\\ 2<&-` has the argument `a 2`.
+    The digits must be a word of their own: `a\\ 2<&-` has the argument `a 2`,
+    and the `2` of `>&2<&-` is the target of the redirect before it.
     """
     # No real descriptor is longer than this; it keeps many redirects linear.
     before = (b"\n" + source[max(0, operator - 256) : operator])[-256:]
     match = _GLUED_DESCRIPTOR.search(before)
     if match is None:
+        return operator
+    if _OPEN_OPERATOR.search(before, 0, match.start("fd")):
         return operator
     start = operator - len(match["fd"])
     separator = start - 1

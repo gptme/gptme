@@ -5,7 +5,9 @@ import pytest
 from gptme.tools.shell_selfkill import find_self_kill
 
 
-@pytest.mark.parametrize("redirect", ["2>/dev/null", "2>&1", "<&-", "2>&-", ">log"])
+@pytest.mark.parametrize(
+    "redirect", ["2>/dev/null", "2>&1", "<&-", "2>&-", "2>&1<&-", ">log"]
+)
 @pytest.mark.parametrize(
     "command",
     [

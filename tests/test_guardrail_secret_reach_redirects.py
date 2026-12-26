@@ -32,6 +32,8 @@ from gptme.tools.shell_validation import is_allowlisted
         "cat a.txt <&- a.txt * 2>&- a.txt",
         "cat <&- a.txt * | wc -l",
         "bash -c 'cat <&- a.txt *'",
+        "cat 2>&1<&- *",
+        "cat >&2<&- notes",
         "grep 2>&- SECRET a.txt notes",
         # Two nested scripts whose commands have the same byte offsets.
         "bash -c 'grep -r SECRET s'; bash -c 'cat aaaaaaaaaaaa < /dev/null -l'",
@@ -103,6 +105,11 @@ def test_closed_descriptors_do_not_refuse_plain_files(
         ("cat $(ls)2<&- b", "cat $(ls)2    b"),
         ("cat 'a 2'<&- b", "cat 'a 2'    b"),
         ("cat a\\\n2<&- b", "cat a\\\n2    b"),
+        # ... or are the target of the redirect before them.
+        ("cat 2>&1<&- b", "cat 2>&1    b"),
+        ("cat >&2<&- b", "cat >&2    b"),
+        ("cat >& 2<&- b", "cat >& 2    b"),
+        ("cat a &2>&- cat b", "cat a &     cat b"),
         ("echo '2>&- a'", "echo '2>&- a'"),
         ("cat <&3 a", "cat <&3 a"),
     ],
