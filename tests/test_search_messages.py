@@ -52,6 +52,15 @@ def test_finds_a_word_from_the_middle_with_its_line(logs):
     assert hit.after == " has been broken for two weeks."
 
 
+def test_a_passage_over_a_line_break_is_found(logs):
+    _conv(
+        logs, "pasted", ("user", "Dear landlord,\nthe boiler is broken\nagain today.")
+    )
+    (hit,) = _search("landlord,\nthe boiler").hits
+    assert (hit.message_index, hit.role) == (0, "user")
+    assert (hit.before, hit.match, hit.after) == ("Dear landlord,", "", "")
+
+
 @pytest.mark.parametrize("ascii_only", [True, False])
 @pytest.mark.parametrize(
     ("content", "query"),
