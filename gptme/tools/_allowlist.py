@@ -72,7 +72,9 @@ def relative_tool_selector(tools: list[str] | None) -> str | None:
         return None
     prefix = "+" if "+" in signs else "-"
     parts = [part.strip() for item in tools for part in item.split(",")]
-    if any(part.startswith("-" if prefix == "+" else "+") for part in parts):
+    # ``-a,+b`` is how a ``-`` spec spells an addition, so only ``+`` lists can
+    # contradict themselves: a ``-x`` part has no business next to ``+x`` items.
+    if prefix == "+" and any(part.startswith("-") for part in parts):
         raise ValueError(
             "Cannot mix '+tool' (additive) and '-tool' (exclusion) syntax "
             f"in tool selection {tools!r}"
@@ -81,15 +83,49 @@ def relative_tool_selector(tools: list[str] | None) -> str | None:
         raise ValueError(
             f"'none' must be used alone without a '+' or '-' prefix in {tools!r}"
         )
-    # A bare entry joins an additive list, as in ``--tools +read,subagent``: the
-    # web UI appends the tool a user adds to the saved ``["+read"]``. Next to an
-    # exclusion it could mean either, so it is refused, as in ``--tools``.
-    if prefix == "-" and not all(item.startswith("-") for item in tools):
-        raise ValueError(
-            "Cannot mix bare tool names with '-tool' exclusion syntax "
-            f"in tool selection {tools!r}"
-        )
-    return prefix + ",".join(part.removeprefix(prefix) for part in parts)
+    if prefix == "+":
+        # A bare entry joins an additive list, as in ``--tools +read,subagent``:
+        # the web UI appends the tool a user adds to the saved ``["+read"]``.
+        return "+" + ",".join(part.removeprefix("+") for part in parts)
+    # In an exclusion list a bare entry is an addition too: the web UI appends the
+    # tool a user adds to the saved ``["-watch"]``. ``--tools`` still refuses the
+    # mix (see ``parse_tool_specs``), as there it is a typo as often as a choice.
+    # The spec spells additions ``+name`` inside the ``-`` spec (``-watch,+subagent``),
+    # which is also how a saved selector reads back after a resume.
+    excluded: list[str] = []
+    added: list[str] = []
+    for item in tools:
+        item_parts = [part.strip() for part in item.split(",") if part.strip()]
+        if item.startswith("-"):
+            for part in item_parts:
+                if part.startswith("+"):
+                    added.append(part.removeprefix("+"))
+                else:
+                    excluded.append(part.removeprefix("-"))
+        else:
+            added.extend(item_parts)
+    return "-" + ",".join([*excluded, *(f"+{name}" for name in added)])
+
+
+def relative_spec_additions(spec: str) -> tuple[str, ...]:
+    """The tools a ``+x``/``-x`` spec adds to the defaults.
+
+    All names of ``+a,b``; only the ``+c`` parts of ``-a,+c``. Other specs add none.
+    """
+    if not spec.startswith(("+", "-")):
+        return ()
+    parts = [part.strip() for part in spec[1:].split(",") if part.strip()]
+    if spec.startswith("+"):
+        return tuple(parts)
+    return tuple(part[1:] for part in parts if part.startswith("+"))
+
+
+def relative_spec_exclusions(spec: str) -> tuple[str, ...]:
+    """The tools a ``-a,+c`` spec removes from the defaults; none for ``+x``."""
+    if not spec.startswith("-"):
+        return ()
+    parts = [part.strip() for part in spec[1:].split(",") if part.strip()]
+    return tuple(part for part in parts if not part.startswith("+"))
 
 
 def canonicalize_relative_spec(spec: str) -> str:
@@ -102,10 +138,14 @@ def canonicalize_relative_spec(spec: str) -> str:
         return spec
     prefix = spec[0]
     parts = [p.strip() for p in spec[1:].split(",") if p.strip()]
-    canonical = [
-        str(Path(part).expanduser().resolve()) if is_tool_file_path(part) else part
-        for part in parts
-    ]
+    canonical = []
+    for part in parts:
+        # ``-a,+./tool.py``: the ``+`` marks an addition, the path follows it.
+        sign = "+" if prefix == "-" and part.startswith("+") else ""
+        name = part.removeprefix(sign)
+        if is_tool_file_path(name):
+            name = str(Path(name).expanduser().resolve())
+        canonical.append(sign + name)
     return prefix + ",".join(canonical)
 
 

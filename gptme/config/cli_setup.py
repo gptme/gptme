@@ -31,6 +31,7 @@ from ..tools._allowlist import (
     matching_allowlist_tools,
     parse_tool_specs,
     reject_excluded_presets,
+    relative_spec_additions,
     relative_tool_selector,
     tool_allowlist_deferral,
 )
@@ -417,12 +418,12 @@ def setup_config_from_cli(
         )
         if allowlist_spec.startswith(("+", "-")):
             persist_relative_spec = canonicalize_relative_spec(allowlist_spec)
-        if resumed_selector and allowlist_spec.startswith("+"):
+        if resumed_selector and relative_spec_additions(allowlist_spec):
             # init_tools skips a saved ``+x`` that cannot run here, with a warning,
             # like a saved plain name. Set it aside from the validation below; it
             # goes back in the list, so that it may still be enabled when it
             # becomes available during the conversation.
-            saved_additions = tuple(allowlist_spec[1:].split(","))
+            saved_additions = relative_spec_additions(allowlist_spec)
             not_here = [
                 name
                 for name in unavailable_tools(saved_additions)

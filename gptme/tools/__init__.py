@@ -32,6 +32,8 @@ from ._allowlist import (
     is_tool_file_path,
     matching_allowlist_tools,
     reject_excluded_presets,
+    relative_spec_additions,
+    relative_spec_exclusions,
     relative_tool_selector,
     tool_matches_allowlist,
 )
@@ -658,7 +660,7 @@ def resolve_tool_allowlist_spec(
             resolved += extra
         return resolved, implicit_watch
     if spec.startswith("-"):
-        excluded_tools = [tool.strip() for tool in spec[1:].split(",") if tool.strip()]
+        excluded_tools = list(relative_spec_exclusions(spec))
         reject_excluded_presets(excluded_tools)
         default_tools = [
             tool.name
@@ -682,6 +684,10 @@ def resolve_tool_allowlist_spec(
                 ", ".join(non_default),
             )
         resolved = [tool for tool in default_tools if tool not in excluded_tools]
+        # A saved ``-a,+b`` also adds ``b``, as ``+b`` does to the defaults.
+        resolved += [
+            tool for tool in relative_spec_additions(spec) if tool not in resolved
+        ]
         if interactive:
             extra = [
                 tool
@@ -797,7 +803,7 @@ def init_tools(
             # A saved selector skips a tool it adds that cannot run here, like
             # a saved plain name does. Its entries are the names after the sign.
             if saved_tools and relative_tool_selector(list(saved_tools)) == spec:
-                saved_tools = tuple(spec[1:].split(",")) if spec.startswith("+") else ()
+                saved_tools = relative_spec_additions(spec)
 
         allowlist = expand_tool_allowlist_presets(allowlist)
         # Startup initializes the same list twice; report skipped tools once.
