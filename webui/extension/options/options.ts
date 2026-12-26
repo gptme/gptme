@@ -97,7 +97,16 @@ document.addEventListener('DOMContentLoaded', async () => {
       result.textContent = 'Enter the server address and the pairing code.';
       return;
     }
-    const error = await pairWithCode(serverUrl, code);
+    // The key belongs to the address typed now: neither may change until the answer is in.
+    const frozen = ['serverUrl', 'apiKey'].map((id) => el<HTMLInputElement>(id));
+    const buttons = ['pair-btn', 'save-btn'].map((id) => el<HTMLButtonElement>(id));
+    [...frozen, ...buttons].forEach((e) => (e.disabled = true));
+    let error: string | null;
+    try {
+      error = await pairWithCode(serverUrl, code);
+    } finally {
+      [...frozen, ...buttons].forEach((e) => (e.disabled = false));
+    }
     result.textContent = error ?? 'Paired ✓';
     if (!error) el<HTMLInputElement>('pairCode').value = '';
   });

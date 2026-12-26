@@ -109,24 +109,20 @@ def _locked() -> Iterator[None]:
     global _cache
     with _lock:
         lock_path = get_devices_file().with_name("devices.lock")
-        handle = None
+        # A lock that cannot be opened stops the change too: the data directory
+        # may still be writable, and two writers would undo each other.
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        handle = open(lock_path, "a", encoding="utf-8")
         try:
-            lock_path.parent.mkdir(parents=True, exist_ok=True)
-            handle = open(lock_path, "a", encoding="utf-8")
-        except OSError as e:  # nowhere to lock: the file cannot be written either
-            logger.warning(f"Could not lock {lock_path}: {e}")
-        if handle is not None:
-            try:
-                _acquire(handle)
-            except BaseException:
-                handle.close()
-                raise
+            _acquire(handle)
+        except BaseException:
+            handle.close()
+            raise
         _cache = None  # another process may have written since we last looked
         try:
             yield
         finally:
-            if handle is not None:
-                handle.close()  # releases the lock
+            handle.close()  # releases the lock
 
 
 def _empty() -> dict[str, Any]:
@@ -250,6 +246,7 @@ def redeem_pairing_code(code: str, name: str = "") -> tuple[str, str] | None:
     if now < _lockout_until:
         return None
     with _locked():
+        now = time.time()  # the lock may have been waited for: a code expires meanwhile
         data = _load()
         _drop_expired(data, now)
         match = next(
