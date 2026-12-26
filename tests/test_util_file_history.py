@@ -1076,3 +1076,55 @@ def test_a_file_grown_past_the_limit_is_not_replaced(manager, tmp_path, monkeypa
     f.write_text("small")
     assert file_history.take_back(manager.logdir, turn, force=True).changed
     assert f.read_text() == "old"
+
+
+def test_commands_in_turn_before_init_tools(manager, monkeypatch):
+    """On a fresh server before init_tools(), commands_in_turn still finds shell/tmux/ipython blocks."""
+    monkeypatch.setattr("gptme.tools.get_tools", lambda: [])
+    monkeypatch.setattr("gptme.tools.get_tool_for_langtag", lambda _tag: None)
+    manager.append(
+        Message(
+            "assistant",
+            "```shell\ntouch out.txt\n```\n```ipython\nopen('b.txt', 'w').write('x')\n```",
+        )
+    )
+    cmds = file_history.commands_in_turn(manager.log.messages, current_turn(manager))
+    assert cmds == ["touch out.txt", "open('b.txt', 'w').write('x')"]
+
+
+def test_precommit_formatting_does_not_mark_changed_since(
+    manager, tmp_path, monkeypatch
+):
+    """gptme's own pre-commit formatting counts as gptme's change, while external edits stay protected."""
+    from gptme.tools import precommit
+
+    a = tmp_path / "a.py"
+    b = tmp_path / "b.py"
+    a.write_text("a0\n", encoding="utf-8")
+    b.write_text("b0\n", encoding="utf-8")
+    write(a, "x=1\n")
+    write(b, "y=1\n")
+    turn = current_turn(manager)
+
+    # External edit to b before pre-commit runs.
+    b.write_text("external\n", encoding="utf-8")
+
+    def fake_precommit(*, all_files: bool = False):
+        # Simulate auto-formatter rewriting a.py.
+        a.write_text("x = 1\n", encoding="utf-8")
+        return True, None
+
+    monkeypatch.setattr(precommit, "use_checks", lambda: True)
+    monkeypatch.setattr(precommit, "check_for_modifications", lambda _log: True)
+    monkeypatch.setattr(precommit, "run_precommit_checks", fake_precommit)
+
+    list(precommit.run_full_precommit_checks(manager))
+
+    ch = file_history.changes(manager.logdir, turn)
+    assert ch is not None
+    assert ch.changed_since == [b.resolve()]
+    done = file_history.take_back(manager.logdir, turn)
+    assert done.changed == [a.resolve()]
+    assert done.changed_since == [b.resolve()]
+    assert a.read_text(encoding="utf-8") == "a0\n"
+    assert b.read_text(encoding="utf-8") == "external\n"
