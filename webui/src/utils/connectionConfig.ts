@@ -115,7 +115,7 @@ function getEnvVar(name: string): string | undefined {
 // The browser auth UI lives on gptme.ai, but the auth-code exchange POST is
 // handled by the fleet operator. For custom single-origin deployments, keep the
 // previous "same origin" behavior unless an explicit fleet base URL is set.
-function getCloudAppBaseUrl(): string {
+export function getCloudAppBaseUrl(): string {
   return trimTrailingSlash(getEnvVar('VITE_GPTME_CLOUD_BASE_URL') || DEFAULT_CLOUD_APP_BASE_URL);
 }
 

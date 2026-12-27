@@ -64,7 +64,7 @@ def load_pass_rate_data(path: Path | str | None = None) -> dict | None:
             logger.debug("Pass-rate gate file not found: %s", p)
         return None
     try:
-        data = json.loads(p.read_text())
+        data = json.loads(p.read_text(encoding="utf-8"))
     except json.JSONDecodeError as e:
         raise ValueError(f"Invalid pass-rate gate JSON at {p}: {e}") from e
     if "lookup" not in data or not isinstance(data["lookup"], dict):

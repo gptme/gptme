@@ -95,7 +95,7 @@ def test_config_path(tmp_path) -> Generator[Path, None, None]:
     }
 
     config_file = tmp_path / "config.toml"
-    with open(config_file, "w") as f:
+    with open(config_file, "w", encoding="utf-8") as f:
         tomlkit.dump(config_data, f)
 
     os.environ["GPTME_CONFIG"] = str(config_file)
@@ -106,7 +106,7 @@ def test_config_path(tmp_path) -> Generator[Path, None, None]:
 @pytest.fixture
 def mcp_config(test_config_path) -> UserConfig:
     """Load MCP config from the test config file"""
-    with open(test_config_path) as f:
+    with open(test_config_path, encoding="utf-8") as f:
         config_data = tomlkit.load(f)
 
     mcp_data = config_data.get("mcp", {})

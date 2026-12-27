@@ -453,6 +453,42 @@ def test_list_models_available_only(mock_configured, capsys):
     assert "\ngemini" not in output
 
 
+def test_custom_provider_without_default_model_says_how_to_name_one(monkeypatch):
+    from gptme.config import ProviderConfig, get_config
+
+    custom = ProviderConfig(name="mycustom", base_url="http://127.0.0.1:9/v1")
+    monkeypatch.setattr(get_config().user, "providers", [custom])
+
+    with pytest.raises(ValueError, match="gptme -m mycustom/your-model-name"):
+        get_model("mycustom")
+
+
+def test_servers_without_a_key_count_as_configured(monkeypatch):
+    """`models list --available` was empty for someone with only a local server."""
+    from gptme.config import ProviderConfig, get_config
+    from gptme.llm.models.listing import _get_configured_providers
+
+    url = "http://127.0.0.1:9/v1"
+    monkeypatch.delenv("OPENAI_API_BASE", raising=False)
+    monkeypatch.delenv("GATEWAY_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_BASE_URL", url)
+    monkeypatch.setattr(
+        get_config().user,
+        "providers",
+        [
+            ProviderConfig(name="ollama", base_url=url),
+            ProviderConfig(name="gateway", base_url=url, api_key_env="GATEWAY_KEY"),
+        ],
+    )
+
+    configured = _get_configured_providers()
+    assert {"local", "ollama"} <= configured
+    assert "gateway" not in configured
+
+    monkeypatch.setenv("GATEWAY_KEY", "x")
+    assert "gateway" in _get_configured_providers()
+
+
 @patch("gptme.llm.models.listing._get_configured_providers")
 def test_list_models_shows_availability_markers(mock_configured, capsys):
     """Test that detailed format shows availability markers."""
@@ -665,7 +701,7 @@ class TestClosestModelMatch:
         """Across a major gap, borrow the newest release of that major.
 
         Component-wise distance ranks grok-4 (1, 0) ahead of grok-4.6 (1, 6)
-        and gpt-6-sol ahead of gpt-6.2-sol.
+        and gpt-6-sol ahead of gpt-6.3-astra.
         """
         grok = get_model("xai/grok-5")
         assert grok.context == 500_000
@@ -673,16 +709,16 @@ class TestClosestModelMatch:
         assert grok.max_output == 128_000
 
         gpt7 = get_model("openai/gpt-7")
-        newest = get_model("openai/gpt-6.2-sol")
+        newest = get_model("openai/gpt-6.3-astra")
         assert gpt7.context == newest.context
         assert gpt7.price_input == newest.price_input
         assert gpt7.price_cache_read == newest.price_cache_read
 
     def test_tier_token_beats_a_closer_other_tier(self):
         """A tier word wins before version distance, so prices stay on that tier."""
-        astra = get_model("openai/gpt-6.2-astra")
-        assert astra.price_input == 10
-        assert astra.price_output == 50
+        astra = get_model("openai/gpt-6.9-astra")
+        assert astra.price_input == 8
+        assert astra.price_output == 40
 
         flash = get_model("deepseek/deepseek-v4.2-flash")
         assert flash.price_input == 0.15
@@ -825,6 +861,18 @@ class TestClosestModelMatch:
         assert "llama-3-not-listed" in caplog.text
         assert "128000" in caplog.text
         assert "context_budget" in caplog.text
+
+    def test_local_fallback_names_the_assumed_context_once(self, caplog):
+        """Repeated lookups of one local model log the debug line once."""
+        from gptme.llm.models.resolution import _logged_warnings
+
+        _logged_warnings.clear()
+        with caplog.at_level(logging.DEBUG, logger="gptme.llm.models.resolution"):
+            for _ in range(5):
+                get_model("local/llama-3-not-listed")
+            get_model("local/other-not-listed")
+        assert caplog.text.count("Unknown local model llama-3-not-listed") == 1
+        assert caplog.text.count("Unknown local model other-not-listed") == 1
 
     @patch(
         "gptme.llm.models.listing._get_models_for_provider",

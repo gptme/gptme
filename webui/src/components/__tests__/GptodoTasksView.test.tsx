@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { observable } from '@legendapp/state';
 import { GptodoTasksView } from '../GptodoTasksView';
@@ -46,19 +46,30 @@ let mockList: unknown;
 let mockStatus: unknown;
 let mockDetail: (key: string) => unknown | Promise<unknown>;
 const fetchMock = jest.fn();
+const onCreateTask = jest.fn();
+let onShowTasks: jest.Mock | undefined;
 function mount() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <QueryClientProvider client={client}>
-      <GptodoTasksView />
+      <GptodoTasksView onCreateTask={onCreateTask} onShowTasks={onShowTasks} />
     </QueryClientProvider>
   );
   return {
     ...view,
+    /** For tests that something is absent: wait until every answer is on the page. */
+    settled: async () => {
+      await waitFor(() => {
+        expect(fetchMock).toHaveBeenCalled();
+        expect(client.isFetching()).toBe(0);
+      });
+      // React Query tells the components in a timeout of its own
+      await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+    },
     refresh: () =>
       view.rerender(
         <QueryClientProvider client={client}>
-          <GptodoTasksView />
+          <GptodoTasksView onCreateTask={onCreateTask} onShowTasks={onShowTasks} />
         </QueryClientProvider>
       ),
   };
@@ -77,6 +88,8 @@ beforeEach(() => {
   mockApi.getSessionCatalog
     .mockReset()
     .mockResolvedValue({ facets: { workspace: { '/sessions': 3 } } });
+  onCreateTask.mockReset();
+  onShowTasks = undefined;
   mockList = tasks;
   mockStatus = status;
   mockDetail = (key) => ({
@@ -103,7 +116,7 @@ it('does not fetch task stores from the offline demo client', () => {
   mount();
   expect(fetchMock).not.toHaveBeenCalled();
   expect(mockApi.getSessionCatalog).not.toHaveBeenCalled();
-  expect(screen.getByRole('status')).toHaveTextContent('Connect to a server');
+  expect(screen.getByRole('status')).toHaveTextContent('Connect to a gptme server');
 });
 
 it('discovers session and task-only workspaces and loads store-qualified read-only details', async () => {
@@ -131,8 +144,9 @@ it('discovers session and task-only workspaces and loads store-qualified read-on
       screen.getByRole('button', { name: new RegExp(`^${bucket} \\d+$`) })
     ).toBeInTheDocument();
   }
+  const files = screen.getByRole('region', { name: 'Task files' });
   expect(
-    screen.queryByRole('button', { name: /Create|Delete|Save|Complete/i })
+    within(files).queryByRole('button', { name: /Create|Delete|Save|Complete/i })
   ).not.toBeInTheDocument();
 });
 
@@ -162,7 +176,54 @@ it.each([
   expect(screen.getByText(/directory not found/)).toBeInTheDocument();
 });
 
-it('shows unavailable without presenting an empty list', async () => {
+it('says what a task is and offers to create one, without gptodo', async () => {
+  mockStatus = {
+    ...status,
+    available: false,
+    reason: "gptodo>=0.2.0 is not installed (No module named 'gptodo')",
+    workspaces: [],
+  };
+  await mount().settled();
+  expect(screen.getByText(/A task is a job you hand to gptme/)).toBeInTheDocument();
+  expect(screen.queryByText(/gptodo/)).not.toBeInTheDocument();
+  expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+  expect(mockApi.getSessionCatalog).not.toHaveBeenCalled();
+  expect(screen.queryByRole('button', { name: 'Show your tasks' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Create task' }));
+  expect(onCreateTask).toHaveBeenCalledTimes(1);
+});
+
+it('has nothing to report on a server from before the gptodo source', async () => {
+  fetchMock.mockResolvedValue({
+    ok: false,
+    status: 404,
+    json: async () => ({ error: 'Not Found' }),
+  });
+  await mount().settled();
+  expect(screen.getByRole('button', { name: 'Create task' })).toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(screen.queryByText(/gptodo/)).not.toBeInTheDocument();
+});
+
+it('says that an installed gptodo is too old', async () => {
+  mockStatus = {
+    ...status,
+    available: false,
+    reason: "gptodo>=0.2.0 is not installed (No module named 'gptodo.stores')",
+    workspaces: [],
+  };
+  mount();
+  expect(await screen.findByText(/gptodo>=0.2.0 is not installed/)).toBeInTheDocument();
+});
+
+it('leads to the list of tasks where it is out of sight', () => {
+  onShowTasks = jest.fn();
+  mount();
+  fireEvent.click(screen.getByRole('button', { name: 'Show your tasks' }));
+  expect(onShowTasks).toHaveBeenCalledTimes(1);
+});
+
+it('says that gptodo is missing to somebody who configured task files', async () => {
   mockStatus = { ...status, available: false, reason: 'gptodo not installed' };
   mount();
   expect(await screen.findByText(/gptodo not installed/)).toBeInTheDocument();
@@ -182,7 +243,8 @@ it('reports HTTP errors rather than silently emptying results', async () => {
 it('shows disconnected state without fetching', () => {
   mockApi.isConnected$.set(false);
   mount();
-  expect(screen.getByText(/Connect to a server/)).toBeInTheDocument();
+  expect(screen.getByText(/Connect to a gptme server/)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Create task' })).not.toBeInTheDocument();
   expect(fetchMock).not.toHaveBeenCalled();
   expect(mockApi.getSessionCatalog).not.toHaveBeenCalled();
 });
@@ -246,10 +308,11 @@ it('renders parse errors alongside readable tasks and rejects unsafe tracking UR
   expect(screen.queryByRole('link', { name: /Tracking issue/ })).not.toBeInTheDocument();
 });
 
-it('shows pending source loading and does not invent an empty result', () => {
+it('offers to create a task while the source loads and does not invent an empty result', () => {
   fetchMock.mockImplementation(() => new Promise(() => {}));
   mount();
-  expect(screen.getByText('Loading gptodo source…')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Create task' })).toBeInTheDocument();
+  expect(screen.queryByText(/gptodo/)).not.toBeInTheDocument();
   expect(screen.queryByText(/No tasks found/)).not.toBeInTheDocument();
 });
 

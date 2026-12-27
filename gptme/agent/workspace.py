@@ -401,7 +401,8 @@ def generate_run_script(path: Path, agent_name: str) -> Path:
     scripts_dir.mkdir(parents=True, exist_ok=True)
 
     run_script = scripts_dir / "autonomous-run.sh"
-    run_script.write_text(f"""#!/bin/bash
+    run_script.write_text(
+        f"""#!/bin/bash
 # Autonomous run script for {agent_name}
 # This script is called by the service manager (systemd/launchd)
 
@@ -425,7 +426,9 @@ fi
 # Run gptme with autonomous prompt
 exec gptme --non-interactive --workspace . \\
     "You are {agent_name}, running in autonomous mode. Check your tasks and make progress."
-""")
+""",
+        encoding="utf-8",
+    )
     run_script.chmod(0o755)
 
     return run_script
@@ -782,7 +785,8 @@ def get_workspace_name(path: Path, quiet: bool = True) -> str | None:
 def _create_readme(path: Path, agent_name: str) -> Path:
     """Create a README.md for the workspace."""
     readme_path = path / "README.md"
-    readme_path.write_text(f"""# {agent_name}
+    readme_path.write_text(
+        f"""# {agent_name}
 
 An autonomous AI agent built on [gptme](https://gptme.org).
 
@@ -823,5 +827,7 @@ Edit `gptme.toml` to customize agent behavior:
 
 - [gptme documentation](https://gptme.org/docs/)
 - [gptme-agent-template](https://github.com/gptme/gptme-agent-template)
-""")
+""",
+        encoding="utf-8",
+    )
     return readme_path

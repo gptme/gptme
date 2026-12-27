@@ -481,3 +481,82 @@ def test_get_tokenizer_no_duplicate_threads(monkeypatch):
     finally:
         hang_event.set()
         tokens_mod.get_tokenizer.cache_clear()
+
+
+def test_get_tokenizer_returns_none_when_the_encoding_lookup_fails(monkeypatch):
+    """Token counting falls back to the estimate, whatever step fails."""
+    import gptme.util.tokens as tokens_mod
+
+    def _broken(name: str) -> str:
+        raise ValueError("bad model name")
+
+    tokens_mod.get_tokenizer.cache_clear()
+    monkeypatch.setattr(tokens_mod, "_bare_model_name", _broken)
+    try:
+        assert tokens_mod.get_tokenizer("local/model-lookup-fails") is None
+    finally:
+        tokens_mod.get_tokenizer.cache_clear()
+
+
+def test_get_tokenizer_failed_download_warns_once_then_retries(monkeypatch, caplog):
+    """Offline, len_tokens() runs per message: one download attempt, one warning."""
+    import logging
+
+    import gptme.util.tokens as tokens_mod
+
+    tokens_mod.get_tokenizer.cache_clear()
+    model = "local/model-offline"
+    attempts: list[str] = []
+
+    def _offline(name: str):
+        attempts.append(name)
+        raise ConnectionError("no network")
+
+    monkeypatch.setattr(tokens_mod, "_load_encoding", _offline)
+    try:
+        with caplog.at_level(logging.WARNING, logger=tokens_mod.__name__):
+            for _ in range(5):
+                assert tokens_mod.get_tokenizer(model) is None
+        assert len(attempts) == 1
+        assert len(caplog.records) == 1
+
+        # once the retry window has passed, the download is tried again
+        for name in tokens_mod._retry_after:
+            tokens_mod._retry_after[name] = 0.0
+        assert tokens_mod.get_tokenizer(model) is None
+        assert len(attempts) == 2
+    finally:
+        tokens_mod.get_tokenizer.cache_clear()
+
+
+def test_get_tokenizer_download_finishing_at_the_timeout_is_not_blocked(monkeypatch):
+    """The wait expires, then the download finishes before the cooldown is set."""
+    import threading
+
+    import gptme.util.tokens as tokens_mod
+
+    tokens_mod.get_tokenizer.cache_clear()
+    model = "local/model-late-download"
+    release = threading.Event()
+    fake_enc = object()
+
+    def _slow(name: str):
+        release.wait()
+        return fake_enc
+
+    class _FinishesAfterTimeoutCheck(threading.Thread):
+        def is_alive(self) -> bool:
+            alive = super().is_alive()
+            release.set()
+            self.join()
+            return alive
+
+    monkeypatch.setattr(tokens_mod, "_load_encoding", _slow)
+    monkeypatch.setattr(tokens_mod, "_TIKTOKEN_TIMEOUT", 0.05)
+    monkeypatch.setattr(tokens_mod.threading, "Thread", _FinishesAfterTimeoutCheck)
+    try:
+        assert tokens_mod.get_tokenizer(model) is None
+        assert tokens_mod.get_tokenizer(model) is fake_enc
+    finally:
+        release.set()
+        tokens_mod.get_tokenizer.cache_clear()

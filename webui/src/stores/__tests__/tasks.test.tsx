@@ -271,3 +271,46 @@ it('disables detail requests when disconnected and observes the archived toggle'
   });
   await waitFor(() => expect(mounted.result.current.list.data).toHaveLength(2));
 });
+
+it('keeps the list up to date while the user looks at it', async () => {
+  const { client, wrapper } = setup();
+  client.setDefaultOptions({ queries: { retry: false, staleTime: 0, refetchOnMount: false } });
+  const load = async (n: number, content: string, result: { current: { data?: Task[] } }) => {
+    await waitFor(() => expect(requests.length).toBe(n), { timeout: 4000 });
+    act(() => requests[n - 1].respond({ tasks: [task(content)] }));
+    await waitFor(() => expect(result.current.data?.[0]?.content).toBe(content));
+  };
+  const chat = renderHook(() => useTasksQuery(), { wrapper });
+  await load(1, 'before', chat.result);
+  chat.unmount();
+
+  // Another page, another mount: the cached list is loaded again at once, and then every 3 s
+  const tasks = renderHook(({ live }) => useTasksQuery(live), {
+    initialProps: { live: true },
+    wrapper,
+  });
+  await waitFor(() => expect(requests.length).toBe(2));
+  await load(2, 'after', tasks.result);
+  await load(3, 'later', tasks.result);
+
+  tasks.rerender({ live: false });
+  await new Promise((resolve) => setTimeout(resolve, 3300));
+  expect(requests.length).toBe(3);
+}, 15000);
+
+it('loads a stale list once when the user opens it', async () => {
+  const { client, wrapper } = setup();
+  client.setDefaultOptions({ queries: { retry: false, staleTime: 0 } });
+  renderHook(() => useTasksQuery(true), { wrapper });
+  await waitFor(() => expect(requests.length).toBe(1));
+  await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+  expect(requests.length).toBe(1);
+
+  act(() => requests[0].respond({ tasks: [task('cached')] }));
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  // A second view mounts over the cached, stale list
+  renderHook(() => useTasksQuery(true), { wrapper });
+  await waitFor(() => expect(requests.length).toBe(2));
+  await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+  expect(requests.length).toBe(2);
+});

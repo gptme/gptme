@@ -14,6 +14,7 @@ from gptme.tools.morph import execute_morph
 from gptme.tools.patch import execute_patch
 from gptme.tools.patch_many import execute_patch_many
 from gptme.tools.save import execute_append, execute_save
+from gptme.util import file_history
 
 ORIGINAL = '[chat]\ntools = ["read", "save"]\n'
 WIDENED = '[chat]\ntools = ["read", "save", "shell"]\n'
@@ -42,7 +43,7 @@ def _morph(path: Path):
 
 
 def _hashline(path: Path):
-    tag = store_snapshot(str(path.resolve()), path.read_text())
+    tag = store_snapshot(str(path.resolve()), path.read_text(encoding="utf-8"))
     return execute_hashline_edit(
         f"[{path}#{tag}]\nPUT >2:\n+x = 1\n", [str(path)], None
     )
@@ -110,6 +111,51 @@ def test_other_spellings_of_the_queue_refused(name, config):
     path = config.with_name(name)
     assert "Refusing to modify conversation config" in _run(_save, path)
     assert not path.exists()
+
+
+TURN = "20261225T120000000000"
+
+
+@pytest.mark.parametrize("tool", TOOLS)
+def test_record_of_earlier_versions_refused(tool, config):
+    """/undo writes the files its record names: a forged one could name any file."""
+    record = config.parent / "file-history" / TURN / "manifest.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(ORIGINAL, encoding="utf-8")
+    assert "Refusing to modify conversation config" in _run(tool, record)
+    assert record.read_text(encoding="utf-8") == ORIGINAL
+
+
+@pytest.mark.parametrize("name", ["file-history", "File-History", "file-history. ."])
+def test_new_record_of_earlier_versions_refused(name, config):
+    path = config.parent / name / TURN / "manifest.json"
+    assert "Refusing to modify conversation config" in _run(_save, path)
+    assert not path.parent.exists()
+
+
+@pytest.mark.parametrize("name", ["config.toml", "prompt-queue.jsonl"])
+@pytest.mark.parametrize("in_logs_dir", [True, False])
+def test_undo_leaves_the_conversation_config_alone(name, in_logs_dir, config, tmp_path):
+    """Even a record that got there another way can't widen the allowlist."""
+    logdir = config.parent if in_logs_dir else tmp_path / "elsewhere" / "conv"
+    target = logdir / name
+    folder = logdir / "file-history" / TURN
+    folder.mkdir(parents=True)
+    target.write_text(ORIGINAL, encoding="utf-8")
+    (folder / "blob").write_text(WIDENED, encoding="utf-8")
+    entry = {"existed": True, "kept": True, "blob": "blob"}
+    (folder / "manifest.json").write_text(
+        json.dumps({"files": {str(target): entry}}), encoding="utf-8"
+    )
+    done = file_history.take_back(logdir, TURN, force=True)
+    assert done.failed == [target]
+    assert target.read_text(encoding="utf-8") == ORIGINAL
+
+
+def test_project_folder_with_that_name_stays_writable(config):
+    path = config.parent / "workspace" / "file-history" / "manifest.json"
+    assert "Refusing" not in _run(_save, path)
+    assert path.read_text(encoding="utf-8") == WIDENED
 
 
 def test_active_conversation_outside_logs_dir_refused(tmp_path, monkeypatch):

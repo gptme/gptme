@@ -38,13 +38,15 @@ def patch_events() -> Generator[list[Event], None, None]:
         log: Any, workspace: Path | None, path: Path, content: str
     ) -> Generator[Message, None, None]:
         # Record what is on disk when PRE runs: it must still be the original.
-        events.append(("pre", path, content, None, path.read_text()))
+        events.append(("pre", path, content, None, path.read_text(encoding="utf-8")))
         yield Message("system", f"pre {path.name}")
 
     def post(
         log: Any, workspace: Path | None, path: Path, content: str, created: bool
     ) -> Generator[Message, None, None]:
-        events.append(("post", path, content, created, path.read_text()))
+        events.append(
+            ("post", path, content, created, path.read_text(encoding="utf-8"))
+        )
         yield Message("system", f"post {path.name}")
 
     register_hook("patch-test-pre", HookType.FILE_PATCH_PRE, pre)

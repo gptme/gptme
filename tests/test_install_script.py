@@ -32,7 +32,7 @@ echo 'mkdir -p "$HOME/.local/bin"; cp "$HOME/uv-stub" "$HOME/.local/bin/uv"'
 
 def _write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     path.chmod(0o755)
 
 

@@ -129,6 +129,33 @@ class TestRuleBasedSelector:
 
         assert len(results) == 0
 
+    @pytest.mark.parametrize("tools", ["shell", ["shell"]])
+    def test_tools_may_be_a_single_string(self, config, tools):
+        """A string names one tool; its letters are not tools of their own."""
+        item = SimpleItem("item", "content", {"keywords": [], "tools": tools})
+        selector = RuleBasedSelector(config)
+
+        assert selector.select("use tool:shell", [item]) == [item]
+        assert selector.select("use tool:browser", [item]) == []
+
+    @pytest.mark.parametrize("tools", ["Shell", ["Shell"]])
+    def test_tool_names_match_regardless_of_case(self, config, tools):
+        item = SimpleItem("item", "content", {"keywords": [], "tools": tools})
+        selector = RuleBasedSelector(config)
+
+        assert selector.select("use tool:shell", [item]) == [item]
+
+    def test_malformed_tools_and_priority_are_ignored(self, config):
+        item = SimpleItem(
+            "item",
+            "content",
+            {"keywords": ["git"], "tools": [None, ""], "priority": ["high"]},
+        )
+        selector = RuleBasedSelector(config)
+
+        assert selector.select("git with tool:shell", [item]) == [item]
+        assert selector.select("tool:shell", [item]) == []
+
 
 class TestContextSelectorConfig:
     """Tests for ContextSelectorConfig."""
@@ -139,7 +166,7 @@ class TestContextSelectorConfig:
 
         assert config.enabled is True
         assert config.strategy == "hybrid"
-        assert config.llm_model == "openai/gpt-4o-mini"
+        assert config.llm_model == "openai/gpt-6-luna"
         assert config.max_candidates == 20
         assert config.max_selected == 5
 
@@ -244,7 +271,7 @@ class TestLLMSelector:
 
     @pytest.mark.parametrize(
         ("config_kwargs", "expected_max_tokens"),
-        [({}, 256), ({"max_tokens": 64}, 64), ({"max_tokens": None}, None)],
+        [({}, 2048), ({"max_tokens": 64}, 64), ({"max_tokens": None}, None)],
         ids=["default", "custom", "uncapped"],
     )
     def test_forwards_max_tokens(

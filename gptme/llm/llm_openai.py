@@ -85,7 +85,12 @@ from .retry_policy import (
     SDK_MAX_RETRIES,
     get_max_retries,
     is_quota_exhausted,
+    outlasts_retries,
     retry_delay_for_error,
+)
+from .subagent_deadline import (
+    remaining_subagent_timeout,
+    subagent_request_timeout,
 )
 from .utils import (
     apply_cache_control,
@@ -353,7 +358,9 @@ def _record_usage(
             return bare
         return None
 
-    counts = _extract_usage_token_counts(usage)
+    counts = _extract_usage_token_counts(
+        usage, hides_reasoning=model.startswith("gemini/")
+    )
     input_tokens = counts.input_tokens
     output_tokens = counts.output_tokens
     cache_read_tokens = counts.cache_read_tokens
@@ -462,6 +469,9 @@ def _warn_if_prompt_was_cut(
     Ollama cuts a prompt that exceeds its context window from the start, where the
     instructions are, and answers what is left without an error. Its default window is
     4096 tokens below 24 GB of VRAM; gptme's first message takes about 11000.
+
+    llama.cpp drops the tool descriptions, also without an error, when the model's chat
+    template has no place for them.
     """
     if provider != "local" and not is_custom_provider(provider):
         return
@@ -475,8 +485,10 @@ def _warn_if_prompt_was_cut(
     # server may count that very differently.
     leading = list(takewhile(lambda m: m.role == "system", messages))
     instructions = len_tokens(leading, model)
+    tools = 0
     if tools_dict:
-        instructions += len_tokens(json.dumps(tools_dict, ensure_ascii=False), model)
+        tools = len_tokens(json.dumps(tools_dict, ensure_ascii=False), model)
+        instructions += tools
     # Ollama counts the whole prompt on every turn, but a server may leave out what it
     # had cached. If it read enough before, its window is large enough.
     most_read = max(read, _most_tokens_read.get(model, 0))
@@ -486,6 +498,20 @@ def _warn_if_prompt_was_cut(
         return
     _cut_prompt_reported.add(model)
     sent = instructions + len_tokens(messages[len(leading) :], model)
+    # A window of that size looks the same: Ollama reads 2050 tokens at 4096.
+    without_tools = sent - tools
+    if tools and 0.8 * without_tools <= read <= 1.2 * without_tools:
+        logger.warning(
+            "The model server read only %s of about %s tokens, so expect odd answers. "
+            "Either its context window is too small and it cut off the start, where "
+            "gptme's instructions are: give the model 32768 tokens or more (Ollama's "
+            "default is 4096, see https://docs.ollama.com/context-length). Or the "
+            "model's chat template has no place for tools: if a larger window changes "
+            "nothing, start gptme with --tool-format markdown.",
+            f"{read:,}",
+            f"{round(sent, -2):,}",
+        )
+        return
     logger.warning(
         "The model server read only %s of about %s tokens. It cut off the start, "
         "where gptme's instructions are, so expect odd answers. Give the model a "
@@ -546,6 +572,13 @@ def _should_use_responses_api(
 
 _VALID_VERBOSITY = {"low", "medium", "high"}
 _verbosity_warned = False  # warn at most once per process lifetime
+# Azure calls GPT-3.5 `gpt-35-turbo`; it is not a future GPT-35 model.
+_GPT5_PLUS_RE = re.compile(r"^gpt-(?!35-turbo(?:-|$))(?:[5-9]|\d\d)")
+
+
+def _supports_verbosity(model_meta: ModelMeta) -> bool:
+    """Return True if the model belongs to the GPT-5+ family supporting `verbosity`."""
+    return bool(_GPT5_PLUS_RE.match(model_meta.model))
 
 
 def _make_responses_text_config(
@@ -561,7 +594,7 @@ def _make_responses_text_config(
             "strict": True,
         }
 
-    if OPENAI_VERBOSITY and model_meta.model.startswith("gpt-5"):
+    if OPENAI_VERBOSITY and _supports_verbosity(model_meta):
         global _verbosity_warned
         if OPENAI_VERBOSITY not in _VALID_VERBOSITY:
             if not _verbosity_warned:
@@ -1207,12 +1240,23 @@ def _handle_openai_transient_error(
                     # or gateway (e.g. the gptme.ai LLM gateway). Non-transient:
                     # the account/key needs a top-up or switch, retrying will not
                     # help. See: https://github.com/gptme/gptme-cloud/issues/61
+                    from .recovery import restore_provider_reason  # fmt: skip
+
+                    restore_provider_reason(e)  # str(e) can be just the code
                     logger.warning(
                         "402 payment required — the provider or gateway reports "
                         "the account is out of credits. Top up or switch the API "
                         "key / account; gptme will not retry. Detail: %s",
-                        combined_error[:500],
+                        str(e)[:500],
                     )
+            elif e.status_code == 400 and (
+                "does not support tools" in combined_error  # Ollama
+                or "tool choice requires" in combined_error  # vLLM
+            ):
+                logger.warning(
+                    "The server does not accept native tool calls for this model. "
+                    "Start gptme with --tool-format markdown to use tools without them."
+                )
     elif isinstance(e, APIError):
         # Plain APIError: the OpenAI SDK raises this (not APIStatusError) when
         # an OpenAI-compatible provider sends an error inside an HTTP-200
@@ -1245,16 +1289,31 @@ def _handle_openai_transient_error(
             should_retry = True
 
     # Re-raise if not transient or max retries reached
-    if not should_retry or attempt == max_retries - 1:
+    if (
+        not should_retry
+        or attempt == max_retries - 1
+        or outlasts_retries(e, max_retries - 1 - attempt)
+    ):
         raise e
 
     delay = retry_delay_for_error(e, attempt, base_delay)
+    # A thread-mode subagent must not sleep past its deadline.
+    try:
+        left = remaining_subagent_timeout()
+    except TimeoutError:
+        raise e from None
+    if left is not None and delay >= left:
+        raise e
     status_code = getattr(e, "status_code", "unknown")
     logger.warning(
         f"OpenAI API transient error (status {status_code}), "
         f"retrying in {delay}s (attempt {attempt + 1}/{max_retries})"
     )
-    if backoff_wait(delay, generation, abort=request_aborted):
+    # Imported here: recovery imports the adapters' shared helpers.
+    from .recovery import notify_retry, retry_wait_aborted
+
+    notify_retry(attempt + 1, max_retries, e, delay)
+    if backoff_wait(delay, generation, retry_wait_aborted):
         if request_aborted():
             raise RequestAborted("Subagent cancelled during provider retry") from e
         logger.warning("Retry backoff aborted, re-raising original error")
@@ -1457,7 +1516,7 @@ def _maybe_apply_verbosity(body: dict[str, Any], model_meta: ModelMeta) -> None:
     global _verbosity_warned
     if not OPENAI_VERBOSITY:
         return
-    if not model_meta.model.startswith("gpt-5"):
+    if not _supports_verbosity(model_meta):
         return
     if OPENAI_VERBOSITY not in _VALID_VERBOSITY:
         if not _verbosity_warned:
@@ -1593,7 +1652,7 @@ def chat(
         text_config = _make_responses_text_config(output_schema, model_meta)
 
         response_kwargs: dict[str, Any] = {
-            "model": api_model.split("@")[0],
+            "model": _request_model(provider, model_meta, api_model),
             "input": input_items,
             "store": False,
         }
@@ -1621,7 +1680,9 @@ def chat(
             reserve_request(send_client, str(provider), response_kwargs)
             reserve_recovery_request()
             with _cancellable_caller(send_client, client) as caller:
-                response = caller.responses.create(**response_kwargs)
+                response = caller.responses.create(
+                    **response_kwargs, **_subagent_timeout_kwargs(send_client)
+                )
         # Match the streaming path: an incomplete response (e.g. it hit the
         # output token limit) still counts usage but is not a success.
         incomplete = _obj_get(response, "status", None) == "incomplete"
@@ -1732,7 +1793,7 @@ def chat(
             reserve_recovery_request()
             with _cancellable_caller(send_client, client) as caller:
                 return caller.chat.completions.with_raw_response.create(
-                    model=api_model.split("@")[0],
+                    model=_request_model(provider, model_meta, api_model),
                     messages=cast(list, messages_dicts),
                     extra_headers=extra_headers(provider, caller),
                     extra_body=extra_body(
@@ -1741,6 +1802,7 @@ def chat(
                         max_tokens=max_tokens,
                         relaxed_privacy=relaxed_privacy,
                     ),
+                    **_subagent_timeout_kwargs(send_client),
                     **optional_kwargs,
                 )
 
@@ -1863,6 +1925,13 @@ def _gemini_thought_signature(tool_call: Any) -> str | None:
     google = extra.get("google") if isinstance(extra, dict) else None
     signature = google.get("thought_signature") if isinstance(google, dict) else None
     return signature if isinstance(signature, str) and signature else None
+
+
+def _request_model(provider: Provider, model_meta: ModelMeta, api_model: str) -> str:
+    """Model id to send: ``@provider`` is an OpenRouter suffix, elsewhere ``@`` is part of the id."""
+    if _uses_openrouter_backend(provider, model_meta):
+        return api_model.split("@")[0]
+    return api_model
 
 
 def _uses_openrouter_backend(provider: Provider, model_meta: ModelMeta) -> bool:
@@ -2196,6 +2265,15 @@ def extra_body(
 _CUTOFF_FINISH_REASONS = frozenset({"length", "content_filter"})
 
 
+def _subagent_timeout_kwargs(client: Any) -> dict[str, Any]:
+    """Return a request timeout only when a subagent deadline is active."""
+    if remaining_subagent_timeout() is None:
+        return {}
+    timeout = subagent_request_timeout(client.timeout)
+    assert timeout is not None
+    return {"timeout": timeout}
+
+
 def _stream_responses(
     messages: list[Message],
     model: str,
@@ -2232,7 +2310,7 @@ def _stream_responses(
     text_config = _make_responses_text_config(output_schema, model_meta)
 
     kwargs: dict[str, Any] = {
-        "model": api_model.split("@")[0],
+        "model": _request_model(provider, model_meta, api_model),
         "input": input_items,
         "store": False,
         "stream": True,
@@ -2287,7 +2365,9 @@ def _stream_responses(
     output: list[str] = []
     with bounded_client(client, str(provider)) as send_client:
         reserve_recovery_request()
-        stream = send_client.responses.create(**kwargs)
+        stream = send_client.responses.create(
+            **kwargs, **_subagent_timeout_kwargs(send_client)
+        )
         try:
             for chunk in _stream_responses_events(
                 phases.events(
@@ -2516,7 +2596,7 @@ def _stream_with_client(
 
         reserve_recovery_request()
         return client.chat.completions.create(
-            model=api_model.split("@")[0],
+            model=_request_model(provider, model_meta, api_model),
             messages=cast(list, messages_dicts),
             stream=True,
             extra_headers=extra_headers(provider, client),
@@ -2528,6 +2608,7 @@ def _stream_with_client(
                 provider_ignore=provider_ignore,
             ),
             stream_options={"include_usage": True},
+            **_subagent_timeout_kwargs(client),
             **optional_kwargs,
         )
 
@@ -3200,6 +3281,16 @@ def _merge_tool_results_with_same_call_id(
     return messages_new
 
 
+def _not_shown_warning(file: Any, model: ModelMeta) -> str:
+    """Say why a picture is missing: the model has no vision, or the file is unusable."""
+    if not model.supports_vision:
+        return f"[WARNING: Model doesn't support viewing file: {file}]"
+    return (
+        f"[WARNING: Can't show {file}: only local PNG, JPEG, GIF and WebP files "
+        "can be viewed. Convert other images to PNG first.]"
+    )
+
+
 def _process_file(msg: dict[str, Any], model: ModelMeta) -> dict[str, Any]:
     """Process remaining file attachments (images only) for non-tool-response messages.
 
@@ -3235,6 +3326,7 @@ def _process_file(msg: dict[str, Any], model: ModelMeta) -> dict[str, Any]:
         def check_vision():
             return model.supports_vision
 
+        n_parts = len(content)
         result = process_image_file(
             f,
             content,
@@ -3243,12 +3335,9 @@ def _process_file(msg: dict[str, Any], model: ModelMeta) -> dict[str, Any]:
             check_vision_support=check_vision,
         )
         if result is None:
-            content.append(
-                {
-                    "type": "text",
-                    "text": f"[WARNING: Model doesn't support viewing file: {f}]",
-                }
-            )
+            # A file that is too large or unreadable already got its reason
+            if len(content) == n_parts:
+                content.append({"type": "text", "text": _not_shown_warning(f, model)})
             continue
 
         data, media_type = result
@@ -3294,12 +3383,23 @@ def _process_msgs(
             text = msg.get("content")
             if not isinstance(text, list):
                 msg["content"] = [{"type": "text", "text": text}]
+            if files and not model.supports_vision:
+                # The tool said "Viewing image". Without this the model waits for
+                # a picture that never comes, or looks for another way to read it.
+                names = ", ".join(str(f) for f in files)
+                msg["content"].append(
+                    {
+                        "type": "text",
+                        "text": _not_shown_warning(names, model),
+                    }
+                )
             yield msg
 
             # Forward any images as a follow-up user message
             if files and model.supports_vision:
                 followup_content: list[dict[str, Any]] = []
                 for f in files:
+                    n_parts = len(followup_content)
                     result = process_image_file(
                         f,
                         followup_content,
@@ -3307,16 +3407,20 @@ def _process_msgs(
                         expand_user=False,
                         check_vision_support=lambda: model.supports_vision,
                     )
-                    if result is not None:
-                        data, media_type = result
-                        followup_content.append(
-                            {
-                                "type": "image_url",
-                                "image_url": {
-                                    "url": f"data:{media_type};base64,{data}"
-                                },
-                            }
-                        )
+                    if result is None:
+                        # A file that is too large or unreadable already got its reason
+                        if len(followup_content) == n_parts:
+                            followup_content.append(
+                                {"type": "text", "text": _not_shown_warning(f, model)}
+                            )
+                        continue
+                    data, media_type = result
+                    followup_content.append(
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": f"data:{media_type};base64,{data}"},
+                        }
+                    )
 
                 if followup_content:
                     yield {"role": "user", "content": followup_content}
@@ -3758,6 +3862,20 @@ def _openai_compatible_model_to_modelmeta(
     )
 
 
+def _per_million(price_per_token: object) -> float:
+    """Convert an OpenRouter per-token price to a price per million tokens.
+
+    Raises ``ValueError`` for a price that is not a finite number (``NaN``,
+    ``1e999``, or one that only overflows after scaling), so the caller skips
+    the entry instead of storing ``inf``/``nan`` that would reach cost
+    accounting and serialise as the non-standard ``Infinity`` JSON token.
+    """
+    price = float(price_per_token) * 1_000_000  # type: ignore[arg-type]
+    if not math.isfinite(price):
+        raise ValueError(f"non-finite OpenRouter price: {price_per_token!r}")
+    return price
+
+
 def openrouter_model_to_modelmeta(
     model_data: dict, *, proxied: bool = False
 ) -> ModelMeta:
@@ -3766,10 +3884,10 @@ def openrouter_model_to_modelmeta(
     ``proxied`` marks data from the Supabase models proxy, which pre-prefixes IDs.
     """
     pricing = model_data.get("pricing", {})
-    price_input = float(pricing.get("prompt", 0)) * 1_000_000
-    price_output = float(pricing.get("completion", 0)) * 1_000_000
+    price_input = _per_million(pricing.get("prompt", 0))
+    price_output = _per_million(pricing.get("completion", 0))
     cache_read = pricing.get("input_cache_read")
-    price_cache_read = float(cache_read) * 1_000_000 if cache_read is not None else None
+    price_cache_read = _per_million(cache_read) if cache_read is not None else None
     # Long-context tiers: OpenRouter bills prompts at or above
     # ``min_prompt_tokens`` at the override rates instead of the base rates.
     price_tiers = tuple(
@@ -3777,12 +3895,18 @@ def openrouter_model_to_modelmeta(
             (
                 PriceTier(
                     min_prompt_tokens=int(tier["min_prompt_tokens"]),
-                    price_input=float(tier.get("prompt", price_input / 1_000_000))
-                    * 1_000_000,
-                    price_output=float(tier.get("completion", price_output / 1_000_000))
-                    * 1_000_000,
+                    price_input=(
+                        _per_million(tier["prompt"])
+                        if "prompt" in tier
+                        else price_input
+                    ),
+                    price_output=(
+                        _per_million(tier["completion"])
+                        if "completion" in tier
+                        else price_output
+                    ),
                     price_cache_read=(
-                        float(tier["input_cache_read"]) * 1_000_000
+                        _per_million(tier["input_cache_read"])
                         if tier.get("input_cache_read") is not None
                         else None
                     ),

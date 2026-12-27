@@ -44,7 +44,7 @@ _AGENT_ID_ENVVAR = "GPTME_SUBAGENT_AGENT_ID"
 def _write_progress_to_file(agent_id: str, message: str, progress_file: str) -> None:
     """Write a progress update to the file-based channel for subprocess mode."""
     entry = json.dumps({"agent_id": agent_id, "message": message})
-    with open(progress_file, "a") as f:
+    with open(progress_file, "a", encoding="utf-8") as f:
         f.write(entry + "\n")
 
 

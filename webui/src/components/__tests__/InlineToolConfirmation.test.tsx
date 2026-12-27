@@ -6,6 +6,7 @@
  */
 import '@testing-library/jest-dom';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { observable } from '@legendapp/state';
 import { InlineToolConfirmation } from '../InlineToolConfirmation';
 import type { ExecutingTool, PendingTool } from '@/stores/conversations';
@@ -343,6 +344,34 @@ describe('InlineToolConfirmation — Accept All UX (gptme#3440)', () => {
   });
 });
 
+describe('InlineToolConfirmation — server-declared editability (gptme#7261)', () => {
+  it('hides Edit for a call the server marks not editable (e.g. gh)', () => {
+    renderConfirmation({
+      pendingTool: makePendingTool({
+        tool: 'gh',
+        args: ['repo', 'view', 'acme/prod'],
+        content: '',
+        editable: false,
+      }),
+    });
+
+    expect(screen.queryByRole('button', { name: /^edit$/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /execute/i })).toBeEnabled();
+  });
+
+  it('keeps Edit for an editable shell call', () => {
+    renderConfirmation({ pendingTool: makePendingTool({ editable: true }) });
+
+    expect(screen.getByRole('button', { name: /^edit$/i })).toBeVisible();
+  });
+
+  it('keeps Edit when an older server sends no flag', () => {
+    renderConfirmation();
+
+    expect(screen.getByRole('button', { name: /^edit$/i })).toBeVisible();
+  });
+});
+
 describe('InlineToolConfirmation — native kwargs preview', () => {
   const kwargs = { command: 'sleep 8; printf packaged-null-args-ac2e' };
 
@@ -494,6 +523,55 @@ it('does not execute when Enter activates a preview control', () => {
     charCode: 13,
   });
   expect(onConfirm).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['', 1],
+  ['wait, not that file', 0],
+])('Enter in a composer holding %j approves %i time(s)', async (value, times) => {
+  const { onConfirm } = renderConfirmation();
+  render(<textarea data-chat-composer="" aria-label="composer" defaultValue={value} />);
+  await act(async () => {
+    fireEvent.keyPress(screen.getByLabelText('composer'), { key: 'Enter', charCode: 13 });
+  });
+  expect(onConfirm).toHaveBeenCalledTimes(times);
+});
+
+// A held Enter key sends repeated keypress events. The first approves; a repeat
+// must not approve the next tool the moment it arrives.
+it('a held Enter key approves one tool, not the next one', async () => {
+  const pending$ = observable<PendingTool | null>({ ...makePendingTool(), id: 'tool-a' });
+  const onConfirm = jest.fn().mockResolvedValue(undefined);
+  render(
+    <InlineToolConfirmation
+      pendingTool$={pending$}
+      onConfirm={onConfirm}
+      onEdit={jest.fn().mockResolvedValue(undefined)}
+      onSkip={jest.fn().mockResolvedValue(undefined)}
+      onAuto={jest.fn().mockResolvedValue(undefined)}
+    />
+  );
+  await act(async () => {
+    fireEvent.keyPress(document.body, { key: 'Enter', charCode: 13 });
+  });
+  expect(onConfirm).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    pending$.set(null);
+  });
+  await act(async () => {
+    pending$.set({ ...makePendingTool(), id: 'tool-b' });
+  });
+  await act(async () => {
+    fireEvent.keyPress(document.body, { key: 'Enter', charCode: 13, repeat: true });
+  });
+  expect(onConfirm).toHaveBeenCalledTimes(1);
+
+  // Releasing and pressing again approves it.
+  await act(async () => {
+    fireEvent.keyPress(document.body, { key: 'Enter', charCode: 13 });
+  });
+  expect(onConfirm).toHaveBeenCalledTimes(2);
 });
 
 // gptme/gptme#6166: in split view the window-wide Enter handler approved the
@@ -725,6 +803,86 @@ describe('InlineToolConfirmation — stale request ownership (gptme#6887)', () =
       expect(screen.getByRole('button', { name: /Execute/ })).toBeDisabled();
     } finally {
       jest.useRealTimers();
+    }
+  });
+});
+
+describe('InlineToolConfirmation — focus after an answer', () => {
+  const setup = () => {
+    const pendingTool$ = observable<PendingTool | null>(makePendingTool());
+    render(
+      <main data-conversation-pane>
+        <InlineToolConfirmation
+          pendingTool$={pendingTool$}
+          onConfirm={jest.fn().mockResolvedValue(undefined)}
+          onEdit={jest.fn()}
+          onSkip={jest.fn().mockResolvedValue(undefined)}
+          onAuto={jest.fn().mockResolvedValue(undefined)}
+        />
+        <textarea data-chat-composer aria-label="Chat message" />
+      </main>
+    );
+    return userEvent.setup();
+  };
+  const composer = () => screen.getByRole('textbox', { name: 'Chat message' });
+
+  it.each(['Execute', 'Skip'])('goes to the message field after %s by keyboard', async (name) => {
+    const user = setup();
+    // Tab, not focus(): only a keyboard focus counts.
+    while (document.activeElement !== screen.getByRole('button', { name })) await user.tab();
+    await user.keyboard('{Enter}');
+    expect(composer()).toHaveFocus();
+    expect(composer()).toHaveValue('');
+  });
+
+  it('goes there after a choice from the menu by keyboard', async () => {
+    const user = setup();
+    const menu = screen.getByTitle('Auto-confirm multiple tools');
+    while (document.activeElement !== menu) await user.tab();
+    await user.keyboard('{Enter}');
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(composer()).toHaveFocus());
+  });
+  it('goes there when the mouse opened the menu and the keyboard chose', async () => {
+    const user = setup();
+    await user.click(screen.getByTitle('Auto-confirm multiple tools'));
+    await user.keyboard('{ArrowDown}{Enter}');
+    await waitFor(() => expect(composer()).toHaveFocus());
+  });
+
+  it('still sends the answer in an engine that has no :focus-visible', async () => {
+    const real = Element.prototype.querySelector;
+    const spy = jest.spyOn(Element.prototype, 'querySelector').mockImplementation(function (
+      this: Element,
+      selector: string
+    ) {
+      if (selector.includes(':focus-visible')) throw new SyntaxError(`'${selector}' is not valid`);
+      return real.call(this, selector);
+    });
+    try {
+      const pendingTool$ = observable<PendingTool | null>(makePendingTool());
+      const onConfirm = jest.fn().mockResolvedValue(undefined);
+      render(
+        <main data-conversation-pane>
+          <InlineToolConfirmation
+            pendingTool$={pendingTool$}
+            onConfirm={onConfirm}
+            onEdit={jest.fn()}
+            onSkip={jest.fn().mockResolvedValue(undefined)}
+            onAuto={jest.fn().mockResolvedValue(undefined)}
+          />
+          <textarea data-chat-composer aria-label="Chat message" />
+        </main>
+      );
+      const user = userEvent.setup();
+      while (document.activeElement !== screen.getByRole('button', { name: 'Execute' })) {
+        await user.tab();
+      }
+      await user.keyboard('{Enter}');
+      await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
+      expect(composer()).toHaveFocus();
+    } finally {
+      spy.mockRestore();
     }
   });
 });

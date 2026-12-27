@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { FilePreview } from '../workspace/FilePreview';
 import type { FileType } from '@/types/workspace';
 
@@ -185,6 +185,92 @@ describe('FilePreview', () => {
     );
   });
 
+  it('loads the start of a long file, then more on "Show more"', async () => {
+    mockPreviewFile.mockResolvedValue({
+      type: 'text',
+      content: 'x = 1',
+      truncated: true,
+      total_size: 2 * 1024 * 1024,
+    });
+
+    render(<FilePreview file={textFile} conversationId={conversationId} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Show more' }));
+    await waitFor(() => expect(mockPreviewFile).toHaveBeenCalledTimes(2));
+    expect(mockPreviewFile.mock.calls.map((call) => call[4])).toEqual([256 * 1024, 1024 * 1024]);
+  });
+
+  it('keeps the text view of a table while "Show more" loads', async () => {
+    const csv = { ...textFile, name: 'budget.csv', path: 'budget.csv', mime_type: 'text/csv' };
+    mockPreviewFile.mockResolvedValueOnce({ type: 'text', content: 'a,b\n1,2\n', truncated: true });
+    let answer!: (preview: unknown) => void;
+    mockPreviewFile.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    render(<FilePreview file={csv} conversationId={conversationId} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Show as text' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
+    expect(screen.getByTestId('loader')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Show as table' })).toBeInTheDocument();
+
+    await act(async () => answer({ type: 'text', content: 'a,b\n1,2\n3,4\n' }));
+    expect(screen.getByTestId('code-display')).toHaveTextContent('3,4');
+    expect(screen.getByRole('button', { name: 'Show as table' })).toBeInTheDocument();
+    expect(screen.queryByTestId('loader')).not.toBeInTheDocument();
+  });
+
+  it('tries again when "Show more" is pressed after a failed load', async () => {
+    mockPreviewFile
+      .mockResolvedValueOnce({ type: 'text', content: 'start', truncated: true, total_size: 9e6 })
+      .mockRejectedValueOnce(new Error('Failed to fetch'))
+      .mockResolvedValueOnce({ type: 'text', content: 'all of it', truncated: false });
+    render(<FilePreview file={textFile} conversationId="conv-1" />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Show more' }));
+    await waitFor(() => expect(screen.queryByTestId('loader')).not.toBeInTheDocument());
+    expect(screen.getByText('start')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
+    expect(await screen.findByText('all of it')).toBeInTheDocument();
+    expect(mockPreviewFile).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps the view and the loaded length when gptme writes the open file again', async () => {
+    const csv = { ...textFile, name: 'log.csv', path: 'log.csv', mime_type: 'text/csv' };
+    mockPreviewFile.mockResolvedValue({ type: 'text', content: 'a,b\n1,2\n', truncated: true });
+    const { rerender } = render(<FilePreview file={csv} conversationId={conversationId} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Show as text' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
+    await waitFor(() => expect(screen.queryByTestId('loader')).not.toBeInTheDocument());
+
+    mockPreviewFile.mockResolvedValue({ type: 'text', content: 'a,b\n1,2\n3,4\n' });
+    // A coarse clock can leave `modified` as it was.
+    rerender(<FilePreview file={{ ...csv, size: csv.size + 4 }} conversationId={conversationId} />);
+    expect(screen.getByRole('button', { name: 'Show as table' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('code-display')).toHaveTextContent('3,4'));
+    expect(screen.getByRole('button', { name: 'Show as table' })).toBeInTheDocument();
+    expect(mockPreviewFile.mock.calls.map((call) => call[4])).toEqual([
+      256 * 1024,
+      1024 * 1024,
+      1024 * 1024,
+    ]);
+  });
+
+  it('offers "Show more" under a table cut short by the first part', async () => {
+    mockPreviewFile.mockResolvedValue({
+      type: 'text',
+      content: 'a,b\n1,2\n',
+      truncated: true,
+      total_size: 2 * 1024 * 1024,
+    });
+    const csv = { ...textFile, name: 'budget.csv', path: 'budget.csv', mime_type: 'text/csv' };
+
+    render(<FilePreview file={csv} conversationId={conversationId} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Show more' }));
+    await waitFor(() => expect(mockPreviewFile).toHaveBeenCalledTimes(2));
+    expect(mockPreviewFile.mock.calls[1][4]).toBe(1024 * 1024);
+  });
+
   it('shows no truncation notice for a complete file', async () => {
     mockPreviewFile.mockResolvedValue({ type: 'text', content: 'x = 1' });
 
@@ -221,10 +307,20 @@ describe('FilePreview', () => {
     render(<FilePreview file={binaryFile} conversationId={conversationId} />);
 
     await waitFor(() => {
-      expect(screen.getByText(/Binary file/)).toBeInTheDocument();
+      expect(screen.getByText(/can't be shown here/)).toBeInTheDocument();
     });
 
-    expect(screen.getByText(/download button/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Download' })).toBeInTheDocument();
+  });
+
+  it('plays a sound file', async () => {
+    mockPreviewFile.mockResolvedValue({ type: 'audio', content: 'blob:http://localhost/sound' });
+
+    render(<FilePreview file={binaryFile} conversationId={conversationId} />);
+
+    const player = await screen.findByLabelText(binaryFile.name);
+    expect(player.tagName).toBe('AUDIO');
+    expect(player).toHaveAttribute('src', 'blob:http://localhost/sound');
   });
 
   it('shows error message on preview failure', async () => {

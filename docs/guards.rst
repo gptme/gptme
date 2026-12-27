@@ -5,10 +5,15 @@ Command Guards
 
 ``gptme.guards`` judges a shell command before it runs, for gptme and for other
 agent harnesses. The rules catch common mistakes. They are **not a sandbox**:
-tmux or gh hidden behind ``bash -c``, ``eval`` or an alias is out of scope.
+a command hidden behind ``bash -c``, ``eval`` or an alias, or spelled differently
+to get around a rule, is out of scope. Some rules look inside ``bash -c '...'``
+anyway; the table says so where it matters.
 
 Rules
 -----
+
+The table says which commands a rule matches. Inside gptme a match only gives a
+warning, unless you set ``GPTME_GUARDRAILS=enforce`` (see `Inside gptme`_).
 
 .. list-table::
    :header-rows: 1
@@ -16,31 +21,52 @@ Rules
 
    * - Rule id
      - Denies
+   * - ``shell-denylist``
+     - Bulk git staging (``git add .``/``-A``, ``git commit -a``), destructive git
+       (``reset --hard``, ``clean -f``, force-push without ``--force-with-lease``,
+       ``filter-branch``), ``rm -rf`` of ``/`` or ``*``, ``chmod 777``,
+       ``pkill``/``killall``, and piping into ``bash``/``sh`` (or into
+       ``python``, ``perl``, ``ruby`` or ``node`` when the pipe would be the
+       program).
+   * - ``secret-path``
+     - Shell commands that read secret locations: ``~/.ssh``, ``~/.aws``,
+       ``~/.gnupg``, ``~/.kube``, ``~/.config/gh``, ``~/.config/gptme``,
+       ``/etc/shadow`` and similar, plus ``.env`` files, ``config.local.toml``,
+       ``.pem``/``.key``-style files and globs that expand to them, also inside
+       ``bash -c '...'``. A recursive search is denied only if it would print a
+       value from such a file.
+   * - ``credential-output``
+     - Commands that print credentials: shell xtrace (``bash -x``, ``set -x``),
+       environment dumps (``env``, ``printenv``, bare ``set``/``export -p``) and
+       ``echo``/``printf`` of variables named like KEY, TOKEN, SECRET or PASSWORD.
+       Literal ``printenv NAME`` of a non-secret name is allowed.
    * - ``tmux-kill-server``
      - ``tmux kill-server`` without ``-L``/``-S`` (or with one that still reaches
        your server), and ``pkill``/``killall`` of tmux. ``TMUX_TMPDIR`` does not
        help, because ``$TMUX`` takes precedence over it.
-   * - ``shell-denylist``, ``credential-output``
-     - Destructive commands, and commands that print tokens or the environment.
-   * - ``secret-path``
-     - Reads of keys, ``.env`` files, ``config.local.toml`` and credential
-       directories, also inside ``bash -c '...'``. A recursive search is denied
-       only if it would print a value from such a file.
    * - ``verify-pipe``
      - ``pytest | tail -1 && git commit``: the pipe hides a failed check from the
        ``git commit``, ``git push`` or ``gh pr create``/``merge`` after it. Run
-       the check on its own, or start with ``set -o pipefail;``.
+       the check on its own, or start with ``set -o pipefail;``. With the opt-in
+       ``--rewrite`` flag and Bash/Monitor matcher described below, Claude Code
+       gets a corrected command where one can be built; otherwise it is denied.
+       In shell syntax the rule cannot read (``if``, ``( ... )``, ``$(...)``), it
+       only refuses when it finds a known check such as ``pytest`` or ``npm test``
+       before a pipe and a later publication. Other unsupported commands are
+       allowed; this heuristic does not understand arbitrary shell programs.
    * - ``gh-body-quoting``
      - ``gh`` commands whose text the shell would expand, and ``gh`` commands
        using redirections, substitutions or wrappers. Use single quotes or
        ``--body-file``.
+       Commands whose ``gh`` calls all only read are allowed in any syntax.
 
 Inside gptme
 ------------
 
 These rules are part of the :ref:`guardrail hook <guardrails-hook>`, so
 ``GPTME_GUARDRAILS`` selects ``shadow`` (default, warn only), ``enforce`` or
-``off``.
+``off``. Every rule above is part of ``gptme.guards``, so other harnesses get
+the same rules gptme does.
 
 Other harnesses
 ---------------
@@ -53,9 +79,27 @@ Claude Code (``~/.claude/settings.json``):
 
 .. code-block:: json
 
-   {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
-     {"type": "command", "command": "gptme-util guard check --format claude"}
+   {"hooks": {"PreToolUse": [{"matcher": "Bash|Monitor", "hooks": [
+     {"type": "command", "command": "gptme-util guard check --format claude --rewrite"}
    ]}]}}
+
+``--rewrite`` answers a masked check (``verify-pipe``) with a corrected command
+instead of a denial. Enable it only when Claude Code runs commands in Bash
+without an inherited ``lastpipe`` setting. Other shells (including zsh) can run
+pipeline stages in the parent shell; the correction's subshell would lose their
+state. Leave ``--rewrite`` off for those shells. The hook cannot detect the
+caller's shell or inherited options from its input.
+
+Use ``--rewrite`` only with ``Monitor`` in the matcher: with ``Bash``
+alone, Claude Code also sends the commands of its Monitor tool to the hook, but
+ignores a corrected command and runs the original.
+
+``--only RULE[,RULE]`` runs just the named rules, by the ids in the table above
+(a rule's registry name, ``tmux-server`` or ``gh-quoting``, also works) and any
+plugin's name. A hook that replaces an older, narrower one can keep that hook's
+scope this way. An unknown name exits 1 with a message instead of running no
+rules; a harness treats that as a hook error and runs the tool, so a wrapper
+can fall back to what it replaced.
 
 Codex (``~/.codex/hooks.json``; approve the hook with ``/hooks`` before it runs):
 

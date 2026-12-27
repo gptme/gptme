@@ -284,7 +284,7 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     isLoading: tasksLoading,
     error: tasksError,
     refetch: refetchTasks,
-  } = useTasksQuery();
+  } = useTasksQuery(currentSection === 'tasks');
   const { data: selectedTask } = useTaskQuery(selectedTaskId || null);
   const createTaskMutation = useCreateTaskMutation();
 
@@ -748,7 +748,13 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
 
     if (currentSection === 'tasks') {
       if (selectedTask) {
-        return <TaskDetails task={selectedTask} />;
+        // The list is kept up to date; the details are loaded once, because they ask git and GitHub
+        const listed = tasks.find((task) => task.id === selectedTask.id);
+        return (
+          <TaskDetails
+            task={{ ...selectedTask, activity: listed ? listed.activity : selectedTask.activity }}
+          />
+        );
       }
       if (selectedTaskId) {
         return (
@@ -760,7 +766,17 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
           </div>
         );
       }
-      return <GptodoTasksView />;
+      const tasksOutOfSight = isMobile || !leftVisible;
+      const showTasks = () => {
+        leftSidebarVisible$.set(true);
+        leftPanelRef.current?.expand(); // on a desktop the list is a panel
+      };
+      return (
+        <GptodoTasksView
+          onCreateTask={() => setShowCreateTaskDialog(true)}
+          onShowTasks={tasksOutOfSight && (tasks.length > 0 || tasksError) ? showTasks : undefined}
+        />
+      );
     }
 
     // Chat section — split view
@@ -1097,6 +1113,23 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
           </main>
         </ResizablePanel>
 
+        {/* Fixed navigation icons for chat - only visible when a conversation is selected.
+            Before the panel, so that Tab leads from a button into the panel it opened;
+            `order-1` still shows them at the right edge. */}
+        <Memo>
+          {() => {
+            const conversation = conversation$.get();
+            return currentSection === 'chat' && conversation ? (
+              <div className="order-1 w-12 flex-shrink-0">
+                <RightSidebar
+                  conversationId={conversation.id}
+                  serverId={serverParam || conversation.serverId}
+                />
+              </div>
+            ) : null;
+          }}
+        </Memo>
+
         {/* Conditional right sidebar for chat */}
         {currentSection === 'chat' && (
           <Memo>
@@ -1133,21 +1166,6 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
             }}
           </Memo>
         )}
-
-        {/* Fixed navigation icons for chat - only visible when a conversation is selected */}
-        <Memo>
-          {() => {
-            const conversation = conversation$.get();
-            return currentSection === 'chat' && conversation ? (
-              <div className="w-12 flex-shrink-0">
-                <RightSidebar
-                  conversationId={conversation.id}
-                  serverId={serverParam || conversation.serverId}
-                />
-              </div>
-            ) : null;
-          }}
-        </Memo>
       </ResizablePanelGroup>
 
       <TaskCreationDialog

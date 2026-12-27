@@ -157,10 +157,29 @@ def _is_own_server(provider: str) -> bool:
     except ValueError:
         return False
     try:
-        return ipaddress.ip_address(host).is_private
+        # Not is_private: that leaves out 100.64.0.0/10, which Tailscale uses.
+        return not ipaddress.ip_address(host).is_global
     except ValueError:
-        # Names from the local network: "localhost", "gpu-box", "gpu-box.local"
-        return bool(host) and ("." not in host or host.endswith(".local"))
+        # Names from the own network: "localhost", "gpu-box", "gpu-box.local"
+        return bool(host) and (
+            "." not in host or host.endswith((".local", ".lan", ".ts.net"))
+        )
+
+
+_ADVICE_ATTR = "_gptme_overflow_advice"
+_WINDOW_ADVICE = (
+    "This is too long for the model, even without the older messages. "
+    "gptme's own instructions take up to about 11000 tokens with the usual tools, so "
+    "give the model a context window of 32768 tokens or more. For llama.cpp, "
+    "start llama-server with -c 32768. If the window stays smaller, the model isn't "
+    "made for more: use another one. If your last message is very long, "
+    "save the text to a file and ask gptme to read it in parts."
+)
+
+
+def overflow_advice(error: BaseException) -> str | None:
+    """What helps against this error, for front ends that don't show the log."""
+    return getattr(error, _ADVICE_ATTR, None)
 
 
 def _still_too_long(error: Exception, model: str) -> Exception:
@@ -172,13 +191,8 @@ def _still_too_long(error: Exception, model: str) -> Exception:
     from ...llm import get_provider_from_model
 
     if _is_own_server(get_provider_from_model(model)):
-        logger.warning(
-            "This is too long for the model, even without the older messages. "
-            "gptme's own instructions take about 11000 tokens with the usual tools, so "
-            "give the model a context window of 32768 tokens or more. For llama.cpp, "
-            "start llama-server with -c 32768. If your last message is very long, "
-            "save the text to a file and ask gptme to read it in parts."
-        )
+        logger.warning(_WINDOW_ADVICE)
+        setattr(error, _ADVICE_ATTR, _WINDOW_ADVICE)
     return error
 
 

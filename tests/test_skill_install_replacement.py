@@ -130,7 +130,7 @@ def test_publication_failure_preserves_prior_state(
     real_replace = Path.replace
 
     def fail_save(self: installer.SkillManifest, path: Path) -> None:
-        path.write_text("partial manifest")
+        path.write_text("partial manifest", encoding="utf-8")
         raise OSError("injected manifest write failure")
 
     def fail_rename(self: Path, target: Path) -> Path:

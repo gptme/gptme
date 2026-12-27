@@ -216,6 +216,7 @@ def test_undo_lists_removed_messages_without_controls(tmp_path, capsys):
     manager = LogManager(log, logdir=tmp_path / "log", lock=False)
     capsys.readouterr()
     manager.undo(1)
-    out = capsys.readouterr().out
+    # rich's global console keeps the colours of whichever test created it
+    out = SAFE_CSI.sub("", capsys.readouterr().out)
     assert "assistant: a [/b] " in out  # not read as markup either
-    assert "\x1b" not in out and "\x07" not in out
+    assert not RAW_CONTROL.search(out)

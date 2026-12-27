@@ -1,4 +1,6 @@
 export type TaskStatus = 'pending' | 'active' | 'completed' | 'failed';
+// What the task's latest conversation is doing right now
+export type TaskActivity = 'working' | 'waiting' | 'answered' | 'unanswered';
 export type TargetType = 'stdout' | 'pr' | 'email' | 'tweet';
 
 export interface Task {
@@ -6,6 +8,7 @@ export interface Task {
   content: string;
   created_at: string;
   status: TaskStatus;
+  activity?: TaskActivity | null; // servers up to 0.40.2 don't send it
   target_type: TargetType;
   target_repo?: string;
   conversation_ids: string[];

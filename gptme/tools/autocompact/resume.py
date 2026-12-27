@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from ... import llm
 from ...credentials import get_credentials_dir
 from ...dirs import get_config_dir
+from ...guards.secret_path import GPTME_LOGIN_DIRS, GPTME_LOGIN_FILES
 from ...llm.models import get_default_model
 from ...logmanager import Log, prepare_messages
 from ...logmanager.manager import _merge_consecutive_messages
@@ -233,12 +234,9 @@ def _is_secret_bearing_path(path: Path) -> bool:
 
 
 # Secret holders inside gptme's config dir: provider keys, ``[env]`` keys,
-# subscription OAuth tokens and MCP OAuth tokens (``gptme.mcp.oauth.TOKEN_DIRNAME``,
-# not imported because that module needs the optional ``mcp`` extra).
-_CONFIG_SECRET_FILES = frozenset(
-    {"credentials.toml", "config.toml", "config.local.toml"}
-)
-_CONFIG_SECRET_DIRS = frozenset({"auth", "oauth", "mcp-oauth"})
+# subscription OAuth tokens and MCP OAuth tokens.
+_CONFIG_SECRET_FILES = frozenset(GPTME_LOGIN_FILES)
+_CONFIG_SECRET_DIRS = frozenset(GPTME_LOGIN_DIRS)
 
 
 def _is_config_secret_name(filename: str) -> bool:

@@ -85,8 +85,8 @@ export const trackToolTurn = (
           setOpen(false);
         }
       },
-      onInterrupted: () => {
-        callbacks.onInterrupted();
+      onInterrupted: (message) => {
+        callbacks.onInterrupted(message);
         setOpen(false);
       },
       onError: (error) => {

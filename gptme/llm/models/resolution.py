@@ -166,6 +166,30 @@ def _family_candidates(
     return collect(broader)
 
 
+def _find_subscription_properties(model_name: str) -> "_ModelDictMeta | None":
+    """Properties of an ``openai/`` model that only our ChatGPT list names.
+
+    Listing it for ``openai``, too, would move the bare name (``-m gpt-5.4``)
+    from the flat-rate login to the API, which bills per token.
+    """
+    subscription: Provider = "openai-subscription"
+    props = MODELS[subscription].get(model_name) or _find_base_model_properties(
+        subscription, model_name
+    )
+    # Without a price (Codex Spark) it is for the login only, and would count as free.
+    if not props or not props.get("price_input"):
+        return None
+    return {
+        **props,
+        # Retired for the ChatGPT login doesn't mean retired for the API.
+        "deprecated": False,
+        "pricing_type": "per_token",
+        "supports_responses_api": True,
+        "supports_parallel_tool_calls": True,
+        "supports_strict_tools": True,
+    }
+
+
 def _with_matching_tier(
     model_name: str, candidates: list[tuple[str, "_ModelDictMeta"]]
 ) -> list[tuple[str, "_ModelDictMeta"]]:
@@ -211,14 +235,26 @@ def get_default_model_summary() -> ModelMeta | None:
     return get_model(summary)
 
 
+def _is_free_openrouter_model(meta: ModelMeta) -> bool:
+    """Whether this is OpenRouter's free router or a ``:free`` model."""
+    if meta.provider != "openrouter":
+        return False
+    name = meta.model.split("@", 1)[0]  # drop the subprovider suffix
+    return name == "openrouter/free" or name.endswith(":free")
+
+
 def get_summary_model_for(model: str) -> str:
-    """Resolve the explicit summary override, provider recommendation, or main model."""
+    """Resolve the explicit summary override, provider recommendation, or main model.
+
+    A free main model is its own summary model: the provider's recommendation
+    costs money, which the user chose to avoid.
+    """
     from ...config import get_config
 
     if override := get_config().user.models.summary:
         return override
     current = get_model(model)
-    if current.provider == "unknown":
+    if current.provider == "unknown" or _is_free_openrouter_model(current):
         return model
     summary = get_summary_model(current.provider)
     return f"{current.provider}/{summary}" if summary else model
@@ -240,6 +276,16 @@ def log_warn_once(msg: str):
             return
         _logged_warnings.add(msg)
     logger.warning(msg)
+
+
+def log_debug_once(msg: str, *args: object):
+    """Like `log_warn_once`, but at debug level; dedups on the formatted message."""
+    key = "debug:" + (msg % args if args else msg)
+    with _logged_warnings_lock:
+        if key in _logged_warnings:
+            return
+        _logged_warnings.add(key)
+    logger.debug(msg, *args)
 
 
 def _get_custom_provider_config(provider_name: str):
@@ -348,6 +394,39 @@ def _find_closest_model_properties(
     return found[1]
 
 
+def _find_vendor_properties(model_name: str) -> "_ModelDictMeta | None":
+    """Properties of ``vendor/model`` from the vendor's own list.
+
+    For gateways that keep the vendors' names. Our short list for the gateway
+    would lend a neighbour's context and price instead (Sonnet 4.5 as Haiku 5.5).
+    A name the vendor's list lacks takes that list's closest model, as it does
+    with the vendor's own key.
+    """
+    vendor, _, name = model_name.split("@")[0].partition("/")
+    if vendor == "google" and name.startswith("gemini-"):  # not Gemma
+        vendor = "gemini"
+    provider = cast("Provider", vendor)
+    models = MODELS.get(provider)
+    if not name or not models:
+        return None
+    found = models.get(name) or _find_base_model_properties(provider, name)
+    if not found and provider == "openai":
+        found = _find_subscription_properties(name)
+    if not found:
+        closest = _find_closest_model(provider, name)
+        if not closest:
+            return None
+        borrowed, found = closest
+        log_warn_once(
+            f"Unknown model requesty/{model_name}: "
+            f"using metadata from {vendor}/{borrowed}"
+        )
+    props = cast("_ModelDictMeta", dict(found))
+    props.pop("context_budget", None)  # validated for the vendor's API only
+    props["default_tool_format"] = "tool"
+    return props
+
+
 # Providers that resell or proxy other vendors' models. A bare model name
 # resolves to these only when no vendor API lists it.
 _RESELLER_PROVIDERS = frozenset(
@@ -390,7 +469,10 @@ def _resolve_model(model: str) -> ModelMeta:
     if custom_provider:
         if custom_provider.default_model:
             return get_model(f"{model}/{custom_provider.default_model}")
-        raise ValueError(f"Custom provider '{model}' has no default_model configured")
+        raise ValueError(
+            f"Custom provider '{model}' has no default_model configured. "
+            f"Name a model, e.g. gptme -m {model}/your-model-name"
+        )
 
     # Check if model starts with a custom provider prefix
     if "/" in model:
@@ -519,10 +601,20 @@ def _resolve_model(model: str) -> ModelMeta:
                         e,
                     )
 
+            if provider == "requesty" and (
+                vendor_props := _find_vendor_properties(lookup_model_name)
+            ):
+                return ModelMeta(provider, model_name, **vendor_props)
+
             # Unknown model, try to find base model properties (for variants with date suffixes)
             base_props = _find_base_model_properties(provider, lookup_model_name)
             if base_props:
                 return ModelMeta(provider, model_name, **base_props)
+
+            if provider == "openai" and (
+                subscription_props := _find_subscription_properties(lookup_model_name)
+            ):
+                return ModelMeta(provider, model_name, **subscription_props)
 
             # Try closest-match heuristic: find the most similar known model.
             # Name the borrowed id. openrouter, gptme and local used to stay
@@ -543,7 +635,7 @@ def _resolve_model(model: str) -> ModelMeta:
             # server serving fewer tokens than we assume truncates without gptme ever
             # compacting, so name it at debug level instead of warning every start.
             if provider == "local":
-                logger.debug(
+                log_debug_once(
                     "Unknown local model %s: assuming %d token context; "
                     'set [models."%s/%s"] context_budget to override',
                     model_name,

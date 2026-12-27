@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { observable } from '@legendapp/state';
 import { SettingsProvider } from '@/contexts/SettingsContext';
 import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
@@ -7,6 +7,7 @@ import { WelcomeView } from '../WelcomeView';
 import { setupWizard$ } from '@/stores/setupWizard';
 import { settingsModal$ } from '@/stores/settingsModal';
 import { setLocation } from '@/test-utils/location';
+import { useWorkspaceSelection } from '@/hooks/useWorkspaceSelection';
 
 const mockNavigate = jest.fn();
 const mockInvalidateQueries = jest.fn();
@@ -16,6 +17,8 @@ const mockRestartAutoConnect = jest.fn();
 const mockCreateConversation = jest.fn();
 const mockCreateVoiceConversation = jest.fn();
 const mockWaitForConversationCreation = jest.fn();
+const mockGetChatConfig = jest.fn();
+let mockChosenFolder = '';
 const mockSendFailure = jest.fn();
 const mockFilesUploaded = jest.fn();
 const mockFetch = jest.fn();
@@ -24,7 +27,7 @@ const mockIsTauriEnvironment = jest.fn(() => false);
 const mockInvokeTauri = jest.fn();
 const mockUseTauriServerStatus = jest.fn(() => ({
   isLoading: false,
-  managesLocalServer: false,
+  managesLocalServer: false as boolean | null,
   serverStatus: null as { port: number } | null,
 }));
 const isConnected$ = observable(true);
@@ -41,6 +44,7 @@ const lastConnectionResult$ = observable<null | {
   url: string;
   reason: 'network' | 'http_error' | 'parse_error' | 'timeout' | 'cors';
   message: string;
+  blocker?: 'insecure_content' | 'cross_origin';
 }>(null);
 let mockBaseUrl = 'http://localhost:5700';
 // Controls whether isLikelyChromeCorsPna() classifies the last probe URL as PNA.
@@ -85,6 +89,7 @@ jest.mock('@/contexts/ApiContext', () => {
         createConversationWithPlaceholder: mockCreateConversation,
         createConversation: mockCreateVoiceConversation,
         waitForConversationCreation: mockWaitForConversationCreation,
+        getChatConfig: mockGetChatConfig,
         authHeader: null,
         lastConnectionResult$,
         compatibilityWarning$,
@@ -153,6 +158,12 @@ jest.mock('../ChatInput', () => ({
       <button onClick={() => void onStartVoice({ workspace: '/home/me/proj' })}>
         Voice in the project
       </button>
+      <button onClick={() => void onStartVoice({ workspace: mockChosenFolder })}>
+        Voice in the chosen folder
+      </button>
+      <button onClick={() => void onSend('hello', { workspace: mockChosenFolder })}>
+        Send in the chosen folder
+      </button>
       <button onClick={() => void onSend('text draft', {}).catch(mockSendFailure)}>
         Send text fixture
       </button>
@@ -199,6 +210,7 @@ describe('WelcomeView', () => {
     mockRestartAutoConnect.mockReset().mockResolvedValue(undefined);
     mockCreateConversation.mockReset();
     mockWaitForConversationCreation.mockReset().mockResolvedValue(undefined);
+    mockGetChatConfig.mockReset();
     mockSendFailure.mockReset();
     mockFilesUploaded.mockReset();
     mockNavigate.mockClear();
@@ -312,6 +324,74 @@ describe('WelcomeView', () => {
       fireEvent.click(screen.getByRole('button', { name: button }));
     });
     expect(mockCreateVoiceConversation.mock.calls[0][2].chat.workspace).toBe(workspace);
+  });
+
+  describe('the folder that filters the chat list', () => {
+    const resolved = '/home/me/Documents/bills';
+    // As the server answers: `chat.workspace` is shortened, the list has `workspace_path`.
+    const config = { chat: { workspace: '~/Documents/bills' }, workspace_path: resolved };
+
+    const start = async (folder: string, button = 'Send in the chosen folder') => {
+      mockChosenFolder = folder;
+      mockCreateConversation.mockResolvedValue('in-folder');
+      mockCreateVoiceConversation.mockReset().mockResolvedValue({});
+      const { result } = renderHook(() => useWorkspaceSelection());
+      act(() => result.current.setWorkspace(folder));
+      render(
+        <SettingsProvider>
+          <WelcomeView />
+        </SettingsProvider>
+      );
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: button }));
+      });
+      return result;
+    };
+
+    it.each([
+      ['typed with ~', '~/Documents/bills', 'Send in the chosen folder'],
+      ['chosen through a symlink', '/home/me/link', 'Send in the chosen folder'],
+      ['typed with ~, for a voice chat', '~/Documents/bills', 'Voice in the chosen folder'],
+    ])("becomes the server's path when it was %s", async (_, folder, button) => {
+      mockGetChatConfig.mockResolvedValue(config);
+      const selection = await start(folder, button);
+      expect(selection.current.workspace).toBe(resolved);
+    });
+
+    it('stays when another one was chosen before the server answered', async () => {
+      let answer!: (value: typeof config) => void;
+      mockGetChatConfig.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+      const selection = await start('~/Documents/bills');
+      act(() => selection.current.setWorkspace('/home/me/other'));
+      await act(async () => answer(config));
+      expect(selection.current.workspace).toBe('/home/me/other');
+    });
+
+    it('waits for the refreshed list, which still has the new chat under the typed path', async () => {
+      let refreshed!: () => void;
+      mockInvalidateQueries.mockReturnValueOnce(new Promise<void>((done) => (refreshed = done)));
+      mockGetChatConfig.mockResolvedValue(config);
+      const selection = await start('~/Documents/bills');
+      expect(selection.current.workspace).toBe('~/Documents/bills');
+      await act(async () => refreshed());
+      expect(selection.current.workspace).toBe(resolved);
+    });
+
+    it('stays @log, which gives every chat a folder of its own', async () => {
+      mockGetChatConfig.mockResolvedValue({
+        ...config,
+        workspace_path: '/logs/in-folder/workspace',
+      });
+      const selection = await start('@log');
+      expect(selection.current.workspace).toBe('@log');
+    });
+
+    it('stays when the server does not say its path', async () => {
+      mockGetChatConfig.mockRejectedValue(new Error('offline'));
+      const selection = await start('~/Documents/bills');
+      expect(selection.current.workspace).toBe('~/Documents/bills');
+      expect(mockInvalidateQueries).toHaveBeenCalled();
+    });
   });
 
   it('propagates attachment failure without navigating and forwards the upload handoff', async () => {
@@ -437,7 +517,7 @@ describe('WelcomeView', () => {
       screen.getByText(/Start a local gptme server or point the app at another server/i)
     ).toBeInTheDocument();
     // Brand-new users need the install step before the server command (#2479)
-    expect(screen.getByText("pipx install 'gptme[server]'")).toBeInTheDocument();
+    expect(screen.getByText("pipx install --force 'gptme[server]'")).toBeInTheDocument();
     expect(
       screen.getByText(/New to gptme\? Install it, then start a server:/i)
     ).toBeInTheDocument();
@@ -485,7 +565,7 @@ describe('WelcomeView', () => {
     expect(screen.getByRole('button', { name: /get started/i })).toBeInTheDocument();
     expect(screen.getByText(/The setup guide walks you through/i)).toBeInTheDocument();
     // Returning-user clutter is hidden for first-timers
-    expect(screen.queryByText("pipx install 'gptme[server]'")).not.toBeInTheDocument();
+    expect(screen.queryByText("pipx install --force 'gptme[server]'")).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /copy start command/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /server settings/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /use gptme\.ai/i })).not.toBeInTheDocument();
@@ -629,6 +709,75 @@ describe('WelcomeView', () => {
     expect(screen.getByRole('button', { name: /get started/i })).toBeInTheDocument();
   });
 
+  it('does not ask remote-only Tauri (mobile) users to start a local server', () => {
+    mockIsTauriEnvironment.mockReturnValue(true);
+    mockUseTauriServerStatus.mockReturnValue({
+      isLoading: false,
+      managesLocalServer: false,
+      serverStatus: null,
+    });
+    isConnected$.set(false);
+
+    render(
+      <SettingsProvider>
+        <WelcomeView />
+      </SettingsProvider>
+    );
+
+    expect(screen.getByText(/cannot run a gptme server itself/i)).toHaveTextContent(
+      'Use "Get started"'
+    );
+    expect(screen.getByRole('button', { name: 'Get started' })).toBeInTheDocument();
+    expect(screen.queryByText(/start a local gptme server/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/installing a local server/i)).not.toBeInTheDocument();
+  });
+
+  it('shows the mobile app no command to run when the local address is refused as CORS', () => {
+    mockIsTauriEnvironment.mockReturnValue(true);
+    mockUseTauriServerStatus.mockReturnValue({
+      isLoading: false,
+      managesLocalServer: false,
+      serverStatus: null,
+    });
+    isConnected$.set(false);
+    lastConnectionResult$.set({
+      ok: false,
+      url: 'http://127.0.0.1:5700/api/v2',
+      reason: 'cors',
+      message: 'CORS error',
+    });
+
+    render(
+      <SettingsProvider>
+        <WelcomeView />
+      </SettingsProvider>
+    );
+
+    expect(screen.getByText('No gptme server connected')).toBeInTheDocument();
+    expect(screen.getByText(/cannot run a gptme server itself/i)).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain('--cors-origin');
+  });
+
+  it('gives no server advice in the app until it knows whether it runs a server', () => {
+    mockIsTauriEnvironment.mockReturnValue(true);
+    mockUseTauriServerStatus.mockReturnValue({
+      isLoading: true,
+      managesLocalServer: null,
+      serverStatus: null,
+    });
+    isConnected$.set(false);
+
+    render(
+      <SettingsProvider>
+        <WelcomeView />
+      </SettingsProvider>
+    );
+
+    expect(screen.queryByText(/No gptme server connected/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/start a local gptme server/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/installing a local server/i)).not.toBeInTheDocument();
+  });
+
   it('shows docs link (but not install step) when a non-default server is disconnected', () => {
     mockBaseUrl = 'http://my-server.example.com:5700';
     isConnected$.set(false);
@@ -643,7 +792,7 @@ describe('WelcomeView', () => {
     expect(screen.getByText(/Cannot reach/i)).toBeInTheDocument();
     expect(screen.getByText(/Check the server URL and auth token/i)).toBeInTheDocument();
     // Install step is only for new users on the default local server
-    expect(screen.queryByText("pipx install 'gptme[server]'")).not.toBeInTheDocument();
+    expect(screen.queryByText("pipx install --force 'gptme[server]'")).not.toBeInTheDocument();
     expect(screen.queryByText(/New to gptme\?/i)).not.toBeInTheDocument();
     // Cloud CTA is local-server-only; a custom server user already chose their path
     expect(screen.queryByRole('button', { name: /use gptme\.ai/i })).not.toBeInTheDocument();
@@ -941,6 +1090,30 @@ describe('WelcomeView', () => {
     expect(screen.getByText(/gptme-server --cors-origin/i)).toBeInTheDocument();
   });
 
+  it('says a proxy may answer for a stopped server when something refused cross-origin', () => {
+    mockBaseUrl = 'https://gptme.example.com';
+    isConnected$.set(false);
+    lastConnectionResult$.set({
+      ok: false,
+      url: 'https://gptme.example.com/api/v2',
+      reason: 'cors',
+      blocker: 'cross_origin',
+      message:
+        'Something answers at https://gptme.example.com; if it is a proxy, check gptme-server.',
+    });
+
+    render(
+      <SettingsProvider>
+        <WelcomeView />
+      </SettingsProvider>
+    );
+
+    expect(screen.getByText(/if it is a proxy, check gptme-server/i)).toBeInTheDocument();
+    expect(screen.queryByText(/rejected cross-origin requests/i)).not.toBeInTheDocument();
+    // The command stays: it is the fix when gptme-server itself answered.
+    expect(screen.getByText(/gptme-server --cors-origin/i)).toBeInTheDocument();
+  });
+
   it('shows PNA guidance when Chrome Local Network Access blocks the connection', () => {
     mockIsLikelyChromeCorsPna.mockReturnValue(true);
     isConnected$.set(false);
@@ -1088,7 +1261,7 @@ describe('WelcomeView', () => {
       expect(screen.getByText(/The built-in server failed to start/i)).toBeInTheDocument();
       // CLI-oriented messages must not appear for desktop users
       expect(screen.queryByText(/The gptme server is not running/i)).not.toBeInTheDocument();
-      expect(screen.queryByText("pipx install 'gptme[server]'")).not.toBeInTheDocument();
+      expect(screen.queryByText("pipx install --force 'gptme[server]'")).not.toBeInTheDocument();
       expect(screen.queryByText(/gptme-server --cors-origin/i)).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /copy start command/i })).not.toBeInTheDocument();
     });

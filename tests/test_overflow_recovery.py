@@ -267,6 +267,44 @@ def test_server_recovers_before_output_and_anchors_retry(
         SessionManager.remove_session(session.id)
 
 
+def test_server_error_starts_with_what_helps(client, tmp_path, monkeypatch):
+    """The web UI doesn't show the log, and only the error's first line at the prompt."""
+    from gptme.server import session_step
+    from gptme.server.session_models import SessionManager
+
+    name = f"test-overflow-{uuid4().hex}"
+    response = client.put(
+        f"/api/v2/conversations/{name}",
+        json={
+            "prompt": "System prompt",
+            "config": {"chat": {"workspace": str(tmp_path)}},
+        },
+    )
+    session = SessionManager.get_session(response.get_json()["session_id"])
+    assert session is not None
+    manager = LogManager.load(name, lock=False)
+    manager.append(Message("user", "A very long text"))
+    manager.write()
+
+    def complete(*args, **kwargs):
+        raise overflow()
+
+    monkeypatch.setattr(session_step, "_chat_complete", complete)
+    monkeypatch.setattr(session_step, "trigger_hook", lambda *a, **kw: [])
+    session.generating = True
+    try:
+        session_step.step(name, session, "local/llama3.1:8b", tmp_path, stream=False)
+        saved = LogManager.load(name, lock=False).log.messages[-1]
+        assert saved.role == "system"
+        first, *rest = saved.content.splitlines()
+        assert first.startswith("Error: This is too long for the model")
+        assert "context window of 32768" in first
+        assert "maximum context length exceeded" in rest
+        assert session.last_error == saved.content.removeprefix("Error: ")
+    finally:
+        SessionManager.remove_session(session.id)
+
+
 @pytest.mark.parametrize("format", ["markdown", "xml", "tool"])
 @pytest.mark.parametrize("protected", ["head", "pinned-result", "latest"])
 def test_drop_oldest_preserves_tool_groups_and_reasoning(
@@ -849,6 +887,8 @@ def test_window_smaller_than_the_instructions_says_what_helps(
         ("http://192.168.1.20:8080/v1", True),
         ("http://gpu-box:8080/v1", True),
         ("http://gpu-box.local:8080/v1", True),
+        ("http://100.101.102.103:8080/v1", True),
+        ("http://gpu-box.tail1234.ts.net:8080/v1", True),
         ("https://llm.example.com/v1", False),
         ("https://8.8.8.8/v1", False),
         ("not a url", False),
@@ -860,7 +900,7 @@ def test_window_hint_only_for_custom_providers_on_the_own_network(
     """Whoever uses a hosted gateway can't change its context window."""
     from gptme.config import get_config
     from gptme.config.models import ProviderConfig
-    from gptme.tools.autocompact.recovery import _still_too_long
+    from gptme.tools.autocompact.recovery import _still_too_long, overflow_advice
 
     provider = ProviderConfig(name="mygateway", base_url=base_url)
     monkeypatch.setattr(get_config().user, "providers", [provider])
@@ -868,6 +908,7 @@ def test_window_hint_only_for_custom_providers_on_the_own_network(
     with caplog.at_level("WARNING", logger="gptme.tools.autocompact.recovery"):
         assert _still_too_long(error, "mygateway/my-model") is error
     assert ("context window of 32768" in caplog.text) == own
+    assert (overflow_advice(error) is not None) == own
 
 
 def test_many_context_rejections_are_bounded_to_eight_retries(

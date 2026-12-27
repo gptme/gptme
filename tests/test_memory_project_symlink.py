@@ -72,6 +72,22 @@ def test_save_does_not_follow_a_link_out_of_the_project(tmp_path, name):
     assert outside.read_text() == ENTRY.format(n="note")
 
 
+def test_delete_does_not_follow_an_index_link_out_of_the_project(tmp_path):
+    ws = tmp_path / "ws"
+    (ws / "memory").mkdir(parents=True)
+    entry = ws / "memory" / "note.md"
+    entry.write_text(ENTRY.format(n="note"), encoding="utf-8")
+    outside = tmp_path / "outside.md"
+    outside.write_text("- [note](note.md)\n- kept\n", encoding="utf-8")
+    (ws / "memory" / "MEMORY.md").symlink_to("../../outside.md")
+    store = MemoryStore(_roots(ws, tmp_path))
+    with pytest.raises(ValueError, match="outside the project"):
+        store.delete(store.find_exact("note"))
+    assert entry.exists()
+    assert outside.read_text(encoding="utf-8") == "- [note](note.md)\n- kept\n"
+    assert not list(tmp_path.glob(".outside*"))
+
+
 def test_save_follows_an_index_link_inside_the_project(tmp_path):
     ws = tmp_path / "ws"
     (ws / "memory").mkdir(parents=True)

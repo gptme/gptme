@@ -60,6 +60,14 @@ def test_util_reports_unknown_tool_allowlist_as_error(bad_allowlist, args):
     assert "Traceback" not in result.output
 
 
+def test_util_reports_invalid_tool_allowlist_as_error(isolated_tools, monkeypatch):
+    monkeypatch.setenv("TOOL_ALLOWLIST", "-shell,save")
+    result = CliRunner().invoke(main, ["tools", "list"])
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert "Error: Invalid TOOL_ALLOWLIST '-shell,save'" in result.output
+
+
 def test_util_other_value_errors_still_propagate(isolated_tools, monkeypatch):
     """Only the allowlist error is converted; unrelated ValueErrors are not hidden."""
 

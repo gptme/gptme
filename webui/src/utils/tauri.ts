@@ -26,6 +26,9 @@ export const isTauriMacOS = () => {
   return /mac/i.test(platform) && !/iphone|ipad|ipod/i.test(platform);
 };
 
+export const isTauriAndroid = () =>
+  isTauriEnvironment() && typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent);
+
 // Invoke a Tauri IPC command. Tauri v2 exposes `invoke` on `window.__TAURI__.core`
 // when `withGlobalTauri` is true, and on `window.__TAURI_INTERNALS__` regardless.
 // Keeping this as a thin wrapper avoids adding `@tauri-apps/api` as a webui

@@ -76,9 +76,8 @@ describe('SidebarIcons', () => {
 
   it('renders navigation items', () => {
     renderSidebar();
-    expect(
-      screen.getByRole('button', { name: /toggle conversations sidebar/i })
-    ).toBeInTheDocument();
+    // The name starts with the visible word, so asking for "Chat" by voice finds it.
+    expect(screen.getByRole('button', { name: 'Chat: show or hide the list' })).toBeInTheDocument();
     expect(screen.getByTestId('toggle-conversations-sidebar')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /agents/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /tasks/i })).toBeInTheDocument();

@@ -1,17 +1,20 @@
 """Tests for the save and append tools."""
 
 import os
+import tracemalloc
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from gptme.hooks import ConfirmationResult, HookType
 from gptme.message import Message
 from gptme.tools import save as save_tool
-from gptme.tools.base import ToolUse
+from gptme.tools.base import ToolUse, detect_newline
 from gptme.tools.save import (
     _get_preview_lang,
+    _inspect_line_endings,
     _read_text_safe,
     execute_append,
     execute_append_impl,
@@ -527,6 +530,62 @@ def test_preview_append_binary_file(tmp_path: Path):
     assert result == "appended text"
 
 
+def test_append_reads_only_the_end_of_a_large_file(tmp_path: Path):
+    """Appending a line to a large log must not load the whole log."""
+    path = tmp_path / "big.log"
+    line = b"2026-12-24 12:00:00 worker finished a job\n"
+    path.write_bytes(line * (20_000_000 // len(line)))
+    size = path.stat().st_size
+
+    tracemalloc.start()
+    try:
+        preview = preview_append("one more line\n", path)
+        list(execute_append_impl("one more line\n", path))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert peak < size / 4
+    assert preview is not None
+    text = line.decode().rstrip()
+    assert preview.splitlines()[-4:] == [f" {text}"] * 3 + ["+one more line"]
+    assert path.stat().st_size == size + len("one more line\n")
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"x" * 200_000,
+        "\u20ac".encode() * 60_000,
+        b"x" * 200_000 + b"\n",
+        b"first\n" + b"y" * 200_000 + b"\nlast",
+    ],
+)
+def test_preview_append_file_with_very_long_lines(tmp_path: Path, data: bytes):
+    path = tmp_path / "oneline.json"
+    path.write_bytes(data)
+    preview = preview_append("added\n", path)
+    assert preview is not None
+    assert preview.splitlines()[-1] == "+added"
+    assert "-" not in {line[0] for line in preview.splitlines()}
+
+
+@pytest.mark.parametrize("chunk", [1, 2, 3, 1024])
+@pytest.mark.parametrize(
+    "data",
+    [b"", b"a", b"a\n", b"a\r\nb\r\n", b"a\r\nb\nc\n", b"a\r\nb\n", b"\r", b"a\rb\r\n"],
+)
+def test_line_endings_are_counted_across_chunks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, data: bytes, chunk: int
+):
+    monkeypatch.setattr("gptme.tools.save._READ_CHUNK_BYTES", chunk)
+    path = tmp_path / "f"
+    path.write_bytes(data)
+    newline, ended = _inspect_line_endings(path)
+    assert newline == (detect_newline(data) if data else "")
+    assert ended == (not data or data.endswith(b"\n"))
+
+
 def test_save_overwrites_binary_file(tmp_path: Path):
     """Test that save can overwrite a binary file without crashing."""
     path = tmp_path / "binary.bin"
@@ -580,24 +639,25 @@ def test_append_refuses_unreadable_existing_file(
     """An inspection failure must not change existing bytes or run the post hook."""
     path = tmp_path / "unreadable.txt"
     path.write_bytes(original)
-    real_read_bytes = Path.read_bytes
+    real_open = Path.open
     events: list[HookType] = []
 
-    def fake_read_bytes(self: Path) -> bytes:
+    def fake_open(self: Path, *args: Any, **kwargs: Any) -> Any:
         if self == path:
             raise PermissionError("denied")
-        return real_read_bytes(self)
+        return real_open(self, *args, **kwargs)
 
     def record_hook(hook_type: HookType, **kwargs: object) -> Iterator[Message]:
         events.append(hook_type)
         yield from ()
 
-    monkeypatch.setattr(Path, "read_bytes", fake_read_bytes)
+    monkeypatch.setattr(Path, "open", fake_open)
     monkeypatch.setattr("gptme.hooks.trigger_hook", record_hook)
 
     messages = list(execute_append("more", [str(path)], None))
 
-    assert real_read_bytes(path) == original
+    with real_open(path, "rb") as f:
+        assert f.read() == original
     assert events == [HookType.FILE_SAVE_PRE]
     assert len(messages) == 1
     assert "cannot inspect" in messages[0].content

@@ -7,6 +7,7 @@ import MainLayout from '../MainLayout';
 import { serverRegistry$ } from '@/stores/servers';
 import {
   closeAllRightSidebarTabs,
+  leftSidebarVisible$,
   openRightSidebarTab,
   openToolBlockInPanel,
   rightSidebarActiveTab$,
@@ -70,12 +71,19 @@ jest.mock('@/hooks/useMultiServerConversations', () => ({
 }));
 
 const mockCreateTask = jest.fn();
+let mockTasks: { id: string }[] = [];
+let mockTasksError: Error | null = null;
 jest.mock('@/stores/tasks', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { observable } = require('@legendapp/state');
   return {
     selectedTask$: observable(null),
-    useTasksQuery: () => ({ data: [], isLoading: false, error: null, refetch: jest.fn() }),
+    useTasksQuery: () => ({
+      data: mockTasks,
+      isLoading: false,
+      error: mockTasksError,
+      refetch: jest.fn(),
+    }),
     useTaskQuery: () => ({ data: undefined }),
     useCreateTaskMutation: () => ({ mutateAsync: mockCreateTask }),
   };
@@ -96,6 +104,7 @@ jest.mock('@/utils/connectionConfig', () => ({
   shouldShowDemoContent: () => false,
 }));
 
+const mockExpandPanel = jest.fn();
 jest.mock('@/components/ui/resizable', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const React = require('react');
@@ -104,7 +113,7 @@ jest.mock('@/components/ui/resizable', () => {
     ResizablePanel: React.forwardRef(
       ({ children }: { children: React.ReactNode }, ref: React.Ref<unknown>) => {
         React.useImperativeHandle(ref, () => ({
-          expand: jest.fn(),
+          expand: mockExpandPanel,
           collapse: jest.fn(),
           resize: jest.fn(),
           isCollapsed: () => false,
@@ -196,11 +205,16 @@ jest.mock('@/components/SplitConversationView', () => ({ SplitConversationView: 
 jest.mock('@/components/TaskDetails', () => ({ TaskDetails: () => null }));
 let mockTasksOverviewFails = false;
 jest.mock('@/components/GptodoTasksView', () => ({
-  GptodoTasksView: () => {
+  GptodoTasksView: (props: { onCreateTask: () => void; onShowTasks?: () => void }) => {
     if (mockTasksOverviewFails) {
       throw new Error('Failed to fetch dynamically imported module');
     }
-    return <div data-testid="gptodo-overview" />;
+    return (
+      <div data-testid="gptodo-overview">
+        <button onClick={props.onCreateTask}>Create from page</button>
+        {props.onShowTasks && <button onClick={props.onShowTasks}>Show your tasks</button>}
+      </div>
+    );
   },
 }));
 jest.mock('@/components/AgentsView', () => ({ AgentsView: () => null }));
@@ -267,6 +281,8 @@ describe('MainLayout right sidebar owner threading', () => {
   let consoleError: jest.SpyInstance | undefined;
   // Here and not in the tests, so one that fails midway can't break the rest.
   afterEach(() => {
+    mockTasks = [];
+    mockTasksError = null;
     mockTasksOverviewFails = false;
     mockExternalViewFails = false;
     mockSettingsPanelFails = false;
@@ -327,6 +343,33 @@ describe('MainLayout right sidebar owner threading', () => {
     renderLayout('/tasks', '');
     expect(await screen.findByTestId('gptodo-overview')).toBeVisible();
     expect(screen.queryByText('No task selected')).not.toBeInTheDocument();
+  });
+
+  it('creates a task from the Tasks page itself', async () => {
+    renderLayout('/tasks', '');
+    fireEvent.click(await screen.findByRole('button', { name: 'Create from page' }));
+    expect(await screen.findByLabelText('Task draft')).toBeInTheDocument();
+    // There is no list to lead to yet
+    expect(screen.queryByRole('button', { name: 'Show your tasks' })).not.toBeInTheDocument();
+  });
+
+  it('opens a collapsed list of tasks from the Tasks page', async () => {
+    mockTasks = [{ id: 'task-1' }];
+    leftSidebarVisible$.set(false);
+    renderLayout('/tasks', '');
+    mockExpandPanel.mockClear();
+    fireEvent.click(await screen.findByRole('button', { name: 'Show your tasks' }));
+    expect(leftSidebarVisible$.get()).toBe(true);
+    expect(mockExpandPanel).toHaveBeenCalledTimes(1);
+    // On a desktop the list is now beside the page
+    expect(screen.queryByRole('button', { name: 'Show your tasks' })).not.toBeInTheDocument();
+  });
+
+  it('leads to the list when the tasks could not be loaded, where Retry is', async () => {
+    mockTasksError = new Error('offline');
+    leftSidebarVisible$.set(false);
+    renderLayout('/tasks', '');
+    expect(await screen.findByRole('button', { name: 'Show your tasks' })).toBeInTheDocument();
   });
 
   it('keeps a pane that fails to load from replacing the page', async () => {

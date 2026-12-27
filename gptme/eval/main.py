@@ -115,7 +115,7 @@ else:
 def in_docker() -> bool:
     """Check if currently running inside a Docker container."""
     try:
-        with open("/proc/1/cgroup") as f:
+        with open("/proc/1/cgroup", encoding="utf-8") as f:
             content = f.read()
             return "docker" in content or "containerd" in content
     except FileNotFoundError:
@@ -737,10 +737,9 @@ def main(
     if config.get_env("OPENAI_API_KEY"):
         default_models.extend(
             [
-                "openai/gpt-4o@tool",
-                "openai/gpt-4o@markdown",
-                "openai/gpt-4o@xml",
-                "openai/gpt-4o-mini@tool",
+                "openai/gpt-6-luna@tool",
+                "openai/gpt-6-luna@markdown",
+                "openai/gpt-6-luna@xml",
             ]
         )
     if config.get_env("ANTHROPIC_API_KEY"):
@@ -1004,7 +1003,7 @@ def _multiprocessing_logging() -> Generator[None, None, None]:
 
 def _read_case_results(cases_file: Path) -> Generator[CaseResult, None, None]:
     if cases_file.exists():
-        with open(cases_file, newline="") as csvfile:
+        with open(cases_file, encoding="utf-8", newline="") as csvfile:
             reader = csv.DictReader(csvfile)
             for row in reader:
                 yield CaseResult(
@@ -1015,7 +1014,7 @@ def _read_case_results(cases_file: Path) -> Generator[CaseResult, None, None]:
 
 
 def _write_case_results(cases_file: Path, results: list[CaseResult]):
-    with open(cases_file, "w", newline="") as csvfile:
+    with open(cases_file, "w", encoding="utf-8", newline="") as csvfile:
         fieldnames = ["Case", "Passed", "Duration"]
         writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
         writer.writeheader()
@@ -1030,7 +1029,8 @@ def _write_case_results(cases_file: Path, results: list[CaseResult]):
 
 def read_log_file(file_path: Path) -> str:
     if file_path.exists():
-        with open(file_path) as f:
+        # Logs written before the UTF-8 change hold locale-codec bytes.
+        with open(file_path, encoding="utf-8", errors="replace") as f:
             return f.read()
     return ""
 
@@ -1038,7 +1038,7 @@ def read_log_file(file_path: Path) -> str:
 def read_results_from_csv(filename: str) -> dict[ModelConfig, list[EvalResult]]:
     model_results: dict[ModelConfig, list[EvalResult]] = defaultdict(list)
     results_dir = Path(filename).parent
-    with open(filename, newline="") as csvfile:
+    with open(filename, encoding="utf-8", errors="replace", newline="") as csvfile:
         reader = csv.DictReader(csvfile)
         for row in reader:
             model_name = row["Model"]
@@ -1221,7 +1221,7 @@ def write_results(
 
     csv_filename = results_dir / "eval_results.csv"
 
-    with open(csv_filename, "w", newline="") as csvfile:
+    with open(csv_filename, "w", encoding="utf-8", newline="") as csvfile:
         fieldnames = [
             "Model",
             "Tool Format",
@@ -1272,7 +1272,7 @@ def write_results(
                 streams = ["gen_stdout", "gen_stderr", "run_stdout", "run_stderr"]
                 for stream in streams:
                     stream_file = test_dir / f"{stream}.txt"
-                    with open(stream_file, "w", newline="\n") as f:
+                    with open(stream_file, "w", encoding="utf-8", newline="\n") as f:
                         f.write(getattr(result, stream))
 
                 row = {
@@ -1309,7 +1309,7 @@ def write_results(
         if json_data is None:
             json_data = results_to_json(model_results, commit_hash=commit_hash)
         json_filename = results_dir / "eval_results.json"
-        with open(json_filename, "w") as f:
+        with open(json_filename, "w", encoding="utf-8") as f:
             json.dump(json_data, f, indent=2)
         print(f"\nJSON results saved to {json_filename.resolve()}", file=_status_file)
 

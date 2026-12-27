@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import shlex
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
 from ._credential_captured_stdin import hoisted_operands
-from ._credential_words import _glued_descriptors
+from ._credential_words import _glued_descriptors, _split_node
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -16,12 +15,10 @@ if TYPE_CHECKING:
 
 
 def _word(node: Node) -> str:
-    text = (node.text or b"").decode()
-    try:
-        split = shlex.split(text)
-    except ValueError:
-        return text
-    return split[0] if len(split) == 1 else text
+    split = _split_node(node)
+    if split is not None and len(split) == 1:
+        return split[0]
+    return (node.text or b"").decode()
 
 
 def _expands_to_path(word: str, operand: Node) -> bool:
@@ -52,7 +49,7 @@ def _expands_to_path(word: str, operand: Node) -> bool:
 def without_sudo_assignments(
     root: Node,
     source: bytes,
-    command_index: Callable[[str, list[str]], int | None],
+    command_index: Callable[[str, list[str], int], int | None],
 ) -> bytes:
     """``source`` without the ``VAR=value`` operands sudo takes before a command.
 
@@ -91,20 +88,22 @@ def without_sudo_assignments(
                 continue
             dropped = False
             while True:
-                # sudo resumes its options after each assignment.
-                skip = command_index("sudo", words[at:])
-                if skip is None or skip < 0:
+                # sudo resumes its options after each assignment. Scan the shared
+                # word list from `at` rather than copying its suffix each time.
+                index = command_index("sudo", words, at)
+                if index is None or index < 0:
                     break
                 # The words this scan consumed, without a trailing `--`.
-                consumed = words[at : at + skip - 1]
-                at += skip
+                skip = index - at
+                consumed = words[at : index - 1]
+                at = index
                 if at >= len(words):
                     break
                 if skip and words[at - 1] == "--":
                     # `--` ends sudo's options only when it is not itself an
                     # option's value: `sudo -p -- FOO=1 printenv` reads `--` as
                     # the prompt and then runs printenv.
-                    if command_index("sudo", consumed) == len(consumed):
+                    if command_index("sudo", consumed, 0) == len(consumed):
                         break
                 word = words[at]
                 if "=" not in word or word.startswith("/"):

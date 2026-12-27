@@ -41,17 +41,18 @@ from logging import getLogger
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from ..constants import DECLINED_CONTENT
 from ..hooks import (
     ConfirmAction,
     StopPropagation,
     current_conversation_id,
     get_confirmation,
 )
+from ..hooks.confirm import decline_messages
 from ..message import Message
 from ..util.context import md_codeblock
 from ..util.interrupt import (
     CliTermination,
+    UserInterrupt,
     clear_pending,
     interruptible_sleep,
     kill_processes,
@@ -474,7 +475,8 @@ def _snapshot_images(cwd: Path) -> dict[Path, tuple[int, int]]:
     except OSError:
         return snapshot
     for p in entries:
-        if p.is_file() and p.suffix.lower() in _IMAGE_EXTS:
+        # Suffix first: is_file() reads the disk for every entry of the folder.
+        if p.suffix.lower() in _IMAGE_EXTS and p.is_file():
             try:
                 st = p.stat()
                 snapshot[p] = (st.st_mtime_ns, st.st_size)
@@ -637,8 +639,26 @@ def _setup_venv_paths(env_only: bool = False) -> None:
         logger.info("Added user venv site-packages to sys.path: %s", sp_resolved)
 
 
+def _load_ipython() -> None:
+    """Import IPython, all of it or none.
+
+    Ctrl+C during the first call can stop the import halfway. The modules that
+    were done stay loaded, the next import then runs in another order and fails
+    on IPython's circular imports, for as long as gptme runs.
+    """
+    before = set(sys.modules)
+    try:
+        import IPython.core.interactiveshell  # noqa: F401
+    except BaseException:
+        for name in set(sys.modules) - before:
+            if name.partition(".")[0] == "IPython":
+                sys.modules.pop(name, None)
+        raise
+
+
 def _new_ipython():
     """Build a fresh in-process IPython shell with the registered functions."""
+    _load_ipython()
     from IPython.core.displayhook import DisplayHook
     from IPython.core.interactiveshell import InteractiveShell  # fmt: skip
 
@@ -1119,6 +1139,13 @@ def _execute_python_kernel(code: str) -> Generator[Message, None, None]:
     except KeyboardInterrupt:
         backend.interrupt()
         backend._drain_until_idle()
+        partial = backend.partial_output()
+        if output := _format_cell_output(partial.stdout, partial.stderr):
+            yield Message(
+                "system",
+                "Execution interrupted.\n\n" + strip_terminal_controls(output),
+                metadata={"tool_status": "failed"},
+            )
         raise
 
     # If the cell returned Message / list[Message] objects directly (via the
@@ -1201,8 +1228,7 @@ def execute_python(
         confirmation_tool_use = ToolUse(tool=owner, args=[], content=code)
     confirm_result = get_confirmation(tool_use=confirmation_tool_use)
     if confirm_result.action != ConfirmAction.CONFIRM:
-        # early return - use DECLINED_CONTENT so chat loop detects declined execution
-        yield Message("system", DECLINED_CONTENT)
+        yield from decline_messages(confirm_result)
         return
 
     from ..util.sound import get_tool_sound_for_tool, play_tool_start
@@ -1258,7 +1284,13 @@ def execute_python(
         # The kernel runs cells in the session workspace (see KernelBackend.execute).
         cwd = current_workspace()
         pre_images = _snapshot_images(cwd)
-        msgs = list(_execute_python_kernel(code))
+        msgs: list[Message] = []
+        try:
+            for msg in _execute_python_kernel(code):
+                msgs.append(msg)  # noqa: PERF402 - keep partial output
+        except KeyboardInterrupt:
+            yield from msgs
+            raise
         post_images = _snapshot_images(cwd)
         plot_artifacts = _make_plot_artifacts(pre_images, post_images)
         if plot_artifacts and msgs:
@@ -1302,6 +1334,15 @@ def execute_python(
         for error in (result.error_before_exec, result.error_in_exec):
             if isinstance(error, CliTermination):
                 raise error
+    # It catches the user's stop too. Pass that on, or the turn would go on with
+    # the stopped cell as an ordinary error.
+    stopped = result is not None and isinstance(result.error_in_exec, UserInterrupt)
+    if stopped:
+        if partial := strip_terminal_controls(
+            _format_cell_output(captured_stdout, captured_stderr)
+        ):
+            yield Message("system", f"Stopped before it finished.\n\n{partial}")
+        raise KeyboardInterrupt
     if timed_out_fired:
         # Strip here too: this branch returns before the shared strip below, and
         # a cell that printed fetched text can carry escape sequences.
@@ -1533,7 +1574,7 @@ def init() -> ToolSpec:
 Available functions:
 {get_functions()}"""
 
-    # Concise function list for tool format (stays within OpenAI's 1024-char limit, see #1697)
+    # Concise function list for tool format (names only, to keep the description short)
     if docker_mode:
         _appendix_concise = (
             "Fresh Docker container; self-contained standard Python only"
@@ -1566,7 +1607,7 @@ Available functions:
     # create a copy with the updated instructions:
     # - instructions: short base text (shared across formats)
     # - instructions_format: format-specific appendices (full signatures for markdown/xml,
-    #   concise names only for tool to stay within OpenAI's 1024-char limit)
+    #   names only for tool, to keep the description short)
     return dataclasses.replace(
         tool,
         instructions=_instructions(),

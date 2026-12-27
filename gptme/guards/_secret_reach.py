@@ -14,9 +14,11 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
+from typing import Any
 
-from ._credential_output import _SHELLS, _command_string, _unwrap
-from ._credential_words import _split_words, argument_word
+from ._credential_captured_stdin import hoisted_operands
+from ._credential_output import _SHELLS, _command_string, _last_command, _unwrap
+from ._credential_words import _hoisted_words, _split_words, argument_word
 
 _LIMIT = 256
 # Names a command's globs may list after the entry budget runs out. Every
@@ -55,25 +57,48 @@ _READERS = {
 @dataclass
 class _Budget:
     remaining: int = field(default_factory=lambda: _LIMIT)
-    # Set when a glob expansion spent the whole entry budget. It is only an
-    # approximation of "cut short" (the directory could have ended exactly at
-    # the cap), but the caller fails closed on it, which is the safe direction.
-    # Shallow recursive scans may exhaust the budget too; that is pre-existing
-    # behaviour and must stay distinguishable from an unresolved operand.
+    # Set only when a glob listing ran out of its listing budget and then the
+    # name budget. It is only an approximation of "cut short" (the directory
+    # could have ended exactly at the cap), but the caller fails closed on it,
+    # which is the safe direction. Exhausting the entry budget in a shallow
+    # recursive scan does not set this flag: that is pre-existing behaviour and
+    # must stay distinguishable from an unresolved operand.
     expansion_truncated: bool = False
     names_remaining: int = field(default_factory=lambda: _NAME_LIMIT)
+    # Glob listings get their own entry budget, separate from the entries a
+    # shallow scan may spend. Together with the name budget it bounds listing
+    # work as before, without letting a listing starve a scan.
+    listing_remaining: int = field(default_factory=lambda: _LIMIT)
+    # Directories fully listed through the name budget, so later globs over
+    # the same directory reuse the names instead of scanning it again.
+    name_cache: dict[str, list[str]] = field(default_factory=dict)
 
-    def entries(self, directory: str) -> Iterator[os.DirEntry[str]]:
+    @property
+    def listing_exhausted(self) -> bool:
+        return self.listing_remaining <= 0
+
+    def _exhausted(self, listing: bool) -> bool:
+        return self.listing_exhausted if listing else self.remaining <= 0
+
+    def entries(
+        self, directory: str, *, listing: bool = False
+    ) -> Iterator[os.DirEntry[str]]:
         try:
             with os.scandir(directory) as entries:
-                while self.remaining > 0:
+                while not self._exhausted(listing):
                     entry = next(entries, None)
                     if entry is None:
                         break
-                    self.remaining -= 1
+                    if listing:
+                        self.listing_remaining -= 1
+                    else:
+                        self.remaining -= 1
                     yield entry
         except OSError:
             return
+
+    def listings(self, directory: str) -> Iterator[os.DirEntry[str]]:
+        yield from self.entries(directory, listing=True)
 
 
 @dataclass
@@ -107,18 +132,25 @@ def _parse_grep(
     *,
     ripgrep: bool = False,
     node: object | None = None,
+    extra_args: list[object] | None = None,
     workspace: Path | None = None,
 ) -> _Grep:
     result = _Grep(ripgrep=ripgrep)
     operands: list[tuple[str, str]] = []
     raw_by_word: dict[str, list[str]] = {}
-    if node is not None:
-        for child in node.children_by_field_name("argument"):  # type: ignore[attr-defined]
-            raw = (child.text or b"").decode()
-            try:
-                raw_by_word.setdefault(argument_word(child), []).append(raw)
-            except (ValueError, IndexError):
-                continue
+    arg_nodes = (
+        list(node.children_by_field_name("argument"))  # type: ignore[attr-defined]
+        if node is not None
+        else []
+    )
+    if extra_args:
+        arg_nodes.extend(extra_args)
+    for child in arg_nodes:
+        raw = (child.text or b"").decode()
+        try:
+            raw_by_word.setdefault(argument_word(child), []).append(raw)
+        except (ValueError, IndexError):
+            continue
     # Keep each occurrence's quoting, including identical decoded arguments.
     raw_args = [
         (arg, raw_by_word[arg].pop(0) if raw_by_word.get(arg) else arg) for arg in args
@@ -545,19 +577,16 @@ def _expand_grep_patterns(grep: _Grep) -> list[str]:
     return extra_files
 
 
-def _stdin_redirect_raws(node: object) -> list[str]:
-    """Return raw stdin file-redirect destinations for a command node."""
-    parent = getattr(node, "parent", None)
-    if parent is None or parent.type != "redirected_statement":
-        return []
+def _stdin_redirect_raws(redirects: list[object]) -> list[str]:
+    """Return raw stdin file-redirect destinations for a command's redirects."""
     raws: list[str] = []
-    for child in parent.named_children:
-        if child.type != "file_redirect":
+    for child in redirects:
+        if getattr(child, "type", None) != "file_redirect":
             continue
         descriptor = None
         operator = ""
-        dest = child.child_by_field_name("destination")
-        for part in child.children:
+        dest = child.child_by_field_name("destination")  # type: ignore[attr-defined]
+        for part in child.children:  # type: ignore[attr-defined]
             text = (part.text or b"").decode()
             if part.type == "file_descriptor":
                 descriptor = text
@@ -685,7 +714,12 @@ def _bash_glob_pattern(pattern: str) -> str:
 def _expand(
     pattern: str, budget: _Budget, *, workspace: Path | None = None
 ) -> Iterator[str]:
-    """Expand pattern components, keeping the starting directory literal."""
+    """Expand pattern components, keeping the starting directory literal.
+
+    Listings spend a dedicated listing budget and then the name budget, not the
+    entry budget: resolving an operand's matches up front must not take the
+    entries its matched directories need to be scanned.
+    """
     paths = [os.sep if os.path.isabs(pattern) else str(workspace or ".")]
     for component in Path(pattern).parts:
         if component == os.sep:
@@ -695,13 +729,14 @@ def _expand(
         for parent in paths:
             if glob.has_magic(component):
                 first = len(next_paths)
-                for entry in budget.entries(parent):
+                for entry in budget.listings(parent):
                     if entry.name.startswith(".") and not component.startswith("."):
                         continue
                     if fnmatch.fnmatchcase(entry.name, component):
                         next_paths.append(entry.path)
-                if budget.remaining <= 0:
-                    # The listing may have stopped mid-directory. Finish it by
+                if budget.listing_exhausted:
+                    # The listing may have stopped mid-directory, or an earlier
+                    # glob spent the command's listing budget. Finish it by
                     # name: every match must still be checked, because a
                     # harmless-looking match (logs/x.log) can be a symlink to
                     # a secret. Only fail closed if the names cap runs out too.
@@ -722,25 +757,43 @@ def _matching_names(parent: str, component: str, budget: _Budget) -> list[str] |
     """Every entry of ``parent`` matching ``component``, listed by name only.
 
     Spends the command's name budget; returns None once it runs out, so the
-    caller cannot conclude that an unlisted entry does not match.
+    caller cannot conclude that an unlisted entry does not match. A fully
+    listed directory is cached so later globs do not scan it again.
     """
-    matches: list[str] = []
-    try:
-        with os.scandir(parent) as entries:
-            while budget.names_remaining > 0:
-                entry = next(entries, None)
-                if entry is None:
-                    return matches
-                budget.names_remaining -= 1
-                if entry.name.startswith(".") and not component.startswith("."):
-                    continue
-                if fnmatch.fnmatchcase(entry.name, component):
-                    matches.append(entry.path)
-    except OSError:
-        return matches
-    # Cap reached: like the entry budget, this may also fire when the
-    # directory ended exactly here, which fails closed (the safe direction).
-    return None
+    names = budget.name_cache.get(parent)
+    if names is None:
+        names = []
+        try:
+            listing = os.scandir(parent)
+        except OSError:
+            # The shell finds no matches under a parent it cannot open (a
+            # plain file, a dangling link, an unreadable directory).
+            return []
+        try:
+            with listing as entries:
+                while budget.names_remaining > 0:
+                    entry = next(entries, None)
+                    if entry is None:
+                        budget.name_cache[parent] = names
+                        break
+                    budget.names_remaining -= 1
+                    names.append(entry.name)
+                else:
+                    # Cap reached: like the entry budget, this may also fire
+                    # when the directory ended exactly here, which fails
+                    # closed (the safe direction).
+                    return None
+        except OSError:
+            # A read error mid-listing leaves an unknown tail: fail closed
+            # instead of treating the partially collected names as complete.
+            return None
+    skip_hidden = not component.startswith(".")
+    return [
+        os.path.join(parent, name)
+        for name in names
+        if not (skip_hidden and name.startswith("."))
+        and fnmatch.fnmatchcase(name, component)
+    ]
 
 
 def _shallow_files(
@@ -776,20 +829,28 @@ def _check_with_share(
     operand: str,
     budget: _Budget,
     operands_left: int,
+    cut_short: list[tuple[str, bool, str, int]] | None = None,
 ) -> str | None:
-    """Check one operand against a fair share of the shared directory budget.
+    """Check one path against a fair share of the shared directory budget.
 
     A single shallow scan used to be able to spend the whole budget, leaving
-    later operands unchecked: a glob-matched directory scanned first drained it
-    before a literal operand (which may hold a secret) was looked at. Giving
-    each remaining operand a share keeps no operand silently unchecked. The
+    later operands or glob matches unchecked: a glob-matched directory scanned
+    first drained it before a literal operand (or a later match, which may
+    hold a secret) was looked at. ``operands_left`` counts the remaining share
+    holders, so giving each one a share keeps none silently unchecked. The
     floor of one entry can overspend the nominal cap by at most the number of
-    remaining operands, which is bounded by the command length.
+    remaining shares, which is bounded by the command length and match budget.
+    If ``cut_short`` is given, a scan that used its whole share is recorded so
+    leftover entries can be handed back to it once every share is known.
     """
     share = max(1, budget.remaining // max(1, operands_left))
-    operand_budget = _Budget(remaining=share)
+    # A shallow scan never lists a glob, so the scan budget has no listing or
+    # name budget of its own: those command-level counters stay on the parent.
+    operand_budget = _Budget(remaining=share, listing_remaining=0, names_remaining=0)
     found = check(path, scanned=scanned, operand=operand, budget=operand_budget)
     budget.remaining -= share - operand_budget.remaining
+    if cut_short is not None and found is None and operand_budget.remaining <= 0:
+        cut_short.append((path, scanned, operand, share))
     return found
 
 
@@ -991,17 +1052,32 @@ def find_secret_reach(
     workspace: Path | None = None,
 ) -> str | None:
     """Find a literal reader's direct, glob or shallow recursive secret operand."""
-    from ._bash_parse import _parse_bash
+    from ._bash_parse import parse_readings
 
     def anchor(path: str) -> str:
         # Shell sessions can have a cwd distinct from the server process. Anchor
         # before filesystem discovery, without changing cwd or resolving symlinks.
         return os.path.join(workspace, path) if workspace is not None else path
 
-    pending = [_parse_bash(command.encode())]
+    # Each script brings its own redirect table: byte offsets start at 0 in every
+    # parsed tree, so a shared one would hand a command another script's redirects.
+    pending: list[tuple[Any, dict[tuple[int, int, str], list[object]]]] = [
+        (root, {}) for root in parse_readings(command.encode())
+    ]
     while pending:
-        node = pending.pop()
-        pending.extend(node.named_children)
+        node, redirected = pending.pop()
+        pending.extend((child, redirected) for child in node.named_children)
+        if node.type == "redirected_statement":
+            body = node.child_by_field_name("body")
+            redirect_nodes = [
+                c for c in node.named_children if c.type.endswith("_redirect")
+            ]
+            if body is not None and redirect_nodes:
+                target = _last_command(body)
+                redirected.setdefault(
+                    (target.start_byte, target.end_byte, target.type), []
+                ).extend(redirect_nodes)
+            continue
         if node.type != "command":
             continue
         # One budget per command. A shallow recursive scan in an unrelated
@@ -1010,11 +1086,15 @@ def find_secret_reach(
         # `cat docs/*.md` as an unresolved operand. Within a command the budget
         # stays shared so no operand can starve another.
         budget = _Budget()
-        raw_words = _split_words(node)
-        if raw_words is None:
+        hoisted = redirected.get((node.start_byte, node.end_byte, node.type), [])
+        extra_arg_nodes = hoisted_operands(hoisted)  # type: ignore[arg-type]
+        node_words = _split_words(node)
+        hoisted_words = _hoisted_words(hoisted)  # type: ignore[arg-type]
+        if node_words is None or hoisted_words is None:
             # Not `[]`: an unsplittable command would pass unchecked, and so
             # would any secret operand beside the word that defeated the split.
             return (node.text or b"").decode(errors="replace")
+        raw_words = [*node_words, *hoisted_words]
         words = _unwrap(raw_words)
         if not words:
             continue
@@ -1023,12 +1103,18 @@ def find_secret_reach(
             # `bash -c 'cat .env'`: the script is judged like the outer command.
             # Each nested script is shorter than its parent, so this ends.
             if script := _command_string(words[1:], wrapper=name):
-                pending.append(_parse_bash(script.encode()))
+                pending.extend((root, {}) for root in parse_readings(script.encode()))
             continue
         if name not in _READERS:
             continue
         grep = (
-            _parse_grep(words[1:], ripgrep=name == "rg", node=node, workspace=workspace)
+            _parse_grep(
+                words[1:],
+                ripgrep=name == "rg",
+                node=node,
+                extra_args=extra_arg_nodes,  # type: ignore[arg-type]
+                workspace=workspace,
+            )
             if name in {"grep", "egrep", "fgrep", "rg"}
             else None
         )
@@ -1061,7 +1147,7 @@ def find_secret_reach(
         # expansion. Glob them directly: reparsing would expand literal $/quotes
         # from variable values a second time, unlike the shell.
         patterns: dict[str, list[str]] = {word: [word] for word in extra_files}
-        for child in node.children_by_field_name("argument"):
+        for child in [*node.children_by_field_name("argument"), *extra_arg_nodes]:
             raw = (child.text or b"").decode()
             # Quoted metacharacters are literal filenames too. Include them so
             # the lexical scanner's glob/substitution skip cannot hide a read.
@@ -1074,7 +1160,8 @@ def find_secret_reach(
                 except (ValueError, IndexError):
                     pass
         stdin_operands: set[str] = set()
-        for raw in _stdin_redirect_raws(node):
+        own_redirects = [c for c in node.named_children if c.type.endswith("_redirect")]
+        for raw in _stdin_redirect_raws([*own_redirects, *hoisted]):
             try:
                 word = shlex.split(raw)[0]
             except (ValueError, IndexError):
@@ -1118,13 +1205,14 @@ def find_secret_reach(
         # Only globs and directories take a share. Count each occurrence once
         # (even repeated argv words) and reserve its share until it is processed.
         operands_left = sum(needs_share for _, needs_share in operands)
+        cut_short: list[tuple[str, bool, str, int]] = []
         for operand, needs_share in operands:
             if operand in patterns:
                 # Deduplicate: one raw word can be both the grep pattern and a
                 # file operand, and expanding it twice would burn the shared
-                # budget without adding candidates. Check each match as it is
-                # produced so a matched directory is descended before later
-                # expansions spend the budget that descent needs.
+                # budget without adding candidates. Listings no longer spend
+                # the entry budget, so an operand's matches can all be resolved
+                # before the entry budget is shared between them.
                 patterns_for_operand = list(dict.fromkeys(patterns[operand]))
                 # Only a glob that cannot be resolved is evidence of reach.
                 # Literal words land in `patterns` too (so quoting cannot hide
@@ -1134,24 +1222,50 @@ def find_secret_reach(
                     glob.has_magic(pattern) for pattern in patterns_for_operand
                 )
                 seen: set[str] = set()
+                matches: list[str] = []
                 for pattern in patterns_for_operand:
                     for path in _expand(pattern, budget, workspace=workspace):
-                        if path in seen:
-                            continue
-                        seen.add(path)
-                        found = _check_with_share(
-                            check_path,
-                            path,
-                            scanned=True,
-                            operand=operand,
-                            budget=budget,
-                            operands_left=operands_left,
-                        )
-                        if found is not None:
-                            return found
-                # A glob cut short by the budget is not evidence that the
-                # operand is harmless, and once the budget has been spent it
-                # cannot resolve a later glob either. Refuse rather than
+                        if path not in seen:
+                            seen.add(path)
+                            matches.append(path)
+                # Every directory match is its own share holder: the first
+                # large match must not spend the whole entry budget and leave
+                # later matches with only the one-entry floor. Plain files are
+                # still checked directly, but do not reserve a scan share.
+                # `operands_left` includes this operand's single share only
+                # when it takes one; its matches replace that share, so the
+                # other operands keep one each.
+                scan_flags = [
+                    recursive
+                    and os.path.isdir(path)
+                    and not any(
+                        fnmatch.fnmatchcase(Path(path).name, pattern)
+                        for pattern in (grep.exclude_dirs if grep else [])
+                    )
+                    for path in matches
+                ]
+                matches_left = sum(scan_flags)
+                for path, scans_path in zip(matches, scan_flags, strict=True):
+                    shares_left = (
+                        operands_left - (1 if needs_share else 0) + matches_left
+                    )
+                    found = _check_with_share(
+                        check_path,
+                        path,
+                        scanned=True,
+                        operand=operand,
+                        budget=budget,
+                        operands_left=shares_left,
+                        cut_short=cut_short,
+                    )
+                    if scans_path:
+                        matches_left -= 1
+                    if found is not None:
+                        return found
+                # A glob cut short by the listing/name budget is not evidence
+                # that the operand is harmless. The flag is monotonic and
+                # checked after every glob operand, so a later glob that also
+                # cannot be resolved is refused here too. Refuse rather than
                 # conclude "no reach", but only when the search could print a
                 # value: -l/-L/-q/-c cannot leak one, so a harmless search is
                 # never refused.
@@ -1169,8 +1283,30 @@ def find_secret_reach(
                     operand=operand,
                     budget=budget,
                     operands_left=operands_left,
+                    cut_short=cut_short,
                 )
                 if found is not None:
                     return found
             operands_left -= needs_share
+        # Shares later paths did not use go back to the scans they cut short.
+        # A retry can free more budget for another cut-short scan, so keep
+        # redistributing until every unfinished scan completes or no entries
+        # are left to give.
+        while cut_short and budget.remaining > 0:
+            unfinished: list[tuple[str, bool, str, int]] = []
+            for index, (path, scanned, operand, used) in enumerate(cut_short):
+                left = len(cut_short) - index
+                extra = max(1, budget.remaining // left)
+                retry = _Budget(
+                    remaining=used + extra, listing_remaining=0, names_remaining=0
+                )
+                found = check_path(path, scanned=scanned, operand=operand, budget=retry)
+                if found is not None:
+                    return found
+                budget.remaining -= max(0, extra - retry.remaining)
+                if retry.remaining <= 0:
+                    unfinished.append((path, scanned, operand, used + extra))
+                if budget.remaining <= 0:
+                    break
+            cut_short = unfinished
     return None

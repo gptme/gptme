@@ -155,6 +155,70 @@ def test_last_message_preview_empty_conversation(logs_dir):
     assert conv.last_message_preview is None
 
 
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        # `gptme -n` runs end on a bare tool call.
+        ('@complete(call_2830051709591742765): {"result":"four"}', "complete: four"),
+        ("@complete(call_1): {}", "complete"),
+        (
+            '@save(call_3332767284901225715): {"path": "fib.py", '
+            '"content": "def fib(n):\\n    return n"}',
+            "save: fib.py",
+        ),
+        # Text around the call stays; only the first line of an argument is shown.
+        (
+            'I will run it.\n@shell(call_9): {"command": "python fib.py\\nls"}\nDone.',
+            "I will run it. shell: python fib.py Done.",
+        ),
+        (
+            '@save(c1): {"path": "a.py", "content": "x"}\n'
+            '@shell(c2): {"command": "python a.py"}',
+            "save: a.py shell: python a.py",
+        ),
+        # An interrupted reply leaves the JSON unterminated.
+        (
+            'Starting.\n@save(call_5): {"path": "b.py", "content": "pri',
+            "Starting. save",
+        ),
+        # An example inside a fenced block is not a call; the text after it stays.
+        (
+            'Try:\n```\n@save(c1): {"path": "a.py"\n```\nWhy does it hang?',
+            'Try: ``` @save(c1): {"path": "a.py" ``` Why does it hang?',
+        ),
+        # A ~~~ fence is a fence too.
+        (
+            'Try:\n~~~\n@save(c1): {"path": "a.py"}\n~~~\nWhy does it hang?',
+            'Try: ~~~ @save(c1): {"path": "a.py"} ~~~ Why does it hang?',
+        ),
+        # Deeply nested JSON must not raise out of the listing.
+        (
+            "@save(c): " + '{"a":' * 100000 + "1" + "}" * 100000,
+            "save",
+        ),
+        # A number past the int-digit limit raises a plain ValueError, not a JSONDecodeError.
+        ('@save(c): {"n": ' + "1" * 5000 + "}", "save"),
+    ],
+)
+def test_last_message_preview_shortens_tool_calls(logs_dir, content, expected):
+    """A preview shows a short form of tool calls, not the raw call text."""
+    _make_conversation(
+        logs_dir,
+        "test-toolcall",
+        [
+            {"role": "user", "content": "go", "timestamp": "2025-01-01T00:00:00Z"},
+            {
+                "role": "assistant",
+                "content": content,
+                "timestamp": "2025-01-01T00:00:01Z",
+            },
+        ],
+    )
+    conv = next(iter(get_conversations()))
+    assert conv.last_message_role == "assistant"
+    assert conv.last_message_preview == expected
+
+
 def test_conversation_meta_defaults():
     """New fields should default to None for backwards compatibility."""
     meta = ConversationMeta(

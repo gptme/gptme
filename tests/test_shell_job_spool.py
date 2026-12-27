@@ -458,7 +458,7 @@ def test_receipt_published_after_direct_job_finalize(direct_job) -> None:
     assert receipt["stderr"]["committed_bytes"] > 0
     assert receipt["stderr"]["path"] == str(direct_job.stderr_log_path)
     assert receipt["stdout"]["path"] == str(direct_job.log_path)
-    assert "ERROR-BEGIN" in Path(receipt["stderr"]["path"]).read_text()
+    assert "ERROR-BEGIN" in Path(receipt["stderr"]["path"]).read_text(encoding="utf-8")
     # Reader progress keeps moving after publish; the final receipt must not
     # carry a snapshot of it that is stale the moment it is written.
     assert "cursor_bytes" not in receipt["stdout"]

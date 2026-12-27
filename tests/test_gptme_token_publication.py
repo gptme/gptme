@@ -75,7 +75,10 @@ def test_contents_are_private_before_publication(token_path: Path) -> None:
     def observe(source: str | Path, destination: str | Path) -> None:
         staged = Path(source)
         observed.append(stat.S_IMODE(staged.stat().st_mode))
-        assert json.loads(staged.read_text())["access_token"] == "synthetic"
+        assert (
+            json.loads(staged.read_text(encoding="utf-8"))["access_token"]
+            == "synthetic"
+        )
         assert not token_path.exists()
         return original_replace(source, destination)
 

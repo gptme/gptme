@@ -601,7 +601,7 @@ def test_save_browser_state_creates_file(tmp_path: Path, form_server: str):
     import os
 
     assert os.path.exists(state_path), f"State file not created at {state_path}"
-    with open(state_path) as f:
+    with open(state_path, encoding="utf-8") as f:
         state = json.load(f)
     # Playwright storage state always has "cookies" and "origins" keys
     assert "cookies" in state, (

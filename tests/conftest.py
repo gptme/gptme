@@ -406,6 +406,30 @@ def restore_root_log_handlers() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def letters_answer_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Don't wait in TUI dialogs for a letter to turn out to be a message.
+
+    ``test_tui_dialog_first_letter.py`` tests that wait. This doesn't import the
+    TUI for tests without one: a test that imports it itself and presses letters
+    in a dialog has to set the delay there.
+    """
+    if tui := sys.modules.get("gptme.tui.app"):
+        monkeypatch.setattr(tui.DialogScreen, "ANSWER_DELAY", 0)
+
+
+@pytest.fixture(autouse=True)
+def fresh_rich_console(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let each test create rich's global console itself.
+
+    ``rich.print`` keeps one console per process and decides about colours when
+    it is created. A test that printed first with colours on left them on for
+    every later test on the same xdist worker, so assertions on plain output
+    failed depending on run order.
+    """
+    monkeypatch.setattr("rich._console", None)
+
+
+@pytest.fixture(autouse=True)
 def clear_session_deadline_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep the host's session-deadline configuration out of every test.
 
@@ -888,6 +912,14 @@ def cleanup_subagents_after(isolate_worktree_base):
 
 
 @pytest.fixture(autouse=True)
+def no_leaked_current_log():
+    """Start without a current conversation: file writes are recorded for it."""
+    from gptme.logmanager.manager import _current_log_var
+
+    _current_log_var.set(None)
+
+
+@pytest.fixture(autouse=True)
 def cleanup_confirm_hooks():
     """Clear leaked interactive confirmation hooks before and after each test.
 
@@ -910,7 +942,9 @@ def temp_file():
     @contextmanager
     def _temp_file(content):
         # Create a temporary file with the given content
-        temporary_file = tempfile.NamedTemporaryFile(delete=False, mode="w+")
+        temporary_file = tempfile.NamedTemporaryFile(
+            encoding="utf-8", delete=False, mode="w+"
+        )
         try:
             temporary_file.write(content)
             temporary_file.flush()
@@ -1035,7 +1069,13 @@ def cleanup_tmux_sessions():
 
 
 @pytest.fixture
-def server_thread(monkeypatch):
+def server_state_home(tmp_path_factory, monkeypatch):
+    """Keep server-owned records (approvals, policies) out of the real state dir."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path_factory.mktemp("state")))
+
+
+@pytest.fixture
+def server_thread(monkeypatch, server_state_home):
     """Start a server in a thread for testing."""
     # Skip if flask not installed
     pytest.importorskip(
@@ -1123,7 +1163,7 @@ def server_error_records() -> Iterator[list[logging.LogRecord]]:
 
 
 @pytest.fixture
-def client(monkeypatch):
+def client(monkeypatch, server_state_home):
     pytest.importorskip("flask", reason="flask not installed; install -E server")
     from gptme.server.app import create_app  # fmt: skip
 
