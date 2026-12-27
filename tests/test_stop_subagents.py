@@ -160,6 +160,58 @@ def test_server_stop_stops_the_subagent(client, tmp_path):
 
 
 @pytest.mark.slow
+def test_stop_while_waiting_on_a_child_inside_a_python_cell(client, tmp_path):
+    """The child's own in-process cell holds the cwd lock the waiting cell needs back."""
+    from gptme.server.session_models import SessionManager
+
+    started = tmp_path / "started"
+    work = (
+        f"import pathlib, time\npathlib.Path({str(started)!r}).touch()\ntime.sleep(20)"
+    )
+    prompt = f"run\n\n```ipython\n{work}\n```"
+    cell = (
+        "from gptme.tools.subagent import subagent, subagent_wait\n"
+        f"subagent('w', {prompt!r}, model='mock/echo')\n"
+        "subagent_wait('w', timeout=30)"
+    )
+    url = f"/api/v2/conversations/test-stop-python-child-{time.time_ns()}"
+    response = client.put(
+        url,
+        json={
+            "prompt": "none",
+            "config": {"chat": {"model": "mock/echo"}},
+            "messages": [
+                {"role": "user", "content": "delegate it"},
+                {"role": "assistant", "content": f"```ipython\n{cell}\n```"},
+            ],
+        },
+    )
+    body = {"session_id": response.get_json()["session_id"]}
+    session = SessionManager.get_session(body["session_id"])
+    assert session is not None
+    tool_id = client.post(f"{url}/rerun", json=body).get_json()["tool_ids"][0]
+    child = None
+    try:
+        client.post(
+            f"{url}/tool/confirm",
+            json={**body, "tool_id": tool_id, "action": "confirm"},
+        )
+        assert _wait_for(started.exists), "the child's cell did not start"
+        child = _run("w")
+        assert client.post(f"{url}/interrupt", json=body).status_code == 200
+        assert child.thread is not None
+        assert _wait_for(lambda: not child.thread.is_alive(), 5), "child kept running"
+        assert _wait_for(lambda: not session._executing_tools, 5), "Stop hung"
+        assert child.status().status == "cancelled"
+    finally:
+        client.post(f"{url}/interrupt", json=body)
+        if child is not None:
+            api._cancel_run(child)
+        # No assert here: a failure in the try body must not be masked.
+        _wait_for(lambda: not session._executing_tools, 5)
+
+
+@pytest.mark.slow
 @pytest.mark.parametrize("how", ["stop", "cancel", "timeout"])
 @pytest.mark.parametrize("continued", [False, True, "through-finished-middle"])
 def test_a_nested_subagent_that_runs_python_is_stopped(
