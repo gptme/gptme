@@ -49,6 +49,7 @@ from ..util.win_pipe import (
     track_process_tree,
 )
 from ..util.workspace import get_workspace_cwd
+from .shell_job_marker import mark_ended, mark_running
 
 _is_windows = os.name == "nt"
 
@@ -1747,6 +1748,9 @@ def wake_server_for_completed_jobs(conversation_id: str | None) -> bool:
             delivered = False
         if not delivered:
             undelivered.extend(indexes)
+            continue
+        for i in indexes:
+            mark_ended(jobs[i].log_dir, jobs[i].id, owner=jobs[i])
     if undelivered:
         _requeue_completed_jobs([(jobs[i], notices[i]) for i in sorted(undelivered)])
     return len(undelivered) < len(jobs)
@@ -1844,6 +1848,18 @@ def _get_background_job(
         return _background_jobs.get(conversation_id, {}).get(job_id)
 
 
+def _mark_running(job: BackgroundJob) -> None:
+    # Only a server opens the conversation again later and can report the loss.
+    if job.server_session_id is None:
+        return
+    mark_running(job.log_dir, job.id, job.command, job.branch, owner=job)
+    with _job_lock:
+        registered = _background_jobs.get(job.conversation_id, {}).get(job.id) is job
+    if not registered:
+        # Reset ran between its registration and its file, so it could not take it.
+        mark_ended(job.log_dir, job.id, owner=job)
+
+
 def register_background_job(
     command: str,
     process: Any,
@@ -1887,6 +1903,7 @@ def register_background_job(
                 job = capture
         job.server_session_id = _current_server_session_id(conversation_id)
         _jobs_for(conversation_id)[job.id] = job
+    _mark_running(job)
     return job
 
 
@@ -2056,6 +2073,7 @@ def start_background_job(
             server_session_id=_current_server_session_id(conversation_id),
         )
         _jobs_for(conversation_id)[job_id] = job
+    _mark_running(job)
     if not _is_windows:
         from .shell_memory import Target, group_alive, kill_group, watch
 
@@ -2148,6 +2166,12 @@ def reset_background_jobs(
                 _conversation_spool_seeded.discard(conversation_id)
         for condition in conditions:
             condition.notify_all()
+        # When the process ends, the marks stay: the next one reports the jobs.
+        if not all_conversations:
+            # Under the lock: a new job may get the same ID right after.
+            for jobs in groups:
+                for job in jobs.values():
+                    mark_ended(job.log_dir, job.id, owner=job)
     for jobs in groups:
         for job in jobs.values():
             if job.is_running():
@@ -2201,7 +2225,10 @@ def background_job_completion_hook(
     with _job_lock:
         own_jobs = _take_completed_jobs_locked(conversation_id, branch=branch)
         messages = [_completion_message(job) for job in own_jobs]
-    yield from messages
+    for job, message in zip(own_jobs, messages):
+        yield message
+        # Only now: a result still in the queue is lost with the process too.
+        mark_ended(job.log_dir, job.id, owner=job)
 
 
 def _take_completed_jobs_locked(

@@ -385,6 +385,7 @@ def compound_consumer_reason(
     """Refuse if ``body`` would run ``statement``'s heredoc/here-string as code."""
     from ._credential_output import (
         _SHELLS,
+        _UNSPLITTABLE_REASON,
         _herestring_raw_reason,
         _shell_options,
         _unwrap,
@@ -397,17 +398,15 @@ def compound_consumer_reason(
         if body.type == "redirected_statement"
         else body
     )
-    body_words = (
-        _split_words(command, decode_ansi_c=True) if command is not None else []
-    )
+    body_words = _split_words(command) if command is not None else []
     if body_words is None:
         # Fail closed: a body that will not split cannot be told from a shell.
         body_words = ["bash"]
-    raw_words = [
-        *body_words,
-        *_hoisted_words(_command_redirects(body)),
-        *_hoisted_words(outer_redirects),
-    ]
+    own_hoisted = _hoisted_words(_command_redirects(body))
+    outer_hoisted = _hoisted_words(outer_redirects)
+    if own_hoisted is None or outer_hoisted is None:
+        return _UNSPLITTABLE_REASON
+    raw_words = [*body_words, *own_hoisted, *outer_hoisted]
     words = _unwrap(raw_words)
     reads_outer = consumes_outer_stdin(statement, body, outer_redirects)
     if (

@@ -106,12 +106,17 @@ class FakeGh:
         names: list[str],
         *,
         age_hours: float = 1.0,
+        commit_older_by_hours: float = 0.0,
+        published: bool = True,
         prerelease: bool = False,
         latest: str | None = "v0.40.1",
         manifest: dict | None = None,
     ) -> None:
         self.names = names
         self.age_hours = age_hours
+        # createdAt is the date of the tagged commit, which can be older
+        self.commit_older_by_hours = commit_older_by_hours
+        self.published = published
         self.prerelease = prerelease
         self.latest = latest
         self.manifest = MANIFEST_ALL if manifest is None else manifest
@@ -130,13 +135,20 @@ class FakeGh:
                 self.flaky[prefix] = left - 1
                 raise RuntimeError(f"gh {' '.join(args)}: {self.flaky_error}")
         if args[:2] == ("release", "view") and len(args) > 3 and args[2] == TAG:
-            created = datetime.now(timezone.utc) - timedelta(hours=self.age_hours)
+            now = datetime.now(timezone.utc)
+            published = now - timedelta(hours=self.age_hours)
+            created = published - timedelta(hours=self.commit_older_by_hours)
             return json.dumps(
                 {
                     "assets": [{"name": n} for n in self.names],
                     "isPrerelease": self.prerelease,
                     "isDraft": False,
                     "createdAt": created.isoformat().replace("+00:00", "Z"),
+                    "publishedAt": (
+                        published.isoformat().replace("+00:00", "Z")
+                        if self.published
+                        else ""
+                    ),
                 }
             )
         if args[:2] == ("release", "view"):
@@ -232,6 +244,27 @@ def test_after_three_hours_the_release_is_latest_without_the_mac_and_a_person_he
     assert gh.latest == TAG
     assert len(gh.issues) == 1
     assert TAG in gh.issues[0]
+
+
+def test_a_tag_on_an_old_commit_still_gets_the_whole_wait() -> None:
+    """createdAt is the tagged commit's date: here a day older than the release,
+    which was published 1 h ago. Counting from createdAt would give up at once."""
+    gh = FakeGh(without("aarch64"), age_hours=1.0, commit_older_by_hours=24.0)
+    sleeps: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        gh.names = FULL
+
+    assert rf.finish(TAG, gh=gh, checks_passed=True, sleep=sleep) == 0
+    assert sleeps and gh.latest == TAG
+    assert not gh.issues
+
+
+def test_without_a_publish_date_the_age_comes_from_createdat() -> None:
+    gh = FakeGh(without("aarch64"), age_hours=3.5, published=False)
+    # Asked directly: finish() also returns 1 with an issue if the date is unreadable.
+    assert rf.snapshot(TAG, gh).age == pytest.approx(3.5, abs=0.01)
 
 
 def test_red_lint_or_test_leaves_the_release_alone_and_says_so() -> None:

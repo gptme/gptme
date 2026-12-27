@@ -1994,8 +1994,9 @@ class TestSensitiveArgs:
         assert is_allowlisted(f"cat {path}")
 
     def test_gptme_config_local_sibling_still_allowlisted(self):
-        """Prefix boundary: config.local.toml.bak is not the secrets overlay."""
-        assert is_allowlisted("cat ~/.config/gptme/config.local.toml.bak")
+        """Prefix boundary: a longer name is another file, but a backup is not."""
+        assert is_allowlisted("cat ~/.config/gptme/config.local.toml-notes")
+        assert not is_allowlisted("cat ~/.config/gptme/config.local.toml.bak")
 
     def test_ls_ssh_dir_not_allowlisted(self):
         """`ls ~/.ssh` must require confirmation — reveals key file names."""
