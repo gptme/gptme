@@ -2587,6 +2587,8 @@ in the background, keep running; ask for <code class="docutils literal notransla
 reply that starts by itself because background work reported back is a turn too. An
 ACP sub-agent is marked as cancelled, but its external program may work on for a
 while. Declining a tool call stops no sub-agent.</p></li>
+<li><p>Ending a thread-mode sub-agent (Stop, <code class="docutils literal notranslate"><span class="pre">subagent_cancel</span></code> or <code class="docutils literal notranslate"><span class="pre">max_time</span></code>) also
+ends the sub-agents it started itself.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">timeout</span></code> (default 1800 s) — subprocess monitor kills the child process after
 this many seconds. Only applies in subprocess mode.</p></li>
 <li><p>The parent does not block waiting for subagents. Completion is delivered via the
