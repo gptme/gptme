@@ -17,6 +17,7 @@ from __future__ import annotations
 import codecs
 import logging
 import os
+import re
 import stat
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -427,15 +428,19 @@ def _identity_of(item: Path | _AdvertisedFile) -> tuple[Path, tuple[int, int] | 
     return item, None
 
 
+# The "<" of anything that reads as a closing tag: whitespace may sit inside it
+# and the tag may be self-closing, so match on its name alone.
+_WORKSPACE_FILES_CLOSER_RE = re.compile(r"<(?=\s*/\s*workspace-files)", re.IGNORECASE)
+
+
 def _wrap_file_payload(rel: str, content: str) -> str:
     """Wrap file contents so embedded fences cannot close the payload.
 
     File text is untrusted. A matching run of backticks in the file would
     terminate a fixed-length markdown fence and let the rest of the file sit
     at system-message authority. Choose a fence longer than any backtick run
-    in the contents, and neutralize the outer XML closer.
+    in the contents, and neutralize the outer XML closer in the path and contents.
     """
-    content = content.replace("</workspace-files>", "< /workspace-files>")
     longest = 0
     run = 0
     for ch in content:
@@ -446,7 +451,7 @@ def _wrap_file_payload(rel: str, content: str) -> str:
         else:
             run = 0
     fence = "`" * max(4, longest + 1)
-    return f"{fence}{rel}\n{content}\n{fence}"
+    return _WORKSPACE_FILES_CLOSER_RE.sub("< ", f"{fence}{rel}\n{content}\n{fence}")
 
 
 def _make_turn_pre_hook(scout_model: str, workspace: Path | None):
