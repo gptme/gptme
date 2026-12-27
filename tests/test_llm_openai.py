@@ -1447,6 +1447,15 @@ def test_make_responses_text_config_includes_schema_and_verbosity(monkeypatch):
     }
 
 
+@pytest.mark.parametrize("model_id", ["openai/gpt-6-sol", "openai/gpt-6.1-sol"])
+def test_make_responses_text_config_includes_verbosity_for_gpt6(monkeypatch, model_id):
+    monkeypatch.setattr(llm_openai, "OPENAI_VERBOSITY", "low")
+
+    config = _make_responses_text_config(None, get_model(model_id))
+
+    assert config == {"verbosity": "low"}
+
+
 def test_stream_forwards_output_schema_to_responses_path(monkeypatch):
     class OutputSchema(BaseModel):
         answer: str
@@ -4651,6 +4660,17 @@ class TestMaybeApplyVerbosity:
         _maybe_apply_verbosity(body, model)
         assert body["verbosity"] == "low"
 
+    @pytest.mark.parametrize(
+        "model_id",
+        ["openai/gpt-6-sol", "openai/gpt-6.1-sol", "openai/gpt-6-luna"],
+    )
+    def test_valid_level_applied_to_gpt6(self, monkeypatch, model_id):
+        monkeypatch.setattr(llm_openai, "OPENAI_VERBOSITY", "low")
+        body: dict = {}
+        model = get_model(model_id)
+        _maybe_apply_verbosity(body, model)
+        assert body["verbosity"] == "low"
+
     def test_invalid_level_ignored(self, monkeypatch, caplog):
         monkeypatch.setattr(llm_openai, "OPENAI_VERBOSITY", "verbose")
         monkeypatch.setattr(llm_openai, "_verbosity_warned", False)
@@ -7246,3 +7266,31 @@ class TestReasoningOutsideOutputCount:
             _record_usage(self._usage(13, 11, 158), "groq/some-model")
 
         assert "does not match sum of parts" not in caplog.text
+
+
+@pytest.mark.parametrize("model", ["qwen@q4_k_m", "@cf/meta/llama"])
+@pytest.mark.parametrize("kind", ["stream", "chat"])
+def test_model_id_with_at_sign_is_sent_whole(kind, model):
+    """``@`` is only an OpenRouter suffix; other providers use it in model ids."""
+    from unittest import mock
+
+    from gptme.llm import llm_openai as o
+    from gptme.message import Message
+
+    sent = {}
+
+    def create(**kw):
+        sent.update(kw)
+        raise SystemExit
+
+    client = mock.MagicMock()
+    client.base_url = "http://127.0.0.1:1/v1"
+    client.chat.completions.create = create
+    client.chat.completions.with_raw_response.create = create
+    client.with_options.return_value = client
+    patched = mock.patch.object(o, "get_client", return_value=client)
+    with patched, pytest.raises(SystemExit):
+        result = getattr(o, kind)([Message("user", "hi")], f"local/{model}", None)
+        if kind == "stream":
+            list(result)
+    assert sent["model"] == model

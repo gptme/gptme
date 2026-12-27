@@ -43,6 +43,7 @@ import {
 } from '@/stores/sidebar';
 import type { Message } from '@/types/conversation';
 
+import { ChatAnnouncer } from './ChatAnnouncer';
 import { InlineToolConfirmation } from './InlineToolConfirmation';
 import { InlineElicitation } from './InlineElicitation';
 import { MessageSearchBar } from './MessageSearchBar';
@@ -1883,6 +1884,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
           />
         </div>
       </div>
+      <ChatAnnouncer conversation$={conversation$} isActivePane={isActivePane} />
     </main>
   );
 };

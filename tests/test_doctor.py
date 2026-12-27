@@ -1138,7 +1138,7 @@ class TestCLI:
         assert "--fix cannot be used with --json" in result.output
         mock_diagnostics.assert_not_called()
 
-    @patch("gptme.config.set_config_value")
+    @patch("gptme.config.save_default_model")
     @patch(
         "gptme.llm.models.get_model",
         return_value=SimpleNamespace(model="gpt-5.6-sol"),
@@ -1158,7 +1158,7 @@ class TestCLI:
         mock_blocking_override,
         mock_setup,
         mock_get_model,
-        mock_set_config,
+        mock_save_model,
     ):
         mock_diagnostics.side_effect = [
             self._no_provider_diagnostics(),
@@ -1169,7 +1169,7 @@ class TestCLI:
 
         assert result.exit_code == 0
         mock_setup.assert_called_once_with(require_default_model=True)
-        mock_set_config.assert_called_once_with("models.default", "openai/gpt-5.6-sol")
+        mock_save_model.assert_called_once_with("openai/gpt-5.6-sol")
         assert mock_diagnostics.call_count == 2
         assert mock_print.call_count == 2
 
@@ -1234,7 +1234,7 @@ class TestCLI:
         mock_setup.assert_not_called()
         mock_diagnostics.assert_called_once_with(False)
 
-    @patch("gptme.config.set_config_value")
+    @patch("gptme.config.save_default_model")
     @patch("gptme.llm.models.get_recommended_model", return_value="gpt-6-astra")
     @patch("gptme.cli.doctor._validate_oauth_for_repair")
     @patch("gptme.cli.doctor._model_override_blocking_repair", return_value=None)
@@ -1254,7 +1254,7 @@ class TestCLI:
         mock_blocking_override,
         mock_oauth_validation,
         mock_recommended,
-        mock_set_config,
+        mock_save_model,
     ):
         broken = (
             [
@@ -1274,9 +1274,7 @@ class TestCLI:
         result = CliRunner().invoke(main, ["--fix"], input="y\n")
 
         assert result.exit_code == 0
-        mock_set_config.assert_called_once_with(
-            "models.default", "openai-subscription/gpt-6-astra"
-        )
+        mock_save_model.assert_called_once_with("openai-subscription/gpt-6-astra")
         assert mock_diagnostics.call_count == 2
 
     @patch("gptme.cli.setup.ask_for_api_key", side_effect=RuntimeError("login failed"))
@@ -2258,7 +2256,7 @@ class TestModelOverrideRepair:
         ):
             assert _model_override_blocking_repair() is None
 
-    def test_local_default_blocks_main_config_repair(self, tmp_path, monkeypatch):
+    def test_local_default_can_be_replaced(self, tmp_path, monkeypatch):
         config_path = tmp_path / "config.toml"
         config_path.write_text('[models]\ndefault = "openai/gpt-4o"\n')
         (tmp_path / "config.local.toml").write_text(
@@ -2277,7 +2275,7 @@ class TestModelOverrideRepair:
                 )
             ),
         ):
-            assert _model_override_blocking_repair() == "config.local.toml"
+            assert _model_override_blocking_repair() is None
 
     def test_runtime_default_does_not_block_main_config_repair(
         self, tmp_path, monkeypatch
