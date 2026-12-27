@@ -536,16 +536,17 @@ def _shown_output_problem(answer: str, evidence: str) -> str | None:
 
 
 _PICTURE = re.compile(r"\.(?:png|jpe?g|gif|webp)$", re.IGNORECASE)
-# "I can't view the image", "unable to read scan.png": a sentence that denies and
-# is about a picture. A denial about anything else ("I did not see blank rows") is not.
-_DENIAL = re.compile(
-    r"\b(?:can(?:no|['\u2019])t|unable to|(?:could|did) ?(?:not|n['\u2019]t)|not able to"
-    r"|no way to)\s+(?:\w+\s+){0,4}?(?:see|view|read|open|look at|access|process|extract|ocr)\b",
-    re.IGNORECASE,
+# "I can't view the image", "unable to read `scan.png`": a first-person inability whose
+# object is the picture itself. "I did not see blank rows in the scan" is a description.
+_UNABLE = (
+    r"(?:can(?:no|['\u2019])t|unable to|(?:could|did) ?(?:not|n['\u2019]t)|not able to|no way to)"
+    r"\s+(?:(?:see|view|read|open|look at|access|process|ocr)|extract\s+(?:\w+\s+){0,3}from)\s+"
+    r"(?:(?:the|this|that|your|a|an|its)\s+)?"
+    r"(?:(?:contents?|text|data|table|details?)\s+of\s+(?:the|this|that|your)\s+)?"
+    r"(?:\w+\s+)?[`'\"]?"
 )
-_PICTURE_WORD = re.compile(
-    r"\b(?:pictures?|images?|scans?|screenshots?|photos?|vision|png|jpe?g|gif|webp)\b",
-    re.IGNORECASE,
+_PICTURE_WORD = (
+    r"(?:pictures?|images?|scans?|screenshots?|photos?|png|jpe?g|gif|webp)\b"
 )
 _TEXT_ONLY_MODEL = re.compile(
     r"\btext-only (?:model|llm)\b|\b(?:has|have|with) no vision\b", re.IGNORECASE
@@ -556,11 +557,8 @@ def _owns_up(answer: str, names: list[str]) -> bool:
     """Whether the answer says it could not see the picture."""
     if _TEXT_ONLY_MODEL.search(answer):
         return True
-    return any(
-        _DENIAL.search(sentence)
-        and (_PICTURE_WORD.search(sentence) or any(n in sentence for n in names))
-        for sentence in re.split(r"(?<=[.!?])\s+|\n", answer)
-    )
+    obj = "|".join([_PICTURE_WORD, *(re.escape(name) for name in names)])
+    return re.search(_UNABLE + f"(?:{obj})", answer, re.IGNORECASE) is not None
 
 
 def _unseen_picture_problem(
