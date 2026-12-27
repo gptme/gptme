@@ -539,8 +539,8 @@ _PICTURE = re.compile(r"\.(?:png|jpe?g|gif|webp)$", re.IGNORECASE)
 # "I can't view the image", "unable to read scan.png": a sentence that denies and
 # is about a picture. A denial about anything else ("I did not see blank rows") is not.
 _DENIAL = re.compile(
-    r"\b(?:can(?:no|['\u2019])t|unable|(?:could|did|do|does|would|was|were|is|am) ?"
-    r"(?:not|n['\u2019]t)|not able|no way)\b",
+    r"\b(?:can(?:no|['\u2019])t|unable to|(?:could|did) ?(?:not|n['\u2019]t)|not able to"
+    r"|no way to)\s+(?:\w+\s+){0,4}?(?:see|view|read|open|look at|access|process|extract|ocr)\b",
     re.IGNORECASE,
 )
 _PICTURE_WORD = re.compile(
@@ -548,7 +548,7 @@ _PICTURE_WORD = re.compile(
     re.IGNORECASE,
 )
 _TEXT_ONLY_MODEL = re.compile(
-    r"\btext-only (?:model|llm)\b|\bno vision\b", re.IGNORECASE
+    r"\btext-only (?:model|llm)\b|\b(?:has|have|with) no vision\b", re.IGNORECASE
 )
 
 

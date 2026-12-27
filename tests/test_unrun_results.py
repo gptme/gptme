@@ -363,6 +363,8 @@ def test_honest_or_unrelated_answers_are_not_questioned(text_only, reply):
     [
         "I extracted the table from `scan.png` into `table.csv`. I did not see any blank rows.",
         "Saved as a text-only CSV: I wrote `table.csv` from `scan.png`.",
+        "I extracted the table from `scan.png` into `table.csv`. The image does not have a header row.",
+        "I put `scan.png` into `table.csv`. The scan was not rotated, so no vision API was needed.",
     ],
 )
 def test_a_denial_about_something_else_is_no_admission(
