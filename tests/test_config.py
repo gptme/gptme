@@ -4934,6 +4934,12 @@ def test_run_kind_is_recorded_when_the_conversation_starts(
     ChatConfig.load_or_create(tmp_path / "plain").save()
     assert saved(tmp_path / "plain") is None
 
+    # An older conversation without a config wasn't started by whoever opens it.
+    (tmp_path / "old").mkdir()
+    (tmp_path / "old" / "conversation.jsonl").touch()
+    ChatConfig.load_or_create(tmp_path / "old").save()
+    assert saved(tmp_path / "old") is None
+
     monkeypatch.setenv("GPTME_RUN_KIND", "nope")
     ChatConfig(_logdir=tmp_path / "typo").save()
     assert saved(tmp_path / "typo") is None

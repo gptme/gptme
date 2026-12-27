@@ -227,7 +227,7 @@ def _restore_unowned(
 RUN_KINDS = ("eval", "test", "work")
 
 
-def _declared_run_kind() -> str | None:
+def declared_run_kind() -> str | None:
     """The kind of run its starter declared in GPTME_RUN_KIND."""
     kind = os.environ.get("GPTME_RUN_KIND") or None
     if kind is not None and kind not in RUN_KINDS:
@@ -855,6 +855,19 @@ class ChatConfig:
                     "Could not clean workspace staging dir %s: %s", tmp, error
                 )
 
+    def _declare_run_kind(self) -> None:
+        """Take GPTME_RUN_KIND for a conversation that is only now starting.
+
+        One without a config can still be old: whoever opens it didn't start it.
+        """
+        if (
+            self.run_kind is None
+            and self._logdir is not None
+            and not (self._logdir / "config.toml").exists()
+            and not (self._logdir / "conversation.jsonl").exists()
+        ):
+            self.run_kind = declared_run_kind()
+
     def save(self) -> Self:
         """Save the chat config to the log directory.
 
@@ -885,8 +898,7 @@ class ChatConfig:
             raise ValueError("ChatConfig has no logdir set")
         self._logdir.mkdir(parents=True, exist_ok=True)
         chat_config_path = self._logdir / "config.toml"
-        if self.run_kind is None and not chat_config_path.exists():
-            self.run_kind = _declared_run_kind()
+        self._declare_run_kind()
 
         config_dict = self.to_dict()
         mcp_dict = config_dict.get("mcp")
@@ -1174,4 +1186,5 @@ class ChatConfig:
         if config.system_prompt == "":
             config = replace(config, system_prompt=None)
 
+        config._declare_run_kind()  # here too: some callers write the log before save()
         return config

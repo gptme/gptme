@@ -3990,6 +3990,7 @@ def test_v2_chat_config_saved_on_conversation_create(client: FlaskClient):
     assert config_path.is_file()
 
     config = ChatConfig.from_logdir(logfile.parent)
+    assert config.run_kind == "test"  # from GPTME_RUN_KIND
     print("old config", input_config.to_dict())
     print("-" * 80)
     print("new config", config.to_dict())

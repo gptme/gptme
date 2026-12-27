@@ -4,6 +4,7 @@ import uuid
 from abc import abstractmethod
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -204,9 +205,12 @@ class GPTMe(Agent):
             # don't exit on sys.exit()
             except (SystemExit, KeyboardInterrupt):
                 pass
-            # The chat only saves a config when it gets a name. After it, so
-            # that it still started as a new conversation.
-            ChatConfig.load_or_create(self.log_dir).save()
+            # After the chat, so that it still started as a new conversation.
+            try:
+                config = ChatConfig.load_or_create(self.log_dir)
+                replace(config, run_kind="eval").save()
+            except (OSError, ValueError) as e:
+                logger.warning("Could not record %s as an eval: %s", self.log_dir, e)
         print("--- Finished generation ---\n")
 
         return store.download()

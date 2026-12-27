@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 from weakref import WeakValueDictionary
 
 from ..config import ChatConfig, MCPServerConfig, get_config, get_project_config
+from ..config.chat import declared_run_kind
 from ..constants import INTERRUPT_CONTENT
 from ..dirs import get_logs_dir
 from ..hooks import HookType, register_hook
@@ -1144,6 +1145,7 @@ class GptmeAgent:
             chat_cfg = ChatConfig(
                 _logdir=logdir,
                 workspace=Path(cwd).resolve(),
+                run_kind=declared_run_kind(),  # the log already exists
             )
             try:
                 chat_cfg.save()
