@@ -537,19 +537,39 @@ def _json_objects(text: str) -> list[dict[str, str]]:
     return found
 
 
+def _outside_json(text: str) -> str:
+    """``text`` with every JSON object blanked out, so only printed text is left."""
+    decoder = json.JSONDecoder()
+    parts: list[str] = []
+    done = 0
+    at = text.find("{")
+    while at != -1:
+        try:
+            _, end = decoder.raw_decode(text, at)
+        except (ValueError, RecursionError):
+            end = at + 1
+        else:
+            parts += [text[done:at], " "]
+            done = end
+        at = text.find("{", end)
+    parts.append(text[done:])
+    return "".join(parts)
+
+
 # Values that nobody shortens or rounds.
 _EXACT = re.compile(r"-?\d+|true|false")
 
 
 def _exact_in_text(value: str, evidence: str) -> bool:
-    """Whether ``value`` appears as a whole token in the evidence text.
+    """Whether ``value`` appears as a whole token in the evidence outside any JSON.
 
     A tool may print a value as text (``side=55``) rather than inside a JSON object,
-    so an unseen number is not an invention when the output names it somewhere.
+    so an unseen number is not an invention when the output names it there. The JSON
+    objects are left out: a value found under another key is not that key's value.
     """
     # Case-insensitive: Python prints a JSON `true` as `True`.
     pattern = rf"(?<![\w.-]){re.escape(value)}(?![\w.])"
-    return re.search(pattern, evidence, re.IGNORECASE) is not None
+    return re.search(pattern, _outside_json(evidence), re.IGNORECASE) is not None
 
 
 def _unreturned_object(shown: str, evidence: str) -> dict[str, str] | None:

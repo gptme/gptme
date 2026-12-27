@@ -357,6 +357,8 @@ def board(front, side, back):
         ([board(50, 70, 100), board(0, 0, 100), board(50, 55, 85)], True),
         # Real values, put together wrongly.
         ([board(50, 70, 100), board(0, 70, 85)], True),
+        # A `side` that only exists under another key (`back: 100`).
+        ([board(0, 100, 85)], True),
         # Real boards in another order, some left out.
         ([board(0, 0, 85), board(50, 70, 100)], False),
         # A selection of fields.
