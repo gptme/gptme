@@ -78,6 +78,10 @@ _PROGRESS_MARK = re.compile(
     r"|[\]━╸╺] +\d{1,3}(?:\.\d)?%"  # `[=>  ] 41%`, rich
     r"|\A[#=O -]*\d{1,3}\.\d%\s*\Z"  # curl -#
     rf"|(?:{_CURL_TIME} +){{2}}{_CURL_TIME}"  # curl's three time columns
+    r"|\[(?:\d{1,4}:)?\d\d:\d\d, +[\d.?]{1,12}[^\]]{0,20}/"  # tqdm without a total
+    r"|\d% +[\d.]{1,12}[kMGT]?B/s +\d{1,4}:\d\d:\d\d"  # rsync
+    r"|\d bytes .{0,60}copied, \d"  # dd status=progress
+    r"|\btime=\S{1,20} bitrate= *\S{1,20} .{0,60}speed="  # ffmpeg
 )
 
 
