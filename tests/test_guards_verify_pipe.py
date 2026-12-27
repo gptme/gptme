@@ -95,7 +95,8 @@ def test_unbuffered_python_module_pytest_is_masked() -> None:
 
 
 def test_keyword_compound_publication_is_refused() -> None:
-    assert guard.evaluate("if true; then git push; fi | pytest") == UNSUPPORTED
+    command = "if true; then pytest; fi | tail; git push"
+    assert guard.evaluate(command) == UNSUPPORTED
 
 
 def test_backgrounded_pipefail_is_not_parent_state() -> None:
@@ -209,6 +210,8 @@ def test_pipefail_state_across_foreground_commands(
         "set +o pipefail && set -o pipefail && pytest | cat && git push",
         "set -o pipefail; pytest | cat && echo ok && git push",
         "set -o pipefail; pytest | cat && git push; echo done",
+        "set -o pipefail; (pytest | tail) && git push",
+        "set -o pipefail; [ a != b ] && (pytest | tail) && git push",
     ],
 )
 def test_proven_pipefail_allows(command: str) -> None:
@@ -236,6 +239,19 @@ def test_proven_pipefail_allows(command: str) -> None:
 )
 def test_unproven_pipefail_still_denies(command: str) -> None:
     assert guard.evaluate(command) == MASKED
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "set -o pipefail; ! (pytest | tail) && git push",
+        "set -o pipefail; echo ok && ! (pytest | tail) && git push",
+        "set -o pipefail; ! (echo ok && pytest | tail) && git push",
+    ],
+)
+def test_negation_defeats_the_pipefail_proof(command: str) -> None:
+    # `!` turns the failure pipefail exposes into success, so git push still runs.
+    assert guard.evaluate(command) == UNSUPPORTED
 
 
 @pytest.mark.parametrize(
@@ -340,15 +356,80 @@ def test_allows(command: str) -> None:
         "sh -c 'pytest | tail && git push'",
         "eval 'pytest | tail' && git push",
         "pytest | tail && bash -c 'git push'",
-        "grep -rn eval src | head -5 && git commit -m x",
-        "pip list | grep bash; git push",
-        "ls | grep sh && git push",
+        "(cd web && npx vitest run 2>&1 | tail -5); git add a && git commit -m x",
+        "(pytest -q; ruff check .) 2>&1 | tail -3; git push",
+        "if [ -f x ]; then make test; fi | tail -3; git push",
+        "while ! git push; do pytest | tail -1; done",
+        'git commit -m "$(pytest | tail -1)"',
+        "D=$(pwd); .venv/bin/python -m pytest | tail -1; git push",
+        "D=$(pwd); find . -name 'test_*' -exec pytest {} + | tail; git push",
+        "D=$(pwd); npm --prefix web run test:unit | tail; git push",
+        # pipefail alone does not stop what follows a `;`.
+        "set -o pipefail; (pytest | tail -1); git push",
+        "set -euo pipefail; set +e; (pytest | tail -1); git push",
+        "D=$(pwd); set -euo pipefail; pytest | tail -1 && echo ok; git push",
+        # An unknown check in plain syntax, next to a keyword that changes nothing.
+        "./run-tests | tail -1; git push; [[ -f x ]] && echo y",
+        "time ls; ./run-tests | tail -1; git push",
+        "time ./run-tests | tail -1 && git push",
+        "{ ./run-tests | cat; } && git push",
+        # A variable can hold the option letter that turns pipefail off.
+        'set -o pipefail; flag=o; set +"$flag" pipefail; (pytest | tail) && git push',
+        # A loop can run the publication before the check, then again after it.
+        "set -o pipefail; until git push; do pytest | tail; done",
+        "{ ./run-tests | cat; }; git push",
+        "set -euo pipefail; if pytest | tail; then echo ok; fi; git push",
         "trap 'set +o pipefail' DEBUG; set -o pipefail; pytest | cat && git push",
+        "D=$(pwd); pytest | tail && git commit -m 'Document PIPESTATUS'",
+        "D=$(pwd); pytest | tail; echo PIPESTATUS; git push",
+        "D=$(pwd); false && set -o pipefail; pytest | tail && git push",
+        "set -e x -o pipefail; (pytest | tail -1) && git push",
+        "set -- -o pipefail; (pytest | tail -1) && git push",
+        "set -o bogus -o pipefail; (pytest | tail -1) && git push",
+        "set -o pipefail; bash -c 'pytest | tail && git push'",
+        "set -o pipefail; /bin/bash -c 'pytest | tail && git push'",
+        "set -o pipefail; /usr/bin/env sh -c 'pytest | tail && git push'",
+        "set -o pipefail; (pytest | git commit -F -)",
+        'git commit -m "$(cd repo; pytest | tail -1)"',
+        'set -o pipefail; git commit -m "$(pytest | tail -1)"',
+        'set -o pipefail; git commit -m "`pytest | tail -1`"',
+        # The check's pipe is in the substitution; a later pipe is outside it.
+        'set -o pipefail; git commit -m "$(pytest | tail)" | cat',
+        'set -o pipefail; echo "$(pytest | tail)" | ruff check . | cat && git push',
+        "set -o pipefail; git commit -F <(pytest | tail)",
+        "set -o pipefail; (pytest | git push | cat)",
+        'set -o pipefail; git commit -m "$(cd repo; pytest | tail -1)"',
+        "(pytest>logs/results.txt | tail) && git push",
+        "pytest>logs/results.txt | tail && git push",
+        'cd repo; git commit -m "$(cd a; pytest | tail -1)"',
+        "set -o pipefail; (pytest | tail) && (ruff check . | git commit -F -)",
+        "./run-tests | cat && git push; echo bash",
+        "if false; then set -o pipefail; fi; pytest | tail && git push",
+        # Reading the status alone is not proof that publication depends on it.
+        "pytest | tail -1; [ ${PIPESTATUS[0]} = 0 ] && git push",
         "set -o pipefail; time set +o pipefail; pytest | cat && git push",
+        "set -o pipefail; time set +o pipefail; ./run-tests | cat && git push",
+        "set -o pipefail; source env.sh; pytest | tail && git push",
+        "set -o pipefail; . env.sh; pytest | tail && git push",
+        "pytest>test.log | tail && git push",
     ],
 )
 def test_refuses_relevant_unsupported_syntax(command: str) -> None:
     assert guard.evaluate(command) == UNSUPPORTED
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git diff --exit-code | cat && git push; bash -c true",
+        "./run-tests | cat && git push; trap 'rm -f tmp' EXIT",
+        "trap 'rm -f tmp' EXIT; ./run-tests | cat && git push",
+    ],
+)
+def test_masked_pipeline_beside_outside_stage_still_blocked(
+    command: str,
+) -> None:
+    assert guard.evaluate(command) == MASKED
 
 
 @pytest.mark.parametrize(
@@ -366,6 +447,50 @@ def test_unsupported_syntax_without_a_masking_pipe_is_out_of_scope(
     command: str,
 ) -> None:
     assert guard.evaluate(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # No known check is piped, so the unread syntax hides nothing likely.
+        "ls | grep sh && git push",
+        "pip list | grep bash; git push",
+        # A package named like a check is shown, not run.
+        "D=$(pwd); pip show pytest | head; git push",
+        "D=$(pwd); python -m pip show pytest | head -3; git push",
+        "D=$(pwd); uv pip install ruff | tail -1; git push",
+        "grep -rn eval src | head -5 && git commit -m x",
+        'B=$(git branch --show-current); git log | head -3; git push origin "$B"',
+        "for f in a b; do wc -l $f | cut -d' ' -f1; done; git push",
+        "(cd x && grep -rn pytest . | head); git push",
+        'gh pr create --title "$(cat t)" --body "run pytest" 2>&1 | tail -1',
+        "D=$(pwd); pytest -q; git log | head -1; git push",
+        "D=$(pwd); git diff --name-only | xargs ruff check && git push",
+        # A script written to a file or read by python is not this shell's code.
+        "python3 - <<'E'\nx = 'pytest | tail'\nE\nD=$(pwd); git push",
+        # Nothing is published after the check.
+        "git push; (pytest | tail -1)",
+        # The command handles the hidden status itself.
+        "set -euo pipefail; (pytest | tail -1) && git push",
+        "set -o pipefail; (pytest | tail -1) && git push",
+        "set -o pipefail; (pytest | tail -1) && (ruff check . | tail -1) && git push",
+        "set -o pipefail; (pytest tests/bash/ | tail -1) && git push",
+        'git push; echo "$(cd repo; pytest | tail -1)"',
+        "(cat </tmp/pytest | tail) && git push",
+    ],
+)
+def test_unread_syntax_is_refused_only_for_a_known_check(command: str) -> None:
+    assert guard.evaluate(command) is None
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["make ", "( ", ") | ", "$(", "`x` | ", "set -o ", "pytest $( | x; ", "a() { "],
+)
+def test_unread_syntax_is_judged_in_linear_time(unit: str) -> None:
+    start = time.perf_counter()
+    guard.evaluate(f"$(x) git status; {unit * 8000} | x; git push")
+    assert time.perf_counter() - start < 2
 
 
 def test_reasons_never_echo_the_command() -> None:
@@ -532,6 +657,25 @@ def test_unknown_git_global_options_remain_conservative(options: str) -> None:
     assert guard.evaluate(f"git {options} log | head; git push") is not None
 
 
+@pytest.mark.parametrize(
+    ("command", "refused"),
+    [
+        ("pytest | tail; " * 8000 + "git push", True),
+        ("set -o pipefail; " + "(pytest | tail) && " * 8000 + "git push", False),
+        (
+            "set -o pipefail; " + "echo $(pwd && ls) && (pytest | tail) && " * 4000,
+            False,
+        ),
+    ],
+    ids=["masked", "gated", "substitutions"],
+)
+def test_many_check_pipelines_take_linear_time(command: str, refused: bool) -> None:
+    # The first took over 80 s when each pipeline scanned all that follow.
+    start = time.perf_counter()
+    assert (guard.evaluate(command + " git push") is not None) == refused
+    assert time.perf_counter() - start < 10
+
+
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 @pytest.mark.parametrize(
     "command",
@@ -593,6 +737,8 @@ def test_rewrite_changes_only_what_happens_after_a_failure(
         "pytest | tail -1 || echo failed; git push",
         "pytest | tail -1 && git push || git stash",
         "pytest - <<'EOF' | tail -1; git push\nx\nEOF",
+        # A masked pipeline in a loop body cannot be wrapped on its own.
+        './run-tests | cat; for f in a; do ./run-tests "$f" | cat; done; git push',
     ],
 )
 def test_no_rewrite_when_it_would_not_help_or_change_more(command: str) -> None:
