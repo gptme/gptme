@@ -26,6 +26,17 @@ def _say_still_reading() -> None:
     )
 
 
+def _say_not_waiting() -> None:
+    # Otherwise the model answers about output it never got, and nobody knows why.
+    print(
+        f"Nothing arrived on stdin within {_STDIN_PIPE_GRACE_PERIOD:g}s, so gptme is "
+        "not waiting for it. If you piped a slow command, save its output to a file "
+        "and give gptme the file.",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
 def _read_first_chunk_windows(
     fd: int, timeout: float
 ) -> tuple[bool, bytes | None]:  # pragma: no cover - Windows
@@ -163,10 +174,13 @@ def read_stdin() -> str:
         timed_out, initial_chunk = _read_first_chunk_with_timeout(
             fd, _STDIN_PIPE_GRACE_PERIOD
         )
+        if timed_out:
+            _say_not_waiting()
         if timed_out or not initial_chunk:
             return ""
     else:
         if not readable:
+            _say_not_waiting()
             return ""
 
     # stdin is readable (data available or EOF). Read raw bytes until EOF and
@@ -196,6 +210,7 @@ def read_stdin() -> str:
                 if not saw_data:
                     remaining = initial_deadline - time.monotonic()
                     if remaining <= 0 or not _wait_for_fd_readable(fd, remaining):
+                        _say_not_waiting()
                         break
                 else:
                     _wait_for_fd_readable(fd, None)

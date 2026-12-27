@@ -1,5 +1,7 @@
 import os
 import sys
+import time
+from importlib.machinery import PathFinder
 from pathlib import Path
 from typing import Literal, TypeAlias
 from unittest.mock import patch
@@ -183,6 +185,61 @@ def test_get_venv_site_packages_missing(tmp_path):
     """Should return None if no lib dir."""
     result = _get_venv_site_packages(tmp_path)
     assert result is None
+
+
+def test_setup_venv_paths_keeps_own_packages_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A .pth file that prepends to sys.path must not shadow gptme's packages."""
+    # Look up a fresh import even if pytest has already loaded packaging.
+    own = PathFinder.find_spec("packaging")
+    assert own is not None
+    sp = tmp_path / "Lib" / "site-packages"
+    sp.mkdir(parents=True)
+    (sp / "project_only.py").touch()
+    extra = tmp_path / "src"
+    extra.mkdir()
+    (extra / "packaging.py").write_text('__version__ = "0.1"')
+    (extra / "extra_only.py").touch()
+    # What virtualenvwrapper's add2virtualenv writes
+    (sp / "_virtualenv_path_extensions.pth").write_text(
+        "import sys; sys.__plen = len(sys.path)\n"
+        f"{extra}\n"
+        "import sys; new=sys.path[sys.__plen:]; del sys.path[sys.__plen:]; "
+        "p=getattr(sys,'__egginsert',0); sys.path[p:p]=new; "
+        "sys.__egginsert = p+len(new)\n"
+    )
+    monkeypatch.setattr(sys, "__plen", 0, raising=False)
+    monkeypatch.setattr(sys, "__egginsert", 0, raising=False)
+    monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path))
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+
+    _setup_venv_paths()
+
+    selected = PathFinder.find_spec("packaging")
+    assert selected is not None and selected.origin == own.origin
+    assert PathFinder.find_spec("project_only") is not None
+    assert PathFinder.find_spec("extra_only") is not None
+
+
+def test_setup_venv_paths_twice_keeps_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gptme calls this at startup and again when it builds the shell."""
+    sp = tmp_path / "Lib" / "site-packages"
+    sp.mkdir(parents=True)
+    editable = tmp_path / "src"
+    editable.mkdir()
+    (sp / "project.pth").write_text(f"{editable}\n")
+    monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path))
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+
+    _setup_venv_paths()
+    first = sys.path.copy()
+    assert first[-2:] == [str(sp.resolve()), str(editable)]
+    _setup_venv_paths()
+
+    assert sys.path == first
 
 
 def test_setup_venv_paths_adds_to_sys_path(tmp_path):
@@ -750,11 +807,17 @@ def test_teeio_write_reports_full_length_when_truncating():
         "from time import sleep\nsleep(30)",
         "import subprocess\nsubprocess.run(['sleep', '30'])",
         "while True: pass",
+        # the first interrupt is swallowed by the cell's own handler ...
+        "import time\ntry:\n    time.sleep(30)\nexcept:\n    pass\ntime.sleep(30)",
+        # ... or by Python, which discards exceptions raised in weakref callbacks
+        "import time, weakref\nclass K: pass\nk = K()\n"
+        "ref = weakref.ref(k, lambda _: time.sleep(30))\ndel k\ntime.sleep(30)",
     ],
 )
 def test_execute_python_times_out(code, tmp_path):
     """GPTME_IPYTHON_TIMEOUT interrupts a blocked cell, including one waiting
-    in time.sleep or on a subprocess (which is killed)."""
+    in time.sleep or on a subprocess (which is killed), and one that loses the
+    first interrupt."""
     import subprocess
 
     # A fresh interpreter is required: pausing coverage after IPython has run
@@ -763,8 +826,10 @@ def test_execute_python_times_out(code, tmp_path):
     script = """
 import sys
 import time
+from gptme.tools import python
 from gptme.tools.python import execute_python
 
+python._TIMEOUT_RETRY_S = 0.5
 start = time.monotonic()
 msgs = list(execute_python(sys.argv[1], [], None))
 assert time.monotonic() - start < 5
@@ -822,6 +887,32 @@ def test_execute_python_timeout_before_result(monkeypatch):
     assert "timed out after 1s" in output
     assert "setup started" in output
     assert "42" in run("6 * 7")
+
+
+def test_execute_python_timeout_spares_output_restore(monkeypatch):
+    """The timeout covers the cell only, not putting stdout back afterwards."""
+    from contextlib import contextmanager
+
+    from gptme.tools import python as python_tool
+
+    monkeypatch.setattr(python_tool, "_IPYTHON_BACKEND", "inprocess")
+    monkeypatch.setenv("GPTME_IPYTHON_TIMEOUT", "0.5")
+    run("1")  # start IPython outside the timed part
+    real_capture = python_tool.capture_and_display
+    restored = []
+
+    @contextmanager
+    def slow_restore():
+        with real_capture() as captured:
+            yield captured
+            end = time.monotonic() + 1
+            while time.monotonic() < end:
+                time.sleep(0.01)
+            restored.append(True)
+
+    monkeypatch.setattr(python_tool, "capture_and_display", slow_restore)
+    assert "42" in run("6 * 7")
+    assert restored == [True]
 
 
 def test_execute_python_reraises_cli_termination(monkeypatch):

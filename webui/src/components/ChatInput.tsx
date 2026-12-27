@@ -24,6 +24,7 @@ import { serverRegistry$ } from '@/stores/servers';
 import { getClientForServer } from '@/stores/serverClients';
 import { AgentAvatar, AgentBadge, type AgentAvatarClientResolver } from '@/components/AgentAvatar';
 import { composerDraftKey } from '@/utils/composerDraft';
+import { unconfirmedSteerId } from '@/utils/conversationTurnActions';
 import { isDefaultLocalServerUrl } from '@/utils/localServer';
 import { useComposerDraft } from '@/hooks/useComposerDraft';
 import { useMessageQueue, type QueuedMessage } from '@/hooks/useMessageQueue';
@@ -110,7 +111,7 @@ interface Props {
    * Add a message to the turn in progress (delivered at its next tool boundary).
    * Resolves false when the server cannot steer it; the caller then queues it.
    */
-  onSteer?: (message: string) => Promise<boolean>;
+  onSteer?: (message: string, queuedId?: string) => Promise<boolean>;
   isReadOnly?: boolean;
   defaultModel?: string;
   autoFocus$: Observable<boolean>;
@@ -946,6 +947,15 @@ export const ChatInput: FC<Props> = ({
       };
       const send = async () => {
         try {
+          if (nextMessage.retrySteerId) {
+            if (!onSteer) throw new Error('Cannot confirm the queued steer');
+            if (await onSteer(nextMessage.text, nextMessage.retrySteerId)) {
+              // Confirmation starts no turn, so nothing else will wake the next item.
+              if (currentDraftKey.current === storageKey) wasBusy.current = true;
+              settle((prev) => prev.filter((item) => item.id !== nextMessage.id));
+              return;
+            }
+          }
           let persisted: PersistenceOutcome | undefined;
           await onSend(nextMessage.text, {
             ...nextMessage.options,
@@ -1000,7 +1010,16 @@ export const ChatInput: FC<Props> = ({
       void send();
     }
     if (!editingQueuedMessage) wasBusy.current = isBusy;
-  }, [isBusy, messageQueue, onSend, toast, setMessageQueue, editingQueuedMessage, storageKey]);
+  }, [
+    isBusy,
+    messageQueue,
+    onSend,
+    onSteer,
+    toast,
+    setMessageQueue,
+    editingQueuedMessage,
+    storageKey,
+  ]);
 
   // Sync workspace from sidebar/agent selection (only for new conversations).
   // Sidebar workspace selections sync both ways. Agent default applies only when
@@ -1094,31 +1113,28 @@ export const ChatInput: FC<Props> = ({
     const uploadedPaths =
       attachedFiles.length > 0 ? attachedFiles.filter((f) => f.path).map((f) => f.path) : undefined;
 
+    const plainText =
+      attachedFiles.length === 0 && message.trim() && !message.trimStart().startsWith('/');
+    const retrySteerId =
+      onSteer && storageKey && plainText ? unconfirmedSteerId(storageKey, message) : undefined;
+    if (onSteer && plainText && ((delivery === 'steer' && canSteer) || (!isBusy && retrySteerId))) {
+      await submitSteer(
+        message,
+        {
+          model: hasExplicitModelSelection ? effectiveModel : undefined,
+          reasoningEffort,
+          stream: streamingEnabled,
+          workspace: selectedWorkspace || undefined,
+          maxTokens,
+          temperature,
+          topP,
+        },
+        onSteer
+      );
+      return;
+    }
+
     if (isBusy) {
-      // Plain text mid-turn steers the running turn. Attachments, commands and
-      // an explicit Alt+Enter wait in the queue until the turn is done.
-      if (
-        delivery === 'steer' &&
-        canSteer &&
-        message.trim() &&
-        !message.trimStart().startsWith('/') &&
-        attachedFiles.length === 0
-      ) {
-        await submitSteer(
-          message,
-          {
-            model: hasExplicitModelSelection ? effectiveModel : undefined,
-            reasoningEffort,
-            stream: streamingEnabled,
-            workspace: selectedWorkspace || undefined,
-            maxTokens,
-            temperature,
-            topP,
-          },
-          onSteer!
-        );
-        return;
-      }
       // If there's a message, queue it instead of interrupting
       if (message.trim() || attachedFiles.length > 0) {
         console.log('[ChatInput] Queueing message for after generation completes', {
@@ -1130,6 +1146,11 @@ export const ChatInput: FC<Props> = ({
             ...prev,
             {
               text: message,
+              // Only the first queued copy retries the original send.
+              retrySteerId:
+                retrySteerId && !prev.some((item) => item.retrySteerId === retrySteerId)
+                  ? retrySteerId
+                  : undefined,
               options: {
                 model: hasExplicitModelSelection ? effectiveModel : undefined,
                 reasoningEffort,
@@ -1419,9 +1440,9 @@ export const ChatInput: FC<Props> = ({
         {/* Steering messages the server accepted but has not added to the turn yet */}
         {pendingSteers.length > 0 && (
           <div className="flex flex-wrap items-center gap-1" data-testid="pending-steers">
-            {pendingSteers.map((text, index) => (
+            {pendingSteers.map(({ clientId, content: text }) => (
               <Badge
-                key={`${index}:${text}`}
+                key={clientId}
                 variant="outline"
                 className="flex items-center gap-1.5 border-amber-500 bg-amber-50 dark:bg-amber-950"
                 title={text}
@@ -1482,7 +1503,11 @@ export const ChatInput: FC<Props> = ({
                 }}
                 onEdit={(text) => {
                   const saved = setMessageQueue((prev) =>
-                    prev.map((item) => (item.id === msg.id ? { ...item, text } : item))
+                    prev.map((item) =>
+                      item.id === msg.id && item.text !== text
+                        ? { ...item, text, retrySteerId: undefined }
+                        : item
+                    )
                   );
                   if (!saved)
                     toast({

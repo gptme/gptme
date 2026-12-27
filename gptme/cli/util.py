@@ -2134,7 +2134,7 @@ def models_test(model_name: str | None, as_json: bool):
     # Resolve model name
     if model_name is None:
         config = get_config()
-        model_name = config.get_env("MODEL") or "anthropic/claude-haiku-4-5"
+        model_name = config.get_env("MODEL") or _PROVIDER_DEFAULT_MODELS["anthropic"]
         if not as_json:
             click.echo(f"No model specified, using: {model_name}")
 

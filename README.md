@@ -351,7 +351,7 @@ For quick setup of a gptme agent as a persistent systemd service on any Linux ma
 
 ```sh
 # Generate a complete headless agent setup
-gptme service init --name Ada --model anthropic/claude-haiku-4-5 --work-dir ~/ada
+gptme service init --name Ada --model anthropic/claude-haiku-5-5 --work-dir ~/ada
 
 # Install and start on a daily timer
 systemctl --user daemon-reload

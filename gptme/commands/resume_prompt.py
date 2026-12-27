@@ -5,7 +5,8 @@ format the conversation was created with. ``-m <other-model>`` switches both,
 so the frontend appends a fresh prompt generation, as ``/model`` does.
 """
 
-from dataclasses import asdict, dataclass, replace
+import logging
+from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -13,6 +14,8 @@ if TYPE_CHECKING:
 
     from ..message import Message, MessageMetadata
     from ..prompts import ContextMode
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -36,11 +39,16 @@ def stamp_prompt_args(
     if not messages or args == ResumePromptArgs():
         return messages
     first = messages[0]
-    metadata: MessageMetadata = {**(first.metadata or {}), "prompt_args": asdict(args)}
+    metadata: MessageMetadata = {
+        **(first.metadata or {}),
+        "prompt_args": {**asdict(args), "source": "cli"},
+    }
     return [first.replace(metadata=metadata), *messages[1:]]
 
 
-def saved_prompt_args(log: "Iterable[Message]") -> ResumePromptArgs:
+def saved_prompt_args(
+    log: "Iterable[Message]", *, chat_system_prompt: str | None = None
+) -> ResumePromptArgs:
     """The prompt choices the newest startup prompt in ``log`` was made with."""
     from ..prompts.workspace import has_no_workspace  # fmt: skip
 
@@ -48,8 +56,13 @@ def saved_prompt_args(log: "Iterable[Message]") -> ResumePromptArgs:
     for msg in reversed(messages):
         saved = (msg.metadata or {}).get("prompt_args")
         if saved:
+            system_prompt = saved.get("system_prompt")
+            # Older replacements recorded the server's added text as --system.
+            # New stamps distinguish explicit CLI text even when it is identical.
+            if saved.get("source") != "cli" and system_prompt == chat_system_prompt:
+                system_prompt = None
             return ResumePromptArgs(
-                saved.get("system_prompt"),
+                system_prompt,
                 saved.get("context_mode"),
                 saved.get("context_include"),
             )
@@ -106,6 +119,29 @@ def _prompt_is_stale(
     return fallback
 
 
+def undo_unfinished_model_switch() -> None:
+    """Put the saved chat config back if a ``-m`` switch never took effect.
+
+    ``-m`` is saved before the provider starts. If startup then fails (missing
+    key, mistyped model, Ctrl-C), the conversation would stay on a model that
+    doesn't work, and a retry would see no switch and keep the old prompt.
+    """
+    from ..config import ChatConfig, get_config  # fmt: skip
+
+    config = get_config()
+    before, config._cli_resume_undo = config._cli_resume_undo, None
+    if before is None or before._logdir is None or config.chat is None:
+        return
+    try:
+        saved = ChatConfig.from_logdir(before._logdir)
+        if saved.model != config.chat.model:
+            return  # someone else switched it since
+        saved.model, saved.tool_format = before.model, before.tool_format
+        saved.save()
+    except (OSError, ValueError) as e:
+        logger.warning("Could not restore the conversation's model: %s", e)
+
+
 def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) -> None:
     """Append a replacement prompt when ``-m`` switched an existing conversation."""
     from ..config import get_config  # fmt: skip
@@ -116,6 +152,8 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
     args, changed = config._cli_resume_prompt, config._cli_resume_model_changed
     if args is None or config.chat is None:
         return
+    # Used once: a nested chat() in this process must not see it.
+    config._cli_resume_prompt = None
     # A log from before the stamps may hold a custom --system nobody recorded.
     # Replace its prompt only when the tool format changed and it has to go.
     saved_format = config._cli_resume_saved_format
@@ -124,18 +162,28 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
     # persisted, so the stamp check still catches the stale prompt on a retry.
     full_model = _full_model_name(model or config.chat.model)
     if not _prompt_is_stale(manager.log, full_model, tool_format, fallback=fallback):
+        # The prompt choice main() acted on: --system, else gptme.toml [prompt] system.
+        project = config.project
+        if (args.system_prompt or (project.system if project else None)) == (
+            "full-noexamples"
+        ):
+            logger.warning(
+                "System prompt full-noexamples has no effect when resuming an "
+                "existing conversation; the persisted system prompt is kept unchanged"
+            )
+        config._cli_resume_undo = None
         return
     # The live chat config carries this run's modes; the saved one is the
     # conversation's original, so a headless run would get an interactive prompt.
-    chat_config = replace(
-        config.chat, system_prompt=args.system_prompt or config.chat.system_prompt
-    )
     for msg in _replacement_prompt(
-        chat_config,
+        config.chat,
         model=full_model,
         tool_format=tool_format,  # type: ignore[arg-type]
         previous_messages=manager.log,
+        system_prompt=args.system_prompt,
         context_mode=args.context_mode,
         context_include=args.context_include,
     ):
         manager.append(msg)
+    # Both the saved config and the prompt are for the new model now.
+    get_config()._cli_resume_undo = None
