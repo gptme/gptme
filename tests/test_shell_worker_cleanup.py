@@ -173,7 +173,7 @@ def test_interrupt_fallback_unregisters_closed_worker_shell(
     monkeypatch.setenv("GPTME_SHELL_MEMORY_GUARD", "0")
     monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "5")
     # Keep the command (and so the worker) alive through both join windows.
-    monkeypatch.setattr(shell_tool, "_kill_descendants", lambda pid: None)
+    monkeypatch.setattr(shell_tool, "_kill_descendants", lambda pid, **_: None)
     monkeypatch.setattr(shell_tool, "_terminate_interrupted_shell", lambda s: None)
     conversation = "worker-shell-interrupt-fallback"
     real_join = threading.Thread.join
@@ -181,12 +181,20 @@ def test_interrupt_fallback_unregisters_closed_worker_shell(
 
     def join(self: threading.Thread, timeout: float | None = None) -> None:
         if threading.current_thread() is threading.main_thread() and timeout:
-            if not interrupted["done"]:
-                interrupted["done"] = True
-                raise KeyboardInterrupt
             timeout = min(timeout, 0.05)
         return real_join(self, timeout)
 
+    real_wait = threading.Event.wait
+
+    def wait(self: threading.Event, timeout: float | None = None) -> bool:
+        # The shell tool waits for a foreground command on an event.
+        main = threading.current_thread() is threading.main_thread()
+        if main and timeout is not None and not interrupted["done"]:
+            interrupted["done"] = True
+            raise KeyboardInterrupt
+        return real_wait(self, timeout)
+
+    monkeypatch.setattr(threading.Event, "wait", wait)
     monkeypatch.setattr(threading.Thread, "join", join)
 
     def run() -> None:
@@ -230,7 +238,9 @@ def test_interrupt_kills_command_under_inner_bash_not_sandbox_wrapper(
     inner_bash = 424242
     killed: list[int] = []
     monkeypatch.setattr(ShellSession, "_command_parent_pid", lambda self: inner_bash)
-    monkeypatch.setattr(shell_tool, "_kill_descendants", lambda pid: killed.append(pid))
+    monkeypatch.setattr(
+        shell_tool, "_kill_descendants", lambda pid, **_: killed.append(pid)
+    )
     monkeypatch.setattr(shell_tool, "_terminate_interrupted_shell", lambda s: None)
     conversation = "worker-shell-interrupt-inner-bash"
     real_join = threading.Thread.join
@@ -238,12 +248,20 @@ def test_interrupt_kills_command_under_inner_bash_not_sandbox_wrapper(
 
     def join(self: threading.Thread, timeout: float | None = None) -> None:
         if threading.current_thread() is threading.main_thread() and timeout:
-            if not interrupted["done"]:
-                interrupted["done"] = True
-                raise KeyboardInterrupt
             timeout = min(timeout, 0.05)
         return real_join(self, timeout)
 
+    real_wait = threading.Event.wait
+
+    def wait(self: threading.Event, timeout: float | None = None) -> bool:
+        # The shell tool waits for a foreground command on an event.
+        main = threading.current_thread() is threading.main_thread()
+        if main and timeout is not None and not interrupted["done"]:
+            interrupted["done"] = True
+            raise KeyboardInterrupt
+        return real_wait(self, timeout)
+
+    monkeypatch.setattr(threading.Event, "wait", wait)
     monkeypatch.setattr(threading.Thread, "join", join)
 
     def run() -> None:

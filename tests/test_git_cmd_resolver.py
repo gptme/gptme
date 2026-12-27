@@ -270,11 +270,11 @@ def hostile_repo(tmp_path, monkeypatch):
         if cwd != ".":
             git("config", "--file", ".gitmodules", f"submodule.{cwd}.path", cwd)
             git("config", "--file", ".gitmodules", f"submodule.{cwd}.ignore", "none")
-        Path(cwd, "file.txt").write_text("one\n")
+        Path(cwd, "file.txt").write_text("one\n", encoding="utf-8")
         git("add", ".", cwd=cwd)
         git("commit", "-qm", "one", cwd=cwd)
         # Same size, new mtime: git has to read (and filter) the file to compare it.
-        Path(cwd, "file.txt").write_text("two\n")
+        Path(cwd, "file.txt").write_text("two\n", encoding="utf-8")
         os.utime(Path(cwd, "file.txt"), (0, 0))
     git("commit", "-qm", "two", "--allow-empty", cwd="moved")
     git("config", "diff.submodule", "diff")
@@ -291,12 +291,14 @@ def _plant_filter(git, trace: Path, config: str, driver: str, key: str) -> None:
     attributes.parent.mkdir(parents=True)
     attributes.write_text(f"* filter={driver}\n")
     git("config", "--file", config, f"filter.{driver}.{key}", "cat # planted")
-    trace.write_text("")
+    trace.write_text("", encoding="utf-8")
     git("status")
-    assert "planted" in trace.read_text(), "test setup: plain git ran no filter"
+    assert "planted" in trace.read_text(encoding="utf-8"), (
+        "test setup: plain git ran no filter"
+    )
     # Without a command, a driver that is still required makes git fail.
     git("config", "--file", config, f"filter.{driver}.required", "true")
-    trace.write_text("")
+    trace.write_text("", encoding="utf-8")
 
 
 def _inspect_cwd() -> dict:
@@ -360,7 +362,7 @@ def test_inspection_is_refused_if_a_filter_cannot_be_disabled(hostile_repo, capl
 
 
 def test_filter_name_too_long_for_a_command_line(hostile_repo):
-    with open(".git/config", "a") as config:
+    with open(".git/config", "a", encoding="utf-8") as config:
         config.write(f'[filter "{"x" * 3_000_000}"]\n\tclean = cat\n')
 
     assert _inspect_cwd() == {

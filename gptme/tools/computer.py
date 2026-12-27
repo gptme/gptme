@@ -355,8 +355,13 @@ def _chunks(s: str, chunk_size: int) -> list[str]:
     return [s[i : i + chunk_size] for i in range(0, len(s), chunk_size)]
 
 
-def _get_display_resolution() -> tuple[int, int]:
-    """Get the physical display resolution."""
+def _get_display_resolution(display: str | None = None) -> tuple[int, int]:
+    """Get the physical display resolution.
+
+    On Linux, ``xrandr`` is asked about ``display`` (default: ``$DISPLAY`` or
+    ``:1``), the same display xdotool and scrot use, even when ``DISPLAY`` is unset.
+    """
+    disp = display or os.environ.get("DISPLAY") or ":1"
     try:
         if IS_MACOS:
             output = subprocess.check_output(
@@ -370,7 +375,12 @@ def _get_display_resolution() -> tuple[int, int]:
                     height = int(parts[1].split()[0].strip())
                     return width, height
         else:
-            output = subprocess.check_output(["xrandr"], text=True, timeout=10)
+            output = subprocess.check_output(
+                ["xrandr"],
+                text=True,
+                timeout=10,
+                env={**os.environ, "DISPLAY": disp},
+            )
             for line in output.splitlines():
                 if "*" in line:  # Current resolution has an asterisk
                     # Parse "2560x1440" from the line
@@ -383,7 +393,14 @@ def _get_display_resolution() -> tuple[int, int]:
         ValueError,
         IndexError,
     ) as e:
-        raise RuntimeError(f"Failed to get display resolution: {e}") from e
+        # Only a failed xrandr call points at the display; a parse error does not.
+        hint = (
+            f" on DISPLAY={disp} (is an X server running there? Set DISPLAY or use xvfb-run)"
+            if not IS_MACOS
+            and isinstance(e, subprocess.CalledProcessError | subprocess.TimeoutExpired)
+            else ""
+        )
+        raise RuntimeError(f"Failed to get display resolution{hint}: {e}") from e
     raise RuntimeError("Failed to get display resolution")
 
 
@@ -1530,7 +1547,7 @@ def _dispatch_transport(
         if IS_MACOS:
             tree = _macos_accessibility_tree()
         else:
-            display = os.getenv("DISPLAY", ":1")
+            display = os.getenv("DISPLAY") or ":1"
             tree = _linux_accessibility_tree(display)
         print(tree)
         return None
@@ -1550,7 +1567,7 @@ def _dispatch_transport(
                 role_name.strip(), element_name.strip()
             )
         else:
-            display = os.getenv("DISPLAY", ":1")
+            display = os.getenv("DISPLAY") or ":1"
             x, y = _linux_click_accessible_element(
                 role_name.strip(), element_name.strip(), display
             )
@@ -1589,7 +1606,7 @@ def computer(
     if transport:
         return _dispatch_transport(transport, action, text, coordinate)
 
-    display = os.getenv("DISPLAY", ":1")
+    display = os.getenv("DISPLAY") or ":1"
     # Default API space resolution
     # Get actual display resolution and calculate aspect ratio
     display_width, display_height = _get_display_resolution()
@@ -2518,8 +2535,8 @@ def start_recording(
         output_path = current_workspace() / Path(output)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    disp: str = display if display is not None else os.environ.get("DISPLAY", ":1")
-    width, height = _get_display_resolution()
+    disp: str = display or os.environ.get("DISPLAY") or ":1"
+    width, height = _get_display_resolution(disp)
     cmd = _ffmpeg_record_cmd(output_path, fps, None, disp, width, height)
 
     stderr_log = tempfile.TemporaryFile()

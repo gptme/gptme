@@ -48,7 +48,8 @@ def _src(root: Path, dirname: str, pkg: str) -> Path:
 def _marker_module(path: Path, marker: Path) -> None:
     path.write_text(
         "from pathlib import Path\n"
-        f"def register():\n    Path({str(marker)!r}).write_text('x')\n"
+        f"def register():\n    Path({str(marker)!r}).write_text('x')\n",
+        encoding="utf-8",
     )
 
 

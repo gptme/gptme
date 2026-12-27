@@ -263,3 +263,32 @@ def test_inaccessible_attachment_does_not_break_load(
     rendered = embed_attached_file_content(replace(msg, files=[readable])).content
     assert "ATTACHED VERSION" in rendered
     assert "EDITED VERSION" not in rendered
+
+
+def test_loading_many_attachments_resolves_each_stored_path_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A message with hundreds of files made every load take many seconds."""
+    import gptme.logmanager.manager as manager_mod
+
+    count = 40
+    files = [tmp_path / f"file{i}.txt" for i in range(count)]
+    for i, file in enumerate(files):
+        file.write_text(f"content {i}\n")
+    logdir = tmp_path / "conversation"
+    manager = LogManager.load(logdir, create=True, lock=False)
+    manager.append(Message("user", "look at these", files=[*files], quiet=True))
+
+    calls = 0
+    original = manager_mod.attachment_hash_key
+
+    def counted(path: Path) -> str:
+        nonlocal calls
+        calls += 1
+        return original(path)
+
+    monkeypatch.setattr(manager_mod, "attachment_hash_key", counted)
+    msg = LogManager.load(logdir, lock=False).log[-1]
+    assert len(msg.file_hashes) == count
+    # A few per file. Comparing every file with every stored path is count**2.
+    assert 0 < calls <= 10 * count

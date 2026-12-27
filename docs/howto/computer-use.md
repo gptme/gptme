@@ -373,8 +373,10 @@ on the right, so you can watch the agent work and take over when needed:
 - **Chat only:** <http://localhost:8080>
 - **Desktop only:** <http://localhost:6080/vnc.html>
 
+The chat asks for a token: the container prints it when it starts.
+
 The desktop toggles between view-only and interactive, and the screen is scaled
-for vision models. It needs Docker with X11 support and ports 6080 and 8080 free.
+for vision models. Ports 6080 and 8080 must be free.
 Use `gptme-util computer record` inside the container to capture what the agent does.
 
 ## Backend selection cheat sheet

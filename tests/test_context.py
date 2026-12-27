@@ -498,8 +498,8 @@ def test_stored_attachment_content_is_capped(tmp_path, monkeypatch):
 
 
 def test_read_text_capped_keeps_large_pdf_as_attachment(tmp_path, monkeypatch):
-    """A PDF is blocked by MIME type before any content is read, so even one
-    with an all-decodable prefix stays an attachment for provider handling."""
+    """A PDF is read as a document, never as text, even with an all-decodable
+    prefix. This one is not a valid PDF, so the model is told so."""
     from gptme.constants import CONTENT_SIZE_WARN_THRESHOLD
     from gptme.util.context import include_paths
 
@@ -509,8 +509,8 @@ def test_read_text_capped_keeps_large_pdf_as_attachment(tmp_path, monkeypatch):
     pdf.write_bytes(b"%PDF-1.7\n" + b"A" * (CONTENT_SIZE_WARN_THRESHOLD * 2) + b"\xff")
 
     msg = include_paths(Message("user", f"@{pdf}"))
-    assert msg.files == [pdf]
     assert "%PDF-1.7" not in msg.content
+    assert "Cannot read report.pdf" in msg.content
 
 
 def test_read_text_capped_large_prefix_then_invalid_utf8_is_text(tmp_path):

@@ -526,12 +526,16 @@ def _git_apply_check(repo_root: Path, patch: str) -> str | None:
 
 
 def _read_optional_file(path: Path, missing_text: str) -> str:
-    return path.read_text(errors="replace") if path.exists() else missing_text
+    return (
+        path.read_text(encoding="utf-8", errors="replace")
+        if path.exists()
+        else missing_text
+    )
 
 
 def _write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
 
 
 def _default_gate_config() -> GateConfig:
@@ -554,12 +558,12 @@ def _legacy_main(argv: list[str]) -> int:
     pr_diff_path = Path(argv[1])
 
     failure_log = (
-        failure_log_path.read_text(errors="replace")
+        failure_log_path.read_text(encoding="utf-8", errors="replace")
         if failure_log_path.exists()
         else "(no failure log available)"
     )
     pr_diff = (
-        pr_diff_path.read_text(errors="replace")
+        pr_diff_path.read_text(encoding="utf-8", errors="replace")
         if pr_diff_path.exists() and pr_diff_path.stat().st_size > 0
         else "(no diff available)"
     )
@@ -599,11 +603,11 @@ def _analyze_main(args: argparse.Namespace) -> int:
 
 
 def _gate_main(args: argparse.Namespace) -> int:
-    analysis = parse_analysis_json(Path(args.analysis_json).read_text())
-    pr_metadata = json.loads(Path(args.pr_metadata_json).read_text())
+    analysis = parse_analysis_json(Path(args.analysis_json).read_text(encoding="utf-8"))
+    pr_metadata = json.loads(Path(args.pr_metadata_json).read_text(encoding="utf-8"))
     if not isinstance(pr_metadata, dict):
         raise SystemExit("PR metadata JSON must be an object")
-    pr_diff = Path(args.pr_diff).read_text(errors="replace")
+    pr_diff = Path(args.pr_diff).read_text(encoding="utf-8", errors="replace")
 
     config = _default_gate_config()
     if args.repository:
@@ -655,8 +659,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _render_pr_body_main(args: argparse.Namespace) -> int:
-    analysis = parse_analysis_json(Path(args.analysis_json).read_text())
-    gate_payload = json.loads(Path(args.gate_json).read_text())
+    analysis = parse_analysis_json(Path(args.analysis_json).read_text(encoding="utf-8"))
+    gate_payload = json.loads(Path(args.gate_json).read_text(encoding="utf-8"))
     gate = GateResult(
         eligible=gate_payload["eligible"],
         reason=gate_payload["reason"],

@@ -5,12 +5,18 @@ Ported from gptme-contrib test_verify_pipe_before_commit_guard_hook.py.
 
 from __future__ import annotations
 
+import shutil
+import subprocess
 import time
+from typing import TYPE_CHECKING
 
 import pytest
 
 from gptme.guards import shell as shell_tokens
 from gptme.guards import verify_pipe as guard
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 MASKED = guard.MASKED_REASON
 UNSUPPORTED = guard.UNSUPPORTED_REASON
@@ -441,7 +447,7 @@ def test_heredoc_fed_to_any_other_consumer_is_not_message_text(command: str) -> 
 
 @pytest.mark.parametrize(
     "unit",
-    ["gh pr ", "git ", "$a ", "git -C a ", "--git-dir ", "-C ", "-x "],
+    ["gh pr ", "git ", "$a ", "git -C a ", "-C git ", "--git-dir ", "-C ", "-x "],
 )
 def test_screen_is_linear_in_the_command_length(unit: str) -> None:
     # 200 kB finishes in milliseconds; a backtracking pattern would take minutes.
@@ -449,6 +455,61 @@ def test_screen_is_linear_in_the_command_length(unit: str) -> None:
     start = time.perf_counter()
     guard._could_be_relevant(command)
     assert time.perf_counter() - start < 2
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["git commit <<'A'\n", "<<'A' ", " -m 'x'", "git commit -m 'x'; ", "x=1 ", "a/"],
+)
+def test_message_text_is_found_in_linear_time(unit: str) -> None:
+    command = "git push;" + unit * (200_000 // len(unit)) + " -m 'x' | cat"
+    start = time.perf_counter()
+    assert guard._has_pipe(command)
+    assert time.perf_counter() - start < 2
+
+
+@pytest.mark.parametrize("option", ["-b", "-t", "-m", "--body"])
+@pytest.mark.parametrize(
+    "shell", ["bash -c", "env bash -c", "/bin/sh -c", "git; sh -c"]
+)
+def test_a_shell_script_after_a_message_option_is_not_message_text(
+    shell: str, option: str
+) -> None:
+    command = f"{shell} {option} 'pytest | tail; git push'"
+    assert guard.evaluate(command) == UNSUPPORTED
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        r"eval true\; git",
+        "eval $(true) git",
+        "eval `true` git",
+        "eval $(git status)",
+        "eval $(a; git log) $(b)",
+        "git $(case a in a) bash -c",
+        "true) git",
+    ],
+)
+def test_message_options_belong_to_the_command_around_them(before: str) -> None:
+    command = f"{before} -m 'x; pytest | tail; git push'"
+    assert guard.evaluate(command) == UNSUPPORTED
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git commit -m 'a | b'",
+        "cd x && GIT_EDITOR=true timeout 60 git -C y commit -m 'a | b' && git push",
+        "git commit --date=$(date) --author=`id -un` -m 'a | b' && git push",
+        "x=$(git commit -m 'a | b'); git push",
+        "(git commit -m 'a | b' -m \"c | d\"); git push",
+        "if true; then gh pr create --title 'a | b' --body 'c | d'; fi",
+        "/usr/bin/gh pr create -t 'a | b' -b 'c | d' > out; (git push)",
+    ],
+)
+def test_message_text_of_git_and_gh_is_not_a_pipe(command: str) -> None:
+    assert guard.evaluate(command) is None
 
 
 @pytest.mark.parametrize("options", ["", "-C repo", "--no-pager", "-C repo --no-pager"])
@@ -469,3 +530,94 @@ def test_git_display_options_preserve_verification_flags(options: str) -> None:
 )
 def test_unknown_git_global_options_remain_conservative(options: str) -> None:
     assert guard.evaluate(f"git {options} log | head; git push") is not None
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize(
+    "command",
+    [
+        "check | tail -1; git push",
+        "check | tail -1 && git push",
+        "check 2>&1 | tail -1\ngit push",
+        "2>/dev/null check | tail -1; git push",
+        "echo start; check | tail -1  # look at the end\ngit push",
+        "# first the check\ncheck |\n  tail -1; git push",
+        "check 'a;b' \"c # d\" | tail -1 >out; git push",
+        "check | tail -1; check two | tail -1; git push",
+        "echo $HOME | cat; check | tail -1; git push && echo done",
+        "false; check | tail -1; echo $?; git push",
+        "cd . && check | tail -1; git push",
+        "cd . || exit 1\ncheck | tail -1; git push || echo not pushed",
+        "false || check | tail -1; git push",
+        # The caller's own pipefail setting survives.
+        "set -o pipefail; check | tail -1; git push; false | cat && echo no",
+        "check | tail -1; git push; false | cat && echo yes",
+        "check | tail -1; git commit -F - <<'EOF'\na | b\nEOF",
+    ],
+)
+def test_rewrite_changes_only_what_happens_after_a_failure(
+    command: str, tmp_path: Path
+) -> None:
+    fixed = guard.rewrite(command)
+    assert fixed is not None
+
+    def run(text: str, status: int) -> tuple[int, str]:
+        stubs = f"check() {{ echo checked; return {status}; }}\ngit() {{ echo PUBLISHED; }}\n"
+        done = subprocess.run(
+            ["bash", "-c", stubs + text],
+            check=False,
+            capture_output=True,
+            text=True,
+            cwd=tmp_path,
+            timeout=20,
+        )
+        return done.returncode, done.stdout
+
+    assert "PUBLISHED" in run(command, 3)[1]  # the fault this repairs
+    code, output = run(fixed, 3)
+    assert code == 3
+    assert "PUBLISHED" not in output
+    assert run(fixed, 0) == run(command, 0)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "pytest -q; git push",  # nothing is hidden
+        'shopt -s lastpipe; check | read -r v; git push; echo "$v"',
+        "pytest | git commit -F -",  # publishes next to the check
+        "pytest | tail -1; for x in a; do git push; done",  # not understood
+        "pytest | tail -1; echo $PIPESTATUS; git push",
+        'git diff --quiet; test "$?" -eq 0 | cat; git push',
+        "eval x; pytest | tail -1; git push",
+        "pytest | tail -1 || echo failed; git push",
+        "pytest | tail -1 && git push || git stash",
+        "pytest - <<'EOF' | tail -1; git push\nx\nEOF",
+    ],
+)
+def test_no_rewrite_when_it_would_not_help_or_change_more(command: str) -> None:
+    assert guard.rewrite(command) is None
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_rewrite_preserves_errexit_in_pipeline_functions(tmp_path: Path) -> None:
+    command = "set -e; check | validate; git push"
+    fixed = guard.rewrite(command)
+    assert fixed is not None
+    prelude = (
+        "check() { echo checked; }\n"
+        "validate() { false; echo accepted; }\n"
+        "git() { echo PUBLISHED; }\n"
+    )
+    for text in (command, fixed):
+        done = subprocess.run(
+            ["bash", "-c", prelude + text],
+            check=False,
+            capture_output=True,
+            text=True,
+            cwd=tmp_path,
+            timeout=20,
+        )
+        assert done.returncode != 0
+        assert "PUBLISHED" not in done.stdout
+        assert "accepted" not in done.stdout

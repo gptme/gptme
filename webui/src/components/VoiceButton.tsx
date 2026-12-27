@@ -90,8 +90,10 @@ export function VoiceButton({ conversationId, serverId, startConversation }: Pro
     enabled: isConnected,
     staleTime: 30_000,
     retry: false,
-    refetchInterval: (query) =>
-      query.state.data?.available ? AVAILABLE_REFETCH_MS : UNAVAILABLE_REFETCH_MS,
+    refetchInterval: (query) => {
+      if (client.signInEnded$?.get()) return false;
+      return query.state.data?.available ? AVAILABLE_REFETCH_MS : UNAVAILABLE_REFETCH_MS;
+    },
   });
 
   const providers: VoiceProviderStatus[] = (status?.providers ?? []).filter((p) => p.available);
@@ -146,7 +148,7 @@ export function VoiceButton({ conversationId, serverId, startConversation }: Pro
             size="icon"
             onClick={handleClick}
             className={[
-              'relative h-7 w-7 shrink-0 rounded-full transition-colors',
+              'relative h-7 w-7 shrink-0 rounded-full transition-colors coarse:h-11 coarse:w-10',
               hasError ? 'text-destructive' : '',
               isActive && !isLoading ? 'text-red-500 hover:text-red-600' : 'text-muted-foreground',
             ].join(' ')}
@@ -185,7 +187,7 @@ export function VoiceButton({ conversationId, serverId, startConversation }: Pro
               variant="ghost"
               size="icon"
               disabled={isActive}
-              className="h-7 w-4 shrink-0 text-muted-foreground"
+              className="h-7 w-4 shrink-0 text-muted-foreground coarse:h-11 coarse:w-8"
               aria-label="Choose voice provider"
             >
               <ChevronDown className="h-3 w-3" />

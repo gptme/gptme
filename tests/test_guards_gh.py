@@ -109,12 +109,122 @@ DENIED_WRAPPERS = [
     "xargs gh pr comment 1 --body x",
     "bash -c 'gh pr comment 1 --body x'",
     "GH_TOKEN=abc gh pr comment 1 --body 'x'",
-    "echo ok && env X=1 gh pr view 1",
+    "echo ok && env X=1 gh pr close 1",
 ]
 
 
 @pytest.mark.parametrize("command", DENIED_WRAPPERS)
 def test_gh_behind_wrapper_is_denied(command: str) -> None:
+    assert _is_denied(command)
+
+
+# --- Reads carry no text, so how they are written does not matter -----------
+
+ALLOWED_READS = [
+    "for n in 1 2; do gh pr checks $n --repo o/r; done",
+    "timeout 40 gh pr view 1 --json title",
+    "echo ok && env X=1 gh pr view 1",
+    "GH_TOKEN=abc gh run list",
+    "head=$(gh pr view 1 --json headRefOid -q .headRefOid)",
+    'gh -R "$REPO" issue view "$N" --comments',
+    'gh api repos/o/r/pulls/1/comments --jq ".[] | .id" | wc -l',
+    "gh api -X GET search/code -q .total_count --paginate > $OUT",
+    "gh api graphql -f query='{ viewer { login } }'",
+    'mv "$TMP" "$OUT" && gh pr comment 1 --body \'done\'',
+    "git commit -m 'use gh' && cp $A $B",
+    "$MAKE release",
+    '"$PYTHON" -m pytest -k api',
+    "$CC -o repo repo.c",
+    'gh pr view 1 && "$PYTHON" -m pytest -k api',
+    "git commit -m 'gh: fix' && $MAKE release",
+    "gh pr list; $CC -o repo repo.c",
+    # Subcommands that gh shares with other tools.
+    "gh pr checks 1; $UV run pytest",
+    "git commit -m 'gh: fix' && $NPM run build",
+    "gh pr view 1; $PIP cache purge",
+    "gh pr view 1; $CLOUD auth login",
+    'if gh auth status; then gh search prs --author "$ME"; fi',
+]
+
+
+@pytest.mark.parametrize("command", ALLOWED_READS)
+def test_reads_are_allowed_in_any_shell_syntax(command: str) -> None:
+    assert gh.evaluate(command) is None
+
+
+NOT_ONLY_READS = [
+    # A write next to, inside or after a read.
+    'gh pr view 1; gh pr comment 1 --body "$(cmd)"',
+    'gh pr view $(gh pr comment 1 -b "`cmd`")',
+    'for n in 1; do gh pr view $n; g"h" pr comment $n -b "`cmd`"; done',
+    'G=gh; gh pr view 1; $G pr comment 1 -b "`cmd`"',
+    'gh pr view 1; g$()h pr comment 1 --body "$(cmd)"',
+    # The write does not look like gh.
+    'gh pr view 1; $GH pr comment 1 -b "$(cmd)"',
+    'gh pr view 1; $GH {pr,} comment 1 -b "$(cmd)"',
+    'gh pr view 1; $GH secret set TOKEN -b "$(cmd)"',
+    'gh pr view 1; $GH ssh-key add "$(cmd)"',
+    'gh pr view 1; $GH gpg-key add "$(cmd)"',
+    'gh pr view 1; $GH agent-task create "$(cmd)"',
+    'gh pr view 1; $GH codespace create -R o/r --display-name "$(cmd)"',
+    'gh pr view 1; $GH cs create -R o/r --display-name "$(cmd)"',
+    'gh pr view 1; $GH variable set TOKEN -b "$(cmd)"',
+    """gh pr view 1; g$'h' pr comment 1 -b "$(cmd)\"""",
+    'gh pr view 1; g$()h issue create -t "$(cmd)"',
+    'gh pr view 1; $GH api repos/o/r/issues -f title="$(cmd)"',
+    'gh pr view 1; $GH pr $SUB 1 -b "$(cmd)"',
+    'x=$($GH pr $SUB 1 -b "$(cmd)"); gh pr view 1',
+    'gh pr view 1; $GH workflow run build -f value="$VALUE"',
+    "gh api repos/o/r/issues --jq $FILTER",
+    "gh api repos/o/r/issues --header $HEADER",
+    'gh pr view 1; $GH $X 1 -b "$(cmd)"',
+    'gh pr view 1; $GH p$()r comment 1 -b "$(cmd)"',
+    'gh pr view 1; $GH pr -R o/r comment 1 -b "$(cmd)"',
+    'gh pr view 1; $GH -R o/r pr $SUB 1 -b "$(cmd)"',
+    'gh pr view 1; timeout 9 g$()h issue $SUB -t "$(cmd)"',
+    'gh pr view 1; $(printf gh) pr $SUB 1 -b "$(cmd)"',
+    'gh pr view 1; `printf gh` pr $SUB 1 -b "$(cmd)"',
+    'gh pr view 1; $($A $(b)) release $SUB -n "$(cmd)"',
+    # The subcommand itself is computed, or only starts like a read.
+    'gh pr $ACTION 1 -b "`cmd`"',
+    'gh pr view-x 1 -b "`cmd`"',
+    'gh $X pr view 1 -b "`cmd`"',
+    # API calls that send something.
+    'gh api repos/o/r/issues/1/comments -f body="$(cmd)"',
+    'gh api repos/o/r/issues/1/comments -if body="$(cmd)"',
+    'gh api repos/o/r/issues/1/comments -fbody="$(cmd)"',
+    'gh api repos/o/r/issues/1/comments --raw-field=body="$(cmd)"',
+    'gh api repos/o/r/issues/1/comments -f "$FIELD"',
+    "gh api -XPATCH repos/o/r/issues/1 $ARGS",
+    "gh api --method=POST repos/o/r/issues/1 $ARGS",
+    "echo $BODY | gh api repos/o/r/issues/1/comments --input - > $OUT",
+    'gh api graphql -f query="mutation { x(body: \\"$(cmd)\\") }"',
+    # The operation may be a mutation even without that word in this command.
+    'gh api graphql -f query="$QUERY"',
+    'gh api graphql --raw-field=query="$QUERY"',
+    'gh api graphql -F query="$QUERY"',
+    "gh api graphql -f query=$(cat operation.graphql)",
+    "x=$(gh api graphql -f query='{ viewer { login } }' -F n=$N)",
+    'gh api repos/graphql/x/issues -f text="$(cmd)"',
+    # An expansion can hold the flags that turn a read into a post.
+    "gh api $ARGS",
+    'gh api "$ARGS"',
+    'gh api "repos/$R/pulls/$n/comments" --jq ".[] | .id" | wc -l',
+    'gh api "$URL" --paginate --jq "$FILTER" > $OUT',
+    "gh api repos/o/r/issues/1/comments $ARGS",
+    'gh api repos/o/r/issues/1/comments "$@"',
+    'gh api repos/o/r/issues/1/comments --paginate "${FLAGS[@]}"',
+    "gh api repos/o/r/issues/1/comments $(cat args)",
+    'gh api "$@"',
+    "gh api repos/o/r/issues/1/comments 2>&1 $ARGS",
+    "gh api repos/o/r/issues/1/comments --jq '.[] | .id' $ARGS",
+    "x=$(gh api repos/o/r/issues/1/comments --jq 'map(.id)' $ARGS)",
+    "bash -c 'gh api repos/o/r/issues/1/comments --jq \".[] | .id\" $ARGS'",
+]
+
+
+@pytest.mark.parametrize("command", NOT_ONLY_READS)
+def test_a_write_is_still_checked_next_to_a_read(command: str) -> None:
     assert _is_denied(command)
 
 
@@ -404,7 +514,7 @@ def test_contrib_supported_redirects_and_heredocs(command: str) -> None:
     ["bash", "sh", "ssh host", "gh cs ssh", "cat | sh"],
 )
 def test_quoted_heredoc_is_not_assumed_to_be_data(invocation: str) -> None:
-    assert gh.evaluate(f"{invocation} <<'EOF'\ngh pr view 1\nEOF") is not None
+    assert gh.evaluate(f"{invocation} <<'EOF'\ngh pr close 1\nEOF") is not None
 
 
 def test_quoted_heredoc_bodies_keep_pipeline_stage_order() -> None:
@@ -450,12 +560,12 @@ def test_contrib_literal_option_values_and_data_sinks(command: str) -> None:
         "gh pr comment 1 --body x <<EOF\n$(text)\nEOF",
         "gh pr comment 1 --body x <<'EOF'\nunterminated",
         "cat <<'EOF'\ndata\nEOF\ngh pr comment 1 --body \"$(text)\"",
-        "gh -R owner/repo cs ssh <<'EOF'\ngh pr view 1\nEOF",
+        "gh -R owner/repo cs ssh <<'EOF'\ngh pr close 1\nEOF",
         "gh pr comment 1 --body-file - < $NOTES",
         "gh pr comment 1 --body-file - < *.md",
         "gh pr comment 1 --body-file - < ~/notes.md",
-        "gh pr view 1 > $OUT",
-        "cat <<'EOF' > $OUT\ngh pr view 1\nEOF",
+        "gh pr close 1 > $OUT",
+        "cat <<'EOF' > $OUT\ngh pr close 1\nEOF",
         # A short option that is a value option for one subcommand is a boolean
         # for another: `gh pr merge -m` is --merge, so it must not swallow the
         # word after it.

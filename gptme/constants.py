@@ -175,6 +175,10 @@ def prompt_assistant(name: str | None) -> str:
 
 INTERRUPT_CONTENT = "Interrupted by user"
 
+# Ends the saved text of a reply that the user stopped while it was streaming.
+# The web UI shows the same mark.
+INTERRUPTED_SUFFIX = " [INTERRUPTED]"
+
 # Content for when user declines execution (behaves like interrupt - returns to prompt)
 DECLINED_CONTENT = "Execution declined by user"
 

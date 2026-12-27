@@ -77,7 +77,7 @@ def test_attest_sign_and_verify_file_roundtrip(tmp_path, monkeypatch):
     attestation_path = Path(sign.output.strip())
     assert attestation_path.exists()
 
-    payload = json.loads(attestation_path.read_text())
+    payload = json.loads(attestation_path.read_text(encoding="utf-8"))
     assert payload["agent"]["session_id"] == "84b9"
     assert payload["output"]["path"] == "output.txt"
     assert payload["output"]["sha256"].startswith("sha256:")
@@ -110,10 +110,12 @@ def test_attest_verify_rejects_missing_workspace_commit(tmp_path, monkeypatch):
     )
     attestation_path = Path(sign.output.strip().split("\n")[-1])
 
-    payload = json.loads(attestation_path.read_text())
+    payload = json.loads(attestation_path.read_text(encoding="utf-8"))
     payload["agent"]["workspace_commit"] = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
     payload["id"] = _attestation_id({k: v for k, v in payload.items() if k != "id"})
-    attestation_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    attestation_path.write_text(
+        json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
 
     verify = runner.invoke(
         main,
@@ -163,7 +165,9 @@ def test_attest_sign_text_uses_unknown_session_without_env(tmp_path, monkeypatch
     )
     assert sign.exit_code == 0
 
-    payload = json.loads(Path(sign.output.strip().split("\n")[-1]).read_text())
+    payload = json.loads(
+        Path(sign.output.strip().split("\n")[-1]).read_text(encoding="utf-8")
+    )
     assert payload["agent"]["session_id"] == "unknown"
     assert payload["output"]["type"] == "text"
 
@@ -187,13 +191,15 @@ def test_attest_verify_rejects_embedded_path_outside_workspace(tmp_path, monkeyp
     assert sign.exit_code == 0
 
     attestation_path = Path(sign.output.strip().split("\n")[-1])
-    payload = json.loads(attestation_path.read_text())
+    payload = json.loads(attestation_path.read_text(encoding="utf-8"))
     payload["output"]["path"] = "../secret.txt"
     payload["output"]["sha256"] = (
         f"sha256:{hashlib.sha256(secret_file.read_bytes()).hexdigest()}"
     )
     payload["id"] = _attestation_id({k: v for k, v in payload.items() if k != "id"})
-    attestation_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    attestation_path.write_text(
+        json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
 
     verify = runner.invoke(
         main,

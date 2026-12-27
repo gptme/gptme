@@ -751,7 +751,9 @@ export const ConversationList: FC<Props> = ({
                       <Badge variant="secondary" className="h-4 flex-shrink-0 px-1.5 text-[10px]">
                         {ext.label}
                       </Badge>
-                      <span className="min-w-0 flex-1 truncate text-xs">{conv.name}</span>
+                      <span dir="auto" className="min-w-0 flex-1 truncate text-xs">
+                        {conv.name}
+                      </span>
                       {conv.modified > 0 && (
                         <span className="flex-shrink-0 text-[10px] text-muted-foreground">
                           {getRelativeTimeString(new Date(conv.modified * 1000))}
@@ -922,7 +924,9 @@ export const ConversationList: FC<Props> = ({
                       <Badge variant="secondary" className="h-4 flex-shrink-0 px-1.5 text-[10px]">
                         {ext.label}
                       </Badge>
-                      <span className="min-w-0 flex-1 truncate text-xs">{conv.name}</span>
+                      <span dir="auto" className="min-w-0 flex-1 truncate text-xs">
+                        {conv.name}
+                      </span>
                       {conv.modified > 0 && (
                         <span className="flex-shrink-0 text-[10px] text-muted-foreground">
                           {getRelativeTimeString(new Date(conv.modified * 1000))}

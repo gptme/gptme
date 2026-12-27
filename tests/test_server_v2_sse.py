@@ -374,7 +374,7 @@ def test_tool_asks_for_approval_while_the_title_is_generated(
     port, conversation_id, session_id = setup_conversation
     url = f"http://localhost:{port}/api/v2/conversations/{conversation_id}"
     requests.post(
-        url, json={"role": "user", "content": "List the files"}, headers=auth_headers
+        url, json={"role": "user", "content": "Create a file"}, headers=auth_headers
     )
     naming, title_ready = threading.Event(), threading.Event()
 
@@ -385,7 +385,9 @@ def test_tool_asks_for_approval_while_the_title_is_generated(
     with (
         unittest.mock.patch(
             "gptme.server.session_step._stream",
-            mock_generation(["```shell\nls -la\n```"]),
+            # Not a read-only command: those run without asking, and the step
+            # after them could outlive the patches.
+            mock_generation(["```shell\ntouch new-file\n```"]),
         ),
         unittest.mock.patch(
             "gptme.util.auto_naming.try_auto_name", side_effect=slow_title
@@ -401,5 +403,11 @@ def test_tool_asks_for_approval_while_the_title_is_generated(
             assert wait_for_event(event_listener, "tool_pending", timeout=5), (
                 "the tool waits for the title"
             )
+            pending = next(
+                e
+                for e in list(event_listener["events"].queue)
+                if e["type"] == "tool_pending"
+            )
+            assert not pending["auto_confirm"]
         finally:
             title_ready.set()

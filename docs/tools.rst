@@ -192,6 +192,13 @@ Pass a comma-separated list of tool names to ``--tools`` (CLI) or set the
     # Strict audit mode: only the built-in read tool, no writes or execution
     gptme --tools read-only "summarise this repo"
 
+In ``gptme-server``, ``TOOL_ALLOWLIST`` sets the tools a new conversation starts
+with (from the environment or your user config, not a project's), and a client can
+still pick others. A value that cannot be parsed, or names an unknown tool, stops
+the server at startup with an error, not a fallback to the defaults. If you edit
+the value while the server runs, a new conversation takes the tools it names and
+leaves out one it does not know.
+
 Glob patterns (``*``, ``?``, ``[...]``) are also supported, matched against tool
 names with :func:`fnmatch.fnmatchcase`.
 
@@ -351,8 +358,7 @@ the block is left dangling when no branch is taken.
 
 **Companion tools** are declared with ``requires_tools`` on the ``ToolSpec``.
 Enabling ``hashline_edit`` loads ``read`` as well (its edits are anchored to
-``read``'s snapshot tags), even though ``read`` is disabled by default on its
-own. A startup allowlist must include every required companion; otherwise
+``read``'s snapshot tags). A startup allowlist must include every required companion; otherwise
 initialization fails rather than widening the configured capability boundary.
 An explicit ``/tools load`` user action may load the requested tool and its
 companions together::

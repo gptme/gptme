@@ -385,7 +385,7 @@ def _load_effectiveness_scores(state_file: str) -> dict[str, float]:
         return {}
 
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
         arms = data.get("arms", {})
         posteriors: dict[str, float] = {}
         for arm_name, arm_data in arms.items():

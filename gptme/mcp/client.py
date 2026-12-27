@@ -58,6 +58,25 @@ ElicitationCallback = Callable[
 
 logger = logging.getLogger(__name__)
 
+
+def _shorten_stdout_noise(record: logging.LogRecord) -> bool:
+    """Make one line of the SDK's traceback for a non-protocol line on stdout.
+
+    Many servers print a greeting there. The SDK skips the line and goes on, but
+    logs it as an error with a pydantic traceback that contains the line.
+    """
+    if record.msg == "Failed to parse JSONRPC message from server":
+        record.levelno, record.levelname = logging.WARNING, "WARNING"
+        record.msg = (
+            "Ignored a line from an MCP server that is not an MCP message "
+            "(servers should print such output to stderr)"
+        )
+        record.exc_info = record.exc_text = None
+    return True
+
+
+logging.getLogger("mcp.client.stdio").addFilter(_shorten_stdout_noise)
+
 # Bound close() waits for the in-flight operation and for transport teardown.
 MCP_CLOSE_TIMEOUT_S = 5.0
 # How long close() waits for leftover cleanup tasks, and again once cancelled;
@@ -73,6 +92,10 @@ _Connection = tuple[types.ListToolsResult, ClientSession]
 # case gets the flow timeout plus room for the token exchange.
 MCP_INITIALIZE_TIMEOUT_S = 5.0
 MCP_INITIALIZE_OAUTH_TIMEOUT_S = DEFAULT_FLOW_TIMEOUT_S + 30.0
+# A stdio server may first be downloaded by npx/uvx, or sign the user in itself.
+MCP_INITIALIZE_STDIO_TIMEOUT_S = 60.0
+# After this long, say which server gptme is waiting for.
+MCP_SLOW_START_NOTICE_S = 5.0
 
 # Event-loop passes given to the stdio reader before a request is sent, so an
 # EOF that arrived while the loop was stopped closes the stream first. A pending
@@ -1072,7 +1095,15 @@ class MCPClient:
 
             # Some MCP servers require initialization (e.g. OAuth flows)
             # So we give some leeway for user to have time to complete that
-            await asyncio.wait_for(self.session.initialize(), timeout=60.0)
+            try:
+                await asyncio.wait_for(
+                    self.session.initialize(), timeout=MCP_INITIALIZE_STDIO_TIMEOUT_S
+                )
+            except asyncio.TimeoutError:
+                # wait_for's own error has no text
+                raise TimeoutError(
+                    f"no answer within {MCP_INITIALIZE_STDIO_TIMEOUT_S:.0f} seconds"
+                ) from None
             tools = await _list_all_tools(self.session)
             self.tools = tools  # Assign after await
 
@@ -1315,6 +1346,18 @@ class MCPClient:
             )
             self._close_errlog()
             errlog = self._errlog = _open_stdio_server_errlog(server_name)
+            # gptme starts its servers before the first prompt, so without this a
+            # server that hangs looks like gptme hanging.
+            notice = None
+            # call_later raises on a closed loop; leave that to _run_async.
+            if not self.loop.is_closed():
+                notice = self.loop.call_later(
+                    MCP_SLOW_START_NOTICE_S,
+                    logger.warning,
+                    "Still waiting for MCP server %s to start "
+                    "(Ctrl+C to go on without it)",
+                    server_name,
+                )
             try:
                 tools, session = self._run_async(
                     self._setup_stdio_connection(params, errlog=errlog.writer)
@@ -1328,6 +1371,9 @@ class MCPClient:
                 self.failed_server_log = errlog.path if errlog.logged else None
                 logger.info(f"{server_name}: server stderr is in {errlog.path}")
                 raise
+            finally:
+                if notice is not None:
+                    notice.cancel()
             # The server holds its own copy of the writer now; once it exits,
             # the pump sees EOF and stops.
             errlog.close_writer()

@@ -195,7 +195,7 @@ def init_shadow(workspace: Path) -> Shadow:
     )
     excludes = shadow.git_dir / "info" / "exclude"
     excludes.parent.mkdir(parents=True, exist_ok=True)
-    excludes.write_text(_excludes_for(workspace))
+    excludes.write_text(_excludes_for(workspace), encoding="utf-8")
 
     # Take an initial snapshot so `restore` always has a target.
     snapshot(shadow, label="initial")

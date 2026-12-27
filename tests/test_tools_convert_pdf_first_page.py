@@ -69,7 +69,6 @@ def pdftoppm_only(monkeypatch: pytest.MonkeyPatch) -> None:
             libreoffice=False,
             tesseract=False,
             python_magic=False,
-            python_docx=False,
             pypdf=False,
         ),
     )

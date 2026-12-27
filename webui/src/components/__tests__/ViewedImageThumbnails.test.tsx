@@ -1,12 +1,14 @@
 import '@testing-library/jest-dom';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { ViewedImageThumbnails } from '../ViewedImageThumbnails';
+import { observable } from '@legendapp/state';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { Message } from '@/types/conversation';
+import { ReplyImages, ViewedImageThumbnails } from '../ViewedImageThumbnails';
 
 let authHeader: string | null = null;
 const getClient = jest.fn(() => ({ baseUrl: 'http://owner:5700/', authHeader }));
 jest.mock('@/contexts/ApiContext', () => ({ useApi: () => ({ getClient }) }));
 
-const images = [{ path: 'shot.png', hash: 'abc', name: 'shot.png' }];
+const images = [{ path: 'shot.png', hash: 'abc', source: '/ws/shot.png', name: 'shot.png' }];
 
 describe('ViewedImageThumbnails', () => {
   it('loads the hashed snapshot from the owning server', () => {
@@ -26,7 +28,10 @@ describe('ViewedImageThumbnails', () => {
 
   it('does not claim an unhashed file is what the agent saw', () => {
     render(
-      <ViewedImageThumbnails images={[{ path: 'shot.png', name: 'shot.png' }]} conversationId="c" />
+      <ViewedImageThumbnails
+        images={[{ path: 'shot.png', source: '/ws/shot.png', name: 'shot.png' }]}
+        conversationId="c"
+      />
     );
     fireEvent.click(screen.getByRole('button', { name: 'View shot.png at full size' }));
     expect(screen.getByRole('dialog')).toHaveTextContent('may differ');
@@ -156,5 +161,48 @@ describe('ViewedImageThumbnails', () => {
     expect(screen.queryByRole('img')).not.toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:2'));
     authHeader = null;
+  });
+});
+
+describe('ReplyImages', () => {
+  it('shows the image a reply names, once the reply is finished', () => {
+    const message$ = observable<Message>({ role: 'assistant', content: 'Saved shot' });
+    const isGenerating$ = observable(true);
+    render(
+      <ReplyImages
+        images={images}
+        message$={message$}
+        isUnfinished={() => isGenerating$.get()}
+        conversationId="c"
+      />
+    );
+    act(() => message$.content.set('Saved shot.png'));
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+
+    act(() => isGenerating$.set(false));
+    expect(screen.getByTestId('reply-image')).toContainElement(screen.getByAltText('shot.png'));
+  });
+
+  it.each([
+    [images[0], 'Saved copy of the image, as it was during this reply.'],
+    [{ ...images[0], hash: undefined }, 'Current file; it may have changed since this reply.'],
+  ])('does not call an image the agent made an attachment (%#)', (image, text) => {
+    const message$ = observable<Message>({ role: 'assistant', content: 'See shot.png' });
+    render(<ReplyImages images={[image]} message$={message$} conversationId="c" />);
+    fireEvent.click(screen.getByTestId('reply-image'));
+    expect(screen.getByRole('dialog')).toHaveTextContent(text);
+  });
+
+  it('shows nothing for a reply that names no image', () => {
+    const message$ = observable<Message>({ role: 'assistant', content: 'Done.' });
+    const { container, rerender } = render(
+      <ReplyImages images={images} message$={message$} conversationId="c" />
+    );
+    expect(container).toBeEmptyDOMElement();
+
+    // Loading older messages puts another message in the same row.
+    const other$ = observable<Message>({ role: 'assistant', content: 'See shot.png' });
+    rerender(<ReplyImages images={images} message$={other$} conversationId="c" />);
+    expect(screen.getByAltText('shot.png')).toBeInTheDocument();
   });
 });

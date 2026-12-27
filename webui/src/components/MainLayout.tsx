@@ -284,7 +284,7 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     isLoading: tasksLoading,
     error: tasksError,
     refetch: refetchTasks,
-  } = useTasksQuery();
+  } = useTasksQuery(currentSection === 'tasks');
   const { data: selectedTask } = useTaskQuery(selectedTaskId || null);
   const createTaskMutation = useCreateTaskMutation();
 
@@ -748,7 +748,13 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
 
     if (currentSection === 'tasks') {
       if (selectedTask) {
-        return <TaskDetails task={selectedTask} />;
+        // The list is kept up to date; the details are loaded once, because they ask git and GitHub
+        const listed = tasks.find((task) => task.id === selectedTask.id);
+        return (
+          <TaskDetails
+            task={{ ...selectedTask, activity: listed ? listed.activity : selectedTask.activity }}
+          />
+        );
       }
       if (selectedTaskId) {
         return (

@@ -1,6 +1,6 @@
 import { batch, mergeIntoObservable, observable } from '@legendapp/state';
 import type { ChatConfig, ConversationResponse } from '@/types/api';
-import type { Message, StreamingMessage, ToolUse } from '@/types/conversation';
+import type { GenerationRetry, Message, StreamingMessage, ToolUse } from '@/types/conversation';
 import { DEMO_AGENT, demoConversations, getDemoMessages } from '@/democonversations';
 
 export interface PendingTool {
@@ -65,6 +65,8 @@ export interface ConversationState {
   serverId?: string;
   // Whether this conversation is currently generating
   isGenerating: boolean;
+  /** Set while the server waits to repeat a failed model request. */
+  generationRetry?: GenerationRetry | null;
   // Accepted steering messages still waiting for the next tool boundary
   pendingSteers?: string[];
   // Whether this conversation has an active event stream
@@ -207,6 +209,14 @@ export function updateConversation(id: string, update: Partial<ConversationState
       isWindowHydrated: false,
     });
   }
+  // A retry notice belongs to one running generation; a start or an end drops it.
+  // A reconnect snapshot that only confirms the running generation keeps it.
+  if (
+    'isGenerating' in update &&
+    update.isGenerating !== conversations$.get(id)?.isGenerating.peek()
+  ) {
+    update = { ...update, generationRetry: null };
+  }
   if ('isGenerating' in update || 'pendingTool' in update || 'executingTool' in update) {
     update = {
       ...update,
@@ -347,6 +357,13 @@ export function removePendingSteer(id: string, content: string) {
   }
 }
 
+export function setGenerationRetry(id: string, generationRetry: GenerationRetry | null) {
+  // Called for every streamed token, so write only when there is something to change.
+  if (generationRetry || conversations$.get(id)?.generationRetry?.peek()) {
+    updateConversation(id, { generationRetry });
+  }
+}
+
 export function setGenerating(id: string, isGenerating: boolean) {
   updateConversation(id, { isGenerating });
 }
@@ -423,6 +440,33 @@ export function dropAnnouncedTool(id: string, toolId: string) {
       tools.filter((tool) => tool.id !== toolId)
     );
   }
+}
+
+// Approvals answered here or by another viewer, by tool id: a tool skipped here
+// may already run because another viewer approved it. Kept apart from
+// announcedTools, which holds only what the server still waits on: after a Skip
+// no start follows, and a leftover there would keep the turn from settling.
+// Most never start, so only the latest are kept.
+const answeredTools = new Map<string, ToolUse>();
+const MAX_ANSWERED_TOOLS = 20;
+
+/** Drop an answered approval, but remember its tool in case it starts anyway. */
+export function markAnswered(id: string, toolId: string, tooluse: ToolUse) {
+  dropAnnouncedTool(id, toolId);
+  answeredTools.delete(toolId);
+  answeredTools.set(toolId, tooluse);
+  if (answeredTools.size > MAX_ANSWERED_TOOLS) {
+    answeredTools.delete(answeredTools.keys().next().value!);
+  }
+}
+
+/** Take the tool-use of a tool that starts now, if this page knows it. */
+export function takeStartingTool(id: string, toolId: string): ToolUse | undefined {
+  const tools = conversations$.get(id)?.announcedTools?.peek() ?? [];
+  const tooluse = tools.find((tool) => tool.id === toolId)?.tooluse ?? answeredTools.get(toolId);
+  dropAnnouncedTool(id, toolId);
+  answeredTools.delete(toolId);
+  return tooluse;
 }
 
 export function setPendingElicitation(id: string, elicitation: PendingElicitation | null) {

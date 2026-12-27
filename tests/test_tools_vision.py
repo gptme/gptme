@@ -272,6 +272,7 @@ class TestViewImageErrors:
         msg = view_image(outside)
         assert msg.role == "system"
         assert "outside allowed directories" in msg.content.lower()
+        assert "`@/etc/passwd`" in msg.content  # how the user can share it
         assert len(msg.files) == 0
 
     def test_outside_path_does_not_leak_existence(self):

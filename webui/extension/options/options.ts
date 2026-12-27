@@ -37,14 +37,37 @@ async function loadSettings(): Promise<{ serverUrl: string; apiKey: string }> {
   };
 }
 
+/** The server's base URL, or null if the input is not an http(s) address. */
+function normalizeServerUrl(input: string): string | null {
+  const text = input.trim() || DEFAULT_URL;
+  try {
+    // `localhost:5700` would parse as a URL with the scheme `localhost:`.
+    const url = new URL(text.includes('://') ? text : `http://${text}`);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+    return (url.origin + url.pathname).replace(/\/+$/, '');
+  } catch {
+    return null;
+  }
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
   const data = await loadSettings();
 
   el<HTMLInputElement>('serverUrl').value = data.serverUrl ?? DEFAULT_URL;
   el<HTMLInputElement>('apiKey').value = data.apiKey ?? '';
 
+  let hideSaved: ReturnType<typeof setTimeout> | undefined;
   el('save-btn').addEventListener('click', async () => {
-    const serverUrl = el<HTMLInputElement>('serverUrl').value.trim() || DEFAULT_URL;
+    const saved = el('saved');
+    // A pending hide from an earlier save must not take this message away.
+    clearTimeout(hideSaved);
+    const serverUrl = normalizeServerUrl(el<HTMLInputElement>('serverUrl').value);
+    if (!serverUrl) {
+      saved.textContent = 'Not saved: enter an address like http://localhost:5700';
+      saved.classList.add('visible', 'error');
+      return;
+    }
+    el<HTMLInputElement>('serverUrl').value = serverUrl;
     const apiKey = el<HTMLInputElement>('apiKey').value.trim() || undefined;
 
     await chrome.storage.sync.set({ serverUrl });
@@ -55,8 +78,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     await chrome.storage.sync.remove('apiKey');
 
-    const saved = el('saved');
+    saved.textContent = 'Saved ✓';
+    saved.classList.remove('error');
     saved.classList.add('visible');
-    setTimeout(() => saved.classList.remove('visible'), 2500);
+    hideSaved = setTimeout(() => saved.classList.remove('visible'), 2500);
   });
 });

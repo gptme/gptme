@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import plistlib
 import shutil
 import subprocess
 from typing import TYPE_CHECKING
@@ -21,8 +22,8 @@ if TYPE_CHECKING:
 from gptme.cli.cmd_service import _read_model_from_unit_file, cli
 
 
-def _run_init(tmp_path: Path, *args: str) -> None:
-    """Run `gptme service init` into a temp work+output dir."""
+def _run_init(tmp_path: Path, *args: str) -> str:
+    """Run `gptme service init` into a temp work+output dir and return its output."""
     out_dir = tmp_path / "systemd"
     runner = CliRunner()
     result = runner.invoke(
@@ -39,6 +40,7 @@ def _run_init(tmp_path: Path, *args: str) -> None:
         ],
     )
     assert result.exit_code == 0, result.output
+    return result.output
 
 
 def test_generates_service_and_timer(tmp_path: Path) -> None:
@@ -538,6 +540,28 @@ def test_unsafe_work_dir_rejected(tmp_path: Path, value: str) -> None:
     assert result.exit_code != 0, f"unsafe work-dir {value!r} must be rejected"
 
 
+def test_systemd_unit_has_the_installing_shells_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """systemd's user manager on a server has no ~/.local/bin on its PATH."""
+    local_bin = tmp_path / ".local" / "bin"
+    local_bin.mkdir(parents=True)
+    monkeypatch.setenv("PATH", f"{local_bin}{os.pathsep}{os.environ['PATH']}")
+    args = ["init", "--name", "patha", "--platform", "linux", "--work-dir"]
+    args += [str(tmp_path / "work"), "--output-dir", str(tmp_path / "units")]
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 0, result.output
+    assert "loginctl enable-linger" in result.output
+    [line] = [
+        line
+        for line in (tmp_path / "units" / "patha.service").read_text().splitlines()
+        if line.startswith('Environment="PATH=')
+    ]
+    dirs = line.removeprefix('Environment="PATH=').removesuffix('"').split(":")
+    assert str(local_bin) in dirs
+    assert "/usr/bin" in dirs
+
+
 def test_model_with_spaces_is_quoted_in_unit(tmp_path: Path) -> None:
     """A model containing spaces must remain one Environment assignment."""
     runner = CliRunner()
@@ -798,6 +822,13 @@ def test_launchd_plist_contains_agent_variables(tmp_path: Path) -> None:
     assert "testagent" in plist_text
     assert "GPTME_AGENT_MODEL" in plist_text
     assert "gpt-4o-mini" in plist_text
+
+    # launchd's own PATH would not find gptme or anything from Homebrew
+    env = plistlib.loads(plist_file.read_bytes())["EnvironmentVariables"]
+    assert "/opt/homebrew/bin" in env["PATH"].split(":")
+
+    # The agent writes to files; `log stream` would show nothing
+    assert f'tail -f "{tmp_path}/logs"/*.log' in result.output
     # GPTME_NON_INTERACTIVE is deliberately absent: gptme never reads it (the
     # startup script passes --non-interactive as a flag), so shipping it in the
     # plist advertised a control that does nothing.
@@ -1392,3 +1423,22 @@ def test_read_model_from_unit_file_parses_multi_assignment_line(
         'Environment="GPTME_AGENT_MODEL=anthropic/claude-haiku-4-5" "OTHER=value"\n'
     )
     assert _read_model_from_unit_file(unit) == "anthropic/claude-haiku-4-5"
+
+
+@pytest.mark.parametrize(
+    ("saved", "expected"),
+    [("gpt-4o-mini", "openai/gpt-6-luna"), ("openai/gpt-4o-mini", None)],
+)
+def test_force_replaces_only_our_former_default_model(
+    tmp_path: Path, saved: str, expected: str | None
+) -> None:
+    out = tmp_path / "units"
+    _run_init(
+        tmp_path, "--output-dir", str(out), "--platform", "linux", "--model", saved
+    )
+    output = _run_init(
+        tmp_path, "--output-dir", str(out), "--platform", "linux", "--force"
+    )
+    unit = next(out.glob("*.service")).read_text()
+    assert f'"GPTME_AGENT_MODEL={expected or saved}"' in unit
+    assert (f"Replaced model {saved!r}" in output) == (expected is not None)

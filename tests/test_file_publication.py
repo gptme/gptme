@@ -546,7 +546,7 @@ def test_xattr_inspection_errors_preserve_original(
 )
 @pytest.mark.parametrize("mode", [0o770, 0o777, 0o1777])
 @pytest.mark.parametrize("exists", [False, True])
-def test_shared_writable_parent_refused_before_staging(
+def test_shared_writable_parent_is_written_without_staging(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: int, exists: bool
 ) -> None:
     from gptme.util import file_write
@@ -566,11 +566,77 @@ def test_shared_writable_parent_refused_before_staging(
         return real_open(path, flags, *args, **kwargs)
 
     monkeypatch.setattr(file_write.os, "open", track_open)
-    with pytest.raises(ValueError, match="directory writable by other users"):
-        file_write.write_text_preserving_original(target, "REPLACEMENT\n", newline="")
-    assert not staged
-    assert target.read_text() == "ORIGINAL\n" if exists else not target.exists()
-    assert sorted(p.name for p in parent.iterdir()) == (["target"] if exists else [])
+    file_write.write_text_preserving_original(target, "REPLACEMENT\n", newline="")
+    # Others could swap a staging file here, so only the destination is ever created.
+    assert staged == ([] if exists else [target])
+    assert target.read_text() == "REPLACEMENT\n"
+    assert [p.name for p in parent.iterdir()] == ["target"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory modes")
+@pytest.mark.parametrize("phase", ["write", "close"])
+def test_failed_new_file_in_shared_parent_leaves_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    import errno
+
+    from gptme.util import file_write
+
+    tmp_path.chmod(0o775)
+
+    real_close = os.close
+
+    def full_disk(fd, data=b""):
+        if phase == "write":
+            os.write(fd, bytes(data[:2]))
+        else:
+            real_close(fd)
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    if phase == "write":
+        monkeypatch.setattr(file_write, "_write_all", full_disk)
+    else:
+        monkeypatch.setattr(file_write.os, "close", full_disk)
+    with pytest.raises(OSError, match="No space left"):
+        file_write.write_text_preserving_original(
+            tmp_path / "new", "CONTENT\n", newline=""
+        )
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory modes")
+def test_hard_links_in_shared_parent_stay_together(tmp_path: Path) -> None:
+    from gptme.util.file_write import write_text_preserving_original
+
+    parent = tmp_path / "shared"
+    parent.mkdir()
+    parent.chmod(0o775)
+    target = parent / "target"
+    alias = parent / "alias"
+    target.write_text("ORIGINAL\n")
+    os.link(target, alias)
+    write_text_preserving_original(target, "REPLACEMENT\n", newline="")
+    assert target.read_text() == alias.read_text() == "REPLACEMENT\n"
+    assert os.path.samefile(target, alias)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX umask")
+def test_save_and_patch_in_a_folder_made_with_ubuntus_umask(tmp_path: Path) -> None:
+    from gptme.tools.patch import execute_patch_impl
+    from gptme.tools.save import execute_save_impl
+
+    previous = os.umask(0o002)
+    try:
+        project = tmp_path / "project"
+        project.mkdir()
+        target = project / "new.py"
+        list(execute_save_impl("print(1)\n", target))
+        assert target.stat().st_mode & 0o777 == 0o664
+        patch = "<<<<<<< ORIGINAL\nprint(1)\n=======\nprint(2)\n>>>>>>> UPDATED"
+        list(execute_patch_impl(patch, target))
+    finally:
+        os.umask(previous)
+    assert target.read_text() == "print(2)\n"
 
 
 @pytest.mark.parametrize("phase", ["write", "close", "replace"])
@@ -822,7 +888,7 @@ def test_private_original_never_staged_with_broader_mode(
 
 
 @pytest.mark.skipif(not hasattr(os, "setxattr"), reason="requires extended attributes")
-def test_metadata_bearing_original_fails_closed(tmp_path: Path) -> None:
+def test_metadata_bearing_original_is_rewritten_in_place(tmp_path: Path) -> None:
     from gptme.util.file_write import write_text_preserving_original
 
     target = tmp_path / "target"
@@ -831,9 +897,10 @@ def test_metadata_bearing_original_fails_closed(tmp_path: Path) -> None:
         os.setxattr(target, "user.gptme-test", b"retain")
     except OSError:
         pytest.skip("filesystem does not support user extended attributes")
-    with pytest.raises(ValueError, match="metadata"):
-        write_text_preserving_original(target, "REPLACEMENT\n", newline="")
-    assert target.read_text() == "ORIGINAL\n"
+    inode = target.stat().st_ino
+    write_text_preserving_original(target, "REPLACEMENT\n", newline="")
+    assert target.read_text() == "REPLACEMENT\n"
+    assert target.stat().st_ino == inode
     assert os.getxattr(target, "user.gptme-test") == b"retain"
     assert [p.name for p in tmp_path.iterdir()] == ["target"]
 
@@ -853,9 +920,7 @@ def test_long_valid_destination_name(tmp_path: Path) -> None:
     not sys.platform.startswith("linux"), reason="Linux POSIX ACL encoding"
 )
 @pytest.mark.parametrize("default_acl", [False, True])
-def test_posix_acl_refused_without_changing_security(
-    tmp_path: Path, default_acl: bool
-) -> None:
+def test_posix_acl_survives_a_rewrite(tmp_path: Path, default_acl: bool) -> None:
     import struct
 
     from gptme.util.file_write import write_text_preserving_original
@@ -879,8 +944,9 @@ def test_posix_acl_refused_without_changing_security(
     except OSError:
         pytest.skip("filesystem does not support POSIX ACLs")
     before = os.getxattr(location, attribute)
-    with pytest.raises(ValueError, match="metadata"):
-        write_text_preserving_original(target, "REPLACEMENT\n", newline="")
-    assert target.read_text() == "PRIVATE\n"
+    mode = target.stat().st_mode
+    write_text_preserving_original(target, "REPLACEMENT\n", newline="")
+    assert target.read_text() == "REPLACEMENT\n"
+    assert target.stat().st_mode == mode
     assert os.getxattr(location, attribute) == before
     assert [p.name for p in tmp_path.iterdir()] == ["target"]

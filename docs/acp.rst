@@ -100,7 +100,9 @@ so you can reopen a thread after restarting the client.
 When you reopen a thread, the client receives the visible user and assistant
 messages in order. The replay excludes hidden messages, system prompts, and
 tool output. Cancelling a turn stops further generation and tool calls.
-It does not undo changes a tool has already made.
+It does not undo changes a tool has already made. Your next message continues
+the same conversation. If the stopped command is still running, gptme waits
+for it to end first.
 
 Use gptme as a Python client
 ----------------------------
@@ -185,6 +187,8 @@ For ACP client developers, the main requests and notifications are:
 ``session/cancel``
     Interrupts the current turn. The pending prompt returns ``cancelled``.
     The worker checks for cancellation between tokens, tool calls, and steps.
+    The session stays usable: the next ``session/prompt`` continues it with the
+    same folder, MCP servers, mode, and remembered permissions.
 
 Troubleshooting
 ---------------

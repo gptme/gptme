@@ -40,7 +40,7 @@ npm i
 npm run dev       # starts at http://localhost:5701
 
 # in another terminal
-pipx install 'gptme[server]'
+pipx install --force 'gptme[server]'
 gptme-server --cors-origin='http://localhost:5701'
 ```
 
@@ -52,7 +52,7 @@ talk to a local server at `http://127.0.0.1:5700` (see [Pre-configured
 servers](#pre-configured-servers)), so you only need to start one:
 
 ```sh
-pipx install 'gptme[server]'
+pipx install --force 'gptme[server]'
 gptme-server --cors-origin='https://chat.gptme.org'
 ```
 

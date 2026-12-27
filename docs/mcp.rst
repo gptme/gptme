@@ -597,7 +597,7 @@ guarantee trust or reproducibility. Docker tags are mutable, even version-like
 ones; only a full ``@sha256:`` digest is immutable. Git sources should name a full
 commit hash, not a branch.
 
-``gptme-util doctor`` checks stdio servers launched with ``npx``, ``uvx``,
+``gptme-doctor`` checks stdio servers launched with ``npx``, ``uvx``,
 ``uv tool run``, ``pipx run``, ``pnpm dlx``, or ``docker``/``podman``/``nerdctl``
 ``run`` or ``create``. It warns about unpinned launches: ``@latest``, no version,
 ranges such as ``^1.2`` or ``>=``, branch refs, and all image tags (including

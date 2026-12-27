@@ -264,7 +264,7 @@ def test_create_subagent_thread_none_parent_stays_unrestricted(tmp_path, monkeyp
 def test_create_subagent_thread_requires_parent_allow_hosts():
     """Omitting parent_allow_hosts is a TypeError, not an unrestricted child."""
     with pytest.raises(TypeError, match="parent_allow_hosts"):
-        execution._create_subagent_thread(  # type: ignore[call-arg]
+        execution._create_subagent_thread(
             prompt="work",
             logdir=Path("."),
             model="mock/echo",

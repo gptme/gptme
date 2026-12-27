@@ -227,6 +227,8 @@ def test_print_msg_highlight_path_like_bracket_is_escaped(monkeypatch):
         ("stdout", r"\[0-9] \[A-Z] \\[red] \["),
         ("stdout", r"\[link=https://example.org/]visit\[/link]"),
         ("stdout", "[bold]literal[/bold]\\"),
+        (r"save C:\new\[0]", "x = 1"),
+        (r"txt \[0-9]", "plain"),
     ],
 )
 def test_print_msg_highlight_preserves_codeblocks(
@@ -251,6 +253,43 @@ def test_print_msg_highlight_preserves_codeblocks(
     rendered = Text.from_ansi(captured.getvalue())
     assert block in rendered.plain
     assert rendered.get_style_at_offset(console, rendered.plain.index(lang)).underline
+
+
+@pytest.mark.parametrize("oneline", [False, True])
+@pytest.mark.parametrize(
+    "text",
+    [
+        r"C:\new\[0]",
+        r"\[0-9] \[A-Z] \\[red] \[",
+        r"keep \[red]tags\[/red] literal",
+        "[bold]literal[/bold]",
+        "save to C:\\",
+    ],
+)
+def test_print_msg_highlight_preserves_prose(
+    monkeypatch: pytest.MonkeyPatch, text: str, oneline: bool
+) -> None:
+    """Replayed prose must equal the stored text, backslashes included."""
+    from rich.console import Console
+    from rich.text import Text
+
+    from gptme.message import print_msg
+
+    # One-line mode shortens to the terminal width, which is not the console's.
+    monkeypatch.setenv("COLUMNS", "200")
+    captured = StringIO()
+    console = Console(file=captured, force_terminal=True, no_color=False, width=200)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    monkeypatch.setattr("gptme.message.console", console)
+
+    print_msg(Message("assistant", f"see {text} here"), oneline=oneline, highlight=True)
+    assert f"see {text} here" in Text.from_ansi(captured.getvalue()).plain
+
+    # Also when the text ends the message.
+    captured.truncate(0)
+    captured.seek(0)
+    print_msg(Message("assistant", f"see {text}"), oneline=oneline, highlight=True)
+    assert Text.from_ansi(captured.getvalue()).plain.rstrip().endswith(f"see {text}")
 
 
 def test_format_msgs_strips_think_sig():

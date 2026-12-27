@@ -1600,6 +1600,9 @@ EOF''',
 tool: ToolSpec = ToolSpec(
     name="gh",
     available=has_gh_tool(),
+    available_hint=(
+        "install the GitHub CLI (gh) from https://cli.github.com/ and run 'gh auth login'"
+    ),
     desc="Interact with GitHub",
     instructions=instructions,
     examples=examples,

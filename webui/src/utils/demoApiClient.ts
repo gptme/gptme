@@ -295,6 +295,7 @@ export function createDemoApiClient(baseUrl: string = DEMO_BASE_URL): IApiClient
     authHeader: null,
     sseToken: null,
     isConnected$,
+    signInEnded$: observable(false),
     lastConnectionResult$,
     compatibilityWarning$,
     sessions$,
@@ -320,6 +321,7 @@ export function createDemoApiClient(baseUrl: string = DEMO_BASE_URL): IApiClient
     closeEventStream: (conversationId) => {
       eventCallbacks.delete(conversationId);
     },
+    pauseEventStream: () => {},
     interruptGeneration: async () => {},
     steerConversation: async () => {},
 
@@ -495,6 +497,7 @@ export function createDemoApiClient(baseUrl: string = DEMO_BASE_URL): IApiClient
     // Chat replay paths — enough for the core static demo flow.
     sendMessage: async (logfile, message) => {
       appendLocalMessage(logfile, message);
+      return undefined;
     },
     // No remote log: sendMessage already appends locally, so retry order is
     // already the demo history.
@@ -554,6 +557,7 @@ export function createDemoApiClient(baseUrl: string = DEMO_BASE_URL): IApiClient
     steerExternalSession: async () => notImpl('steerExternalSession'),
     // Demo conversations are created synchronously in-memory, so there is never
     // a background server creation in flight.
+    retryConversationCreation: () => false,
     waitForConversationCreation: async () => {},
   };
 

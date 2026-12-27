@@ -343,6 +343,34 @@ describe('InlineToolConfirmation — Accept All UX (gptme#3440)', () => {
   });
 });
 
+describe('InlineToolConfirmation — server-declared editability (gptme#7261)', () => {
+  it('hides Edit for a call the server marks not editable (e.g. gh)', () => {
+    renderConfirmation({
+      pendingTool: makePendingTool({
+        tool: 'gh',
+        args: ['repo', 'view', 'acme/prod'],
+        content: '',
+        editable: false,
+      }),
+    });
+
+    expect(screen.queryByRole('button', { name: /^edit$/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /execute/i })).toBeEnabled();
+  });
+
+  it('keeps Edit for an editable shell call', () => {
+    renderConfirmation({ pendingTool: makePendingTool({ editable: true }) });
+
+    expect(screen.getByRole('button', { name: /^edit$/i })).toBeVisible();
+  });
+
+  it('keeps Edit when an older server sends no flag', () => {
+    renderConfirmation();
+
+    expect(screen.getByRole('button', { name: /^edit$/i })).toBeVisible();
+  });
+});
+
 describe('InlineToolConfirmation — native kwargs preview', () => {
   const kwargs = { command: 'sleep 8; printf packaged-null-args-ac2e' };
 
@@ -494,6 +522,18 @@ it('does not execute when Enter activates a preview control', () => {
     charCode: 13,
   });
   expect(onConfirm).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['', 1],
+  ['wait, not that file', 0],
+])('Enter in a composer holding %j approves %i time(s)', async (value, times) => {
+  const { onConfirm } = renderConfirmation();
+  render(<textarea data-chat-composer="" aria-label="composer" defaultValue={value} />);
+  await act(async () => {
+    fireEvent.keyPress(screen.getByLabelText('composer'), { key: 'Enter', charCode: 13 });
+  });
+  expect(onConfirm).toHaveBeenCalledTimes(times);
 });
 
 // gptme/gptme#6166: in split view the window-wide Enter handler approved the

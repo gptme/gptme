@@ -1,3 +1,4 @@
+import errno
 import json
 import logging
 import os
@@ -124,14 +125,50 @@ def get_state_dir() -> Path:
     return path if path.is_absolute() else Path("~/.local/state/gptme").expanduser()
 
 
+class LogsDirError(OSError):
+    """The conversation logs directory, or one inside it, cannot be created."""
+
+
+def create_logs_dir(path: Path, *, exist_ok: bool = True) -> None:
+    """Create ``path``, naming it and the variables that move it on failure."""
+    try:
+        path.mkdir(parents=True, exist_ok=exist_ok)
+    except OSError as e:
+        if not exist_ok and isinstance(e, FileExistsError):
+            raise
+        # ``e.filename`` is the parent that failed, often far above ``path``.
+        where = f" ({e.filename})" if e.filename else ""
+        message = (
+            f"Cannot create the conversation logs directory {path}: "
+            f"{e.strerror}{where}."
+        )
+        if e.errno == errno.ENOSPC:
+            message += " Free some disk space and try again."
+        # A file at ``path`` itself is the thing to fix, not the location.
+        elif not isinstance(e, FileExistsError):
+            # The other two have no effect while GPTME_LOGS_HOME is set.
+            names = "GPTME_LOGS_HOME"
+            if not _get_env_path(names):
+                names += ", XDG_DATA_HOME or HOME"
+            message += f" Set {names} to a directory you can write to."
+        raise LogsDirError(message) from e
+
+
 def get_logs_dir(*, create: bool = True) -> Path:
     """Get the conversation logs path, optionally without creating it."""
     if logs_home := _get_env_path("GPTME_LOGS_HOME"):
-        path = Path(logs_home).expanduser()
+        try:
+            path = Path(logs_home).expanduser()
+        except RuntimeError as e:  # unknown ``~user``, or ``~`` without a home
+            own_home = Path(logs_home).parts[0] == "~"
+            reason = "your home directory is unknown" if own_home else "no such user"
+            raise LogsDirError(
+                f"Cannot expand GPTME_LOGS_HOME={logs_home}: {reason}."
+            ) from e
     else:
         path = get_data_dir() / "logs"
     if create:
-        path.mkdir(parents=True, exist_ok=True)
+        create_logs_dir(path)
     return path
 
 

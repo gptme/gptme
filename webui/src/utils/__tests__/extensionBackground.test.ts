@@ -21,6 +21,7 @@ afterEach(() => {
 const area = { get: async () => ({}), set: async () => {}, remove: async () => {} };
 
 const requests: { url: string; body?: unknown }[] = [];
+const broadcasts: Record<string, unknown>[] = [];
 let events: ReadableStreamDefaultController<Uint8Array>;
 
 const emit = (event: Record<string, unknown>) =>
@@ -30,7 +31,11 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
 beforeAll(async () => {
   Object.assign(globalThis, {
     chrome: {
-      runtime: { onConnect, onMessage },
+      runtime: {
+        onConnect,
+        onMessage,
+        sendMessage: async (msg: Record<string, unknown>) => void broadcasts.push(msg),
+      },
       storage: { sync: area, local: area, session: area },
       action: { onClicked: hook() },
     },
@@ -79,13 +84,14 @@ it('steps with the stream session and keeps streaming past a tool request', asyn
   await tick();
 
   expect(posted.map((m) => m.type)).toEqual([
+    'ACCEPTED',
     'STARTED',
     'REPLY',
     'TOOL_PENDING',
     'STEP_COMPLETE',
     'TOOL_OUTPUT',
   ]);
-  expect(posted[2].tool).toEqual({ toolId: 't1', title: 'save a.txt', body: 'body' });
+  expect(posted[3].tool).toEqual({ toolId: 't1', title: 'save a.txt', body: 'body' });
 
   const response = await new Promise((resolve) =>
     onMessage.listeners[0](
@@ -362,7 +368,7 @@ it('does not let a passive attach take over another panel, including before conn
   b.send({ type: 'ATTACH', convId: 'c1' });
   await tick();
   expect(requests.filter((r) => r.url.endsWith('/events'))).toHaveLength(1);
-  expect(a.posted).toEqual([]);
+  expect(a.posted.filter((m) => m.type !== 'ACCEPTED')).toEqual([]);
   emit({ type: 'connected', session_id: 's1' });
   emit({ type: 'generation_progress', token: 'still here' });
   await tick();
@@ -385,7 +391,7 @@ it('does not notify the owner when its own send replaces the stream or it cancel
   await tick();
   a.send({ type: 'CANCEL' });
   await tick();
-  expect(a.posted).toEqual([]);
+  expect(a.posted.filter((m) => m.type !== 'ACCEPTED')).toEqual([]);
 });
 
 it.each(['displaced', 'passive attach'])('ignores CANCEL from a %s non-owner', async (kind) => {
@@ -491,4 +497,65 @@ it('releases ownership after the last pending call is skipped and the reply fini
   await tick();
   expect(b.posted).toEqual([]);
   expect(requests.filter((r) => r.url.endsWith('/events'))).toHaveLength(2);
+});
+
+it('sends the panel prompt where the server reads it', async () => {
+  await new Promise((resolve) =>
+    onMessage.listeners[0](
+      { type: 'CREATE_CONV', convId: 'c9', systemMsg: 'Be brief' },
+      {},
+      resolve
+    )
+  );
+  expect(requests.find((r) => r.url.endsWith('/conversations/c9'))?.body).toEqual({
+    config: { chat: { system_prompt: 'Be brief' } },
+  });
+});
+
+it('says when the server has the question, and uses up the selection it carried', async () => {
+  const fromPanel = hook();
+  const posted: Record<string, unknown>[] = [];
+  const set = jest.spyOn(area, 'set');
+  area.get = async () => ({ lastSelection: 'eat fish' });
+  try {
+    onConnect.listeners[0]({
+      name: 'gptme-stream',
+      onDisconnect: hook(),
+      onMessage: fromPanel,
+      postMessage: (msg: Record<string, unknown>) => posted.push(msg),
+    });
+    fromPanel.listeners[0]({
+      type: 'SEND_AND_STEP',
+      convId: 'c1',
+      content: 'q',
+      selection: 'eat fish',
+    });
+    await tick();
+    // Before the stream connects: the panel may be closed by then.
+    expect(posted.map((m) => m.type)).toEqual(['ACCEPTED']);
+    expect(set).toHaveBeenCalledWith({ lastSelection: '' });
+    // Other open panels stop offering it too.
+    expect(broadcasts).toContainEqual({
+      type: 'SELECTION_UPDATE',
+      selection: '',
+      used: 'eat fish',
+    });
+
+    // A selection made since stays.
+    set.mockClear();
+    broadcasts.length = 0;
+    area.get = async () => ({ lastSelection: 'newer' });
+    fromPanel.listeners[0]({
+      type: 'SEND_AND_STEP',
+      convId: 'c2',
+      content: 'q',
+      selection: 'eat fish',
+    });
+    await tick();
+    expect(set).not.toHaveBeenCalledWith({ lastSelection: '' });
+    expect(broadcasts).toEqual([]);
+  } finally {
+    area.get = async () => ({});
+    set.mockRestore();
+  }
 });

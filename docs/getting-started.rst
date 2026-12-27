@@ -39,7 +39,7 @@ If ``uv`` is not installed, you can install it using pip, pipx, or your system p
    To install the gptme desktop app on Windows, download and run the
    ``gptme_<version>_x64-setup.exe`` installer from the
    `latest GitHub release <https://github.com/gptme/gptme/releases/latest>`__.
-   For command-line use on Windows, you can run gptme in WSL or Docker.
+   For command-line use on Windows, you can run gptme in WSL or :doc:`Docker <docker>`.
 
 .. tip::
 

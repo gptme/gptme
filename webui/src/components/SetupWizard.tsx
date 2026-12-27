@@ -52,6 +52,12 @@ type SetupModelInfo = {
   provider: string;
   model: string;
 };
+type SubscriptionAttempt = {
+  controller: AbortController;
+  baseUrl: string;
+  authHeader: string | null;
+  taskId?: string;
+};
 type SetupModelsResponse = {
   models: SetupModelInfo[];
   recommended: string[];
@@ -111,6 +117,8 @@ const SERVER_READY_RETRY_DELAY_MS = 250;
 const MANAGED_CONNECT_RETRY_COUNT = 15;
 const MANAGED_CONNECT_RETRY_DELAY_MS = 1000;
 const SUBSCRIPTION_POLL_INTERVAL_MS = 2000;
+// Cancel requests sent while the credentials are still being stored (10 s each).
+const CANCEL_STORING_RETRIES = 6;
 const SUBSCRIPTION_POLL_TIMEOUT_MS = 5 * 60 * 1000;
 
 function sleep(ms: number): Promise<void> {
@@ -125,6 +133,11 @@ function withAuthHeaders(
 ): Record<string, string> {
   return authHeader ? { ...headers, Authorization: authHeader } : headers;
 }
+
+// The provider step is longer than a small window, and this message is at its end.
+// Kept outside the component, so that it runs once per message and not per render.
+const scrollIntoViewOnMount = (element: HTMLElement | null) =>
+  element?.scrollIntoView?.({ block: 'nearest' });
 
 export function SetupWizard() {
   const { settings, updateSettings } = useSettings();
@@ -207,6 +220,8 @@ export function SetupWizard() {
   const [apiKey, setApiKey] = useState('');
   const [apiKeyModel, setApiKeyModel] = useState('');
   const [apiKeySaving, setApiKeySaving] = useState(false);
+  const [providerChecking, setProviderChecking] = useState(false);
+  const [providerCheckError, setProviderCheckError] = useState<string | null>(null);
   const [apiKeyError, setApiKeyError] = useState<string | null>(null);
   const [availableModels, setAvailableModels] = useState<SetupModelInfo[]>([]);
   const [recommendedModels, setRecommendedModels] = useState<string[]>([]);
@@ -219,7 +234,10 @@ export function SetupWizard() {
   const [subscriptionError, setSubscriptionError] = useState<string | null>(null);
   const [subscriptionOauthUrl, setSubscriptionOauthUrl] = useState<string | null>(null);
   const subscriptionPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const subscriptionAbortRef = useRef<AbortController | null>(null);
+  const [subscriptionCancelling, setSubscriptionCancelling] = useState(false);
+  // The sign-in this wizard is waiting for. It keeps its own server address,
+  // so a cancel reaches the server that runs it. No taskId: still starting.
+  const subscriptionAttemptRef = useRef<SubscriptionAttempt | null>(null);
 
   const completeSetup = useCallback(() => {
     updateSettings({ hasCompletedSetup: true });
@@ -324,24 +342,18 @@ export function SetupWizard() {
   }, [canEnterApiKey, providerModels, recommendedModels, step]);
 
   // Fetch /api/v2, check provider_configured, then advance to 'provider' or 'complete'.
-  const checkProviderAndAdvance = useCallback(
-    async ({ assumeConfiguredOnError = true }: { assumeConfiguredOnError?: boolean } = {}) => {
-      try {
-        if (!(await checkProviderConfigured())) {
-          setStep('provider');
-          return;
-        }
-      } catch (error) {
-        if (!assumeConfiguredOnError) {
-          throw error;
-        }
-        // On error, don't block the user — assume provider is configured.
+  const checkProviderAndAdvance = useCallback(async () => {
+    try {
+      if (!(await checkProviderConfigured())) {
+        setStep('provider');
+        return;
       }
-      completeSetup();
-      setStep('complete');
-    },
-    [checkProviderConfigured, completeSetup]
-  );
+    } catch {
+      // On error, don't block the user — assume provider is configured.
+    }
+    completeSetup();
+    setStep('complete');
+  }, [checkProviderConfigured, completeSetup]);
 
   const startServerWithRetry = useCallback(async () => {
     let lastError: unknown;
@@ -367,27 +379,28 @@ export function SetupWizard() {
     throw new Error(formatUnknownError(lastError, 'Failed to start gptme-server'));
   }, []);
 
-  const waitForRestartedServer = useCallback(async () => {
-    for (let attempt = 0; attempt < SERVER_READY_RETRY_COUNT; attempt += 1) {
-      try {
-        if (await checkProviderConfigured()) {
-          completeSetup();
-          setStep('complete');
-          return;
-        }
+  const waitForRestartedServer = useCallback(
+    async (timeoutMessage: string): Promise<boolean> => {
+      for (let attempt = 0; attempt < SERVER_READY_RETRY_COUNT; attempt += 1) {
+        try {
+          if (await checkProviderConfigured()) {
+            completeSetup();
+            setStep('complete');
+            return true;
+          }
 
-        setStep('provider');
-        return;
-      } catch {
-        if (attempt === SERVER_READY_RETRY_COUNT - 1) {
-          throw new Error(
-            'Saved the API key, but the server did not come back in time. Retry in a few seconds.'
-          );
+          setStep('provider');
+          return false;
+        } catch {
+          if (attempt < SERVER_READY_RETRY_COUNT - 1) {
+            await sleep(SERVER_READY_RETRY_DELAY_MS);
+          }
         }
-        await sleep(SERVER_READY_RETRY_DELAY_MS);
       }
-    }
-  }, [checkProviderConfigured, completeSetup]);
+      throw new Error(timeoutMessage);
+    },
+    [checkProviderConfigured, completeSetup]
+  );
 
   useEffect(() => {
     if (!isConnected) {
@@ -450,6 +463,7 @@ export function SetupWizard() {
     setConnectError(null);
     setCloudLoginStarted(false);
     setApiKeyError(null);
+    setProviderCheckError(null);
     lastAutoAdvanceBaseUrlRef.current = null;
     setStep(externalStep);
     setIsOpen(true);
@@ -591,6 +605,21 @@ export function SetupWizard() {
     }
   };
 
+  // Returns false when the app had no server of its own to stop: start_server
+  // may then have reused one that was already running, with its old config.
+  const restartServer = async (): Promise<boolean> => {
+    let stopped = true;
+    try {
+      await invokeTauri('stop_server');
+    } catch {
+      // No running server is fine; start_server will still launch one.
+      stopped = false;
+    }
+    await startServerWithRetry();
+    lastAutoAdvanceBaseUrlRef.current = null;
+    return stopped;
+  };
+
   // Save the user's API key through the server surface. The desktop app then
   // restarts its managed sidecar; any other server applies the key by itself.
   const handleSaveApiKey = async () => {
@@ -605,6 +634,7 @@ export function SetupWizard() {
     }
     setApiKeySaving(true);
     setApiKeyError(null);
+    setProviderCheckError(null);
     try {
       const { warning, restart_required } = await saveApiKeyToServer(
         apiKeyProvider,
@@ -640,15 +670,11 @@ export function SetupWizard() {
         }
         return;
       }
-      try {
-        await invokeTauri('stop_server');
-      } catch {
-        // No running server is fine; start_server will still launch one.
-      }
-      await startServerWithRetry();
+      await restartServer();
       setApiKey('');
-      lastAutoAdvanceBaseUrlRef.current = null;
-      await waitForRestartedServer();
+      await waitForRestartedServer(
+        'Saved the API key, but the server did not come back in time. Retry in a few seconds.'
+      );
     } catch (err) {
       setApiKeyError(formatUnknownError(err, 'Failed to save API key'));
     } finally {
@@ -658,15 +684,42 @@ export function SetupWizard() {
 
   const handleManualProviderCheck = async () => {
     setApiKeyError(null);
+    setProviderCheckError(null);
+    setProviderChecking(true);
     try {
-      await checkProviderAndAdvance({ assumeConfiguredOnError: false });
+      if (await checkProviderConfigured()) {
+        completeSetup();
+        setStep('complete');
+        return;
+      }
+      // The server reads its config when it starts, so an edited file only counts
+      // after a restart. A restart would end a sign-in that is still waiting.
+      let restarted = false;
+      if (canManageApiKeyInApp && !subscriptionConnecting) {
+        restarted = await restartServer();
+        const configured = await waitForRestartedServer(
+          'The server did not come back in time. Try again in a few seconds.'
+        );
+        if (configured) return;
+      }
+      setProviderCheckError(
+        restarted
+          ? 'Restarted the server, but it still finds no provider. Check your gptme config file.'
+          : subscriptionConnecting
+            ? 'The server still finds no provider. If you changed its config, finish the sign-in first or wait for it to end, then check again.'
+            : canManageApiKeyInApp
+              ? 'The server still finds no provider. If you changed its config, quit gptme, start it again and try once more.'
+              : 'The server still finds no provider. If you changed its config, restart it and try again.'
+      );
     } catch (err) {
-      setApiKeyError(
+      setProviderCheckError(
         formatUnknownError(
           err,
           'Could not verify provider configuration. Try again in a few seconds.'
         )
       );
+    } finally {
+      setProviderChecking(false);
     }
   };
 
@@ -675,12 +728,71 @@ export function SetupWizard() {
       clearInterval(subscriptionPollRef.current);
       subscriptionPollRef.current = null;
     }
-    subscriptionAbortRef.current?.abort();
-    subscriptionAbortRef.current = null;
+    subscriptionAttemptRef.current?.controller.abort();
+    subscriptionAttemptRef.current = null;
   };
 
-  const finishSubscriptionConnect = async (model?: string) => {
+  // Ends the sign-in on the server, so that finishing it in the browser later
+  // doesn't store an account the user decided against. The Connect button stays
+  // disabled until the server has answered: it would hand out the same task
+  // again, and this late cancel would end the new attempt.
+  const cancelSubscriptionTask = async ({ baseUrl, authHeader, taskId }: SubscriptionAttempt) => {
+    let connected = false;
+    let cancelled = false;
+    let failure: string | null = null;
+    try {
+      // 503: the credentials are still being stored; the server waits ten seconds
+      // per request for that to end, so ask again before judging the outcome.
+      for (let tries = 0; tries < CANCEL_STORING_RETRIES; tries++) {
+        const resp = await fetch(`${baseUrl}/api/v2/user/subscription-connect/${taskId}`, {
+          method: 'DELETE',
+          headers: withAuthHeaders(authHeader),
+        });
+        if (resp.status === 503) continue;
+        connected = resp.status === 409;
+        // 404: the server no longer knows the sign-in, so there is none to cancel.
+        cancelled = resp.ok || resp.status === 404;
+        // 200 with status 'error': storing the credentials failed, so the sign-in
+        // is over, but the user has to hear why.
+        const body: unknown = resp.ok ? await resp.json().catch(() => null) : null;
+        if (body && typeof body === 'object' && (body as { status?: unknown }).status === 'error') {
+          const error = (body as { error?: unknown }).error;
+          failure = typeof error === 'string' && error ? error : 'The sign-in failed.';
+        }
+        break;
+      }
+    } catch {
+      // Reported below.
+    }
+    setSubscriptionCancelling(false);
+    setSubscriptionConnecting(false);
+    if (connected) {
+      toast.info('The sign-in had already gone through, so the subscription is connected.');
+      completeSetup();
+      setStep((current) => (current === 'provider' ? 'complete' : current));
+    } else if (failure) {
+      setSubscriptionError(failure);
+    } else if (!cancelled) {
+      toast.warning(
+        'Could not cancel the sign-in on the server. Do not finish it in your browser if you no longer want it.'
+      );
+    }
+    return { connected, failure };
+  };
+
+  const cancelSubscriptionConnect = async () => {
+    const attempt = subscriptionAttemptRef.current;
+    if (!attempt) return;
     stopSubscriptionPoll();
+    setSubscriptionTaskId(null);
+    setSubscriptionOauthUrl(null);
+    setSubscriptionCancelling(true);
+    // Still starting: handleSubscriptionConnect cancels once it knows the task.
+    if (!attempt.taskId) return;
+    return cancelSubscriptionTask(attempt);
+  };
+
+  const finishSubscriptionConnect = async (attempt: SubscriptionAttempt, model?: string) => {
     if (model) {
       try {
         await fetch(`${connectionConfig.baseUrl}/api/v2/user/default-model`, {
@@ -692,6 +804,8 @@ export function SetupWizard() {
         // Backend already persisted models.default; in-process apply is best-effort.
       }
     }
+    if (attempt.controller.signal.aborted) return;
+    stopSubscriptionPoll();
     setSubscriptionConnecting(false);
     setSubscriptionTaskId(null);
     completeSetup();
@@ -708,8 +822,17 @@ export function SetupWizard() {
   const handleSubscriptionConnect = async () => {
     setSubscriptionConnecting(true);
     setSubscriptionError(null);
+    setProviderCheckError(null);
     setSubscriptionTaskId(null);
     setSubscriptionOauthUrl(null);
+    stopSubscriptionPoll();
+    const controller = new AbortController();
+    const attempt: SubscriptionAttempt = {
+      controller,
+      baseUrl: connectionConfig.baseUrl,
+      authHeader: api.authHeader,
+    };
+    subscriptionAttemptRef.current = attempt;
     try {
       const resp = await fetch(`${connectionConfig.baseUrl}/api/v2/user/subscription-connect`, {
         method: 'POST',
@@ -721,21 +844,24 @@ export function SetupWizard() {
         throw new Error(messageFromApiErrorBody(data, `Failed to start OAuth (${resp.status})`));
       }
       const data = (await resp.json()) as { task_id: string; status: string };
+      attempt.taskId = data.task_id;
+      if (controller.signal.aborted) {
+        await cancelSubscriptionTask(attempt);
+        return;
+      }
       setSubscriptionTaskId(data.task_id);
 
       let stopped = false;
       const startedAt = Date.now();
-      // Stop any previous flow before installing this controller. Assigning
-      // first would make stopSubscriptionPoll() abort the new signal, so every
-      // status fetch would reject immediately.
-      stopSubscriptionPoll();
-      const controller = new AbortController();
-      subscriptionAbortRef.current = controller;
       const pollOnce = async () => {
         if (stopped || controller.signal.aborted) return;
         if (Date.now() - startedAt > SUBSCRIPTION_POLL_TIMEOUT_MS) {
           stopped = true;
-          failSubscriptionConnect('Sign-in timed out. Please try again.');
+          const ended = await cancelSubscriptionConnect();
+          // A storing failure the cancel found is the real reason; keep it.
+          if (!ended?.connected && !ended?.failure) {
+            setSubscriptionError('Sign-in timed out. Please try again.');
+          }
           return;
         }
         try {
@@ -756,16 +882,20 @@ export function SetupWizard() {
             model?: string;
             oauth_url?: string | null;
           };
+          if (stopped || controller.signal.aborted) return;
           const oauthUrl = safeHttpUrl(statusData.oauth_url);
           if (oauthUrl) {
             setSubscriptionOauthUrl(oauthUrl);
           }
           if (statusData.status === 'connected') {
             stopped = true;
-            await finishSubscriptionConnect(statusData.model);
+            await finishSubscriptionConnect(attempt, statusData.model);
           } else if (statusData.status === 'error') {
             stopped = true;
             failSubscriptionConnect(statusData.error ?? 'OAuth flow failed. Please try again.');
+          } else if (statusData.status === 'cancelled') {
+            stopped = true;
+            failSubscriptionConnect('Sign-in was cancelled.');
           }
         } catch {
           // Ignore abort and transient network errors; the next interval retry
@@ -780,16 +910,29 @@ export function SetupWizard() {
         }, SUBSCRIPTION_POLL_INTERVAL_MS);
       }
     } catch (err) {
+      const cancelled = controller.signal.aborted;
+      if (!cancelled) stopSubscriptionPoll();
+      setSubscriptionCancelling(false);
       setSubscriptionConnecting(false);
+      if (cancelled) return;
       setSubscriptionError(formatUnknownError(err, 'Failed to start subscription sign-in.'));
     }
   };
 
-  // Clean up subscription poll and any in-flight request on unmount
+  // Leaving the provider step in any way (close, skip, gptme.ai, a saved key)
+  // gives up the sign-in. A finished one has cleared the attempt by then.
+  useEffect(() => {
+    if (!isOpen || step !== 'provider') void cancelSubscriptionConnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, step]);
+
+  // Unmounting gives up the sign-in too. It works from refs, so the first
+  // render's closure is enough.
   useEffect(() => {
     return () => {
-      stopSubscriptionPoll();
+      void cancelSubscriptionConnect();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // OAuth opens a browser on the server host, so this UI is only safe when the
@@ -846,7 +989,12 @@ export function SetupWizard() {
       }
       normalizedBaseUrl = parsedUrl.toString().replace(/\/+$/, '');
     } catch (error) {
-      setConnectError(error instanceof Error ? error.message : 'Enter a valid server URL.');
+      // new URL() throws a TypeError whose browser text ("Failed to construct 'URL'") means nothing to a user.
+      setConnectError(
+        error instanceof Error && !(error instanceof TypeError)
+          ? error.message
+          : 'That is not a server address. It looks like https://gptme.example.com'
+      );
       return;
     }
 
@@ -1004,7 +1152,7 @@ export function SetupWizard() {
                     {isDeterminingTauriMode
                       ? 'Checking whether this build manages a local gptme server.'
                       : isRemoteOnlyTauri
-                        ? 'Connect to Bob or another self-hosted gptme instance by URL. No on-device server.'
+                        ? 'Connect to your own gptme-server by URL. No on-device server.'
                         : managesLocalServer
                           ? 'Run gptme on your machine. The server starts automatically.'
                           : 'Run gptme-server on your machine. Bring your own API keys.'}
@@ -1040,7 +1188,7 @@ export function SetupWizard() {
                 {isDeterminingTauriMode
                   ? 'Checking whether this build manages a local gptme server.'
                   : isRemoteOnlyTauri
-                    ? 'Connect this app to Bob, gptme.ai, or another remote gptme server.'
+                    ? 'Connect this app to your own gptme-server.'
                     : managesLocalServer
                       ? 'The gptme server is managed automatically by the desktop app.'
                       : 'Start the gptme server to get going.'}
@@ -1059,7 +1207,7 @@ export function SetupWizard() {
                   </p>
                   <Input
                     autoComplete="url"
-                    placeholder="https://bob.example.com"
+                    placeholder="https://gptme.example.com"
                     value={remoteBaseUrl}
                     onChange={(event) => setRemoteBaseUrl(event.target.value)}
                     onKeyDown={(event) => {
@@ -1071,7 +1219,7 @@ export function SetupWizard() {
                   />
                   <Input
                     autoComplete="off"
-                    placeholder="Optional API token"
+                    placeholder="API token"
                     type="password"
                     value={remoteAuthToken}
                     onChange={(event) => setRemoteAuthToken(event.target.value)}
@@ -1083,7 +1231,8 @@ export function SetupWizard() {
                     }}
                   />
                   <p className="text-xs text-muted-foreground">
-                    For Bob or other self-hosted servers, paste the base URL and token here.
+                    Paste the server's base URL and the token it printed at startup. Leave the token
+                    empty only if the server runs with auth disabled.
                   </p>
                 </div>
               ) : managesLocalServer ? (
@@ -1157,7 +1306,7 @@ export function SetupWizard() {
                 </div>
               )}
               {connectError && (
-                <div className="rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                <div className="rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive dark:text-red-400">
                   {connectError}
                 </div>
               )}
@@ -1210,7 +1359,7 @@ export function SetupWizard() {
                   </div>
                 )}
                 {connectError && (
-                  <div className="rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                  <div className="rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive dark:text-red-400">
                     {connectError}
                   </div>
                 )}
@@ -1326,7 +1475,12 @@ export function SetupWizard() {
                         value={apiKey}
                         onChange={(e) => setApiKey(e.target.value)}
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter' && !apiKeySaving && apiKey.trim().length > 0) {
+                          if (
+                            e.key === 'Enter' &&
+                            !apiKeySaving &&
+                            !providerChecking &&
+                            apiKey.trim().length > 0
+                          ) {
                             e.preventDefault();
                             void handleSaveApiKey();
                           }
@@ -1341,13 +1495,13 @@ export function SetupWizard() {
                       settings.
                     </p>
                     {apiKeyError && (
-                      <div className="rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                      <div className="rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive dark:text-red-400">
                         {apiKeyError}
                       </div>
                     )}
                     <Button
                       onClick={() => void handleSaveApiKey()}
-                      disabled={apiKeySaving || apiKey.trim().length === 0}
+                      disabled={apiKeySaving || providerChecking || apiKey.trim().length === 0}
                     >
                       {apiKeySaving
                         ? 'Saving…'
@@ -1449,20 +1603,20 @@ export function SetupWizard() {
                     </div>
                   )}
                   {subscriptionError && (
-                    <div className="rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                    <div className="rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive dark:text-red-400">
                       {subscriptionError}
                     </div>
                   )}
                   <Button
                     onClick={() => void handleSubscriptionConnect()}
-                    disabled={subscriptionConnecting}
+                    disabled={subscriptionConnecting || providerChecking}
                     className="gap-2"
                     data-testid="setup-wizard-subscription-connect"
                   >
                     {subscriptionConnecting ? (
                       <>
                         <Loader2 className="h-4 w-4 animate-spin" />
-                        Waiting for sign-in…
+                        {subscriptionCancelling ? 'Cancelling…' : 'Waiting for sign-in…'}
                       </>
                     ) : (
                       <>
@@ -1471,15 +1625,41 @@ export function SetupWizard() {
                       </>
                     )}
                   </Button>
+                  {subscriptionConnecting && !subscriptionCancelling && (
+                    <Button
+                      variant="outline"
+                      onClick={() => void cancelSubscriptionConnect()}
+                      data-testid="setup-wizard-subscription-cancel"
+                    >
+                      Cancel sign-in
+                    </Button>
+                  )}
                 </div>
               </div>
             )}
+            {providerCheckError && (
+              <div
+                ref={scrollIntoViewOnMount}
+                role="alert"
+                className="rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive dark:text-red-400"
+              >
+                {providerCheckError}
+              </div>
+            )}
             <DialogFooter className="flex-wrap gap-2 sm:gap-x-0">
-              <Button variant="outline" onClick={() => setStep('cloud')}>
+              <Button
+                variant="outline"
+                onClick={() => setStep('cloud')}
+                disabled={providerChecking}
+              >
                 Use gptme.ai instead
               </Button>
-              <Button variant="outline" onClick={() => void handleManualProviderCheck()}>
-                I configured a provider
+              <Button
+                variant="outline"
+                onClick={() => void handleManualProviderCheck()}
+                disabled={apiKeySaving || providerChecking}
+              >
+                {providerChecking ? 'Checking…' : 'I configured a provider'}
               </Button>
               <Button variant="ghost" onClick={closeWizard}>
                 Skip for now

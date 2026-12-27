@@ -65,12 +65,10 @@ export function CodeDisplay({
       <div className="overflow-auto text-xs" style={{ maxHeight }}>
         <div className="flex">
           {showLineNumbers && lines.length > 1 && (
-            <div className="min-w-12 flex-none select-none border-r border-muted-foreground/20 bg-muted/50 pr-1 text-right font-mono text-muted-foreground">
-              {lines.map((_, i) => (
-                <div key={i} className="px-2 text-xs leading-6">
-                  {i + 1}
-                </div>
-              ))}
+            // One text, not an element per line: React adds elements to a list that is
+            // on screen in quadratic time, which froze the page on a long log.
+            <div className="min-w-12 flex-none select-none whitespace-pre border-r border-muted-foreground/20 bg-muted/50 px-2 pr-3 text-right font-mono text-xs leading-6 text-muted-foreground">
+              {lines.map((_, i) => i + 1).join('\n')}
             </div>
           )}
 

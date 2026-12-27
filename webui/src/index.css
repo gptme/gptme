@@ -195,6 +195,12 @@
   overflow-wrap: anywhere;
 }
 
+/* A long link or token in prose wraps too. Not in table cells: there it would
+   squeeze the column to one letter, and a wide table has its own handling. */
+.chat-message :is(p, li, h1, h2, h3, h4, h5, h6) {
+  overflow-wrap: anywhere;
+}
+
 /* A file path that exists in the workspace: opens in the side panel */
 .chat-message .workspace-path-link {
   @apply cursor-pointer rounded-sm underline decoration-dotted underline-offset-2 hover:decoration-solid focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring;
@@ -331,11 +337,11 @@ details > details {
 }
 
 .chat-message ul {
-  @apply my-2 ml-5 list-disc space-y-1;
+  @apply my-2 ms-5 list-disc space-y-1;
 }
 
 .chat-message ol {
-  @apply my-2 ml-5 list-decimal space-y-1;
+  @apply my-2 ms-5 list-decimal space-y-1;
 }
 
 /* Tables read as part of the answer: no grid or card, a clear header rule and
@@ -349,7 +355,7 @@ details > details {
 }
 
 .chat-message th {
-  @apply border-b border-foreground/20 px-2.5 pb-1.5 pt-1 text-left align-bottom font-semibold;
+  @apply border-b border-foreground/20 px-2.5 pb-1.5 pt-1 text-start align-bottom font-semibold;
 }
 
 .chat-message td {
@@ -358,11 +364,30 @@ details > details {
 
 .chat-message th:first-child,
 .chat-message td:first-child {
-  @apply pl-0;
+  @apply ps-0;
 }
 
 .chat-message tbody tr:last-child td {
   @apply border-b-0;
+}
+
+/* Code, tool blocks and math stay left to right inside right-to-left text. */
+.chat-message :is(pre, details, .inline-codeblock, .katex, mjx-container) {
+  direction: ltr;
+}
+
+/* The message box itself is left to right, so a narrow table would start there. */
+.chat-message table:dir(rtl) {
+  @apply ml-auto;
+}
+
+/* Fades the end of a long title, which is on the left in a right-to-left one. */
+.title-fade {
+  mask-image: linear-gradient(to right, black calc(100% - 2rem), transparent);
+}
+
+.title-fade:dir(rtl) {
+  mask-image: linear-gradient(to left, black calc(100% - 2rem), transparent);
 }
 
 /* Syntax highlighting colors */
@@ -388,4 +413,12 @@ details > details {
 
 .hljs-number {
   @apply text-orange-400;
+}
+
+/* iOS Safari zooms the page when a focused field's text is under 16px, and does
+   not zoom back out. `:root` outranks the text-sm/text-xs utilities. */
+@media (pointer: coarse), (hover: none) {
+  :root :is(input, textarea, select) {
+    font-size: 16px;
+  }
 }

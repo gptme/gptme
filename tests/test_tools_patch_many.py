@@ -9,6 +9,7 @@ from typing import cast
 import pytest
 
 import gptme.tools.patch_many as patch_many_tool
+from gptme.logmanager import _current_log_var
 from gptme.message import Message
 from gptme.tools import clear_tools, get_tool, init_tools
 from gptme.tools.patch import DIVIDER, ORIGINAL, UPDATED, Patch
@@ -19,6 +20,15 @@ from gptme.tools.patch_many import (
     execute_patch_many,
     execute_patch_many_impl,
 )
+
+
+@pytest.fixture(autouse=True)
+def _no_current_conversation():
+    """A conversation left over from another test would keep file history here,
+    which calls the `os.replace` and `Path.unlink` these tests count and break."""
+    token = _current_log_var.set(None)
+    yield
+    _current_log_var.reset(token)
 
 
 def _patch_text(original: str, updated: str) -> str:
@@ -828,6 +838,8 @@ def test_publication_failure_restores_all_targets(tmp_path, monkeypatch, mutate_
     )
     assert failed
     assert "Original contents restored" in messages[0].content
+    # /undo leaves a call out that changed nothing in the end.
+    assert (messages[0].metadata or {}).get("tool_status") == "failed"
     assert {p: (p.read_bytes(), p.stat().st_mode) for p in before} == before
     assert sorted(p.name for p in tmp_path.iterdir()) == ["first", "second"]
 
@@ -859,6 +871,7 @@ def test_restore_failure_retains_original_and_reports_target(tmp_path, monkeypat
     )
     text = messages[0].content
     assert "Restoration incomplete" in text
+    assert "tool_status" not in (messages[0].metadata or {})
     assert "No files were modified" not in text
     assert str(first) in text
     retained = [p for p in tmp_path.iterdir() if p not in (first, second)]

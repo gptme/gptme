@@ -158,7 +158,10 @@ def _install_click_completions(shell: str) -> None:
             console.print(f"[red]❌ Unsupported completion shell: {shell}[/red]")
             return
         destination = destination_for(name)
-        if not destination.exists() or destination.read_text() != script:
+        if (
+            not destination.exists()
+            or destination.read_text(encoding="utf-8") != script
+        ):
             updates[destination] = script
     # A script this installer generated earlier would keep completing a CLI
     # whose parser can no longer be loaded. The user may have edited it since,
@@ -167,7 +170,7 @@ def _install_click_completions(shell: str) -> None:
     stale = [
         path
         for path in map(destination_for, skipped)
-        if path.is_file() and ARGPARSE_MARKER in path.read_text()
+        if path.is_file() and ARGPARSE_MARKER in path.read_text(encoding="utf-8")
     ]
     if updates:
         if not Confirm.ask(
@@ -180,7 +183,7 @@ def _install_click_completions(shell: str) -> None:
             # through that link and overwrite the source (or another install).
             if destination.is_symlink():
                 destination.unlink()
-            destination.write_text(script)
+            destination.write_text(script, encoding="utf-8")
     console.print(
         f"[green]✅ {shell.capitalize()} completions up to date[/green] [dim]({escape(str(path_with_tilde(directory)))})[/dim]"
     )
@@ -350,7 +353,7 @@ files = ["README.md"]
 # enabled = true
 """
 
-        gptme_toml.write_text(config_content)
+        gptme_toml.write_text(config_content, encoding="utf-8")
         console.print(f"[green]✅ Created {gptme_toml}[/green]")
         console.print(
             "   [dim]Edit this file to customize your project's gptme configuration[/dim]"
@@ -726,13 +729,24 @@ def _show_api_key_sources() -> None:  # pragma: no cover
 
 def _setup_openai_subscription() -> tuple[str, str]:
     """Authenticate a ChatGPT subscription and persist it as the default."""
-    from ..llm.llm_openai_subscription import oauth_authenticate
+    from ..util.headless import is_headless
+    from .auth import openai_subscription_login
 
-    console.print(
-        "\n[bold]Opening your browser for ChatGPT sign-in...[/bold]\n"
-        "[dim]This uses your existing Plus/Pro subscription; no API key is needed.[/dim]"
+    heading = (
+        "ChatGPT sign-in"
+        if is_headless()
+        else "Opening your browser for ChatGPT sign-in"
     )
-    oauth_authenticate()
+    console.print(
+        f"\n[bold]{heading}...[/bold]\n"
+        "[dim]This uses your existing Plus/Pro subscription; no API key is needed.[/dim]\n"
+    )
+    # Same flow as `gptme-auth openai-subscription`: device code login over SSH.
+    try:
+        openai_subscription_login()
+    except SystemExit as e:
+        # The command exits after printing the reason; setup goes on.
+        raise RuntimeError("ChatGPT sign-in did not finish") from e
     provider = "openai-subscription"
     model = f"{provider}/{get_recommended_model('openai-subscription')}"
     set_config_value("models.default", model)
@@ -743,9 +757,13 @@ def _setup_openai_subscription() -> tuple[str, str]:
 def _setup_grok_subscription() -> tuple[str, str]:
     """Authenticate a Grok SuperGrok subscription and persist it as the default."""
     from ..llm.llm_grok_subscription import oauth_authenticate
+    from ..util.headless import is_headless
 
+    heading = (
+        "Grok sign-in" if is_headless() else "Opening your browser for Grok sign-in"
+    )
     console.print(
-        "\n[bold]Opening your browser for Grok sign-in...[/bold]\n"
+        f"\n[bold]{heading}...[/bold]\n"
         "[dim]This uses your existing SuperGrok subscription; no API key is needed.[/dim]\n"
         "[dim]If you already have the grok CLI installed and ran 'grok login', "
         "tokens are reused automatically.[/dim]"
@@ -761,9 +779,15 @@ def _setup_grok_subscription() -> tuple[str, str]:
 def _setup_openrouter_oauth() -> tuple[str, str]:  # pragma: no cover
     """Authenticate via OpenRouter OAuth and persist the API key as the default."""
     from ..llm.llm_openrouter_subscription import oauth_get_api_key
+    from ..util.headless import is_headless
 
+    heading = (
+        "OpenRouter sign-in"
+        if is_headless()
+        else "Opening your browser for OpenRouter sign-in"
+    )
     console.print(
-        "\n[bold]Opening your browser for OpenRouter sign-in...[/bold]\n"
+        f"\n[bold]{heading}...[/bold]\n"
         "[dim]OpenRouter gives access to 300+ models (GPT, Claude, Gemini, …).[/dim]\n"
         "[dim]The sign-in returns a permanent API key — no subscription required.[/dim]"
     )

@@ -487,7 +487,8 @@ def record_llm_request(
     if total_tokens:
         diff_pct = abs(total_tokens - (total_in + total_out)) / total_tokens
         if diff_pct > 0.01:  # Suppress if <1% discrepancy (normal for providers)
-            logger.warning(
+            # For developers: a provider reports usage in a way we don't handle.
+            logger.debug(
                 f"Total tokens {total_tokens} ({diff_pct:.1%} diff) does not match sum of parts {total_in + total_out}, this is an implementation issue."
             )
 

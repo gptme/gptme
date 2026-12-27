@@ -70,7 +70,7 @@ def _legal_pid(word: str) -> int | None:
 
 def _proc_ppid(pid: int) -> int | None:
     try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
     # comm may contain spaces/parens; the ppid is the 2nd field after the last ')'.

@@ -486,7 +486,7 @@ def _pytest_config(workspace: Path) -> Path | None:
         if not path.is_file():
             continue
         try:
-            text = path.read_text(errors="replace")
+            text = path.read_text(errors="replace", encoding="utf-8")
         except OSError:
             continue
         if name == "pytest.ini":
@@ -1099,7 +1099,7 @@ def discover_verification_command(workspace: Path) -> VerificationCommand | None
         if not path.is_file():
             continue
         try:
-            text = path.read_text(errors="replace")
+            text = path.read_text(errors="replace", encoding="utf-8")
         except OSError:
             continue
         if _has_tox_config(name, text):
@@ -1110,7 +1110,7 @@ def discover_verification_command(workspace: Path) -> VerificationCommand | None
     package = workspace / "package.json"
     if package.is_file():
         try:
-            data = json.loads(package.read_text())
+            data = json.loads(package.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             data = None
         scripts = data.get("scripts") if isinstance(data, dict) else None

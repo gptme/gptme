@@ -24,7 +24,7 @@ const mockIsTauriEnvironment = jest.fn(() => false);
 const mockInvokeTauri = jest.fn();
 const mockUseTauriServerStatus = jest.fn(() => ({
   isLoading: false,
-  managesLocalServer: false,
+  managesLocalServer: false as boolean | null,
   serverStatus: null as { port: number } | null,
 }));
 const isConnected$ = observable(true);
@@ -41,6 +41,7 @@ const lastConnectionResult$ = observable<null | {
   url: string;
   reason: 'network' | 'http_error' | 'parse_error' | 'timeout' | 'cors';
   message: string;
+  blocker?: 'insecure_content' | 'cross_origin';
 }>(null);
 let mockBaseUrl = 'http://localhost:5700';
 // Controls whether isLikelyChromeCorsPna() classifies the last probe URL as PNA.
@@ -437,7 +438,7 @@ describe('WelcomeView', () => {
       screen.getByText(/Start a local gptme server or point the app at another server/i)
     ).toBeInTheDocument();
     // Brand-new users need the install step before the server command (#2479)
-    expect(screen.getByText("pipx install 'gptme[server]'")).toBeInTheDocument();
+    expect(screen.getByText("pipx install --force 'gptme[server]'")).toBeInTheDocument();
     expect(
       screen.getByText(/New to gptme\? Install it, then start a server:/i)
     ).toBeInTheDocument();
@@ -485,7 +486,7 @@ describe('WelcomeView', () => {
     expect(screen.getByRole('button', { name: /get started/i })).toBeInTheDocument();
     expect(screen.getByText(/The setup guide walks you through/i)).toBeInTheDocument();
     // Returning-user clutter is hidden for first-timers
-    expect(screen.queryByText("pipx install 'gptme[server]'")).not.toBeInTheDocument();
+    expect(screen.queryByText("pipx install --force 'gptme[server]'")).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /copy start command/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /server settings/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /use gptme\.ai/i })).not.toBeInTheDocument();
@@ -629,6 +630,75 @@ describe('WelcomeView', () => {
     expect(screen.getByRole('button', { name: /get started/i })).toBeInTheDocument();
   });
 
+  it('does not ask remote-only Tauri (mobile) users to start a local server', () => {
+    mockIsTauriEnvironment.mockReturnValue(true);
+    mockUseTauriServerStatus.mockReturnValue({
+      isLoading: false,
+      managesLocalServer: false,
+      serverStatus: null,
+    });
+    isConnected$.set(false);
+
+    render(
+      <SettingsProvider>
+        <WelcomeView />
+      </SettingsProvider>
+    );
+
+    expect(screen.getByText(/cannot run a gptme server itself/i)).toHaveTextContent(
+      'Use "Get started"'
+    );
+    expect(screen.getByRole('button', { name: 'Get started' })).toBeInTheDocument();
+    expect(screen.queryByText(/start a local gptme server/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/installing a local server/i)).not.toBeInTheDocument();
+  });
+
+  it('shows the mobile app no command to run when the local address is refused as CORS', () => {
+    mockIsTauriEnvironment.mockReturnValue(true);
+    mockUseTauriServerStatus.mockReturnValue({
+      isLoading: false,
+      managesLocalServer: false,
+      serverStatus: null,
+    });
+    isConnected$.set(false);
+    lastConnectionResult$.set({
+      ok: false,
+      url: 'http://127.0.0.1:5700/api/v2',
+      reason: 'cors',
+      message: 'CORS error',
+    });
+
+    render(
+      <SettingsProvider>
+        <WelcomeView />
+      </SettingsProvider>
+    );
+
+    expect(screen.getByText('No gptme server connected')).toBeInTheDocument();
+    expect(screen.getByText(/cannot run a gptme server itself/i)).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain('--cors-origin');
+  });
+
+  it('gives no server advice in the app until it knows whether it runs a server', () => {
+    mockIsTauriEnvironment.mockReturnValue(true);
+    mockUseTauriServerStatus.mockReturnValue({
+      isLoading: true,
+      managesLocalServer: null,
+      serverStatus: null,
+    });
+    isConnected$.set(false);
+
+    render(
+      <SettingsProvider>
+        <WelcomeView />
+      </SettingsProvider>
+    );
+
+    expect(screen.queryByText(/No gptme server connected/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/start a local gptme server/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/installing a local server/i)).not.toBeInTheDocument();
+  });
+
   it('shows docs link (but not install step) when a non-default server is disconnected', () => {
     mockBaseUrl = 'http://my-server.example.com:5700';
     isConnected$.set(false);
@@ -643,7 +713,7 @@ describe('WelcomeView', () => {
     expect(screen.getByText(/Cannot reach/i)).toBeInTheDocument();
     expect(screen.getByText(/Check the server URL and auth token/i)).toBeInTheDocument();
     // Install step is only for new users on the default local server
-    expect(screen.queryByText("pipx install 'gptme[server]'")).not.toBeInTheDocument();
+    expect(screen.queryByText("pipx install --force 'gptme[server]'")).not.toBeInTheDocument();
     expect(screen.queryByText(/New to gptme\?/i)).not.toBeInTheDocument();
     // Cloud CTA is local-server-only; a custom server user already chose their path
     expect(screen.queryByRole('button', { name: /use gptme\.ai/i })).not.toBeInTheDocument();
@@ -941,6 +1011,30 @@ describe('WelcomeView', () => {
     expect(screen.getByText(/gptme-server --cors-origin/i)).toBeInTheDocument();
   });
 
+  it('says a proxy may answer for a stopped server when something refused cross-origin', () => {
+    mockBaseUrl = 'https://gptme.example.com';
+    isConnected$.set(false);
+    lastConnectionResult$.set({
+      ok: false,
+      url: 'https://gptme.example.com/api/v2',
+      reason: 'cors',
+      blocker: 'cross_origin',
+      message:
+        'Something answers at https://gptme.example.com; if it is a proxy, check gptme-server.',
+    });
+
+    render(
+      <SettingsProvider>
+        <WelcomeView />
+      </SettingsProvider>
+    );
+
+    expect(screen.getByText(/if it is a proxy, check gptme-server/i)).toBeInTheDocument();
+    expect(screen.queryByText(/rejected cross-origin requests/i)).not.toBeInTheDocument();
+    // The command stays: it is the fix when gptme-server itself answered.
+    expect(screen.getByText(/gptme-server --cors-origin/i)).toBeInTheDocument();
+  });
+
   it('shows PNA guidance when Chrome Local Network Access blocks the connection', () => {
     mockIsLikelyChromeCorsPna.mockReturnValue(true);
     isConnected$.set(false);
@@ -1088,7 +1182,7 @@ describe('WelcomeView', () => {
       expect(screen.getByText(/The built-in server failed to start/i)).toBeInTheDocument();
       // CLI-oriented messages must not appear for desktop users
       expect(screen.queryByText(/The gptme server is not running/i)).not.toBeInTheDocument();
-      expect(screen.queryByText("pipx install 'gptme[server]'")).not.toBeInTheDocument();
+      expect(screen.queryByText("pipx install --force 'gptme[server]'")).not.toBeInTheDocument();
       expect(screen.queryByText(/gptme-server --cors-origin/i)).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /copy start command/i })).not.toBeInTheDocument();
     });

@@ -867,6 +867,8 @@ def test_tools_info():
     result = runner.invoke(main, ["tools", "info", "shell", "--json"])
     assert result.exit_code == 0
     data = json.loads(result.output)
+    assert data["instructions"]
+    assert "{%" not in data["instructions"]
     assert data["name"] == "shell"
     assert data["available"] is True
     assert "instructions" in data
@@ -876,6 +878,55 @@ def test_tools_info():
     assert isinstance(data["examples"], str)
     assert "is_mcp" in data
     assert isinstance(data["is_mcp"], bool)
+
+
+def test_tools_commands_survive_a_broken_plugin(monkeypatch: pytest.MonkeyPatch):
+    """A plugin that crashes on load is reported, and the built-in tools still show."""
+
+    def boom() -> None:
+        print("plugin noise")
+        raise RuntimeError("plugin startup exploded")
+
+    monkeypatch.setattr("gptme.init._init_plugins", boom)
+    runner_cls: Any = CliRunner
+    try:
+        runner = runner_cls(mix_stderr=False)
+    except TypeError:  # click >= 8.2 always keeps them apart
+        runner = runner_cls()
+
+    for args in (["list", "--langtags"], ["info", "shell"], ["list", "--json"]):
+        result = runner.invoke(main, ["tools", *args])
+        assert result.exit_code == 0, result.output
+        assert "shell" in result.stdout
+        assert "plugin noise" not in result.stdout
+        assert "plugin startup exploded" in result.stderr
+
+
+def test_tools_json_ignores_log_handlers_bound_to_stdout(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    """A plugin warning logged to the real stdout must not precede the JSON."""
+    import logging
+    import sys
+
+    log = logging.getLogger("gptme.plugins")
+    monkeypatch.setattr("gptme.init._init_plugins", lambda: log.warning("blocked"))
+    handler = logging.StreamHandler(sys.stdout)
+    log.addHandler(handler)
+    try:
+        for args in (["list", "--json"], ["info", "shell", "--json"]):
+            main(["tools", *args], standalone_mode=False)
+            json.loads(capsys.readouterr().out)
+    finally:
+        log.removeHandler(handler)
+
+
+def test_tools_call_loads_plugins(monkeypatch: pytest.MonkeyPatch):
+    """``tools call`` reaches the plugin tools that ``tools list`` shows."""
+    calls: list[str] = []
+    monkeypatch.setattr("gptme.init._init_plugins", lambda: calls.append("plugins"))
+    CliRunner().invoke(main, ["tools", "call", "subagent", "nosuchfn"])
+    assert calls == ["plugins"]
 
 
 def test_tools_info_json_invalid_tool_stays_machine_readable():
@@ -919,9 +970,10 @@ def test_missing_tool_suggestions_exclude_unavailable(
         SimpleNamespace(name="unavailable-tool", is_available=False),
         SimpleNamespace(name="available-tool", is_available=True),
     ]
-    monkeypatch.setattr("gptme.tools.get_available_tools", lambda: discovered)
+    monkeypatch.setattr("gptme.tools.get_available_tools", lambda **kw: discovered)
     monkeypatch.setattr("gptme.tools.get_tool", lambda name: None)
     monkeypatch.setattr("gptme.tools.init_tools", lambda: None)
+    monkeypatch.setattr("gptme.init._init_plugins", lambda: None)
 
     result = CliRunner().invoke(main, args)
 
@@ -1497,7 +1549,7 @@ def test_context_git_in_repo(tmp_path):
             capture_output=True,
             env=git_env,
         )
-        Path("readme.txt").write_text("hello")
+        Path("readme.txt").write_text("hello", encoding="utf-8")
         subprocess.run(
             ["git", "add", "."], check=True, capture_output=True, env=git_env
         )

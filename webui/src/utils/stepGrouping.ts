@@ -1,7 +1,7 @@
 import type { Message } from '@/types/conversation';
 import { followingToolCallIds, nativeToolCalls } from './nativeToolCalls';
 import { isKnownTool, parseToolCalls, getToolSummary } from './toolCallParser';
-import { viewedImages, type ViewedImage } from './viewedImages';
+import { isUpload, viewedImages, type ViewedImage } from './viewedImages';
 
 /** Detail about a single tool call within a step group */
 export interface ToolStepDetail {
@@ -33,7 +33,11 @@ export type StepRole =
     }
   | { type: 'grouped'; groupId: number } // hidden step (collapsed)
   | { type: 'tool-result'; groupId: number } // tool result indented under its step (hidden when collapsed)
-  | { type: 'response' }; // final assistant response — always visible
+  | {
+      type: 'response'; // final assistant response — always visible
+      /** Images its steps viewed that the user did not attach: possible results. */
+      viewed?: ViewedImage[];
+    };
 
 /**
  * Detect tool names from a system message's content.
@@ -142,6 +146,18 @@ function isRequestError(message: Message): boolean {
 }
 
 /**
+ * The server ended while this command ran (`_interrupted_text` in the server's
+ * session_step.py). Folded away as a step, it looks like the work just stopped.
+ */
+function isEndedCommand(message: Message | undefined): boolean {
+  return (
+    message?.role === 'system' &&
+    message.call_id != null &&
+    message.content.startsWith('Tool call interrupted before it returned a result: the process')
+  );
+}
+
+/**
  * Build a per-index lookup of step roles from a flat message array.
  *
  * Groups intermediate messages in each turn (between user messages),
@@ -159,6 +175,9 @@ export function buildStepRoles(
 ): Map<number, StepRole> {
   const roles = new Map<number, StepRole>();
 
+  // Files the user attached so far: showing those back is no result.
+  const attached = new Set<string>();
+
   // Walk through messages finding user-to-user spans
   let i = 0;
   while (i < messages.length) {
@@ -169,6 +188,10 @@ export function buildStepRoles(
     }
 
     // Found a user message at index i.
+    for (const file of messages[i].files ?? []) {
+      attached.add(file);
+    }
+
     // Scan forward to find the next user message (or end).
     let j = i + 1;
     while (j < messages.length && (messages[j].role !== 'user' || isHidden(j))) {
@@ -195,6 +218,10 @@ export function buildStepRoles(
       lastReply >= 0 &&
       visibleIndices.slice(lastReply + 1).some((idx) => messages[idx].metadata?.tool_call != null);
     while (marked && isRequestError(messages[visibleIndices[visibleIndices.length - 1]])) {
+      visibleIndices.pop();
+    }
+    // So is a command that a restart ended.
+    while (isEndedCommand(messages[visibleIndices[visibleIndices.length - 1]])) {
       visibleIndices.pop();
     }
 
@@ -302,7 +329,16 @@ export function buildStepRoles(
 
       // Mark response
       if (responseIdx >= 0) {
-        roles.set(logOffset + responseIdx, { type: 'response' });
+        const results = stepIndices
+          .filter((idx) => idx < responseIdx)
+          .flatMap((idx) => viewedImages(messages[idx]))
+          .filter(
+            (image) => !attached.has(image.path) && !isUpload(image, attached, logOffset > 0)
+          );
+        roles.set(logOffset + responseIdx, {
+          type: 'response',
+          ...(results.length > 0 ? { viewed: results } : {}),
+        });
       }
     }
 

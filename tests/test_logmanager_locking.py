@@ -176,3 +176,35 @@ def test_probe_holding_own_released_lock_too_long_raises(
     finally:
         probe.kill()
         probe.wait()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX lock holder")
+def test_server_says_when_a_terminal_holds_the_conversation(
+    client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.dirs import get_logs_dir
+
+    url = "/api/v2/conversations/test-held-elsewhere"
+    assert client.put(url, json={}).status_code == 200
+    logdir = get_logs_dir() / "test-held-elsewhere"
+    code = (
+        "import fcntl, sys; f = open(sys.argv[1], 'r+'); "
+        "fcntl.flock(f, fcntl.LOCK_EX); print('held', flush=True); sys.stdin.read()"
+    )
+    lock = logdir / ".lock"
+    lock.touch()
+    holder = subprocess.Popen(
+        [sys.executable, "-c", code, str(lock)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout is not None
+        assert holder.stdout.readline().strip() == "held"
+        monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+        response = client.post(url, json={"role": "user", "content": "hi"})
+    finally:
+        holder.communicate("")
+    assert response.status_code == 409
+    assert "This conversation is in use" in response.get_json()["error"]
