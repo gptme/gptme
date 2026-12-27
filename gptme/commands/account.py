@@ -111,13 +111,13 @@ def _select_setup_provider() -> str:
 
 def _set_default_model(provider: str) -> None:
     """Switch the default model to the provider's recommended default."""
-    from ..config import set_config_value
+    from ..config import save_default_model
     from ..llm import PROVIDER_DEFAULT_MODELS
 
     model = PROVIDER_DEFAULT_MODELS.get(provider)
     if not model:
         return
-    set_config_value("env.MODEL", model)
+    save_default_model(model)
     print(f"Default model set to {model}.")
 
 

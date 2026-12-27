@@ -418,14 +418,25 @@ def run_precommit_on_file(
         cmd = [runner, "run", "--files", str(path)]
         if config_path is not None:
             cmd[2:2] = ["--config", str(config_path)]
-        result = subprocess.run(
-            cmd,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=30,
-            cwd=root if root is not None else current_workspace(),
-        )
+        from ..util import file_history
+
+        unmodified = path.resolve() in {
+            p.resolve() for p in file_history.unmodified_in_current_turn()
+        }
+        try:
+            result = subprocess.run(
+                cmd,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                cwd=root if root is not None else current_workspace(),
+            )
+        finally:
+            # A formatter may have rewritten the file before a later hook
+            # timed out; its output is still gptme's, not an external edit.
+            if unmodified:
+                file_history.after_write(path)
 
         if result.returncode != 0:
             # Pre-commit checks failed
@@ -483,8 +494,18 @@ def run_full_precommit_checks(
         return
 
     try:
+        from ..util import file_history
+
+        # Accepted trade-off: a file the user saves while the hooks run is
+        # indistinguishable from a formatter write, so it is adopted as gptme's.
+        unmodified = file_history.unmodified_in_current_turn()
         # Run pre-commit checks only on modified files (not --all-files)
-        success, failed_check_message = run_precommit_checks(all_files=False)
+        try:
+            success, failed_check_message = run_precommit_checks(all_files=False)
+        finally:
+            # Also when interrupted: a formatter may already have rewritten files.
+            for path in unmodified:
+                file_history.after_write(path)
 
         if not success and failed_check_message:
             yield Message(

@@ -63,7 +63,7 @@ export const ExamplesSection: React.FC<ExamplesSectionProps> = ({
             <Button
               variant="ghost"
               size="sm"
-              className="text-muted-foreground hover:text-foreground"
+              className="text-muted-foreground hover:text-foreground coarse:h-11"
               disabled={disabled}
             >
               <Sparkles className="mr-2 h-4 w-4" />

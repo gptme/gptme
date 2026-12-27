@@ -131,6 +131,22 @@ def test_tool_allowlist_env_warns_on_unknown_exclusion(
     assert "not in the default toolset" in caplog.text
 
 
+def test_tool_allowlist_env_complete_exclusion_does_not_warn_noninteractive(
+    tmp_path, monkeypatch, caplog
+):
+    """-complete is applied non-interactively, so it must not log "cannot be excluded"."""
+    monkeypatch.setenv("TOOL_ALLOWLIST", "-complete")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    with caplog.at_level("WARNING", logger="gptme.config.cli_setup"):
+        config = setup_config_from_cli(
+            workspace=workspace, logdir=tmp_path / "logs", interactive=False
+        )
+    assert config.chat is not None
+    assert "complete" not in (config.chat.tools or [])
+    assert "not in the default toolset" not in caplog.text
+
+
 @pytest.mark.parametrize("value", ["-form", "-someserver.sometool"])
 def test_tool_allowlist_env_allows_non_default_exclusion(tmp_path, monkeypatch, value):
     """Opt-in tools and MCP names are valid to exclude even if not loaded."""
@@ -175,7 +191,7 @@ def test_env_preset_cannot_be_combined_with_other_tools(tmp_path, monkeypatch):
     ("value", "loaded", "not_loaded"),
     [
         ("-shell", "save", "shell"),
-        ("+form", "form", "read"),
+        ("+form", "form", "choice"),
         ("save, patch", "patch", "shell"),
         ("none", None, "save"),
     ],
@@ -198,6 +214,95 @@ def test_init_tools_reads_the_setting_like_the_cli(
         clear_tools()
     assert loaded is None or loaded in names
     assert not_loaded not in names
+
+
+@pytest.mark.parametrize(
+    ("value", "interactive", "expect_watch", "expect_complete"),
+    [
+        ("-shell", True, False, False),
+        ("-shell", False, False, True),
+        ("+form", True, True, False),
+        ("+form", False, False, True),
+        ("-watch", True, False, False),
+        ("-complete", True, True, False),
+        ("-complete", False, False, False),
+        ("-shell, -complete", False, False, False),
+    ],
+)
+def test_init_tools_matches_cli_for_relative_tool_allowlist(
+    tmp_path, monkeypatch, value, interactive, expect_watch, expect_complete
+):
+    """init_tools(None) and setup_config_from_cli must resolve +/- TOOL_ALLOWLIST
+    to the same tool set, including interactive watch and non-interactive complete."""
+    from gptme.config import ChatConfig, Config, set_config
+    from gptme.tools import clear_tools, get_tools, init_tools
+
+    monkeypatch.setenv("TOOL_ALLOWLIST", value)
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    cli_config = setup_config_from_cli(
+        workspace=workspace,
+        logdir=tmp_path / "logs",
+        interactive=interactive,
+    )
+    assert cli_config.chat is not None
+    clear_tools()
+    try:
+        init_tools(cli_config.chat.tools, include_mcp=False, interactive=interactive)
+        cli_names = {t.name for t in get_tools()}
+    finally:
+        clear_tools()
+
+    set_config(Config(chat=ChatConfig(interactive=interactive)))
+    clear_tools()
+    try:
+        init_tools(include_mcp=False)
+        direct_names = {t.name for t in get_tools()}
+    finally:
+        clear_tools()
+
+    assert direct_names == cli_names
+    assert ("watch" in direct_names) is expect_watch
+    assert ("complete" in direct_names) is expect_complete
+
+
+@pytest.mark.parametrize(
+    "value", ["-complete", "-shell,-complete", "-shell, -complete"]
+)
+def test_init_tools_honors_complete_exclusion_when_noninteractive(monkeypatch, value):
+    """Excluding complete in TOOL_ALLOWLIST must not be undone when interactive=False."""
+    from gptme.config import ChatConfig, Config, set_config
+    from gptme.tools import clear_tools, get_tools, init_tools
+
+    monkeypatch.setenv("TOOL_ALLOWLIST", value)
+    set_config(Config(chat=ChatConfig(interactive=False)))
+    clear_tools()
+    try:
+        init_tools(include_mcp=False)
+        names = {t.name for t in get_tools()}
+    finally:
+        clear_tools()
+    assert "complete" not in names
+    if "shell" in value:
+        assert "shell" not in names
+
+
+def test_init_tools_without_a_chat_adds_no_session_tools(monkeypatch):
+    """Like the defaults: `watch` and `complete` belong to a conversation."""
+    from gptme.config import Config, set_config
+    from gptme.tools import clear_tools, get_tools, init_tools
+
+    monkeypatch.setenv("TOOL_ALLOWLIST", "+form")
+    set_config(Config())
+    clear_tools()
+    try:
+        init_tools(include_mcp=False)
+        names = {t.name for t in get_tools()}
+    finally:
+        clear_tools()
+    assert "form" in names
+    assert not names & {"watch", "complete"}
 
 
 @pytest.mark.parametrize("value", [*INVALID, "read-only,shell"])

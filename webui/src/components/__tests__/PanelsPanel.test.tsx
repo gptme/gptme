@@ -10,7 +10,10 @@ jest.mock('@/utils/panelsApi', () => ({
 }));
 
 jest.mock('@/contexts/ApiContext', () => ({
-  useApi: () => ({ connectionConfig: { baseUrl: 'http://127.0.0.1:5700' } }),
+  useApi: () => ({
+    api: { authHeader: null },
+    connectionConfig: { baseUrl: 'http://127.0.0.1:5700' },
+  }),
 }));
 
 function iframePanel(id: string, src: string): PanelEntry {

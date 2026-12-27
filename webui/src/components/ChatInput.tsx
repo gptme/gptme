@@ -10,6 +10,7 @@ import {
   useId,
   useCallback,
   useImperativeHandle,
+  useLayoutEffect,
   type Ref,
   type FC,
   type Dispatch,
@@ -47,7 +48,7 @@ import { isTurnRunning } from '@/utils/turnState';
 import { selectedAgent$, rightSidebarVisible$, rightSidebarActiveTab$ } from '@/stores/sidebar';
 import { useNewChatWorkspaces } from '@/hooks/useNewChatWorkspaces';
 import { useWorkspaceSelection } from '@/hooks/useWorkspaceSelection';
-import { WorkspaceSelector } from '@/components/WorkspaceSelector';
+import { ServerDefaultWorkspaceSelector } from '@/components/WorkspaceSelector';
 import type { WorkspaceProject, Agent } from '@/utils/workspaceUtils';
 import { useModels } from '@/hooks/useModels';
 import { useToast } from '@/components/ui/use-toast';
@@ -236,7 +237,7 @@ const ChatOptionsPanel: FC<ChatOptionsProps> = ({
     )}
 
     {showWorkspaceSelector && (
-      <WorkspaceSelector
+      <ServerDefaultWorkspaceSelector
         selectedWorkspace={selectedWorkspace}
         onWorkspaceChange={setSelectedWorkspace}
         workspaces={availableWorkspaces}
@@ -829,9 +830,9 @@ export const ChatInput: FC<Props> = ({
           ? 'Connect to gptme to send messages'
           : "What's on your mind...";
 
-  // Don't disable input while waiting for session - let users type
-  // Session will be established by the time they finish typing
-  const isDisabled = isReadOnly || !isConnected || isUploading;
+  // A reconnect (every token refresh is one) must not swallow typing: only sending waits for it.
+  const isTypingDisabled = isReadOnly || isUploading;
+  const isDisabled = isTypingDisabled || !isConnected;
 
   // Focus the textarea when autoFocus is true and component is interactive
   useEffect(() => {
@@ -842,6 +843,27 @@ export const ChatInput: FC<Props> = ({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoFocus, isReadOnly, isConnected]);
+
+  // A disabled field loses the focus, and so does one that is replaced (WelcomeView
+  // does that when the account becomes known). Without this, whoever types in the first
+  // second of a new chat types the rest into nothing.
+  const focusLost = useRef(false);
+  useLayoutEffect(() => {
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    if (isDisabled) {
+      focusLost.current = document.activeElement === textarea;
+    } else if (focusLost.current) {
+      focusLost.current = false;
+      if (!document.activeElement || document.activeElement === document.body) textarea.focus();
+    }
+  }, [isDisabled]);
+  useLayoutEffect(() => {
+    const textarea = textareaRef.current;
+    return () => {
+      if (textarea && document.activeElement === textarea) autoFocus$.set(true);
+    };
+  }, [autoFocus$]);
 
   // Track previous busy state to detect when the whole step (generation +
   // tool execution/confirmation) completes.
@@ -1037,6 +1059,7 @@ export const ChatInput: FC<Props> = ({
     sendSource: UserMessageSource = 'composer',
     delivery: 'steer' | 'queue' = 'steer'
   ) => {
+    if (!isConnected) return; // the text stays in the box
     // In edit mode, save instead of send
     if (editMode) {
       if (message.trim() || attachedFiles.length > 0) {
@@ -1344,7 +1367,7 @@ export const ChatInput: FC<Props> = ({
   // Auto-resize is handled by PromptTextarea itself; this only updates
   // message state and the file autocomplete popup.
   const handleTextareaValueChange = (newValue: string, cursorPos: number) => {
-    if (isDisabled) return;
+    if (isTypingDisabled) return;
     setMessage(newValue);
     fileAutocomplete.handleInputChange(newValue, cursorPos);
   };
@@ -1547,7 +1570,7 @@ export const ChatInput: FC<Props> = ({
                       ? 'max-h-[min(42vh,300px)] min-h-[60px] resize-none overflow-y-auto pb-12 coarse:pb-14 sm:pb-8 coarse:sm:pb-14'
                       : 'max-h-[min(42vh,400px)] min-h-[60px] resize-none overflow-y-auto rounded-[1.2rem] pb-9 coarse:min-h-[84px] coarse:pb-12'
                   }
-                  disabled={isDisabled}
+                  disabled={isTypingDisabled}
                   autoFocus={editMode}
                 />
 
@@ -1735,6 +1758,8 @@ export const ChatInput: FC<Props> = ({
                           workspace={selectedWorkspace}
                           isExplicit={workspaceExplicitlySelected}
                           serverDirectory={newChatWorkspaces.serverDirectory}
+                          serverDefault={newChatWorkspaces.serverDefault}
+                          chooseFolder={newChatWorkspaces.chooseFolder}
                           isDisabled={isDisabled}
                           onChange={handleWorkspaceChange}
                         />

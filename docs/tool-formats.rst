@@ -229,7 +229,7 @@ behaviour silently:
 
 **How well populated is this?** Unevenly, and it is worth being explicit about:
 
-- ``default_tool_format`` is set to ``tool`` on 124 of the 151 models in the
+- ``default_tool_format`` is set to ``tool`` on most of the models in the
   bundled registry. This is stamped **per provider**, not per model: every
   provider that talks the OpenAI-compatible function-calling API gets it
   (``openai``, ``openai-subscription``, ``gemini``, ``xai``, ``groq``,
@@ -243,7 +243,7 @@ behaviour silently:
   the same ``tool`` default applied at resolution time instead, including on
   dynamic-fetch fallbacks.
 
-- ``supports_parallel_tool_calls`` is set on 87 entries: Claude Haiku 5.5, the Claude Fable 5.x
+- ``supports_parallel_tool_calls`` is set on Claude Haiku 5.5, the Claude Fable 5.x
   and Opus/Sonnet 4.x/5.x families, the OpenRouter Claude Opus/Sonnet aliases,
   Kimi K3 and K3.1 Pro, the GPT-4.1/GPT-5/GPT-6
   families, verified Gemini models (and the OpenRouter Gemini 3.5 Flash alias;
@@ -259,7 +259,7 @@ behaviour silently:
   because provider docs do not clearly document parallel tool calls for those IDs,
   and Groq's gpt-oss models because Groq's docs say they don't support them.
 
-- ``supports_strict_tools`` is set on 30 entries: the OpenAI models (GPT-4o/4.1/5/6
+- ``supports_strict_tools`` is set on the OpenAI models (GPT-4o/4.1/5/6
   families, o-series) and Kimi K3 and K3.1 Pro. DeepSeek documents a ``strict`` mode, but it
   requires ``base_url=https://api.deepseek.com/beta``, which gptme does not use,
   so the flag stays unset rather than sending ``strict=True`` on the production

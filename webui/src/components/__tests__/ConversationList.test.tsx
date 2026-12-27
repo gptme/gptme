@@ -1,4 +1,5 @@
 import { render, screen, fireEvent, act } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { ConversationList } from '../ConversationList';
 import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
 import '@testing-library/jest-dom';
@@ -360,10 +361,10 @@ describe('ConversationList', () => {
       />
     );
     expect(screen.getByText(END_MESSAGE)).toBeInTheDocument();
-    fireEvent.click(screen.getByLabelText('Show starred only'));
+    fireEvent.click(screen.getByLabelText('All: show starred only'));
     expect(screen.getAllByTestId('conversation-title')).toHaveLength(51);
     expect(screen.queryByText(END_MESSAGE)).not.toBeInTheDocument();
-    fireEvent.click(screen.getByLabelText('Show all conversations'));
+    fireEvent.click(screen.getByLabelText('Starred: show all conversations'));
     expect(screen.getByText(END_MESSAGE)).toBeInTheDocument();
   });
 
@@ -467,52 +468,37 @@ describe('ConversationList', () => {
   // is already tested elsewhere (DeleteConversationConfirmationDialog, exportConversation utils).
 
   describe('keyboard accessibility', () => {
-    // Resolve the clickable row (role="button") from the nested title element.
-    const getRow = () => {
-      const row = screen.getByTestId('conversation-title').closest('[role="button"]');
-      expect(row).not.toBeNull();
-      return row as HTMLElement;
-    };
+    const getOpenButton = () => screen.getByRole('button', { name: 'Test Conversation' });
 
-    it('exposes the conversation row as a focusable button', () => {
+    it('opens the conversation with its title, a real button, once', async () => {
       renderWithProviders(<ConversationList {...defaultProps} />);
-      const row = getRow();
-      expect(row).toHaveAttribute('role', 'button');
-      expect(row).toHaveAttribute('tabindex', '0');
-    });
-
-    it('selects the conversation on Enter', () => {
-      renderWithProviders(<ConversationList {...defaultProps} />);
-      const row = getRow();
-      fireEvent.keyDown(row, { key: 'Enter' });
+      const user = userEvent.setup();
+      getOpenButton().focus();
+      await user.keyboard('{Enter}');
+      expect(defaultProps.onSelect).toHaveBeenCalledTimes(1);
       expect(defaultProps.onSelect).toHaveBeenCalledWith('test-conv-1', undefined);
+      await user.keyboard(' ');
+      expect(defaultProps.onSelect).toHaveBeenCalledTimes(2);
     });
 
-    it('selects the conversation on Space', () => {
+    it('still opens with a click anywhere on the row', () => {
       renderWithProviders(<ConversationList {...defaultProps} />);
-      const row = getRow();
-      fireEvent.keyDown(row, { key: ' ' });
+      fireEvent.click(screen.getByTestId('conversation-row'));
       expect(defaultProps.onSelect).toHaveBeenCalledWith('test-conv-1', undefined);
     });
 
     it('reflects selection state via aria-pressed', () => {
       const selectedId$ = observable<string | null>('test-conv-1');
       renderWithProviders(<ConversationList {...defaultProps} selectedId$={selectedId$} />);
-      expect(getRow()).toHaveAttribute('aria-pressed', 'true');
+      expect(getOpenButton()).toHaveAttribute('aria-pressed', 'true');
     });
 
-    it('does not select when Enter is pressed on a nested child element', () => {
+    it('has no button inside a button, and only title and star as Tab stops', () => {
       renderWithProviders(<ConversationList {...defaultProps} />);
-      const title = screen.getByTestId('conversation-title');
-      fireEvent.keyDown(title, { key: 'Enter' });
-      expect(defaultProps.onSelect).not.toHaveBeenCalled();
-    });
-
-    it('does not select when Space is pressed on a nested child element', () => {
-      renderWithProviders(<ConversationList {...defaultProps} />);
-      const title = screen.getByTestId('conversation-title');
-      fireEvent.keyDown(title, { key: ' ' });
-      expect(defaultProps.onSelect).not.toHaveBeenCalled();
+      const row = screen.getByTestId('conversation-row');
+      expect(row.closest('button, [role="button"]')).toBeNull();
+      expect(row.querySelector('button button')).toBeNull();
+      expect(row.querySelectorAll('button, [tabindex="0"]')).toHaveLength(2);
     });
   });
 

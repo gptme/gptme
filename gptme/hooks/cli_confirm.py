@@ -191,8 +191,14 @@ def _handle_response(
     if answer in ["n", "no", ""]:
         return ConfirmationResult.skip("Declined by user")
 
-    # Unknown - treat as no
-    return ConfirmationResult.skip(f"Unknown response: {answer}")
+    # A typing error (or a /command) decides nothing: skipping the tool and
+    # telling the model about it would be a decision the user did not make.
+    Console().print(
+        f"Not an answer: {answer!r}. Type ? for the options.",
+        markup=False,
+        highlight=False,
+    )
+    return None
 
 
 def _looks_like_diff(content: str | None) -> bool:

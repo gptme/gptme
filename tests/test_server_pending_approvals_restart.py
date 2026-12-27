@@ -15,6 +15,8 @@ import pytest
 
 pytest.importorskip("flask", reason="flask not installed; install -E server")
 
+from test_server_conversation_open_elsewhere import other_process
+
 from gptme.config import ChatConfig
 from gptme.logmanager import LogManager
 from gptme.message import Message
@@ -91,13 +93,13 @@ def _connect(client, conversation_id: str) -> dict:
     raise AssertionError("no connected event")
 
 
-def _run(client, conversation_id: str, connected: dict, tool_id: str):
-    """Confirm one tool; return (response, commands that ran)."""
+def _run(client, conversation_id: str, connected: dict, tool_id: str, action="confirm"):
+    """Answer one tool; return (response, commands that ran)."""
     ran: list[str] = []
     threads: list[threading.Thread] = []
 
     def execute(self, *args, **kwargs):
-        ran.append(self.kwargs["command"])
+        ran.append((self.kwargs or {}).get("command") or self.content)
         yield Message("system", "ran", call_id=self.call_id)
 
     from gptme.server import session_step
@@ -118,7 +120,7 @@ def _run(client, conversation_id: str, connected: dict, tool_id: str):
             json={
                 "session_id": connected["session_id"],
                 "tool_id": tool_id,
-                "action": "confirm",
+                "action": action,
             },
         )
         for thread in threads:
@@ -148,6 +150,48 @@ def test_waiting_approvals_return_after_restart(client, reply, tool_format, coun
     # A second viewer sees the same cards, not copies.
     again = _connect(client, conversation_id)["pending_tools"]
     assert [t["tool_id"] for t in again] == [t["tool_id"] for t in before]
+
+
+def test_the_warning_returns_with_the_approval(client, monkeypatch, tmp_path):
+    """Without it, a restored card for a secret looks like a harmless one."""
+    monkeypatch.delenv("GPTME_GUARDRAILS", raising=False)
+    monkeypatch.delenv("HOOK_ALLOWLIST", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    conversation_id = _waiting(client, NATIVE.replace("echo a", "cat ~/.ssh/id_rsa"))
+
+    def warnings() -> list[str | None]:
+        pending = _connect(client, conversation_id)["pending_tools"]
+        return [t["tooluse"].get("guardrail_warning") for t in pending]
+
+    before = warnings()
+    assert "id_rsa" in (before[0] or "")
+    assert before[1] is None
+    _restart(conversation_id)
+    assert warnings() == before
+
+
+@pytest.mark.parametrize("dropped", [False, True])
+def test_a_warning_found_later_returns_too(client, monkeypatch, dropped):
+    """The check runs again once the calls wait: after a ``cd``, or for tmux on rerun."""
+    from gptme.server import session_step
+
+    conversation_id = _waiting(client)
+    (session,) = SessionManager.get_sessions_for_conversation(conversation_id)
+
+    def check(tooluse):
+        if dropped and SessionManager.get_sessions_for_conversation(conversation_id):
+            _restart(conversation_id)  # the idle chat leaves memory during the check
+        return "Secret path"
+
+    monkeypatch.setattr(session_step, "guardrail_warning", check)
+    session_step.refresh_guardrail_warnings(conversation_id, session, "main")
+    if not dropped:
+        _restart(conversation_id)
+
+    pending = _connect(client, conversation_id)["pending_tools"]
+    warnings = [t["tooluse"].get("guardrail_warning") for t in pending]
+    # A dropped session no longer owns the record, so its calls stay as saved.
+    assert warnings == [None if dropped else "Secret path"] * 2
 
 
 def test_restored_approval_needs_a_click_each_even_under_session_policy(client):
@@ -380,10 +424,31 @@ def test_approval_the_terminal_dealt_with_while_the_server_was_down_is_not_offer
 
 
 def test_a_terminal_that_went_on_leaves_no_card_after_a_restart(client):
+    from gptme.server.pending_approvals import _record_path, has_saved_approvals
+
     conversation_id = _waiting(client)
     _restart(conversation_id)
+    assert has_saved_approvals(conversation_id)
     _terminal(conversation_id, Message("user", "forget it"))
+    # The task list asks before anybody opens the conversation: the record is still there
+    assert _record_path(conversation_id).is_file()
+    assert not has_saved_approvals(conversation_id)
     assert _connect(client, conversation_id)["pending_tools"] == []
+
+
+@pytest.mark.parametrize("broken", ["{", '{"calls": [{}]}'])
+def test_looking_at_a_broken_record_does_not_warn(client, caplog, broken):
+    """The task list looks every few seconds; the restore warns, and only once."""
+    from gptme.server.pending_approvals import _record_path, has_saved_approvals
+
+    conversation_id = _waiting(client)
+    _restart(conversation_id)
+    _record_path(conversation_id).write_text(broken)
+    caplog.clear()
+    assert not has_saved_approvals(conversation_id)
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+    assert _connect(client, conversation_id)["pending_tools"] == []
+    assert "Could not restore" in caplog.text
 
 
 def test_a_terminal_that_only_looked_leaves_the_cards(client):
@@ -439,6 +504,136 @@ def test_a_terminal_is_refused_while_a_call_waits_and_let_in_after(client, monke
             )
             assert response.status_code == 200, response.json
     assert _can_open(logdir)
+
+
+@pytest.mark.parametrize("answered", [True, False])
+@pytest.mark.parametrize("action", ["confirm", "skip"])
+def test_a_call_answered_in_a_terminal_is_not_run_again(
+    client, monkeypatch, answered, action
+):
+    """The terminal had the conversation first, answered the calls and closed."""
+    from gptme.dirs import get_logs_dir
+    from gptme.server import pending_approvals
+
+    conversation_id = _waiting(client)
+    connected = _connect(client, conversation_id)
+    tool_ids = [tool["tool_id"] for tool in connected["pending_tools"]]
+    logdir = get_logs_dir() / conversation_id
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")  # it turns the log lock off
+    pending_approvals._holds.pop(conversation_id).close()
+    with other_process(logdir):
+        with SessionManager.conversation_lock(conversation_id):
+            pending_approvals.save_pending_approvals(conversation_id)
+        assert conversation_id not in pending_approvals._holds
+        response, ran = _run(client, conversation_id, connected, tool_ids[0])
+        assert response.status_code == 409
+        assert not ran
+        if answered:
+            manager = LogManager.load(conversation_id, lock=False)
+            for call_id in ("call_a", "call_b"):
+                manager.append(Message("system", "ran there", call_id=call_id))
+            manager.append(Message("assistant", "Done."))
+            manager.write()
+
+    log = (logdir / "conversation.jsonl").read_bytes()
+    for tool_id in tool_ids if answered else tool_ids[:1]:
+        response, ran = _run(client, conversation_id, connected, tool_id, action)
+        if answered:
+            if tool_id == tool_ids[0]:
+                assert response.status_code == 409
+                assert "already answered" in response.json["error"]
+            else:  # the first click removed both cards
+                assert response.status_code == 404
+            assert not ran
+            assert (logdir / "conversation.jsonl").read_bytes() == log
+        else:  # nobody answered it there, so the card still counts
+            assert response.status_code == 200, response.json
+            assert bool(ran) == (action == "confirm")
+    if answered:
+        assert not _connect(client, conversation_id)["pending_tools"]
+        assert conversation_id not in pending_approvals._holds
+        assert conversation_id not in pending_approvals._opened_elsewhere
+
+
+def test_a_sibling_answered_in_a_terminal_does_not_run_along(client, monkeypatch):
+    """Approving one call runs the batch, so its answered calls go first."""
+    from gptme.dirs import get_logs_dir
+    from gptme.server import pending_approvals
+
+    conversation_id = _waiting(client)
+    connected = _connect(client, conversation_id)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")  # it turns the log lock off
+    pending_approvals._holds.pop(conversation_id).close()
+    with other_process(get_logs_dir() / conversation_id):
+        with SessionManager.conversation_lock(conversation_id):
+            pending_approvals.save_pending_approvals(conversation_id)
+        manager = LogManager.load(conversation_id, lock=False)
+        manager.append(Message("system", "ran there", call_id="call_b"))
+        manager.write()
+
+    first = connected["pending_tools"][0]["tool_id"]
+    with patch("gptme.server.api_v2_sessions._publish_tool_state") as publish:
+        response, ran = _run(client, conversation_id, connected, first)
+    assert response.status_code == 200, response.json
+    assert ran == ["echo a"]
+    publish.assert_called_with(conversation_id)
+
+
+def test_the_log_is_read_only_once_the_terminal_is_gone(client, monkeypatch):
+    """A terminal that is still open could write its result after the check."""
+    from gptme.dirs import get_logs_dir
+    from gptme.server import pending_approvals
+
+    conversation_id = _waiting(client)
+    connected = _connect(client, conversation_id)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")  # it turns the log lock off
+    pending_approvals._holds.pop(conversation_id).close()
+    held = []
+    load = LogManager.load
+
+    def spy(*args, **kwargs):
+        held.append(conversation_id in pending_approvals._holds)
+        return load(*args, **kwargs)
+
+    tool_id = connected["pending_tools"][0]["tool_id"]
+    with patch("gptme.server.pending_approvals.LogManager.load", side_effect=spy):
+        with other_process(get_logs_dir() / conversation_id):
+            with SessionManager.conversation_lock(conversation_id):
+                pending_approvals.save_pending_approvals(conversation_id)
+            response, ran = _run(client, conversation_id, connected, tool_id)
+            assert response.status_code == 409
+            assert "Close it there" in response.json["error"]
+            assert not ran
+            assert not held
+        response, ran = _run(client, conversation_id, connected, tool_id)
+    assert response.status_code == 200, response.json
+    assert held[0]
+
+
+@pytest.mark.parametrize("answered", [True, False])
+def test_a_markdown_call_run_in_a_terminal_is_not_run_again(
+    client, monkeypatch, answered
+):
+    """Its result carries no call ID, and the terminal closed before a new reply."""
+    from gptme.dirs import get_logs_dir
+    from gptme.server import pending_approvals
+
+    conversation_id = _waiting(client, MARKDOWN, "markdown")
+    connected = _connect(client, conversation_id)
+    (tool,) = connected["pending_tools"]
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")  # it turns the log lock off
+    pending_approvals._holds.pop(conversation_id).close()
+    with other_process(get_logs_dir() / conversation_id):
+        with SessionManager.conversation_lock(conversation_id):
+            pending_approvals.save_pending_approvals(conversation_id)
+        if answered:
+            manager = LogManager.load(conversation_id, lock=False)
+            manager.append(Message("system", "ran there"))
+            manager.write()
+
+    response, ran = _run(client, conversation_id, connected, tool["tool_id"])
+    assert response.status_code == (409 if answered else 200), response.json
+    assert len(ran) == (0 if answered else 1)
 
 
 def test_the_last_waiting_call_keeps_the_hold_while_its_record_stays(client):

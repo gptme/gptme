@@ -15,6 +15,7 @@ import tempfile
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal, get_args
 
@@ -22,15 +23,19 @@ import flask
 from pydantic import BaseModel, Field
 
 from ..config import ChatConfig
+from ..constants import INTERRUPTED_SUFFIX
 from ..dirs import get_logs_dir
+from ..hooks.server_elicit import list_pending_events
 from ..logmanager import LogManager
+from ..logmanager.conversations import iter_visible_rows_reversed
 from ..message import Message
 from ..prompts import get_prompt
-from ..tools import get_toolchain
+from ..tools import ToolFormat, ToolUse, get_toolchain, tools_loaded_as
 from ..util.file_write import fsync_directory
 from ..util.git_cmd import GIT_CMD, git_inspect_cmd, git_inspect_env
 from .auth import require_auth
 from .openapi_docs import ErrorResponse, StatusResponse, api_doc_simple
+from .pending_approvals import _has_queued_execution, has_saved_approvals
 from .session_models import SessionManager
 
 logger = logging.getLogger(__name__)
@@ -40,6 +45,7 @@ tasks_api = flask.Blueprint("tasks_api", __name__)
 # Type definitions
 TaskStatus = Literal["pending", "active", "completed", "failed"]
 TargetType = Literal["stdout", "pr", "email", "tweet"]
+TaskActivity = Literal["working", "waiting", "answered", "unanswered"]
 
 
 @dataclass
@@ -134,6 +140,11 @@ class TaskResponse(BaseModel):
     content: str = Field(..., description="Task content")
     created_at: str = Field(..., description="Task creation timestamp")
     status: TaskStatus = Field(..., description="Task status")
+    activity: TaskActivity | None = Field(
+        None,
+        description="What the latest conversation is doing: working, waiting for "
+        "the user to approve or answer something, answered, or unanswered",
+    )
     target_type: TargetType = Field(..., description="Target type")
     target_repo: str | None = Field(None, description="Target repository")
     conversation_ids: list[str] = Field(
@@ -330,6 +341,84 @@ def derive_task_status(task: Task) -> TaskStatus:
         return "failed"
 
 
+def _last_tool_call(conversation_id: str, reply: dict[str, Any]) -> str | None:
+    """The tool that a logged reply called last, read with its conversation's tools."""
+    config = ChatConfig.from_logdir(
+        get_logs_dir() / conversation_id, create_workspace=False
+    )
+    tool_format = (reply.get("metadata") or {}).get("tool_format") or config.tool_format
+    allowlist = None if config.tools is None else tuple(config.tools)
+    return _last_tool_in(reply["content"], allowlist, tool_format)
+
+
+@lru_cache(maxsize=256)
+def _last_tool_in(
+    content: str, allowlist: tuple[str, ...] | None, tool_format: ToolFormat | None
+) -> str | None:
+    """Kept per reply: the web UI asks every few seconds, and without MCP each
+    ``get_toolchain`` discovers all tools again and repeats its warnings."""
+    names = None if allowlist is None else list(allowlist)
+    with tools_loaded_as(get_toolchain(names, strict=False, include_mcp=False)):
+        calls = list(ToolUse.iter_from_content(content, tool_format))
+    return calls[-1].tool if calls else None
+
+
+def _is_answered(conversation_id: str) -> bool | None:
+    """Whether gptme had the last word, or None without any message.
+
+    A reply that calls a tool is not the last word, with or without the result
+    after it: the server may have stopped while the tool ran. A system message
+    after any other reply is a remark, such as a failed pre-commit check.
+    """
+    remark = False
+    for row in iter_visible_rows_reversed(conversation_id):
+        if row.get("role") == "system":
+            remark = True
+            continue
+        if row.get("role") != "assistant" or row["content"].endswith(
+            INTERRUPTED_SUFFIX
+        ):
+            return False
+        return _last_tool_call(conversation_id, row) in (None, "complete")
+    return False if remark else None
+
+
+def get_task_activity(task: Task) -> TaskActivity | None:
+    """What the task's latest conversation is doing right now.
+
+    Unlike the status, this is never saved: it is about this moment.
+    """
+    if not task.conversation_ids:
+        return None
+    try:
+        return _get_conversation_activity(task.conversation_ids[-1])
+    except Exception:
+        # One unreadable conversation must not take the whole list down
+        logger.warning("Could not tell what task %s is doing", task.id, exc_info=True)
+        return None
+
+
+def _get_conversation_activity(conversation_id: str) -> TaskActivity | None:
+    # A form is asked from inside a running tool, so it comes before "working"
+    if list_pending_events(conversation_id):
+        return "waiting"
+    if (
+        SessionManager.conversation_generating(conversation_id)
+        or SessionManager.conversation_executing_current_tools(conversation_id)
+        or _has_queued_execution(conversation_id)
+    ):
+        return "working"
+    if any(
+        session.pending_tools
+        for session in SessionManager.get_sessions_for_conversation(conversation_id)
+    ) or has_saved_approvals(conversation_id):
+        return "waiting"
+    answered = _is_answered(conversation_id)
+    if answered is None:
+        return None
+    return "answered" if answered else "unanswered"
+
+
 def get_task_info(task: Task) -> dict[str, Any]:
     """Get comprehensive task information with derived data."""
     current_status = task.status
@@ -340,6 +429,7 @@ def get_task_info(task: Task) -> dict[str, Any]:
         task.status = derived_status
 
     result = asdict(task)
+    result["activity"] = get_task_activity(task)
 
     if task.conversation_ids:
         try:
@@ -824,7 +914,9 @@ def api_tasks_list():
             tasks = [t for t in tasks if t.status == status_filter]
 
         # Return with stored status (no side effects in GET)
-        tasks_info = [asdict(task) for task in tasks]
+        tasks_info = [
+            {**asdict(task), "activity": get_task_activity(task)} for task in tasks
+        ]
         return flask.jsonify({"tasks": tasks_info})
 
     except Exception as e:

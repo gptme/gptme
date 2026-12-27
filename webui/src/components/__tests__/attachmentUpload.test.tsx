@@ -15,6 +15,10 @@ import {
 
 let mockClient: ApiClient;
 const mockToast = jest.fn();
+jest.mock('@/hooks/useServerDefaultWorkspace', () => ({
+  useServerDefaultWorkspaceLabel: () => undefined,
+}));
+
 jest.mock('@/contexts/ApiContext', () => ({
   useApi: () => ({
     api: mockClient,

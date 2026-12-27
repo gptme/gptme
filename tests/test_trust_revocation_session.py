@@ -15,15 +15,17 @@ from __future__ import annotations
 import contextvars
 import os
 import threading
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from gptme.config import (
     ChatConfig,
     Config,
+    MCPConfig,
     MCPServerConfig,
     set_config,
 )
@@ -54,16 +56,21 @@ from gptme.tools.mcp_adapter import (
     _get_mcp_client,
     _mcp_clients,
     _project_mcp_servers,
+    _workspace_clients,
     close_mcp_clients,
     create_mcp_tools,
+    get_mcp_clients,
     get_mcp_elicitation_status,
     list_mcp_resources,
     list_mcp_roots,
     load_mcp_server,
+    unload_mcp_server,
 )
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from gptme.tools.base import ToolSpec
 
 
 def _raw_project(ws: Path):
@@ -333,8 +340,8 @@ def test_revoked_project_mcp_static_and_dynamic_do_not_leak(
     # Load static project MCP server and dynamic project MCP server while trusted
     static_specs = create_mcp_tools(cfg_trusted)
     assert any("revokable_proj_mcp" in s.name for s in static_specs)
-    assert "revokable_proj_mcp" in _mcp_clients
-    assert "revokable_proj_mcp" in _project_mcp_servers
+    assert "revokable_proj_mcp" in _workspace_clients[ws_a.resolve()]
+    assert "revokable_proj_mcp" not in _mcp_clients
 
     load_msg = load_mcp_server("revokable_dyn_mcp")
     assert "Successfully loaded server" in load_msg
@@ -376,9 +383,8 @@ def test_same_name_project_mcp_server_in_another_workspace_does_not_reach_client
 ):
     """A trusted ws_b defining a server with ws_a's name must not use ws_a's client.
 
-    The registries are keyed by server name only, so "is this name defined and
-    trusted here" is not enough: the live client must also belong to the
-    workspace asking for it.
+    "Is this name defined and trusted here" is not enough: the live client must
+    also belong to the workspace asking for it.
     """
     ws_a = isolated_env / "ws_a"
     ws_b = isolated_env / "ws_b"
@@ -423,23 +429,9 @@ def test_same_name_project_mcp_server_in_another_workspace_does_not_reach_client
     )
 
 
-def test_second_workspace_discovery_does_not_redirect_first_workspace_tool_calls(
-    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
-):
-    """ws_b re-discovering ws_a's server name must not capture ws_a's tool calls.
-
-    The ToolSpec closures resolve the client by name in the shared registry, so
-    the execution path has to enforce ownership as well as the resource paths.
-    """
-    from gptme.tools.mcp_adapter import _call_mcp_tool_with_retry
-
-    ws_a = isolated_env / "ws_a"
-    ws_b = isolated_env / "ws_b"
-    ws_a.mkdir()
-    ws_b.mkdir()
-    _write_project_toml(ws_a)
-    _write_project_toml(ws_b)
-
+@pytest.fixture
+def two_workspaces(isolated_env: Path, monkeypatch: pytest.MonkeyPatch):
+    """Two trusted projects that define the same server names, and every client made."""
     clients: list[MagicMock] = []
 
     def fake_mcp_client(config=None, *args, **kwargs):
@@ -449,37 +441,288 @@ def test_second_workspace_discovery_does_not_redirect_first_workspace_tool_calls
         return client
 
     monkeypatch.setattr("gptme.mcp.client.MCPClient", fake_mcp_client)
-    _trust_workspace(ws_a)
-    _trust_workspace(ws_b)
+    workspaces = (isolated_env / "ws_a", isolated_env / "ws_b")
+    for ws in workspaces:
+        ws.mkdir()
+        _write_project_toml(ws)
+        _trust_workspace(ws)
+    return *workspaces, clients
 
-    cfg_a = Config.from_workspace(ws_a)
-    set_config(cfg_a)
-    create_mcp_tools(cfg_a)
-    assert (
-        _call_mcp_tool_with_retry(
-            "revokable_proj_mcp", "ping", {}, cfg_a, clients=_mcp_clients
-        )
-        == "served-by-0"
-    )
 
-    cfg_b = Config.from_workspace(ws_b)
-    set_config(cfg_b)
-    create_mcp_tools(cfg_b)  # ws_b now owns the registry entry
+def _enter(ws: Path) -> list[ToolSpec]:
+    """Start a step in *ws*, as the server does, and return its MCP tools."""
+    config = Config.from_workspace(ws)
+    config.chat = ChatConfig(workspace=ws)
+    set_config(config)
+    set_discovery_workspace(ws)
+    clear_tools()
+    return create_mcp_tools(config)
 
-    # ws_a's closure still looks the name up, but must not reach ws_b's client.
-    set_config(cfg_a)
-    with pytest.raises(RuntimeError, match="No MCP client found"):
-        _call_mcp_tool_with_retry(
-            "revokable_proj_mcp", "ping", {}, cfg_a, max_retries=0, clients=_mcp_clients
-        )
-    assert clients[1].call_tool.call_count == 0
-    # The replaced client is closed, not orphaned.
+
+def _ping(specs: list[ToolSpec]) -> str:
+    [spec] = [s for s in specs if s.name == "revokable_proj_mcp.ping"]
+    assert spec.execute is not None
+    with patch("gptme.tools.mcp_adapter.execute_with_confirmation") as run:
+        list(spec.execute("{}", [], {}))  # type: ignore[arg-type]
+        execute_fn = run.call_args.kwargs["execute_fn"]
+        return "".join(m.content for m in execute_fn("{}", "ping"))
+
+
+def test_same_name_project_servers_keep_their_connections(two_workspaces):
+    """Two projects may use one server name: neither step closes the other's client."""
+    ws_a, ws_b, clients = two_workspaces
+    for _ in range(3):
+        specs_a = _enter(ws_a)
+        assert "served-by-0" in _ping(specs_a)
+        specs_b = _enter(ws_b)
+        assert "served-by-1" in _ping(specs_b)
+    assert len(clients) == 2
+    for client in clients:
+        client.close.assert_not_called()
+    # A tool built in ws_a does not run while ws_b's session is active.
+    before = clients[0].call_tool.call_count
+    assert "No MCP client found" in _ping(specs_a)
+    assert clients[0].call_tool.call_count == before
+
+
+def test_unload_leaves_the_other_workspaces_server_running(two_workspaces):
+    ws_a, ws_b, clients = two_workspaces
+    _enter(ws_a)
+    specs_b = _enter(ws_b)
+    _enter(ws_a)
+    assert "Successfully unloaded" in unload_mcp_server("revokable_proj_mcp")
     clients[0].close.assert_called_once()
+    clients[1].close.assert_not_called()
+    config_b = Config.from_workspace(ws_b)
+    set_config(config_b)
+    assert "served-by-1" in _ping(specs_b)
 
 
-@pytest.mark.parametrize("dynamic", [False, True])
+def test_reconnect_stays_in_its_workspace(two_workspaces):
+    ws_a, ws_b, clients = two_workspaces
+    _enter(ws_b)
+    specs_a = _enter(ws_a)
+    clients[1].call_tool.side_effect = ConnectionError("Connection closed")
+    assert "served-by-2" in _ping(specs_a)
+    assert _workspace_clients[ws_a.resolve()]["revokable_proj_mcp"] is clients[2]
+    assert _workspace_clients[ws_b.resolve()]["revokable_proj_mcp"] is clients[0]
+    clients[0].close.assert_not_called()
+
+
+@pytest.mark.parametrize("change", ["revoke", "remove", "disable", "mcp off"])
+def test_next_step_closes_servers_the_project_dropped(two_workspaces, change: str):
+    ws_a, ws_b, clients = two_workspaces
+    _enter(ws_a)
+    _enter(ws_b)
+    toml = ws_a / "gptme.toml"
+    if change == "revoke":
+        _revoke_workspace(ws_a)
+        _trust_workspace(ws_b)
+    else:
+        text = toml.read_text(encoding="utf-8")
+        old, new = {
+            "remove": ('"revokable_proj_mcp"', '"another_mcp"'),
+            "disable": (
+                'name = "revokable_proj_mcp"\nenabled = true',
+                'name = "revokable_proj_mcp"\nenabled = false',
+            ),
+            "mcp off": ("[mcp]\nenabled = true", "[mcp]\nenabled = false"),
+        }[change]
+        assert old in text
+        toml.write_text(text.replace(old, new), encoding="utf-8")
+        _trust_workspace(ws_a)
+    _enter(ws_a)
+    clients[0].close.assert_called_once()
+    clients[1].close.assert_not_called()
+    assert "revokable_proj_mcp" not in _workspace_clients[ws_a.resolve()]
+
+
+def test_conversation_with_its_own_server_of_that_name_uses_it(two_workspaces):
+    """Unloading it must not close the client another conversation is using."""
+    ws_a, _ws_b, clients = two_workspaces
+    name = "revokable_proj_mcp"
+    specs = _enter(ws_a)
+    config = Config.from_workspace(ws_a)
+    config.chat = ChatConfig(
+        workspace=ws_a,
+        mcp=MCPConfig(enabled=True, servers=[MCPServerConfig(name=name, command="x")]),
+    )
+    set_config(config)
+    assert "served-by-1" in _ping(create_mcp_tools(config))
+    assert get_mcp_clients()[name] is clients[1]
+    assert "Successfully unloaded" in unload_mcp_server(name)
+    clients[1].close.assert_called_once()  # type: ignore[attr-defined]
+    clients[0].close.assert_not_called()
+    config.chat = ChatConfig(workspace=ws_a)
+    set_config(config)
+    assert "served-by-0" in _ping(specs)
+
+
+def test_a_conversation_that_disables_a_server_does_not_close_it_for_others(
+    two_workspaces,
+):
+    ws_a, _ws_b, clients = two_workspaces
+    _enter(ws_a)
+    config = Config.from_workspace(ws_a)
+    config.chat = ChatConfig(workspace=ws_a, mcp=MCPConfig(enabled=False, servers=[]))
+    set_config(config)
+    assert create_mcp_tools(config) == []
+    clients[0].close.assert_not_called()
+
+
+def test_server_loaded_in_another_project_does_not_replace_our_own(two_workspaces):
+    """ws_a loads a name by hand that ws_b starts from its config."""
+    ws_a, ws_b, clients = two_workspaces
+    set_config(Config.from_workspace(ws_a))
+    set_discovery_workspace(ws_a)
+    assert "Successfully loaded" in load_mcp_server("revokable_proj_mcp")
+    assert "served-by-1" in _ping(_enter(ws_b))
+    clients[0].close.assert_not_called()
+
+
+def test_server_loaded_in_another_project_does_not_start_our_disabled_one(
+    two_workspaces,
+):
+    """Both projects define ``revokable_dyn_mcp`` as disabled; only ws_a loads it."""
+    ws_a, ws_b, clients = two_workspaces
+    set_config(Config.from_workspace(ws_a))
+    set_discovery_workspace(ws_a)
+    assert "Successfully loaded" in load_mcp_server("revokable_dyn_mcp")
+    names = {spec.name for spec in _enter(ws_b)}
+    assert names == {"revokable_proj_mcp.ping"}
+    assert len(clients) == 2  # ws_a's loaded server and ws_b's enabled one
+
+
+def test_listing_gives_each_project_its_own_client(two_workspaces):
+    """The `@server` hint must not show another project's tools."""
+    ws_a, ws_b, clients = two_workspaces
+    set_config(Config.from_workspace(ws_a))
+    set_discovery_workspace(ws_a)
+    assert "Successfully loaded" in load_mcp_server("revokable_proj_mcp")
+    assert get_mcp_clients()["revokable_proj_mcp"] is clients[0]
+    _enter(ws_b)
+    assert get_mcp_clients()["revokable_proj_mcp"] is clients[1]
+
+
+def test_user_server_does_not_borrow_another_projects_loaded_one(two_workspaces):
+    """ws_a loads a project server; a session without a project has its own."""
+    ws_a, _ws_b, clients = two_workspaces
+    config_a = Config.from_workspace(ws_a)
+    set_config(config_a)
+    set_discovery_workspace(ws_a)
+    name = "revokable_proj_mcp"
+    assert "Successfully loaded" in load_mcp_server(name)
+
+    user_config = Config()
+    user_config.user = replace(
+        user_config.user,
+        mcp=MCPConfig(enabled=True, servers=[MCPServerConfig(name=name, command="x")]),
+    )
+    set_config(user_config)
+    set_discovery_workspace(None)
+    assert "served-by-1" in _ping(create_mcp_tools(user_config))
+    assert _get_mcp_client(name, session=True) is clients[1]
+
+    set_config(config_a)
+    set_discovery_workspace(ws_a)
+    assert _get_mcp_client(name, session=True) is clients[0]
+
+
+def test_config_without_a_workspace_closes_nothing(
+    two_workspaces, monkeypatch: pytest.MonkeyPatch
+):
+    """Listing tools from a plain config, started in a project's directory."""
+    ws_a, _ws_b, clients = two_workspaces
+    _enter(ws_a)
+    config = Config()
+    assert config.project is None
+    assert config.chat is None
+    set_config(config)
+    set_discovery_workspace(None)
+    monkeypatch.chdir(ws_a)
+    create_mcp_tools(config)
+    clients[0].close.assert_not_called()
+
+
+def test_refused_lookup_leaves_the_config_alone(two_workspaces):
+    ws_a, _ws_b, clients = two_workspaces
+    specs = _enter(ws_a)
+    config = Config()
+    config.user = replace(config.user, mcp=None)
+    config.chat = ChatConfig(workspace=ws_a)
+    project = Config.from_workspace(ws_a).project
+    assert project is not None
+    config.project = replace(project, mcp=None, _workspace=ws_a)
+    set_config(config)
+    assert "No MCP client found" in _ping(specs)
+    assert config.user.mcp is None
+    clients[0].call_tool.assert_not_called()
+
+
+def test_unowned_server_loaded_elsewhere_is_not_borrowed(two_workspaces):
+    """ws_a loaded the name from its user config, so no project owns it."""
+    ws_a, ws_b, clients = two_workspaces
+    name = "revokable_proj_mcp"
+    user_config = Config()
+    user_config.user = replace(
+        user_config.user,
+        mcp=MCPConfig(enabled=True, servers=[MCPServerConfig(name=name, command="x")]),
+    )
+    set_config(user_config)
+    set_discovery_workspace(ws_a)
+    assert "Successfully loaded" in load_mcp_server(name)
+    assert name not in _project_mcp_servers
+    assert "served-by-1" in _ping(_enter(ws_b))
+    clients[0].call_tool.assert_not_called()
+
+
+def test_conversation_that_switches_mcp_on_can_use_project_servers(two_workspaces):
+    ws_a, _ws_b, clients = two_workspaces
+    toml = ws_a / "gptme.toml"
+    text = toml.read_text(encoding="utf-8")
+    assert "[mcp]\nenabled = true\n" in text
+    toml.write_text(text.replace("[mcp]\nenabled = true\n", "[mcp]\n"), "utf-8")
+    _trust_workspace(ws_a)
+    config = Config.from_workspace(ws_a)
+    config.user = replace(config.user, mcp=MCPConfig(enabled=False, servers=[]))
+    config.chat = ChatConfig(workspace=ws_a, mcp=MCPConfig(enabled=True, servers=[]))
+    set_config(config)
+    set_discovery_workspace(ws_a)
+    for _ in range(2):
+        assert "served-by-0" in _ping(create_mcp_tools(config))
+    assert len(clients) == 1
+    # Another conversation there, with MCP off, leaves the server running.
+    config.chat = ChatConfig(workspace=ws_a)
+    set_config(config)
+    assert create_mcp_tools(config) == []
+    assert _get_mcp_client("revokable_proj_mcp", session=True) is None
+    clients[0].close.assert_not_called()
+
+
+def test_unload_closes_the_client_the_session_sees(two_workspaces):
+    """A project client hidden by this chat is not what `/mcp unload` was asked for."""
+    ws_a, _ws_b, clients = two_workspaces
+    _enter(ws_a)
+    name = "revokable_proj_mcp"
+    shared = MagicMock()
+    _mcp_clients[name] = shared
+    config = Config.from_workspace(ws_a)
+    config.chat = ChatConfig(
+        workspace=ws_a,
+        mcp=MCPConfig(
+            enabled=True,
+            servers=[MCPServerConfig(name=name, command="x", enabled=False)],
+        ),
+    )
+    set_config(config)
+    assert _get_mcp_client(name, session=True) is shared
+    assert "Successfully unloaded" in unload_mcp_server(name)
+    shared.close.assert_called_once()
+    clients[0].close.assert_not_called()
+
+
 def test_session_lookup_does_not_return_a_client_published_during_the_owner_check(
-    isolated_env: Path, monkeypatch: pytest.MonkeyPatch, dynamic: bool
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
 ):
     """The owner check and the lookup must see the same registry entry.
 
@@ -489,7 +732,7 @@ def test_session_lookup_does_not_return_a_client_published_during_the_owner_chec
     from gptme.tools import _mcp_project_scope as scope
 
     ws_a, ws_b = isolated_env / "ws_a", isolated_env / "ws_b"
-    registry = _dynamic_servers if dynamic else _mcp_clients
+    registry = _dynamic_servers
     client_a, client_b = MagicMock(), MagicMock()
     registry["shared"] = client_a
     _project_mcp_servers["shared"] = ws_a
@@ -500,7 +743,7 @@ def test_session_lookup_does_not_return_a_client_published_during_the_owner_chec
             registry["shared"] = client_b
             _project_mcp_servers["shared"] = ws_b
 
-    def authorized_while_b_publishes(server_name: str, *, dynamic: bool) -> bool:
+    def authorized_while_b_publishes(server_name: str) -> bool:
         allowed = _project_mcp_servers[server_name] == ws_a
         publisher = threading.Thread(target=publish_b)
         publishers.append(publisher)
@@ -548,7 +791,7 @@ def test_failed_load_rolls_back_the_client_and_its_owner(
 def test_failed_load_restores_the_owner_record_it_replaced(
     isolated_env: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    """Rolling back a load puts back the configured client's owner, not the failed one's."""
+    """Rolling back a load puts back the owner recorded before it."""
     ws_a = isolated_env / "ws_a"
     ws_a.mkdir()
     _write_demo_plugin(ws_a)
@@ -591,15 +834,15 @@ def test_session_lookup_keeps_the_owner_check_when_unload_races_it(
     visible = scope.project_server_visible
     unloaders: list[threading.Thread] = []
 
-    def unload_then_check(server_name: str, *, dynamic: bool) -> bool:
+    def unload_then_check(server_name: str) -> bool:
         unloader = threading.Thread(
             target=contextvars.copy_context().run,
-            args=(mcp_adapter._unload_mcp_server, server_name),
+            args=(mcp_adapter._unload_mcp_server, server_name, _dynamic_servers),
         )
         unloaders.append(unloader)
         unloader.start()
         unloader.join(timeout=0.5)  # blocks on the lock when detach takes it
-        return visible(server_name, dynamic=dynamic)
+        return visible(server_name)
 
     monkeypatch.setattr(scope, "project_server_visible", unload_then_check)
     monkeypatch.setattr(
@@ -668,63 +911,6 @@ def test_load_mcp_server_publishes_client_and_owner_together(
     )
     assert "Successfully loaded server" in load_mcp_server("revokable_dyn_mcp")
     assert lock_was_free == [False]
-
-
-def test_replaced_client_is_never_reachable_by_the_previous_owner_while_closing(
-    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
-):
-    """Between publishing ws_b's client and closing ws_a's, ws_a must not reach it.
-
-    ``previous.close()`` can block on an in-flight call, so the registry entry and
-    its recorded owner have to change together before the close starts.
-    """
-    from gptme.tools.mcp_adapter import _call_mcp_tool_with_retry
-
-    ws_a = isolated_env / "ws_a"
-    ws_b = isolated_env / "ws_b"
-    for ws in (ws_a, ws_b):
-        ws.mkdir()
-        _write_project_toml(ws)
-
-    clients: list[MagicMock] = []
-
-    def fake_mcp_client(config=None, *args, **kwargs):
-        client = _make_fake_mcp_client("revokable_proj_mcp", config)
-        clients.append(client)
-        return client
-
-    monkeypatch.setattr("gptme.mcp.client.MCPClient", fake_mcp_client)
-    _trust_workspace(ws_a)
-    _trust_workspace(ws_b)
-    cfg_a = Config.from_workspace(ws_a)
-    cfg_b = Config.from_workspace(ws_b)
-    set_config(cfg_a)
-    create_mcp_tools(cfg_a)
-
-    seen: list[object] = []
-
-    def call_as_ws_a_while_closing() -> None:
-        # The registry already holds ws_b's client when the close starts.
-        assert _mcp_clients["revokable_proj_mcp"] is clients[1]
-        set_config(cfg_a)
-        try:
-            _call_mcp_tool_with_retry(
-                "revokable_proj_mcp",
-                "ping",
-                {},
-                cfg_a,
-                max_retries=0,
-                clients=_mcp_clients,
-            )
-        except RuntimeError as e:
-            seen.append(e)
-
-    clients[0].close.side_effect = call_as_ws_a_while_closing
-    set_config(cfg_b)
-    create_mcp_tools(cfg_b)
-
-    assert len(seen) == 1 and "No MCP client found" in str(seen[0])
-    assert clients[1].call_tool.call_count == 0
 
 
 def test_plugin_command_stops_running_once_its_plugin_is_inactive(
@@ -840,7 +1026,7 @@ def test_rebuilding_tool_cache_reuses_live_project_mcp_client(
         assert any("revokable_proj_mcp" in t.name for t in get_available_tools())
 
     assert len(clients) == 1
-    assert _mcp_clients["revokable_proj_mcp"] is clients[0]
+    assert _workspace_clients[ws_a.resolve()]["revokable_proj_mcp"] is clients[0]
 
 
 def test_entrypoint_plugin_enabled_by_package_name_stays_active(

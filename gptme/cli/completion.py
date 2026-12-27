@@ -25,7 +25,10 @@ def complete_model(
 
     names: set[str] = set(PROVIDERS)
     names.update(
-        f"{provider}/{model}" for provider, models in MODELS.items() for model in models
+        f"{provider}/{model}"
+        for provider, models in MODELS.items()
+        for model, meta in models.items()
+        if not meta.get("deprecated")
     )
     # The normal config loader initializes missing files and strips unknown
     # keys. Tab must be read-only, and a broken config must not hide bundled

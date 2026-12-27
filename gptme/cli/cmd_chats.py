@@ -91,6 +91,16 @@ def _format_size(size_bytes: int) -> str:
     return f"{size_bytes / (1024 * 1024 * 1024):.1f} GB"
 
 
+def _init_summary_model() -> None:
+    """Set up the provider in use, whose summary model writes the summaries."""
+    from ..init import NoProviderError, init  # fmt: skip
+
+    try:
+        init(None, interactive=False, tool_allowlist=[], tool_format="markdown")
+    except (NoProviderError, KeyError) as e:  # KeyError: the model's key is missing
+        raise click.ClickException(str(e.args[0] if e.args else e)) from e
+
+
 @click.group()
 def chats():
     """Commands for managing chat logs and queued follow-ups."""
@@ -123,15 +133,7 @@ def chats_list(limit: int, summarize: bool, output_json: bool, metadata: bool):
         return
 
     if summarize:
-        from gptme.init import init  # fmt: skip
-
-        # This isn't the best way to initialize the model for summarization, but it works for now
-        init(
-            "openai/gpt-4o",
-            interactive=False,
-            tool_allowlist=[],
-            tool_format="markdown",
-        )
+        _init_summary_model()
     from ..tools.chats import list_chats
 
     list_chats(max_results=limit, metadata=metadata, include_summary=summarize)
@@ -219,15 +221,7 @@ def chats_search(
         return
 
     if summarize:
-        from gptme.init import init  # fmt: skip
-
-        # This isn't the best way to initialize the model for summarization, but it works for now
-        init(
-            "openai/gpt-4o",
-            interactive=False,
-            tool_allowlist=[],
-            tool_format="markdown",
-        )
+        _init_summary_model()
     from ..tools.chats import search_chats, search_external_chats
 
     search_chats(
@@ -235,6 +229,7 @@ def chats_search(
         max_results=limit,
         context_lines=context,
         max_matches=1 if matches is None else matches,
+        include_summary=summarize,
     )
     if all_agents:
         search_external_chats(query, max_results=limit)

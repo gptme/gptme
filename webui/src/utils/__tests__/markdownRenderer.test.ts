@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { customRenderer } from '../markdownRenderer';
+import { customRenderer, withTextDirection } from '../markdownRenderer';
 import { act, within } from '@testing-library/react';
 import * as smd from '@/utils/smd';
 import { parseMarkdownContent } from '../markdownUtils';
@@ -863,6 +863,49 @@ describe('characters that are not markdown stay in the text', () => {
       }
     });
 
+    it(`a blank line stays inside display math alone on its line (${how})`, () => {
+      for (const [open, close] of [
+        ['$$', '$$'],
+        ['\\[', '\\]'],
+      ]) {
+        const div = parse(`${open}\na\n\nb\n${close}\nAfter **bold**`, streaming);
+        expect(div.querySelector('equation-block')?.textContent).toBe(`${open}\na\n\nb\n${close}`);
+        expect(div.querySelector('strong')).toHaveTextContent('bold');
+        expect(div.textContent).not.toContain('**');
+      }
+    });
+
+    it(`a $$ after a list marker, heading marker or table pipe is not display math (${how})`, () => {
+      for (const input of [
+        '- $$ is the pid\n\nafter **bold**',
+        '# $$ pid\n\nafter **bold**',
+        '| a |\n|---|\n| $$\n\nafter **bold**',
+      ]) {
+        const div = parse(input, streaming);
+        expect(div.querySelector('strong')).toHaveTextContent('bold');
+        expect(div.textContent).not.toContain('**');
+      }
+    });
+
+    it(`trailing whitespace after the opening $$ keeps it display math (${how})`, () => {
+      const div = parse('$$ \t\na\n\nb\n$$\nAfter **bold**', streaming);
+      expect(div.querySelectorAll('equation-block')).toHaveLength(1);
+      expect(div.querySelector('strong')).toHaveTextContent('bold');
+    });
+
+    it(`a $ inside display math does not end the block early (${how})`, () => {
+      const div = parse('$$\nP = \\$q\n\nb\n$$\nAfter **bold**', streaming);
+      expect(div.querySelectorAll('equation-block')).toHaveLength(1);
+      expect(div.querySelector('equation-block')?.textContent).toBe('$$\nP = \\$q\n\nb\n$$');
+      expect(div.querySelector('strong')).toHaveTextContent('bold');
+    });
+
+    it(`display math with a blank line ends at its closing delimiter, not the next equation (${how})`, () => {
+      const div = parse('$$\na\n\nb\n$$\n\nthen $$c$$ and **bold**', streaming);
+      expect(div.querySelectorAll('equation-block')).toHaveLength(2);
+      expect(div.querySelector('strong')).toHaveTextContent('bold');
+    });
+
     it(`a * after a space cannot close an emphasis (${how})`, () => {
       expect(parse('match *.py and *.js files', streaming).textContent).toBe(
         'match *.py and *.js files'
@@ -1033,4 +1076,31 @@ describe('an unclosed equation before a block marker', () => {
       expect(items(div)).toEqual(['$$x$$ here', 'b']);
     });
   }
+});
+
+describe('withTextDirection', () => {
+  function directions(markdown: string) {
+    const div = document.createElement('div');
+    const parser = smd.parser(withTextDirection(customRenderer(div)));
+    smd.parser_write(parser, markdown);
+    smd.parser_end(parser);
+    return Array.from(div.querySelectorAll<HTMLElement>('[dir]'), (el) =>
+      [el.tagName, el.dir].join(' ')
+    );
+  }
+
+  // A nested `dir` would hide the text from the outer block's direction.
+  it.each([
+    ['one\n\n# two', ['P auto', 'H1 auto']],
+    ['- a\n  - b\n- c', ['UL auto']],
+    ['> quote', ['BLOCKQUOTE auto']],
+    ['| a |\n|---|\n| b |', ['TABLE auto']],
+    ['`a.txt` text', ['P auto', 'CODE ltr']],
+    ['```sh\nls\n```', []],
+    ['https://example.com text', ['P auto', 'A ltr']],
+    ['$x$ text', ['P auto', 'EQUATION-INLINE ltr']],
+    ['<thinking>why</thinking> text', ['P auto', 'DETAILS ltr', 'DIV auto']],
+  ])('marks only the outermost text block of %j', (markdown, expected) => {
+    expect(directions(markdown)).toEqual(expected);
+  });
 });

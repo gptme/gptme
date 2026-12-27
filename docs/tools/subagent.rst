@@ -110,8 +110,16 @@ back. Both thread-mode and subprocess subagents get ``complete``, ``clarify``,
 - ``max_time`` (seconds) — a watchdog timer that marks the subagent result as
   ``"timeout"`` after the specified duration and delivers a timeout status
   notification. In subprocess mode the child process is terminated. In thread
-  mode the watchdog signals the worker to stop at its next step boundary.
-  An in-flight call may still finish before the worker reaches that boundary.
+  mode the command or provider read in progress is stopped, and the worker ends
+  at its next step boundary.
+
+- **Stop and Ctrl+C** also stop the sub-agents started in the current turn,
+  with the commands they are running. Their status is ``cancelled``, with the result
+  ``Stopped by the user``. Sub-agents from an earlier turn, which were left to work
+  in the background, keep running; ask for ``subagent_cancel(id)`` to end one. A
+  reply that starts by itself because background work reported back is a turn too. An
+  ACP sub-agent is marked as cancelled, but its external program may work on for a
+  while. Declining a tool call stops no sub-agent.
 
 - ``timeout`` (default 1800 s) — subprocess monitor kills the child process after
   this many seconds. Only applies in subprocess mode.

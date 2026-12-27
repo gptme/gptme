@@ -7,7 +7,6 @@ Data models live in session_models.py; execution logic in session_step.py.
 """
 
 import dataclasses
-import functools
 import logging
 import math
 import re
@@ -27,10 +26,12 @@ from ..hooks.server_elicit import list_pending_events as list_pending_elicitatio
 from ..llm.models import get_default_model, get_model
 from ..logmanager import LogManager
 from ..message import Message
+from ..tools.subagent.stop import last_prompt_at, stop_turn_subagents
 from .api_v2_common import (
     EventType,
     _conversation_config_response,
     _conversation_exists,
+    _deleted_notice,
     _init_request_tools,
     _latest_user_timestamp,
     _load_conversation,
@@ -52,6 +53,7 @@ def _safe_session_id_for_log(session_id: str, max_len: int = 80) -> str:
     return _LOG_UNSAFE_RE.sub("?", session_id)[:max_len]
 
 
+from . import voice_transcript as voice
 from .approval_policy import (
     APPROVAL_POLICIES,
     POLICY_ASK,
@@ -82,6 +84,7 @@ from .openapi_docs import (
 from .pending_approvals import (
     _discard_pending_approvals,
     _has_queued_execution,
+    refused_after_terminal,
     restore_pending_approvals,
     save_pending_approvals,
 )
@@ -95,17 +98,20 @@ from .session_models import (
     stop_running_tools,
 )
 from .session_step import (  # noqa: F401
+    NO_MODEL_ERROR,
     _append_and_notify,
     _append_steer_prompts,
     _close_revoked_calls,
     _continue_after_tools,
     _early_error_status,
     _get_use_acp_default,
+    _persist_no_model_error,
     _repair_dangling_calls,
     _run_health_check,
     _start_acp_step_thread,
     _start_step_thread,
     close_acp_runtime_bg,
+    close_calls_of_ended_process,
     refresh_guardrail_warnings,
     resolve_hook_confirmation,
     resolve_hook_elicitation,
@@ -353,6 +359,8 @@ def api_conversation_events(conversation_id: str):
                     # elicit_pending is emitted once; replay unanswered ones.
                     "pending_elicitations": list_pending_elicitations(conversation_id),
                 }
+                # After the cursor: a client that has loaded the log gets the edit.
+                close_calls_of_ended_process(conversation_id)
             # Replay before the authoritative tool/generation snapshot so
             # older state transitions cannot overwrite the current state.
             for index, event in enumerate(replay, last_event_index - len(replay) + 1):
@@ -363,11 +371,10 @@ def api_conversation_events(conversation_id: str):
             yield f"data: {flask.json.dumps({'type': 'ping'})}\n\n"
 
             while True:
-                # End the stream if the session was evicted (idle sweep or stuck
-                # generation). Its events no longer arrive, so keeping the
-                # stream open would strand the client on an ID `/step` rejects;
-                # closing lets it reconnect and attach to a fresh session.
+                # End the stream if the session was evicted (idle sweep, delete):
+                # no more events arrive and `/step` rejects its ID; reconnect.
                 if SessionManager.get_session(session.id) is not session:
+                    yield from _deleted_notice(conversation_id)
                     break
 
                 # Check if there are new events
@@ -684,9 +691,8 @@ def api_conversation_step(conversation_id: str):
                 workspace=chat_config.workspace
             ).get_env("MODEL")
         if not effective_model and not (use_acp or session.use_acp):
-            return flask.jsonify(
-                {"error": "No model specified and no default model set"}
-            ), 400
+            _persist_no_model_error(conversation_id, session, branch)
+            return flask.jsonify({"error": NO_MODEL_ERROR}), 400
         if effective_model:
             from ..llm.models.effort import validate_reasoning_effort
 
@@ -748,11 +754,8 @@ def api_conversation_step(conversation_id: str):
             )
         if stream is None:
             stream = chat_config.stream
-        # Check bool first: bool is a subclass of int.
-        if type(auto_confirm) is bool:
-            session.auto_confirm_count = 1 if auto_confirm else -1
-        else:
-            session.auto_confirm_count = auto_confirm
+        # bool is a subclass of int: True grants one call, False none.
+        session.auto_confirm_count = -1 if auto_confirm is False else int(auto_confirm)
         auto_confirm_enabled = session.auto_confirm_count > 0
         if use_acp and not session.use_acp:
             from .acp_session_runtime import AcpSessionRuntime
@@ -765,6 +768,7 @@ def api_conversation_step(conversation_id: str):
         session.generating = True
         session.generating_branch = branch
         session.generating_since = datetime.now(tz=timezone.utc)
+        session.woken_at = session.generating_since.timestamp()
         # Claim a new generation epoch before dispatch. If later setup fails,
         # finally rolls it back so an existing worker retains its ownership.
         previous_interrupts = SessionManager.clear_interrupted(conversation_id)
@@ -797,7 +801,7 @@ def api_conversation_step(conversation_id: str):
             # In ACP mode the subprocess manages its own model; skip this check
             return flask.jsonify(
                 {
-                    "error": "No model specified and no default model set",
+                    "error": NO_MODEL_ERROR,
                     "message": (
                         "Please specify a model in one of the following ways:\n"
                         "1. Include 'model' in the request JSON\n"
@@ -807,8 +811,7 @@ def api_conversation_step(conversation_id: str):
                     ),
                     "example_models": [
                         DEFAULT_FALLBACK_MODEL,
-                        "openai/gpt-4",
-                        "openai/gpt-4o-mini",
+                        "openai/gpt-6-luna",
                     ],
                 }
             ), 400
@@ -1070,6 +1073,8 @@ def api_conversation_tool_confirm(conversation_id: str):
         tool_exec = session.pending_tools.get(tool_id) if session else None
         if session is None or tool_exec is None:
             return flask.jsonify({"error": f"Tool not found: {tool_id}"}), 404
+        if refusal := refused_after_terminal(conversation_id, session, tool_exec):
+            return flask.jsonify({"error": refusal}), 409
 
     # Refuse an edit the tool would ignore, before resolving any hook confirmation.
     if action == "edit" and (edit_error := _tool_edit_error(tool_exec.tooluse)):
@@ -1180,6 +1185,7 @@ def api_conversation_tool_confirm(conversation_id: str):
                 "system",
                 f"User chose not to execute this {tool_name} tool. "
                 "Do not re-suggest the same action unless explicitly requested.",
+                call_id=current_tool.tooluse.call_id,
             )
             manager = LogManager.load(
                 conversation_id, branch=current_tool.branch, lock=False
@@ -1456,6 +1462,7 @@ def api_conversation_rerun(conversation_id: str):
             SessionManager.clear_interrupted(conversation_id)
             SessionManager.release_shell_wake_hold(conversation_id)
             session.step_seq += 1
+            session.woken_at = time.time()
             policy_auto = session_policy_allows(conversation_id)
             batch_auto = True
             _, _, cwd = start_cwd(conversation_id, branch, chat_config.workspace)
@@ -1709,62 +1716,19 @@ def api_conversation_transcript(conversation_id: str):
             # by turn), otherwise once per call (post-call promotion).
             # Full history, not the compacted view: a turn compacted out of
             # the view was still posted and must not be appended again.
-            seen_turns: dict[str, str] = {}  # turn_id -> posted text
-            for msg in manager.history_log.messages:
-                voice_call = (msg.metadata or {}).get("voice_call")
-                if not voice_call or voice_call.get("call_sid") != call_sid:
-                    continue
-                if not per_turn:
-                    return flask.jsonify(
-                        {
-                            "status": "already_acked",
-                            "conversation_id": conversation_id,
-                            "messages_added": 0,
-                        }
-                    )
-                existing_turn_id = voice_call.get("turn_id")
-                if isinstance(existing_turn_id, str) and existing_turn_id:
-                    seen_turns[existing_turn_id] = msg.content
-
-            added: list[Message] = []
-            # A provider can revise a turn after it was posted (e.g. a longer
-            # final transcript for the same utterance): update it in place.
-            revised: dict[str, str] = {}  # turn_id -> revised text
-            appended: set[str] = set()
-            for turn in turns:
-                role = turn.get("role")
-                text = (turn.get("text") or "").strip()
-
-                # Skip empty/whitespace-only turns
-                if not text:
-                    continue
-                if role not in ("user", "assistant"):
-                    continue
-                turn_id = turn.get("turn_id")
-                if turn_id and turn_id in seen_turns:
-                    if turn_id not in appended and seen_turns[turn_id] != text:
-                        revised[turn_id] = text
-                    continue
-
-                metadata = dict(call_metadata)
-                if turn_id:
-                    metadata["turn_id"] = turn_id
-                    seen_turns[turn_id] = text
-                    appended.add(turn_id)  # never revised twice per batch
-                msg = Message(
-                    role=role, content=text, metadata={"voice_call": metadata}
-                )
-                added.append(msg)
-
-            def _is_turn(msg: Message, turn_id: str) -> bool:
-                voice_call = (msg.metadata or {}).get("voice_call") or {}
-                return (
-                    voice_call.get("call_sid") == call_sid
-                    and voice_call.get("turn_id") == turn_id
+            if not per_turn and voice.voice_call_recorded(
+                manager.history_log.messages, call_sid
+            ):
+                return flask.jsonify(
+                    status="already_acked",
+                    conversation_id=conversation_id,
+                    messages_added=0,
                 )
 
-            for turn_id, text in revised.items():
-                manager.revise(functools.partial(_is_turn, turn_id=turn_id), text)
+            added, revised, revised_tool_calls = voice.collect_voice_turns(
+                manager.history_log.messages, turns, call_sid, call_metadata
+            )
+            voice.revise_voice_turns(manager, revised, revised_tool_calls, call_sid)
             for msg in added:
                 manager.append(msg)
                 if not revised:
@@ -1782,13 +1746,8 @@ def api_conversation_transcript(conversation_id: str):
                     conversation_id,
                     {
                         "type": "conversation_edited",
-                        "index": next(
-                            (
-                                i
-                                for i, msg in enumerate(manager.log.messages)
-                                if any(_is_turn(msg, t) for t in revised)
-                            ),
-                            0,
+                        "index": voice.first_revised_index(
+                            manager.log.messages, revised, call_sid
                         ),
                         "truncated": False,
                         "log": log_dict.get("log", []),
@@ -1861,6 +1820,8 @@ def api_conversation_interrupt(conversation_id: str):
     # between clearing one session and the next.
     interrupted = False
     revoked_branches: set[str] = set()
+    generating_branches: set[str] = set()
+    woken_at: dict[str, float] = {}  # per branch: sessions wake separately
     with SessionManager.conversation_lock(conversation_id):
         has_elicitation = bool(list_pending_elicitations(conversation_id))
         SessionManager.clear_pending_continuations(conversation_id)
@@ -1868,6 +1829,10 @@ def api_conversation_interrupt(conversation_id: str):
             with sess.step_lock:
                 # A stop holds shell wakes even when nothing is running (#5617).
                 sess.shell_wake_stopped = True
+                own_branches = (
+                    {sess.generating_branch or "main"} if sess.generating else set()
+                )
+                generating_branches |= own_branches
                 active = bool(
                     sess.generating
                     or sess.pending_tools
@@ -1892,13 +1857,13 @@ def api_conversation_interrupt(conversation_id: str):
                     # when a later explicit /step clears the boolean marker.
                     sess.step_seq += 1
                     sess.finish_skill_turn("abandoned")
+                    revoked = {t.branch for t in sess.pending_tools.values()}
                     if sess._unregistered_tool_branch is not None:
-                        revoked_branches.add(sess._unregistered_tool_branch)
-                    revoked_branches.update(
-                        t.branch for t in sess.pending_tools.values()
-                    )
-                    revoked_branches.update(sess._executing_tool_branches.values())
-                    revoked_branches.update(sess._failed_cleanup_branches)
+                        revoked.add(sess._unregistered_tool_branch)
+                    revoked.update(sess._executing_tool_branches.values())
+                    revoked.update(sess._failed_cleanup_branches)
+                    revoked_branches |= revoked
+                    own_branches |= revoked
                     for tool in sess.pending_tools.values():
                         if tool.tooluse.call_id and tool.assistant_msg_timestamp:
                             sess._tool_reply_timestamps[tool.branch] = (
@@ -1906,6 +1871,8 @@ def api_conversation_interrupt(conversation_id: str):
                             )
                     sess.pending_tools.clear()
                     sess.checkpoint_needs_continuation = False
+                for branch in own_branches:
+                    woken_at[branch] = max(woken_at.get(branch, 0.0), sess.woken_at)
         save_pending_approvals(conversation_id)
         for branch in revoked_branches:
             try:
@@ -1932,6 +1899,18 @@ def api_conversation_interrupt(conversation_id: str):
                             if tool_branch == branch
                         )
         stop_running_tools(conversation_id)
+        if interrupted:
+            for branch in revoked_branches | generating_branches or {"main"}:
+                try:
+                    log = LogManager.load(conversation_id, branch=branch, lock=False)
+                    since = max(
+                        woken_at.get(branch, 0.0), last_prompt_at(log.log.messages)
+                    )
+                    # Not awaited: ending a process can take seconds, and this
+                    # request holds the conversation lock.
+                    stop_turn_subagents(log, since, wait=False)
+                except Exception:
+                    logger.exception("Failed to stop sub-agents on interrupt")
         # Wake blocked hooks only after every session's continuation is revoked.
         # Do this even if the generation flag was already cleared while waiting.
         if cancel_pending_elicitations(conversation_id):

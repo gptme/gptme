@@ -123,17 +123,15 @@ def test_disabled_by_default_tool_error_includes_enable_hint():
     """Error for a disabled-by-default tool should tell the user how to enable it."""
     clear_tools()
     set_tool_format("tool")
-    # Init without 'read' — it's disabled_by_default and not in the allowlist
+    # Init without 'restart' — it's disabled_by_default and not in the allowlist
     init_tools(allowlist=["shell"])
 
-    results = list(
-        execute_msg(Message("assistant", '@read(call-read): {"path": "x.txt"}'))
-    )
+    results = list(execute_msg(Message("assistant", "@restart(call-restart): {}")))
 
     assert len(results) == 1
-    assert results[0].call_id == "call-read"
+    assert results[0].call_id == "call-restart"
     assert "not available for execution" in results[0].content
-    assert "--tools +read" in results[0].content
+    assert "--tools +restart" in results[0].content
 
 
 def test_disabled_tool_hint_uses_cache_not_rediscovery(monkeypatch):
@@ -147,13 +145,11 @@ def test_disabled_tool_hint_uses_cache_not_rediscovery(monkeypatch):
 
     monkeypatch.setattr("gptme.tools._discover_tools", boom)
 
-    results = list(
-        execute_msg(Message("assistant", '@read(call-read): {"path": "x.txt"}'))
-    )
+    results = list(execute_msg(Message("assistant", "@restart(call-restart): {}")))
 
     assert len(results) == 1
-    assert results[0].call_id == "call-read"
-    assert "--tools +read" in results[0].content
+    assert results[0].call_id == "call-restart"
+    assert "--tools +restart" in results[0].content
 
 
 def test_unavailable_tool_error_pairs_when_cache_empty():
@@ -1447,25 +1443,29 @@ def test_normalize_tool_allowlist_does_not_warn_per_item():
     mock_warning.assert_not_called()
 
 
-def test_tool_descriptions_within_openai_limit():
-    """All tool descriptions must fit within OpenAI's 1024-char function description limit.
+def test_builtin_tool_descriptions_are_not_truncated(monkeypatch):
+    """A built-in tool's description must fit the cap, or its end is dropped.
 
-    When using --tool-format tool, descriptions > 1024 chars cause a WARNING and
-    are truncated, which can silently degrade tool quality. See #1697.
+    Every available tool is loaded, because ipython names the functions of all
+    of them. The names go into registries of their own: the real ones are shared
+    by the whole process, so tests before and after this one would see each other.
     """
-    init_tools()
-    MAX_CHARS = 1024
+    from gptme.tools import python as python_tool
+    from gptme.tools.base import MAX_TOOL_DESCRIPTION_LENGTH
+
+    monkeypatch.setattr(python_tool, "registered_functions", {})
+    monkeypatch.setattr(python_tool, "registered_function_tools", {})
+    available = get_available_tools(include_mcp=False)
+    init_tools([tool.name for tool in available if tool.is_available])
     # Mirror the composite expression used in _spec2tool (llm_openai.py) to catch
     # tools whose spec.desc alone would exceed the limit (e.g. no instructions set).
-    over_limit = [
-        (tool.name, len(tool.get_instructions("tool") or tool.desc or ""))
+    lengths = {
+        tool.name: len(tool.get_instructions("tool") or tool.desc or "")
         for tool in get_tools()
-        if len(tool.get_instructions("tool") or tool.desc or "") > MAX_CHARS
-    ]
-    assert not over_limit, (
-        f"Tools with descriptions exceeding {MAX_CHARS} chars: "
-        + ", ".join(f"{name} ({length})" for name, length in over_limit)
-    )
+    }
+    assert "ipython" in lengths
+    too_long = {n: c for n, c in lengths.items() if c > MAX_TOOL_DESCRIPTION_LENGTH}
+    assert not too_long
 
 
 def test_get_toolchain_nonstrict_skips_unavailable():

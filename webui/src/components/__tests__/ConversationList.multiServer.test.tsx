@@ -192,7 +192,9 @@ const renderList = (
   );
 
 function secondaryRow(): HTMLElement {
-  return screen.getByText('Secondary Chat').closest('[role="button"]') as HTMLElement;
+  return screen
+    .getByText('Secondary Chat')
+    .closest('[data-testid="conversation-row"]') as HTMLElement;
 }
 
 describe('ConversationList sidebar mutation ownership (two servers, same id)', () => {

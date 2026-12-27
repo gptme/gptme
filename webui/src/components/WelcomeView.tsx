@@ -35,6 +35,7 @@ import { useEmbeddedContext } from '@/contexts/EmbeddedContext';
 import { navigateTo } from '@/utils/navigation';
 import { composerDraftKey } from '@/utils/composerDraft';
 import { useComposerDraft } from '@/hooks/useComposerDraft';
+import { useWorkspaceSelection } from '@/hooks/useWorkspaceSelection';
 
 import { isDefaultLocalServerUrl } from '@/utils/localServer';
 import { emitUserMessageSent } from '@/lib/hostAnalytics';
@@ -116,6 +117,7 @@ export const WelcomeView = () => {
   const isTauri = isTauriEnvironment();
   const { managesLocalServer, serverStatus: tauriServerStatus } = useTauriServerStatus();
   const queryClient = useQueryClient();
+  const { workspace: selectedWorkspace, replaceWorkspace } = useWorkspaceSelection();
   const isConnected = use$(isConnected$);
   const isAutoConnecting = use$(isAutoConnecting$);
   const connectionStatus = useConnectionStatus();
@@ -196,6 +198,26 @@ export const WelcomeView = () => {
     }
   };
 
+  // The chat list shows only chats whose folder equals the selected one. The
+  // server resolves `~` and links, so take its path for a folder that was typed.
+  const selectResolvedWorkspace = async (
+    conversationId: string,
+    chosen: string | undefined,
+    listRefreshed: Promise<void>
+  ) => {
+    // '@log' gives every chat a folder of its own, so there is none to share.
+    if (!chosen || chosen === '@log' || chosen !== selectedWorkspace) return;
+    try {
+      const { workspace_path } = await api.getChatConfig(conversationId);
+      // Until then the list has the new chat under the typed path.
+      await listRefreshed;
+      if (workspace_path) replaceWorkspace(chosen, workspace_path);
+    } catch (error) {
+      // The chat itself is fine; only the list stays filtered by the typed path.
+      console.warn('Failed to read the folder of the new conversation:', error);
+    }
+  };
+
   const handleSend = async (message: string, options?: ChatOptions) => {
     if ((!message.trim() && !options?.pendingFiles?.length) || !isConnected) return;
 
@@ -234,9 +256,10 @@ export const WelcomeView = () => {
       // Navigate first, but don't refetch the sidebar until the new chat exists.
       // Keep this running after unmount: navigating away must not skip refresh.
       await api.waitForConversationCreation(conversationId);
-      void queryClient.invalidateQueries({
+      const listRefreshed = queryClient.invalidateQueries({
         queryKey: conversationsQueryKey(connectionConfig.baseUrl),
       });
+      void selectResolvedWorkspace(conversationId, options?.workspace, listRefreshed);
     } catch (error) {
       // Propagate attachment failures so ChatInput retains the unsent draft.
       console.error('Failed to create conversation:', error);
@@ -261,9 +284,10 @@ export const WelcomeView = () => {
       },
     });
     if (mountedRef.current) navigate(chatRoute(conversationId));
-    void queryClient.invalidateQueries({
+    const listRefreshed = queryClient.invalidateQueries({
       queryKey: conversationsQueryKey(connectionConfig.baseUrl),
     });
+    void selectResolvedWorkspace(conversationId, options.workspace, listRefreshed);
     return conversationId;
   };
 
@@ -488,6 +512,14 @@ export const WelcomeView = () => {
       return `Chrome blocked this connection (Local Network Access). Click Allow if a permission prompt appeared, then retry. If no prompt appeared, try opening ${activeServerBaseUrl} directly in your browser first. If gptme-server is not running, start it first.`;
     }
     if (errorBucket === 'cors') {
+      // Something answered, but it may be a proxy in front of a stopped server.
+      if (
+        lastConnectionResult &&
+        !lastConnectionResult.ok &&
+        lastConnectionResult.blocker === 'cross_origin'
+      ) {
+        return lastConnectionResult.message;
+      }
       return `The server rejected cross-origin requests from ${window.location.origin}. Restart it with --cors-origin to allow this page.`;
     }
     if (errorBucket === 'timeout') {
@@ -799,7 +831,7 @@ export const WelcomeView = () => {
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="rounded-full border-border/70 bg-background/70 text-xs text-muted-foreground hover:bg-background hover:text-foreground"
+                    className="rounded-full border-border/70 bg-background/70 text-xs text-muted-foreground hover:bg-background hover:text-foreground coarse:h-11"
                     onClick={() => handleInputChange(suggestion)}
                     disabled={isSubmitting}
                   >
@@ -816,7 +848,7 @@ export const WelcomeView = () => {
                     <Button
                       variant="ghost"
                       size="sm"
-                      className="rounded-full border border-transparent text-muted-foreground hover:border-border/70 hover:bg-background/70"
+                      className="rounded-full border border-transparent text-muted-foreground hover:border-border/70 hover:bg-background/70 coarse:h-11"
                     >
                       <Server className="mr-2 h-4 w-4" />
                       {activeServer?.name || 'Server'}
@@ -843,7 +875,7 @@ export const WelcomeView = () => {
                 variant="ghost"
                 size="sm"
                 onClick={() => navigate(appRoute('/history'))}
-                className="rounded-full border border-transparent text-muted-foreground hover:border-border/70 hover:bg-background/70"
+                className="rounded-full border border-transparent text-muted-foreground hover:border-border/70 hover:bg-background/70 coarse:h-11"
               >
                 <History className="mr-2 h-4 w-4" />
                 Show history

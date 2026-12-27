@@ -29,7 +29,7 @@ describe('approval card', () => {
 
   it('says it waits for an answer and which choice lets the job go on', () => {
     renderCard(jest.fn());
-    const status = screen.getByRole('status');
+    const status = screen.getByText(/Waiting for your answer/);
     expect(status).toHaveTextContent('Waiting for your answer');
     expect(status).toHaveTextContent('also with the tab closed');
     expect(status).toHaveTextContent('Accept for this session lets the job go on');
@@ -37,8 +37,12 @@ describe('approval card', () => {
 
   it('does not offer a choice that is not there', () => {
     renderCard(undefined);
-    expect(screen.getByRole('status')).toHaveTextContent('Waiting for your answer');
-    expect(screen.getByRole('status')).not.toHaveTextContent('Accept for this session');
+    expect(screen.getByText(/Waiting for your answer/)).toHaveTextContent(
+      'Waiting for your answer'
+    );
+    expect(screen.getByText(/Waiting for your answer/)).not.toHaveTextContent(
+      'Accept for this session'
+    );
   });
 
   it('stops saying it waits once the user has answered', async () => {

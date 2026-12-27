@@ -413,7 +413,7 @@ def _request_peer() -> str | None:
         return a2a_peers.request_peer()
     except ValueError as exc:
         raise A2AError(
-            JSONRPC_INVALID_PARAMS, "Invalid verified peer grant ID"
+            JSONRPC_INVALID_PARAMS, "Invalid or missing verified A2A identity"
         ) from exc
 
 

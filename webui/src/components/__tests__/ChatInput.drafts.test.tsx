@@ -48,6 +48,10 @@ let mockConnectionConfig: { baseUrl: string; authToken: string | null; useAuthTo
   useAuthToken: false,
 };
 
+jest.mock('@/hooks/useServerDefaultWorkspace', () => ({
+  useServerDefaultWorkspaceLabel: () => undefined,
+}));
+
 jest.mock('@/contexts/ApiContext', () => {
   const { observable } = jest.requireActual('@legendapp/state');
   return {

@@ -3,7 +3,7 @@ import type { WorkspaceRoot } from '@/stores/workspaceExplorer';
 import { useApi } from '@/contexts/ApiContext';
 import { useMemo } from 'react';
 
-function saveBlob(blob: Blob, name: string) {
+export function saveBlob(blob: Blob, name: string) {
   const blobUrl = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = blobUrl;

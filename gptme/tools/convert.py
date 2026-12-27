@@ -40,6 +40,7 @@ from ..message import Message
 from ..util.documents import (
     DocumentError,
     DocxParagraph,
+    attached_scan_note,
     document_to_text,
     is_document,
     is_scanned_pdf,
@@ -816,6 +817,38 @@ class ImageConverter(Converter):
         )
 
 
+_PDFTOTEXT_SECONDS = 120
+
+
+def _complete_with_pdftotext(src: Path, dest: Path, warnings: list[str]) -> None:
+    """Replace the part of a PDF's text that pypdf read with all of it.
+
+    Keeps ``dest`` as it is, and says so in ``warnings``, if pdftotext fails.
+    """
+    try:
+        with tempfile.TemporaryDirectory(dir=dest.parent) as stage:
+            staged = Path(stage) / "output.txt"
+            result = subprocess.run(
+                ["pdftotext", _arg(src), _arg(staged)],
+                capture_output=True,
+                check=False,
+                timeout=_PDFTOTEXT_SECONDS,
+            )
+            if result.returncode == 0 and staged.exists():
+                staged.replace(dest)
+                # Replaces "Read N of M pages", which no longer holds.
+                warnings[:] = ["pypdf stopped early; pdftotext wrote all the text"]
+                return
+            reason = _diagnostic_preview(result.stderr, "pdftotext", 200)
+    except subprocess.TimeoutExpired:
+        reason = f"pdftotext took over {_PDFTOTEXT_SECONDS} s"
+    except OSError as e:
+        reason = str(e)
+    warnings.append(
+        f"the output file holds only the pages pypdf read; pdftotext could not read the rest ({reason})"
+    )
+
+
 class PDFToTextConverter(Converter):
     """PDF → plain text via pypdf or pdftotext (Poppler)."""
 
@@ -861,6 +894,10 @@ class PDFToTextConverter(Converter):
                             error=f"Could not write {dest}: {e}",
                             warnings=warnings,
                         )
+                    if stopped and avail.pdftotext:
+                        # pypdf's limits protect the conversation from a huge
+                        # file; pdftotext writes the rest to a file instead.
+                        _complete_with_pdftotext(src, dest, warnings)
                     return ConversionResult(
                         success=True,
                         output_path=dest,
@@ -1020,11 +1057,18 @@ class DocumentToTextConverter(Converter):
 
         if built_in:
             try:
-                text = (
-                    _docx_to_text(src, markdown=dest.suffix.lower() == ".md")
-                    if suffix == ".docx"
-                    else document_to_text(src).text
-                )
+                if suffix == ".docx":
+                    text = _docx_to_text(src, markdown=dest.suffix.lower() == ".md")
+                else:
+                    doc = document_to_text(src)
+                    text = doc.text
+                    if doc.truncated:
+                        # The text stops at a marker; `success` alone would
+                        # read as the whole document.
+                        warnings.append(
+                            f"{src.name} was too large to convert whole ({doc.summary}): "
+                            "the text in the output file is cut off."
+                        )
             except (DocumentError, OSError) as e:
                 if suffix != ".docx":
                     # LibreOffice writes only text documents to text, and it
@@ -1046,6 +1090,7 @@ class DocumentToTextConverter(Converter):
                     success=True,
                     output_path=dest,
                     converter_used="built-in",
+                    warnings=warnings,
                 )
 
         if avail.libreoffice:
@@ -1358,7 +1403,9 @@ def _show_document(src: Path) -> Message:
         )
     if is_scanned_pdf(src):
         # Attached, its pages reach a model that can see as pictures.
-        return Message("system", document_to_text(src).text.strip(), files=[src])
+        return Message(
+            "system", attached_scan_note(src, document_to_text(src)), files=[src]
+        )
     text = document_as_codeblock(src)
     if "[Content truncated from " in text[-200:]:
         text += "\n\nFor the rest, pass an `output_path` ending in `.txt` and read that file."
