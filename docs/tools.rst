@@ -180,7 +180,7 @@ Pass a comma-separated list of tool names to ``--tools`` (CLI) or set the
     gptme --tools save,patch,shell,ipython "refactor this file"
 
     # Additive: start from defaults and add more
-    gptme --tools +rag,browser "research this topic"
+    gptme --tools +browser,subagent "research this topic"
 
     # Subtractive: start from defaults and remove specific tools
     # (every name must carry the "-" prefix; bare names cannot be mixed in)
@@ -318,13 +318,13 @@ whose server says that they are read-only:
 
 .. code-block:: bash
 
-    gptme --tools "browser,rag,chats,hint:read-only" "research X"
+    gptme --tools "browser,chats,hint:read-only" "research X"
 
 **Minimal coding agent** — file editing only, no shell or browser:
 
 .. code-block:: bash
 
-    gptme --tools "read,save,patch,morph,ipython" "refactor this module"
+    gptme --tools "read,save,patch,ipython" "refactor this module"
 
 **Limited MCP integration** — built-in defaults plus only the MCP tools whose
 server says that they are read-only:
