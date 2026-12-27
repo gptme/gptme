@@ -537,11 +537,16 @@ def _json_objects(text: str) -> list[dict[str, str]]:
     return found
 
 
+# Values that nobody shortens or rounds.
+_EXACT = re.compile(r"-?\d+|true|false")
+
+
 def _unreturned_object(shown: str, evidence: str) -> dict[str, str] | None:
     """A shown JSON object that differs from every real one like it, or None.
 
     Only objects with the same keys are compared, so a selection of fields is left
-    alone. So is a string or a decimal no tool returned: it may be shortened.
+    alone. So is a value no tool returned, unless it and all real ones under its key
+    are whole numbers or booleans: it may be shortened, rounded or reformatted.
     """
     if not (objects := [o for o in _json_objects(shown) if len(o) > 1]):
         return None
@@ -552,8 +557,8 @@ def _unreturned_object(shown: str, evidence: str) -> dict[str, str] | None:
             alike
             and obj not in alike
             and all(
-                re.fullmatch(r"-?\d+|true|false", value)
-                or any(r[key] == value for r in alike)
+                any(r[key] == value for r in alike)
+                or all(_EXACT.fullmatch(v) for v in (value, *(r[key] for r in alike)))
                 for key, value in obj.items()
             )
         ):

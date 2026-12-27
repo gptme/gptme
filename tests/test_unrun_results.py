@@ -370,12 +370,21 @@ def test_a_shown_object_must_have_been_returned(shown, corrected):
     assert (note is not None) is corrected
 
 
-@pytest.mark.parametrize("values", [("abc...", "0.3333333"), ("abcdef123", "0.33")])
-def test_a_shortened_or_rounded_value_is_not_an_invented_object(values):
-    row = '{\n  "id": 7,\n  "key": "%s",\n  "mean": %s,\n  "ok": true\n}'
-    reply = "The output:\n\n```json\n" + row % values + "\n```"
-    real = ran("python a.py", row % ("abcdef123", "0.3333333"))
-    assert correction_after_step(chat(reply, real)) is None
+@pytest.mark.parametrize(
+    ("real", "shown"),
+    [
+        ('"abcdef123"', '"abc..."'),
+        ("0.3333333", "0.33"),
+        ("3.7", "4"),
+        ("1.0", "1"),
+        ('"3"', "3"),
+    ],
+)
+def test_a_shortened_or_reformatted_value_is_not_an_invented_object(real, shown):
+    row = '{\n  "id": 7,\n  "value": %s,\n  "ok": true\n}'
+    reply = "The output:\n\n```json\n" + row % shown + "\n```"
+    history = ran("python a.py", row % real)
+    assert correction_after_step(chat(reply, history)) is None
 
 
 def test_removed_result_is_reported_twice_at_most():
