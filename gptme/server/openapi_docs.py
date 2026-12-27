@@ -138,6 +138,11 @@ class SteerRequest(BaseModel):
     """Request to steer a running turn."""
 
     content: str = Field(..., description="User message to add to the running turn")
+    client_id: str | None = Field(
+        None,
+        description="Up to 100 characters. A message sent again with the same id "
+        "is accepted but not queued twice, even if the turn has ended.",
+    )
 
 
 class GenerateRequest(BaseModel):
@@ -437,7 +442,7 @@ class SubscriptionConnectStatusResponse(BaseModel):
     task_id: str = Field(..., description="Opaque task ID")
     status: str = Field(
         ...,
-        description="One of: pending, connected, error",
+        description="One of: pending, connected, error, cancelled",
     )
     provider: str = Field(..., description="Subscription provider slug")
     model: str | None = Field(
@@ -767,6 +772,18 @@ class VoiceSessionRequest(BaseModel):
 
     provider: str | None = Field(
         None, description="Provider id; defaults to the server's default provider"
+    )
+
+
+class PreviewTicketResponse(BaseModel):
+    """Ticket for showing one preview port in a sandboxed iframe."""
+
+    ticket: str = Field(..., description="The ticket")
+    path: str = Field(
+        ..., description="Server path of the preview's root, with the ticket in it"
+    )
+    expires_in: float = Field(
+        ..., description="Seconds without use after which the ticket ends"
     )
 
 

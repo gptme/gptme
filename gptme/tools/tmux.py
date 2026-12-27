@@ -237,6 +237,18 @@ def get_sessions() -> list[str]:
     return [session.split(":")[0] for session in output.stdout.split("\n") if session]
 
 
+def _exact_target(target: str) -> str:
+    """Make a gptme session target match that session name only.
+
+    tmux resolves ``-t gptme_1`` by prefix when no such session exists, so it
+    would act on ``gptme_10``. ``=`` disables that; pane commands also need the
+    ``:`` to read a bare name as a session.
+    """
+    if not target.startswith("gptme_"):
+        return target  # native pane IDs (%5) have no name to match
+    return f"={target}" if ":" in target else f"={target}:"
+
+
 def _capture_pane(pane_id: str) -> str:
     """Capture the content of a tmux pane including scrollback history."""
     _require_unsandboxed()
@@ -246,7 +258,18 @@ def _capture_pane(pane_id: str) -> str:
             # -J: join soft-wrapped lines so credential redaction sees full values
             # -S -: start from beginning of scrollback
             # -E -: end at bottom of scrollback
-            ["tmux", "capture-pane", "-p", "-J", "-S", "-", "-E", "-", "-t", pane_id],
+            [
+                "tmux",
+                "capture-pane",
+                "-p",
+                "-J",
+                "-S",
+                "-",
+                "-E",
+                "-",
+                "-t",
+                _exact_target(pane_id),
+            ],
             check=False,
             capture_output=True,
             text=True,
@@ -320,10 +343,11 @@ def new_session(command: str) -> Message:
             continue
 
     # set session size
-    cmd = ["tmux", "resize-window", "-t", session_id, "-x", "120", "-y", "40"]
+    target = _exact_target(session_id)
+    cmd = ["tmux", "resize-window", "-t", target, "-x", "120", "-y", "40"]
     _run_tmux_command_with_retry(cmd)
 
-    cmd = ["tmux", "send-keys", "-t", session_id, command, "Enter"]
+    cmd = ["tmux", "send-keys", "-t", target, command, "Enter"]
     _run_tmux_command_with_retry(cmd)
 
     # sleep 1s and capture output
@@ -397,7 +421,7 @@ def get_tmux_pane_cwd(pane_id: str) -> Path | None:
                 "display-message",
                 "-p",
                 "-t",
-                pane_id,
+                _exact_target(pane_id),
                 "#{session_name}\t#{pane_current_path}",
             ],
             check=False,
@@ -448,7 +472,7 @@ def send_keys(pane_id: str, keys: str) -> Message:
         result = subprocess.run(
             # "--" keeps key text like "-N" typed, not parsed as tmux options,
             # matching what the policy accessor sees.
-            ["tmux", "send-keys", "-t", pane_id, "--", *key_args],
+            ["tmux", "send-keys", "-t", _exact_target(pane_id), "--", *key_args],
             check=False,
             capture_output=True,
             text=True,
@@ -486,6 +510,10 @@ def inspect_pane(pane_id: str, logdir: Path | None = None) -> Message:
     Returns:
         Message with pane content (truncated if too long)
     """
+    if not (
+        pane_id.startswith("%") and pane_id[1:].isdigit()
+    ) and not pane_id.startswith("gptme_"):
+        pane_id = f"gptme_{pane_id}"
     content = _capture_pane(pane_id)
 
     # Truncate if content is too long to prevent context overflow
@@ -508,7 +536,7 @@ def kill_session(session_id: str) -> Message:
         session_id = f"gptme_{session_id}"
     try:
         result = subprocess.run(
-            ["tmux", "kill-session", "-t", session_id],
+            ["tmux", "kill-session", "-t", _exact_target(session_id)],
             check=False,
             capture_output=True,
             text=True,

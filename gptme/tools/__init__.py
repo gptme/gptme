@@ -16,11 +16,16 @@ from ..constants import INTERRUPT_CONTENT
 from ..message import Message
 from ..plugins import get_plugin_tool_modules
 from ..telemetry import trace_function
-from ..util.interrupt import clear_interruptible
+from ..util.interrupt import (
+    clear_interruptible,
+    enter_tool_window,
+    raise_if_worker_stopped,
+)
 from ..util.terminal import terminal_state_title
 from ._allowlist import (
     TOOL_PRESETS,
     allowlist_contains_glob,
+    excludes_complete,
     expand_tool_allowlist_presets,
     is_hint_pattern,
     is_mcp_allowlist_entry,
@@ -662,10 +667,14 @@ def resolve_tool_allowlist_spec(
         interactive_tools = interactive_default_tools(
             default_tools, include_mcp=include_mcp
         )
+        # Non-interactive runs append ``complete`` after resolving, so it is
+        # excludable there even though it is no default tool.
         non_default = [
             t
             for t in excluded_tools
-            if t not in default_tools + interactive_tools and t not in TOOL_PRESETS
+            if t not in default_tools + interactive_tools
+            and t not in TOOL_PRESETS
+            and not (t == "complete" and not interactive)
         ]
         if non_default:
             logger.warning(
@@ -777,10 +786,12 @@ def init_tools(
             )
             # "Defaults plus or minus X" keeps what plain defaults get below:
             # without `complete` an autonomous session cannot end its turn.
+            # `-complete` asks for exactly that, so it stays out.
             if (
                 config.chat is not None
                 and not frontend_interactive
                 and "complete" not in allowlist
+                and not excludes_complete(spec)
             ):
                 allowlist.append("complete")
             # A saved selector skips a tool it adds that cannot run here, like
@@ -1278,11 +1289,17 @@ def execute_msg(
                 outputs: list[Message] = []
                 elapsed_ms: float | None = None
                 try:
-                    for output in tooluse.execute(
-                        log=log, workspace=workspace, call_index=index
-                    ):
-                        # Preserve partial output if execution is interrupted.
-                        outputs.append(output)  # noqa: PERF402
+                    window = enter_tool_window()
+                    try:
+                        raise_if_worker_stopped()
+                        for output in tooluse.execute(
+                            log=log, workspace=workspace, call_index=index
+                        ):
+                            # Preserve partial output if execution is interrupted.
+                            outputs.append(output)  # noqa: PERF402
+                    finally:
+                        if window is not None:
+                            window.end()
                     elapsed_ms = (time.monotonic() - t0) * 1000
                     # Only the final own result gets the duration. Progress and
                     # hook messages must not multiply the measured call time.

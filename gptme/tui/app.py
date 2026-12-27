@@ -53,6 +53,7 @@ from textual.filter import ANSIToTruecolor, LineFilter
 from textual.geometry import Offset, Size, Spacing
 from textual.message import Message as TextualMessage
 from textual.screen import ModalScreen, Screen
+from textual.timer import Timer
 from textual.widget import Widget
 from textual.widgets import (
     Collapsible,
@@ -157,8 +158,6 @@ from .work import (
 )
 
 if TYPE_CHECKING:
-    from textual.timer import Timer
-
     from ..tools.subagent import SubagentSnapshot
 
 
@@ -2038,6 +2037,8 @@ class ChatInput(TextArea):
         if event.key == "enter":
             event.stop()
             event.prevent_default()
+            if self.id == "input" and getattr(self.app, "secret_forms", None):
+                return
             self._clear_completions()
             self.post_message(self.Submitted(self._expand_pastes(self.text)))
             self._pastes.clear()
@@ -2202,9 +2203,15 @@ class DialogScreen(ModalScreen[_DialogResult]):
     message (usually what the dialog asks about) scrolls into view above it.
     """
 
+    # what gives way when the dialog has less room than its content
+    SCROLL_AREAS = "#confirm-preview, #elicit-preview, #elicit-choice, #elicit-multi"
+
     # the chat we padded and its padding before, restored on close (by
     # then this screen is off the stack, so the chat can't be looked up)
     _padded: tuple[ChatScroll, Spacing] | None = None
+
+    # rows of the help line when we last looked
+    _help_height = 0
 
     # The user was writing a message when the dialog opened. Then the keyboard
     # stays with that message until Esc (or a click on the answer) hands it to
@@ -2220,6 +2227,22 @@ class DialogScreen(ModalScreen[_DialogResult]):
     # These keep their meaning while the user writes: scroll the question into
     # view, and interrupt.
     DIALOG_KEYS = ("pageup", "pagedown", "ctrl+c", "super+c")
+
+    # With no message yet, a letter is either an answer or the first one of a
+    # message ("also add tests"). A letter that answers waits this long: if more
+    # text follows, it was a message.
+    ANSWER_DELAY = 0.5
+    _held: tuple[events.Key, Timer] | None = None
+    # A letter ignored as a second press of the last answer. It comes back if
+    # more text follows at once: then it began a message ("yes but...").
+    _ignored: events.Key | None = None
+
+    class AnswerDue(TextualMessage):
+        """The wait for more text is over; takes the way that keys take."""
+
+        def __init__(self, key: events.Key) -> None:
+            super().__init__()
+            self.key = key
 
     def _sync_draft(self) -> ChatInput | None:
         """The composer if its unsent message keeps the keyboard, else None."""
@@ -2270,11 +2293,116 @@ class DialogScreen(ModalScreen[_DialogResult]):
             composer.left_at = (composer.text, composer.selection)
         self._show_help(Text(self._hint()))
 
+    def _letter_answers(self) -> dict[str, Callable[[], None]] | None:
+        """What each letter answers; None if a message can't be begun here."""
+        return None
+
+    def _release_held(self) -> events.Key | None:
+        """Take back the letter that is waiting to answer."""
+        if self._held is None:
+            return None
+        event, timer = self._held
+        timer.stop()
+        self._held = None
+        self._show_help(Text(self._hint()))
+        return event
+
+    def _hold(self, event: events.Key) -> None:
+        """Let a letter wait before it answers."""
+
+        def due() -> None:
+            # behind the keys that are typed but not handled yet
+            (self.focused or self).post_message(self.AnswerDue(event))
+
+        timer = self.set_timer(self.ANSWER_DELAY, lambda: self.app.call_later(due))
+        self._held = (event, timer)
+        self._show_help(
+            Text(f"[{event.key}] in a moment   (or go on writing your message)")
+        )
+
+    def on_dialog_screen_answer_due(self, message: AnswerDue) -> None:
+        message.stop()
+        if self._held is not None and self._held[0] is message.key:
+            self._answer_held()
+
+    def _answer_held(self) -> None:
+        event = self._release_held()
+        answers = self._letter_answers()
+        # not if the dialog was closed, or covered by another, in the meantime
+        if event is not None and answers and self.is_active:
+            until = TextualMessage().time + self.ANSWER_DELAY
+            cast("GptmeApp", self.app).answered_with = (event.key, until)
+            answers[event.key]()
+
+    def _is_pressed_again(
+        self, event: events.Key | None = None, *, enter_at: float = 0.0
+    ) -> bool:
+        """An impatient second press must not answer the next dialog.
+
+        Without an event it is an Enter that was pressed at `enter_at`.
+        """
+        key, until = getattr(self.app, "answered_with", ("", 0.0))
+        # when it was pressed, which can be long before a busy screen handles it
+        at = event.time if event else enter_at
+        if (event and event.key not in (key, "enter")) or at >= until:
+            return False
+        # a key held down goes on for as long as it repeats
+        cast("GptmeApp", self.app).answered_with = (key, max(until, at + 0.15))
+        return True
+
+    async def _begin_message(self, event: events.Key) -> bool:
+        """Tell the first letters of a message from an answer; True if handled."""
+        answers = self._letter_answers()
+        if self.answering or answers is None:
+            return False
+        ignored, self._ignored = self._ignored, None
+        if self._held is not None:
+            if event.key in ("enter", self._held[0].key):
+                self._answer_held()
+            elif event.is_printable or event.key in (
+                "ctrl+j",
+                "alt+enter",
+                "shift+enter",
+            ):
+                await self._write(event)
+            else:  # Backspace, Ctrl+U, Esc...: no longer an answer
+                self._release_held()
+                return False
+        elif self._is_pressed_again(event):
+            if event.is_printable:
+                self._ignored = event
+        elif (
+            ignored is not None
+            and event.is_printable
+            and event.key != ignored.key
+            and event.time - ignored.time < self.ANSWER_DELAY
+        ):
+            await self._write(ignored, event)
+        elif event.key in answers:
+            if not self.ANSWER_DELAY:
+                return False  # its binding answers now
+            self._hold(event)
+        elif event.is_printable and not (event.character or "").isspace():
+            await self._write(event)
+        else:
+            return False
+        event.stop()
+        event.prevent_default()
+        return True
+
+    async def _write(self, *keys: events.Key) -> None:
+        """Begin a message, with the letter that was waiting and these keys."""
+        first = self._release_held()
+        if (composer := self._composer()) is not None:
+            for key in (first, *keys) if first else keys:
+                await composer._on_key(key)
+            self._sync_draft()
+
     async def _type_into_draft(self, event: events.Key) -> bool:
         """Pass a key on to the message being written; True if it went there."""
         composer = self._sync_draft()
         if composer is None:
-            return False
+            return await self._begin_message(event)
         # what the composer itself would do with the key: move, select, delete...
         edits = composer._bindings.key_to_bindings.get(event.key, [])
         if event.key == "escape":
@@ -2304,8 +2432,15 @@ class DialogScreen(ModalScreen[_DialogResult]):
         return True
 
     async def on_paste(self, event: events.Paste) -> None:
-        """Pasted text joins the message being written."""
-        if (composer := self._sync_draft()) is None:
+        """Pasted text joins the message being written, or begins one."""
+        if not event.text:
+            return
+        composer = self._sync_draft()
+        if composer is None and not self.answering:
+            if self._letter_answers() is not None:
+                await self._write()  # the letter before it, if one is waiting
+                composer = self._composer()
+        if composer is None:
             return
         event.stop()
         # handed over directly: a posted Paste bubbles to the app, which sends
@@ -2315,20 +2450,28 @@ class DialogScreen(ModalScreen[_DialogResult]):
         if composer.text == before:
             result = composer.replace(event.text, *composer.selection)
             composer.move_cursor(result.end_location)
-        self._show_draft(composer)
+        if self._sync_draft() is not None:
+            self._show_draft(composer)
 
     def on_mount(self) -> None:
         self._sync_draft()
+        # where each area was scrolled to while _refit_scroll_area works
+        self._scrolled: dict[Widget, int] = {}
+        self._refits = 0
         self._dock_above_input()
         self.call_after_refresh(self._reserve_chat_space)
         # the composer can move while the dialog is open without the screen
         # resizing: a held input height is released, the statusline wraps
         # ("awaiting confirmation"), the work indicator appears
         self.set_interval(0.25, self._dock_above_input)
+        self.set_interval(0.25, self._refit_after_help)
+        self.call_after_refresh(self._fit_scroll_area)
+        self.set_interval(0.25, self._fit_scroll_area)
 
     def on_resize(self) -> None:
         self._dock_above_input()
         self.call_after_refresh(self._reserve_chat_space)
+        self._refit_scroll_area()
 
     def on_unmount(self) -> None:
         if self._padded is not None:
@@ -2367,6 +2510,56 @@ class DialogScreen(ModalScreen[_DialogResult]):
         for dialog in self.query("#confirm-dialog"):
             if dialog.styles.margin != Spacing(0, 1, offset, 1):
                 dialog.styles.margin = (0, 1, offset, 1)
+                self._refit_scroll_area()
+
+    def _refit_after_help(self) -> None:
+        """Inline, the help shows the message being written: Esc frees its rows."""
+        for help_line in self.query("#confirm-help"):
+            height = help_line.outer_size.height
+            if height < self._help_height:
+                self._refit_scroll_area()
+            self._help_height = height
+
+    def _refit_scroll_area(self) -> None:
+        """The room changed, maybe grew: start again from the stylesheet's height."""
+        for area in self.query(self.SCROLL_AREAS):
+            # at full height there is nothing to scroll, which resets the offset
+            self._scrolled.setdefault(area, area.scroll_offset.y)
+            area.styles.max_height = None
+        self._refits += 1
+        self.call_after_refresh(self._fit_and_scroll_back, self._refits)
+
+    def _fit_and_scroll_back(self, refit: int) -> None:
+        self._fit_scroll_area()
+        self.call_after_refresh(self._scroll_back, refit)
+
+    def _scroll_back(self, refit: int) -> None:
+        if refit != self._refits:  # at full height again: the later one does it
+            return
+        for area, y in self._scrolled.items():
+            if not isinstance(area, OptionList):  # shows its highlight instead
+                area.scroll_to(y=y, animate=False)
+        # scroll_to waits for a refresh, too: until then this is the only record
+        self.call_after_refresh(self._forget_scrolled, refit)
+
+    def _forget_scrolled(self, refit: int) -> None:
+        if refit == self._refits:
+            self._scrolled.clear()
+
+    def _fit_scroll_area(self) -> None:
+        """Shrink the part that scrolls to the rows the dialog has for it.
+
+        At its full height the dialog would cut off its last lines, out of
+        reach of scrolling and with no scrollbar to say that there is more.
+        """
+        for dialog in self.query("#confirm-dialog"):
+            room = dialog.content_size.height
+            missing = dialog.virtual_size.height - room
+            if room and missing > 0:
+                for area in dialog.query(self.SCROLL_AREAS):
+                    area.styles.max_height = max(area.outer_size.height - missing, 1)
+                    if isinstance(area, OptionList):  # Enter picks this one
+                        area.call_after_refresh(area.scroll_to_highlight)
 
     def _reserve_chat_space(self) -> None:
         """Pad the chat's end by the dialog's height, keeping it at the end."""
@@ -2436,6 +2629,12 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
             return "[y/enter] execute   [n] skip   [a] auto-confirm session"
         return "[y] execute   [n/enter] skip"
 
+    def _letter_answers(self) -> dict[str, Callable[[], None]]:
+        answers = {"y": self.action_confirm, "n": self.action_skip}
+        if self.confirmation_default:
+            answers["a"] = self.action_auto
+        return answers
+
     async def on_key(self, event: events.Key) -> None:
         await self._type_into_draft(event)
 
@@ -2486,6 +2685,9 @@ class UrlConfirmScreen(DialogScreen[list[str]]):
     def _hint(self) -> str:
         return "[y/enter] fetch   [n/esc] skip"
 
+    def _letter_answers(self) -> dict[str, Callable[[], None]]:
+        return {"y": self.action_confirm, "n": self.action_skip}
+
     async def on_key(self, event: events.Key) -> None:
         await self._type_into_draft(event)
 
@@ -2501,6 +2703,19 @@ class UrlConfirmScreen(DialogScreen[list[str]]):
 
     def action_skip(self) -> None:
         self.dismiss([])
+
+
+class AnswerInput(Input):
+    """Remembers when the Enter that submits it was pressed.
+
+    `Submitted` arrives later: by then the app may be handling the next key.
+    """
+
+    submitted_at = 0.0
+
+    async def action_submit(self) -> None:
+        self.submitted_at = getattr(self.app, "pressed_at", 0.0)
+        await super().action_submit()
 
 
 class ElicitScreen(DialogScreen[ElicitationResponse]):
@@ -2554,6 +2769,16 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
             return "[↑/↓] move   [space] toggle   [enter] done   [esc] cancel"
         return "[enter] submit   [esc] cancel"
 
+    def _letter_answers(self) -> dict[str, Callable[[], None]] | None:
+        if self.hold_message or self.query("#elicit-input"):
+            return None  # the field takes the letters, or a login is being typed
+        if self.request.type == "confirmation":
+            return {
+                "y": lambda: self._answer_yes_no(True),
+                "n": lambda: self._answer_yes_no(False),
+            }
+        return {}
+
     def compose(self) -> ComposeResult:
         req = self.request
         options = req.options or []
@@ -2582,7 +2807,7 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
                 )
             elif req.type != "confirmation":
                 default = "" if req.default is None else str(req.default)
-                yield Input(
+                yield AnswerInput(
                     value=default,
                     password=req.type == "secret",
                     id="elicit-input",
@@ -2616,6 +2841,11 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
         super()._start_answering()
         self._focus_answer()
 
+    async def _write(self, *keys: events.Key) -> None:
+        await super()._write(*keys)
+        if self.request.type != "confirmation":
+            self.set_focus(None)  # Enter would still pick the marked option
+
     def _focus_answer(self) -> None:
         for widget in self.query(
             "#elicit-preview, #elicit-choice, #elicit-multi, #elicit-input"
@@ -2625,7 +2855,7 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
                 # let the next key replace what was typed in between.
                 widget.select_on_focus = False
                 widget.select_all()
-            widget.focus()
+            self.set_focus(widget)  # now: a message may begin with the next key
 
     async def on_paste(self, event: events.Paste) -> None:
         """A paste answers a request for a secret, even while a message is written.
@@ -2653,7 +2883,12 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
 
     def on_descendant_focus(self) -> None:
         """A click on the answer moves the keyboard there, like Esc."""
-        if self.drafting and not self.answering and self.request.type != "confirmation":
+        if (
+            self.drafting
+            and not self.answering
+            and self.focused is not None  # a late one, from when it opened
+            and self.request.type != "confirmation"
+        ):
             super()._start_answering()
 
     async def on_key(self, event: events.Key) -> None:
@@ -2679,7 +2914,9 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
             event.stop()
             event.prevent_default()
             return
-        if await self._type_into_draft(event):
+        digit = bool(event.character and event.character.isdigit())
+        picks = req.type == "choice" and digit and self._sync_draft() is None
+        if not picks and await self._type_into_draft(event):
             return
         if self.answering and event.is_printable:
             for answer in self.query("#elicit-input").results(Input):
@@ -2707,11 +2944,18 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         event.stop()
+        if self.drafting and not self.answering:
+            return  # the Enter of a message begun just before
         options = self.request.options or []
         self.dismiss(ElicitationResponse.text(options[event.option_index]))
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         event.stop()
+        default = self.request.default
+        untouched = event.value == ("" if default is None else str(default))
+        enter_at = cast(AnswerInput, event.input).submitted_at
+        if untouched and self._is_pressed_again(enter_at=enter_at):
+            return
         value = event.value if self.request.type == "secret" else event.value.strip()
         if not value and self.request.default is not None:
             value = str(self.request.default)
@@ -2731,6 +2975,9 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
     def action_done_multi(self) -> None:
         options = self.request.options or []
         selected = self.query_one("#elicit-multi", SelectionList).selected
+        enter_at = getattr(self.app, "pressed_at", 0.0)
+        if not selected and self._is_pressed_again(enter_at=enter_at):
+            return
         self.dismiss(ElicitationResponse.multi([options[i] for i in sorted(selected)]))
 
     def action_cancel(self) -> None:
@@ -3403,6 +3650,7 @@ class GptmeApp(App):
     /* inline: the conversation is in scrollback above; replace the region */
     DialogScreen:inline {
         background: ansi_default;
+        max-height: 80%;
     }
     #confirm-dialog {
         width: 1fr;
@@ -3411,6 +3659,11 @@ class GptmeApp(App):
         border: round $warning;
         background: $surface;
         padding: 0 1;
+    }
+    /* the inline region is already as high as the dialog: a share of it would
+       always cut off the end of the command */
+    DialogScreen:inline #confirm-dialog {
+        max-height: 100%;
     }
     #confirm-header {
         margin-top: 1;
@@ -3421,7 +3674,7 @@ class GptmeApp(App):
         margin: 1 0 0 0;
     }
     #elicit-preview {
-        height: 1fr;
+        height: auto;
         margin-top: 1;
     }
     #confirm-help {
@@ -3477,6 +3730,10 @@ class GptmeApp(App):
         _close_interrupted_tool_calls(manager, quiet=True)
         # Inspection never replaces the parent manager, context or widgets.
         self._child_view: Widget | None = None
+        # the letter that answered a dialog, and until when it is ignored
+        self.answered_with: tuple[str, float] = ("", 0.0)
+        # when the key or mouse button being handled was pressed
+        self.pressed_at = 0.0
         self._child_drafts: dict[str, tuple[str, Selection, dict[str, str]]] = {}
         self._child_sends: set[tuple[str, float]] = set()
         self._pending_parent_confirm: (
@@ -3532,6 +3789,10 @@ class GptmeApp(App):
         # replaced in place by the user message it becomes
         self._delivered_widget: Widget | None = None
         self.generating = False
+        # While a form asks for a secret, Enter doesn't send the message: between
+        # two of its questions no dialog is open, and a password typed then lands
+        # in the composer. A set, because forms from two threads can overlap.
+        self.secret_forms: set[object] = set()
         self.state = "idle"
         self._terminal_outcome: State = "idle"
         self._last_program_status: tuple[State, Kind | None] | None = None
@@ -4008,6 +4269,8 @@ class GptmeApp(App):
         await self._deliver_notifications()
 
     async def on_event(self, event: events.Event) -> None:
+        if isinstance(event, (events.Key, events.MouseDown)):
+            self.pressed_at = event.time
         # A click can land on a widget removed since the last frame (e.g. the
         # "Generating…" placeholder on interrupt). Textual would start a text
         # selection in its parent, which is None, and crash: drop the click.
@@ -4211,16 +4474,15 @@ class GptmeApp(App):
         # Between frames the cursor is parked at the caret position, offset
         # from the region origin by App._previous_cursor_position (see
         # App._display's inline branch). Move back to the origin, clear the
-        # region, print (scrolling the terminal), and park the cursor at the
-        # caret offset again so the next frame's relative move stays correct.
+        # region and print (scrolling the terminal), which leaves the cursor at
+        # the new origin. Don't move it back to the caret: on the last row that
+        # goes nowhere, and the next frame would cover the last printed lines.
         caret = getattr(self, "_previous_cursor_position", None)
         sequence = ""
         if caret is not None:
             sequence += Control.move(-caret.x, -caret.y).segment.text
-        sequence += "\x1b[J" + buf.getvalue()
-        if caret is not None:
-            sequence += Control.move(caret.x, caret.y).segment.text
-        driver.write(sequence)
+        driver.write(sequence + "\x1b[J" + buf.getvalue())
+        self._previous_cursor_position = Offset(0, 0)
         self.refresh()
 
     def _show_message(self, msg: Message) -> None:
@@ -5342,6 +5604,7 @@ class GptmeApp(App):
 
     def _generation_body(self) -> None:
         """Runs the step loop until no more runnable tools."""
+        turn_started_at = time.time()
         manager = self.manager
         persister = StepPersister(manager)
         pending_reply: Message | None = None
@@ -5531,6 +5794,10 @@ class GptmeApp(App):
             reason = describe_provider_failure(e)
             self.call_from_thread(self._show_info, f"Error: {reason}", True)
         finally:
+            if self._interrupt_event.is_set():
+                from ..tools.subagent.stop import stop_turn_subagents
+
+                stop_turn_subagents(manager, turn_started_at)
             if self._interrupt_event.is_set() or self._quitting:
                 outcome = "abandoned"
             record_skill_phase(
@@ -5973,7 +6240,13 @@ class GptmeApp(App):
                 follow_up, asked = asked, True
                 return self._ask_elicit(question, follow_up, secret_form)
 
-            return _cli_form(request, ask=ask, say=self._elicit_notice)
+            this_form = object()
+            if secret_form:
+                self.secret_forms.add(this_form)
+            try:
+                return _cli_form(request, ask=ask, say=self._elicit_notice)
+            finally:
+                self.secret_forms.discard(this_form)
         return self._ask_elicit(request)
 
     def _elicit_notice(self, message: str) -> None:

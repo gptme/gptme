@@ -1,19 +1,25 @@
+import base64
 import json
 import logging
 import socket
 import threading
 import time
 from collections.abc import Iterator
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, call, patch
 from uuid import UUID
 
 import pytest
 import requests
+from PIL import Image
 
 from gptme.hooks.server_confirm import current_conversation_id
 from gptme.llm import llm_openai_subscription, mark_llm_reply_origin
 from gptme.llm.llm_openai_subscription import SubscriptionAuth
+from gptme.llm.models import get_model
+from gptme.llm.openai_responses import _messages_to_responses_input
 from gptme.llm.recovery import is_transient_provider_error
 from gptme.message import Message
 from gptme.telemetry import clear_conversation_context, set_conversation_context
@@ -1721,3 +1727,203 @@ def test_pasted_callback_reader_stops_when_login_ends_elsewhere():
     llm_openai_subscription._read_pasted_callback(idle, "s", stop)
     assert calls["n"] == 3
     assert llm_openai_subscription._OAuthCallbackHandler.authorization_code is None
+
+
+def _sent_input(messages: list[Message], model: str) -> list[dict[str, Any]]:
+    """The conversation as it goes out to the ChatGPT backend."""
+    response = _FakeSSEStreamResponse([{"type": "response.done"}])
+    with (
+        patch("gptme.llm.llm_openai_subscription.get_auth", return_value=_make_auth()),
+        patch(
+            "gptme.llm.llm_openai_subscription._http_session.post",
+            return_value=response,
+        ) as post,
+    ):
+        list(llm_openai_subscription.stream(messages, model))
+    return post.call_args.kwargs["json"]["input"]
+
+
+@pytest.fixture
+def picture(tmp_path: Path) -> Path:
+    path = tmp_path / "receipt.png"
+    Image.new("RGB", (3, 2), "red").save(path)
+    return path
+
+
+def _picture_parts(path: Path) -> list[dict[str, Any]]:
+    data = base64.b64encode(path.read_bytes()).decode()
+    return [
+        {"type": "input_text", "text": f"![{path.name}]({path.name}):"},
+        {
+            "type": "input_image",
+            "image_url": f"data:image/png;base64,{data}",
+            "detail": "auto",
+        },
+    ]
+
+
+@pytest.mark.parametrize("model", ["gpt-5.5", "gpt-5.5:high"])
+def test_stream_sends_an_attached_picture(picture: Path, model: str):
+    sent = _sent_input([Message("user", "what do you see?", files=[picture])], model)
+
+    assert sent == [
+        {
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": "what do you see?"},
+                *_picture_parts(picture),
+            ],
+        }
+    ]
+
+
+def test_stream_sends_the_pictures_of_tools_as_user_messages(picture: Path):
+    init_tools(allowlist=["shell"])
+    calls = (
+        '@shell(call_A): {"command": "echo A"}\n@shell(call_B): {"command": "echo B"}'
+    )
+    sent = _sent_input(
+        [
+            Message("user", "look at both"),
+            Message("assistant", calls),
+            Message("system", "Viewing A", call_id="call_A", files=[picture]),
+            Message("system", "Viewing B", call_id="call_B", files=[picture]),
+            # Tool formats without call IDs
+            Message("system", "Viewing C", files=[picture]),
+        ],
+        "gpt-5.5",
+    )
+
+    parts = _picture_parts(picture)
+    assert sent[-6:] == [
+        {"type": "function_call_output", "call_id": "call_A", "output": "Viewing A"},
+        {"role": "user", "content": parts},
+        {"type": "function_call_output", "call_id": "call_B", "output": "Viewing B"},
+        {"role": "user", "content": parts},
+        {"role": "developer", "content": "Viewing C"},
+        {"role": "user", "content": parts},
+    ]
+
+
+def test_a_picture_among_the_startup_files_leaves_the_instructions(picture: Path):
+    """``[prompt] files`` may name a picture; its text stays with the instructions."""
+    instructions, items = _messages_to_responses_input(
+        [
+            Message("system", "You are gptme.", files=[picture]),
+            Message("system", "It is Saturday."),
+            Message("user", "hello"),
+        ],
+        get_model("openai-subscription/gpt-5.5"),
+    )
+    assert instructions == "You are gptme.\n\nIt is Saturday."
+    assert items == [
+        {"role": "user", "content": _picture_parts(picture)},
+        {"role": "user", "content": "hello"},
+    ]
+
+
+def test_a_picture_in_a_later_system_message_stays_in_its_place(picture: Path):
+    _, items = _messages_to_responses_input(
+        [
+            Message("user", "hello"),
+            Message("system", "A notice.", files=[picture]),
+            Message("system", "Another."),
+        ],
+        get_model("openai-subscription/gpt-5.5"),
+    )
+    assert items[1:] == [
+        {"role": "developer", "content": "A notice."},
+        {"role": "user", "content": _picture_parts(picture)},
+        {"role": "developer", "content": "Another."},
+    ]
+
+
+def test_a_picture_with_only_system_messages_is_sent(picture: Path):
+    instructions, items = _messages_to_responses_input(
+        [Message("system", "You are gptme.", files=[picture])],
+        get_model("openai-subscription/gpt-5.5"),
+    )
+    assert instructions == "You are gptme."
+    assert items == [{"role": "user", "content": _picture_parts(picture)}]
+
+
+def test_stream_says_why_a_file_is_not_shown(tmp_path: Path):
+    photo = tmp_path / "IMG_2042.HEIC"
+    photo.write_bytes(b"\x00\x01")
+    init_tools(allowlist=["shell"])
+    sent = _sent_input(
+        [
+            Message("user", "what do you see?", files=[photo]),
+            Message("assistant", '@shell(call_A): {"command": "echo A"}'),
+            Message("system", "Viewing", call_id="call_A", files=[photo]),
+        ],
+        "gpt-5.5",
+    )
+
+    assert sent[0]["content"].startswith("what do you see?\n\n[WARNING: Can't show")
+    assert photo.name in sent[0]["content"]
+    assert sent[-1]["output"].startswith("Viewing\n\n[WARNING: Can't show")
+
+
+def test_port_with_only_a_closed_connection_in_time_wait_is_available():
+    """The callback server closes a browser's spare connection first, which
+    leaves a TIME_WAIT on its port; the next sign-in must still get the port."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        client = socket.create_connection(("127.0.0.1", port))
+        accepted, _ = listener.accept()
+        accepted.close()  # the server side closes first: TIME_WAIT is on `port`
+        client.recv(1)
+        client.close()
+    assert llm_openai_subscription._is_port_available(port)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as busy:
+        busy.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        busy.bind(("127.0.0.1", port))
+        busy.listen()
+        assert not llm_openai_subscription._is_port_available(port)
+
+
+def test_port_check_does_not_set_reuseaddr_on_windows(monkeypatch):
+    """On Windows SO_REUSEADDR lets a bind pass over a live listener, so the
+    probe must not set it there."""
+    options: list[tuple[int, int, int]] = []
+
+    class FakeSocket:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def setsockopt(self, level, name, value):
+            options.append((level, name, value))
+
+        def bind(self, addr):
+            pass
+
+    # Namespaces on the module, so only _is_port_available sees the fakes (the
+    # real socket and sys modules are shared with every thread in the process).
+    monkeypatch.setattr(
+        llm_openai_subscription,
+        "socket",
+        SimpleNamespace(
+            socket=lambda *a: FakeSocket(),
+            AF_INET=socket.AF_INET,
+            SOCK_STREAM=socket.SOCK_STREAM,
+            SOL_SOCKET=socket.SOL_SOCKET,
+            SO_REUSEADDR=socket.SO_REUSEADDR,
+        ),
+    )
+    monkeypatch.setattr(
+        llm_openai_subscription, "sys", SimpleNamespace(platform="win32")
+    )
+    assert llm_openai_subscription._is_port_available(1455)
+    assert options == []
+    monkeypatch.setattr(
+        llm_openai_subscription, "sys", SimpleNamespace(platform="linux")
+    )
+    assert llm_openai_subscription._is_port_available(1455)
+    assert [o[1] for o in options] == [socket.SO_REUSEADDR]

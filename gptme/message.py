@@ -424,6 +424,7 @@ class MessageMetadata(TypedDict, total=False):
     # Durable queue routing and same-user peer provenance (not authentication).
     branch: str
     steer: bool
+    client_id: str  # The sender's id, to recognise a prompt that is sent again
     peer_sender: str
     peer_sender_pid: int
     peer_message_id: str

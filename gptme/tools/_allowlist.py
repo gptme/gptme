@@ -48,6 +48,13 @@ def is_tool_file_path(value: str) -> bool:
     )
 
 
+def excludes_complete(spec: str | None) -> bool:
+    """Whether a ``-...`` spec names ``complete``, so no mode may add it back."""
+    if not spec or not spec.startswith("-"):
+        return False
+    return "complete" in {tool.strip() for tool in spec[1:].split(",")}
+
+
 def relative_tool_selector(tools: list[str] | None) -> str | None:
     """Return the relative ``+x``/``-x`` spec if ``tools`` stores one.
 

@@ -73,6 +73,7 @@ from ..cli.fatal_error import ReportLogsDirError
 from ..dirs import get_logs_dir
 from ..init import init, init_logging
 from ..telemetry import init_telemetry, shutdown_telemetry
+from ..util.ca_bundle import use_certifi_without_system_store
 from ..util.env_file import load_user_dotenv
 from ..util.install import get_extras_install_command
 from .constants import _pick_fallback_model
@@ -423,6 +424,11 @@ def serve(
     # Without a logs directory no conversation can be saved: refuse to start
     # rather than fail every request. After .env, which may set its location.
     get_logs_dir()
+
+    # After .env (a private CA set there must win) and logging (so the choice is
+    # logged), before init() builds any provider client: httpx2 reads
+    # SSL_CERT_FILE when it builds a TLS context (gptme/gptme#7198).
+    use_certifi_without_system_store()
 
     # A model pinned by the operator (--model, MODEL/GPTME_MODEL in the
     # environment, .env or config, [models].default) is a deliberate provider

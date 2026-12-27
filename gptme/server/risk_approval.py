@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import get_config
-from ..hooks.guardrails import _tool_block_reason
+from ..hooks.guardrails import _is_secret_path, _tool_block_reason
 from ..tools import get_tool
 from ..tools.base import ToolUse, get_path
 
@@ -158,7 +158,23 @@ def _resolve_in_root(path: Path, root: Path, cwd: Path) -> Path | None:
 
 def _may_hold_credentials(path: Path, root: Path) -> bool:
     parts = [part.lower() for part in path.relative_to(root).parts]
-    return ".git" in parts or any(part.startswith(".env") for part in parts)
+    if ".git" in parts or any(part.startswith(".env") for part in parts):
+        return True
+    # The rest of the secret-name census lives in the guardrails hook, but
+    # anchored at "~". A workspace-relative path maps onto it through each
+    # tail of the path spelled as if it started at "~": a file or directory
+    # the census lists (netrc, pypirc, .ssh, *.pem, id_rsa, …) refuses
+    # auto-approval wherever it appears in the workspace, while ordinary
+    # project files (src/main.py, .github/workflows/ci.yml) still approve.
+    # The synthetic "~" spelling is exempted at the user's home, mirroring
+    # the guardrails scanner's own container semantics: with HOME=/root the
+    # broad "/root/" system prefix would otherwise flag every synthetic
+    # spelling, while the workspace never contains the synthetic path, so
+    # exempting it there would not help.
+    return any(
+        _is_secret_path("~/" + "/".join(parts[i:]), Path.home())
+        for i in range(len(parts))
+    )
 
 
 def _assess_read(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | None:

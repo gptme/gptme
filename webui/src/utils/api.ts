@@ -21,6 +21,7 @@ import type {
 } from '@/types/api';
 import type { ConversationSummary, GenerationRetry, Message, ToolUse } from '@/types/conversation';
 import type { PendingElicitation } from '@/stores/conversations';
+import { hasAssistantReplyAfter } from '@/utils/assistantReply';
 import { getApiBaseUrl } from '@/utils/connectionConfig';
 import { CLOUD_SIGN_IN_ENDED, cloudSignInExpired } from '@/utils/cloudSession';
 import { isTauriAndroid } from '@/utils/tauri';
@@ -137,7 +138,15 @@ function isEventDebugEnabled(): boolean {
   }
 }
 
+/** The id a message was sent with. Older servers don't save it. */
+const sendIdOf = (message: Message) => message._sendId ?? message.metadata?.client_id;
+
+/** The same message by its id, even if a window edited its text since. */
+const sameSend = (a: Message, b: Message) => !!sendIdOf(a) && sendIdOf(a) === sendIdOf(b);
+
 export function sameLogMessage(a: Message, b: Message): boolean {
+  const [aId, bId] = [sendIdOf(a), sendIdOf(b)];
+  if (aId && bId) return aId === bId;
   // A prompt sent from here keeps its own timestamp; the server saved it under another.
   const [at, bt] = [a._savedAt ?? a.timestamp, b._savedAt ?? b.timestamp];
   if (at === undefined || bt === undefined) return false;
@@ -151,21 +160,32 @@ export function sameLogMessage(a: Message, b: Message): boolean {
 function mergeAuthoritativeLogPrefix(conversationId: string, snapshot: Message[]): Message[] {
   const local = conversations$.get(conversationId)!.data.log.get();
   return [
-    ...snapshot.map((entry) => {
+    ...snapshot.map((entry, snapshotIndex) => {
       const previous = local.find((candidate) => sameLogMessage(candidate, entry));
       // Preserve the local identity spelling used by in-flight status updates.
       // The server may serialize the same instant with different precision/zone.
-      return previous
-        ? {
-            ...previous,
-            ...entry,
-            timestamp: previous.timestamp,
-            ...(previous._status ? { _status: previous._status } : {}),
-            ...('isComplete' in previous && previous.isComplete === false
-              ? { content: previous.content, isComplete: false }
-              : {}),
-          }
-        : entry;
+      if (!previous) return entry;
+      const stepAnswered =
+        previous._status === 'failed' &&
+        previous._retry?.stepUnconfirmed &&
+        hasAssistantReplyAfter(snapshot, snapshotIndex, previous._retry.continuation);
+      const retry =
+        stepAnswered && previous._retry
+          ? (({ stepUnconfirmed: _drop, ...rest }) => rest)(previous._retry)
+          : previous._retry;
+      return {
+        ...previous,
+        ...entry,
+        timestamp: previous.timestamp,
+        ...(stepAnswered
+          ? { _status: 'sent' as const, _error: '', _retry: retry }
+          : previous._status
+            ? { _status: previous._status }
+            : {}),
+        ...('isComplete' in previous && previous.isComplete === false
+          ? { content: previous.content, isComplete: false }
+          : {}),
+      };
     }),
     ...local.filter((entry) => !snapshot.some((saved) => sameLogMessage(entry, saved))),
   ];
@@ -215,8 +235,9 @@ export const SAVED_BUT_UNFINISHED = 'Message saved, but sending it did not finis
 /**
  * Settle prompts whose save could not be confirmed (the answer to the POST was
  * lost), now that the server has shown its log: `saved`, or `rejected`, which
- * offers Retry. The server stamps its own time on a prompt, so look for the same
- * text after the last row both sides know, past earlier prompts with that text.
+ * offers Retry. The server saves the id a prompt was sent with. A row without one
+ * (from an older server) has only the server's own time, so look for the same text
+ * after the last row both sides know, past earlier prompts with that text.
  */
 function settleUnconfirmedPrompts(
   local: Message[],
@@ -228,11 +249,31 @@ function settleUnconfirmedPrompts(
     a.content === b.content &&
     JSON.stringify(a.files ?? []) === JSON.stringify(b.files ?? []);
   return local.map((entry, index) => {
-    if (entry._status !== 'failed' || entry._retry?.persistence !== 'unknown') return entry;
+    if (entry._status !== 'failed') return entry;
+    if (entry._retry?.stepUnconfirmed) {
+      const at = snapshot.findIndex(
+        (saved) =>
+          sameLogMessage(entry, saved) ||
+          (entry._savedAt !== undefined &&
+            sameLogMessage({ ...entry, timestamp: entry._savedAt }, saved))
+      );
+      if (at < 0) return entry;
+      const answered = hasAssistantReplyAfter(snapshot, at, entry._retry.continuation);
+      if (!answered) return entry;
+      const { stepUnconfirmed: _drop, ...retry } = entry._retry;
+      return {
+        ...entry,
+        _retry: retry,
+        _status: 'sent',
+        _error: '',
+      };
+    }
+    if (entry._retry?.persistence !== 'unknown') return entry;
     // Still being sent when the snapshot was requested: it may predate the save.
     if (options.pendingAtStart?.includes(entry)) return entry;
     let at = snapshot.findIndex(
-      (saved) => sameLogMessage(entry, saved) && samePrompt(entry, saved)
+      (saved) =>
+        sameSend(entry, saved) || (sameLogMessage(entry, saved) && samePrompt(entry, saved))
     );
     if (at < 0) {
       let known = -1;
@@ -245,9 +286,16 @@ function settleUnconfirmedPrompts(
       if (known < 0 && !options.fromStart) return entry;
       const earlier = local
         .slice(before + 1, index)
-        .filter((row) => samePrompt(row, entry) && row._retry?.persistence !== 'rejected').length;
+        .filter(
+          (row) =>
+            samePrompt(row, entry) &&
+            row._retry?.persistence !== 'rejected' &&
+            !snapshot.some((saved) => sameSend(row, saved))
+        ).length;
+      // A row with an id was compared above: it is another window's message.
       const candidates = [...snapshot.keys()].filter(
-        (key) => key > known && samePrompt(snapshot[key], entry)
+        (key) =>
+          key > known && !snapshot[key].metadata?.client_id && samePrompt(snapshot[key], entry)
       );
       at = candidates[earlier] ?? -1;
     }
@@ -317,6 +365,7 @@ export function mergeReconnectSnapshot(
     // colliding peer prompt must not inherit its Retry state or swallow it.
     if (
       unsavedPrompt &&
+      !sameSend(entry, saved) &&
       (entry.content !== saved.content ||
         JSON.stringify(entry.files ?? []) !== JSON.stringify(saved.files ?? []))
     ) {
@@ -3147,7 +3196,7 @@ export class ApiClient {
   }
 
   /** Add a user message to the running turn; 409 when there is none to steer. */
-  async steerConversation(logfile: string, content: string): Promise<void> {
+  async steerConversation(logfile: string, content: string, clientId?: string): Promise<void> {
     // Not fetchJson: an older server answers with HTML, and the status must
     // survive so the message can be queued instead.
     const url = `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}/steer`;
@@ -3161,7 +3210,7 @@ export class ApiClient {
             'Content-Type': 'application/json',
             ...(this.authHeader ? { Authorization: this.authHeader } : {}),
           },
-          body: JSON.stringify({ content }),
+          body: JSON.stringify({ content, client_id: clientId }),
           signal: controller.signal,
         })
       )

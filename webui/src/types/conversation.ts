@@ -39,6 +39,8 @@ export interface MessageMetadata {
   context_only?: boolean;
   /** Set on the user message that starts a compaction checkpoint turn. */
   compaction_checkpoint_view?: string;
+  /** The `_sendId` the message was sent with, by any window. */
+  client_id?: string;
 }
 
 export interface Message {
@@ -69,6 +71,8 @@ export interface Message {
     continuation?: Pick<Message, 'role' | 'content' | 'timestamp'>[];
     /** `uncreated`: the first message of a chat whose creation failed. */
     persistence: 'saved' | 'rejected' | 'unknown' | 'uncreated';
+    /** `/step` failed ambiguously after the prompt was saved; clear once a reply follows. */
+    stepUnconfirmed?: true;
     options: {
       model?: string;
       reasoningEffort?: string;
@@ -92,6 +96,8 @@ export interface ToolUse {
   kwargs?: Record<string, unknown> | null;
   // Non-editable confirmation metadata, not part of the execution content
   confirmation_header?: string | null;
+  // False when the server would refuse an edit of this call; absent on older servers
+  editable?: boolean;
   // Why the guardrail warns about this call, in words for the user
   guardrail_warning?: string | null;
 }

@@ -192,73 +192,47 @@ _OPENAI_MODELS_ACTIVE: dict[str, "_ModelDictMeta"] = {
         "supports_strict_tools": True,
         "preferred_edit_format": "diff",
     },
-    # GPT-5
-    "gpt-5": {
+    # Responses API only: https://developers.openai.com/api/docs/models/gpt-5.4-pro
+    # (verified 2026-12-26). Prompts above 272K tokens cost more; not modelled here.
+    "gpt-5.4-pro": {
+        "context": 1_050_000,
+        "max_output": 128_000,
+        "price_input": 30,
+        "price_output": 180,
+        "supports_vision": True,
+        "supports_reasoning": True,
+        "supports_responses_api": True,
+        "supports_parallel_tool_calls": True,
+        "preferred_edit_format": "diff",
+        "knowledge_cutoff": datetime(2025, 8, 31, tzinfo=timezone.utc),
+    },
+    # Responses API only: https://developers.openai.com/api/docs/models/gpt-5.2-pro
+    "gpt-5.2-pro": {
         "context": 400_000,
         "max_output": 128_000,
-        "price_input": 1.25,  # $0.13 for cached inputs
-        "price_output": 10,
+        "price_input": 21,
+        "price_output": 168,
+        "supports_vision": True,
+        "supports_reasoning": True,
+        "supports_responses_api": True,
+        "supports_parallel_tool_calls": True,
+        "preferred_edit_format": "diff",
+        "knowledge_cutoff": datetime(2025, 8, 31, tzinfo=timezone.utc),
+    },
+    # https://developers.openai.com/api/docs/models/gpt-5.4-mini (verified 2026-12-26)
+    "gpt-5.4-mini": {
+        "context": 400_000,
+        "max_output": 128_000,
+        "price_input": 0.75,
+        "price_output": 4.5,
+        "price_cache_read": 0.075,
         "supports_vision": True,
         "supports_reasoning": True,
         "supports_responses_api": True,
         "supports_parallel_tool_calls": True,
         "supports_strict_tools": True,
         "preferred_edit_format": "diff",
-        "knowledge_cutoff": datetime(2024, 9, 30, tzinfo=timezone.utc),
-    },
-    "gpt-5-nano": {
-        "context": 400_000,
-        "max_output": 128_000,
-        "price_input": 0.05,  # $0.005 for cached inputs
-        "price_output": 0.4,
-        "supports_vision": True,
-        "supports_reasoning": True,
-        "supports_responses_api": True,
-        "supports_parallel_tool_calls": True,
-        "supports_strict_tools": True,
-        "preferred_edit_format": "whole",
-        "knowledge_cutoff": datetime(2024, 5, 31, tzinfo=timezone.utc),
-    },
-    # OpenAI o4-mini
-    "o4-mini": {
-        "context": 200_000,
-        "max_output": 100_000,
-        "price_input": 1.1,
-        "price_output": 4.4,
-        "supports_vision": True,
-        "supports_reasoning": True,
-        "supports_strict_tools": True,
-        "preferred_edit_format": "diff",
-    },
-    # OpenAI o3
-    "o3": {
-        "context": 200_000,
-        "max_output": 100_000,
-        "price_input": 2,
-        "price_output": 8,
-        "supports_vision": True,
-        "supports_reasoning": True,
-        "supports_strict_tools": True,
-        "preferred_edit_format": "diff",
-    },
-    "o3-mini": {
-        "context": 200_000,
-        "max_output": 100_000,
-        "price_input": 1.1,
-        "price_output": 4.4,
-        "supports_reasoning": True,
-        "supports_strict_tools": True,
-        "preferred_edit_format": "diff",
-    },
-    # OpenAI o1
-    "o1": {
-        "context": 200_000,
-        "max_output": 100_000,
-        "price_input": 15,
-        "price_output": 60,
-        "supports_reasoning": True,
-        "supports_strict_tools": True,
-        "preferred_edit_format": "diff",
+        "knowledge_cutoff": datetime(2025, 8, 31, tzinfo=timezone.utc),
     },
 }
 

@@ -30,7 +30,7 @@ from ..util.interrupt import (
     start_tracking,
     stop_tracking,
 )
-from .api_v2_common import EventType
+from .api_v2_common import EventType, tool_edit_refusal
 
 if TYPE_CHECKING:
     from ..config import ChatConfig
@@ -150,6 +150,8 @@ class ToolExecution:
             "args": self.tooluse.args,
             "content": self.tooluse.content,
             "kwargs": self.tooluse.kwargs,
+            # Lets clients hide Edit instead of offering a POST the server refuses.
+            "editable": tool_edit_refusal(self.tooluse) is None,
         }
         header = self.tooluse.confirmation_header
         if self.restored:
@@ -209,6 +211,8 @@ class ConversationSession(BaseSession):
     generating: bool = False
     # Branch of the current generation reservation; None until one is admitted.
     generating_branch: str | None = None
+    # When a turn last began on request (step, rerun) or by background work.
+    woken_at: float = 0.0
     # Plain serialized metadata from the generation worker, replaced atomically
     # under step_lock. Request threads must not introspect their own toolchain.
     tool_palette: dict[str, Any] | None = field(default=None, repr=False)
@@ -1096,6 +1100,7 @@ class SessionManager:
                 session.generating = True
                 session.generating_branch = branch
                 session.generating_since = datetime.now(tz=timezone.utc)
+                session.woken_at = session.generating_since.timestamp()
                 if shell_session_id is None:
                     cls.clear_interrupted(conversation_id)
                 else:
@@ -1343,6 +1348,7 @@ class SessionManager:
                     session.generating = True
                     session.generating_branch = branch
                     session.generating_since = datetime.now(tz=timezone.utc)
+                    session.woken_at = session.generating_since.timestamp()
                     if session.writer_manager is None:
                         session.writer_manager = manager
                         session._writer_closing = False

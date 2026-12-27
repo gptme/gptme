@@ -31,6 +31,10 @@ Then download the browser (about 110 MB). It has to match the Playwright version
 gptme's own environment: ``gptme-doctor`` prints the command, and so does gptme when it
 first needs the browser.
 
+Install `Pandoc <https://pandoc.org/installing.html>`_ where gptme runs if you
+use ``read_url()`` to read HTML pages. Playwright loads the page and Pandoc
+converts its HTML to Markdown.
+
 Lynx
 ~~~~
 
@@ -161,6 +165,15 @@ Protocol instead of launching a new one.  Useful when you want gptme to reuse an
     export GPTME_BROWSER_CDP_URL=http://127.0.0.1:9222
     gptme "read https://example.com"
 
+For a hosted browser, supply the complete browser-level ``wss://`` URL as
+``GPTME_BROWSER_CDP_URL`` instead of the local HTTP URL above. Load the URL
+from your secret store if it contains credentials, and keep it out of shell
+history, logs, and checked-in configuration.
+
+If ``read_url()`` returns a Chrome error page, check whether the remote browser
+can reach the target site. Connecting over CDP only establishes the control
+connection to Chrome.
+
 .. note::
 
    CDP only works with Chromium-based browsers.  ``GPTME_BROWSER_ENGINE``
@@ -209,7 +222,12 @@ Environment variables
      - Custom executable path for the selected engine (independent of ``GPTME_BROWSER_ENGINE``)
    * - ``GPTME_BROWSER_CDP_URL``
      - *(unset)*
-     - WebSocket URL of an existing Chrome DevTools Protocol server
+     - HTTP discovery address or browser-level WebSocket URL of an existing
+       Chrome DevTools Protocol server
+   * - ``GPTME_BROWSER_CDP_USE_DEFAULT_CONTEXT``
+     - ``0``
+     - Set to ``1`` only for a trusted, dedicated hosted browser whose
+       provider-owned context the first conversation may borrow
    * - ``GPTME_BROWSER_STORAGE_STATE``
      - *(unset)*
      - Path to a Playwright storage-state JSON file for persistent sessions

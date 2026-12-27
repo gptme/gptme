@@ -88,6 +88,10 @@ from .retry_policy import (
     outlasts_retries,
     retry_delay_for_error,
 )
+from .subagent_deadline import (
+    remaining_subagent_timeout,
+    subagent_request_timeout,
+)
 from .utils import (
     apply_cache_control,
     extract_tool_uses_from_assistant_message,
@@ -568,6 +572,12 @@ def _should_use_responses_api(
 
 _VALID_VERBOSITY = {"low", "medium", "high"}
 _verbosity_warned = False  # warn at most once per process lifetime
+_GPT5_PLUS_RE = re.compile(r"^gpt-(?:[5-9]|\d\d)")
+
+
+def _supports_verbosity(model_meta: ModelMeta) -> bool:
+    """Return True if the model belongs to the GPT-5+ family supporting `verbosity`."""
+    return bool(_GPT5_PLUS_RE.match(model_meta.model))
 
 
 def _make_responses_text_config(
@@ -583,7 +593,7 @@ def _make_responses_text_config(
             "strict": True,
         }
 
-    if OPENAI_VERBOSITY and model_meta.model.startswith("gpt-5"):
+    if OPENAI_VERBOSITY and _supports_verbosity(model_meta):
         global _verbosity_warned
         if OPENAI_VERBOSITY not in _VALID_VERBOSITY:
             if not _verbosity_warned:
@@ -1286,6 +1296,13 @@ def _handle_openai_transient_error(
         raise e
 
     delay = retry_delay_for_error(e, attempt, base_delay)
+    # A thread-mode subagent must not sleep past its deadline.
+    try:
+        left = remaining_subagent_timeout()
+    except TimeoutError:
+        raise e from None
+    if left is not None and delay >= left:
+        raise e
     status_code = getattr(e, "status_code", "unknown")
     logger.warning(
         f"OpenAI API transient error (status {status_code}), "
@@ -1498,7 +1515,7 @@ def _maybe_apply_verbosity(body: dict[str, Any], model_meta: ModelMeta) -> None:
     global _verbosity_warned
     if not OPENAI_VERBOSITY:
         return
-    if not model_meta.model.startswith("gpt-5"):
+    if not _supports_verbosity(model_meta):
         return
     if OPENAI_VERBOSITY not in _VALID_VERBOSITY:
         if not _verbosity_warned:
@@ -1634,7 +1651,7 @@ def chat(
         text_config = _make_responses_text_config(output_schema, model_meta)
 
         response_kwargs: dict[str, Any] = {
-            "model": api_model.split("@")[0],
+            "model": _request_model(provider, model_meta, api_model),
             "input": input_items,
             "store": False,
         }
@@ -1662,7 +1679,9 @@ def chat(
             reserve_request(send_client, str(provider), response_kwargs)
             reserve_recovery_request()
             with _cancellable_caller(send_client, client) as caller:
-                response = caller.responses.create(**response_kwargs)
+                response = caller.responses.create(
+                    **response_kwargs, **_subagent_timeout_kwargs(send_client)
+                )
         # Match the streaming path: an incomplete response (e.g. it hit the
         # output token limit) still counts usage but is not a success.
         incomplete = _obj_get(response, "status", None) == "incomplete"
@@ -1773,7 +1792,7 @@ def chat(
             reserve_recovery_request()
             with _cancellable_caller(send_client, client) as caller:
                 return caller.chat.completions.with_raw_response.create(
-                    model=api_model.split("@")[0],
+                    model=_request_model(provider, model_meta, api_model),
                     messages=cast(list, messages_dicts),
                     extra_headers=extra_headers(provider, caller),
                     extra_body=extra_body(
@@ -1782,6 +1801,7 @@ def chat(
                         max_tokens=max_tokens,
                         relaxed_privacy=relaxed_privacy,
                     ),
+                    **_subagent_timeout_kwargs(send_client),
                     **optional_kwargs,
                 )
 
@@ -1904,6 +1924,13 @@ def _gemini_thought_signature(tool_call: Any) -> str | None:
     google = extra.get("google") if isinstance(extra, dict) else None
     signature = google.get("thought_signature") if isinstance(google, dict) else None
     return signature if isinstance(signature, str) and signature else None
+
+
+def _request_model(provider: Provider, model_meta: ModelMeta, api_model: str) -> str:
+    """Model id to send: ``@provider`` is an OpenRouter suffix, elsewhere ``@`` is part of the id."""
+    if _uses_openrouter_backend(provider, model_meta):
+        return api_model.split("@")[0]
+    return api_model
 
 
 def _uses_openrouter_backend(provider: Provider, model_meta: ModelMeta) -> bool:
@@ -2237,6 +2264,15 @@ def extra_body(
 _CUTOFF_FINISH_REASONS = frozenset({"length", "content_filter"})
 
 
+def _subagent_timeout_kwargs(client: Any) -> dict[str, Any]:
+    """Return a request timeout only when a subagent deadline is active."""
+    if remaining_subagent_timeout() is None:
+        return {}
+    timeout = subagent_request_timeout(client.timeout)
+    assert timeout is not None
+    return {"timeout": timeout}
+
+
 def _stream_responses(
     messages: list[Message],
     model: str,
@@ -2273,7 +2309,7 @@ def _stream_responses(
     text_config = _make_responses_text_config(output_schema, model_meta)
 
     kwargs: dict[str, Any] = {
-        "model": api_model.split("@")[0],
+        "model": _request_model(provider, model_meta, api_model),
         "input": input_items,
         "store": False,
         "stream": True,
@@ -2328,7 +2364,9 @@ def _stream_responses(
     output: list[str] = []
     with bounded_client(client, str(provider)) as send_client:
         reserve_recovery_request()
-        stream = send_client.responses.create(**kwargs)
+        stream = send_client.responses.create(
+            **kwargs, **_subagent_timeout_kwargs(send_client)
+        )
         try:
             for chunk in _stream_responses_events(
                 phases.events(
@@ -2557,7 +2595,7 @@ def _stream_with_client(
 
         reserve_recovery_request()
         return client.chat.completions.create(
-            model=api_model.split("@")[0],
+            model=_request_model(provider, model_meta, api_model),
             messages=cast(list, messages_dicts),
             stream=True,
             extra_headers=extra_headers(provider, client),
@@ -2569,6 +2607,7 @@ def _stream_with_client(
                 provider_ignore=provider_ignore,
             ),
             stream_options={"include_usage": True},
+            **_subagent_timeout_kwargs(client),
             **optional_kwargs,
         )
 
