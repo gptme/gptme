@@ -333,6 +333,7 @@ def reload_config() -> Config:
     resume_model_changed = (
         config._cli_resume_model_changed if config is not None else None
     )
+    saved_format = config._cli_resume_saved_format if config is not None else None
     resume_prompt = config._cli_resume_prompt if config is not None else None
     if config is None:
         config = Config()
@@ -347,6 +348,7 @@ def reload_config() -> Config:
     config.chat = chat
     config.env_overrides = env_overrides
     config._cli_resume_model_changed = resume_model_changed
+    config._cli_resume_saved_format = saved_format
     config._cli_resume_prompt = resume_prompt
 
     # Clear tools cache so MCP tools are recreated with new config

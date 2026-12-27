@@ -568,8 +568,9 @@ def test_prompt_stamped_without_a_model_is_not_stale():
     assert _prompt_is_stale(log, ANTHROPIC, "tool", fallback=False)
 
 
+@pytest.mark.parametrize("reload_during_init", [False, True])
 def test_unstamped_log_keeps_its_prompt_unless_the_format_changed(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, reload_during_init
 ):
     import gptme.commands.llm as llm_module
     from gptme.commands.resume_prompt import (
@@ -597,6 +598,8 @@ def test_unstamped_log_keeps_its_prompt_unless_the_format_changed(
         cfg = setup_config_from_cli(workspace=ws, logdir=logdir, model=new_model)
         assert cfg.chat is not None and cfg.chat.tool_format == tool_format
         cfg._cli_resume_prompt = ResumePromptArgs()
+        if reload_during_init:
+            reload_config()
         append_cli_resume_prompt(Manager(), model=new_model, tool_format=tool_format)
         assert calls == expected
         (logdir / "config.toml").unlink()
