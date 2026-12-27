@@ -74,6 +74,7 @@ async def test_risky_call_is_marked_before_it_is_approved(
     monkeypatch: pytest.MonkeyPatch,
 ):
     monkeypatch.setenv("GPTME_GUARDRAILS", mode)
+    monkeypatch.setenv("HOOK_ALLOWLIST", "")
     app = GptmeApp(
         LogManager([], logdir=tmp_path / "chat", lock=False), workspace=tmp_path
     )

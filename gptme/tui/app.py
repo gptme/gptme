@@ -2631,11 +2631,16 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
                 Text(self._hint()),
                 id="confirm-help",
             )
-            if self.warning:
-                yield Static(Text(f"Warning: {self.warning}"), id="confirm-warning")
             if self.confirmation_header:
                 yield Static(Text(self.confirmation_header), id="confirm-header")
             with VerticalScroll(id="confirm-preview"):
+                # In the part that scrolls: the warning quotes paths, and a long
+                # one must not push the command out of reach.
+                if self.warning:
+                    yield Static(
+                        Text(show_terminal_controls(f"Warning: {self.warning}")),
+                        id="confirm-warning",
+                    )
                 yield Static(
                     Syntax(
                         show_terminal_controls(self.preview_content),
@@ -3703,7 +3708,7 @@ class GptmeApp(App):
     }
     #confirm-warning {
         color: $text-error;
-        margin-top: 1;
+        margin-bottom: 1;
     }
     #completions {
         display: none;
