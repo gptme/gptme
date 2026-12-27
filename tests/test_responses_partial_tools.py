@@ -40,6 +40,31 @@ def _tools(content: str) -> list[ToolUse]:
     return list(ToolUse.iter_from_content(content, "tool"))
 
 
+@pytest.mark.parametrize(
+    ("prefix", "terminal", "sdk"),
+    [("reasoning.delta", "done", False), ("reasoning_text.delta", "completed", True)],
+)
+@pytest.mark.parametrize(
+    "part",
+    [
+        {"type": "output_text", "text": "Answer."},
+        {"type": "refusal", "refusal": "Answer."},
+    ],
+)
+def test_reasoning_alone_does_not_hide_terminal_message(
+    prefix: str, terminal: str, sdk: bool, part: dict[str, str]
+) -> None:
+    message = {"type": "message", "content": [part]}
+    output = _render(
+        [
+            _event(prefix, delta="Checking."),
+            _event(terminal, response={"output": [message]}),
+        ],
+        sdk,
+    )
+    assert output == "<think>\nChecking.\n</think>\nAnswer."
+
+
 @pytest.mark.parametrize("terminal", ["done", "completed"])
 @pytest.mark.parametrize("sdk", [False, True])
 @pytest.mark.parametrize(
