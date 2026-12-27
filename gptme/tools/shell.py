@@ -1742,7 +1742,11 @@ class ShellSession:
             segments.append((stdout, stderr))
         return_code: int | None = None
         start_time = time.time() if timeout else None
-        self._command_deadline = time.monotonic() + timeout if timeout else None
+        self._command_deadline = (
+            start_time + timeout
+            if start_time is not None and timeout is not None
+            else None
+        )
         max_output_bytes = _get_max_output_bytes()
 
         # Each pipe keeps incomplete UTF-8 sequences across reads. Reset for
@@ -4126,7 +4130,7 @@ def execute_shell_impl(
                 tail = f"\n\nOutput so far:\n\n{partial}" if partial else ""
                 timeout_note = ""
                 if timeout is not None:
-                    now = time.monotonic()
+                    now = time.time()
                     remaining = max(0, (shell._command_deadline or now + timeout) - now)
                     timeout_note = (
                         f"The current command has about {remaining:.1f}s left before "

@@ -1,18 +1,26 @@
 """Promotion reports the remaining hard timeout to the model and terminal user."""
 
 import re
+import sys
 import time
 from collections.abc import Generator
 from pathlib import Path
+from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
+import gptme.tools.shell as shell_module
 from gptme.tools.shell import ShellSession, _get_timeout, execute_shell_impl, set_shell
 from gptme.tools.shell_background import reset_background_jobs
 
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="promotion is POSIX-only"
+)
+
 
 @pytest.fixture(autouse=True)
-def _clean_jobs() -> Generator[None, None, None]:
+def _clean_jobs(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
     reset_background_jobs()
     yield
     reset_background_jobs()
@@ -30,32 +38,63 @@ def test_promotion_reports_current_command_timeout(
     timeout: int,
 ) -> None:
     """The deadline belongs to the running statement, even after an earlier one."""
-    monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "0.8")
+    monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "2")
     if timeout_env is None:
         monkeypatch.delenv("GPTME_SHELL_TIMEOUT", raising=False)
     else:
         monkeypatch.setenv("GPTME_SHELL_TIMEOUT", timeout_env)
     shell = ShellSession(cwd=str(tmp_path))
     set_shell(shell)
+    statement_starts = []
+    run_pipe = shell._run_pipe
 
-    started = time.monotonic()
+    def observe_statement(command: str, **kwargs: Any) -> tuple[int | None, str, str]:
+        statement_starts.append(time.time())
+        return run_pipe(command, **kwargs)
+
+    monkeypatch.setattr(shell, "_run_pipe", observe_statement)
+
     (message,) = execute_shell_impl(
         first_command + "sleep 30", logdir=None, timeout=_get_timeout()
     )
-    elapsed = time.monotonic() - started
+    elapsed = time.time() - statement_starts[-1]
+    assert len(statement_starts) == (2 if first_command else 1)
 
     for content in (message.content, message.terminal_display_content):
         assert content is not None
         remaining = re.search(r"about ([\d.]+)s left", content)
         assert remaining is not None
-        # A previous statement gets its own budget; subtract only time spent
-        # in the current statement. Leave room for setup and rounding.
-        expected = timeout - elapsed + (0.4 if first_command else 0)
-        assert float(remaining[1]) == pytest.approx(expected, abs=0.2)
+        # Setup can delay the timer's start. It must not consume the previous
+        # statement's time or report more than a full command budget.
+        assert timeout - elapsed - 0.1 <= float(remaining[1]) <= timeout
         assert f"GPTME_SHELL_TIMEOUT={timeout}s per command" in content
         assert "background: true" in content
         assert "no shell timeout" in content
         assert "this job's timeout is unchanged" in content
+
+
+@pytest.mark.parametrize("clock_step", [-300, 300])
+def test_promotion_deadline_uses_the_enforced_timeout_clock(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, clock_step: int
+) -> None:
+    monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "0.05")
+    wall_time = [1000.0]
+    clock = Mock(wraps=time)
+    clock.time.side_effect = lambda: wall_time[0]
+    monkeypatch.setattr(shell_module, "time", clock)
+    set_shell(ShellSession(cwd=str(tmp_path)))
+    replace_shell = shell_module._replace_promoted_shell
+
+    def step_clock(shell: ShellSession) -> None:
+        replace_shell(shell)
+        wall_time[0] += clock_step
+
+    monkeypatch.setattr(shell_module, "_replace_promoted_shell", step_clock)
+    (message,) = execute_shell_impl("sleep 30", logdir=None, timeout=1200)
+
+    for content in (message.content, message.terminal_display_content):
+        assert content is not None
+        assert f"about {1200 - clock_step:.1f}s left" in content
 
 
 def test_promotion_with_timeout_disabled_does_not_warn_of_a_deadline(
