@@ -12,7 +12,7 @@ import pytest
 from click.testing import CliRunner
 
 from gptme.cli.cmd_chats import chats_clean
-from gptme.logmanager import LogManager
+from gptme.logmanager import LogManager, fork
 from gptme.prompt_queue import get_prompt_queue_path, queue_prompt
 from gptme.tools.chats import find_empty_conversations
 
@@ -606,6 +606,34 @@ def test_clean_reads_the_workspace_links_once_for_all_deletions(
     assert clean("--delete")["deleted"] == 5
     # One scan to find the chats, one to find the links; not one per deleted chat.
     assert len(scans) <= 3
+
+
+def test_clean_resolves_each_workspace_link_once_for_all_deletions(
+    histories: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = tmp_path_factory.mktemp("project")
+    linked = 12
+    for i in range(linked):
+        d = make_history(histories, f"linked-{i}")
+        (d / "workspace").symlink_to(project, target_is_directory=True)
+        with (d / "conversation.jsonl").open("a") as f:
+            f.write(json.dumps({"role": "user", "content": "hi"}) + "\n")
+    for i in range(3):
+        make_history(histories, f"empty-{i}")
+    resolved: list[Path] = []
+    real = fork.resolve_path
+
+    def counting(path):
+        if Path(path).name == "workspace":
+            resolved.append(Path(path))
+        return real(path)
+
+    monkeypatch.setattr(fork, "resolve_path", counting)
+    assert clean("--delete")["deleted"] == 3
+    # Each link is resolved once while reading them; three deletions don't repeat it.
+    assert len(resolved) <= linked + 3
 
 
 def test_clean_still_keeps_the_files_of_an_old_fork_of_a_deleted_chat(

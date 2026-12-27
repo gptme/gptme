@@ -161,7 +161,8 @@ def copy_workspace_for_fork(
 
 
 # Workspace links per log folder, set while a clean-up removes many conversations.
-_links_read_once: ContextVar[dict[Path, list[Path]] | None] = ContextVar(
+# Each entry is (link, where it led), and only links that lead into the log folder.
+_links_read_once: ContextVar[dict[Path, list[tuple[Path, Path]]] | None] = ContextVar(
     "workspace_links_read_once", default=None
 )
 
@@ -170,10 +171,14 @@ _links_read_once: ContextVar[dict[Path, list[Path]] | None] = ContextVar(
 def read_workspace_links_once() -> Iterator[None]:
     """Look for forks' workspace links once, not once per deleted conversation.
 
-    Each deletion otherwise scans every conversation folder (72 ms at 3,300
-    chats). Links are re-checked when used, so a link removed meanwhile is
-    skipped; one made meanwhile is not seen. Forks made since gptme/gptme#7424
-    don't link, and this is meant for one clean-up run, not a long-lived server.
+    Each deletion otherwise lists every conversation folder and resolves every
+    link in it (331 ms per deletion at 14,000 chats). Here that is done once, and
+    only the links that lead into the log folder are kept: a link to a project
+    elsewhere can't point into a conversation being removed, and nearly all links
+    are such. A kept link is re-checked when used, so one removed or repointed
+    meanwhile is skipped; a link made meanwhile is not seen. Forks made since
+    gptme/gptme#7424 don't link, and this is meant for one clean-up run, not a
+    long-lived server.
     """
     token = _links_read_once.set({})
     try:
@@ -182,17 +187,45 @@ def read_workspace_links_once() -> Iterator[None]:
         _links_read_once.reset(token)
 
 
-def _workspace_links(logs_dir: Path) -> list[Path]:
-    cache = _links_read_once.get()
-    if cache is not None and logs_dir in cache:
-        return cache[logs_dir]
+def _resolve_link(link: Path) -> Path | None:
+    """Where ``link`` leads, or None if it loops (it leads to no files)."""
+    try:
+        return resolve_path(link)
+    except OSError as exc:
+        # Anything but a loop may hide files, so it propagates and keeps the source.
+        if exc.errno != errno.ELOOP:
+            raise
+        return None
+
+
+def _read_links(logs_dir: Path) -> list[tuple[Path, Path]]:
     # os.path.islink is False, not an error, for a folder we can't read.
-    links = [
-        link for d in logs_dir.iterdir() if os.path.islink(link := d / "workspace")
+    return [
+        (link, shared)
+        for d in logs_dir.iterdir()
+        if os.path.islink(link := d / "workspace")
+        and (shared := _resolve_link(link)) is not None
     ]
-    if cache is not None:
-        cache[logs_dir] = links
-    return links
+
+
+def _workspace_links(logs_dir: Path, root: Path) -> list[tuple[Path, Path]]:
+    """Fork workspace links and where they lead, for removing the folder ``root``."""
+    cache = _links_read_once.get()
+    logs_root = resolve_path(logs_dir)
+    if cache is None or not root.is_relative_to(logs_root):
+        return _read_links(logs_dir)
+    if logs_dir not in cache:
+        cache[logs_dir] = [
+            (link, shared)
+            for link, shared in _read_links(logs_dir)
+            if shared.is_relative_to(logs_root)
+        ]
+    # A kept link may have been removed or repointed since it was read.
+    return [
+        (link, shared)
+        for link, shared in cache[logs_dir]
+        if os.path.islink(link) and _resolve_link(link) == shared
+    ]
 
 
 def detach_linked_forks(source_logdir: Path) -> None:
@@ -203,16 +236,9 @@ def detach_linked_forks(source_logdir: Path) -> None:
     error propagates, so that the source is kept instead.
     """
     root = resolve_path(source_logdir)
-    for link in _workspace_links(source_logdir.parent):
+    for link, shared in _workspace_links(source_logdir.parent, root):
         logdir = link.parent
-        if logdir == source_logdir or not os.path.islink(link):
-            continue
-        try:
-            shared = resolve_path(link)
-        except OSError as exc:
-            # A link that loops leads to no files. Anything else may hide some.
-            if exc.errno != errno.ELOOP:
-                raise
+        if logdir == source_logdir:
             continue
         # If it links to the log folder itself, the source's records are copied too:
         # the user's files are among them, and deleting is final.
