@@ -138,6 +138,13 @@ class TestRuleBasedSelector:
         assert selector.select("use tool:shell", [item]) == [item]
         assert selector.select("use tool:browser", [item]) == []
 
+    @pytest.mark.parametrize("tools", ["Shell", ["Shell"]])
+    def test_tool_names_match_regardless_of_case(self, config, tools):
+        item = SimpleItem("item", "content", {"keywords": [], "tools": tools})
+        selector = RuleBasedSelector(config)
+
+        assert selector.select("use tool:shell", [item]) == [item]
+
     def test_malformed_tools_and_priority_are_ignored(self, config):
         item = SimpleItem(
             "item",

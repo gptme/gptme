@@ -78,7 +78,7 @@ class RuleBasedSelector(ContextSelector):
             if tools and "tool:" in query_lower:
                 for tool in tools:
                     # `tool:<name>` contains the name, so this covers both forms
-                    if isinstance(tool, str) and tool and tool in query_lower:
+                    if isinstance(tool, str) and tool and tool.lower() in query_lower:
                         score += 2.0
                         matched_by.append(f"tool:{tool}")
 

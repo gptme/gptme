@@ -428,8 +428,9 @@ def _identity_of(item: Path | _AdvertisedFile) -> tuple[Path, tuple[int, int] | 
     return item, None
 
 
-# The "<" of a closing tag, which may have whitespace before its ">".
-_WORKSPACE_FILES_CLOSER_RE = re.compile(r"<(?=/workspace-files\s*>)", re.IGNORECASE)
+# The "<" of anything that reads as a closing tag: whitespace may sit inside it
+# and the tag may be self-closing, so match on its name alone.
+_WORKSPACE_FILES_CLOSER_RE = re.compile(r"<(?=\s*/\s*workspace-files)", re.IGNORECASE)
 
 
 def _wrap_file_payload(rel: str, content: str) -> str:
