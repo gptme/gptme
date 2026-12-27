@@ -561,7 +561,7 @@ _EXACT = re.compile(r"-?\d+|true|false")
 
 
 # The `2.` or `2)` that starts an item of a numbered list is not a printed value.
-_LIST_NUMBER = re.compile(r"^[ \t]*\d+[.)](?=[ \t])", re.MULTILINE)
+_LIST_NUMBER = re.compile(r"^[ \t]*\d+[.)](?=[ \t]+\S)", re.MULTILINE)
 
 
 def _exact_in_text(value: str, evidence: str) -> bool:

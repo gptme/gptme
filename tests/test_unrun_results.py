@@ -648,9 +648,10 @@ def test_a_numbered_list_does_not_print_its_numbers():
         steps = f"54{mark} Fix the desk\n  55{mark} Run the tests"
         listing = ran("cat steps.md", steps)
         assert correction_after_step(chat(reply, real, listing)) is not None
-    # A value inside a list item was printed.
-    item = ran("cat steps.md", "1. side set to 55.")
-    assert correction_after_step(chat(reply, real, item)) is None
+    # A value inside a list item was printed, and so was one alone on its line.
+    for printed in ("1. side set to 55.", "55. ", "55) \nDone"):
+        item = ran("cat steps.md", printed)
+        assert correction_after_step(chat(reply, real, item)) is None
 
 
 def test_a_boolean_printed_by_python_is_not_an_invented_object():
