@@ -1187,10 +1187,48 @@ def _command_words(node: Node, src: bytes, hoisted: list[Node]) -> list[str]:
 _SUBSTITUTION_NODE_TYPES = frozenset({"command_substitution", "process_substitution"})
 
 
+def _is_arithmetic(span: str) -> bool:
+    """Whether bash reads a ``$((`` span as arithmetic: the inner ``(`` must close
+    right before the last ``)``. If not, it is a command substitution that starts
+    with a subshell, like ``$((cd x; make); echo done)``."""
+    if not span.startswith("$(("):
+        return False
+    inner_end = _skip_quoted("$" + span[2:], 0) + 1  # as if `(...)` were `$(...)`
+    return inner_end == len(span) - 1 and span[-1] == ")"
+
+
+# Bound the cumulative suffix sizes copied and scanned during error recovery.
+_SUBSHELL_SCAN_MAX = 1_000_000
+
+
+class _SubshellOverflow(Exception):
+    pass
+
+
+def _split_subshells(cmd: str) -> str:
+    """``cmd`` with ``( (`` for each ``((`` that bash reads as two subshells.
+
+    bash takes ``((`` as arithmetic only if it closes with ``))``; tree-sitter
+    always does, and fails on ``((cd x; make); echo done)``. Quotes are ignored:
+    a space more in quoted text does not add or hide a command.
+    """
+    out, done = [], 0
+    work = 0
+    for match in re.finditer(r"(?<!\$)\((?=\()", cmd):
+        work += len(cmd) - match.start()
+        if work > _SUBSHELL_SCAN_MAX:
+            raise _SubshellOverflow
+        nested = "$" + cmd[match.start() :]
+        if not _is_arithmetic(nested[: _skip_quoted(nested, 0)]):
+            out.append(cmd[done : match.end()])
+            done = match.end()
+    return " ".join([*out, cmd[done:]])
+
+
 def _error_substitution_body(span: str) -> str | None:
     """Script inside one ``$(...)`` or backtick span, or ``None``.
 
-    ``$((`` is arithmetic, not a command substitution. An unterminated span
+    Arithmetic is not a command substitution. An unterminated span
     still yields the remainder: tree-sitter recovery can drop the closer
     (``"$(echo $({kill,2}))"`` may leave an ERROR ``$({kill,2}``).
     """
@@ -1203,7 +1241,7 @@ def _error_substitution_body(span: str) -> str | None:
             body = span[1 : end - 1]
         else:
             body = span[1:]
-    elif span.startswith("$(") and not span.startswith("$(("):
+    elif span.startswith("$(") and not _is_arithmetic(span):
         end = _skip_quoted(span, 0)
         if end >= 3 and end <= n and span[end - 1] == ")":
             body = span[2 : end - 1]
@@ -1224,7 +1262,7 @@ def _expanding_span_inner(span: str) -> str | None:
         return span[1:-1]
     if n >= 3 and span.startswith("${") and span.endswith("}"):
         return span[2:-1]
-    if n >= 5 and span.startswith("$((") and span.endswith("))"):
+    if n >= 5 and _is_arithmetic(span):
         # Arithmetic evaluates the substitutions inside it: `$(( $(kill 2) ))`.
         return span[3:-2]
     return None
@@ -1273,6 +1311,27 @@ def _error_substitution_bodies(text: str, in_double: bool = False) -> list[str]:
     return bodies
 
 
+def _is_quoted_heredoc(body: Node) -> bool:
+    """Whether the delimiter is quoted (``<<'EOF'``), so nothing in it expands."""
+    siblings = body.parent.children if body.parent else []
+    return any(
+        c.type == "heredoc_start" and re.search(rb"[\\'\"]", c.text or b"")
+        for c in siblings
+    )
+
+
+def _without_heredoc_bodies(root: Node, src: bytes) -> bytes:
+    stack, out, end = [root], b"", 0
+    while stack:
+        node = stack.pop()
+        if node.type == "heredoc_body":
+            out += src[end : node.start_byte]
+            end = node.end_byte
+        else:
+            stack.extend(reversed(node.children))
+    return out + src[end:]
+
+
 def _find_self_kill_in(
     cmd: str,
     protected: _Protected,
@@ -1302,7 +1361,25 @@ def _find_self_kill_in(
     seen.add((cmd, depth, skip_substitutions))
 
     src = cmd.encode(errors="surrogateescape")
-    stack = [_parse_bash(src)]
+    root = _parse_bash(src)
+    split = _split_subshells(cmd) if root.has_error else cmd
+    # bash 5.2 forgets that a heredoc delimiter was quoted when it reads a `((`
+    # again as subshells.
+    quoting_lost = split != cmd
+    if quoting_lost:
+        cmd = split
+        src = cmd.encode(errors="surrogateescape")
+        root = _parse_bash(src)
+    if root.has_error:
+        # An ERROR node can end in the middle of a substitution
+        # (`x="$((true); {kill,2})"`), so the spans are read from the whole text.
+        # Not from heredoc bodies: a quote there is text (`don't`), and the walk
+        # below visits their substitutions.
+        text = _without_heredoc_bodies(root, src).decode(errors="surrogateescape")
+        for inner in _error_substitution_bodies(text):
+            if found := _find_self_kill_in(inner, protected, depth, seen=seen):
+                return found
+    stack = [root]
     # `kill 2>/dev/null PID` parses as `kill` and a redirect that holds the PID.
     # The redirect is a sibling of the command it belongs to, so key by span.
     redirected: dict[tuple[int, int, str], list[Node]] = {}
@@ -1318,8 +1395,11 @@ def _find_self_kill_in(
         hoisted = hoisted_operands(
             redirected.get((node.start_byte, node.end_byte, node.type), [])
         )
-        # A leading brace (`{kill,2}`) does not parse as a command: it is an ERROR.
-        if node.type in ("command", "ERROR"):
+        # A leading brace (`{kill,2}`) does not parse as a command: it is an ERROR,
+        # or, before a comment, a group (bash needs a blank after a group's `{`).
+        if node.type in ("command", "ERROR") or (
+            node.type == "compound_statement" and re.match(rb"\{\S", node.text or b"")
+        ):
             # Braces expand per command, before the command is read: `{kill,2}`
             # is `kill 2`. Doing it per parsed command (not over the script text)
             # keeps heredoc bodies, comments and `$(...)` bodies out of the
@@ -1333,7 +1413,11 @@ def _find_self_kill_in(
                 # text. Brace ``depth`` is unchanged: this is not an expansion
                 # level, and consuming it would miss `{kill,2}` after a deep
                 # nest of `$()`.
-                for inner in _error_substitution_bodies(text):
+                bodies = _error_substitution_bodies(text)
+                if any(c.type == "heredoc_start" for c in node.children):
+                    # The heredoc body is in this text, and a `'` in it is no quote.
+                    bodies += _error_substitution_bodies(text, in_double=True)
+                for inner in bodies:
                     if len(inner) < len(cmd) and (
                         found := _find_self_kill_in(inner, protected, depth, seen=seen)
                     ):
@@ -1391,11 +1475,20 @@ def _find_self_kill_in(
         # A well-parsed ``"..."`` / ``${...}`` can hide a brace command word
         # that tree-sitter recovered as a raw_string or a truncated ERROR
         # (``"${x:-'$({kill,2})'}"``, ``"$(echo $({kill,2}))"``). Scan the
-        # node text; children are covered by the extracted bodies.
-        if node.type in ("string", "expansion") and not skip_substitutions:
+        # node text; children are covered by the extracted bodies. A heredoc
+        # body expands like ``"..."`` unless its delimiter is quoted.
+        if (
+            node.type in ("string", "expansion", "heredoc_body")
+            and not skip_substitutions
+            and (
+                node.type != "heredoc_body"
+                or quoting_lost
+                or not _is_quoted_heredoc(node)
+            )
+        ):
             text = (node.text or b"").decode(errors="surrogateescape")
             for inner in _error_substitution_bodies(
-                text, in_double=node.type == "string"
+                text, in_double=node.type != "expansion"
             ):
                 if len(inner) < len(cmd) and (
                     found := _find_self_kill_in(inner, protected, depth, seen=seen)
@@ -1428,6 +1521,11 @@ def find_self_kill(cmd: str) -> str | None:
             if found := _find_self_kill_in(reading, protected):
                 return found
         return None
+    except _SubshellOverflow:
+        return (
+            "Not run: shell substitutions require too much parsing work to check safely. "
+            "Split the command into smaller steps. No part of it was run."
+        )
     except (_BraceOverflow, RecursionError):
         return (
             "Not run: the brace expressions, expansions or line continuations in "
