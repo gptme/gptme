@@ -2550,16 +2550,22 @@ class DialogScreen(ModalScreen[_DialogResult]):
     def _show_more(self) -> None:
         """Say on the lower edge how many lines are out of view below it."""
         for dialog in self.query("#confirm-dialog"):
+            areas = list(dialog.query(self.SCROLL_AREAS))
             lines = sum(
-                max(area.max_scroll_y - area.scroll_offset.y, 0)
-                for area in dialog.query(self.SCROLL_AREAS)
+                max(area.max_scroll_y - area.scroll_offset.y, 0) for area in areas
             )
             more = ""
-            if dialog.virtual_size.height > dialog.content_size.height:
+            if dialog.virtual_size.height > dialog.content_size.height or any(
+                area.outer_size.height and not area.scrollable_content_region.height
+                for area in areas
+            ):
                 # not even one line of the part that scrolls fits
                 more = "↓ the window is too small for the rest"
             elif lines:
-                more = f"↓ {lines} more line{'s' if lines > 1 else ''} [pgdn]"
+                more = f"↓ {lines} more line{'s' if lines > 1 else ''}"
+                # a list has keys of its own, and none while a message is written
+                if not any(isinstance(area, OptionList) for area in areas):
+                    more += " [pgdn]"
             if more != self._more:
                 self._more = more
                 dialog.border_subtitle = Text(more)

@@ -316,3 +316,21 @@ async def test_lower_edge_says_when_the_window_is_too_small(tmp_path):
         screen = ConfirmScreen(None, _command(5))
         await app.push_screen(screen)
         await _until(pilot, lambda: "window is too small" in _edge(screen))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("rows", "edge"),
+    [(24, "more lines"), (13, "the window is too small for the rest")],
+)
+async def test_lower_edge_of_a_list(tmp_path, rows, edge):
+    """It names no key that a list ignores, and no count when no option shows."""
+    app = _app(tmp_path)
+    async with app.run_test(size=(80, rows)) as pilot:
+        await pilot.pause()
+        options = [f"option {i}" for i in range(30)]
+        screen = ElicitScreen(
+            ElicitationRequest(type="choice", prompt="Which?", options=options)
+        )
+        await app.push_screen(screen)
+        await _until(pilot, lambda: _edge(screen).endswith(edge))
