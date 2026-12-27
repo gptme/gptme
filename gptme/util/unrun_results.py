@@ -547,7 +547,9 @@ def _exact_in_text(value: str, evidence: str) -> bool:
     A tool may print a value as text (``side=55``) rather than inside a JSON object,
     so an unseen number is not an invention when the output names it somewhere.
     """
-    return re.search(rf"(?<![\w.-]){re.escape(value)}(?![\w.])", evidence) is not None
+    # Case-insensitive: Python prints a JSON `true` as `True`.
+    pattern = rf"(?<![\w.-]){re.escape(value)}(?![\w.])"
+    return re.search(pattern, evidence, re.IGNORECASE) is not None
 
 
 def _unreturned_object(shown: str, evidence: str) -> dict[str, str] | None:

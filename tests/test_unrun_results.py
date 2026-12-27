@@ -400,6 +400,18 @@ def test_a_value_printed_as_text_is_not_an_invented_object():
     assert correction_after_step(chat(reply, *history)) is None
 
 
+def test_a_boolean_printed_by_python_is_not_an_invented_object():
+    # A Python tool prints `ok=True`, not JSON `true`. Only the boolean differs from
+    # the real objects, and the output names it, so no correction is due.
+    row = '{\n  "id": 7,\n  "name": "a",\n  "level": 3,\n  "ok": %s\n}'
+    reply = "The output:\n\n```json\n" + row % "true" + "\n```"
+    history = [
+        ran("python a.py", row % "false"),
+        ran("python a.py --retry", "ok=True"),
+    ]
+    assert correction_after_step(chat(reply, *history)) is None
+
+
 def test_removed_result_is_reported_twice_at_most():
     messages = chat(REMOVED_MARKER, invented_result_removed=True)
     for _ in range(2):
