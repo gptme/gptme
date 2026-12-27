@@ -209,7 +209,7 @@ class GPTMe(Agent):
             try:
                 config = ChatConfig.load_or_create(self.log_dir)
                 replace(config, run_kind="eval").save()
-            except (OSError, ValueError) as e:
+            except (OSError, ValueError, RuntimeError) as e:
                 logger.warning("Could not record %s as an eval: %s", self.log_dir, e)
         print("--- Finished generation ---\n")
 
