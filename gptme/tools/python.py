@@ -372,10 +372,15 @@ def _cell_timeout(timeout: float | None) -> Generator[Callable[[], bool], None, 
     except CellTimeout:
         pass  # landed outside the cell's code (IPython catches it inside)
     finally:
-        with lock:
-            ended.set()
-            timer.cancel()
-            clear_pending(thread_id)
+        while True:
+            try:  # an interrupt can still land here until ended is set
+                with lock:
+                    ended.set()
+                    timer.cancel()
+                    clear_pending(thread_id)
+                break
+            except CellTimeout:
+                continue
         stop_tracking(started)
 
 
@@ -1331,9 +1336,10 @@ def execute_python(
         cwd = Path.cwd()
         pre_images = _snapshot_images(cwd)
         with (
-            _cell_timeout(timeout) as timed_out,
             interruptible_sleep(),
             capture_and_display() as (stdout_capture, stderr_capture),
+            # Innermost, so that it can't interrupt the others' cleanup.
+            _cell_timeout(timeout) as timed_out,
         ):
             # Execute the code (output will be displayed in real-time)
             result = _ipython.run_cell(code, silent=False, store_history=False)

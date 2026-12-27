@@ -1,5 +1,6 @@
 import os
 import sys
+import time
 from importlib.machinery import PathFinder
 from pathlib import Path
 from typing import Literal, TypeAlias
@@ -886,6 +887,32 @@ def test_execute_python_timeout_before_result(monkeypatch):
     assert "timed out after 1s" in output
     assert "setup started" in output
     assert "42" in run("6 * 7")
+
+
+def test_execute_python_timeout_spares_output_restore(monkeypatch):
+    """The timeout covers the cell only, not putting stdout back afterwards."""
+    from contextlib import contextmanager
+
+    from gptme.tools import python as python_tool
+
+    monkeypatch.setattr(python_tool, "_IPYTHON_BACKEND", "inprocess")
+    monkeypatch.setenv("GPTME_IPYTHON_TIMEOUT", "0.5")
+    run("1")  # start IPython outside the timed part
+    real_capture = python_tool.capture_and_display
+    restored = []
+
+    @contextmanager
+    def slow_restore():
+        with real_capture() as captured:
+            yield captured
+            end = time.monotonic() + 1
+            while time.monotonic() < end:
+                time.sleep(0.01)
+            restored.append(True)
+
+    monkeypatch.setattr(python_tool, "capture_and_display", slow_restore)
+    assert "42" in run("6 * 7")
+    assert restored == [True]
 
 
 def test_execute_python_reraises_cli_termination(monkeypatch):
