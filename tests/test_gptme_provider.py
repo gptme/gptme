@@ -694,6 +694,62 @@ def test_device_flow_token_error_nondict_json(payload):
         device_flow_authenticate()
 
 
+_UNUSABLE_NUMBERS: list[object] = [
+    "900",
+    None,
+    [],
+    {},
+    float("inf"),
+    float("nan"),
+    1e20,
+]
+
+
+@pytest.mark.parametrize("expires_in", [*_UNUSABLE_NUMBERS, 60, 0, -5])
+def test_device_flow_token_200_invalid_expires_in(expires_in):
+    """An unusable expires_in from HTTP 200 /token raises RuntimeError and saves nothing."""
+    from gptme.llm.llm_gptme import device_flow_authenticate
+
+    auth_resp, _ = _mock_device_flow_responses()
+    tok_resp = MagicMock()
+    tok_resp.status_code = 200
+    tok_resp.json.return_value = {
+        "access_token": "test-token",
+        "expires_in": expires_in,
+    }
+
+    with (
+        patch("requests.post", side_effect=[auth_resp, tok_resp]),
+        patch("gptme.llm.llm_gptme.time.sleep"),
+        pytest.raises(RuntimeError, match="Invalid token response"),
+    ):
+        device_flow_authenticate()
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        (field, value)
+        for field in ("expires_in", "interval")
+        for value in _UNUSABLE_NUMBERS
+    ]
+    + [("interval", -1), ("interval", 3600), ("expires_in", 0), ("expires_in", -5)],
+)
+def test_device_flow_authorize_invalid_number(field: str, value: object):
+    """An unusable number from /authorize raises RuntimeError before any polling."""
+    from gptme.llm.llm_gptme import device_flow_authenticate
+
+    auth_resp, _ = _mock_device_flow_responses()
+    auth_resp.json.return_value[field] = value
+
+    with (
+        patch("requests.post", return_value=auth_resp),
+        patch("gptme.llm.llm_gptme.time.sleep"),
+        pytest.raises(RuntimeError, match="Invalid device authorization response"),
+    ):
+        device_flow_authenticate()
+
+
 @pytest.mark.parametrize(
     "source", ["runtime", "process", "chat", "project", "user", "base-url"]
 )
