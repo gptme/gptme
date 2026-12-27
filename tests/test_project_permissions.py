@@ -496,13 +496,15 @@ def test_git_diff_asks_for_files_and_folders_named_by_hash(repo):
     ["ruff format .", "ruff check --fix a.py", "black .", "uv run isort .", "go fmt"],
 )
 def test_asks_before_files_outside_are_rewritten_through_a_link(ws, command):
+    interpreter = ws.parent / "python3.12"
+    interpreter.write_text("")
     assert shell(ws, command) == pp.Verdict()
     (ws / "alias.py").unlink()
     assert shell(ws, command) == pp.Verdict()  # through a folder
     (ws / "link").unlink()
     # Every virtual environment has this one.
     (ws / "sub" / "bin").mkdir()
-    (ws / "sub" / "bin" / "python").symlink_to("/usr/bin/python3")
+    (ws / "sub" / "bin" / "python").symlink_to(interpreter)
     # Only there, and only the program: other links of that name still ask.
     outside = ws.parent / "python3"
     outside.mkdir()
@@ -514,6 +516,36 @@ def test_asks_before_files_outside_are_rewritten_through_a_link(ws, command):
     assert offer is not None
     pp.remember(ws, offer)
     assert shell(ws, command).reason
+    # A hard link shares its content with the file outside.
+    (ws / "sub" / "hard.py").hardlink_to(ws.parent / "outside.py")
+    assert shell(ws, command) == pp.Verdict()
+
+
+@pytest.mark.parametrize(
+    ("command", "folder", "asks"),
+    [
+        ("ruff format .", ".venv", False),
+        ("uv run black .", ".venv", False),
+        ("prettier --write .", "node_modules", False),
+        # These tools go into the folder, or the call sends them there.
+        ("prettier --write .", ".venv", True),
+        ("black .", "node_modules", True),
+        ("ruff format .venv", ".venv", True),
+        ("ruff format .venv/lib", ".venv", True),
+        ("cd .venv && ruff format .", ".venv", True),
+        ("ruff format .ve*", ".venv", True),
+        ("ruff format installed", ".venv", True),
+        ("ruff format .", "lib", True),
+    ],
+)
+def test_hard_links_of_installed_packages(ws, command, folder, asks):
+    """uv and pnpm link what they install to their cache."""
+    for link in ("alias.py", "link"):
+        (ws / link).unlink()
+    (ws / folder / "lib").mkdir(parents=True)
+    (ws / folder / "lib" / "x.py").hardlink_to(ws.parent / "outside.py")
+    (ws / "installed").symlink_to(ws / folder)
+    assert (shell(ws, command) == pp.Verdict()) is asks
 
 
 @pytest.mark.parametrize(
