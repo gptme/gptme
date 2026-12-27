@@ -83,6 +83,24 @@ async def test_end_of_a_command_can_be_reached(tmp_path, lines):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("height", "words"), [(24, 10), (24, 200), (15, 10)])
+async def test_end_of_a_command_can_be_reached_below_a_warning(tmp_path, height, words):
+    """The warning quotes a path that the model chose, however long it is."""
+    app = _app(tmp_path)
+    async with app.run_test(size=(80, height)) as pilot:
+        screen = ConfirmScreen(None, _command(12), warning="long/path " * words)
+        preview = await _open(pilot, screen, "#confirm-preview")
+        await _until(pilot, lambda: "more lines [pgdn]" in _edge(screen))
+        for _ in range(12):
+            await pilot.press("pagedown")
+        await _until(pilot, lambda: preview.scroll_offset.y == preview.max_scroll_y > 0)
+        command = preview.children[-1]
+        assert command.region.bottom <= preview.region.bottom
+        assert _is_inside(preview, screen)
+        await _until(pilot, lambda: _edge(screen) == "")
+
+
+@pytest.mark.asyncio
 async def test_preview_grows_back_with_the_terminal(tmp_path):
     app = _app(tmp_path)
     async with app.run_test(size=(80, 24)) as pilot:

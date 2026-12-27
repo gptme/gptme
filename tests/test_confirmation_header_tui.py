@@ -53,7 +53,9 @@ async def test_tui_p_remembers_only_what_is_offered(
     # A letter waits this long, in case it begins a message.
     monkeypatch.setattr(ConfirmScreen, "ANSWER_DELAY", 0.05)
     offer = pp.Offer("`pytest`", rules=(("pytest",),)) if offered else None
-    screen = ConfirmScreen(ToolUse("shell", [], "pytest"), "pytest", offer, root)
+    screen = ConfirmScreen(
+        ToolUse("shell", [], "pytest"), "pytest", offer=offer, root=root
+    )
     answers: list = []
     app: App[None] = App()
     async with app.run_test() as pilot:
