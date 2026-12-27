@@ -7,6 +7,7 @@ resolving precedence between CLI args, saved configs, env vars, and defaults.
 import errno
 import logging
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -362,6 +363,18 @@ def setup_config_from_cli(
     if context_budget is not None:
         context_budget = parse_context_budget(context_budget, "--context-budget")
 
+    # Check if we're resuming an existing conversation. Plugin factories need
+    # its environment before they compute tool availability during discovery.
+    existing_chat_config = None
+    if logdir.exists() and (logdir / "config.toml").exists():
+        existing_chat_config = ChatConfig.from_logdir(logdir)
+        # A workspace equal to the cwd is only the default, and the resume keeps
+        # the saved one (see ChatConfig.load_or_create). Load its gptme.toml.
+        if not workspace_explicit:
+            with suppress(FileNotFoundError):
+                if workspace == Path.cwd():
+                    workspace = existing_chat_config.workspace
+
     # Load base config from workspace
     set_config_from_workspace(workspace)
     config = get_config()
@@ -371,11 +384,6 @@ def setup_config_from_cli(
 
     approve_project_config(interactive, workspace=workspace)
 
-    # Check if we're resuming an existing conversation. Plugin factories need
-    # its environment before they compute tool availability during discovery.
-    existing_chat_config = None
-    if logdir.exists() and (logdir / "config.toml").exists():
-        existing_chat_config = ChatConfig.from_logdir(logdir)
     if discover_plugins:
         config.chat = existing_chat_config
 
