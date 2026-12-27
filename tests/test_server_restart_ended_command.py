@@ -270,10 +270,14 @@ def test_an_unreadable_mark_does_not_break_the_stream(client, job):
 def test_a_mark_is_gone_before_it_is_unlocked(job, monkeypatch):
     """Else another server finds an unlocked mark and reports the job as lost."""
     [mark] = shell_job_marker._markers.values()
-    close, seen = type(mark).close, []
-    monkeypatch.setattr(
-        type(mark), "close", lambda self: (seen.append(self.path.exists()), close(self))
-    )
+    close = type(mark).close
+    seen: list[bool] = []
+
+    def spy(self) -> None:
+        seen.append(self.path.exists())
+        close(self)
+
+    monkeypatch.setattr(type(mark), "close", spy)
     shell_job_marker.mark_ended(job.log_dir, job.id)
     assert seen == [os.name == "nt"]
     assert not mark.path.exists()
