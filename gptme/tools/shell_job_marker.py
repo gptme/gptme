@@ -30,6 +30,8 @@ _MAX_COMMAND = 500
 _lock = threading.Lock()
 # (logdir, job id) of the jobs that run in this process, with their locked files
 _markers: dict[tuple[Path, int], PrivateOutputFile] = {}
+# Reported lost jobs whose file could not be removed: not reported again.
+_reported: set[Path] = set()
 
 
 def mark_running(logdir: Path | None, job_id: int, command: str, branch: str) -> None:
@@ -87,11 +89,13 @@ def _discard(mark: PrivateOutputFile) -> None:
         _remove(mark.path)
 
 
-def _remove(path: Path) -> None:
+def _remove(path: Path) -> bool:
     try:
         path.unlink(missing_ok=True)
     except OSError:
         logger.warning("Could not remove %s", path, exc_info=True)
+        return False
+    return True
 
 
 def has_marks(logdir: Path) -> bool:
@@ -100,7 +104,13 @@ def has_marks(logdir: Path) -> bool:
 
 
 def _marks(logdir: Path) -> Iterator[Path]:
-    return (logdir / TOOL_OUTPUTS_DIRNAME / _OUTPUT_TYPE).glob(f"{_PREFIX}*.json")
+    directory = logdir / TOOL_OUTPUTS_DIRNAME / _OUTPUT_TYPE
+    # open_private_output_file refuses a symlinked directory; so does reading here.
+    if directory.parent.is_symlink() or directory.is_symlink():
+        return iter(())
+    return (
+        path for path in directory.glob(f"{_PREFIX}*.json") if path not in _reported
+    )
 
 
 def lost_jobs(logdir: Path) -> list[tuple[Path, dict]]:
@@ -145,5 +155,6 @@ def lost_jobs(logdir: Path) -> list[tuple[Path, dict]]:
 
 
 def forget_lost_job(path: Path) -> None:
-    """It has been reported."""
-    _remove(path)
+    """It has been reported. If its file stays, this process does not report it again."""
+    if not _remove(path):
+        _reported.add(path)

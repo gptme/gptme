@@ -324,3 +324,36 @@ def test_a_fork_does_not_lose_the_job_of_its_original(client, job):
     _new_process(job.conversation_id)
     _open(client, job.conversation_id)
     assert len(_notes(job.conversation_id)) == 1
+
+
+def test_a_mark_that_cannot_be_removed_is_reported_once(client, job, monkeypatch):
+    """Else every connection adds the same note to the transcript."""
+    [mark] = shell_job_marker._markers.values()
+    _new_process(job.conversation_id)
+
+    unlink = type(mark.path).unlink
+
+    def refuse(self, *args, **kwargs):
+        if self == mark.path:
+            raise OSError("read-only")
+        return unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(mark.path), "unlink", refuse)
+    try:
+        for _ in range(3):
+            _open(client, job.conversation_id)
+        assert len(_notes(job.conversation_id)) == 1
+    finally:
+        shell_job_marker._reported.clear()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs symlinks")
+def test_a_symlinked_mark_directory_is_not_read(job, tmp_path):
+    [mark] = shell_job_marker._markers.values()
+    _new_process(job.conversation_id)
+    elsewhere = tmp_path / "elsewhere"
+    mark.path.parent.rename(elsewhere)
+    mark.path.parent.symlink_to(elsewhere)
+    assert not shell_job_marker.has_marks(job.log_dir)
+    assert shell_job_marker.lost_jobs(job.log_dir) == []
+    assert (elsewhere / mark.path.name).exists()
