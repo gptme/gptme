@@ -66,7 +66,8 @@ Then: ``gptme 'hello' -m ollama/llama3.2:3b``
 +---------------------------+----------------------------------+------------------------------------------+
 | Error                     | Cause                            | Fix                                      |
 +===========================+==================================+==========================================+
-| Connection refused :11434 | Ollama not running               | ``ollama serve``                         |
+| Connection refused :11434 | Ollama not running, or your      | ``ollama serve``, or set                 |
+|                           | server is another one            | ``OPENAI_BASE_URL`` to its address       |
 +---------------------------+----------------------------------+------------------------------------------+
 | Unknown model X (warning) | Model not in gptme's known list  | Harmless; the model still works          |
 +---------------------------+----------------------------------+------------------------------------------+

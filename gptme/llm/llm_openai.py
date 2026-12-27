@@ -40,6 +40,7 @@ from ._degeneration import (
 )
 from .constants import (
     _MIN_RESPONSE_TOKENS,
+    OLLAMA_DEFAULT_BASE_URL,
     OPENROUTER_APP_HEADERS,
     parse_api_timeout,
 )
@@ -175,8 +176,6 @@ def _lazy_client_factory(cls_name: str):
 
 # Explicit endpoint for openai/ so the SDK never falls back to OPENAI_BASE_URL.
 OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1"
-# Where local/ models are looked for when OPENAI_BASE_URL is not set.
-OLLAMA_DEFAULT_BASE_URL = "http://127.0.0.1:11434/v1"
 
 # Dictionary to store clients for each provider (includes custom providers)
 clients: dict[Provider, OpenAI] = {}

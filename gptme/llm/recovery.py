@@ -24,6 +24,7 @@ from urllib.request import getproxies, proxy_bypass
 
 import httpx
 
+from .constants import OLLAMA_DEFAULT_BASE_URL
 from .retry_abort import backoff_wait, current_generation
 from .retry_policy import (
     _retry_after_seconds,
@@ -455,6 +456,9 @@ def is_deterministic_request_error(error: BaseException) -> bool:
                 err
             ):
                 return True
+            if cls.__name__ == "ConnectError" and _at_default_local_address(error):
+                # A missing setting, or Ollama isn't started: say so at once.
+                return True
             if cls.__name__ == "ProxyError" and str(err).startswith("407"):
                 return True
             if cls.__name__ == "LocalProtocolError" and any(
@@ -463,6 +467,27 @@ def is_deterministic_request_error(error: BaseException) -> bool:
                 return True
         err = err.__cause__ or err.__context__
     return False
+
+
+def _at_default_local_address(error: BaseException) -> bool:
+    """True if a request went to Ollama's address only because none was set."""
+    from ..config import get_config
+
+    try:
+        url = str(error.request.url)  # type: ignore[attr-defined]
+    except (AttributeError, RuntimeError):  # httpx raises when it has no request
+        return False
+    if not url.startswith(OLLAMA_DEFAULT_BASE_URL):
+        return False
+    config = get_config()
+    return not (
+        config.get_env("OPENAI_API_BASE")
+        or config.get_env("OPENAI_BASE_URL")
+        or any(
+            (p.base_url or "").startswith(OLLAMA_DEFAULT_BASE_URL)
+            for p in config.user.providers
+        )
+    )
 
 
 def _netloc(host: str, port: int | None) -> str:
@@ -541,7 +566,12 @@ def describe_connection_failure(error: BaseException) -> str | None:
         text += f" through the proxy {proxy}"
     if reason:
         text += f" ({reason})"
-    if hint := _connection_hint(reason, host, proxy):
+    if not proxy and _at_default_local_address(error):
+        text += (
+            ". Is Ollama running? For another server, set OPENAI_BASE_URL to its "
+            "address, as in http://127.0.0.1:1234/v1"
+        )
+    elif hint := _connection_hint(reason, host, proxy):
         text += f". {hint}"
     return text
 

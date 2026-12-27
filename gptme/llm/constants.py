@@ -19,6 +19,10 @@ OPENROUTER_APP_HEADERS = {
 _T = TypeVar("_T")
 
 
+# Where local/ models are looked for when OPENAI_BASE_URL is not set.
+OLLAMA_DEFAULT_BASE_URL = "http://127.0.0.1:11434/v1"
+
+
 def parse_api_timeout(raw: str | None, default: _T) -> float | _T:
     """Parse LLM_API_TIMEOUT (seconds). Empty -> *default*; must be a number > 0 (inf = no timeout, still allowed).
 
