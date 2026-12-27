@@ -266,6 +266,8 @@ def test_old_fork_keeps_its_files_when_the_source_is_deleted(client, how, subdir
     shared.mkdir(parents=True, exist_ok=True)
     (shared / "report.txt").write_text("work")
     (shared / "link").symlink_to(shared / "report.txt")
+    (shared / "nested").mkdir()
+    (shared / "nested" / "relative").symlink_to("../report.txt")
     forks = [_fork(client), _fork(client)]
     for fork in forks:
         _link_like_an_old_fork(fork, shared)
@@ -282,6 +284,7 @@ def test_old_fork_keeps_its_files_when_the_source_is_deleted(client, how, subdir
         assert ChatConfig.from_logdir(fork).workspace == own.resolve()
         assert (own / "report.txt").read_text() == "work"
         assert (own / "link").read_text() == "work"
+        assert (own / "nested" / "relative").read_text() == "work"
         assert not list(fork.glob(".workspace-*"))
 
 
@@ -317,6 +320,33 @@ def test_old_fork_with_invalid_config_keeps_its_files(client, how, config_kind):
         assert ChatConfig.from_logdir(fork).workspace == own.resolve()
     else:
         assert config_path.read_text() == config
+
+
+@pytest.mark.parametrize("how", ["server", "cli"])
+def test_old_fork_keeps_files_when_source_logdir_is_a_link(client, tmp_path, how):
+    _create(client)
+    source = get_logs_dir() / _SRC
+    workspace = source / "workspace"
+    (workspace / "report.txt").write_text("work")
+    stored = tmp_path / "stored-source"
+    source.rename(stored)
+    source.symlink_to(stored, target_is_directory=True)
+    fork = _fork(client)
+    _link_like_an_old_fork(fork, workspace)
+    # Keep the lexical alias: old forks can link through the source symlink.
+    (fork / "workspace").unlink()
+    (fork / "workspace").symlink_to(workspace, target_is_directory=True)
+
+    if how == "server":
+        assert client.delete(f"/api/v2/conversations/{_SRC}").status_code == 200
+    else:
+        assert delete_conversation(_SRC)
+
+    assert not source.exists()
+    assert (stored / "workspace" / "report.txt").read_text() == "work"
+    assert (fork / "workspace" / "report.txt").read_text() == "work"
+    assert not (fork / "workspace").is_symlink()
+    assert ChatConfig.from_logdir(fork).workspace == (fork / "workspace").resolve()
 
 
 @pytest.mark.parametrize("fails", ["copy", "save"])

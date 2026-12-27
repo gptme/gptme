@@ -1010,10 +1010,10 @@ def remove_conversation_dir(conv_dir: Path) -> None:
     storage that is not ours to delete. Older forks that link into the
     conversation's workspace get their own copy first.
     """
+    detach_linked_forks(conv_dir)
     if conv_dir.is_symlink():
         conv_dir.unlink()
     else:
-        detach_linked_forks(conv_dir)
         shutil.rmtree(conv_dir)
 
 
