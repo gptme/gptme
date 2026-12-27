@@ -1485,6 +1485,22 @@ def test_codeblock_stripper_treats_tab_indented_fence_as_content():
     assert [ref.path for ref in refs] == ["src/outer.py"]
 
 
+@pytest.mark.parametrize(
+    "fence", ["```", "~~~", "~~~~"], ids=["backtick", "tilde", "long-tilde"]
+)
+def test_include_paths_ignores_path_in_fenced_block(tmp_path, monkeypatch, fence):
+    from gptme.message import Message
+    from gptme.util.context import include_paths
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("GPTME_DISABLE_PATH_INCLUDE", raising=False)
+    (tmp_path / "notes.txt").write_text("FILE-BODY")
+
+    msg = Message("user", f"look:\n{fence}\n@notes.txt\n{fence}\n")
+
+    assert "FILE-BODY" not in include_paths(msg, tmp_path).content
+
+
 @pytest.mark.parametrize("ext", ["json", "yaml", "toml", "sql"])
 def test_application_mime_text_files_respect_budget(tmp_path, monkeypatch, ext):
     from gptme.util.context import (
