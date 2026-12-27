@@ -24,6 +24,8 @@ use tauri_plugin_shell::ShellExt;
 use tauri_plugin_updater::UpdaterExt;
 
 mod computer_permissions;
+#[cfg(target_os = "linux")]
+mod deep_link_handler;
 mod downloads;
 mod lan_access;
 use lan_access::{disable_lan_access, enable_lan_access, get_lan_access_status, LanAccess};
@@ -996,6 +998,12 @@ pub fn run() {
                     log::warn!("Failed to register deep-link schemes: {}", e);
                 } else {
                     log::info!("Deep-link scheme 'gptme://' registered");
+                }
+                // Also after an error: the plugin writes the entry before the
+                // steps that can fail.
+                #[cfg(target_os = "linux")]
+                if let Err(e) = deep_link_handler::unquote(app.handle()) {
+                    log::warn!("Failed to simplify the deep-link handler: {}", e);
                 }
             }
 
