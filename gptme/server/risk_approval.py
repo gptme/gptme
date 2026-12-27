@@ -186,12 +186,15 @@ def pending_save_diff(
 
     The diff holds lines of the file that is there now, so showing it is a read
     that nobody approved. Hence the rule for a ``read`` that needs no approval:
-    a file in the workspace that can't hold credentials.
+    a file in the workspace that can't hold credentials, and a workspace that
+    holds the home directory is no boundary at all.
     """
     if tool_use.tool != "save" or workspace is None:
         return None
     try:
         root = workspace.resolve()
+        if Path.home().resolve().is_relative_to(root):
+            return None
         path = get_path(tool_use.content, tool_use.args, tool_use.kwargs)
         resolved = _resolve_in_root(path, root, cwd)
         if resolved is None or _may_hold_credentials(resolved, root):

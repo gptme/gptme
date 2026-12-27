@@ -99,6 +99,23 @@ def test_no_diff_where_a_read_would_need_approval(tmp_path, monkeypatch):
     assert diff_in(workspace, save(config, "new\n")) is None
 
 
+def test_no_diff_when_the_workspace_holds_the_home_directory(tmp_path, monkeypatch):
+    """With workspace = ~ nothing is outside it, so no file is shown unapproved."""
+    home = tmp_path / "home"
+    home.mkdir()
+    history = home / ".bash_history"
+    history.write_text("old\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    for workspace in (home, tmp_path):
+        assert diff_in(workspace, save(history, "new\n")) is None, workspace
+    # The same file is shown from a workspace inside the home directory.
+    project = home / "project"
+    project.mkdir()
+    (project / "plain.txt").write_text("old\n")
+    assert diff_in(project, save("plain.txt", "new\n")) is not None
+
+
 @pytest.mark.timeout(30)
 def test_each_card_compares_with_the_file_as_it_is_then(client, monkeypatch, tmp_path):
     from gptme.server.session_models import SessionManager
