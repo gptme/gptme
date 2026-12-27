@@ -189,7 +189,9 @@ def test_resume_with_alias_of_saved_model_keeps_explicit_saved_format(tmp_path):
 # --- replacement system prompt on resume (end to end through the CLI) ---
 
 
-def _run_cli(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def _run_cli(
+    tmp_path: Path, *args: str, extra_env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     workspace = tmp_path / "ws"
     workspace.mkdir(exist_ok=True)
     env = {
@@ -202,6 +204,7 @@ def _run_cli(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
     }
     for k in ("MODEL", "GPTME_MODEL", "TOOL_FORMAT", "GPTME_TOOL_FORMAT"):
         env.pop(k, None)
+    env.update(extra_env or {})
     return subprocess.run(
         [
             sys.executable,
@@ -297,6 +300,34 @@ def test_cli_resume_with_unchanged_model_keeps_prompt(tmp_path):
         assert [r for r in rows if r["role"] == "system"] == [
             r for r in before if r["role"] == "system"
         ]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("var", ["MODEL", "GPTME_MODEL"])
+def test_cli_resume_keeps_saved_model_over_env_model(tmp_path, var):
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi")
+    assert first.returncode == 0, first.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+
+    second = _run_cli(tmp_path, "again", extra_env={var: "mock/static"})
+    assert second.returncode == 0, second.stderr
+    assert _saved(logdir)["model"] == "mock/echo"
+    assert _generations(_log_rows(tmp_path)) == []
+
+    # -m still switches, whatever the variable says.
+    third = _run_cli(
+        tmp_path, "-m", "mock/static", "once more", extra_env={var: "mock/echo"}
+    )
+    assert third.returncode == 0, third.stderr
+    assert _saved(logdir)["model"] == "mock/static"
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("var", ["MODEL", "GPTME_MODEL"])
+def test_cli_new_conversation_uses_env_model(tmp_path, var):
+    res = _run_cli(tmp_path, "hi", extra_env={var: "mock/echo"})
+    assert res.returncode == 0, res.stderr
+    assert _saved(tmp_path / "logs" / "resume-fmt")["model"] == "mock/echo"
 
 
 # --- replacement prompt arguments and resume-only recognition ---

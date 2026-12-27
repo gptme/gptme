@@ -734,7 +734,8 @@ The variable name is derived from the parameter name in uppercase.
 
 Common examples:
 
-- ``GPTME_MODEL`` - Set the model (equivalent to ``--model``)
+- ``GPTME_MODEL`` - Set the model. Unlike ``--model``, it doesn't replace the model
+  saved with a resumed conversation, see :ref:`how-model-selection-works`
 - ``GPTME_TOOL_FORMAT`` - Set the tool format (equivalent to ``--tool-format``), see :doc:`tool-formats`
 - ``GPTME_WORKSPACE`` - Set the workspace (equivalent to ``--workspace``)
 - ``GPTME_TOOL_ALLOWLIST`` - Set allowed tools (equivalent to ``--tools``)
