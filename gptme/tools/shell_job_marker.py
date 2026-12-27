@@ -8,6 +8,7 @@ a file that nobody locks is a job that nobody reports any more.
 
 import json
 import logging
+import os
 import threading
 from collections.abc import Iterator
 from io import FileIO
@@ -54,8 +55,7 @@ def mark_running(logdir: Path | None, job_id: int, command: str, branch: str) ->
             LogManager._platform_lock(FileIO(mark.fileno(), closefd=False))
             mark.append(data)
         except OSError:
-            mark.close()
-            _remove(mark.path)
+            _discard(mark)
             raise
     except (OSError, UnsafeOutputPathError):
         logger.warning("Could not note that job #%s is running", job_id, exc_info=True)
@@ -71,10 +71,19 @@ def mark_ended(logdir: Path | None, job_id: int) -> None:
     with _lock:
         mark = _markers.pop((logdir, job_id), None)
     if mark is not None:
-        try:
-            mark.close()  # Windows does not remove an open file
-        except OSError:  # the final fsync; the descriptor is closed regardless
-            logger.warning("Could not sync %s", mark.path, exc_info=True)
+        _discard(mark)
+
+
+def _discard(mark: PrivateOutputFile) -> None:
+    # Gone before it is unlocked, or another server takes the job for lost.
+    # Windows does not remove an open file, so there it has to go after.
+    if os.name != "nt":
+        _remove(mark.path)
+    try:
+        mark.close()
+    except OSError:  # the final fsync; the descriptor is closed regardless
+        logger.warning("Could not sync %s", mark.path, exc_info=True)
+    if os.name == "nt":
         _remove(mark.path)
 
 
@@ -109,9 +118,13 @@ def lost_jobs(logdir: Path) -> list[tuple[Path, dict]]:
                 except OSError:
                     continue  # its server, this one or another, still runs
                 LogManager._platform_unlock(file)
-                job = json.loads(file.read())
+                data = file.read()
+            if not path.exists():
+                continue  # reported while we opened it
+            job = json.loads(data)
             if job["conversation"] != logdir.name:
-                continue  # copied by /fork; the job belongs to the original
+                _remove(path)  # copied by /fork; the job belongs to the original
+                continue
             jobs.append(
                 (
                     path,
@@ -122,8 +135,12 @@ def lost_jobs(logdir: Path) -> list[tuple[Path, dict]]:
                     },
                 )
             )
-        except (OSError, ValueError, KeyError, TypeError):
-            logger.warning("Ignoring unreadable %s", path, exc_info=True)
+        except OSError:
+            logger.warning("Could not read %s", path, exc_info=True)
+        except (ValueError, KeyError, TypeError):
+            # Its server ended while writing it. Nobody can complete it now.
+            logger.warning("Removing unreadable %s", path, exc_info=True)
+            _remove(path)
     return sorted(jobs, key=lambda item: item[1]["id"])
 
 

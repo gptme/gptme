@@ -2160,11 +2160,14 @@ def reset_background_jobs(
                 _conversation_spool_seeded.discard(conversation_id)
         for condition in conditions:
             condition.notify_all()
+        # When the process ends, the marks stay: the next one reports the jobs.
+        if not all_conversations:
+            # Under the lock: a new job may get the same ID right after.
+            for jobs in groups:
+                for job in jobs.values():
+                    mark_ended(job.log_dir, job.id)
     for jobs in groups:
         for job in jobs.values():
-            # The process ends: keep the marks, so the next one reports the jobs.
-            if not all_conversations:
-                mark_ended(job.log_dir, job.id)
             if job.is_running():
                 job.kill()
 

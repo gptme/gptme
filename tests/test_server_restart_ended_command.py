@@ -5,6 +5,7 @@ conversation ended on a command that seemed to run forever.
 """
 
 import json
+import os
 import subprocess
 import sys
 import uuid
@@ -263,6 +264,19 @@ def test_an_unreadable_mark_does_not_break_the_stream(client, job):
     mark.path.with_name("running-job-2.json").write_text(good)
     _open(client, job.conversation_id)
     assert len(_notes(job.conversation_id)) == 1  # the readable one
+    assert not shell_job_marker.has_marks(job.log_dir)
+
+
+def test_a_mark_is_gone_before_it_is_unlocked(job, monkeypatch):
+    """Else another server finds an unlocked mark and reports the job as lost."""
+    [mark] = shell_job_marker._markers.values()
+    close, seen = type(mark).close, []
+    monkeypatch.setattr(
+        type(mark), "close", lambda self: (seen.append(self.path.exists()), close(self))
+    )
+    shell_job_marker.mark_ended(job.log_dir, job.id)
+    assert seen == [os.name == "nt"]
+    assert not mark.path.exists()
 
 
 def test_the_job_of_another_running_server_is_not_lost(client, job):
@@ -301,6 +315,7 @@ def test_a_fork_does_not_lose_the_job_of_its_original(client, job):
     assert list(LogManager.load(fork, lock=False).logdir.rglob("running-job-*.json"))
     _open(client, fork)
     assert _notes(fork) == []
+    assert not shell_job_marker.has_marks(LogManager.load(fork, lock=False).logdir)
 
     _new_process(job.conversation_id)
     _open(client, job.conversation_id)
