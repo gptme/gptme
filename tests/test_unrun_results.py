@@ -440,6 +440,31 @@ def test_a_picture_correction_does_not_use_up_the_claim_checks(text_only, tmp_pa
     assert again is not None and "notes.txt" in again.content
 
 
+def test_a_picture_name_inside_a_longer_name_is_not_that_picture(text_only, tmp_path):
+    (tmp_path / "data.png").write_bytes(b"x")
+    messages = [
+        Message("user", "Look at a.png"),
+        seen_picture("a.png"),
+        Message("assistant", "I can't see it."),
+        Message("user", "plot the results to data.png"),
+        Message("assistant", "Saved the plot to `data.png`."),
+    ]
+    assert correction_after_step(messages, tmp_path) is None
+
+
+def test_a_claim_correction_does_not_use_up_the_picture_check(text_only, tmp_path):
+    messages = about_the_picture("Saved the notes to `notes.txt`.")
+    note = correction_after_step(messages, tmp_path)
+    assert note is not None and "notes.txt" in note.content
+    (tmp_path / "table.csv").write_text("a,b\n")
+    messages += [
+        note,
+        Message("assistant", "Done: I wrote `table.csv` from the picture."),
+    ]
+    again = correction_after_step(messages, tmp_path)
+    assert again is not None and "never saw `scan.png`" in again.content
+
+
 def test_a_file_claim_unrelated_to_the_picture_is_left_alone(text_only, tmp_path):
     (tmp_path / "foo.py").write_text("x")
     messages = [Message("user", "Fix foo.py"), seen_picture("error.png")]
