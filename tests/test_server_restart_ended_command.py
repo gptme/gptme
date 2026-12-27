@@ -375,8 +375,41 @@ def test_a_finished_job_whose_mark_cannot_be_removed_is_not_lost(
     try:
         shell_job_marker.mark_ended(job.log_dir, job.id)
         assert mark.path.exists()
+        # A real restart loses what this process remembers; the file must say it.
+        shell_job_marker._reported.clear()
         _new_process(job.conversation_id)
         _open(client, job.conversation_id)
         assert _notes(job.conversation_id) == []
     finally:
         shell_job_marker._reported.clear()
+
+
+def test_a_late_end_of_an_old_job_does_not_take_the_new_jobs_mark(job):
+    """A job ID is reused once its conversation is reset."""
+    old = job
+    shell_background.reset_background_jobs(job.conversation_id, all_conversations=False)
+    new = shell_background.start_background_job("sleep 601")
+    assert new.id == old.id
+    [mark] = shell_job_marker._markers.values()
+
+    shell_job_marker.mark_ended(old.log_dir, old.id, owner=old)
+
+    assert mark.path.exists()
+    assert list(shell_job_marker._markers.values()) == [mark]
+
+
+def test_a_job_reset_while_its_mark_is_written_leaves_no_mark(job, monkeypatch):
+    """Else its file outlives the session and a restart reports a cancelled job."""
+    mark_running = shell_background.mark_running
+
+    def reset_first(*args, **kwargs):
+        shell_background.reset_background_jobs(
+            job.conversation_id, all_conversations=False
+        )
+        mark_running(*args, **kwargs)
+
+    monkeypatch.setattr(shell_background, "mark_running", reset_first)
+    shell_background.start_background_job("sleep 602")
+
+    assert shell_job_marker._markers == {}
+    assert not shell_job_marker.has_marks(job.log_dir)

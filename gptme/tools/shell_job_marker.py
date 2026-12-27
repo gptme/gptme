@@ -30,11 +30,20 @@ _MAX_COMMAND = 500
 _lock = threading.Lock()
 # (logdir, job id) of the jobs that run in this process, with their locked files
 _markers: dict[tuple[Path, int], PrivateOutputFile] = {}
+# Who started each of them. A job ID is reused once its conversation is reset, so
+# a late ``mark_ended`` for the old job must not take the new job's file.
+_owners: dict[tuple[Path, int], object] = {}
 # Reported lost jobs whose file could not be removed: not reported again.
 _reported: set[Path] = set()
 
 
-def mark_running(logdir: Path | None, job_id: int, command: str, branch: str) -> None:
+def mark_running(
+    logdir: Path | None,
+    job_id: int,
+    command: str,
+    branch: str,
+    owner: object = None,
+) -> None:
     """Note on disk that this job runs. Best effort: the job matters more."""
     if logdir is None:
         return
@@ -64,19 +73,33 @@ def mark_running(logdir: Path | None, job_id: int, command: str, branch: str) ->
         return
     with _lock:
         _markers[logdir, job_id] = mark
+        _owners[logdir, job_id] = owner
 
 
-def mark_ended(logdir: Path | None, job_id: int) -> None:
-    """The conversation has the job's result, or no longer waits for it."""
+def mark_ended(logdir: Path | None, job_id: int, owner: object = None) -> None:
+    """The conversation has the job's result, or no longer waits for it.
+
+    With ``owner``, only the file that this job left is taken.
+    """
     if logdir is None:
         return
+    key = (logdir, job_id)
     with _lock:
-        mark = _markers.pop((logdir, job_id), None)
+        if owner is not None and _owners.get(key) is not owner:
+            return
+        mark = _markers.pop(key, None)
+        _owners.pop(key, None)
     if mark is not None:
         _discard(mark)
 
 
 def _discard(mark: PrivateOutputFile) -> None:
+    # Emptied first: a file that cannot be removed then reads as one that nobody can
+    # complete, which no server reports, whichever process reads it later.
+    try:
+        mark.replace(b"")
+    except OSError:
+        logger.warning("Could not empty %s", mark.path, exc_info=True)
     # Gone before it is unlocked, or another server takes the job for lost.
     # Windows does not remove an open file, so there it has to go after.
     removed = os.name == "nt" or _remove(mark.path)
