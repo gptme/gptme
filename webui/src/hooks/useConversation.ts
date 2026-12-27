@@ -983,6 +983,7 @@ export function useConversation(conversationId: string, serverId?: string) {
                     attempt: state.attempt,
                     maxAttempts: state.maxAttempts,
                     retryInMs: state.retryInMs,
+                    error: state.message,
                   });
                   break;
                 case 'disconnected':
