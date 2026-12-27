@@ -73,6 +73,7 @@ from ..cli.fatal_error import ReportLogsDirError
 from ..dirs import get_logs_dir
 from ..init import init, init_logging
 from ..telemetry import init_telemetry, shutdown_telemetry
+from ..util.ca_bundle import use_certifi_without_system_store
 from ..util.env_file import load_user_dotenv
 from ..util.install import get_extras_install_command
 from .constants import _pick_fallback_model
@@ -362,6 +363,19 @@ def main():
     ),
 )
 @click.option(
+    "--default-workspace",
+    default=None,
+    envvar="GPTME_SERVER_DEFAULT_WORKSPACE",
+    type=click.Path(exists=True, file_okay=False, resolve_path=True),
+    help=(
+        "Default workspace for new conversations that don't specify one, e.g. "
+        "an agent's repository on a deployment that serves that agent. Without "
+        "it, new conversations get an isolated per-conversation workspace "
+        "(@log). An explicit client workspace, including '@log', still wins. "
+        "Can also be set via the GPTME_SERVER_DEFAULT_WORKSPACE environment variable."
+    ),
+)
+@click.option(
     "--voice",
     is_flag=True,
     default=False,
@@ -384,6 +398,7 @@ def serve(
     exit_on_parent_death: bool,
     watch_pid: int | None,
     default_profile: str | None,
+    default_workspace: str | None,
     voice: bool,
 ):  # pragma: no cover
     """Starts a server and web UI for gptme."""
@@ -409,6 +424,11 @@ def serve(
     # Without a logs directory no conversation can be saved: refuse to start
     # rather than fail every request. After .env, which may set its location.
     get_logs_dir()
+
+    # After .env (a private CA set there must win) and logging (so the choice is
+    # logged), before init() builds any provider client: httpx2 reads
+    # SSL_CERT_FILE when it builds a TLS context (gptme/gptme#7198).
+    use_certifi_without_system_store()
 
     # A model pinned by the operator (--model, MODEL/GPTME_MODEL in the
     # environment, .env or config, [models].default) is a deliberate provider
@@ -516,6 +536,7 @@ def serve(
         host=host,
         webui_dir=webui_dir,
         default_profile=default_profile,
+        default_workspace=default_workspace,
         tool_allowlist=_parse_tools_allowlist(tools),
         allowed_hosts=[h.strip() for h in allowed_hosts.split(",") if h.strip()]
         if allowed_hosts

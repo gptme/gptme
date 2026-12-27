@@ -1179,6 +1179,85 @@ def test_claude_haiku_5_5_has_first_class_metadata():
 
 
 @pytest.mark.parametrize(
+    ("name", "context", "price_input"),
+    [
+        ("gpt-5.4-pro", 1_050_000, 30),
+        ("gpt-5.4-mini", 400_000, 0.75),
+        ("gpt-5.4-nano", 400_000, 0.2),
+        ("gpt-5.4", 1_050_000, 2.5),
+        ("gpt-5.2", 400_000, 1.75),
+        ("gpt-5.2-pro", 400_000, 21),
+        ("gpt-5.2-2025-12-11", 400_000, 1.75),
+        ("gpt-5.1", 400_000, 1.25),
+        ("gpt-5.3-codex", 400_000, 1.75),
+    ],
+)
+def test_openai_models_that_still_work_have_their_own_limits(
+    name, context, price_input
+):
+    """They would borrow from a neighbour, 1M tokens from GPT-5.5 for example."""
+    model = get_model(f"openai/{name}")
+    assert (model.context, model.price_input) == (context, price_input)
+    assert model.pricing_type == "per_token"
+    assert model.supports_responses_api
+    # The ChatGPT list's own retirements don't count for the API.
+    assert model.deprecated == (name == "gpt-5.4-nano")
+
+
+@pytest.mark.parametrize("prefix", ["openai", "requesty/openai"])
+def test_model_without_an_api_price_does_not_count_as_free(prefix):
+    """Codex Spark is in our ChatGPT list only, where nothing is paid per token."""
+    model = get_model(f"{prefix}/gpt-5.3-codex-spark")
+    assert model.price_input > 0
+    assert model.price_output > 0
+
+
+@pytest.mark.parametrize("name", ["gpt-5.4", "gpt-5.2", "gpt-5.1", "gpt-5.3-codex"])
+def test_bare_name_stays_with_the_chatgpt_login(name):
+    """Moving it to the API would bill people per token who pay a flat rate."""
+    assert get_model(name).provider == "openai-subscription"
+
+
+@pytest.mark.parametrize(
+    "name", ["gpt-5", "gpt-5-nano", "o1", "o3", "o3-mini", "o4-mini"]
+)
+def test_openai_models_that_are_switched_off_are_deprecated(name):
+    assert get_model(f"openai/{name}").deprecated
+
+
+@pytest.mark.parametrize(
+    ("name", "vendor_model"),
+    [
+        ("anthropic/claude-sonnet-4-5", "anthropic/claude-sonnet-4-5"),
+        ("openai/gpt-6-luna", "openai/gpt-6-luna"),
+        ("openai/gpt-4o-2024-11-20", "openai/gpt-4o"),
+        # only in our ChatGPT list: not the limits and price of GPT-5.4 Pro
+        ("openai/gpt-5.2", "openai/gpt-5.2"),
+        ("openai/gpt-5.3-codex", "openai/gpt-5.3-codex"),
+        ("google/gemini-4-hydrogen", "gemini/gemini-4-hydrogen"),
+        ("xai/grok-4.6", "xai/grok-4.6"),
+        # not in the vendor's list: its closest model, not Requesty's Haiku
+        ("anthropic/claude-sonnet-5-1", "anthropic/claude-sonnet-5-1"),
+        ("anthropic/claude-opus-5-2", "anthropic/claude-opus-5-2"),
+    ],
+)
+def test_requesty_model_takes_limits_and_price_from_its_vendor(name, vendor_model):
+    """Not from the one other model we happen to list for Requesty."""
+    model, vendor = get_model(f"requesty/{name}"), get_model(vendor_model)
+    assert model.full == f"requesty/{name}"
+    assert model.context == vendor.context
+    assert model.price_input == vendor.price_input
+    assert model.default_tool_format == "tool"
+
+
+@pytest.mark.parametrize("name", ["some-vendor/some-model", "google/gemma-4-31b-it"])
+def test_requesty_model_without_a_vendor_list_gets_the_generic_fallback(name):
+    model = get_model(f"requesty/{name}")
+    assert model.context == 128_000
+    assert model.price_input == 0
+
+
+@pytest.mark.parametrize(
     "name",
     [
         "gemini-1.5-flash-latest",

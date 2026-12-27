@@ -1,3 +1,4 @@
+import errno
 import json
 import logging
 import os
@@ -136,12 +137,15 @@ def create_logs_dir(path: Path, *, exist_ok: bool = True) -> None:
         if not exist_ok and isinstance(e, FileExistsError):
             raise
         # ``e.filename`` is the parent that failed, often far above ``path``.
+        where = f" ({e.filename})" if e.filename else ""
         message = (
             f"Cannot create the conversation logs directory {path}: "
-            f"{e.strerror} ({e.filename})."
+            f"{e.strerror}{where}."
         )
+        if e.errno == errno.ENOSPC:
+            message += " Free some disk space and try again."
         # A file at ``path`` itself is the thing to fix, not the location.
-        if not isinstance(e, FileExistsError):
+        elif not isinstance(e, FileExistsError):
             # The other two have no effect while GPTME_LOGS_HOME is set.
             names = "GPTME_LOGS_HOME"
             if not _get_env_path(names):

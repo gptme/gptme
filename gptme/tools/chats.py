@@ -366,7 +366,7 @@ def _search_codex_session(path: Path, query: str) -> list[dict]:
     query_lower = query.lower()
     results: list[dict] = []
     try:
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        for line in path.read_text(encoding="utf-8", errors="replace").split("\n"):
             line = line.strip()
             if not line:
                 continue

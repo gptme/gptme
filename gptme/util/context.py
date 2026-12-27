@@ -757,6 +757,38 @@ def enrich_messages_with_context(
     return msgs
 
 
+_WRITTEN_FILE_SUFFIXES = frozenset(
+    ".csv .htm .html .ini .ipynb .json .log .md .py .rst .sh .sql .toml .ts "
+    ".tsx .txt .xml .yaml .yml .doc .xls .ppt .rtf .heic .bmp .svg .tif .tiff".split()
+)
+
+
+def _names_a_file(name: str) -> bool:
+    """True for ``invioce.pdf`` and ``*.png``, not for a handle or ``@app.route``."""
+    from .documents import is_document  # fmt: skip
+
+    path = Path(name)
+    suffix = path.suffix.lower()
+    return (
+        suffix in _WRITTEN_FILE_SUFFIXES
+        or suffix[1:] in IMAGE_EXTS
+        or is_document(path)
+    )
+
+
+def _warn_about_missing_files(names: list[str]) -> None:
+    """Name the ``@`` references that match no file.
+
+    Without a word the user believes that the model has the file.
+    """
+    hint = ""
+    if any(c in name for name in names for c in "*?"):
+        hint = " (wildcards don't work after @: name each file)"
+    logger.warning(
+        "Not attached, no such file: %s%s", ", ".join(f"@{n}" for n in names), hint
+    )
+
+
 def _prompt_file_path(prompt: str) -> Path:
     """Anchor a prompt path without replacing a symlink's file-type suffix."""
     path = Path(prompt).expanduser()
@@ -847,7 +879,10 @@ def _include_paths(
         "yes",
         "on",
     )
-    discovered = _iter_discovered_paths(msg.content, auto_include=auto_include)
+    missing: list[str] = []
+    discovered = _iter_discovered_paths(
+        msg.content, auto_include=auto_include, missing=missing
+    )
     potential_paths = [ref.path for ref in discovered]
     explicit_paths = {ref.path for ref in discovered if ref.explicit}
 
@@ -886,6 +921,17 @@ def _include_paths(
     files = []
     total_content_size = 0
     skipped_paths: list[str] = []
+    skipped_documents: list[str] = []
+
+    def skip(word: str) -> None:
+        from .documents import is_document  # fmt: skip
+
+        skipped_paths.append(word)
+        try:
+            if (f := _prompt_file_path(word)).is_file() and is_document(f):
+                skipped_documents.append(word)
+        except OSError:
+            pass
 
     # Process file paths
     for word in file_paths:
@@ -894,7 +940,7 @@ def _include_paths(
         if not use_fresh_context():
             if total_content_size >= INCLUDE_PATHS_MAX_CONTENT:
                 # Budget exhausted: skip entirely (text and binary alike)
-                skipped_paths.append(word)
+                skip(word)
                 continue
             try:
                 f = _prompt_file_path(word)
@@ -945,7 +991,7 @@ def _include_paths(
             if over_budget:
                 mime, _ = mimetypes.guess_type(str(f))
                 if not mime or mime.startswith("text/"):
-                    skipped_paths.append(word)
+                    skip(word)
                     continue  # text file: skip binary handling too
                 # Binary/image file: fall through so it still gets attached via msg.files
                 # (binary attachments are not counted against the text budget)
@@ -954,7 +1000,7 @@ def _include_paths(
             ):
                 content_size = len(contents)
                 if total_content_size + content_size > INCLUDE_PATHS_MAX_CONTENT:
-                    skipped_paths.append(word)
+                    skip(word)
                     continue  # text file: skip binary handling
                 total_content_size += content_size
                 append_msg += "\n\n" + contents
@@ -998,11 +1044,23 @@ def _include_paths(
                 total_content_size += content_size
                 append_msg += "\n\n" + contents
 
+    if missing:
+        _warn_about_missing_files(list(dict.fromkeys(missing)))
+
     if skipped_paths:
         logger.warning(
             f"include_paths: per-message content budget reached "
             f"({total_content_size}/{INCLUDE_PATHS_MAX_CONTENT} chars used); "
             f"skipped {len(skipped_paths)} path(s) to stay within limit: {skipped_paths}"
+        )
+
+    if skipped_documents:
+        # A document the model never saw must not be answered from the others:
+        # "how much do I pay in total?" over a partial set of invoices.
+        append_msg += (
+            "\n\nNot included, because this message is over its size limit: "
+            + ", ".join(skipped_documents)
+            + ". Say that these were left out instead of answering as if you had read them."
         )
 
     if files:
@@ -1142,9 +1200,12 @@ def _strip_trailing_prose_punctuation(word: str) -> str:
 
 
 def _iter_discovered_paths(
-    content: str, *, auto_include: bool = True
+    content: str, *, auto_include: bool = True, missing: list[str] | None = None
 ) -> list[_DiscoveredPath]:
-    """Discover local/URL references and whether each was an explicit ``@path``."""
+    """Discover local/URL references and whether each was an explicit ``@path``.
+
+    ``missing`` collects the ``@name.ext`` references that match nothing.
+    """
     # Remove code blocks to avoid matching paths inside them. The fence length
     # varies (md_codeblock grows it past any backtick run in the content), so
     # match the closing fence by backreference instead of a fixed length.
@@ -1274,12 +1335,30 @@ def _iter_discovered_paths(
         seen_paths[path] = len(refs)
         refs.append(_DiscoveredPath(path, explicit))
 
+    def _note_missing(word: str) -> None:
+        name = word.removeprefix("@")
+        if missing is None or name == word or "://" in name:
+            return
+        # Quoted code such as `@fixture in conftest.py` is not one file name
+        if any(c.isspace() for c in name) or not _names_a_file(name):
+            return
+        try:
+            _prompt_file_path(name).stat()
+        except OSError as e:
+            # EINVAL: Windows allows no file name with "*" or "?" in it.
+            # Anything else may well exist and is only unreadable from here.
+            if e.errno in (errno.ENOENT, errno.ENOTDIR, errno.EINVAL):
+                missing.append(name)
+        except (RuntimeError, ValueError):
+            pass
+
     # First find backtick-wrapped content
     for match in re.finditer(r"`([^`]+)`", content_no_xml):
         word = match.group(1).strip()
         # Backticks already mark where the reference ends; only trim the
         # sentence punctuation that was always trimmed here.
         word = _strip_trailing_punctuation(word)
+        _note_missing(word)
         if is_path_like(word):
             _add_path(word)
         elif not auto_include:
@@ -1304,6 +1383,7 @@ def _iter_discovered_paths(
         if not word:
             continue
 
+        _note_missing(word)
         if is_path_like(word):
             _add_path(word)
 

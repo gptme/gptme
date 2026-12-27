@@ -3166,6 +3166,42 @@ EXISTING = "1"
     assert config.chat.env["PRUNE_TOOL_OUTPUT"] == "1"
 
 
+@pytest.mark.parametrize(
+    ("env_var", "env_val", "flag", "expected"),
+    [
+        ("PRUNE_TOOL_OUTPUT", "1", False, False),
+        ("PRUNE_TOOL_OUTPUT", "0", True, True),
+        ("GPTME_PRUNE_TOOL_OUTPUT", "1", False, False),
+        ("GPTME_PRUNE_TOOL_OUTPUT", "0", True, True),
+    ],
+)
+def test_setup_config_from_cli_prune_tool_output_overrides_env(
+    tmp_path, monkeypatch, env_var, env_val, flag, expected
+):
+    monkeypatch.delenv("PRUNE_TOOL_OUTPUT", raising=False)
+    monkeypatch.delenv("GPTME_PRUNE_TOOL_OUTPUT", raising=False)
+    monkeypatch.setenv(env_var, env_val)
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    logdir = tmp_path / "logs"
+    logdir.mkdir()
+
+    config = setup_config_from_cli(
+        workspace=workspace,
+        logdir=logdir,
+        model=None,
+        tool_allowlist=None,
+        tool_format=None,
+        prune_tool_output=flag,
+        stream=True,
+        interactive=False,
+        agent_path=None,
+    )
+
+    assert config.get_env_bool("PRUNE_TOOL_OUTPUT") is expected
+
+
 def test_tool_exclusion_config(tmp_path):
     """Test that '-' prefixed tool_allowlist excludes tools from defaults."""
     from gptme.config import setup_config_from_cli

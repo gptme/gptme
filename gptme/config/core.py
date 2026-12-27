@@ -29,7 +29,12 @@ from .project import (
     _get_project_config_cached,
     get_project_config,
 )
-from .user import load_user_config
+from .user import (
+    USER_CONFIG_SOURCE_LOCAL,
+    get_default_model_source,
+    load_user_config,
+    set_config_value,
+)
 
 if TYPE_CHECKING:
     from ..commands.resume_prompt import ResumePromptArgs
@@ -411,3 +416,14 @@ def resolve_model_source(
     if env_model:
         return env_model, "MODEL"
     return None
+
+
+def save_default_model(model: str, reload: bool = True) -> None:
+    """Make ``model`` the user's default, so that the next start uses it.
+
+    Writes ``[models].default``, which outranks ``[env].MODEL``, and writes it to
+    ``config.local.toml`` when that file sets the default: it overrides
+    ``config.toml``, so a write there would change nothing.
+    """
+    local = get_default_model_source() == USER_CONFIG_SOURCE_LOCAL
+    set_config_value("models.default", model, reload=reload, local=local)

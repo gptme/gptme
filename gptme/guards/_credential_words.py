@@ -76,8 +76,14 @@ def _words(node: "Node") -> list[str]:
     return _split_words(node) or []
 
 
-def _split_words(node: "Node") -> list[str] | None:
-    """`_words`, but None when the text will not split (`$'a\\'b'`)."""
+def _split_words(node: "Node", *, decode_ansi_c: bool = False) -> list[str] | None:
+    """`_words`, but None when the text will not split (`$'a\\'b'`).
+
+    The default path tries shlex (with `double_quote_edits`) first and decodes
+    `$'...'` only as a fallback. Pass `decode_ansi_c=True` before a `_SHELLS`
+    check so a NUL from `\\0`/`\\x00`/`\\c@` cannot hide a shell name: shlex
+    keeps `$` + `'bash\\c@tail'` as one word unless we spell the ANSI-C out.
+    """
     # Slice from the name first: a redirect can precede it (`<<<env bash`).
     name = node.child_by_field_name("name")
     start = name.start_byte if name is not None else node.start_byte
@@ -100,7 +106,7 @@ def _split_words(node: "Node") -> list[str] | None:
 
     base = [(s, e, b"") for s, e in removed] + double_quote_edits(node, removed, start)
     words = split(base)
-    if words is not None:
+    if words is not None and not decode_ansi_c:
         return words
     # shlex does not know `$'...'`, where `\\'` is a quote character rather
     # than a terminator. Spell each one out as the plain word bash makes of it.
@@ -108,7 +114,8 @@ def _split_words(node: "Node") -> list[str] | None:
         ansi_edits = ansi_c_edits(node, removed, start)
     except _UnsplittableWord:
         return None
-    return split(base + ansi_edits)
+    decoded = split(base + ansi_edits)
+    return decoded if decoded is not None else words
 
 
 # Inside double quotes bash drops a backslash before `$`, a backtick, `"`, `\`
@@ -196,7 +203,12 @@ def _decode_ansi_c(body: str) -> str:
             if hex_:
                 return chr(int(hex_, 16))
             if u4 or u8:
-                return chr(int(u4 or u8, 16))
+                point = int(u4 or u8, 16)
+                # Lone surrogates are not UTF-8; `chr(0xD800).encode()` raises.
+                # Leave the escape unchanged so data args like `$'\uD800'` split.
+                if 0xD800 <= point <= 0xDFFF:
+                    return m.group(0)
+                return chr(point)
             return chr(int(octal, 8) & 0xFF)
         except (ValueError, OverflowError):
             return m.group(0)

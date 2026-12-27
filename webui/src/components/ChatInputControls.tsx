@@ -101,7 +101,10 @@ export const OptionsButton: FC<{ isDisabled: boolean; children: ReactNode }> = (
         <span className="hidden sm:inline">Options</span>
       </Button>
     </PopoverTrigger>
-    <PopoverContent className="w-80" align="start">
+    <PopoverContent
+      className="max-h-[var(--radix-popover-content-available-height)] w-80 overflow-y-auto"
+      align="start"
+    >
       {children}
     </PopoverContent>
   </Popover>

@@ -146,6 +146,18 @@ function isRequestError(message: Message): boolean {
 }
 
 /**
+ * The server ended while this command ran (`_interrupted_text` in the server's
+ * session_step.py). Folded away as a step, it looks like the work just stopped.
+ */
+function isEndedCommand(message: Message | undefined): boolean {
+  return (
+    message?.role === 'system' &&
+    message.call_id != null &&
+    message.content.startsWith('Tool call interrupted before it returned a result: the process')
+  );
+}
+
+/**
  * Build a per-index lookup of step roles from a flat message array.
  *
  * Groups intermediate messages in each turn (between user messages),
@@ -206,6 +218,10 @@ export function buildStepRoles(
       lastReply >= 0 &&
       visibleIndices.slice(lastReply + 1).some((idx) => messages[idx].metadata?.tool_call != null);
     while (marked && isRequestError(messages[visibleIndices[visibleIndices.length - 1]])) {
+      visibleIndices.pop();
+    }
+    // So is a command that a restart ended.
+    while (isEndedCommand(messages[visibleIndices[visibleIndices.length - 1]])) {
       visibleIndices.pop();
     }
 

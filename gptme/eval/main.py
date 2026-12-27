@@ -737,10 +737,9 @@ def main(
     if config.get_env("OPENAI_API_KEY"):
         default_models.extend(
             [
-                "openai/gpt-4o@tool",
-                "openai/gpt-4o@markdown",
-                "openai/gpt-4o@xml",
-                "openai/gpt-4o-mini@tool",
+                "openai/gpt-6-luna@tool",
+                "openai/gpt-6-luna@markdown",
+                "openai/gpt-6-luna@xml",
             ]
         )
     if config.get_env("ANTHROPIC_API_KEY"):

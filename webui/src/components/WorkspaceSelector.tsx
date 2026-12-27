@@ -11,6 +11,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Separator } from '@/components/ui/separator';
+import { useServerDefaultWorkspaceLabel } from '@/hooks/useServerDefaultWorkspace';
 import { formatPath } from '@/utils/workspaceUtils';
 import type { WorkspaceProject } from '@/utils/workspaceUtils';
 import { isImeKey } from '@/utils/ime';
@@ -159,3 +160,8 @@ export const WorkspaceSelector: FC<Props> = ({
     </div>
   );
 };
+
+/** WorkspaceSelector whose unset choice names the server's --default-workspace, if any. */
+export const ServerDefaultWorkspaceSelector: FC<Omit<Props, 'defaultWorkspaceLabel'>> = (props) => (
+  <WorkspaceSelector {...props} defaultWorkspaceLabel={useServerDefaultWorkspaceLabel()} />
+);
