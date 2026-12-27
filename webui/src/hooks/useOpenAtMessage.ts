@@ -48,6 +48,10 @@ export function useOpenAtMessage({
   // later still opens. `toldRef` keeps the notice to one per click.
   const pendingRef = useRef<OpenAt | null>(null);
   const toldRef = useRef<string | null>(null);
+  // A page this hook asked for that has not settled. A rerun while it is on its
+  // way (a message streaming in) must not spend another retry: `loadOlder`
+  // returns at once when a page is already loading, and that is not an attempt.
+  const inFlightRef = useRef(false);
   // The browser keeps the state through a reload and Back: once used, it goes.
   const forget = () => {
     const { pathname, search, hash, state } = location;
@@ -90,6 +94,7 @@ export function useOpenAtMessage({
     if (isOlder || request.messageIndex >= end) {
       const key = `${request.id}:${isOlder ? logOffset : `to ${end}`}`;
       if (loadsRef.current.key !== key) loadsRef.current = { key, count: 0 };
+      if (inFlightRef.current) return;
       if (loadsRef.current.count++ >= MAX_LOADS) {
         // Out of reach after the retries: the message was edited away, or the
         // page did not come. Say so instead of leaving the click silent.
@@ -102,10 +107,14 @@ export function useOpenAtMessage({
         return;
       }
       const { loadOlder, loadNewer } = callbacksRef.current;
+      inFlightRef.current = true;
       // Runs again when the page moved the window, or when it did not come.
       void (isOlder ? loadOlder(Math.max(0, request.messageIndex - CONTEXT_MESSAGES)) : loadNewer())
         .catch((error) => console.warn('[useOpenAtMessage] Failed to load messages:', error))
-        .finally(() => setLoadsEnded((n) => n + 1));
+        .finally(() => {
+          inFlightRef.current = false;
+          setLoadsEnded((n) => n + 1);
+        });
       return;
     }
     openedRef.current = request.id;
@@ -127,6 +136,7 @@ export function useOpenAtMessage({
       openedRef.current = null;
       pendingRef.current = null;
       toldRef.current = null;
+      inFlightRef.current = false;
     },
     [conversationId]
   );

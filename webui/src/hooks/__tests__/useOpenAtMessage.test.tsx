@@ -137,6 +137,27 @@ describe('useOpenAtMessage', () => {
     expect(toast.error).toHaveBeenCalledTimes(1);
   });
 
+  it('does not spend a retry while the page it asked for is on its way', async () => {
+    let finish: () => void = () => {};
+    loadNewer.mockImplementationOnce(() => new Promise<void>((resolve) => (finish = resolve)));
+    const { rerender } = renderHook((props) => useOpenAtMessage(props), {
+      initialProps: { ...base, messageCount: 2 },
+    });
+    await frames();
+    expect(loadNewer).toHaveBeenCalledTimes(1);
+    // A message streams in while that page is in flight: no second request, and
+    // above all no "no longer in this conversation" for a page still coming.
+    rerender({ ...base, messageCount: 3 });
+    await frames();
+    expect(loadNewer).toHaveBeenCalledTimes(1);
+    expect(toast.error).not.toHaveBeenCalled();
+    await act(async () => {
+      finish();
+    });
+    await frames();
+    expect(open).toHaveBeenCalledWith(openAt);
+  });
+
   it('asks once more when fetching newer messages fails', async () => {
     jest.spyOn(console, 'warn').mockImplementation(() => {});
     loadNewer.mockRejectedValueOnce(new Error('offline'));
