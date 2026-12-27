@@ -691,9 +691,10 @@ def _substitution_read_secret(
 # sits behind a `key=` and/or a `@`/`<` that makes the program read the file.
 _FILE_MARKERS = "@<"
 _FILE_KEYS = frozenset({"if", "of"})  # dd's file operands
-# `name@file` as curl's `--data-urlencode` reads it. The file must be path-shaped
-# or a dotfile, so `user@host` and `a@b.com` are not read as files.
-_NAMED_FILE = re.compile(r"[\w.-]+@((?:[/~.$][^@]*))", re.ASCII)
+# `name@file` as curl's `--data-urlencode` reads it, with any name (`q[]@.env`)
+# except one with a space, which is prose far more often. The file must be
+# path-shaped or a dotfile, so `user@host` and `a@b.com` are not read as files.
+_NAMED_FILE = re.compile(r"[^\s=@]+@([/~.$][^@]*)")
 
 
 def _decorated_files(word: str) -> Iterator[str]:
@@ -781,7 +782,11 @@ def _attached_short_values(word: str) -> Iterator[str]:
         if not _OPTION_LETTER.match(letter):
             break
         # `curl -d@file` is an exempt letter, but `@` and `<` mark a file read.
-        if letter in _SHORT_NON_PATH_OPTIONS and word[i] not in _FILE_MARKERS:
+        # Behind an `-e` they belong to a script (`sed -es@/root/@x@`).
+        if word[i] in _FILE_MARKERS:
+            if "e" in word[1:i]:
+                continue
+        elif letter in _SHORT_NON_PATH_OPTIONS:
             continue
         # `/`, `~` and `$` start a path anywhere. A `.` is also a file
         # extension, so it only counts after a short cluster (`-0rta.env`),
