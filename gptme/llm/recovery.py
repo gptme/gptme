@@ -442,37 +442,23 @@ _TRANSPORT_MODULE_ROOTS = frozenset({"httpx", "httpx2", "h11"})
 # say "llama runner", newer ones "llama-server"; "signal: killed" is Linux ending the
 # process that took the last of the memory.
 _OUT_OF_MEMORY_RE = re.compile(
-    r"llama[ -](?:runner|server) process has terminated:.*"
-    r"(?:signal: killed|out of (?:device )?memory|(?:not enough|insufficient) memory"
-    r"|(?:unable|failed) to allocate|allocation failed|malloc failed"
-    r"|failed to reserve graph)"
+    r"llama[ -](?:runner|server) (?:process |reported ).*"
+    r"(?:signal: killed|out[ -]?of[ -]?(?:device[ -]?)?memory"
+    r"|(?:not enough|insufficient) memory|(?:unable|failed) to allocate"
+    r"|allocation failed|malloc failed|failed to reserve graph)"
     r"|model requires more system memory",
     re.IGNORECASE | re.DOTALL,
-)
-_OUT_OF_MEMORY_ADVICE = (
-    "Most likely there is not enough memory for this model. Use a smaller one or "
-    "close other programs. A smaller context window saves memory too, but gptme's "
-    "own instructions need about 11000 tokens of it"
 )
 
 
 def is_out_of_memory_error(error: BaseException) -> bool:
     """True if the user's own model server could not fit the model into memory."""
-    if getattr(error, "status_code", None) != 500:
-        return False
-    text = _reason_in_body(getattr(error, "body", None)) or str(error)
-    return bool(_OUT_OF_MEMORY_RE.search(text))
-
-
-def explain_out_of_memory(error: BaseException) -> None:
-    """Add what helps to the error's text, which every front end shows."""
-    text = str(error)
-    if not is_out_of_memory_error(error) or _OUT_OF_MEMORY_ADVICE in text:
-        return
-    text = f"{text}. {_OUT_OF_MEMORY_ADVICE}"
-    error.args = (text, *error.args[1:])
-    if hasattr(error, "message"):
-        error.message = text
+    return getattr(error, "status_code", None) == 500 and bool(
+        # The text can be just the code, the reason in the body is cut when long.
+        _OUT_OF_MEMORY_RE.search(
+            f"{error} {_reason_in_body(getattr(error, 'body', None))}"
+        )
+    )
 
 
 def is_deterministic_request_error(error: BaseException) -> bool:
