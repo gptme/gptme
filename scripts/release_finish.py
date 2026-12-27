@@ -101,7 +101,13 @@ def run_gh(*args: str, check: bool = True) -> str:
 
 def read_release(tag: str, gh: Callable[..., str]) -> dict:
     return json.loads(
-        gh("release", "view", tag, "--json", "assets,isPrerelease,isDraft,createdAt")
+        gh(
+            "release",
+            "view",
+            tag,
+            "--json",
+            "assets,isPrerelease,isDraft,createdAt,publishedAt",
+        )
     )
 
 
@@ -120,7 +126,7 @@ def read_manifest(tag: str, gh: Callable[..., str]) -> dict | None:
 class Snapshot(NamedTuple):
     rel: dict
     miss: dict[str, list[str]]
-    age: float  # hours since the release was created
+    age: float  # hours since the release was published
     # latest.json exists and names at least one desktop system: the updater can
     # read it. Without that, making the release latest breaks every updater.
     updater_ok: bool
@@ -132,7 +138,11 @@ def snapshot(tag: str, gh: Callable[..., str]) -> Snapshot:
     names = {a["name"] for a in rel["assets"]}
     manifest = read_manifest(tag, gh) if MANIFEST in names else None
     miss = missing_files(names, manifest)
-    created = datetime.fromisoformat(rel["createdAt"].replace("Z", "+00:00"))
+    # createdAt is the date of the tagged commit, not of the release: tagging an
+    # old commit would start the age at hours and give up at once. publishedAt
+    # is empty for a draft; createdAt is the best that is left there.
+    stamp = rel.get("publishedAt") or rel["createdAt"]
+    created = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
     age = (datetime.now(timezone.utc) - created).total_seconds() / 3600
     platforms = (manifest or {}).get("platforms") or {}
     updater_ok = any(p in platforms for p in MANIFEST_PLATFORMS.values())
