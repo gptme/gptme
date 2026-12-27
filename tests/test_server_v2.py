@@ -3933,6 +3933,8 @@ def _normalize_config_for_comparison(config_dict: dict) -> dict:
     if "chat" in result:
         result["chat"] = dict(result["chat"])
         result["chat"].pop("approval_policy", None)
+        # run_kind is what this suite declares for its conversations
+        result["chat"].pop("run_kind", None)
     return result
 
 
@@ -3988,6 +3990,7 @@ def test_v2_chat_config_saved_on_conversation_create(client: FlaskClient):
     assert config_path.is_file()
 
     config = ChatConfig.from_logdir(logfile.parent)
+    assert config.run_kind == "test"  # from GPTME_RUN_KIND
     print("old config", input_config.to_dict())
     print("-" * 80)
     print("new config", config.to_dict())

@@ -15,7 +15,7 @@ from unittest.mock import patch
 import pytest
 from click.testing import CliRunner
 
-from gptme.config import get_config
+from gptme.config import ChatConfig, get_config
 from gptme.eval import execute, tests
 from gptme.eval.agents import Agent, GPTMe
 from gptme.eval.cost import CostSummary
@@ -582,10 +582,13 @@ def test_eval_agent_attaches_fixture_files(monkeypatch, tmp_path):
         lambda *args, **kwargs: [Message("system", "base prompt")],
     )
 
-    def fake_chat(messages, *args, **kwargs):
+    def fake_chat(messages, *args, logdir, **kwargs):
         captured_messages.extend(messages)
+        assert os.environ["GPTME_RUN_KIND"] == "eval"
+        assert not (logdir / "config.toml").exists()  # a new conversation
 
     monkeypatch.setattr("gptme.eval.agents.gptme_chat", fake_chat)
+    monkeypatch.setenv("GPTME_RUN_KIND", "test")
 
     agent = GPTMe(model="test-model", tool_format="markdown")
     agent.act({"stats.py": "x = 1\n", "test_stats.py": "assert True\n"}, "fix bug")
@@ -598,6 +601,31 @@ def test_eval_agent_attaches_fixture_files(monkeypatch, tmp_path):
     assert {p.name for p in fixture_paths} == {"stats.py", "test_stats.py"}
     assert all(p.parent == agent.workspace_dir for p in fixture_paths)
     assert all(p.exists() for p in fixture_paths)
+    # and the log says that it was an eval
+    assert ChatConfig.from_logdir(agent.log_dir).run_kind == "eval"
+    assert os.environ["GPTME_RUN_KIND"] == "test"
+
+
+def test_eval_agent_finishes_when_the_label_cannot_be_saved(
+    monkeypatch, tmp_path, caplog
+):
+    monkeypatch.setattr("gptme.eval.agents.get_logs_dir", lambda: tmp_path)
+    monkeypatch.setattr("gptme.eval.agents.get_prompt", lambda *args, **kwargs: [])
+    monkeypatch.delenv("GPTME_RUN_KIND")
+
+    def fake_chat(*args, logdir, **kwargs):
+        logdir.mkdir(parents=True, exist_ok=True)
+        (logdir / "config.toml").write_text("not toml [")
+        raise SystemExit(1)
+
+    monkeypatch.setattr("gptme.eval.agents.gptme_chat", fake_chat)
+
+    agent = GPTMe(model="test-model", tool_format="markdown")
+    files = agent.act({"a.py": "x = 1\n"}, "fix bug")
+
+    assert "a.py" in files
+    assert "as an eval" in caplog.text
+    assert "GPTME_RUN_KIND" not in os.environ
 
 
 def _detect_model():
