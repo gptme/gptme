@@ -83,18 +83,16 @@ def _mcp_params_to_elicitation_request(
     return ElicitationRequest(type="form", prompt=prompt, fields=fields)
 
 
-def _enter_sends_form(fields: list[FormField]) -> bool:
-    """Whether Enter through every field sends a form that the user filled nothing in.
+def _form_needs_consent(fields: list[FormField]) -> bool:
+    """Whether Enter could send something the user did not choose.
 
-    A required field without a default needs an answer; one that defaults to no
-    sends that no. Any other default is the server's choice, not the user's.
+    That is so when no field needs an answer, or when any field starts with a
+    value from the server, whatever is typed into the others. A yes/no field
+    that starts at no is safe: Enter sends that no.
     """
-    return not any(
-        field.required
-        and (
-            not str(field.default or "").strip()
-            or (field.type, field.default) == ("boolean", "False")
-        )
+    return not any(field.required for field in fields) or any(
+        str(field.default or "").strip()
+        and (field.type, field.default) != ("boolean", "False")
         for field in fields
     )
 

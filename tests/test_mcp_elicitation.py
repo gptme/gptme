@@ -27,6 +27,14 @@ _REQUIRED_DEFAULT_YES = {
     "properties": {"ok": {"type": "boolean", "default": True}},
     "required": ["ok"],
 }
+# A field that must be typed does not make the default next to it an answer.
+_TYPED_AND_DEFAULT_YES = {
+    "properties": {
+        "why": {"type": "string"},
+        "ok": {"type": "boolean", "default": True},
+    },
+    "required": ["why", "ok"],
+}
 
 
 @pytest.mark.skipif(
@@ -264,6 +272,8 @@ class TestMCPElicitationBridge:
             # The server chose yes as the default: Enter does not send that either.
             (_REQUIRED_DEFAULT_YES, "\r\r", "decline", None),
             (_REQUIRED_DEFAULT_YES, "\ry", "accept", {"ok": True}),
+            (_TYPED_AND_DEFAULT_YES, "\r\r", "decline", None),
+            (_TYPED_AND_DEFAULT_YES, "\ry", "accept", {"why": "x", "ok": True}),
         ],
     )
     def test_terminal_answers(self, monkeypatch, schema, keys, action, content):
@@ -276,6 +286,7 @@ class TestMCPElicitationBridge:
         from gptme.tools.mcp_adapter import _create_elicitation_handler
 
         monkeypatch.setattr(elicitation, "elicit", elicitation.cli_elicit)
+        monkeypatch.setattr("builtins.input", lambda _: "x")  # text fields
         params = SimpleNamespace(message="Approve?", requestedSchema=schema)
         with (
             create_pipe_input() as keyboard,

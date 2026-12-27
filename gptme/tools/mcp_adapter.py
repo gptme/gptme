@@ -26,7 +26,7 @@ from ..util import serialized
 from ..util.ask_execute import execute_with_confirmation
 from ._mcp_elicitation import (
     _elicitation_response_to_mcp_result,
-    _enter_sends_form,
+    _form_needs_consent,
     _mcp_params_to_elicitation_request,
 )
 from ._mcp_project_scope import (
@@ -1811,11 +1811,11 @@ def _create_elicitation_handler(server_name: str):
             response = elicit(request)
             if (
                 request.fields
-                and _enter_sends_form(request.fields)
+                and _form_needs_consent(request.fields)
                 and response.value is not None
                 and not response.cancelled
             ):
-                # Enter through every field is no consent, so ask for it.
+                # Enter on a server's default is no consent, so ask for it.
                 consent = elicit(
                     ElicitationRequest(
                         type="confirmation",
