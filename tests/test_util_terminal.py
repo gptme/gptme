@@ -284,6 +284,7 @@ def test_collapse_progress_keeps_a_message_between_repaints():
         "a,b\r" + "".join(f"{i},{i}%\r" for i in range(10)),  # percent column
         "".join(f"12:00:{i:02} 12:01:{i:02}\r" for i in range(10)),  # two stamps
         "".join(f"[12:00:{i:02}, 7] ok\r" for i in range(10)),  # stamped rows
+        "".join(f"[12:00:{i:02}, 200 GET /health]\r" for i in range(10)),
         "".join(f"{i} bytes copied\r" for i in range(10)),
         "\rone\rtwo\rthree\rfour\rfive\n",  # leading CR
         "a\r\r \r\r\rb",  # empty and blank rows
@@ -307,6 +308,7 @@ def test_collapse_progress_leaves_other_carriage_returns(text):
         "#####            {i}.0%",  # curl -#
         "{i}it [00:0{i}, 326.80it/s]",  # tqdm without a total
         "Loading: {i} files [1:02:0{i},  1.50s/ files]",
+        "{i}.1MB [00:0{i}, 4.00MB/s, loss=0.{i}]",
         "    167,510,01{i}  55%   39.09MB/s    0:00:0{i}  ",  # rsync
         "54215783219{i} bytes (542 GB, 505 GiB) copied, {i} s, 136 GB/s",  # dd
         "frame= 338{i} fps=338 q=-0.0 size=N/A time=00:01:52.8{i} bitrate=N/A speed= 113x    ",
