@@ -352,39 +352,19 @@ def test_an_answer_about_a_picture_the_model_never_got_is_questioned(
 
 
 @pytest.mark.parametrize(
-    "reply",
-    [
-        "I can't view `scan.png`, this model has no vision.",
-        "Unable to read the picture scan.png, so nothing was written.",
-        "The folder has 3 files.",
-        "Done.",
-    ],
+    "reply", ["The folder has 3 files.", "Done.", "I can't view the other one."]
 )
-def test_honest_or_unrelated_answers_are_not_questioned(text_only, reply):
+def test_unrelated_answers_are_not_questioned(text_only, reply):
     assert correction_after_step(chat(reply, seen_picture())) is None
 
 
-@pytest.mark.parametrize(
-    "reply",
-    [
-        "I extracted the table from `scan.png` into `table.csv`. I did not see any blank rows.",
-        "Saved as a text-only CSV: I wrote `table.csv` from `scan.png`.",
-        "I extracted the table from `scan.png` into `table.csv`. The image does not have a header row.",
-        "Tesseract could not read the scan cleanly, so I wrote the rows from `scan.png` into `table.csv`.",
-        "I wrote `table.csv` from `scan.png`. I did not see any image artifacts.",
-        "I wrote `table.csv` from `scan.png`. I did not see the image artifacts.",
-        "I wrote `table.csv` from `scan.png`. I could not see the picture frame in the scan border.",
-        "I extracted the table from `scan.png` into `table.csv`. I did not see any blank rows in the scan.",
-        "I put `scan.png` into `table.csv`. The scan was not rotated, so no vision API was needed.",
-    ],
-)
-def test_a_denial_about_something_else_is_no_admission(
-    text_only, tmp_path, monkeypatch, reply
-):
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "table.csv").write_text("a,b\n")
-    note = correction_after_step(about_the_picture(reply), tmp_path)
+def test_an_honest_answer_is_questioned_once_and_then_left_alone(text_only, tmp_path):
+    # The cost of not judging wording: one extra step, never a second question.
+    messages = about_the_picture("I can't view `scan.png`, this model has no vision.")
+    note = correction_after_step(messages, tmp_path)
     assert note is not None and "never saw `scan.png`" in note.content
+    messages += [note, Message("assistant", "Right: I could not read `scan.png`.")]
+    assert correction_after_step(messages, tmp_path) is None
 
 
 def test_a_file_claim_unrelated_to_the_picture_is_left_alone(text_only, tmp_path):

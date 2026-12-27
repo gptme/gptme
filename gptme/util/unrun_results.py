@@ -536,38 +536,6 @@ def _shown_output_problem(answer: str, evidence: str) -> str | None:
 
 
 _PICTURE = re.compile(r"\.(?:png|jpe?g|gif|webp)$", re.IGNORECASE)
-# "I can't view the image", "unable to read `scan.png`": a first-person inability whose
-# object is the picture itself. "I did not see blank rows in the scan" is a description.
-_UNABLE = (
-    r"(?:\b(?:I|we)\s+(?:\w+\s+){0,2}?(?:can(?:no|['\u2019])t|cannot|(?:could|did) ?(?:not|n['\u2019]t))"
-    r"|\b(?:unable|not able) to|\bno way to)"
-    r"\s+(?:(?:see|view|read|open|look at|access|process|ocr)|extract\s+(?:\w+\s+){0,3}from)\s+"
-    r"(?:(?:the|this|that|your|its)\s+)?"
-    r"(?:(?:contents?|text|data|table|details?)\s+of\s+(?:the|this|that|your)\s+)?"
-    r"[`'\"]?"
-)
-_PICTURE_WORD = (
-    r"(?:pictures?|images?|scans?|screenshots?|photos?|png|jpe?g|gif|webp)\b"
-)
-_PHRASE_END = (
-    r"[`'\"]?(?=\s*(?:[.,;:!?)\]]|$)"
-    r"|\s+(?:because|so|but|and|or|since|as|here|directly|attached|file|yet|again|now)\b)"
-)
-_TEXT_ONLY_MODEL = re.compile(
-    r"\btext-only (?:model|llm)\b|\b(?:has|have|with) no vision\b", re.IGNORECASE
-)
-
-
-def _owns_up(answer: str, names: list[str]) -> bool:
-    """Whether the answer says it could not see the picture."""
-    if _TEXT_ONLY_MODEL.search(answer):
-        return True
-    # The picture word must end its noun phrase: "the image artifacts" is a
-    # description of what was in the picture, "the image." is the picture itself.
-    word = _PICTURE_WORD + _PHRASE_END
-    named = "|".join(re.escape(name) for name in names)
-    obj = f"{word}|(?:{_PICTURE_WORD}\\s+)?[`'\"]?(?:{named})"
-    return re.search(_UNABLE + f"(?:{obj})", answer, re.IGNORECASE) is not None
 
 
 def _unseen_picture_problem(
@@ -578,7 +546,9 @@ def _unseen_picture_problem(
     A model without vision gets only a notice in place of the picture, and some
     then write what the picture "shows" (gptme/gptme#6520). Text read by a tool
     such as OCR is fine, but the check cannot tell where the text came from, so
-    it asks once, and an answer that owns up to not seeing the picture passes.
+    it asks once. Telling an honest answer from an invented one by its wording was
+    a regex that every review round found a hole in, so an honest answer pays one
+    extra step instead.
     """
     from ..llm.models import get_default_model
 
@@ -591,7 +561,7 @@ def _unseen_picture_problem(
             name = Path(str(file)).name
             if _PICTURE.search(name) and name not in names:
                 names.append(name)
-    if not names or _owns_up(answer, names):
+    if not names:
         return None
     named = [name for name in names if name in answer]
     asked = [name for name in names if name in messages[0].content] if messages else []
