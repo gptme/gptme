@@ -882,6 +882,8 @@ Scaffolding project in ./fancy-project...
 >
 > The command is still running. Its exit code and output will be reported automatically when it finishes. It is stopped when this gptme session ends.
 >
+> The current command has about 1079.9s left before its hard timeout (GPTME_SHELL_TIMEOUT=1200s per command). For longer work, use `background: true` when starting the shell call (no shell timeout); this job's timeout is unchanged.
+>
 > Control it with the `jobs` tool (typed calls, not shell commands):
 > - `job_output(1)` - show recent output (`job_output(1, new=True)` for output since the last check)
 > - `job_wait(1, timeout="10m")` - block until it finishes, then show its output
@@ -1060,7 +1062,10 @@ The Python process’s directory can differ between CLI and workspace/server
 sessions, so specify the directory inside every explicit background call.</p></li>
 <li><p><strong>Automatic foreground promotion</strong> leaves the already-running command in its
 existing shell when it exceeds the soft timeout. It does not relaunch that
-command using the explicit-background inheritance rules.</p></li>
+command using the explicit-background inheritance rules. It keeps the hard
+timeout (<code class="docutils literal notranslate"><span class="pre">GPTME_SHELL_TIMEOUT</span></code>, 1200 seconds per command by default); the
+promotion message reports the current command’s remaining time. For longer
+work, use <code class="docutils literal notranslate"><span class="pre">background:</span> <span class="pre">true</span></code> from the start, which has no shell timeout.</p></li>
 <li><p><strong>Bash job control</strong> (<code class="docutils literal notranslate"><span class="pre">command</span> <span class="pre">&amp;</span></code>) launches from the current shell and inherits
 its state at launch. It is not the structured <code class="docutils literal notranslate"><span class="pre">background</span></code> parameter.
 When a server tool worker ends with Bash jobs still running, their shell is
