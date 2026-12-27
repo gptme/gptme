@@ -19,12 +19,19 @@ from __future__ import annotations
 import contextvars
 import os
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Container, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from . import _credential_output, denylist, gh, secret_path, tmux
+from . import (
+    _credential_output,
+    denylist,
+    gh,
+    secret_path,
+    tmux,
+    verify_pipe,
+)
 
 __all__ = ["ALLOW", "Decision", "Rule", "check", "register_rule"]
 
@@ -99,9 +106,17 @@ def _gh_rule(command: str, cwd: Path, env: Mapping[str, str]) -> Decision | None
     return Decision("deny", reason, "gh-body-quoting") if reason else None
 
 
+def _verify_pipe_rule(
+    command: str, cwd: Path, env: Mapping[str, str]
+) -> Decision | None:
+    reason = verify_pipe.evaluate(command)
+    return Decision("deny", reason, verify_pipe.RULE) if reason else None
+
+
 register_rule("shell-denylist", _denylist_rule)
 register_rule("credential-output", _credential_output_rule)
 register_rule("secret-path", _secret_path_rule)
+register_rule("verify-pipe", _verify_pipe_rule)
 register_rule("tmux-server", _tmux_rule)
 register_rule("gh-quoting", _gh_rule)
 
@@ -138,12 +153,16 @@ def check(
     cwd: Path | None = None,
     env: Mapping[str, str] | None = None,
     workspace: Path | None = None,
+    skip: Container[str] = (),
 ) -> Decision:
     """Judge *command* as run from *cwd* with environment *env*.
 
     *workspace* is the session's fixed workspace when it differs from *cwd*
     (a persistent shell that has ``cd``-ed): the secret-path rule exempts it,
     not *cwd*, from broad system prefixes. It defaults to *cwd*.
+
+    *skip* names registered rules to leave out, for a caller that has already
+    dealt with what they object to.
 
     The first ``deny`` wins; otherwise the first ``ask``; otherwise ``allow``.
     A rule that raises, or returns anything but ``None`` or a ``Decision``,
@@ -160,14 +179,18 @@ def check(
             cwd = Path(os.sep)
     ws_token = _workspace.set(workspace)
     try:
-        return _run_rules(command, cwd, environ)
+        return _run_rules(command, cwd, environ, skip)
     finally:
         _workspace.reset(ws_token)
 
 
-def _run_rules(command: str, cwd: Path, environ: Mapping[str, str]) -> Decision:
+def _run_rules(
+    command: str, cwd: Path, environ: Mapping[str, str], skip: Container[str] = ()
+) -> Decision:
     result = ALLOW
     for name, rule in list(_rules.items()):
+        if name in skip:
+            continue
         try:
             decision = rule(command, cwd, environ)
         except Exception:

@@ -1,0 +1,54 @@
+import { useMemo } from 'react';
+import { use$ } from '@legendapp/state/react';
+import { useQuery } from '@tanstack/react-query';
+import { useApi } from '@/contexts/ApiContext';
+import { useServerDefaultWorkspace } from '@/hooks/useServerDefaultWorkspace';
+import { conversationsCredentialsScope } from '@/hooks/useConversationsInfiniteQuery';
+import { useWorkspaces } from '@/hooks/useWorkspaces';
+import type { WorkspaceProject } from '@/utils/workspaceUtils';
+
+/** The workspaces to offer, with the folder the server was started in on top. */
+export function withServerDirectory(
+  workspaces: WorkspaceProject[],
+  path: string | null | undefined
+): WorkspaceProject[] {
+  if (!path) return workspaces;
+  const known = workspaces.find((ws) => ws.path === path);
+  const serverDirectory = known ?? {
+    path,
+    name: path.split(/[\\/]/).pop() || path,
+    conversationCount: 0,
+    lastUsed: new Date(0).toISOString(),
+  };
+  return [serverDirectory, ...workspaces.filter((ws) => ws.path !== path)];
+}
+
+/**
+ * Workspaces a new chat can start in. `serverDirectory` is the folder
+ * gptme-server was started in; undefined while unknown and on older servers.
+ * `serverDefault` is its --default-workspace: where a chat without a choice runs.
+ */
+export function useNewChatWorkspaces(isNewChat: boolean) {
+  const { workspaces, addCustomWorkspace } = useWorkspaces(false);
+  const { api, isConnected$, connectionConfig } = useApi();
+  const isConnected = use$(isConnected$);
+  const { data: path } = useQuery({
+    queryKey: [
+      'server-directory',
+      connectionConfig.baseUrl,
+      conversationsCredentialsScope(connectionConfig),
+    ],
+    queryFn: () => api.getServerDirectory(),
+    enabled: isNewChat && isConnected,
+    staleTime: 60 * 1000,
+    retry: false, // older servers answer 404
+  });
+  const serverDefault = useServerDefaultWorkspace();
+  const offered = useMemo(() => withServerDirectory(workspaces, path), [workspaces, path]);
+  return {
+    workspaces: offered,
+    serverDirectory: path ? offered[0] : undefined,
+    serverDefault,
+    addCustomWorkspace,
+  };
+}

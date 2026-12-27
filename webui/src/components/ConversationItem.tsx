@@ -25,14 +25,15 @@ import {
   ContextMenuTrigger,
 } from '@/components/ui/context-menu';
 import { getRelativeTimeString } from '@/utils/time';
-import { computeConversationCost, formatCost, formatTokens } from '@/utils/conversationCost';
+import { computeStoredConversationCost, formatCost, formatTokens } from '@/utils/conversationCost';
 import { displayNameFromId } from '@/utils/conversationId';
 import { demoConversations } from '@/democonversations';
 import type { ConversationSummary } from '@/types/conversation';
 import { type FC, memo } from 'react';
-import { Computed } from '@legendapp/state/react';
+import { Computed, use$ } from '@legendapp/state/react';
 import { type Observable } from '@legendapp/state';
 import { conversations$ } from '@/stores/conversations';
+import { isImeKey } from '@/utils/ime';
 
 /** strip leading YYYY-MM-DD from name if present */
 export function stripDate(name: string): string {
@@ -65,6 +66,18 @@ export function storeEntryOwnedByRow(conv: Pick<ConversationSummary, 'id' | 'ser
 export function getConversationName(conv: ConversationSummary): string {
   const storeConv = storeEntryOwnedByRow(conv) ? conversations$.get(conv.id)?.peek() : undefined;
   return storeConv?.data?.name || conv.name || stripDate(displayNameFromId(conv.id));
+}
+
+/** getConversationName that re-renders when the loaded name changes, e.g. when the server names a new chat. */
+export function useConversationName(conv: ConversationSummary | undefined): string | undefined {
+  return use$(() => {
+    if (!conv) return undefined;
+    // getConversationName only peeks, so subscribe to what it reads.
+    const entry = conversations$.get(conv.id);
+    entry?.serverId?.get();
+    entry?.data?.name?.get();
+    return getConversationName(conv);
+  });
 }
 
 export function highlightText(text: string, query: string): React.ReactNode {
@@ -167,10 +180,12 @@ const ConversationItemInner: FC<ConversationItemProps> = ({
               {isRenaming ? (
                 <input
                   data-testid="conversation-rename-input"
+                  dir="auto"
                   className="mb-1 w-full rounded border border-input bg-background px-1 text-sm outline-none focus:ring-1 focus:ring-ring"
                   value={renameValue}
                   onChange={(e) => setRenameValue(e.target.value)}
                   onKeyDown={(e) => {
+                    if (isImeKey(e)) return;
                     if (e.key === 'Enter') {
                       e.preventDefault();
                       onRenameSubmit(conv.id, conv.serverId, e.currentTarget.value);
@@ -186,13 +201,8 @@ const ConversationItemInner: FC<ConversationItemProps> = ({
                 <div className="mb-1 flex items-center gap-2">
                   <div
                     data-testid="conversation-title"
-                    className="min-w-0 flex-1 whitespace-nowrap text-[13px] font-medium leading-snug"
-                    style={{
-                      maskImage:
-                        'linear-gradient(to right, black 0%, black calc(100% - 2rem), transparent 100%)',
-                      WebkitMaskImage:
-                        'linear-gradient(to right, black 0%, black calc(100% - 2rem), transparent 100%)',
-                    }}
+                    dir="auto"
+                    className="title-fade min-w-0 flex-1 whitespace-nowrap text-[13px] font-medium leading-snug"
                   >
                     {highlightText(
                       convName || conv.name || stripDate(displayNameFromId(conv.id)),
@@ -267,7 +277,7 @@ const ConversationItemInner: FC<ConversationItemProps> = ({
                       (entry?.serverId ?? null) === (conv.serverId ?? null) ? entry : undefined;
                     const isLoaded = (storeConv?.data?.log?.length ?? 0) > 0;
                     if (isLoaded) {
-                      const cost = computeConversationCost(storeConv!.data!.log);
+                      const cost = computeStoredConversationCost(storeConv!);
                       if (cost.hasData) return null;
                     }
                     const summaryTokens =
@@ -319,7 +329,7 @@ const ConversationItemInner: FC<ConversationItemProps> = ({
                       (entry?.serverId ?? null) === (conv.serverId ?? null) ? entry : undefined;
                     const isLoaded = (storeConv?.data?.log?.length ?? 0) > 0;
                     if (!isLoaded) return null;
-                    const cost = computeConversationCost(storeConv!.data!.log);
+                    const cost = computeStoredConversationCost(storeConv!);
                     if (!cost.hasData) return null;
                     return (
                       <Tooltip>

@@ -5,6 +5,7 @@ the path on later versions, so an ``except OSError`` around it misses the former
 """
 
 import contextlib
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -155,3 +156,72 @@ def test_at_log_workspace_with_looping_link_loads(tmp_path):
         {"_logdir": logdir, "chat": {"workspace": "@log"}}, create_workspace=False
     )
     assert config.workspace == workspace
+
+
+def test_git_status_skips_looping_entry(tmp_path):
+    from gptme.context.selector.file_selector import get_git_status_files
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    _loop(tmp_path / "a")
+    (tmp_path / "real.py").write_text("x = 1\n")
+
+    status = get_git_status_files(tmp_path)
+
+    assert status.get((tmp_path / "real.py").resolve()) == "untracked"
+
+
+def test_artifact_path_with_loop_is_dropped(tmp_path):
+    pytest.importorskip("flask")
+    from gptme.server.artifacts_api import _normalize_workspace_path
+
+    workspace = tmp_path.resolve()
+    _loop(workspace / "a")
+
+    # 3.13+ returns the looping path lexically; < 3.13 used to raise.
+    assert _normalize_workspace_path("a", workspace) in (None, "a")
+    assert _normalize_workspace_path("ok.txt", workspace) == "ok.txt"
+
+
+def test_doctor_counts_looping_lesson_as_parse_error(tmp_path):
+    from gptme.agent.doctor import DoctorReport, check_lessons
+
+    lessons = tmp_path / "lessons"
+    lessons.mkdir()
+    _loop(lessons / "a.md")
+    (lessons / "good.md").write_text("---\nmatch:\n  keywords: [x]\n---\n# Good\n")
+
+    report = DoctorReport()
+    check_lessons(tmp_path, report)
+
+    assert any("parse errors" in str(r) and "a.md" in str(r) for r in report.results)
+
+
+def test_doctor_counts_looping_lesson_once_in_overlapping_dirs(tmp_path, monkeypatch):
+    import gptme.agent.doctor as doctor
+    from gptme.agent.doctor import DoctorReport, check_lessons
+
+    real = doctor.resolve_path
+
+    def eloop(path):  # what resolve_path raises for a loop on Python < 3.13
+        if Path(path).suffix == ".md":
+            raise OSError(40, "Too many levels of symbolic links", str(path))
+        return real(path)
+
+    monkeypatch.setattr(doctor, "resolve_path", eloop)
+
+    tools = tmp_path / "lessons" / "tools"
+    tools.mkdir(parents=True)
+    _loop(tools / "a.md")
+    (tmp_path / "alias").symlink_to(tools)
+    (tmp_path / "gptme.toml").write_text(
+        '[lessons]\ndirs = ["lessons/tools", "alias", "lessons/../lessons/tools"]\n'
+    )
+
+    report = DoctorReport()
+    check_lessons(tmp_path, report)
+
+    text = " ".join(str(r) for r in report.results)
+    # _loop() creates two looping files: a.md and its partner other-a.md.
+    # Both are counted once despite the three overlapping lesson dirs.
+    text = " ".join(str(r) for r in report.results)
+    assert "2 file(s) with YAML errors: a.md, other-a.md" in text, text

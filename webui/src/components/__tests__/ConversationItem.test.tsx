@@ -1,12 +1,16 @@
-import { act, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import { ConversationItem, type ConversationItemProps } from '../ConversationItem';
+import {
+  ConversationItem,
+  getConversationKey,
+  type ConversationItemProps,
+} from '../ConversationItem';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { conversations$, initConversation, setPendingTool } from '@/stores/conversations';
 
 const conversationId = 'pending-tool-icon-test';
 
-function renderItem(serverId?: string) {
+function renderItem(serverId?: string, overrides: Partial<ConversationItemProps> = {}) {
   const props: ConversationItemProps = {
     conv: {
       id: conversationId,
@@ -30,6 +34,7 @@ function renderItem(serverId?: string) {
     demoIds: new Set(),
     normalizedFilter: '',
     setOptimisticStars: jest.fn(),
+    ...overrides,
   };
   return render(
     <TooltipProvider>
@@ -82,4 +87,21 @@ it('does not show a pending tool from a same-ID conversation on another server',
   setPendingTool(conversationId, 'tool-1', { tool: 'shell', args: [], content: 'pwd' });
   renderItem('another-server');
   expect(screen.queryByLabelText(/Pending tool:/)).not.toBeInTheDocument();
+});
+
+it('keeps renaming on the Enter that accepts an IME candidate', () => {
+  const onRenameSubmit = jest.fn().mockResolvedValue(undefined);
+  renderItem(undefined, {
+    renamingId: getConversationKey({ id: conversationId }),
+    renameValue: '日本語',
+    onRenameSubmit,
+  });
+  const input = screen.getByTestId('conversation-rename-input');
+
+  fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+  fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 }); // WebKit
+  expect(onRenameSubmit).not.toHaveBeenCalled();
+
+  fireEvent.keyDown(input, { key: 'Enter', keyCode: 13 });
+  expect(onRenameSubmit).toHaveBeenCalledTimes(1);
 });

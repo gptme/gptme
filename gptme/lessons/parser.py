@@ -106,6 +106,22 @@ def _extract_description(content: str) -> str:
     return ""
 
 
+def _split_globs(value: str) -> list[str]:
+    """Split Cursor's comma-separated ``globs`` value, keeping ``{a,{b,c}}`` whole."""
+    parts = [""]
+    depth = 0
+    for char in value:
+        if char == "," and depth == 0:
+            parts.append("")
+            continue
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth = max(depth - 1, 0)
+        parts[-1] += char
+    return [part.strip() for part in parts if part.strip()]
+
+
 def _glob_to_keywords(glob_pattern: str) -> list[str]:
     """Convert a file glob pattern to likely keywords.
 
@@ -119,6 +135,7 @@ def _glob_to_keywords(glob_pattern: str) -> list[str]:
         '**/*.py' -> ['python', 'python code']
         '**/*.ts' -> ['typescript', 'typescript code']
         'src/api/**/*.js' -> ['javascript', 'api', 'backend']
+        '**/*.{ts,tsx}' -> ['typescript', 'typescript code', 'react', 'frontend']
     """
     keywords = []
 
@@ -153,15 +170,23 @@ def _glob_to_keywords(glob_pattern: str) -> list[str]:
         ".sh": ["shell", "bash", "script"],
     }
 
-    # Extract file extension
-    ext_match = re.search(r"\*\.(\w+)", glob_pattern)
-    if ext_match:
-        ext = f".{ext_match.group(1)}"
-        keywords.extend(ext_map.get(ext, [ext_match.group(1)]))
+    # A nested list means the same as a flat one: '{ts,{tsx,jsx}}' -> '{ts,tsx,jsx}'
+    flat_pattern, nested = glob_pattern, 1
+    while nested:
+        flat_pattern, nested = re.subn(
+            r"(?<=[{,])\{([^{}]*)\}(?=[,}])", r"\1", flat_pattern
+        )
+
+    # Extract file extensions, more than one in '{*.py,*.sql}'
+    for ext_match in re.finditer(r"\*\.(?:(\w+)|\{([^{}]*)\})", flat_pattern):
+        # Either one extension or a brace list: "*.py" / "*.{ts,tsx}"
+        for name in (ext_match.group(1) or ext_match.group(2)).split(","):
+            if name := name.strip():
+                keywords.extend(ext_map.get(f".{name}", [name]))
 
     # Extract directory names for context
-    # e.g., 'src/api/**/*.js' -> add 'api'
-    parts = glob_pattern.split("/")
+    # e.g., 'src/api/**/*.js' or '{src,api}/**' -> add 'src', 'api'
+    parts = re.split(r"[/{},]", glob_pattern)
     for part in parts:
         if part and part not in ("*", "**", ".", ".."):
             # Common directory names that indicate context
@@ -208,10 +233,10 @@ def _translate_cursor_metadata(frontmatter: dict) -> LessonMetadata:
 
     # Translate globs to keywords
     # Note: YAML parses empty values (e.g., "globs:") as None, not missing
-    # Validate: bare string "globs: *.py" must become ["*.py"], not char iteration
+    # Cursor itself writes a bare string: "globs: *.py" or "globs: *.py,*.sql"
     globs = frontmatter.get("globs") or []
     if isinstance(globs, str):
-        globs = [globs]
+        globs = _split_globs(globs)
     elif not isinstance(globs, list):
         globs = []
     keywords = []
@@ -268,12 +293,19 @@ def has_frontmatter_fence(content: str) -> bool:
     return _OPENING_FENCE_RE.match(content.removeprefix("\ufeff")) is not None
 
 
-def _fix_unquoted_globs(frontmatter_str: str) -> str:
-    """Fix unquoted glob patterns that would be interpreted as YAML aliases.
+# An unquoted glob YAML cannot read: `globs: *.py`, `- {src,tests}/**  # note`.
+# A trailing YAML comment is not part of the pattern.
+_UNQUOTED_GLOB_RE = re.compile(r"^(\s*(?:globs:|-)\s+)([*{].*?)(\s+#.*\s*|\s*)\Z")
 
-    Cursor .mdc files often have globs like `globs: *,**/*` which YAML
-    interprets as an alias reference (starting with *). This function
-    quotes such values.
+
+def _fix_unquoted_globs(frontmatter_str: str) -> str:
+    """Quote glob patterns that YAML cannot read without quotes.
+
+    Cursor .mdc files often have globs like `globs: *,**/*` (YAML reads a leading
+    * as an alias) or `globs: {src,tests}/**` (a leading { opens a mapping).
+    Only a line the YAML parser rejects is changed, or a bare `{a.py,b.py}` that
+    it reads as a mapping, so quoted values, declared aliases and examples inside
+    a description stay as they are.
 
     Args:
         frontmatter_str: Raw YAML frontmatter string
@@ -281,20 +313,60 @@ def _fix_unquoted_globs(frontmatter_str: str) -> str:
     Returns:
         Fixed frontmatter string with problematic values quoted
     """
-    lines = frontmatter_str.split("\n")
-    fixed_lines = []
+    # The line breaks YAML counts in its marks, which include U+2028
+    lines = frontmatter_str.splitlines(keepends=True)
+    root = None
+    while True:
+        try:
+            root = yaml.compose("".join(lines), Loader=_YamlSafeLoader)
+            break
+        except yaml.MarkedYAMLError as e:
+            mark = e.problem_mark
+            index = mark.line if mark else len(lines)
+        except yaml.YAMLError:
+            break
+        match = _UNQUOTED_GLOB_RE.match(lines[index]) if index < len(lines) else None
+        if match is None:
+            break
+        prefix, value, comment = match.groups()
+        if prefix.lstrip().startswith("-"):
+            # Only list items directly under `globs:` are globs.
+            # Deeper lines belong to an earlier item.
+            indent = len(prefix) - len(prefix.lstrip())
+            above = (
+                line
+                for line in reversed(lines[:index])
+                if not re.match(rf"\s*(?:-\s|#|$)|\s{{{indent + 1}}}", line)
+            )
+            if not next(above, "").lstrip().startswith("globs:"):
+                break
+        # Single quotes: YAML keeps a backslash in them as it is.
+        escaped = value.replace("'", "''")
+        lines[index] = f"{prefix}'{escaped}'{comment}"
 
-    for line in lines:
-        # Match lines like "globs: *,**/*" or "globs: **/*.py"
-        # where the value starts with * but isn't already quoted
-        match = re.match(r"^(\s*globs:\s*)(\*[^\"']+)$", line)
-        if match:
-            prefix, value = match.groups()
-            # Quote the value
-            line = f'{prefix}"{value}"'
-        fixed_lines.append(line)
+    # By identity, because aliases can name the same node more than once
+    globs: dict[int, yaml.Node] = {}
+    for key, value in root.value if isinstance(root, yaml.MappingNode) else ():
+        if key.value == "globs":
+            nodes = value.value if isinstance(value, yaml.SequenceNode) else [value]
+            globs.update((id(node), node) for node in nodes)
+    # From the right, so columns stay valid
+    for node in sorted(
+        globs.values(), key=lambda node: node.start_mark.column, reverse=True
+    ):
+        start, end = node.start_mark, node.end_mark
+        if (
+            isinstance(node, yaml.MappingNode)
+            and start.line == end.line
+            and node.value
+            and all(v.value == "" and not v.style for _, v in node.value)
+        ):
+            line = lines[start.line]
+            left = line.index("{", start.column)  # after an &anchor
+            text = line[left : end.column].replace("'", "''")
+            lines[start.line] = f"{line[:left]}'{text}'{line[end.column :]}"
 
-    return "\n".join(fixed_lines)
+    return "".join(lines)
 
 
 def _outside_code_fences(content: str) -> str:

@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
-from gptme.llm.llm_openai import _fold_mid_system
+from gptme.llm.llm_openai import _fold_mid_system, _prepare_messages_for_api
 from gptme.message import Message
 
 
@@ -298,3 +298,38 @@ def test_prepare_messages_no_fold_when_supported(monkeypatch):
 
     roles = [d["role"] for d in result_dicts]
     assert roles[2] == "system", f"expected system at index 2, got {roles}"
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gemini/gemini-2.5-flash-lite",
+        "gemini/gemini-2.0-flash",
+        "gemini/gemini-3.5-flash-lite",
+        "gemini/gemini-3-flash-preview",
+    ],
+)
+def test_gemini_gets_one_system_message(
+    model: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Gemini reads only the last system message, so there must be only one."""
+    monkeypatch.delenv("GPTME_FOLD_SYSTEM_MESSAGES", raising=False)
+    msgs = [
+        Message("system", "core instructions"),
+        Message("system", "project instructions"),
+        Message("user", "hi"),
+        Message("assistant", "hello"),
+        Message("system", "a tool result"),
+        # from an earlier run with native tool calls; no tools are sent now
+        Message("system", "a saved result", call_id="c1"),
+        Message("user", "go on"),
+    ]
+    sent, _ = _prepare_messages_for_api(msgs, model, None)
+    assert [m["role"] for m in sent].count("system") == 1
+    assert sent[0]["role"] == "system"
+    assert "core instructions" in str(sent[0]["content"])
+    rest = str(sent[1:])
+    assert "project instructions" in rest
+    assert "a tool result" in rest
+    assert "a saved result" in rest
+    assert not any("call_id" in m for m in sent)

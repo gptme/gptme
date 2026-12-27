@@ -259,9 +259,16 @@ export const ServerSelector: FC = () => {
         <Tooltip>
           <TooltipTrigger asChild>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="xs" className="text-muted-foreground">
+              <Button
+                variant="ghost"
+                size="xs"
+                className="text-muted-foreground coarse:h-11 coarse:min-w-11"
+              >
                 <span className={cn('mr-1.5 inline-block h-2 w-2 rounded-full', dotColor)} />
-                <span className="max-w-[120px] truncate text-xs">{label}</span>
+                {/* On a phone the conversation title needs this room; the menu names the server. */}
+                <span className="sr-only text-xs sm:not-sr-only sm:max-w-[120px] sm:truncate">
+                  {label}
+                </span>
                 <ChevronDown className="ml-1 h-3 w-3" />
               </Button>
             </DropdownMenuTrigger>

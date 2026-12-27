@@ -1919,3 +1919,13 @@ def test_dspy_cli_logging_policy(args, root_level, dspy_level):
     )
     assert state["root"] == root_level
     assert state["dspy"] == dspy_level
+
+
+def test_read_log_file_survives_logs_in_the_old_locale_codec(tmp_path: Path) -> None:
+    """Logs written before the UTF-8 change hold cp1252 bytes; reading must not abort."""
+    from gptme.eval.main import read_log_file
+
+    log = tmp_path / "gen_stdout.txt"
+    log.write_bytes("caf\u00e9 \u2014 ok".encode("cp1252"))
+    text = read_log_file(log)
+    assert text.startswith("caf") and text.endswith("ok")

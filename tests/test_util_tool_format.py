@@ -295,6 +295,14 @@ class TestFormatToolInfo:
         assert "Execute shell commands" in result
         assert "✓ available" in result
 
+    def test_tool_conditionals_are_resolved(self):
+        tool = _tool(
+            instructions="a\n{% if tools: nope %}\nyes\n{% else %}\nno\n{% endif %}\nb"
+        )
+        result = format_tool_info(tool)
+        assert "{%" not in result
+        assert "\nno\n" in result and "yes" not in result
+
     def test_unavailable_status(self):
         result = format_tool_info(_tool(available=False), include_tokens=False)
         assert "✗ not available" in result
@@ -430,3 +438,32 @@ class TestFormatLangtags:
         tools = [_tool(name="shell", block_types=["bash"])]
         result = format_langtags(tools)
         assert "aliases" not in result
+
+
+def test_format_tool_info_shows_why_unavailable():
+    tool = ToolSpec(
+        name="rag", desc="RAG", available=False, available_hint="install gptme-rag"
+    )
+    out = format_tool_info(tool, include_examples=False, include_tokens=False)
+    assert "Status: ✗ not available" in out
+    assert "Requires: install gptme-rag" in out
+
+
+def test_format_tool_info_says_how_to_enable_non_default_tool():
+    out = format_tool_info(
+        _tool(name="computer", disabled_by_default=True),
+        include_examples=False,
+        include_tokens=False,
+    )
+    assert "-t +computer" in out
+
+
+def test_format_tools_list_all_shows_unavailable_hint():
+    tools = [
+        _tool(name="shell"),
+        ToolSpec(
+            name="rag", desc="RAG", available=False, available_hint="install gptme-rag"
+        ),
+    ]
+    out = format_tools_list(tools, show_all=True, use_color=False)
+    assert "→ install gptme-rag" in out

@@ -1,5 +1,6 @@
 """Tests for the Textual TUI (requires the `tui` extra)."""
 
+import contextlib
 import json
 import os
 import signal
@@ -15,6 +16,7 @@ from rich.text import Text
 from textual.color import Color
 from textual.filter import ANSIToTruecolor
 from textual.widgets import Collapsible, Static
+from textual.worker import WorkerCancelled
 
 from gptme.logmanager import LogManager
 from gptme.message import Message, MessageMetadata
@@ -49,6 +51,7 @@ from gptme.tui.app import (
     _streaming_tool_stub,
     _strip_thinking,
     _summarize,
+    _summarize_result,
     _tool_call_renderable,
     _xml_tool_renderables,
     complete_input,
@@ -249,6 +252,7 @@ async def test_slash_command_help(tmp_path):
         inp = app.query_one("#input", ChatInput)
         inp.text = "/help"
         await pilot.press("enter")
+        await app.workers.wait_for_complete()
         await pilot.pause()
         infos = list(app.query(InfoMessage))
         assert infos, "expected /help output to be shown"
@@ -297,6 +301,7 @@ async def test_skill_command_drains_prompt_queue_and_starts_generation(
             inp = app.query_one("#input", ChatInput)
             inp.text = "/skill:parity-demo"
             await pilot.press("enter")
+            await app.workers.wait_for_complete()
             await pilot.pause()
 
             user_contents = [m.content for m in manager.log if m.role == "user"]
@@ -417,6 +422,7 @@ async def test_interactive_command_fails_fast(tmp_path):
         inp = app.query_one("#input", ChatInput)
         inp.text = "/impersonate"  # prompts via input() when no args given
         await pilot.press("enter")
+        await app.workers.wait_for_complete()
         await pilot.pause()
         infos = [str(i.render()) for i in app.query(InfoMessage)]
         assert any("interactive input" in i for i in infos), infos
@@ -2536,7 +2542,8 @@ def test_configured_mcp_server_stops_before_conversation_saved(
         "[mcp]\nenabled = true\nauto_start = true\n"
         "[[mcp.servers]]\nname = 'sticky'\nenabled = true\n"
         f"command = {json.dumps(sys.executable)}\n"
-        f"args = {json.dumps([str(server), str(pid_file)])}\n"
+        f"args = {json.dumps([str(server), str(pid_file)])}\n",
+        encoding="utf-8",
     )
     clear_tools()
     monkeypatch.setattr("gptme.init._init_done", False)
@@ -3867,7 +3874,9 @@ async def test_exit_command_does_not_submit_queued_prompt(tmp_path, monkeypatch)
     monkeypatch.setattr(app, "_start_generation", lambda: started.append(True))
     async with app.run_test() as pilot:
         await pilot.pause()
-        await app.workers.wait_for_complete()
+        # Exiting cancels the worker that ran /exit if it hasn't returned yet.
+        with contextlib.suppress(WorkerCancelled):
+            await app.workers.wait_for_complete()
         await pilot.pause()
     assert started == []
     assert [m.content for m in app.manager.log if m.role == "user"] == ["/exit"]
@@ -4839,3 +4848,99 @@ def test_tui_option_like_prompt_text_is_preserved(args, prompts):
 
     with tui_main.main.make_context("gptme-tui", args) as ctx:
         assert ctx.params["prompts"] == prompts
+
+
+def test_summarize_says_when_a_command_failed():
+    failed = "Ran command: `make`\n\n```stdout\nboom\n```\nReturn code: 2\n"
+    assert _summarize_result(failed) == "Ran command: `make` (failed, code 2, 6 lines)"
+    # the output of a command that worked may hold the same words
+    fine = "Ran command: `cat log`\n\n```stdout\nReturn code: 2\n```"
+    assert "failed" not in _summarize_result(fine)
+    # other system messages, and prompts the user queued, are not commands
+    other = "Ran the build again, it printed:\nReturn code: 1"
+    assert "failed" not in _summarize_result(other)
+    assert "failed" not in _summarize(failed)
+
+
+@pytest.mark.asyncio
+async def test_user_message_keeps_its_line_breaks(tmp_path):
+    from textual.widgets._markdown import MarkdownParagraph
+
+    app = GptmeApp(
+        make_manager(tmp_path, [Message("user", "one\ntwo\nthree")]),
+        workspace=tmp_path,
+    )
+    async with app.run_test(size=(80, 24)) as pilot:
+        await app.wait_rendered()
+        await pilot.pause()
+        assert app.query_one(MarkdownParagraph).size.height == 3
+
+
+def test_user_message_keeps_its_line_breaks_inline():
+    from rich.console import Console
+
+    console = Console(width=80)
+    with console.capture() as capture:
+        console.print(*renderables_for_message(Message("user", "one\ntwo\nthree")))
+    lines = [line.strip() for line in capture.get().splitlines()]
+    assert lines[1:4] == ["one", "two", "three"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("width", "rows"), [(120, 1), (80, 2), (40, 2)])
+async def test_status_row_fits_the_width(tmp_path, width, rows):
+    """The hints must not squeeze the status into a narrow column."""
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    async with app.run_test(size=(width, 24)) as pilot:
+        await pilot.pause()
+        app.query_one("#status", Static).update(
+            "ollama/ok | last input 3k/128k (2%); log ~7k | awaiting confirmation"
+        )
+        await pilot.pause()
+        assert app.query_one("#status-row").size.height == rows
+        assert app.query_one("#keys").display is (width >= 52)
+
+
+def test_waiting_tool_does_not_claim_to_run():
+    from gptme.tools import ToolUse
+    from gptme.tui.app import _RunningTool
+
+    running = _RunningTool.from_tool_use(ToolUse("save", ["a.py"], "print(1)"))
+    assert running.render_waiting().plain.startswith("Waiting for your approval")
+
+
+@pytest.mark.parametrize(
+    ("typed", "paragraphs"),
+    [
+        ("- a\n- b\nthen this", ["a", "b", "then this"]),
+        ("1. a\n2) b\nthen\nthat", ["a", "b", "then\nthat"]),
+        ("- a\n  still a\nthen this", ["a\nstill a", "then this"]),
+        ("- a\n\nthen this", ["a", "then this"]),
+        ("plain\ntext - no list\nend", ["plain\ntext - no list\nend"]),
+    ],
+)
+def test_line_typed_after_a_list_is_its_own_paragraph(typed, paragraphs):
+    from gptme.tui.app import _user_parser
+
+    tokens = _user_parser().parse(typed)
+    assert [t.content for t in tokens if t.type == "inline"] == paragraphs
+    # Only the list's own lines are inside it.
+    end = max(
+        (i for i, t in enumerate(tokens) if t.type.endswith("list_close")), default=0
+    )
+    if "then" in typed:
+        assert "then" in tokens[end + 2].content
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "```yaml\n- a\nkey: b\n```\n~~~\n- a\n```\nb\n~~~",
+        # A fence that names a language opens a block, it does not close one.
+        "```\n```bash\n- a\nkey: b\n```",
+    ],
+)
+def test_code_that_looks_like_a_list_is_left_alone(code):
+    from gptme.tui.app import _end_lists
+
+    assert _end_lists(code) == code

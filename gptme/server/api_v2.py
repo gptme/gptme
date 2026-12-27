@@ -5,6 +5,7 @@ This module contains the main conversation CRUD endpoints for the V2 API.
 Session management, tool execution, and agent creation are handled by separate modules.
 """
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -12,12 +13,14 @@ import logging
 import os
 import re
 import shutil
+import sys
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from base64 import b64encode
+from collections import deque
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait as futures_wait
@@ -46,10 +49,12 @@ from gptme.llm import (
     PROVIDER_API_KEYS,
     get_provider_from_model,
     list_available_providers,
+    rebuild_client,
 )
 from gptme.llm.constants import OPENROUTER_APP_HEADERS
 from gptme.llm.models import (
     PROVIDERS,
+    RECOMMENDED_MODELS,
     Provider,
     _apply_model_filters,
     _get_models_for_provider,
@@ -59,6 +64,7 @@ from gptme.llm.models import (
     set_default_model,
 )
 from gptme.llm.models.types import is_custom_provider
+from gptme.llm.oauth_signin import raise_if_cancelled
 from gptme.llm.validate import (
     ApiKeyValidationStatus,
     validate_api_key_status,
@@ -71,6 +77,7 @@ from ..config.chat import chat_config_lock
 from ..config.models import (
     MCPConfig,
     MCPServerConfig,
+    _stringify_env,
     is_mcp_secret_key,
     mcp_server_destination,
     mcp_servers_by_name,
@@ -107,11 +114,14 @@ from ..message import Message
 from ..prompt_queue import (
     PromptQueueError,
     append_steer_prompts,
+    client_id_in_transcript,
+    client_id_is_queued,
     discard_stranded_steers,
     drain_prompt_queue,
     queue_prompt,
+    withdraw_queued_client_id,
 )
-from ..tools import get_toolchain, get_tools, init_tools
+from ..tools import clear_tools, get_toolchain, get_tools, init_tools
 from ..tools.base import ToolFormat
 from ..util.content import is_message_command
 from ..util.uri import URI, FilePath, is_uri, parse_file_reference
@@ -119,9 +129,13 @@ from .api_v2_agents import agents_api
 from .api_v2_common import (
     _MCP_SECRET_KEY_RE,
     _REDACT_SENTINEL,
+    ConfigChangedEvent,
+    MessageAddedEvent,
     _abs_to_rel_workspace,
     _conversation_config_response,
     _default_conversation_tools,
+    _init_request_tools,
+    _load_execution_config,
     _redact_mcp_secret_values,
     _resolve_requested_tools,
     _tools_unset,
@@ -129,18 +143,15 @@ from .api_v2_common import (
     _validate_branch,
     _validate_conversation_id,
     client_file_hashes,
+    fold_multiline_strings,
     msg2dict,
+    unfold_multiline_strings,
     uploaded_file_size,
 )
-from .api_v2_sessions import (
-    SessionManager,
-    _discard_pending_approvals,
-    _has_queued_execution,
-    _publish_tool_state,
-    sessions_api,
-)
+from .api_v2_sessions import SessionManager, _publish_tool_state, sessions_api
 from .approval_policy import clear_approval_policy
-from .auth import require_auth
+from .auth import is_authenticated, require_auth
+from .conversation_listing import ConversationListing
 from .external_sessions import (
     CLIExternalSessionProvider,
     ExternalSessionProviderStatus,
@@ -197,6 +208,12 @@ from .openapi_docs import (
     UserSettingsResponse,
     api_doc,
     api_doc_simple,
+)
+from .pending_approvals import (
+    _discard_pending_approvals,
+    _has_queued_execution,
+    clear_pending_approvals,
+    save_pending_approvals,
 )
 from .workspace_api import _open_beneath, _send_raw
 
@@ -481,31 +498,42 @@ def _validate_conversation_model(model: str) -> None:
             )
 
 
+def _effective_model(
+    chat_config: ChatConfig, *, fresh_workspace: bool = False
+) -> str | None:
+    """The model that will answer: the conversation's own, the server default, or
+    the workspace's MODEL. A step resolves it in the same order.
+
+    The web UI leaves chat.model out until the user picks one, so code that needs
+    to know the model must not read chat.model alone.
+
+    ``fresh_workspace``: the conversation gets a new, empty workspace, so no
+    project config applies whatever ``chat_config.workspace`` currently points at.
+    """
+    model = chat_config.model
+    if not model:
+        default = get_default_model()
+        model = default.full if default else None
+        if not model:
+            model = (
+                Config(user=load_user_config(), project=None)
+                if fresh_workspace
+                else Config.from_workspace(workspace=chat_config.workspace)
+            ).get_env("MODEL")
+    return model.strip() if isinstance(model, str) else None
+
+
 def _effective_model_for_effort_validation(
     chat_config: ChatConfig, *, fresh_workspace: bool = False
 ) -> str | None:
     """Resolve the model effort validation should use.
 
-    Conversations may omit chat.model and inherit the server default or workspace
-    MODEL. PUT and PATCH must use that same order so an unsupported effort is
+    PUT and PATCH must use the model that will answer, so an unsupported effort is
     rejected before it is saved. An inherited effort needs no capability check.
-
-    ``fresh_workspace``: the conversation gets a new, empty workspace, so no
-    project config applies whatever ``chat_config.workspace`` currently points at.
     """
     if not chat_config.reasoning_effort:
         return None
-    effective_model = chat_config.model
-    if not effective_model:
-        default = get_default_model()
-        effective_model = default.full if default else None
-        if not effective_model:
-            effective_model = (
-                Config(user=load_user_config(), project=None)
-                if fresh_workspace
-                else Config.from_workspace(workspace=chat_config.workspace)
-            ).get_env("MODEL")
-    return effective_model.strip() if isinstance(effective_model, str) else None
+    return _effective_model(chat_config, fresh_workspace=fresh_workspace)
 
 
 def _append_conversation_system_prompt(
@@ -571,12 +599,7 @@ def _resolve_prompt_tool_format(chat_config: ChatConfig) -> ToolFormat:
     if chat_config.tool_format:
         return chat_config.tool_format
 
-    model = chat_config.model
-    if not model:
-        default_model = get_default_model()
-        if default_model:
-            model = default_model.full
-    if model:
+    if model := _effective_model(chat_config):
         try:
             model_default = get_model(model).default_tool_format
             if model_default:
@@ -717,7 +740,11 @@ def _persist_default_model(model: str) -> bool:
     Returns True if a restart is still required to guarantee the change takes effect.
     """
     set_config_value("models.default", model, reload=False)
+    return not _apply_default_model(model)
 
+
+def _apply_default_model(model: str) -> bool:
+    """Make model the default of the running server. Returns False if a restart is needed."""
     model_meta = get_model(model)
     try:
         from gptme.llm import init_llm
@@ -728,14 +755,14 @@ def _persist_default_model(model: str) -> bool:
         from .session_models import SessionManager
 
         SessionManager.set_server_default_model(model_meta.full)
-        return False
+        return True
     except Exception:
         logger.warning(
-            "Persisted default model %s but could not apply it in-process; restart required",
+            "Could not apply default model %s in-process; restart required",
             model,
             exc_info=True,
         )
-        return True
+        return False
 
 
 def _validate_api_key_input(api_key: str) -> str:
@@ -753,28 +780,45 @@ def _validate_api_key_input(api_key: str) -> str:
 # Matches TOML section headers: [section] or [section.subsection]
 _SECTION_HEADER_RE = re.compile(r"^\s*\[([^\]]+)\]")
 
+# A key is secret when the keyword appears anywhere in it (``AWS_SECRET_ACCESS_KEY``,
+# ``Authorization``), the same rule as ``MCP_SECRET_KEY_RE`` in gptme.config.models.
+_SECRET_KEYWORD = r"(?:api[_-]?key|secret|password|token|auth)"
 # Key sub-patterns: bare (`API_KEY`), double-quoted (`"API_KEY"`), or single-quoted (`'API_KEY'`).
-_SECRET_KEY_BARE = r"\b[\w]*(?:api_key|secret|password|token)\b"
-_SECRET_KEY_DQUOTED = r'"[\w]*(?:api_key|secret|password|token)[\w]*"'
-_SECRET_KEY_SQUOTED = r"'[\w]*(?:api_key|secret|password|token)[\w]*'"
+_SECRET_KEY_BARE = rf"(?<![\w-])[\w-]*{_SECRET_KEYWORD}[\w-]*(?![\w-])"
+_SECRET_KEY_DQUOTED = rf'"[^"\n]*{_SECRET_KEYWORD}[^"\n]*"'
+_SECRET_KEY_SQUOTED = rf"'[^'\n]*{_SECRET_KEYWORD}[^'\n]*'"
 _SECRET_KEY_ANY = rf"(?:{_SECRET_KEY_BARE}|{_SECRET_KEY_DQUOTED}|{_SECRET_KEY_SQUOTED})"
 
-# Separate patterns for double-quoted and single-quoted TOML string values.
-# Group 1: key + '= <quote>'  Group 2: value  Group 3: closing quote
+# One pattern per TOML string form, each confined to one line; multi-line strings
+# are folded onto one first.
+# Group 1: key + '= <opening quote>'  Group 2: value  Group 3: closing quote
+_SECRET_KEY_TRIPLE_DOUBLE_RE = re.compile(
+    rf'(?i)({_SECRET_KEY_ANY}\s*=\s*""")(.*?)(""")',
+)
+_SECRET_KEY_TRIPLE_SINGLE_RE = re.compile(
+    rf"(?i)({_SECRET_KEY_ANY}\s*=\s*''')(.*?)(''')",
+)
+# Basic strings may contain backslash escapes, including an escaped quote.
 _SECRET_KEY_DOUBLE_RE = re.compile(
-    rf'(?i)({_SECRET_KEY_ANY}\s*=\s*")([^"]*?)(")',
+    rf'(?i)({_SECRET_KEY_ANY}\s*=\s*"(?!""))((?:[^"\\\n]|\\.)*)(")',
 )
 _SECRET_KEY_SINGLE_RE = re.compile(
-    rf"(?i)({_SECRET_KEY_ANY}\s*=\s*')([^']*?)(')",
+    rf"(?i)({_SECRET_KEY_ANY}\s*=\s*'(?!''))([^'\n]*)(')",
 )
-_SECRET_KEY_PATTERNS = [_SECRET_KEY_DOUBLE_RE, _SECRET_KEY_SINGLE_RE]
+_SECRET_KEY_PATTERNS = [
+    _SECRET_KEY_TRIPLE_DOUBLE_RE,
+    _SECRET_KEY_TRIPLE_SINGLE_RE,
+    _SECRET_KEY_DOUBLE_RE,
+    _SECRET_KEY_SINGLE_RE,
+]
 
 
 def _redact_secrets(content: str) -> str:
     """Replace secret values in TOML config content with the redaction sentinel."""
+    content = fold_multiline_strings(content)
     for pat in _SECRET_KEY_PATTERNS:
         content = pat.sub(rf"\g<1>{_REDACT_SENTINEL}\g<3>", content)
-    return content
+    return unfold_multiline_strings(content)
 
 
 _NAME_LINE_RE = re.compile(r"""^\s*name\s*=\s*(["'])(.*?)\1""")
@@ -932,9 +976,10 @@ def _restore_redacted_secrets(incoming: str, original: str) -> str:
     Raises ValueError for a sentinel with no saved secret in its slot (e.g. a
     renamed entry), rather than writing a literal ``***`` over the secret.
     """
+    incoming = fold_multiline_strings(incoming)
     originals = {
         slot: m.group(2)
-        for line_slots in _secret_slots(original)
+        for line_slots in _secret_slots(fold_multiline_strings(original))
         for slot, m in line_slots
     }
     incoming_slots = _secret_slots(incoming)
@@ -971,7 +1016,7 @@ def _restore_redacted_secrets(incoming: str, original: str) -> str:
             out.append(line[pos : m.start(2)] + originals[slot])
             pos = m.end(2)
         result_lines.append("".join(out) + line[pos:])
-    return "".join(result_lines)
+    return unfold_multiline_strings("".join(result_lines))
 
 
 def _get_user_config_file_response(content: str) -> dict[str, str | bool]:
@@ -1268,6 +1313,15 @@ def _restore_conversation_mcp_secrets(
     if not isinstance(mcp, dict) or not isinstance(mcp.get("servers"), list):
         return
     body_servers = [srv for srv in mcp["servers"] if isinstance(srv, dict)]
+    # Saved servers hold every value as a string, so `true` or `3600` in the body
+    # must become one too before comparing. MCPServerConfig rejects the rest.
+    for srv in body_servers:
+        for field_name in ("env", "headers"):
+            values = srv.get(field_name)
+            if isinstance(values, dict):
+                for key, value in values.items():
+                    if isinstance(value, (bool, int, float)):
+                        values.update(_stringify_env({key: value}))
     # Snapshot before restoring, so already-restored rows still count as masked.
     masked_ids = {id(srv) for srv in body_servers if _has_redacted_mcp_secret(srv)}
     body_name_counts: dict[str, int] = {}
@@ -1337,36 +1391,16 @@ def _parse_mcp_request(body: dict, current: MCPConfig) -> MCPConfig:
     on_disk = {srv.name: srv for srv in current.servers}
     seen: set[str] = set()
     for srv in mcp.servers:
-        if not isinstance(srv.name, str) or not srv.name.strip():
+        # MCPServerConfig has already checked each field's type.
+        if not srv.name.strip():
             raise ValueError("every MCP server needs a non-empty name")
         if srv.name in seen:
             raise ValueError(f"duplicate MCP server name: {srv.name}")
         seen.add(srv.name)
-        if not isinstance(srv.enabled, bool):
-            raise ValueError(f"{srv.name}: enabled must be a boolean")
-        if not isinstance(srv.command, str) or not isinstance(srv.url, str):
-            raise ValueError(f"{srv.name}: command and url must be strings")
-        for field_name in ("oauth_client_id", "oauth_client_secret_env"):
-            if not isinstance(getattr(srv, field_name), str):
-                raise ValueError(f"{srv.name}: {field_name} must be a string")
-        if not isinstance(srv.oauth_redirect_port, int) or isinstance(
-            srv.oauth_redirect_port, bool
-        ):
-            raise ValueError(f"{srv.name}: oauth_redirect_port must be an integer")
         if not srv.command and not srv.url:
             raise ValueError(f"{srv.name}: set either command or url")
-        if not isinstance(srv.args, list) or not all(
-            isinstance(a, str) for a in srv.args
-        ):
-            raise ValueError(f"{srv.name}: args must be a list of strings")
         for field_name in ("env", "headers"):
             values = getattr(srv, field_name)
-            if not isinstance(values, dict) or not all(
-                isinstance(k, str) and isinstance(v, str) for k, v in values.items()
-            ):
-                raise ValueError(
-                    f"{srv.name}: {field_name} must map strings to strings"
-                )
             original = getattr(on_disk.get(srv.name), field_name, {})
             for key, value in values.items():
                 if value != _REDACT_SENTINEL:
@@ -1562,7 +1596,11 @@ def api_session_delete(session_id: str):
     # Mark as not generating before removal so the step thread exits cleanly
     session.generating = False
     session.generating_since = None
-    session.pending_tools.clear()
+    if session.conversation_id:
+        # One lock hold: a reconnect in between would restore the approvals.
+        with SessionManager.conversation_lock(session.conversation_id):
+            session.pending_tools.clear()
+            save_pending_approvals(session.conversation_id)
 
     # Notify SSE clients before removing so they can react (avoids zombie streams)
     if session.conversation_id:
@@ -1637,6 +1675,26 @@ def api_server_health():
     )
 
 
+def _server_default_workspace_info() -> dict | None:
+    """Describe the deployment's default workspace for new conversations, if set."""
+    path = flask.current_app.config.get("SERVER_DEFAULT_WORKSPACE")
+    if not path:
+        return None
+    agent_name = None
+    try:
+        project = get_project_config(Path(path), quiet=True)
+    except (OSError, ValueError) as error:
+        # A malformed or unreadable workspace gptme.toml must not take down
+        # /api/v2: clients use it for version and capability detection, and a
+        # 500 here reads as "server unreachable" and blocks the whole WebUI.
+        # The advertised path stays useful; only the cosmetic name is lost.
+        logger.warning("Could not read default workspace config: %s", error)
+    else:
+        if project is not None and project.agent is not None:
+            agent_name = project.agent.name
+    return {"path": path, "agent_name": agent_name}
+
+
 @v2_api.route("/api/v2")
 @api_doc_simple(responses={200: ApiRootResponse}, tags=["meta"])
 def api_root():
@@ -1654,6 +1712,12 @@ def api_root():
 
     provider_configured = get_default_model() is not None
 
+    # /api/v2 stays reachable without a token so clients can probe a server
+    # before they authenticate, but the default workspace's absolute path is
+    # deployment detail: anonymous callers get None, authenticated ones (the
+    # WebUI fetches this with credentials) get the advertised workspace.
+    default_workspace = _server_default_workspace_info() if is_authenticated() else None
+
     body = {
         "message": "gptme v2 API",
         "documentation": "https://gptme.org/docs/server.html",
@@ -1662,6 +1726,7 @@ def api_root():
         "contract_revision": CONTRACT_REVISION,
         "capabilities": capabilities,
         "provider_configured": provider_configured,
+        "default_workspace": default_workspace,
     }
     response = flask.jsonify(body)
     response.headers["X-API-Version"] = str(API_VERSION)
@@ -2007,6 +2072,74 @@ def _get_session_catalog_scan_cache() -> "ExternalScanCache[ExternalSessionInput
         return _session_catalog_scan_cache
 
 
+def _cached_conversations(
+    missing: Callable[[list[ConversationMeta]], int], *, force_refresh: bool = False
+) -> list[ConversationMeta]:
+    """Non-detail conversations, newest first, as many as the caller needs.
+
+    ``missing`` gets the list so far and returns how many more are needed (0:
+    enough). Uses ``_conversations_cache`` if it holds all conversations, else
+    reads on in ``_conversations_listing``, which becomes the cache once it has
+    reached the end.
+    """
+    global \
+        _conversations_cache, \
+        _conversations_cache_logs_dir, \
+        _conversations_cache_time, \
+        _conversations_cache_complete, \
+        _conversations_listing
+    logs_dir = conversations_module.get_logs_dir()
+    if not force_refresh:
+        # Snapshot list and flag together: a list must never be paired with the
+        # complete flag of another one.
+        with _conversations_cache_lock:
+            _cached = _conversations_cache
+            _cached_complete = _conversations_cache_complete
+            _cached_logs_dir = _conversations_cache_logs_dir
+            _cached_time = _conversations_cache_time
+        if (
+            _cached is not None
+            and _cached_complete
+            and _cached_logs_dir == logs_dir
+            and (time.monotonic() - _cached_time) < _CONVERSATIONS_CACHE_TTL
+        ):
+            record_cache_result(hit=True)
+            return _cached
+
+    with _conversations_cache_lock:
+        listing = None if force_refresh else _live_listing(logs_dir)
+        if listing is None:
+            listing = _conversations_listing = ConversationListing(
+                logs_dir, lambda: get_user_conversations(detail=False)
+            )
+            if force_refresh:
+                _conversations_cache = None
+                _conversations_cache_complete = False
+
+    before, _ = listing.snapshot()
+    began = time.monotonic()
+    conversations, complete = listing.read(missing)
+    record_cache_result(hit=conversations is before)
+    if complete:
+        with _conversations_cache_lock:
+            # A save or invalidation that the list does not have drops the
+            # listing, so only a current one gets here.
+            published = _conversations_listing is listing
+            if published:
+                conversations, _ = listing.snapshot()
+                _conversations_cache = conversations
+                _conversations_cache_logs_dir = logs_dir
+                # As old as the listing, not counting the time this read took:
+                # else a slow one would be out of date as soon as it is done.
+                _conversations_cache_time = listing.started + (time.monotonic() - began)
+                _conversations_cache_complete = True
+                _conversations_listing = None
+        if published:
+            n_msgs = sum(c.messages for c in conversations)
+            update_conversation_metrics(len(conversations), n_msgs)
+    return conversations
+
+
 @v2_api.route("/api/v2/session-catalog")
 @require_auth
 @api_doc_simple(
@@ -2076,9 +2209,14 @@ def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
     days = min(days, 365)
     cutoff = datetime.now(tz=timezone.utc).timestamp() - days * 86400
 
+    force_refresh = request.args.get("refresh", "").lower() in ("1", "true", "yes")
     native: list[NativeSessionInput] = []
+
     # Newest first, so stop at the first conversation older than the window.
-    for conv in get_user_conversations(detail=False):
+    def missing(convs: list[ConversationMeta]) -> int:
+        return 0 if convs and convs[-1].modified < cutoff else limit
+
+    for conv in _cached_conversations(missing, force_refresh=force_refresh):
         if conv.modified < cutoff:
             break
         native.append(
@@ -2109,7 +2247,7 @@ def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
             live_states[native_session.id] = "running"
 
     external: list[ExternalSessionInput] = []
-    if request.args.get("refresh", "").lower() in ("1", "true", "yes"):
+    if force_refresh:
         reset_external_session_provider_cache()
     provider = get_external_session_provider()
     if provider is None:
@@ -2448,47 +2586,25 @@ def api_conversations():
                 }
             ), 400
 
-    global \
-        _conversations_cache, \
-        _conversations_cache_logs_dir, \
-        _conversations_cache_time, \
-        _conversations_cache_complete
-    fill_generation = 0
     logs_dir = conversations_module.get_logs_dir()
 
     # Cursor pagination path — returns {conversations: [...], next_cursor: string|null}
     if paginated:
-        # Load full list (use cache when possible for the common non-search, non-detail case)
+        # Cursor filter: composite cursors paginate on (modified, id),
+        # legacy numeric cursors fall back to timestamp-only filtering.
+        def after_cursor(convs: list[ConversationMeta]) -> list[ConversationMeta]:
+            if cursor_ts is None:
+                return convs
+            if cursor_id is None:
+                return [c for c in convs if c.modified < cursor_ts]
+            return [c for c in convs if (c.modified, c.id) < (cursor_ts, cursor_id)]
+
         full_list: list[ConversationMeta]
         if not search and not detail:
-            # Snapshot list and flag together: a concurrent capped legacy fill
-            # must never pair its list with an earlier fill's complete flag.
-            with _conversations_cache_lock:
-                _cached = _conversations_cache
-                _cached_complete = _conversations_cache_complete
-                _cached_logs_dir = _conversations_cache_logs_dir
-                _cached_time = _conversations_cache_time
-            if (
-                _cached is not None
-                and _cached_complete
-                and _cached_logs_dir == logs_dir
-                and (time.monotonic() - _cached_time) < _CONVERSATIONS_CACHE_TTL
-            ):
-                full_list = _cached
-                record_cache_result(hit=True)
-            else:
-                with _conversations_cache_lock:
-                    fill_generation = _conversations_cache_generation
-                full_list = list(get_user_conversations(detail=False))
-                with _conversations_cache_lock:
-                    if _conversations_cache_generation == fill_generation:
-                        _conversations_cache = full_list
-                        _conversations_cache_logs_dir = logs_dir
-                        _conversations_cache_time = time.monotonic()
-                        _conversations_cache_complete = True
-                record_cache_result(hit=False)
-                n_msgs = sum(c.messages for c in full_list)
-                update_conversation_metrics(len(full_list), n_msgs)
+            # Only as far as this page goes, plus one to know if another follows
+            full_list = _cached_conversations(
+                lambda convs: limit + 1 - len(after_cursor(convs))
+            )
         elif search:
             full_list = [
                 conv
@@ -2508,17 +2624,7 @@ def api_conversations():
             full_list, key=lambda conv: (conv.modified, conv.id), reverse=True
         )
 
-        # Apply cursor filter: composite cursors paginate on (modified, id),
-        # legacy numeric cursors fall back to timestamp-only filtering.
-        if cursor_ts is not None:
-            if cursor_id is None:
-                paged = [c for c in full_list if c.modified < cursor_ts]
-            else:
-                paged = [
-                    c for c in full_list if (c.modified, c.id) < (cursor_ts, cursor_id)
-                ]
-        else:
-            paged = full_list
+        paged = after_cursor(full_list)
 
         # Fetch limit+1 to detect whether a next page exists
         probe = paged[: limit + 1]
@@ -2539,32 +2645,6 @@ def api_conversations():
         return flask.jsonify({"conversations": page_items, "next_cursor": next_cursor})
 
     # Legacy path — returns bare list (backward compatible)
-    # Use cached list for the common case (no search, no detail).
-    # Cache is invalidated on conversation create/update/delete and scoped to
-    # the current logs dir so test/workspace swaps do not reuse stale results.
-    with _conversations_cache_lock:
-        cached = _conversations_cache
-        cached_logs_dir = _conversations_cache_logs_dir
-        cached_time = _conversations_cache_time
-    if not search and not detail and cached is not None and cached_logs_dir == logs_dir:
-        elapsed = time.monotonic() - cached_time
-        if elapsed < _CONVERSATIONS_CACHE_TTL:
-            record_cache_result(hit=True)
-            etag = _etag_conversations(cached[:limit])
-            if request.if_none_match.contains_weak(etag):
-                resp = flask.make_response("", 304)
-                resp.set_etag(etag, weak=True)
-                resp.cache_control.no_cache = True
-                return resp
-            response_items = [asdict(c) for c in cached[:limit]]
-            for item in response_items:
-                item["message_count"] = item["messages"]
-                item["last_updated"] = item["modified"]
-            resp = flask.make_response(flask.jsonify(response_items))
-            resp.set_etag(etag, weak=True)
-            resp.cache_control.no_cache = True
-            return resp
-
     # Use fast tail-only scan for list/search by default — reads last 8KB for
     # preview/model, skips json.loads() on every metadata line.
     # Pass detail=true to opt in to full cost/token stats (slower).
@@ -2579,13 +2659,10 @@ def api_conversations():
                 conversations.append(conv)
                 if len(conversations) >= limit:
                     break
+    elif detail:
+        conversations = list(islice(get_user_conversations(detail=True), limit))
     else:
-        # The API limit is capped at 1000, so a cold-cache fill does not need
-        # to scan beyond that bound.
-        with _conversations_cache_lock:
-            fill_generation = _conversations_cache_generation
-        all_conversations = list(islice(get_user_conversations(detail=detail), 1000))
-        conversations = all_conversations[:limit]
+        conversations = _cached_conversations(lambda convs: limit - len(convs))[:limit]
     response_items = []
     for conv in conversations:
         item = asdict(conv)
@@ -2598,16 +2675,6 @@ def api_conversations():
         response_items.append(item)
 
     if not search and not detail:
-        with _conversations_cache_lock:
-            # A save or invalidation after the scan began makes it stale.
-            if _conversations_cache_generation == fill_generation:
-                _conversations_cache = all_conversations
-                _conversations_cache_logs_dir = logs_dir
-                _conversations_cache_time = time.monotonic()
-                _conversations_cache_complete = len(all_conversations) < 1000
-        record_cache_result(hit=False)
-        n_msgs = sum(c.messages for c in all_conversations)
-        update_conversation_metrics(len(all_conversations), n_msgs)
         etag = _etag_conversations(conversations)
         if request.if_none_match.contains_weak(etag):
             resp = flask.make_response("", 304)
@@ -2863,6 +2930,9 @@ class _ConversationCreate(NamedTuple):
     # The request asked for the default "@log" workspace, which is resolved
     # under the conversation lock (see _create_conversation).
     workspace_is_log: bool = False
+    # Tools for a request that names none, resolved here: an invalid
+    # TOOL_ALLOWLIST is a 400 and must not allocate the lock either.
+    default_tools: list[str] | None = None
 
 
 def _parse_conversation_create(
@@ -2972,7 +3042,12 @@ def _parse_conversation_create(
     config_dict.setdefault("chat", {})
     if not isinstance(config_dict["chat"], dict):
         return flask.jsonify({"error": "'config.chat' must be an object"}), 400
-    config_dict["chat"].setdefault("workspace", "@log")
+    # A deployment default (--default-workspace) replaces @log only when the
+    # client named no workspace; an explicit value, including "@log", wins.
+    config_dict["chat"].setdefault(
+        "workspace",
+        flask.current_app.config.get("SERVER_DEFAULT_WORKSPACE") or "@log",
+    )
     config_raw_workspace_is_log = config_dict["chat"]["workspace"] == "@log"
     if type_error := _validate_chat_config_types(config_dict["chat"]):
         return flask.jsonify({"error": type_error}), 400
@@ -3043,12 +3118,20 @@ def _parse_conversation_create(
             if isinstance(checked, tuple):
                 return checked
 
+    default_tools = None
+    if _tools_unset(request_config.tools):
+        try:
+            default_tools = _default_conversation_tools()
+        except ValueError as exc:  # an invalid TOOL_ALLOWLIST
+            return flask.jsonify({"error": str(exc)}), 400
+
     return _ConversationCreate(
         request_config,
         auto_confirm,
         validated_msgs,
         prompt,
         workspace_is_log=config_raw_workspace_is_log,
+        default_tools=default_tools,
     )
 
 
@@ -3057,7 +3140,7 @@ def _create_conversation(
 ) -> flask.Response | tuple[flask.Response, int]:
     """Create a conversation; the caller holds its conversation lock."""
     logdir = get_logs_dir() / conversation_id
-    request_config, auto_confirm, validated_msgs, prompt, workspace_is_log = req
+    request_config, auto_confirm, validated_msgs, prompt, workspace_is_log = req[:5]
 
     # Create the log directory atomically to avoid TOCTOU race
     try:
@@ -3075,10 +3158,25 @@ def _create_conversation(
             request_config.workspace = (logdir / "workspace").resolve()
         # A reused id (e.g. a logdir removed outside the server) starts at Ask.
         clear_approval_policy(conversation_id)
+        clear_pending_approvals(conversation_id)
         discard_stranded_steers(logdir)
 
         # Unknown tool names were rejected before the lock, in _parse_conversation_create.
-        chat_config = ChatConfig.load_or_create(logdir, request_config)
+        try:
+            chat_config = ChatConfig.load_or_create(logdir, request_config)
+            # Default tools before building the prompt so it only advertises tools the
+            # conversation will actually have.
+            if _tools_unset(chat_config.tools):
+                chat_config.tools = (
+                    req.default_tools
+                    if req.default_tools is not None
+                    else _default_conversation_tools()
+                )
+        # InvalidConfigError from the workspace gptme.toml, or an invalid TOOL_ALLOWLIST
+        except ValueError as exc:
+            shutil.rmtree(logdir, ignore_errors=True)
+            _invalidate_conversations_cache()
+            return flask.jsonify({"error": str(exc)}), 400
 
         # Honor the TOOL_FORMAT env/config setting like the CLI does when the
         # request leaves it unset; persisted below so steps use the same format.
@@ -3096,11 +3194,6 @@ def _create_conversation(
         # in the shared helper rather than inlining it here.
         _prompt_tool_format = _resolve_prompt_tool_format(chat_config)
 
-        # Default tools before building the prompt so it only advertises tools the
-        # conversation will actually have.
-        if _tools_unset(chat_config.tools):
-            chat_config.tools = _default_conversation_tools()
-
         # A new conversation owns a new dedup set. Flask reuses request threads and
         # does not reset this ContextVar, so a set bound by an earlier conversation
         # would otherwise be mutated here and shared with this one (gptme#5982).
@@ -3110,7 +3203,7 @@ def _create_conversation(
                 tools=list(get_toolchain(chat_config.tools, strict=False)),
                 interactive=chat_config.interactive,
                 tool_format=_prompt_tool_format,
-                model=chat_config.model,
+                model=_effective_model(chat_config),
                 prompt=prompt,
                 workspace=chat_config.workspace,
                 agent_path=chat_config.agent,
@@ -3183,6 +3276,69 @@ def _create_conversation(
     )
 
 
+# The `client_id`s of the last messages saved, with the time each was saved at, so
+# that one sent again because its answer got lost or came late isn't saved twice.
+# Oldest first. A message since deleted or cut away no longer counts as saved. A
+# command leaves no message in the log, so its id has no time and always counts. Once
+# it has run, its answer is kept instead: it says whether the model has to reply.
+_saved_client_ids: dict[tuple[str, str, str], datetime | dict | None] = {}
+_saved_client_ids_lock = threading.Lock()
+
+
+def _remember_client_id(
+    conversation_id: str,
+    client_id: str | None,
+    branch: str,
+    saved: datetime | dict | None,
+) -> None:
+    if client_id is None:
+        return
+    with _saved_client_ids_lock:
+        _saved_client_ids[conversation_id, branch, client_id] = saved
+        if len(_saved_client_ids) > 1000:
+            del _saved_client_ids[next(iter(_saved_client_ids))]
+
+
+def _answer_if_still_saved(
+    logdir: Path, conversation_id: str, client_id: str, branch: str
+) -> dict | None:
+    """The answer for a message that is sent again; None if it isn't saved (any more)."""
+    key = (conversation_id, branch, client_id)
+    with _saved_client_ids_lock:
+        if key not in _saved_client_ids:
+            return None
+        saved_at = _saved_client_ids[key]
+    if isinstance(saved_at, dict):
+        return saved_at
+    if saved_at is None:
+        # Its answer says whether a reply is due, so don't guess: a Retry gets it.
+        return {"error": "This command is still running"}
+    try:
+        log = LogManager.load(logdir, branch=branch)
+    except Exception:
+        # Let the normal path report what is wrong with the conversation.
+        return None
+    # The full history: compaction hides a message without deleting it.
+    if any(m.timestamp == saved_at for m in log.full_log.messages):
+        return {"status": "ok"}
+    with _saved_client_ids_lock:
+        _saved_client_ids.pop(key, None)
+    return None
+
+
+def _answer_from_log(log: LogManager, client_id: str) -> dict | None:
+    """The same from the ids in the log, once a restart or 1000 newer ids took ours."""
+    for m in log.full_log.messages:
+        if (m.metadata or {}).get("client_id") == client_id:
+            if m.role == "user" and is_message_command(m.content):
+                # Whether it ran to its end, and what it answered, is gone.
+                return {
+                    "error": "The server no longer knows how this command ended. To run it again, send it again as a new message."
+                }
+            return {"status": "ok"}
+    return None
+
+
 @v2_api.route("/api/v2/conversations/<string:conversation_id>", methods=["POST"])
 @require_auth
 @api_doc(
@@ -3240,6 +3396,21 @@ def api_conversation_post(conversation_id: str):
     if files_result is not None and (error := _too_many_attachments(len(files_result))):
         return error
 
+    client_id = req_json.get("client_id")
+    if not isinstance(client_id, str) or not 0 < len(client_id) <= 100:
+        client_id = None
+
+    def message_added(msg: Message, log: LogManager) -> MessageAddedEvent:
+        event: MessageAddedEvent = {
+            "type": "message_added",
+            "message": msg2dict(msg, log.workspace, log.logdir),
+        }
+        # Echoed, so a client recognizes its own message here even if the answer
+        # to this request gets lost.
+        if client_id is not None:
+            event["client_id"] = client_id
+        return event
+
     # Check conversation existence before branch to return accurate error messages.
     logdir = get_logs_dir() / conversation_id
     if not logdir.exists():
@@ -3248,13 +3419,23 @@ def api_conversation_post(conversation_id: str):
             404,
         )
 
-    with SessionManager.conversation_lock(conversation_id):
+    # Releases the log's lock on every return, or once a command has run. Kept
+    # longer, it would shut a terminal out of an idle conversation.
+    with (
+        contextlib.ExitStack() as log_lock,
+        SessionManager.conversation_lock(conversation_id),
+    ):
         # Another serialized DELETE may have removed it while we waited.
         if not logdir.exists():
             return (
                 flask.jsonify({"error": f"Conversation not found: {conversation_id}"}),
                 404,
             )
+
+        if client_id and (
+            answer := _answer_if_still_saved(logdir, conversation_id, client_id, branch)
+        ):
+            return flask.jsonify(answer), 409 if "error" in answer else 200
 
         # Current-epoch tools only: the WebUI posts the next message before
         # /step, so a tool revoked by /interrupt must not block it.
@@ -3263,6 +3444,14 @@ def api_conversation_post(conversation_id: str):
             or SessionManager.conversation_executing_current_tools(conversation_id)
             or SessionManager.command_is_active(conversation_id)
         ):
+            # What is generated may be the reply to this very message.
+            with contextlib.suppress(Exception):
+                if client_id and (
+                    answer := _answer_from_log(
+                        LogManager.load(logdir, branch=branch, lock=False), client_id
+                    )
+                ):
+                    return flask.jsonify(answer), 409 if "error" in answer else 200
             return (
                 flask.jsonify(
                     {"error": "Cannot add message while generation is in progress"}
@@ -3271,7 +3460,7 @@ def api_conversation_post(conversation_id: str):
             )
 
         try:
-            log = LogManager.load(logdir, branch=branch)
+            log = log_lock.enter_context(LogManager.load(logdir, branch=branch))
         except FileNotFoundError:
             return (
                 flask.jsonify({"error": f"Branch not found: {branch}"}),
@@ -3282,12 +3471,22 @@ def api_conversation_post(conversation_id: str):
             # replace it, so refuse and leave it untouched.
             return flask.jsonify({"error": str(exc)}), 409
 
-        try:
-            init_tools(tool_allowlist)
-        except ValueError as exc:
-            return flask.jsonify({"error": str(exc)}), 400
-        except Exception as exc:
-            return flask.jsonify({"error": f"Failed to load tool: {exc}"}), 400
+        if client_id and (answer := _answer_from_log(log, client_id)):
+            return flask.jsonify(answer), 409 if "error" in answer else 200
+
+        # A reused request thread still holds the tools of the conversation it
+        # served last; init_tools only appends, so start from an empty list.
+        clear_tools()
+        if tool_allowlist is not None:
+            try:
+                # A list sent with the request is never a saved one.
+                init_tools(
+                    SessionManager.clamp_to_server_tools(tool_allowlist), saved_tools=()
+                )
+            except ValueError as exc:
+                return flask.jsonify({"error": str(exc)}), 400
+            except Exception as exc:
+                return flask.jsonify({"error": f"Failed to load tool: {exc}"}), 400
 
         # Validate and convert file paths from JSON strings to Path objects
         file_paths: list[FilePath] = []
@@ -3302,6 +3501,8 @@ def api_conversation_post(conversation_id: str):
             req_json["role"],
             req_json["content"],
             files=file_paths,
+            # Tells the sender's message from the same words sent by another window.
+            metadata={"client_id": client_id} if client_id else None,
         )
 
         # Check if the message is a slash command (e.g. /help, /model, /tools)
@@ -3313,11 +3514,23 @@ def api_conversation_post(conversation_id: str):
                 return flask.jsonify(
                     {"error": f"Command /{cmd_name} is not available in server mode"}
                 ), 400
+            # Steps would not load it, but the prompt would offer it to the model.
+            args = [part for part in parts[1:] if part != "--all"]
+            if cmd_name == "tools" and args[:1] == ["load"]:
+                _, forbidden = _resolve_requested_tools(args[1:2])
+                if forbidden:
+                    return flask.jsonify(
+                        {
+                            "error": "Tool not permitted by the server --tools allowlist: "
+                            + forbidden[0]
+                        }
+                    ), 403
 
             # Reserve the conversation before releasing the lock. Command execution
             # may call an LLM or tools, so keeping the lock held would block rather
             # than promptly reject concurrent mutations and /step requests.
             SessionManager.start_command(conversation_id)
+            command_log_lock = log_lock.pop_all()
         else:
             # A steering message the previous turn never reached was sent
             # before this one, so it goes into the log first.
@@ -3333,14 +3546,12 @@ def api_conversation_post(conversation_id: str):
 
             append_steer_prompts(logdir, _append_steered, branch=log.current_branch)
             msg = log.append(msg)
+            _remember_client_id(conversation_id, client_id, branch, msg.timestamp)
 
             # Notify all sessions that a new message was added
             SessionManager.add_event(
                 conversation_id,
-                {
-                    "type": "message_added",
-                    "message": msg2dict(msg, log.workspace, log.logdir),
-                },
+                message_added(msg, log),
             )
 
             # Partial cache update: only refresh this conversation's entry so the
@@ -3353,11 +3564,25 @@ def api_conversation_post(conversation_id: str):
     from ..lessons.skill_commands import is_skill_command  # fmt: skip
     from ..util.cost_tracker import CostTracker, session_id_for_logdir  # fmt: skip
 
-    CostTracker.ensure_session(session_id_for_logdir(log.logdir))
-
     responses: list[Message] = []
+    # What a Retry hears if this ends below without an answer: it may have run.
+    answer = {
+        "error": "This command failed on the server. To run it again, send it again as a new message."
+    }
+    running = False
     try:
+        CostTracker.ensure_session(session_id_for_logdir(log.logdir))
+        if tool_allowlist is None:
+            # A plain message needs no tools, a command its conversation's own, as
+            # a step does: this thread can still have those of another conversation.
+            chat_config = _load_execution_config(logdir)
+            if isinstance(chat_config, tuple):
+                return chat_config
+            if error := _init_request_tools(chat_config):
+                return error
         msg = log.append(msg)
+        _remember_client_id(conversation_id, client_id, branch, None)
+        running = True
         _len_after_cmd_append = len(log.log.messages)
 
         def _emit(m: Message) -> None:
@@ -3382,10 +3607,7 @@ def api_conversation_post(conversation_id: str):
         if not _is_skill:
             SessionManager.add_event(
                 conversation_id,
-                {
-                    "type": "message_added",
-                    "message": msg2dict(msg, log.workspace, log.logdir),
-                },
+                message_added(msg, log),
             )
 
         try:
@@ -3396,10 +3618,7 @@ def api_conversation_post(conversation_id: str):
             if _is_skill and len(log.log.messages) >= _len_after_cmd_append:
                 SessionManager.add_event(
                     conversation_id,
-                    {
-                        "type": "message_added",
-                        "message": msg2dict(msg, log.workspace, log.logdir),
-                    },
+                    message_added(msg, log),
                 )
             # Skill commands (and any other handler using queue_prompt) write
             # a follow-up user prompt to the durable queue instead of yielding.
@@ -3426,10 +3645,28 @@ def api_conversation_post(conversation_id: str):
                     "message": msg2dict(error_msg, log.workspace, log.logdir),
                 },
             )
-        return flask.jsonify(
-            {"status": "ok", "command": True, "responses": len(responses)}
-        )
+        from ..chat import _should_prompt_for_input  # fmt: skip
+
+        answer = {
+            "status": "ok",
+            "command": True,
+            "responses": len(responses),
+            # Clients call /step only if the command left something for the
+            # model to answer. The terminal's decision is not enough alone:
+            # /commit and /pre-commit remove their own line, so their work
+            # may be in a log with no user message left.
+            "awaiting_reply": not _should_prompt_for_input(log.log)
+            or bool(
+                responses
+                and responses[-1].role == "system"
+                and not (responses[-1].metadata or {}).get("command_output")
+            ),
+        }
+        return flask.jsonify(answer)
     finally:
+        if running:
+            _remember_client_id(conversation_id, client_id, branch, answer)
+        command_log_lock.close()
         SessionManager.finish_command(conversation_id)
 
 
@@ -3773,6 +4010,10 @@ def api_conversation_delete_message(conversation_id: str, index: int):
         return flask.jsonify(log_dict)
 
 
+# The (conversation, `client_id`) of the last steering messages queued.
+_accepted_steers: deque[tuple[str, str | None]] = deque(maxlen=1000)
+
+
 @v2_api.route("/api/v2/conversations/<string:conversation_id>/steer", methods=["POST"])
 @require_auth
 @api_doc(
@@ -3804,6 +4045,14 @@ def api_conversation_steer(conversation_id: str):
         return flask.jsonify({"error": "content must be a non-empty string"}), 400
     if is_message_command(content):
         return flask.jsonify({"error": "Commands cannot steer a running turn"}), 400
+    client_id = req_json.get("client_id")
+    # A blank id would not survive the queue-to-transcript conversion.
+    if (
+        not isinstance(client_id, str)
+        or not 0 < len(client_id) <= 100
+        or not client_id.strip()
+    ):
+        client_id = None
 
     logdir = get_logs_dir() / conversation_id
     with SessionManager.conversation_lock(conversation_id):
@@ -3828,12 +4077,33 @@ def api_conversation_steer(conversation_id: str):
             # ACP sessions run their own loop, which never reads the queue.
             if not session.use_acp
         )
+        # The client sends an id again when it never got the answer. The queue and
+        # the log remember across a restart; the cache covers the time between.
+        steer_key = (conversation_id, client_id)
         if not busy:
+            # No turn will read a steer that still waits (the server restarted).
+            # Take it back: on 409 the client sends it as a normal message.
+            if client_id is not None and withdraw_queued_client_id(logdir, client_id):
+                if steer_key in _accepted_steers:
+                    _accepted_steers.remove(steer_key)
+            elif client_id is not None and (
+                steer_key in _accepted_steers
+                or client_id_in_transcript(logdir, client_id)
+            ):
+                return flask.jsonify({"status": "ok"})
             return flask.jsonify({"error": "No turn that can be steered"}), 409
+        if client_id is not None and (
+            steer_key in _accepted_steers
+            or client_id_is_queued(logdir, client_id)
+            or client_id_in_transcript(logdir, client_id)
+        ):
+            return flask.jsonify({"status": "ok"})
         try:
-            queue_prompt(logdir, content, steer=True)
+            queue_prompt(logdir, content, steer=True, client_id=client_id)
         except PromptQueueError as error:
             return flask.jsonify({"error": str(error)}), 400
+        if client_id is not None:
+            _accepted_steers.append(steer_key)
     return flask.jsonify({"status": "ok"})
 
 
@@ -3943,8 +4213,8 @@ def api_conversation_fork(conversation_id: str):
             ).save()
         except BaseException:
             shutil.rmtree(new_logdir, ignore_errors=True)
-            # A cold-cache listing may have scanned the half-made fork; bump
-            # the generation so it cannot publish a phantom entry.
+            # A cold-cache listing may have scanned the half-made fork; drop
+            # it so that it cannot publish a phantom entry.
             _invalidate_conversations_cache()
             raise
 
@@ -4051,6 +4321,7 @@ def api_conversation_delete(conversation_id: str):
             logger.error(f"Error deleting conversation {conversation_id}: {e}")
             return flask.jsonify({"error": f"Could not delete conversation: {e}"}), 500
         clear_approval_policy(conversation_id)
+        clear_pending_approvals(conversation_id)
         discard_stranded_steers(logdir)
 
         # Evict before releasing the lock. If this runs after the lock
@@ -4330,6 +4601,10 @@ def _get_provider_health_response(force: bool) -> dict[str, object]:
             force = False
 
     try:
+        if force:
+            from ..llm.llm_openai import forget_catalog_failure  # fmt: skip
+
+            forget_catalog_failure()  # the user asked to try again now
         available = list_available_providers()
         provider_names = [str(p) for p, _ in available]
         response: dict[str, object] = {
@@ -4490,7 +4765,15 @@ def api_conversation_config(conversation_id: str):
 # Chat fields a config PATCH applies whenever the key is present, including an
 # explicit null or the default value.
 _PATCH_RESETTABLE_CHAT_FIELDS = frozenset(
-    {"temperature", "top_p", "max_tokens", "tool_format", "stream", "interactive"}
+    {
+        "temperature",
+        "top_p",
+        "max_tokens",
+        "tool_format",
+        "stream",
+        "interactive",
+        "watch_autowake",
+    }
 )
 
 
@@ -4650,7 +4933,11 @@ def api_conversation_config_patch(conversation_id: str):
         # init_tools mutates process-wide state; must run AFTER guards, not before.
         if tool_allowlist is not None:
             try:
-                init_tools(tool_allowlist)
+                # A settings form echoes the saved list back.
+                init_tools(
+                    SessionManager.clamp_to_server_tools(tool_allowlist),
+                    saved_tools=existing_config._saved_tools,
+                )
             except ValueError as exc:
                 return flask.jsonify({"error": str(exc)}), 400
             except Exception as exc:
@@ -4661,7 +4948,8 @@ def api_conversation_config_patch(conversation_id: str):
         # chat_patch dict by inferring workspace from the existing logdir/workspace
         # path when workspace is absent (adding it as a side effect via the
         # `elif _logdir and (_logdir / "workspace").exists()` branch).
-        workspace_in_patch = isinstance(chat_patch, dict) and "workspace" in chat_patch
+        changed_fields = sorted(chat_patch) if isinstance(chat_patch, dict) else []
+        workspace_in_patch = "workspace" in changed_fields
         agent_in_patch = isinstance(chat_patch, dict) and "agent" in chat_patch
         # load_or_create treats None or a default value as "not supplied", so a
         # settings form clearing a field (null = model default) or re-enabling
@@ -4764,15 +5052,25 @@ def api_conversation_config_patch(conversation_id: str):
                 )
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
-        config = Config.from_workspace(workspace=chat_config.workspace)
+        try:
+            config = Config.from_workspace(workspace=chat_config.workspace)
+        except ValueError as exc:
+            return flask.jsonify({"error": str(exc)}), 400
         config.chat = chat_config
         set_config(config)
 
         # Initialize tools in this thread before saving: a saved tool that
         # cannot load (the patch left `tools` alone) refuses the request
         # without changing it. Sending valid `tools` repairs the conversation.
+        clear_tools()
         try:
-            init_tools(chat_config.tools)
+            if SessionManager.restricts_tools():
+                init_tools(
+                    SessionManager.clamp_to_server_tools(chat_config.tools),
+                    saved_tools=chat_config._saved_tools,
+                )
+            else:
+                init_tools(chat_config.tools)
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
         except Exception as exc:
@@ -4836,7 +5134,7 @@ def api_conversation_config_patch(conversation_id: str):
                     tools=tools,
                     tool_format=_resolve_prompt_tool_format(chat_config),
                     interactive=chat_config.interactive,
-                    model=chat_config.model,
+                    model=_effective_model(chat_config),
                     workspace=chat_config.workspace,
                     agent_path=chat_config.agent,
                     previous_messages=manager.log.messages,
@@ -4854,14 +5152,35 @@ def api_conversation_config_patch(conversation_id: str):
         manager.write()
 
         _invalidate_conversations_cache()
-        return flask.jsonify(
-            {
-                "status": "ok",
-                "message": "Chat config updated",
-                "config": _conversation_config_response(chat_config, conversation_id),
-                "tools": [t.name for t in tools],
-            }
-        )
+        config_response = _conversation_config_response(chat_config, conversation_id)
+        response_payload = {
+            "status": "ok",
+            "message": "Chat config updated",
+            "config": config_response,
+            "tools": [t.name for t in tools],
+        }
+        # Other tabs and devices with this conversation open keep the old name
+        # and settings until they hear about the change.
+        changed_event: ConfigChangedEvent = {
+            "type": "config_changed",
+            "config": config_response,
+            "changed_fields": changed_fields,
+        }
+        SessionManager.add_event(conversation_id, changed_event)
+
+    # Re-enabling watch_autowake or setting a model on an idle conversation
+    # should deliver events that were deferred under the previous config.
+    if chat_config.watch_autowake is not False:
+        try:
+            SessionManager.retry_deferred_watch_wakes(conversation_id)
+        except Exception:
+            logger.warning(
+                "Could not retry deferred watch wakes after config update for %s",
+                conversation_id,
+                exc_info=True,
+            )
+
+    return flask.jsonify(response_payload)
 
 
 @v2_api.route(
@@ -5100,9 +5419,8 @@ def api_user():
         "The key is checked against the provider before it is written, so an "
         "invalid key is rejected with 422 rather than saved; "
         "provider connectivity failures save the key with a 200 and a warning field. "
-        "Intended for first-run onboarding flows; callers should restart the "
-        "server after a successful write if they need the running process to "
-        "pick the key up immediately."
+        "The key, and the model if one is given, apply to the running server; "
+        "restart_required says when that did not work."
     ),
     request_body=UserApiKeySaveRequest,
     responses={
@@ -5182,20 +5500,45 @@ def api_user_api_key():
     # os.environ takes priority over the config file in Config.get_env(), so the next
     # LLM call will use the new key.
     os.environ[env_var] = trimmed_api_key
+    if os.environ.get(f"GPTME_{env_var}"):  # wins over the bare name
+        os.environ[f"GPTME_{env_var}"] = trimmed_api_key
     if trimmed_model is not None:
         os.environ["MODEL"] = trimmed_model
+
+    try:
+        rebuild_client(cast(Provider, provider))
+        applied = True
+    except Exception:
+        logger.warning("Could not apply the new %s key", provider, exc_info=True)
+        applied = False
+
+    # The default model is captured at startup, and a server started without a key
+    # has none: it would keep answering provider_configured=false until a restart.
+    # Persist it as [models].default, which outranks [env].MODEL: otherwise an older
+    # default there would come back with the next start.
+    if trimmed_model is not None:
+        applied = not _persist_default_model(trimmed_model) and applied
+    elif get_default_model() is None:
+        configured = get_config().user.models.default
+        if configured and configured.startswith(f"{provider}/"):
+            applied = _apply_default_model(configured) and applied
+        elif recommended := RECOMMENDED_MODELS.get(cast(Provider, provider)):
+            model = f"{provider}/{recommended}"
+            applied = not _persist_default_model(model) and applied
 
     response: dict = {
         "status": "ok",
         "provider": provider,
         "env_var": env_var,
-        "restart_required": False,
+        "restart_required": not applied,
     }
     if key_warning:
         response["warning"] = key_warning
 
     logger.info(
-        "Saved %s to user config via /api/v2/user/api-key (applied live)", env_var
+        "Saved %s to user config via /api/v2/user/api-key (%s)",
+        env_var,
+        "applied live" if applied else "restart required",
     )
     return flask.jsonify(response)
 
@@ -5305,6 +5648,25 @@ def _pending_subscription_task(provider: str) -> dict | None:
     return None
 
 
+# How long a cancel waits for credentials that are being stored.
+_SUBSCRIPTION_COMMIT_WAIT_S = 10.0
+
+
+def _new_subscription_task(task_id: str, provider: str) -> dict:
+    return {
+        "task_id": task_id,
+        "status": "pending",
+        "provider": provider,
+        "model": None,
+        "error": None,
+        "oauth_url": None,
+        "created_at": time.monotonic(),
+        "cancel": threading.Event(),  # set by DELETE
+        "finished": threading.Event(),  # set when the worker is gone
+        "committing": False,  # credentials are being stored: too late to cancel
+    }
+
+
 def _reuse_or_create_subscription_task(provider: str) -> tuple[str, bool]:
     """Return `(task_id, created)` for one in-flight flow per provider.
 
@@ -5319,15 +5681,7 @@ def _reuse_or_create_subscription_task(provider: str) -> tuple[str, bool]:
         if existing is not None:
             return str(existing["task_id"]), False
         task_id = _secrets.token_urlsafe(16)
-        _subscription_tasks[task_id] = {
-            "task_id": task_id,
-            "status": "pending",
-            "provider": provider,
-            "model": None,
-            "error": None,
-            "oauth_url": None,
-            "created_at": time.monotonic(),
-        }
+        _subscription_tasks[task_id] = _new_subscription_task(task_id, provider)
         return task_id, True
 
 
@@ -5373,12 +5727,38 @@ def _is_headless_server() -> bool:
     return is_headless()
 
 
-def _run_subscription_oauth(task_id: str, provider: str, app: flask.Flask) -> None:
-    """Background thread: run OAuth flow, update task state on completion."""
+def _wait_for_cancelled_flows(
+    provider: str, cancel: threading.Event, deadline: float
+) -> None:
+    """Wait until cancelled sign-ins of this provider have released the callback port."""
     with _subscription_tasks_lock:
-        created_at = (_subscription_tasks.get(task_id) or {}).get(
-            "created_at", time.monotonic()
+        leaving = [
+            other["finished"]
+            for other in _subscription_tasks.values()
+            if other["provider"] == provider
+            and other["status"] == "cancelled"
+            and "finished" in other
+        ]
+    for finished in leaving:
+        while not finished.wait(0.1):
+            if cancel.is_set() or time.monotonic() >= deadline:
+                return
+
+
+def _run_subscription_oauth(task_id: str, provider: str, app: flask.Flask) -> None:
+    """Background thread: run OAuth flow, update task state on completion.
+
+    The providers hand over how to store the credentials instead of storing
+    them, so that this thread and a cancel can agree on who came first:
+    ``committing`` is set, or the task is cancelled, under the same lock.
+    """
+    with _subscription_tasks_lock:
+        task = _subscription_tasks.setdefault(
+            task_id, _new_subscription_task(task_id, provider)
         )
+        created_at = float(task["created_at"])
+        cancel: threading.Event = task.setdefault("cancel", threading.Event())
+        finished: threading.Event = task.setdefault("finished", threading.Event())
 
     def _on_url_ready(url: str) -> bool:
         """Store the OAuth URL; return False to skip opening a local browser.
@@ -5388,9 +5768,8 @@ def _run_subscription_oauth(task_id: str, provider: str, app: flask.Flask) -> No
         listener. Raising here would drop the verifier and the listener.
         """
         with _subscription_tasks_lock:
-            task = _subscription_tasks.get(task_id)
-            if task is not None:
-                task["oauth_url"] = url
+            raise_if_cancelled(cancel)
+            task["oauth_url"] = url
         if _is_headless_server():
             logger.info(
                 "Headless server: skipping browser open; OAuth URL stored for client"
@@ -5401,58 +5780,78 @@ def _run_subscription_oauth(task_id: str, provider: str, app: flask.Flask) -> No
     # Cap the OAuth wait so the thread stops before the task would be pruned.
     remaining = created_at + _SUBSCRIPTION_TASK_TTL_S - time.monotonic()
     oauth_timeout = max(_OAUTH_TIMEOUT_FLOOR_S, remaining - _OAUTH_RESULT_GRACE_S)
+    saves: list[Callable[[], object]] = []
     try:
+        # A token exchange that is under way ends after 30 seconds at the latest.
+        _wait_for_cancelled_flows(provider, cancel, time.monotonic() + 35)
+        raise_if_cancelled(cancel)
         if provider == "openai-subscription":
             from ..llm.llm_openai_subscription import oauth_authenticate
 
-            oauth_authenticate(timeout=oauth_timeout, on_url_ready=_on_url_ready)
+            oauth_authenticate(
+                timeout=oauth_timeout,
+                on_url_ready=_on_url_ready,
+                cancel=cancel,
+                defer_save=saves.append,
+            )
         elif provider == "grok-subscription":
             from ..llm.llm_grok_subscription import (
                 oauth_authenticate as grok_oauth_authenticate,
             )
 
-            grok_oauth_authenticate(timeout=oauth_timeout, on_url_ready=_on_url_ready)
+            grok_oauth_authenticate(
+                timeout=oauth_timeout,
+                on_url_ready=_on_url_ready,
+                cancel=cancel,
+                defer_save=saves.append,
+            )
         elif provider == "openrouter":
             from ..llm.llm_openrouter_subscription import oauth_get_api_key
 
             api_key = oauth_get_api_key(
-                timeout=oauth_timeout, on_url_ready=_on_url_ready
+                timeout=oauth_timeout, on_url_ready=_on_url_ready, cancel=cancel
             )
-            # Persist and apply immediately so the running server picks it up.
-            env_var = "OPENROUTER_API_KEY"
-            set_config_value(f"env.{env_var}", api_key, reload=False, local=True)
-            os.environ[env_var] = api_key
+
+            def _save_openrouter_key() -> None:
+                # Persist and apply immediately so the running server picks it up.
+                env_var = "OPENROUTER_API_KEY"
+                set_config_value(f"env.{env_var}", api_key, reload=False, local=True)
+                os.environ[env_var] = api_key
+
+            saves.append(_save_openrouter_key)
         else:
             raise ValueError(f"Unknown subscription provider: {provider}")
 
-        model = _SUBSCRIPTION_DEFAULT_MODELS.get(provider)
-        _persist_subscription_default_model(provider, app)
         with _subscription_tasks_lock:
-            _subscription_tasks[task_id] = {
-                "task_id": task_id,
-                "status": "connected",
-                "provider": provider,
-                "model": model,
-                "error": None,
-                # Fresh TTL so the client can retrieve the result after a long wait.
-                "created_at": time.monotonic(),
-            }
+            raise_if_cancelled(cancel)
+            task["committing"] = True
+        for save in saves:
+            save()
+        _persist_subscription_default_model(provider, app)
+        result: dict[str, object] = {
+            "status": "connected",
+            "model": _SUBSCRIPTION_DEFAULT_MODELS.get(provider),
+            "oauth_url": None,
+        }
         logger.info("Subscription OAuth completed for provider %s", provider)
     except Exception as exc:
-        logger.warning("Subscription OAuth failed for %s: %s", provider, exc)
+        if cancel.is_set():
+            logger.info("Subscription OAuth cancelled for provider %s", provider)
+        else:
+            logger.warning("Subscription OAuth failed for %s: %s", provider, exc)
+        # Storing may be what failed, so this is no longer a sign-in going through.
+        result = {"status": "error", "error": str(exc), "committing": False}
+
+    try:
         with _subscription_tasks_lock:
-            existing_oauth_url = (_subscription_tasks.get(task_id) or {}).get(
-                "oauth_url"
-            )
-            _subscription_tasks[task_id] = {
-                "task_id": task_id,
-                "status": "error",
-                "provider": provider,
-                "model": None,
-                "error": str(exc),
-                "oauth_url": existing_oauth_url,
-                "created_at": time.monotonic(),
-            }
+            if not cancel.is_set():
+                # Fresh TTL so the client can retrieve the result after a long wait.
+                task.update(result, created_at=time.monotonic())
+                _subscription_tasks[task_id] = task
+    finally:
+        # After the result is stored: a cancel that waited for the storing to end
+        # must find the outcome, not a task that is still ``committing``.
+        finished.set()
 
 
 @v2_api.route("/api/v2/user/subscription-connect", methods=["POST"])
@@ -5514,7 +5913,7 @@ def api_subscription_connect():
     description=(
         "Returns the current status of a subscription OAuth task started via "
         "POST /api/v2/user/subscription-connect. "
-        "Poll until status is 'connected' or 'error'."
+        "Poll until status is 'connected', 'error' or 'cancelled'."
     ),
     responses={
         200: SubscriptionConnectStatusResponse,
@@ -5531,6 +5930,56 @@ def api_subscription_connect_status(task_id: str):
     if payload is None:
         return flask.jsonify({"error": "Unknown task ID"}), 404
     return flask.jsonify(payload)
+
+
+@v2_api.route("/api/v2/user/subscription-connect/<task_id>", methods=["DELETE"])
+@require_auth
+@api_doc(
+    summary="Cancel a subscription OAuth task",
+    description=(
+        "Stops a pending sign-in. After a 200 with status 'cancelled' no "
+        "credentials and no default model are stored, even if the user finishes "
+        "the sign-in in the browser. Returns 409 when the sign-in has already "
+        "gone through. Cancelling twice is fine."
+    ),
+    responses={
+        200: SubscriptionConnectStatusResponse,
+        404: ErrorResponse,
+        409: ErrorResponse,
+        503: ErrorResponse,
+    },
+    tags=["user"],
+)
+def api_subscription_connect_cancel(task_id: str):
+    """Cancel a pending subscription OAuth task."""
+    deadline = time.monotonic() + _SUBSCRIPTION_COMMIT_WAIT_S
+    while True:
+        with _subscription_tasks_lock:
+            _prune_subscription_tasks()
+            task = _subscription_tasks.get(task_id)
+            if task is None:
+                return flask.jsonify({"error": "Unknown task ID"}), 404
+            if task["status"] == "connected":
+                return flask.jsonify(
+                    {"error": "The sign-in has already gone through"}
+                ), 409
+            if not (task["status"] == "pending" and task.get("committing")):
+                # The decision is made under the lock that ``committing`` is set under.
+                if task["status"] == "pending":
+                    task.update(
+                        status="cancelled", oauth_url=None, created_at=time.monotonic()
+                    )
+                    task["cancel"].set()
+                return flask.jsonify(_public_subscription_task(task))
+            finished = task["finished"]
+            # Read under the lock: a worker that is gone without storing a result
+            # must not spin this loop, one that stores it from here on is asked again.
+            gone = finished.is_set()
+        # Storing can still fail: answer once it is known whether it went through.
+        if gone or not finished.wait(max(0.0, deadline - time.monotonic())):
+            return flask.jsonify(
+                {"error": "The credentials are still being stored, try again"}
+            ), 503
 
 
 @v2_api.route("/api/v2/user/favorites", methods=["POST"])
@@ -6350,15 +6799,56 @@ _CONVERSATIONS_CACHE_TTL = (
 _conversations_cache: list[ConversationMeta] | None = None
 _conversations_cache_logs_dir: Path | None = None
 _conversations_cache_time: float = 0.0
-# False when the cached list was capped (legacy bare-list fill stops at 1000),
-# so cursor pagination must not treat it as the full list.
+# False when there is no cached list, or not of all conversations.
 _conversations_cache_complete: bool = False
 # Guards the cache fields above so readers never see a torn (list, flag) pair
 # and in-place updates never write back over a newer fill.
 _conversations_cache_lock = threading.Lock()
-# Bumped by every invalidation and in-place update. A fill stores its scan only
-# if no save happened since the scan began, so it cannot publish stale entries.
-_conversations_cache_generation: int = 0
+# The list while it is only partly read, for requests that need its newest part.
+# Replaced by ``_conversations_cache`` once complete. Guarded by the same lock.
+# An invalidation drops it, and so does a save it has no entry for: only the
+# current listing is published, so a scan older than a save never is.
+_conversations_listing: ConversationListing | None = None
+
+
+def _live_listing(logs_dir: Path) -> ConversationListing | None:
+    """The partly read list if it can still be used. Call with the lock held."""
+    listing = _conversations_listing
+    if (
+        listing is not None
+        and listing.logs_dir == logs_dir
+        and (time.monotonic() - listing.started) < _CONVERSATIONS_CACHE_TTL
+    ):
+        return listing
+    return None
+
+
+def _all_missing(_: list[ConversationMeta]) -> int:
+    """For ``_cached_conversations``: read the list to its end."""
+    return sys.maxsize
+
+
+def _finish_listing_for_metrics() -> None:
+    """Read a partly read list to its end in the background.
+
+    The gauges count all conversations and messages, which no page request
+    needs. Reading them is left to those who look at the metrics.
+    """
+    # One that is out of date counts too: it is then listed again. Scrapes may
+    # be further apart than a listing lives.
+    listing = _conversations_listing
+    if listing is None or not listing.claim_finish():
+        return
+
+    def finish() -> None:
+        try:
+            _cached_conversations(_all_missing)
+        except Exception:
+            logger.warning("Could not count conversations for metrics", exc_info=True)
+        finally:
+            listing.release_finish()  # the next scrape tries again
+
+    threading.Thread(target=finish, daemon=True).start()
 
 
 def _search_source(logs_dir: Path, *, detail: bool) -> Iterable[ConversationMeta]:
@@ -6383,6 +6873,12 @@ def _search_source(logs_dir: Path, *, detail: bool) -> Iterable[ConversationMeta
             and (time.monotonic() - cached_time) < _CONVERSATIONS_CACHE_TTL
         ):
             return cached
+        with _conversations_cache_lock:
+            listing = _live_listing(logs_dir)
+        if listing is not None:
+            # A page of the list was read before: read the rest once, so that
+            # the next letters of the search are answered from the cache.
+            return _cached_conversations(_all_missing)
     return get_user_conversations(detail=detail)
 
 
@@ -6393,9 +6889,9 @@ def _invalidate_conversations_cache() -> None:
         _conversations_cache_logs_dir, \
         _conversations_cache_time, \
         _conversations_cache_complete, \
-        _conversations_cache_generation
+        _conversations_listing
     with _conversations_cache_lock:
-        _conversations_cache_generation += 1
+        _conversations_listing = None
         _conversations_cache = None
         _conversations_cache_complete = False
         _conversations_cache_logs_dir = None
@@ -6414,10 +6910,22 @@ def _update_conversation_in_cache(conv_id: str) -> None:
     - The cache is already stale (TTL expired) — next GET will rebuild anyway.
     - The conversation no longer exists on disk (e.g., concurrent deletion).
     """
-    global _conversations_cache, _conversations_cache_generation
+    global _conversations_cache, _conversations_listing
     # A fill that scanned before this save must not publish its list.
     with _conversations_cache_lock:
-        _conversations_cache_generation += 1
+        listing = _conversations_listing
+    if listing is not None:
+        old = next((c for c in listing.snapshot()[0] if c.id == conv_id), None)
+        new = old and get_conversation_meta_direct(
+            conv_id, detail=False, logs_dir=listing.logs_dir
+        )
+        # Not read yet, or gone: the files have to be listed again.
+        # Under the lock that publishes a complete listing: it is published with
+        # the new entry, or before this, and then the cache is updated below.
+        with _conversations_cache_lock:
+            replaced = bool(old and new and listing.replace(old, new))
+            if not replaced and _conversations_listing is listing:
+                _conversations_listing = None
     # Snapshot once to avoid TOCTOU: a concurrent _invalidate_conversations_cache()
     # can set the global to None between our is-None guard and the any()/comprehension
     # reads, which would raise TypeError on iteration.
@@ -6444,7 +6952,7 @@ def _update_conversation_in_cache(conv_id: str) -> None:
         # Another conversation's in-place update may have swapped the list but
         # keeps this entry by identity, so the refresh still lands there. A
         # fill that landed meanwhile holds fresh entries: it began its scan
-        # after the generation bump above, so it already has this save and
+        # after its listing was dealt with above, so it already has this save and
         # its complete flag wins. An invalidation leaves no list to update.
         current = _conversations_cache
         if current is not None and any(c is stale_entry for c in current):

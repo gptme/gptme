@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING, Any
 
 import click
 
+from .fatal_error import ReportLogsDirError
+
 if TYPE_CHECKING:
     from rich.console import Console
 
@@ -233,7 +235,7 @@ def display_stats(summary: StatsSummary, console: Console | None = None) -> None
     console.print()
 
 
-@click.command("stats")
+@click.command("stats", cls=ReportLogsDirError)
 @click.option(
     "-d",
     "--days",

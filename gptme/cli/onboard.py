@@ -33,6 +33,8 @@ from ..config.user import (
     get_user_config_paths,
 )
 from ..credentials import STORED_CREDENTIALS_SOURCE, get_stored_api_key
+from ..util.stdio import allow_unencodable_stdout
+from ..util.terminal import set_env_hint
 
 # NOTE: gptme.llm (providers/models/validate) is imported inside the functions
 # that need it: it costs ~100+ ms and `gptme-onboard --help` does not use it.
@@ -66,6 +68,7 @@ def _detect_providers() -> dict[str, tuple[bool, str | None]]:
         Dict mapping provider name to (has_key, key_preview)
     """
     from ..llm import list_available_providers
+    from ..llm.models.listing import get_configured_servers
     from ..llm.validate import OAUTH_PROVIDERS
 
     results: dict[str, tuple[bool, str | None]] = {}
@@ -116,6 +119,10 @@ def _detect_providers() -> dict[str, tuple[bool, str | None]]:
                     )
                     results[provider] = (True, f"{preview} (config)")
 
+        # Servers that are ready by their address: local and [[providers]]
+        for server in get_configured_servers():
+            results.setdefault(server, (True, "(config)"))
+
         # Check if a model is already configured (implies provider is available)
         model = (config.chat.model if config.chat else None) or config.get_env("MODEL")
         if model and "/" in model:
@@ -131,11 +138,20 @@ def _detect_providers() -> dict[str, tuple[bool, str | None]]:
 def _test_provider(provider: str) -> tuple[bool, str]:
     """Test if a provider is working (checks env vars and config file)."""
     from ..llm import PROVIDER_API_KEYS, list_available_providers
+    from ..llm.models import PROVIDERS
+    from ..llm.models.listing import get_configured_servers
     from ..llm.validate import (
         OAUTH_PROVIDERS,
         ApiKeyValidationStatus,
         validate_api_key_status,
     )
+
+    # Only these can be such a server. Reading the config for the others would stop
+    # setup on a broken file, before it offers to replace it.
+    if (
+        provider == "local" or provider not in PROVIDERS
+    ) and provider in get_configured_servers():
+        return True, "Server address found (not contacted during onboarding)"
 
     if provider in OAUTH_PROVIDERS:
         try:
@@ -196,7 +212,9 @@ def _show_provider_status(providers: dict[str, tuple[bool, str | None]]) -> None
     # Show all builtin providers plus any additional (e.g. OAuth) providers
     # detected in `providers` that aren't in the builtin list, so a
     # configured OAuth provider isn't silently omitted from the table.
-    all_providers = list(PROVIDERS) + [p for p in providers if p not in PROVIDERS]
+    # The offline "mock" provider needs no setup and is not one to sign up for.
+    all_providers: list[str] = [p for p in PROVIDERS if p != "mock"]
+    all_providers += [p for p in providers if p not in PROVIDERS]
     for provider in all_providers:
         has_key, preview = providers.get(provider, (False, None))
         if has_key:
@@ -233,6 +251,10 @@ def _get_default_model(provider: str) -> str:
             return f"{provider}/{rec}"
         except ValueError:
             pass
+    else:
+        for custom in get_config().user.providers:
+            if custom.name == provider and custom.default_model:
+                return f"{provider}/{custom.default_model}"
     # Fallback: first model in the static MODELS dict, if any.
     # MODELS keys are Literal types; cast provider str to avoid the mypy overload mismatch.
     provider_models = list(MODELS.get(cast("BuiltinProvider", provider), {}).keys())
@@ -519,9 +541,9 @@ def _run_wizard(check_only: bool = False) -> int:
         )
         console.print("  [cyan]gptme-auth grok-subscription[/cyan]      # SuperGrok")
         console.print("\n[bold]Option 2[/bold] — set an API key:")
-        console.print("  export ANTHROPIC_API_KEY='sk-ant-...'")
-        console.print("  export OPENAI_API_KEY='sk-...'")
-        console.print("  export OPENROUTER_API_KEY='sk-or-...'")
+        console.print(f"  {set_env_hint('ANTHROPIC_API_KEY', 'sk-ant-...')}")
+        console.print(f"  {set_env_hint('OPENAI_API_KEY', 'sk-...')}")
+        console.print(f"  {set_env_hint('OPENROUTER_API_KEY', 'sk-or-...')}")
         console.print(
             "\nThen re-run [bold]gptme-onboard[/bold] or just start with [bold]gptme[/bold]."
         )
@@ -624,6 +646,7 @@ def main(check: bool = False, verbose: bool = False) -> None:
     - Create initial configuration
     - Test connectivity
     """
+    allow_unencodable_stdout()
     if verbose:
         logging.basicConfig(level=logging.DEBUG)
 

@@ -7,6 +7,7 @@ Expose gptme tools as an MCP server (stdio transport).
 from __future__ import annotations
 
 import logging
+import os
 
 import click
 
@@ -62,13 +63,26 @@ def main(
           }
         }
     """
+    serve(profile, tools, workspace, log_level)
+
+
+def serve(
+    profile: str, tools: str | None, workspace: str | None, log_level: str
+) -> None:
+    """Run the server; also behind ``gptme-util mcp serve``."""
     logging.basicConfig(level=getattr(logging, log_level.upper()), format="%(message)s")
+
+    if workspace and not os.path.isdir(os.path.expanduser(workspace)):
+        raise click.BadParameter(
+            f"The folder {workspace} does not exist.", param_hint="--workspace"
+        )
 
     from ..util.stdio import capture_stdio_transport
 
     real_stdin, real_stdout = capture_stdio_transport()
 
     from ..mcp.server import DEFAULT_TOOLS, PROFILES, GptmeMCPServer
+    from ..tools import UnknownToolError
 
     # The default profile keeps the historical contract: leave tool_names as
     # None so the server resolves DEFAULT_TOOLS itself. Only a non-default
@@ -85,4 +99,7 @@ def main(
     )
 
     server = GptmeMCPServer(tool_names=tool_names, workspace=workspace)
-    server.serve_stdio(stdin=real_stdin, stdout=real_stdout)
+    try:
+        server.serve_stdio(stdin=real_stdin, stdout=real_stdout)
+    except UnknownToolError as e:
+        raise click.BadParameter(str(e), param_hint="--tools") from None

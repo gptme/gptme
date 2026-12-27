@@ -9,6 +9,11 @@ Hook formats:
 * ``agy`` (Antigravity): https://antigravity.google/docs/hooks. ``decision`` is
   required even to allow, and ``allow`` leaves the harness's own policy in force.
 
+Only ``claude`` lets a hook change the command and tell the model. There ``--rewrite``
+turns a ``verify-pipe`` denial into a corrected command when one can be built. It is
+an option because with the matcher ``Bash`` Claude Code runs a Monitor command
+uncorrected, and the payload does not show which tool it came from.
+
 Input that is not a shell tool call is left alone.
 """
 
@@ -19,13 +24,13 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import ALLOW, Decision, check
+from . import ALLOW, Decision, check, verify_pipe
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
 FORMATS = ("claude", "codex", "agy")
-USAGE = f"usage: gptme-util guard check --format {{{','.join(FORMATS)}}}"
+USAGE = f"usage: gptme-util guard check --format {{{','.join(FORMATS)}}} [--rewrite]"
 
 
 def _shell_call(fmt: str, payload: Any) -> tuple[str, str | None] | None:
@@ -43,7 +48,10 @@ def _shell_call(fmt: str, payload: Any) -> tuple[str, str | None] | None:
         command, cwd = args.get("CommandLine"), args.get("Cwd") or cwd
     else:
         args = payload.get("tool_input")
-        if payload.get("tool_name") != "Bash" or not isinstance(args, dict):
+        # Claude Code's Monitor runs a shell command too, named as such when the
+        # hook's matcher includes it.
+        tools = ("Bash", "Monitor") if fmt == "claude" else ("Bash",)
+        if payload.get("tool_name") not in tools or not isinstance(args, dict):
             return None
         command = args.get("command")
     if not isinstance(command, str):
@@ -69,18 +77,53 @@ def _render(fmt: str, decision: Decision) -> dict[str, Any] | None:
     }
 
 
-def respond(fmt: str, payload: Any) -> dict[str, Any] | None:
+def respond(fmt: str, payload: Any, rewrite: bool = False) -> dict[str, Any] | None:
     """The hook response for one PreToolUse *payload*, or None for no output."""
     call = _shell_call(fmt, payload)
     if call is None:
         return _render(fmt, ALLOW)
-    command, cwd = call
-    return _render(fmt, check(command, cwd=Path(cwd) if cwd else None))
+    command = call[0]
+    cwd = Path(call[1]) if call[1] else None
+    decision = check(command, cwd=cwd)
+    if rewrite and fmt == "claude" and decision.rule == verify_pipe.RULE:
+        fixed = _claude_rewrite(payload["tool_input"], cwd)
+        if fixed is not None:
+            return fixed
+    return _render(fmt, decision)
+
+
+def _claude_rewrite(
+    tool_input: dict[str, Any], cwd: Path | None
+) -> dict[str, Any] | None:
+    """Run the masked check so that its failure stops the call, instead of denying.
+
+    No ``permissionDecision``: Claude Code documents ``updatedInput`` without one,
+    checks its permission rules against the new input and still asks as it would have.
+    """
+    try:
+        command = verify_pipe.rewrite(tool_input["command"])
+    except Exception:
+        command = None  # a crashed hook would let the command run
+    if command is None:
+        return None
+    # The first denial wins, so the rules after verify-pipe have not run yet.
+    if check(command, cwd=cwd, skip=(verify_pipe.RULE,)).action != "allow":
+        return None
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "updatedInput": {**tool_input, "command": command},
+            "additionalContext": f"{verify_pipe.REWRITE_NOTE} [rule: {verify_pipe.RULE}]",
+        }
+    }
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run ``guard check``; *argv* is what follows ``check``."""
     args = list(sys.argv[1:] if argv is None else argv)
+    rewrite = "--rewrite" in args
+    if rewrite:
+        args.remove("--rewrite")
     if len(args) == 1 and args[0].startswith("--format="):
         args = ["--format", args[0].split("=", 1)[1]]
     if len(args) != 2 or args[0] != "--format" or args[1] not in FORMATS:
@@ -91,7 +134,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         payload = json.load(sys.stdin)
     except ValueError:
         payload = None  # never break the shell tool on malformed hook input
-    result = respond(args[1], payload)
+    result = respond(args[1], payload, rewrite)
     if result is not None:
         json.dump(result, sys.stdout)
     return 0

@@ -53,7 +53,7 @@ from ..message import Message
 from ..util.context import md_codeblock
 from ..util.file_write import write_text_preserving_original
 from ..util.git_cmd import GIT_CMD
-from ..util.workspace import resolve_in_workspace
+from ..util.workspace import check_not_conversation_config, resolve_in_workspace
 from ._hashline_snapshot import lookup_snapshot, store_snapshot
 from .base import (
     Parameter,
@@ -399,9 +399,17 @@ _RE_C_SPAN_NOISE = re.compile(
     r"|`(?:\\.|[^`\\\n])*`"  # single-line template literal
     r"|//.*"  # line comment
     r"|/\*.*?\*/"  # single-line block comment
-    # Multi-line block comment. The opener must not follow a word or path
-    # character, so shell globs such as `dir/*` or `${dir}/*` do not start one.
-    r"|(?<![^\s{;(),=])/\*(?s:.*?)\*/"
+    # Multi-line block comment. The opener must start its line or follow one of
+    # `{;(),=` (spaces optional between). After an operator (`+ & | ? : } ] ! < > ^ % ~`),
+    # a number, or `return`/`else` it needs at least one space or tab before it, because
+    # those same characters end shell words: `${dir}/*`, `~/*` and `tmp1/*` are globs,
+    # while `x = a + /*` is a comment. Shell globs such as `dir/*` or `ls /*` do not
+    # start one, even when a later line holds a `*/` glob. Lexically a shell word and
+    # a C identifier look alike, so a comment after an identifier (`int x /*`) and an
+    # argument after a number (`du -d 1 /*`) are the price of that guard.
+    r"|(?:(?<![^\n{;(),=])[ \t]*"
+    r"|(?:(?<=[+&|?:}\]!<>^%~0-9])|(?<=\breturn)|(?<=\belse))[ \t]+)"
+    r"/\*(?s:.*?)\*/"
 )
 
 
@@ -535,6 +543,22 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
             i += 1
         elif line.lstrip().startswith("#"):
             i += 1  # comments may separate continuation clauses
+        elif (
+            header_opens_brace
+            and not scan_closed_header
+            and not code[i - start + 1].strip()
+            and not any(
+                c.startswith(header[:header_indent] + "}")
+                for c in code[1 : i - start + 1]
+            )
+        ):
+            # A line of a multi-line `/* ... */` comment before any `}` at the
+            # header's indent: code commented out there does not end the block.
+            # After such a `}` it does, or the indented lines of the next
+            # function's doc comment would join this block. Braces are not counted
+            # here: one inside a quoted string can keep the count open. Not once the
+            # bracket scan closed the header on a body line (`work(); }`).
+            i += 1
         elif (
             python_compound
             and indent == header_indent
@@ -1137,6 +1161,11 @@ def execute_hashline_edit(
 
     # Resolve and read the actual file
     resolved = resolve_in_workspace(path)
+    try:
+        check_not_conversation_config(resolved)
+    except ValueError as e:
+        yield Message("system", f"hashline_edit: {e}")
+        return
     if not resolved.exists():
         yield Message("system", f"hashline_edit: file not found: {resolved}")
         return

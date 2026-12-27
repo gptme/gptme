@@ -17,6 +17,7 @@ from gptme.tools.shell import (
     is_allowlisted,
     shell_allowlist_hook,
 )
+from gptme.tools.shell_flags import flags_permitted
 
 # Test cases: (command, should_be_allowlisted, description)
 ALLOWLIST_TEST_CASES = [
@@ -349,3 +350,65 @@ class TestExecuteShellAllowlist:
             "shell_allowlist_hook must NOT auto-confirm when a dangerous preceding "
             "command is present in the preview"
         )
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        # A file in the project may be named ``--pre=sh``
+        "rg TODO *",
+        "rg TODO -- *",
+        "rg TODO *.py",
+        "rg TODO ?-pre=sh",
+        "rg TODO [-]-pre=sh",
+        'rg TODO ""*',
+        'rg TODO $""*',
+        'rg TODO ""\\\n*',
+        "sort -o*",
+        "cd src && rg TODO *",
+        "timeout 5 rg TODO *",
+        "rg TODO x 2>&1 *",
+        # A brace list spells any word
+        "rg TODO README.md {--pre=sh,setup.txt}",
+        "rg TODO $${--pre=sh,x}",
+        "find . {-exec,sh} setup.txt \\;",
+        "find . {-delete,-print}",
+        "sort {-oREADME.md,setup.txt}",
+        # A quoted operator does not end the command of the program before it
+        "rg \\; echo --pre=sh zz.txt",
+        "rg TODO \\& echo --pre=sh",
+        "sort \\; echo -o zz.txt",
+        "rg ';' echo --pre=sh zz.txt",
+        'tree "|" echo -o zz.txt',
+        "rg '>' --pre=sh zz.txt",
+        "rg \\; cat *",
+        # shlex takes the escaped quote for the end of the string
+        "rg TODO $'\\' #' *",
+    ],
+)
+def test_expansion_into_an_option_needs_confirmation(cmd):
+    assert not is_allowlisted(cmd)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "rg --glob '*.py' TODO",
+        "rg 'a{2}' src",
+        "rg TODO src*",
+        "rg TODO '*' \\* \\{a,b\\}",
+        "rg TODO  # *",
+        "ls *.py",
+        "ls * | rg TODO",
+        "cat * | sort -u",
+        "grep -r TODO *",
+        "grep '>' src/a.txt",
+    ],
+)
+def test_expansion_that_cannot_add_an_option_stays_approved(cmd):
+    assert is_allowlisted(cmd)
+
+
+@pytest.mark.parametrize("cmd", ["rg 'a|b' src", "rg ';' src | sort"])
+def test_quoted_operator_is_text_to_the_flag_check(cmd):
+    assert flags_permitted(cmd)

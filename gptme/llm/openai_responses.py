@@ -580,6 +580,11 @@ class _ResponseFunctionCalls:
         if index is None and not item_id and not call_id:
             if len(self.calls) == 1:
                 return self.calls[0]
+            if self.calls:
+                # With parallel calls, guessing index zero can execute another
+                # call's arguments or poison a later authoritative snapshot.
+                # Keep this fragment out of every routing table.
+                return _ResponseFunctionCall(invalid=True)
             index = 0
         matches = [
             call
@@ -958,10 +963,16 @@ def _stream_responses_event_chunks(
         )
 
 
-def _extract_usage_token_counts(usage: Any) -> UsageTokenCounts:
+def _extract_usage_token_counts(
+    usage: Any, *, hides_reasoning: bool = False
+) -> UsageTokenCounts:
     """Normalize Chat Completions and Responses API usage token fields.
 
     Handles both SDK objects (attribute access) and raw dicts (subscription SSE).
+
+    ``output_tokens`` always includes reasoning tokens, as OpenAI reports them.
+    ``hides_reasoning`` is for a provider that counts them in the total only,
+    without naming them.
     """
     prompt_tokens = _obj_get(usage, "prompt_tokens", None)
     output_tokens = _obj_get(usage, "completion_tokens", None)
@@ -998,6 +1009,18 @@ def _extract_usage_token_counts(usage: Any) -> UsageTokenCounts:
     )
     if not isinstance(reasoning_tokens, int):
         reasoning_tokens = None
+
+    # Some providers leave reasoning out of the output count, although they bill
+    # it as output: xAI names it in the details, Gemini shows it only in the total.
+    if isinstance(prompt_tokens, int) and isinstance(total_tokens, int):
+        visible_tokens = output_tokens if isinstance(output_tokens, int) else 0
+        uncounted = total_tokens - prompt_tokens - visible_tokens
+        if uncounted > 0 and (
+            reasoning_tokens == uncounted
+            or (reasoning_tokens is None and hides_reasoning)
+        ):
+            reasoning_tokens = uncounted
+            output_tokens = visible_tokens + uncounted
 
     if isinstance(prompt_tokens, int):
         cache_read = cache_read_tokens if isinstance(cache_read_tokens, int) else 0

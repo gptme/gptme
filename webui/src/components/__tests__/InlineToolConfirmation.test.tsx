@@ -8,7 +8,7 @@ import '@testing-library/jest-dom';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { observable } from '@legendapp/state';
 import { InlineToolConfirmation } from '../InlineToolConfirmation';
-import type { PendingTool } from '@/stores/conversations';
+import type { ExecutingTool, PendingTool } from '@/stores/conversations';
 
 function makePendingTool(overrides: Partial<PendingTool['tooluse']> = {}): PendingTool {
   return {
@@ -38,9 +38,11 @@ function renderConfirmation({
   onAcceptSession?: jest.Mock;
 } = {}) {
   const pendingTool$ = observable<PendingTool | null>(pendingTool);
+  const executingTool$ = observable<ExecutingTool | null>(null);
   render(
     <InlineToolConfirmation
       pendingTool$={pendingTool$}
+      executingTool$={executingTool$}
       onConfirm={onConfirm}
       onEdit={onEdit}
       onSkip={onSkip}
@@ -48,7 +50,7 @@ function renderConfirmation({
       onAcceptSession={onAcceptSession}
     />
   );
-  return { pendingTool$, onConfirm, onEdit, onSkip, onAuto };
+  return { pendingTool$, executingTool$, onConfirm, onEdit, onSkip, onAuto };
 }
 
 describe('InlineToolConfirmation — Accept All UX (gptme#3440)', () => {
@@ -97,6 +99,16 @@ describe('InlineToolConfirmation — Accept All UX (gptme#3440)', () => {
     fireEvent.change(editor, { target: { value: 'Edited preference' } });
     fireEvent.click(screen.getByRole('button', { name: /save & execute/i }));
     await waitFor(() => expect(onEdit).toHaveBeenCalledWith('Edited preference'));
+  });
+
+  it('shows why the guardrail warns, and nothing when it does not', () => {
+    const warning = "Secret path access: shell command references '~/.ssh/id_rsa'.";
+    const { pendingTool$ } = renderConfirmation({
+      pendingTool: makePendingTool({ guardrail_warning: warning }),
+    });
+    expect(screen.getByText(`Warning: ${warning}`)).toBeVisible();
+    act(() => pendingTool$.set(makePendingTool()));
+    expect(screen.queryByText(/^Warning:/)).not.toBeInTheDocument();
   });
 
   it('shows the tool name in the header', () => {
@@ -219,6 +231,45 @@ describe('InlineToolConfirmation — Accept All UX (gptme#3440)', () => {
     expect(screen.getByRole('button', { name: /execute/i })).toBeDisabled();
   });
 
+  it('retains the lock across a transient null after a confirm (gptme#6887)', async () => {
+    const onConfirm = jest.fn().mockResolvedValue(undefined);
+    const { pendingTool$ } = renderConfirmation({ onConfirm });
+
+    fireEvent.click(screen.getByRole('button', { name: /execute/i }));
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
+
+    // A reconnect snapshot clears the card and then restores the same tool.
+    act(() => pendingTool$.set(null));
+    act(() => pendingTool$.set(makePendingTool()));
+
+    const execute = screen.getByRole('button', { name: /execute/i });
+    expect(execute).toBeDisabled();
+    fireEvent.click(execute);
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['with the null', true],
+    ['after the null', false],
+  ])('releases the lock when the tool starts executing %s (gptme#6887)', async (_, together) => {
+    const onConfirm = jest.fn().mockResolvedValue(undefined);
+    const { pendingTool$, executingTool$ } = renderConfirmation({ onConfirm });
+
+    fireEvent.click(screen.getByRole('button', { name: /execute/i }));
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
+
+    const { id, tooluse } = makePendingTool();
+    const start = () => executingTool$.set({ id, tooluse, startedAt: 0, partialOutput: '' });
+    act(() => {
+      pendingTool$.set(null);
+      if (together) start();
+    });
+    if (!together) act(start);
+    act(() => pendingTool$.set(makePendingTool()));
+
+    expect(screen.getByRole('button', { name: /execute/i })).not.toBeDisabled();
+  });
+
   it('releases the lock after 15 s when tool_executing SSE is missed (safety timeout)', async () => {
     // Regression guard for Greptile P1: "Missed SSE leaves controls locked".
     // If the POST succeeds but the tool_executing SSE is lost during a disconnect,
@@ -289,6 +340,34 @@ describe('InlineToolConfirmation — Accept All UX (gptme#3440)', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+});
+
+describe('InlineToolConfirmation — server-declared editability (gptme#7261)', () => {
+  it('hides Edit for a call the server marks not editable (e.g. gh)', () => {
+    renderConfirmation({
+      pendingTool: makePendingTool({
+        tool: 'gh',
+        args: ['repo', 'view', 'acme/prod'],
+        content: '',
+        editable: false,
+      }),
+    });
+
+    expect(screen.queryByRole('button', { name: /^edit$/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /execute/i })).toBeEnabled();
+  });
+
+  it('keeps Edit for an editable shell call', () => {
+    renderConfirmation({ pendingTool: makePendingTool({ editable: true }) });
+
+    expect(screen.getByRole('button', { name: /^edit$/i })).toBeVisible();
+  });
+
+  it('keeps Edit when an older server sends no flag', () => {
+    renderConfirmation();
+
+    expect(screen.getByRole('button', { name: /^edit$/i })).toBeVisible();
   });
 });
 
@@ -443,6 +522,18 @@ it('does not execute when Enter activates a preview control', () => {
     charCode: 13,
   });
   expect(onConfirm).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['', 1],
+  ['wait, not that file', 0],
+])('Enter in a composer holding %j approves %i time(s)', async (value, times) => {
+  const { onConfirm } = renderConfirmation();
+  render(<textarea data-chat-composer="" aria-label="composer" defaultValue={value} />);
+  await act(async () => {
+    fireEvent.keyPress(screen.getByLabelText('composer'), { key: 'Enter', charCode: 13 });
+  });
+  expect(onConfirm).toHaveBeenCalledTimes(times);
 });
 
 // gptme/gptme#6166: in split view the window-wide Enter handler approved the
@@ -600,20 +691,18 @@ describe('InlineToolConfirmation — re-delivery of the same tool (gptme#6167)',
 describe('InlineToolConfirmation — stale request ownership (gptme#6887)', () => {
   it('a stale rejected request does not release a newer request lock', async () => {
     let rejectFirst: (e: Error) => void = () => {};
-    const onConfirm = jest
-      .fn()
-      .mockImplementationOnce(
-        () =>
-          new Promise((_, reject) => {
-            rejectFirst = reject;
-          })
-      )
-      .mockImplementation(() => new Promise(() => {}));
+    const onSkip = jest.fn(
+      () =>
+        new Promise<void>((_, reject) => {
+          rejectFirst = reject;
+        })
+    );
+    const onConfirm = jest.fn(() => new Promise<void>(() => {}));
     const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
     try {
-      const { pendingTool$ } = renderConfirmation({ onConfirm });
-      fireEvent.click(screen.getByRole('button', { name: /Execute/ }));
-      // Transient null + same-tool restore releases request 1's lock.
+      const { pendingTool$ } = renderConfirmation({ onConfirm, onSkip });
+      fireEvent.click(screen.getByRole('button', { name: /Skip/ }));
+      // Skip's optimistic null + same-tool restore releases request 1's lock.
       act(() => {
         pendingTool$.set(null);
       });
@@ -621,7 +710,7 @@ describe('InlineToolConfirmation — stale request ownership (gptme#6887)', () =
         pendingTool$.set(makePendingTool());
       });
       fireEvent.click(screen.getByRole('button', { name: /Execute/ }));
-      await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
 
       await act(async () => {
         rejectFirst(new Error('stale'));
@@ -634,7 +723,7 @@ describe('InlineToolConfirmation — stale request ownership (gptme#6887)', () =
       await act(async () => {
         await Promise.resolve();
       });
-      expect(onConfirm).toHaveBeenCalledTimes(2);
+      expect(onConfirm).toHaveBeenCalledTimes(1);
     } finally {
       errorSpy.mockRestore();
     }
@@ -644,18 +733,16 @@ describe('InlineToolConfirmation — stale request ownership (gptme#6887)', () =
     jest.useFakeTimers();
     try {
       let resolveFirst: () => void = () => {};
-      const onConfirm = jest
-        .fn()
-        .mockImplementationOnce(
-          () =>
-            new Promise<void>((resolve) => {
-              resolveFirst = resolve;
-            })
-        )
-        .mockImplementation(() => new Promise(() => {}));
-      const { pendingTool$ } = renderConfirmation({ onConfirm });
-      fireEvent.click(screen.getByRole('button', { name: /Execute/ }));
-      // Transient null + same-tool restore releases request 1's lock.
+      const onSkip = jest.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveFirst = resolve;
+          })
+      );
+      const onConfirm = jest.fn(() => new Promise<void>(() => {}));
+      const { pendingTool$ } = renderConfirmation({ onConfirm, onSkip });
+      fireEvent.click(screen.getByRole('button', { name: /Skip/ }));
+      // Skip's optimistic null + same-tool restore releases request 1's lock.
       act(() => {
         pendingTool$.set(null);
       });
@@ -663,7 +750,7 @@ describe('InlineToolConfirmation — stale request ownership (gptme#6887)', () =
         pendingTool$.set(makePendingTool());
       });
       fireEvent.click(screen.getByRole('button', { name: /Execute/ }));
-      expect(onConfirm).toHaveBeenCalledTimes(2);
+      expect(onConfirm).toHaveBeenCalledTimes(1);
 
       // Request 1 succeeds late while request 2 is still pending.
       await act(async () => {

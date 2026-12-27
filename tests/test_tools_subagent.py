@@ -930,14 +930,14 @@ def test_subagent_wait_uses_monitor_outcome_after_process_exit(
             execution_mode="subprocess",
             timeout=1,
         )
-        join_monitor = monitor.join
+        is_alive = monitor.is_alive
 
-        def observe_join(timeout: float | None = None) -> None:
-            if timeout:
-                waiter_started.set()
-            join_monitor(timeout)
+        def observe_wait() -> bool:
+            if threading.current_thread() is not threading.main_thread():
+                waiter_started.set()  # the pool's subagent_wait
+            return is_alive()
 
-        monkeypatch.setattr(monitor, "join", observe_join)
+        monkeypatch.setattr(monitor, "is_alive", observe_wait)
         _subagents.append(sa)
         monitor.start()
         try:
@@ -960,7 +960,7 @@ def test_subagent_wait_uses_monitor_outcome_after_process_exit(
         finally:
             allow_completion.set()
             allow_notification.set()
-            join_monitor(timeout=10)
+            monitor.join(timeout=10)
             assert not monitor.is_alive()
 
 
@@ -3826,6 +3826,9 @@ def test_subagent_pipeline_timeout_is_total_deadline():
 
     from gptme.tools.subagent import subagent_pipeline
 
+    # Once per item the timeout adds up to 4 s, once in total it stays at 0.1 s. That
+    # leaves a slow machine plenty of time below the limit of 2 s.
+    items = [(f"item{i}", f"task {i}") for i in range(40)]
     release_waits = threading.Event()
     created_threads = []
     real_thread = threading.Thread
@@ -3836,7 +3839,7 @@ def test_subagent_pipeline_timeout_is_total_deadline():
         return thread
 
     def slow_wait(agent_id, **kwargs):
-        release_waits.wait(timeout=1)
+        release_waits.wait(timeout=10)
         return {"status": "success", "result": f"late {agent_id}"}
 
     try:
@@ -3847,9 +3850,9 @@ def test_subagent_pipeline_timeout_is_total_deadline():
         ):
             started = time.perf_counter()
             results = subagent_pipeline(
-                [("a", "task A"), ("b", "task B"), ("c", "task C")],
+                items,
                 lambda item, prev: item,
-                timeout=0.05,
+                timeout=0.1,
             )
             elapsed = time.perf_counter() - started
     finally:
@@ -3857,12 +3860,8 @@ def test_subagent_pipeline_timeout_is_total_deadline():
         for thread in created_threads:
             thread.join(timeout=1)
 
-    assert elapsed < 0.12
-    assert [item[0]["status"] for item in results] == [
-        "timeout",
-        "timeout",
-        "timeout",
-    ]
+    assert elapsed < 2
+    assert [item[0]["status"] for item in results] == ["timeout"] * len(items)
 
 
 def test_subagent_pipeline_timeout_result_is_stable_snapshot():

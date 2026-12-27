@@ -15,6 +15,7 @@ import tempfile
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal, get_args
 
@@ -22,15 +23,20 @@ import flask
 from pydantic import BaseModel, Field
 
 from ..config import ChatConfig
+from ..constants import INTERRUPTED_SUFFIX
 from ..dirs import get_logs_dir
+from ..hooks.server_elicit import list_pending_events
 from ..logmanager import LogManager
+from ..logmanager.conversations import iter_visible_rows_reversed
 from ..message import Message
 from ..prompts import get_prompt
-from ..tools import get_toolchain
+from ..tools import ToolFormat, ToolUse, get_toolchain, tools_loaded_as
 from ..util.file_write import fsync_directory
-from ..util.git_cmd import GIT_CMD
+from ..util.git_cmd import GIT_CMD, git_inspect_cmd, git_inspect_env
 from .auth import require_auth
 from .openapi_docs import ErrorResponse, StatusResponse, api_doc_simple
+from .pending_approvals import _has_queued_execution, has_saved_approvals
+from .session_models import SessionManager
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +45,7 @@ tasks_api = flask.Blueprint("tasks_api", __name__)
 # Type definitions
 TaskStatus = Literal["pending", "active", "completed", "failed"]
 TargetType = Literal["stdout", "pr", "email", "tweet"]
+TaskActivity = Literal["working", "waiting", "answered", "unanswered"]
 
 
 @dataclass
@@ -87,6 +94,10 @@ class TaskCreateRequest(BaseModel):
     target_repo: str | None = Field(
         None, description="Target repository (for PR tasks)"
     )
+    workspace: str | None = Field(
+        None,
+        description="Existing folder to work in: an absolute path on the server, or one starting with ~. Without it the task gets a new folder of its own, with a clone of target_repo if one is given.",
+    )
     metadata: dict[str, Any] = Field(
         default_factory=dict, description="Additional task metadata"
     )
@@ -129,6 +140,11 @@ class TaskResponse(BaseModel):
     content: str = Field(..., description="Task content")
     created_at: str = Field(..., description="Task creation timestamp")
     status: TaskStatus = Field(..., description="Task status")
+    activity: TaskActivity | None = Field(
+        None,
+        description="What the latest conversation is doing: working, waiting for "
+        "the user to approve or answer something, answered, or unanswered",
+    )
     target_type: TargetType = Field(..., description="Target type")
     target_repo: str | None = Field(None, description="Target repository")
     conversation_ids: list[str] = Field(
@@ -176,6 +192,32 @@ def _validate_task_id_response(
     return None
 
 
+def _parse_workspace(value: object) -> Path | None:
+    """The existing folder a request names, or None for a folder of the task's own.
+
+    "." is what the web UI's workspace picker sends for "nothing chosen".
+
+    Raises:
+        ValueError: If the value is not the path of an existing folder
+    """
+    if value is None or value in ("", "."):
+        return None
+    if not isinstance(value, str):
+        raise ValueError("workspace must be a string")
+    try:
+        path = Path(value).expanduser()
+        resolved = path.resolve()
+        is_dir = resolved.is_dir()
+    except (OSError, RuntimeError, ValueError) as e:
+        # Symlink loop, unknown ~user, NUL byte, unencodable or over-long path
+        raise ValueError(f"workspace is not a usable path: {value!r}") from e
+    if not path.is_absolute():
+        raise ValueError(f"workspace must be an absolute path: {value}")
+    if not is_dir:
+        raise ValueError(f"workspace is not an existing folder: {value}")
+    return resolved
+
+
 def get_tasks_dir() -> Path:
     """Get the tasks storage directory."""
     return get_logs_dir().parent / "tasks"
@@ -194,7 +236,7 @@ def load_task(task_id: str) -> Task | None:
         return None
 
     try:
-        with open(task_file) as f:
+        with open(task_file, encoding="utf-8") as f:
             data = json.load(f)
         return Task(**data)
     except Exception as e:
@@ -272,7 +314,7 @@ def derive_task_status(task: Task) -> TaskStatus:
         lock_file = logdir / ".lock"
         if lock_file.exists():
             try:
-                with open(lock_file):
+                with open(lock_file, encoding="utf-8"):
                     pass  # If we can read it without blocking, no active process
             except OSError:
                 # If we can't read it, likely an active process
@@ -299,6 +341,84 @@ def derive_task_status(task: Task) -> TaskStatus:
         return "failed"
 
 
+def _last_tool_call(conversation_id: str, reply: dict[str, Any]) -> str | None:
+    """The tool that a logged reply called last, read with its conversation's tools."""
+    config = ChatConfig.from_logdir(
+        get_logs_dir() / conversation_id, create_workspace=False
+    )
+    tool_format = (reply.get("metadata") or {}).get("tool_format") or config.tool_format
+    allowlist = None if config.tools is None else tuple(config.tools)
+    return _last_tool_in(reply["content"], allowlist, tool_format)
+
+
+@lru_cache(maxsize=256)
+def _last_tool_in(
+    content: str, allowlist: tuple[str, ...] | None, tool_format: ToolFormat | None
+) -> str | None:
+    """Kept per reply: the web UI asks every few seconds, and without MCP each
+    ``get_toolchain`` discovers all tools again and repeats its warnings."""
+    names = None if allowlist is None else list(allowlist)
+    with tools_loaded_as(get_toolchain(names, strict=False, include_mcp=False)):
+        calls = list(ToolUse.iter_from_content(content, tool_format))
+    return calls[-1].tool if calls else None
+
+
+def _is_answered(conversation_id: str) -> bool | None:
+    """Whether gptme had the last word, or None without any message.
+
+    A reply that calls a tool is not the last word, with or without the result
+    after it: the server may have stopped while the tool ran. A system message
+    after any other reply is a remark, such as a failed pre-commit check.
+    """
+    remark = False
+    for row in iter_visible_rows_reversed(conversation_id):
+        if row.get("role") == "system":
+            remark = True
+            continue
+        if row.get("role") != "assistant" or row["content"].endswith(
+            INTERRUPTED_SUFFIX
+        ):
+            return False
+        return _last_tool_call(conversation_id, row) in (None, "complete")
+    return False if remark else None
+
+
+def get_task_activity(task: Task) -> TaskActivity | None:
+    """What the task's latest conversation is doing right now.
+
+    Unlike the status, this is never saved: it is about this moment.
+    """
+    if not task.conversation_ids:
+        return None
+    try:
+        return _get_conversation_activity(task.conversation_ids[-1])
+    except Exception:
+        # One unreadable conversation must not take the whole list down
+        logger.warning("Could not tell what task %s is doing", task.id, exc_info=True)
+        return None
+
+
+def _get_conversation_activity(conversation_id: str) -> TaskActivity | None:
+    # A form is asked from inside a running tool, so it comes before "working"
+    if list_pending_events(conversation_id):
+        return "waiting"
+    if (
+        SessionManager.conversation_generating(conversation_id)
+        or SessionManager.conversation_executing_current_tools(conversation_id)
+        or _has_queued_execution(conversation_id)
+    ):
+        return "working"
+    if any(
+        session.pending_tools
+        for session in SessionManager.get_sessions_for_conversation(conversation_id)
+    ) or has_saved_approvals(conversation_id):
+        return "waiting"
+    answered = _is_answered(conversation_id)
+    if answered is None:
+        return None
+    return "answered" if answered else "unanswered"
+
+
 def get_task_info(task: Task) -> dict[str, Any]:
     """Get comprehensive task information with derived data."""
     current_status = task.status
@@ -309,6 +429,7 @@ def get_task_info(task: Task) -> dict[str, Any]:
         task.status = derived_status
 
     result = asdict(task)
+    result["activity"] = get_task_activity(task)
 
     if task.conversation_ids:
         try:
@@ -373,13 +494,35 @@ def is_status_progression(current: TaskStatus, new: TaskStatus) -> bool:
     return new in progressions.get(current, [])
 
 
+def _parse_utc(timestamp: str) -> datetime:
+    """Parse an ISO timestamp; older tasks stored one without a timezone, which was UTC."""
+    parsed = datetime.fromisoformat(timestamp)
+    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
+
+
+def _pr_closed_before_task(task: Task, git_info: dict[str, Any]) -> bool:
+    """Whether the branch's PR was over before the task began.
+
+    A task in an existing checkout starts on whatever branch is checked out there,
+    and that branch's old PR says nothing about the task.
+    """
+    closed_at = git_info.get("pr_closed_at")
+    if not closed_at:
+        return False
+    return _parse_utc(closed_at) < _parse_utc(task.created_at)
+
+
 def determine_task_status(
     task: Task, git_info: dict[str, Any] | None = None
 ) -> TaskStatus:
     """Determine task status based on git info and other conditions."""
     try:
         # If we have git info with PR status, use that
-        if git_info and git_info.get("pr_status"):
+        if (
+            git_info
+            and git_info.get("pr_status")
+            and not _pr_closed_before_task(task, git_info)
+        ):
             pr_status = git_info.get("pr_status")
             pr_merged = git_info.get("pr_merged", False)
 
@@ -420,12 +563,13 @@ def get_git_status(workspace_path: Path) -> dict[str, Any]:
 
         # Check if it's a git repository
         result = subprocess.run(
-            [GIT_CMD, "rev-parse", "--git-dir"],
+            [*git_inspect_cmd(), "rev-parse", "--git-dir"],
             cwd=workspace_path,
             capture_output=True,
             text=True,
             check=False,
             timeout=30,
+            env=git_inspect_env(),
         )
 
         if result.returncode != 0:
@@ -434,12 +578,13 @@ def get_git_status(workspace_path: Path) -> dict[str, Any]:
 
         # Get current branch
         branch_result = subprocess.run(
-            [GIT_CMD, "branch", "--show-current"],
+            [*git_inspect_cmd(), "branch", "--show-current"],
             cwd=workspace_path,
             capture_output=True,
             text=True,
             check=False,
             timeout=30,
+            env=git_inspect_env(),
         )
 
         current_branch = (
@@ -449,12 +594,18 @@ def get_git_status(workspace_path: Path) -> dict[str, Any]:
 
         # Get status
         status_result = subprocess.run(
-            [GIT_CMD, "status", "--porcelain"],
+            [
+                *git_inspect_cmd(workspace_path),
+                "status",
+                "--porcelain",
+                "--ignore-submodules=dirty",
+            ],
             cwd=workspace_path,
             capture_output=True,
             text=True,
             check=False,
             timeout=30,
+            env=git_inspect_env(),
         )
 
         files = []
@@ -465,12 +616,13 @@ def get_git_status(workspace_path: Path) -> dict[str, Any]:
         upstream_branch = None
         for candidate in ["origin/main", "origin/master", "origin/develop"]:
             check_result = subprocess.run(
-                [GIT_CMD, "rev-parse", "--verify", candidate],
+                [*git_inspect_cmd(), "rev-parse", "--verify", candidate],
                 cwd=workspace_path,
                 capture_output=True,
                 text=True,
                 check=False,
                 timeout=30,
+                env=git_inspect_env(),
             )
             if check_result.returncode == 0:
                 upstream_branch = candidate
@@ -480,12 +632,13 @@ def get_git_status(workspace_path: Path) -> dict[str, Any]:
         diff_stats = {"files_changed": 0, "lines_added": 0, "lines_removed": 0}
         if upstream_branch:
             diff_stat_result = subprocess.run(
-                [GIT_CMD, "diff", "--stat", upstream_branch, "HEAD"],
+                [*git_inspect_cmd(), "diff", "--stat", upstream_branch, "HEAD"],
                 cwd=workspace_path,
                 capture_output=True,
                 text=True,
                 check=False,
                 timeout=60,
+                env=git_inspect_env(),
             )
 
             # Parse diff stats
@@ -517,12 +670,13 @@ def get_git_status(workspace_path: Path) -> dict[str, Any]:
         commits = []
         if upstream_branch:
             log_result = subprocess.run(
-                [GIT_CMD, "log", "--oneline", f"{upstream_branch}..HEAD"],
+                [*git_inspect_cmd(), "log", "--oneline", f"{upstream_branch}..HEAD"],
                 cwd=workspace_path,
                 capture_output=True,
                 text=True,
                 check=False,
                 timeout=30,
+                env=git_inspect_env(),
             )
 
             if log_result.returncode == 0 and log_result.stdout.strip():
@@ -530,12 +684,13 @@ def get_git_status(workspace_path: Path) -> dict[str, Any]:
         else:
             # Fallback: show recent commits if no upstream found
             log_result = subprocess.run(
-                [GIT_CMD, "log", "--oneline", "-5"],
+                [*git_inspect_cmd(), "log", "--oneline", "-5"],
                 cwd=workspace_path,
                 capture_output=True,
                 text=True,
                 check=False,
                 timeout=30,
+                env=git_inspect_env(),
             )
 
             if log_result.returncode == 0 and log_result.stdout.strip():
@@ -543,12 +698,13 @@ def get_git_status(workspace_path: Path) -> dict[str, Any]:
 
         # Try to get remote info for PR detection
         remote_result = subprocess.run(
-            [GIT_CMD, "config", "--get", "remote.origin.url"],
+            [*git_inspect_cmd(), "config", "--get", "remote.origin.url"],
             cwd=workspace_path,
             capture_output=True,
             text=True,
             check=False,
             timeout=30,
+            env=git_inspect_env(),
         )
 
         remote_url = (
@@ -559,6 +715,7 @@ def get_git_status(workspace_path: Path) -> dict[str, Any]:
         pr_url = None
         pr_status = None
         pr_merged = False
+        pr_closed_at = None
         try:
             pr_result = subprocess.run(
                 [
@@ -566,9 +723,9 @@ def get_git_status(workspace_path: Path) -> dict[str, Any]:
                     "pr",
                     "view",
                     "--json",
-                    "url,state,mergedAt",
+                    "url,state,mergedAt,closedAt",
                     "-q",
-                    '.url + "|" + .state + "|" + (.mergedAt != null | tostring)',
+                    '.url + "|" + .state + "|" + (.mergedAt != null | tostring) + "|" + (.closedAt // "")',
                 ],
                 cwd=workspace_path,
                 capture_output=True,
@@ -582,6 +739,7 @@ def get_git_status(workspace_path: Path) -> dict[str, Any]:
                     pr_url = parts[0]
                     pr_status = parts[1]  # OPEN, MERGED, CLOSED
                     pr_merged = parts[2].lower() == "true"
+                    pr_closed_at = (parts[3] if len(parts) > 3 else "") or None
                     logger.debug(
                         f"Found PR: {pr_url}, status: {pr_status}, merged: {pr_merged}"
                     )
@@ -596,6 +754,7 @@ def get_git_status(workspace_path: Path) -> dict[str, Any]:
             "pr_url": pr_url,
             "pr_status": pr_status,  # OPEN, MERGED, CLOSED
             "pr_merged": pr_merged,
+            "pr_closed_at": pr_closed_at,
             "diff_stats": diff_stats,
             "recent_commits": commits,
         }
@@ -608,8 +767,13 @@ def get_git_status(workspace_path: Path) -> dict[str, Any]:
         return {"error": f"Could not get git status: {e}"}
 
 
-def create_task_conversation(task: Task) -> str:
-    """Create a conversation for a task."""
+def create_task_conversation(task: Task, workspace: Path | None = None) -> str:
+    """Create a conversation for a task.
+
+    Args:
+        task: The task to create a conversation for
+        workspace: Existing folder to work in. Without it the task gets its own.
+    """
     if not _validate_task_id(task.id):
         raise ValueError(f"Invalid task_id: {task.id!r}")
 
@@ -621,12 +785,18 @@ def create_task_conversation(task: Task) -> str:
     # Create conversation directory (but not workspace subdirectory yet)
     logdir.mkdir(parents=True, exist_ok=True)
 
-    # Always use task-level workspace (all conversations for this task will share it)
-    workspace = setup_task_workspace(task.id, task.target_repo)
+    # Without a chosen folder, use the task-level workspace
+    # (all conversations for this task will share it)
+    if workspace is None:
+        workspace = setup_task_workspace(task.id, task.target_repo)
 
+    # The server's --tools allowlist bounds this conversation (None when
+    # unrestricted), so /config and the prompt show what a step will load.
+    tools = SessionManager.clamp_to_server_tools(None)
     chat_config = ChatConfig(
         name=task.content[:50] + "..." if len(task.content) > 50 else task.content,
         workspace=workspace,
+        tools=tools,
         _logdir=logdir,
     )
 
@@ -634,12 +804,18 @@ def create_task_conversation(task: Task) -> str:
     if task.target_type == "pr" and task.target_repo:
         task_prompt += f"\n\nTarget: Create a PR in {task.target_repo}"
 
+    from .api_v2 import (
+        _effective_model,
+        _invalidate_conversations_cache,
+        _resolve_prompt_tool_format,
+    )
+
     # Create initial system messages
     messages = get_prompt(
-        tools=list(get_toolchain(None)),
+        tools=list(get_toolchain(tools, strict=False)),
         interactive=True,
-        tool_format="markdown",
-        model=None,
+        tool_format=_resolve_prompt_tool_format(chat_config),
+        model=_effective_model(chat_config),
         prompt="full",
         workspace=workspace,
         agent_path=None,
@@ -649,11 +825,12 @@ def create_task_conversation(task: Task) -> str:
     messages.append(Message("user", task_prompt))
 
     # Create and write conversation
-    manager = LogManager(messages, logdir=logdir)
-    manager.write()
+    with LogManager(messages, logdir=logdir) as manager:
+        manager.write()
 
     # Save chat config
     chat_config.save()
+    _invalidate_conversations_cache()
 
     return conversation_id
 
@@ -737,7 +914,9 @@ def api_tasks_list():
             tasks = [t for t in tasks if t.status == status_filter]
 
         # Return with stored status (no side effects in GET)
-        tasks_info = [asdict(task) for task in tasks]
+        tasks_info = [
+            {**asdict(task), "activity": get_task_activity(task)} for task in tasks
+        ]
         return flask.jsonify({"tasks": tasks_info})
 
     except Exception as e:
@@ -789,6 +968,11 @@ def api_tasks_create():
         return flask.jsonify({"error": "metadata must be an object"}), 400
 
     try:
+        workspace = _parse_workspace(req_json.get("workspace"))
+    except ValueError as e:
+        return flask.jsonify({"error": str(e)}), 400
+
+    try:
         # Generate task ID with a short random suffix to prevent collisions
         # when two tasks are created within the same second.
         task_id = f"task-{datetime.now(tz=timezone.utc).strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
@@ -806,7 +990,7 @@ def api_tasks_create():
         )
 
         # Create initial conversation
-        conversation_id = create_task_conversation(task)
+        conversation_id = create_task_conversation(task, workspace)
         task.conversation_ids = [conversation_id]
 
         # Save task

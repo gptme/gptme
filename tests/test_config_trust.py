@@ -8,7 +8,12 @@ from pathlib import Path
 import pytest
 
 from gptme.config import trust as trust_mod
-from gptme.config.models import HooksConfig, ProjectConfig, ScriptHookConfig
+from gptme.config.models import (
+    HooksConfig,
+    LessonsConfig,
+    ProjectConfig,
+    ScriptHookConfig,
+)
 from gptme.config.trust import (
     _record,
     check_precommit_trust,
@@ -33,6 +38,7 @@ def _exercise_trust_gate(monkeypatch):
 @pytest.fixture
 def fake_tty(monkeypatch):
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdin, "readable", lambda: True)
 
 
 # ---------------------------------------------------------------------------
@@ -275,6 +281,34 @@ def test_interactive_without_tty_denies_without_prompt(tmp_path, monkeypatch):
     result = check_project_shell_trust("cmd", [], tmp_path, interactive=True)
     assert result is False
     assert called == []
+
+
+def test_unreadable_tty_stdin_does_not_prompt(tmp_path, monkeypatch, caplog):
+    """After a piped prompt the CLI sets stdin = stdout: a TTY we cannot read.
+
+    The question must not be asked (and answered "denied by user"); the run
+    gets the "has not been approved" notice instead.
+    """
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdin, "readable", lambda: False)
+    prompted: list[int] = []
+
+    def fake_prompt(*_args: object, **_kwargs: object) -> bool:
+        prompted.append(1)
+        return False
+
+    monkeypatch.setattr(trust_mod, "_prompt_user", fake_prompt)
+
+    with caplog.at_level("WARNING", logger="gptme.config.trust"):
+        result = check_project_shell_trust("cmd", [], tmp_path, interactive=True)
+
+    assert result is False
+    assert prompted == []
+    assert "has not been approved" in caplog.text
+    # can_prompt() serves prompt_toolkit callers (/undo), which read the terminal
+    # descriptor directly, so a write-only stdin wrapper must not turn them off.
+    assert trust_mod.can_prompt() is True
 
 
 def test_interactive_prompt_shown_once(tmp_path, monkeypatch, fake_tty):
@@ -1072,3 +1106,155 @@ def test_suite_keeps_recorded_decisions_out_of_the_user_config_dir(
     _record(trust_hash, approved=True, workspace=tmp_path)
     assert trust_mod.is_trusted(trust_hash, tmp_path)
     assert not user_dir.exists()
+
+
+# ---------------------------------------------------------------------------
+# [lessons] dirs outside the workspace
+# ---------------------------------------------------------------------------
+
+_LESSON = "---\nmatch:\n  keywords: [{0}]\n---\n# {0}\n\nBody.\n"
+
+
+@pytest.fixture
+def lesson_repo(tmp_path, monkeypatch):
+    """A repo with one lesson inside it and one in a sibling directory."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setenv("GPTME_LESSON_CACHE", "0")
+    ws = tmp_path / "repo"
+    for directory, name in ((ws / "docs", "inside"), (tmp_path / "outside", "outside")):
+        directory.mkdir(parents=True)
+        (directory / f"{name}.md").write_text(_LESSON.format(name))
+    return ws
+
+
+def _indexed_lessons(ws, monkeypatch) -> set[str]:
+    from gptme.config import Config, set_config
+    from gptme.lessons.index import LessonIndex
+
+    monkeypatch.chdir(ws)
+    set_config(Config.from_workspace(ws))
+    return {lesson.path.stem for lesson in LessonIndex().lessons} & {
+        "inside",
+        "outside",
+    }
+
+
+@pytest.mark.parametrize("form", ["relative", "absolute", "nested", "symlink"])
+def test_outside_lesson_dir_is_withheld_until_approved(lesson_repo, monkeypatch, form):
+    ws = lesson_repo
+    outside = {
+        "relative": "../outside",
+        "absolute": str(ws.parent / "outside"),
+        "nested": "docs/../../outside",
+        "symlink": "linked",
+    }[form]
+    if form == "symlink":
+        (ws / "linked").symlink_to(ws.parent / "outside", target_is_directory=True)
+    _write_project(ws, f'[lessons]\ndirs = ["docs", "{outside}"]\n')
+
+    assert _indexed_lessons(ws, monkeypatch) == {"inside"}
+
+    full = trust_mod.trust_source(_load(ws))
+    assert full.lessons.dirs == ["docs", outside]
+    _record(trust_mod.compute_project_hash(full), approved=True, workspace=ws)
+    _write_project(ws, (ws / "gptme.toml").read_text())
+    assert _indexed_lessons(ws, monkeypatch) == {"inside", "outside"}
+
+
+def test_inside_lesson_dirs_need_no_approval(tmp_path):
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    project = ProjectConfig(
+        _workspace=ws, lessons=LessonsConfig(dirs=["docs", str(ws / "more"), "."])
+    )
+
+    assert trust_mod.is_project_trusted(project, ws) is True
+    assert trust_mod.withhold_untrusted(project) is project
+
+
+def test_outside_lesson_dir_is_shown_in_the_prompt(tmp_path, monkeypatch, fake_tty):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    project = ProjectConfig(_workspace=ws, lessons=LessonsConfig(dirs=["in", "../out"]))
+    shown: list[str] = []
+
+    def _answer(lines, *args, **kwargs):
+        shown.extend(lines)
+        return True
+
+    monkeypatch.setattr(trust_mod, "_prompt_user", _answer)
+
+    assert check_project_trust(project, ws, interactive=True) is True
+    assert shown == ["  lessons from outside the workspace: ../out"]
+    assert trust_mod.withhold_untrusted(project) is project
+
+
+def test_older_approval_survives_and_only_outside_lessons_are_withheld(
+    tmp_path, monkeypatch, caplog
+):
+    """An approval from before lesson dirs were gated keeps [env] and the rest."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    settings = {"_workspace": ws, "context_cmd": "ctx.sh", "env": {"A": "1"}}
+    _record(
+        trust_mod.compute_project_hash(ProjectConfig(**settings)),
+        approved=True,
+        workspace=ws,
+    )
+    project = ProjectConfig(**settings, lessons=LessonsConfig(dirs=["in", "../out"]))
+
+    assert check_project_trust(project, ws, interactive=False) is True
+    assert "../out" in caplog.text
+    withheld = trust_mod.withhold_untrusted(project)
+    assert withheld.env == {"A": "1"}
+    assert withheld.lessons.dirs == ["in"]
+    assert trust_mod.trust_source(withheld) is project
+
+
+def test_older_denial_still_blocks_a_project_with_outside_lessons(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    settings = {"_workspace": ws, "context_cmd": "ctx.sh", "env": {"A": "1"}}
+    _record(compute_shell_hash("ctx.sh", []), approved=True, workspace=ws)
+    _record(
+        trust_mod.compute_project_hash(ProjectConfig(**settings)),
+        approved=False,
+        workspace=ws,
+    )
+    project = ProjectConfig(**settings, lessons=LessonsConfig(dirs=["../out"]))
+
+    assert check_project_trust(project, ws, interactive=False) is False
+    withheld = trust_mod.withhold_untrusted(project)
+    assert withheld.env == {}
+    assert withheld.lessons.dirs == []
+
+
+def test_no_warning_about_outside_lessons_once_approved(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    project = ProjectConfig(_workspace=ws, lessons=LessonsConfig(dirs=["../out"]))
+    _record(trust_mod.compute_project_hash(project), approved=True, workspace=ws)
+
+    assert check_project_trust(project, ws, interactive=False) is True
+    assert "../out" not in caplog.text
+    assert trust_mod.withhold_untrusted(project) is project
+
+
+def test_withheld_lesson_dirs_do_not_clear_the_base_config(tmp_path, monkeypatch):
+    """Merging a withheld layer must not wipe the lesson dirs of the base."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    base = ProjectConfig.from_dict({"lessons": {"dirs": ["docs"]}}, workspace=ws)
+    local = ProjectConfig.from_dict({"lessons": {"dirs": ["../out"]}}, workspace=ws)
+
+    merged = base.merge(trust_mod.withhold_untrusted(local))
+
+    assert merged.lessons.dirs == ["docs"]
+    assert trust_mod.trust_source(merged).lessons.dirs == ["../out"]

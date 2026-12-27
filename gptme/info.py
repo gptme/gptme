@@ -184,10 +184,10 @@ def _parse_extras_from_metadata() -> list[ExtraInfo]:
         if "extra ==" not in req and "extra==" not in req:
             continue
 
-        # Extract package name (handle various formats)
-        # Examples: "flask (>=3.0,<4.0)", "playwright", "numpy ; extra == 'x'"
-        parts = req.split(";")[0].strip()  # Part before markers
-        pkg_name = re.split(r"[\s\[\(]", parts)[0]
+        # Examples: "flask (>=3.0,<4.0)", "textual<9,>=8; extra == 'tui'", "playwright"
+        pkg_name = _requirement_package_name(req)
+        if not pkg_name:
+            continue
 
         # Find all extras this requirement belongs to
         for match in extra_pattern.finditer(req):
@@ -318,6 +318,27 @@ def get_installed_extras() -> list[ExtraInfo]:
             )
         )
     return result
+
+
+def get_complete_extras() -> list[str]:
+    """Names of the extras whose packages are all installed.
+
+    Stricter than `get_installed_extras`, where one package is enough: that one may
+    be there for another reason.
+    """
+
+    def is_installed(package: str) -> bool:
+        try:
+            importlib.metadata.distribution(package)
+        except importlib.metadata.PackageNotFoundError:
+            return False
+        return True
+
+    return [
+        extra.name
+        for extra in _get_extras()
+        if extra.packages and all(is_installed(p) for p in extra.packages)
+    ]
 
 
 def get_available_providers() -> list[str]:

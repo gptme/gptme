@@ -32,6 +32,7 @@ from .base import (
     CommandHandler,
     OriginalCommandHandler,
     _command_completers,
+    _command_plugin_owners,
     _command_registry,
     command,
     execute_cmd,
@@ -58,6 +59,7 @@ from .meta import (
     _gen_help,
     action_descriptions,
 )
+from .resume_prompt import append_cli_resume_prompt, is_resume_only_prompt
 
 # Re-export completers from session
 from .session import (
@@ -70,10 +72,11 @@ from .session import (
 
 def init_commands() -> None:
     """Initialize plugin commands via the unified registry."""
-    from ..plugins.registry import get_all_plugins
+    from ..plugins.registry import get_active_plugins
 
-    for plugin in get_all_plugins():
+    for plugin in get_active_plugins():
         if plugin.register_commands:
+            before = dict(_command_registry)
             try:
                 plugin.register_commands()
                 logger.debug("Registered commands from plugin: %s", plugin.name)
@@ -81,6 +84,14 @@ def init_commands() -> None:
                 logger.warning(
                     "Failed to register commands for plugin %r: %s", plugin.name, e
                 )
+            # Attribute what was registered even if the plugin raised part-way,
+            # so a half-registered command cannot stay enabled in every session.
+            for cmd_name, handler in _command_registry.items():
+                if before.get(cmd_name) is not handler:
+                    _command_plugin_owners[cmd_name] = (
+                        plugin.name,
+                        plugin._folder_path,
+                    )
 
 
 __all__ = [
@@ -106,6 +117,7 @@ __all__ = [
     "_gen_help",
     "_replay_tool",
     "action_descriptions",
+    "append_cli_resume_prompt",
     "command",
     "COMMANDS",
     "execute_cmd",
@@ -115,6 +127,7 @@ __all__ = [
     "get_user_commands",
     "handle_cmd",
     "init_commands",
+    "is_resume_only_prompt",
     "register_command",
     "unregister_command",
 ]

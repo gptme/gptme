@@ -1392,7 +1392,10 @@ class TestInterruptEndpoint:
         )
         monkeypatch.setattr(
             "gptme.server.api_v2_sessions.Config.from_workspace",
-            lambda **_kwargs: MagicMock(get_env=MagicMock(return_value=None)),
+            lambda **_kwargs: MagicMock(
+                get_env=MagicMock(return_value=None),
+                get_plugin_config=MagicMock(return_value=([], None)),
+            ),
         )
 
         response = client.post(
@@ -1759,6 +1762,8 @@ class TestInterruptEndpoint:
         assert response.status_code == 200
         assert session.checkpoint_needs_continuation is False
 
+    # With auto-approval `echo` runs in a thread and may leave pending_tools first.
+    @pytest.mark.usefixtures("manual_approval")
     @pytest.mark.parametrize("pending_tool", [False, True])
     @pytest.mark.parametrize("saved_request", [False, True])
     @pytest.mark.parametrize("replaced_during_naming", [False, True])
@@ -1813,11 +1818,12 @@ class TestInterruptEndpoint:
                     session.checkpoint_needs_continuation = True
                     session.generating = True
 
+        # Not an allowlisted command: that would run before the test looks.
         with (
             patch(
                 "gptme.server.session_step._stream",
                 return_value=iter(
-                    ["```shell\necho checkpoint\n```" if pending_tool else "done"]
+                    ["```shell\ntouch checkpoint\n```" if pending_tool else "done"]
                 ),
             ),
             patch("gptme.server.session_step.require_workspace_exists"),
@@ -2542,7 +2548,7 @@ class TestToolConfirmEndpoint:
         tool_id = str(uuid.uuid4())
         session.pending_tools[tool_id] = ToolExecution(
             tool_id=tool_id,
-            tooluse=ToolUse("bash", [], "echo old"),
+            tooluse=ToolUse("shell", [], "echo old"),
         )
 
         try:
@@ -2561,6 +2567,21 @@ class TestToolConfirmEndpoint:
             assert "content" in data["error"].lower()
         finally:
             session.pending_tools.pop(tool_id, None)
+
+    @pytest.mark.parametrize(
+        ("tooluse", "editable"),
+        [
+            (ToolUse("shell", [], "ls"), True),
+            (ToolUse("patch", ["a.txt"], "<<<<<<< ORIGINAL"), True),
+            (ToolUse("gh", ["repo", "view", "acme/prod"], ""), False),
+            (ToolUse("shell", None, None, kwargs={"command": "ls"}), False),
+        ],
+        ids=["shell", "patch", "gh", "native"],
+    )
+    def test_pending_dict_says_whether_edit_is_accepted(self, tooluse, editable):
+        """tool_pending carries the verdict POST /tool/confirm gives an edit (#7261)."""
+        pending = ToolExecution(tool_id="t", tooluse=tooluse).to_pending_dict()
+        assert pending["tooluse"]["editable"] is editable
 
     def test_edit_rejects_native_kwargs_call(self, conv, client: FlaskClient):
         """Edit on a native call returns 400 instead of running the original kwargs."""
@@ -2597,6 +2618,98 @@ class TestToolConfirmEndpoint:
             assert tool_id in session.pending_tools
         finally:
             session.pending_tools.pop(tool_id, None)
+
+    @pytest.mark.parametrize(
+        "tooluse",
+        [
+            # ```gh repo delete acme/prod --yes``` puts the whole command in args,
+            # and the gh tool runs args before content (#7210).
+            ToolUse("gh", ["repo", "delete", "acme/prod", "--yes"], ""),
+            # Tools nobody has checked are refused too, even with a content body.
+            ToolUse("gh", [], "gh repo delete acme/prod --yes"),
+            ToolUse("hashline_edit", ["a.txt"], "[a.txt#tag]\nPUT 1.=1:\n+x"),
+        ],
+        ids=["gh-args", "gh-content", "unlisted-tool"],
+    )
+    def test_edit_rejects_tool_that_ignores_content(
+        self, conv, client: FlaskClient, tooluse
+    ):
+        """Edit on a text-format call the tool would not run from content returns 400."""
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        tool_id = str(uuid.uuid4())
+        session.pending_tools[tool_id] = ToolExecution(tool_id=tool_id, tooluse=tooluse)
+
+        try:
+            with (
+                patch("gptme.server.api_v2_sessions.start_tool_execution") as start,
+                patch(
+                    "gptme.server.api_v2_sessions.resolve_hook_confirmation"
+                ) as resolve,
+            ):
+                response = client.post(
+                    f"/api/v2/conversations/{conv['conversation_id']}/tool/confirm",
+                    json={
+                        "session_id": conv["session_id"],
+                        "tool_id": tool_id,
+                        "action": "edit",
+                        "content": "gh repo view acme/prod",
+                    },
+                )
+            assert response.status_code == 400
+            data = response.get_json()
+            assert data is not None
+            assert f"{tooluse.tool} calls" in data["error"]
+            start.assert_not_called()
+            resolve.assert_not_called()
+            assert tool_id in session.pending_tools
+        finally:
+            session.pending_tools.pop(tool_id, None)
+
+    @pytest.mark.parametrize(
+        ("tooluse", "edited"),
+        [
+            (ToolUse("shell", [], "touch ORIGINAL"), "touch EDITED"),
+            (ToolUse("ipython", [], "print(1)"), "print(2)"),
+            (ToolUse("save", ["a.txt"], "old\n"), "new\n"),
+            (ToolUse("patch", ["a.txt"], "<<<<<<< ORIGINAL"), "<<<<<<< ORIGINAL\n"),
+        ],
+        ids=["shell", "ipython", "save", "patch"],
+    )
+    def test_edit_runs_content_of_tool_that_reads_it(
+        self, conv, client: FlaskClient, tooluse, edited
+    ):
+        """Tools that run their content still execute the edited content."""
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        tool_id = str(uuid.uuid4())
+        session.pending_tools[tool_id] = ToolExecution(tool_id=tool_id, tooluse=tooluse)
+
+        try:
+            with (
+                patch("gptme.server.api_v2_sessions.start_tool_execution") as start,
+                patch("gptme.server.api_v2_sessions.resolve_hook_confirmation"),
+            ):
+                response = client.post(
+                    f"/api/v2/conversations/{conv['conversation_id']}/tool/confirm",
+                    json={
+                        "session_id": conv["session_id"],
+                        "tool_id": tool_id,
+                        "action": "edit",
+                        "content": edited,
+                    },
+                )
+            assert response.status_code == 200, response.get_json()
+            start.assert_called_once()
+            ran = start.call_args.args[3]
+            assert (ran.tool, ran.args, ran.content) == (
+                tooluse.tool,
+                tooluse.args,
+                edited,
+            )
+        finally:
+            session.pending_tools.pop(tool_id, None)
+            session.handled_tools.pop(tool_id, None)
 
     def test_auto_with_invalid_count(self, conv, client: FlaskClient):
         """Auto action with count <= 0 returns 400."""
@@ -3335,8 +3448,13 @@ class TestRerunEndpoint:
         finally:
             session.generating = False
 
-    def test_rerun_unknown_saved_tool_is_400(self, conv, client: FlaskClient):
-        """A saved chat.tools entry naming an unknown tool is a 400, not a 500."""
+    def test_rerun_unknown_saved_tool_is_skipped(self, conv, client: FlaskClient):
+        """A saved chat.tools entry naming an unknown tool is skipped on resume.
+
+        Conversations made by an older release can save a tool name that no
+        longer exists; resuming them must not fail on it (it still fails for a
+        name typed with --tools).
+        """
         from gptme.config import ChatConfig
         from gptme.dirs import get_logs_dir
 
@@ -3349,10 +3467,12 @@ class TestRerunEndpoint:
             f"/api/v2/conversations/{conv['conversation_id']}/rerun",
             json={"session_id": conv["session_id"]},
         )
+        # Past the tool setup, on to the next check: nothing to rerun yet.
         assert response.status_code == 400
         data = response.get_json()
         assert data is not None
-        assert "'nosuch' not found" in data["error"]
+        assert "nosuch" not in data["error"]
+        assert "no assistant message" in data["error"].lower()
 
     def test_rerun_no_assistant_message(self, conv, client: FlaskClient):
         """Rerun with no assistant message returns 400."""
@@ -3618,6 +3738,8 @@ class TestRerunEndpoint:
 
     @pytest.mark.slow
     @pytest.mark.timeout(20)
+    # Otherwise the worker may run `echo hi` before the last assert looks for it.
+    @pytest.mark.usefixtures("manual_approval")
     def test_rerun_initializes_tools_in_fresh_request_thread(
         self, server_thread: int, auth_headers: dict[str, str]
     ):
@@ -4112,6 +4234,8 @@ class TestSessionEviction:
             stream.close()
 
 
+# With auto-approval `echo` runs in a thread and may leave pending_tools first.
+@pytest.mark.usefixtures("manual_approval")
 @pytest.mark.parametrize(
     ("tool_format", "expect_pending"), [("tool", True), ("markdown", False)]
 )
@@ -4139,7 +4263,7 @@ def test_step_parses_native_tool_calls_with_conversation_tool_format(
     with (
         patch(
             "gptme.server.session_step._stream",
-            return_value=iter(['@shell(call_1): {"command": "echo hi"}']),
+            return_value=iter(['@shell(call_1): {"command": "touch hi"}']),
         ),
         patch("gptme.server.session_step.require_workspace_exists"),
         patch("gptme.server.session_step.prepare_execution_environment"),
@@ -4180,6 +4304,8 @@ def test_step_parses_native_tool_calls_with_conversation_tool_format(
         assert pending.tooluse.tool == "shell"
 
 
+# With auto-approval `echo` runs in a thread and may leave pending_tools first.
+@pytest.mark.usefixtures("manual_approval")
 def test_step_collects_all_native_tool_calls_not_just_first(
     conv, tmp_path, monkeypatch
 ):
@@ -4202,8 +4328,8 @@ def test_step_collects_all_native_tool_calls_not_just_first(
     session.generating = True
 
     two_calls = (
-        '@shell(call_1): {"command": "echo first"}\n'
-        '@shell(call_2): {"command": "echo second"}\n'
+        '@shell(call_1): {"command": "touch first"}\n'
+        '@shell(call_2): {"command": "touch second"}\n'
     )
 
     with (
@@ -4321,6 +4447,7 @@ def test_native_kwargs_tool_pending_sse_and_snapshot_keep_arguments(
         "args": None,
         "content": None,
         "kwargs": {"command": command},
+        "editable": False,
     }
 
     # Live SSE payload
@@ -4671,6 +4798,32 @@ def test_persisted_responses_stream_refusal_is_classified(
         .log.messages[-1]
         .content.startswith(f"Error: {expected}")
     )
+
+
+def test_persisted_generation_error_is_not_sent_to_the_model(tmp_path):
+    """Going on after a refusal must not tell the model that it still holds."""
+    from gptme.logmanager import LogManager, prepare_messages
+    from gptme.message import Message
+    from gptme.server.session_step import _persist_generation_error
+
+    manager = LogManager(logdir=tmp_path)
+    manager.append(Message("user", "Make a bar chart"))
+    session = MagicMock()
+    session.conversation_id = "test-refusal-not-sent"
+
+    _persist_generation_error(
+        manager, session, "Error code: 402 - Your free daily allowance is used up."
+    )
+
+    saved = LogManager.load(tmp_path, lock=False).log.messages
+    assert "allowance is used up" in saved[-1].content
+    with (
+        patch("gptme.llm.models.get_default_model", return_value=MagicMock()),
+        patch("gptme.logmanager.manager.limit_log", side_effect=lambda m: m),
+    ):
+        sent = prepare_messages(saved)
+    assert [m.content for m in sent if m.role == "user"] == ["Make a bar chart"]
+    assert not any("allowance" in m.content for m in sent)
 
 
 def test_persisted_generation_error_is_classified(tmp_path):

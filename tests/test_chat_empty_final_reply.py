@@ -1,4 +1,7 @@
-"""An empty reply after the last tool result ends a headless run without `complete`.
+"""An empty reply after the last tool result ends a headless turn.
+
+Without `complete` the run ends; with it, auto_reply_hook treats it as a reply
+without tools.
 
 gpt-6.1-sol answers "nothing left to do" with an empty message. Without the
 `complete` tool, replaying that request repeated the empty answer up to the
@@ -6,7 +9,7 @@ recovery budget and then failed the run, although its work was done.
 """
 
 import importlib
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
@@ -169,14 +172,82 @@ def test_structured_output_request_keeps_replaying(offline):
     assert len(calls) > 1
 
 
-def test_complete_tool_loaded_keeps_replaying(offline):
+NUDGE = Message(
+    "user",
+    "<system>No tool call detected in last message. Did you mean to finish?</system>",
+    metadata={"harness_nudge": True},
+)
+MARKER = Message("system", "", ui_only=True, hide=True, metadata={"empty_reply": True})
+
+
+def test_complete_tool_loaded_ends_turn_without_completing(offline):
+    """`gptme -n` always loads `complete`: the empty reply used to be replayed
+    until the recovery budget failed the run (gptme/gptme#7024). The turn now
+    ends (TURN_POST still checks its edits) and auto_reply_hook decides."""
     chat, calls = offline
     init_tools(allowlist=["shell", "complete"])
 
+    msgs = _run_step(chat, AFTER_TOOL, headless=True)
+
+    assert len(calls) == 1
+    # No completed outcome: `complete` and its verifier have not run.
+    assert [m.metadata for m in msgs] == [{"empty_reply": True}]
+
+
+@pytest.mark.parametrize(
+    "notice", [[], [Message("system", "workspace agent notice")]], ids=["", "notice"]
+)
+def test_empty_answer_to_an_auto_reply_nudge_ends_turn(offline, notice):
+    chat, calls = offline
+    init_tools(allowlist=["shell", "complete"])
+
+    msgs = _run_step(chat, AFTER_TOOL + [MARKER, NUDGE] + notice, headless=True)
+
+    assert len(calls) == 1
+    assert [m.metadata for m in msgs] == [{"empty_reply": True}]
+
+
+def test_user_text_matching_the_nudge_is_not_a_nudge(offline):
+    """Only a harness-tagged nudge counts; a user can type the same text."""
+    chat, calls = offline
+    init_tools(allowlist=["shell", "complete"])
+    typed = Message("user", NUDGE.content)
+
     with pytest.raises(EmptyStreamError):
-        _run_step(chat, AFTER_TOOL, headless=True)
+        _run_step(chat, AFTER_TOOL + [typed], headless=True)
 
     assert len(calls) > 1
+
+
+def test_auto_reply_hook_treats_empty_reply_as_reply_without_tools():
+    """Empty replies get the same nudges and two-nudge exit as text replies,
+    so the run never ends as completed without `complete` and its verifier."""
+    from gptme.tools.complete import SessionCompleteException, auto_reply_hook
+
+    def hook(messages):
+        manager = MagicMock()
+        manager.log = Log(messages)
+        return list(auto_reply_hook(manager, interactive=False, prompt_queue=None))
+
+    assert hook(AFTER_TOOL) == []  # a pending tool call is not nudged
+    (first,) = hook(AFTER_TOOL + [MARKER])
+    assert "use the `complete` tool" in first.content
+    (second,) = hook(AFTER_TOOL + [MARKER, first, MARKER])
+    with pytest.raises(SessionCompleteException):
+        hook(AFTER_TOOL + [MARKER, first, MARKER, second, MARKER])
+
+
+@pytest.mark.parametrize("nudges", [0, 2], ids=["killed-early", "after-two-nudges"])
+def test_resume_after_an_empty_reply_asks_for_input(nudges):
+    """The marker ends the turn like a text reply does: reopening the chat must
+    not generate against the stale tool result or nudge."""
+    from gptme.chat import _should_prompt_for_input
+
+    ended = AFTER_TOOL + [MARKER] + [NUDGE, MARKER] * nudges
+    assert _should_prompt_for_input(Log(ended))
+    # What comes after the marker owes a reply: the nudge itself, or a new prompt.
+    assert not _should_prompt_for_input(Log(ended + [NUDGE]))
+    assert not _should_prompt_for_input(Log(ended + [Message("user", "go on")]))
 
 
 def test_interactive_keeps_replaying(offline):

@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { act } from 'react';
 import { ConversationTitleBar } from '../ConversationTitleBar';
 import { setMenuBarTitleSlot } from '@/stores/menuBarTitleSlot';
-import { conversations$, updateConversation } from '@/stores/conversations';
+import { conversations$, updateConversation, updateConversationName } from '@/stores/conversations';
 import type { ConversationSummary } from '@/types/conversation';
 
 const mockGetChatConfig = jest.fn();
@@ -56,6 +56,17 @@ describe('ConversationTitleBar', () => {
   it('shows the conversation name as the menu trigger', () => {
     render(<ConversationTitleBar conversation={conv()} onOpenInSplitView={jest.fn()} />);
     expect(screen.getByTestId('conversation-title-bar-name')).toHaveTextContent('Planning chat');
+  });
+
+  it('shows the name the server gives a new conversation without a reload', () => {
+    const id = '2026-12-17-dancing-sad-rat';
+    conversations$.set(new Map());
+    updateConversation(id, { data: { name: 'Dancing Sad Rat', log: [] } } as never);
+    render(<ConversationTitleBar conversation={conv({ id })} onOpenInSplitView={jest.fn()} />);
+    act(() => updateConversationName(id, 'Simple Sum Question'));
+    expect(screen.getByTestId('conversation-title-bar-name')).toHaveTextContent(
+      'Simple Sum Question'
+    );
   });
 
   it('groups session actions with delete last and marked destructive', async () => {

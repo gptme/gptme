@@ -1,20 +1,8 @@
-import {
-  Settings,
-  X,
-  Bot,
-  Clock,
-  Paperclip,
-  File,
-  ChevronDown,
-  SlidersHorizontal,
-  Bookmark,
-  BookmarkCheck,
-  Brain,
-  Pencil,
-} from 'lucide-react';
+import { X, Bot, Clock, Paperclip, SlidersHorizontal, Brain, Pencil } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { PromptTextarea } from '@/components/PromptTextarea';
-import { SubmitButton, WorkspaceBadge } from '@/components/ChatInputControls';
+import { AttachedFileBadge, OptionsButton, SubmitButton } from '@/components/ChatInputControls';
+import { NewChatFolder } from '@/components/NewChatFolder';
 import {
   useState,
   useEffect,
@@ -42,12 +30,9 @@ import { useControlledDraftRevision, useSteerSubmission } from '@/hooks/useSteer
 import { AttachmentUploadError } from '@/utils/api';
 import { useConnectionStatus } from '@/hooks/useConnectionStatus';
 import { Badge } from '@/components/ui/badge';
-import { ModelPicker } from '@/components/ModelPicker';
-import { ModelGallery } from '@/components/ModelGallery';
-import { Dialog } from '@/components/ui/dialog';
-import { ProviderIcon } from '@/components/ProviderIcon';
+import { ModelBadge } from '@/components/ModelBadge';
+import { useProviderConfigured } from '@/hooks/useProviderConfigured';
 
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
 import { type Observable } from '@legendapp/state';
@@ -58,13 +43,15 @@ import {
   setTemperature as setTemperatureStore,
   setTopP as setTopPStore,
 } from '@/stores/conversations';
+import { isTurnRunning } from '@/utils/turnState';
 import { selectedAgent$, rightSidebarVisible$, rightSidebarActiveTab$ } from '@/stores/sidebar';
-import { useWorkspaces } from '@/hooks/useWorkspaces';
+import { useNewChatWorkspaces } from '@/hooks/useNewChatWorkspaces';
 import { useWorkspaceSelection } from '@/hooks/useWorkspaceSelection';
-import { WorkspaceSelector } from '@/components/WorkspaceSelector';
+import { ServerDefaultWorkspaceSelector } from '@/components/WorkspaceSelector';
 import type { WorkspaceProject, Agent } from '@/utils/workspaceUtils';
 import { useModels } from '@/hooks/useModels';
 import { useToast } from '@/components/ui/use-toast';
+import { acceptFiles, droppedFolders } from '@/utils/attachments';
 import { useAgents } from '@/hooks/useAgents';
 import { useFileAutocomplete } from '@/hooks/useFileAutocomplete';
 import { FileAutocomplete } from '@/components/FileAutocomplete';
@@ -249,7 +236,7 @@ const ChatOptionsPanel: FC<ChatOptionsProps> = ({
     )}
 
     {showWorkspaceSelector && (
-      <WorkspaceSelector
+      <ServerDefaultWorkspaceSelector
         selectedWorkspace={selectedWorkspace}
         onWorkspaceChange={setSelectedWorkspace}
         workspaces={availableWorkspaces}
@@ -352,197 +339,6 @@ const StreamingToggle: FC<{
       disabled={isDisabled}
     />
   </div>
-);
-
-const ModelBadge: FC<{
-  model?: string;
-  catalog: ReturnType<typeof useModels>;
-  onModelChange: (model: string) => void;
-  isDisabled: boolean;
-  isLoading?: boolean;
-}> = ({ model, catalog, onModelChange, isDisabled, isLoading }) => {
-  const [open, setOpen] = useState(false);
-  const [galleryOpen, setGalleryOpen] = useState(false);
-  const openingGallery = useRef(false);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const { defaultModel, saveDefaultModel } = catalog;
-  const { toast } = useToast();
-  const [saving, setSaving] = useState(false);
-  const handleSetDefault = async (id: string) => {
-    setSaving(true);
-    const { ok, restartRequired } = await saveDefaultModel(id);
-    setSaving(false);
-    if (ok) {
-      toast({
-        title: 'Default model updated',
-        description: restartRequired
-          ? 'Restart the gptme server for it to take full effect.'
-          : 'New chats will use this model.',
-      });
-    } else {
-      toast({ variant: 'destructive', title: 'Failed to set default model' });
-    }
-  };
-  const modelInfo = catalog.models.find((m) => m.id === model);
-  const displayName = modelInfo?.model || model?.split('/').pop() || model || 'Server default';
-
-  // Show a skeleton pill while the conversation's chatConfig is still loading,
-  // so we never display the wrong fallback model to the user.
-  if (isLoading) {
-    return (
-      <div
-        data-testid="model-selector"
-        className="h-5 w-24 animate-pulse rounded-sm bg-muted"
-        aria-label="Loading model..."
-      />
-    );
-  }
-
-  return (
-    <>
-      <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger asChild>
-          <Button
-            ref={triggerRef}
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-5 max-w-[200px] rounded-sm px-1.5 text-[10px] text-muted-foreground transition-all hover:bg-accent hover:text-muted-foreground hover:opacity-100"
-            disabled={isDisabled}
-            data-testid="model-selector"
-            aria-label={`Model: ${displayName}`}
-          >
-            {modelInfo?.provider && <ProviderIcon provider={modelInfo.provider} size={10} />}
-            <span className="ml-1 truncate">{displayName}</span>
-            <ChevronDown className="ml-0.5 h-2 w-2 flex-shrink-0" />
-          </Button>
-        </PopoverTrigger>
-        <PopoverContent
-          className="w-80 p-0"
-          align="start"
-          onCloseAutoFocus={(event) => {
-            // Do not steal focus back from the dialog when moving between layers.
-            if (openingGallery.current) {
-              event.preventDefault();
-              openingGallery.current = false;
-            }
-          }}
-        >
-          <ModelPicker
-            catalog={catalog}
-            value={model}
-            onSelect={(id) => {
-              onModelChange(id);
-              setOpen(false);
-            }}
-          />
-          <div className="border-t p-1">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-8 w-full justify-start text-xs"
-              onClick={() => {
-                openingGallery.current = true;
-                setOpen(false);
-                setGalleryOpen(true);
-              }}
-            >
-              Browse all models
-            </Button>
-            {model && (
-              <SetDefaultModelFooter
-                isDefault={defaultModel === model}
-                saving={saving}
-                onSave={() => void handleSetDefault(model)}
-              />
-            )}
-          </div>
-        </PopoverContent>
-      </Popover>
-      <Dialog open={galleryOpen} onOpenChange={setGalleryOpen}>
-        {galleryOpen && (
-          <ModelGallery
-            catalog={catalog}
-            value={model}
-            onSelect={(id) => {
-              onModelChange(id);
-              setGalleryOpen(false);
-            }}
-            onSetDefault={(id) => void handleSetDefault(id)}
-            defaultSaving={saving}
-            onCloseAutoFocus={(event) => {
-              event.preventDefault();
-              triggerRef.current?.focus();
-            }}
-          />
-        )}
-      </Dialog>
-    </>
-  );
-};
-
-/** Footer in the model dropdown to make the current model the default for new chats.
- *
- * Uses a Bookmark icon (not the Star used for favorites) so the two controls
- * are visually distinct: ⭐ = add to favorites, 🔖 = set as default model.
- */
-const SetDefaultModelFooter: FC<{ isDefault: boolean; saving: boolean; onSave: () => void }> = ({
-  isDefault,
-  saving,
-  onSave,
-}) => {
-  // Use Bookmark/BookmarkCheck (distinct from the Star used for favorites)
-  // so users can tell the two controls apart at a glance.
-  const DefaultIcon = isDefault ? BookmarkCheck : Bookmark;
-  const title = isDefault ? 'This is already your default model' : 'Set as default for new chats';
-
-  return (
-    <div>
-      {/* Title lives on a non-disabled wrapper. Button uses
-          `disabled:pointer-events-none`, so a title on the button itself
-          cannot appear when this model is already the default. */}
-      <span className="block w-full" title={title}>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="h-7 w-full justify-start text-xs font-normal"
-          disabled={isDefault || saving}
-          data-testid="set-default-model"
-          onClick={onSave}
-        >
-          <DefaultIcon
-            className={`mr-2 h-3.5 w-3.5 ${isDefault ? 'fill-current text-primary' : ''}`}
-          />
-          {isDefault ? 'Default for new chats' : 'Set as default for new chats'}
-        </Button>
-      </span>
-    </div>
-  );
-};
-
-const OptionsButton: FC<{ isDisabled: boolean; children: React.ReactNode }> = ({
-  isDisabled,
-  children,
-}) => (
-  <Popover>
-    <PopoverTrigger asChild>
-      <Button
-        variant="ghost"
-        size="sm"
-        className="h-5 rounded-sm px-1.5 text-[10px] text-muted-foreground transition-all hover:bg-accent hover:text-muted-foreground hover:opacity-100"
-        disabled={isDisabled}
-        aria-label="More chat options"
-      >
-        <Settings className="mr-0.5 h-2.5 w-2.5" />
-        <span className="hidden sm:inline">Options</span>
-      </Button>
-    </PopoverTrigger>
-    <PopoverContent className="w-80" align="start">
-      {children}
-    </PopoverContent>
-  </Popover>
 );
 
 const QueuedMessageBadge: FC<{
@@ -667,36 +463,6 @@ const QueuedMessageBadge: FC<{
   );
 };
 
-const AttachedFileBadge: FC<{
-  name: string;
-  previewUrl?: string;
-  onRemove: () => void;
-  disabled?: boolean;
-}> = ({ name, previewUrl, onRemove, disabled }) => (
-  <Badge variant="secondary" className="flex items-center gap-1.5 pr-1">
-    <div className="flex items-center gap-1.5">
-      {previewUrl ? (
-        <img src={previewUrl} alt={name} className="h-6 w-6 rounded object-cover" />
-      ) : (
-        <File className="h-3 w-3" />
-      )}
-      <span className="max-w-[120px] truncate text-xs" title={name}>
-        {name}
-      </span>
-    </div>
-    <Button
-      variant="ghost"
-      size="sm"
-      onClick={onRemove}
-      className="h-4 w-4 p-0 hover:bg-destructive/20"
-      aria-label={`Remove file ${name}`}
-      disabled={disabled}
-    >
-      <X className="h-2.5 w-2.5" />
-    </Button>
-  </Badge>
-);
-
 export const ChatInput: FC<Props> = ({
   conversationId,
   serverId,
@@ -731,6 +497,7 @@ export const ChatInput: FC<Props> = ({
   // Use dynamic models instead of static list
   const catalog = useModels();
   const { models: modelInfos, defaultModel: apiDefaultModel, isLoading: isModelsLoading } = catalog;
+  const providerConfigured = useProviderConfigured(serverId);
 
   // Get conversation config to read the actual model.
   // chatConfig uses a three-value sentinel:
@@ -787,9 +554,11 @@ export const ChatInput: FC<Props> = ({
 
   const configuredModel = conversationModel || defaultModel || apiDefaultModel;
   // Leave a new chat's server default unknown until it resolves.
+  // Without a provider the hardcoded fallback is a model that cannot answer.
   const effectiveModel = hasExplicitModelSelection
     ? selectedModel
-    : configuredModel || (conversationId ? fallbackModel : undefined);
+    : configuredModel ||
+      (conversationId && providerConfigured !== false ? fallbackModel : undefined);
 
   const [effortDraft, setEffortDraft] = useComposerDraft(
     storageKey ? `${storageKey}-effort` : null,
@@ -922,9 +691,9 @@ export const ChatInput: FC<Props> = ({
   }, [editMode, editFileKey, replaceAttachedFiles]);
 
   // Always buffer files locally — upload happens on send, not on attach
-  const attachFiles = useCallback((files: FileList | File[]) => {
+  const attachFiles = useCallback((files: FileList | File[], folders?: Set<File>) => {
     if (uploadInFlight.current) return;
-    const fileArray = Array.from(files);
+    const fileArray = acceptFiles(Array.from(files), attachedFilesRef.current, folders);
     if (fileArray.length === 0) return;
     setAttachedFiles((prev) => [
       ...prev,
@@ -969,9 +738,7 @@ export const ChatInput: FC<Props> = ({
       e.preventDefault();
       e.stopPropagation();
       setIsDragOver(false);
-      if (e.dataTransfer.files.length > 0) {
-        attachFiles(e.dataTransfer.files);
-      }
+      attachFiles(e.dataTransfer.files, droppedFolders(e.dataTransfer));
     },
     [attachFiles]
   );
@@ -980,7 +747,7 @@ export const ChatInput: FC<Props> = ({
   const connectionStatus = useConnectionStatus();
 
   // Get available workspaces and agents using reusable hooks
-  const { workspaces: availableWorkspaces, addCustomWorkspace } = useWorkspaces(false);
+  const newChatWorkspaces = useNewChatWorkspaces(!conversationId);
   const { agents: availableAgents } = useAgents(false);
 
   // File autocomplete for @ mentions
@@ -1030,7 +797,7 @@ export const ChatInput: FC<Props> = ({
 
   const autoFocus = use$(autoFocus$);
   const conversation = conversationId ? use$(conversations$.get(conversationId)) : undefined;
-  const isGenerating = conversation?.isGenerating || !!conversation?.executingTool;
+  const isGenerating = !!conversation && isTurnRunning(conversation);
   // "Busy" also covers a pending tool confirmation or elicitation: generation
   // is paused waiting for the user, but the step isn't done. Queueing/flushing
   // must treat this as busy, otherwise a queued message flushes mid-step and the
@@ -1062,9 +829,9 @@ export const ChatInput: FC<Props> = ({
           ? 'Connect to gptme to send messages'
           : "What's on your mind...";
 
-  // Don't disable input while waiting for session - let users type
-  // Session will be established by the time they finish typing
-  const isDisabled = isReadOnly || !isConnected || isUploading;
+  // A reconnect (every token refresh is one) must not swallow typing: only sending waits for it.
+  const isTypingDisabled = isReadOnly || isUploading;
+  const isDisabled = isTypingDisabled || !isConnected;
 
   // Focus the textarea when autoFocus is true and component is interactive
   useEffect(() => {
@@ -1270,6 +1037,7 @@ export const ChatInput: FC<Props> = ({
     sendSource: UserMessageSource = 'composer',
     delivery: 'steer' | 'queue' = 'steer'
   ) => {
+    if (!isConnected) return; // the text stays in the box
     // In edit mode, save instead of send
     if (editMode) {
       if (message.trim() || attachedFiles.length > 0) {
@@ -1490,6 +1258,22 @@ export const ChatInput: FC<Props> = ({
         void submitMessage('composer', 'queue');
         return true;
       }
+      // Enter in an empty composer never stops the turn: the Stop button and
+      // Escape do. With an approval card open, the keypress goes on to the
+      // card, which says "Press Enter to execute".
+      if (
+        e.key === 'Enter' &&
+        !e.shiftKey &&
+        !e.nativeEvent.isComposing &&
+        !editMode &&
+        isBusy &&
+        !message.trim() &&
+        attachedFiles.length === 0
+      ) {
+        // A held key must not send a message and then approve its first tool.
+        if (e.repeat || !conversation?.pendingTool) e.preventDefault();
+        return true;
+      }
       return false;
     }
     const handled = fileAutocomplete.handleKeyDown(e);
@@ -1561,7 +1345,7 @@ export const ChatInput: FC<Props> = ({
   // Auto-resize is handled by PromptTextarea itself; this only updates
   // message state and the file autocomplete popup.
   const handleTextareaValueChange = (newValue: string, cursorPos: number) => {
-    if (isDisabled) return;
+    if (isTypingDisabled) return;
     setMessage(newValue);
     fileAutocomplete.handleInputChange(newValue, cursorPos);
   };
@@ -1750,6 +1534,7 @@ export const ChatInput: FC<Props> = ({
                   ref={textareaRef}
                   value={message}
                   data-testid={editMode ? 'edit-input' : 'chat-input'}
+                  data-chat-composer={editMode ? undefined : ''}
                   onValueChange={handleTextareaValueChange}
                   onSubmit={() => void submitMessage()}
                   onEscape={handleEscape}
@@ -1760,10 +1545,10 @@ export const ChatInput: FC<Props> = ({
                   aria-describedby={inputHelpId}
                   className={
                     editMode
-                      ? 'max-h-[min(42vh,300px)] min-h-[60px] resize-none overflow-y-auto pb-12 sm:pb-8'
-                      : 'max-h-[min(42vh,400px)] min-h-[60px] resize-none overflow-y-auto rounded-[1.2rem] pb-9'
+                      ? 'max-h-[min(42vh,300px)] min-h-[60px] resize-none overflow-y-auto pb-12 coarse:pb-14 sm:pb-8 coarse:sm:pb-14'
+                      : 'max-h-[min(42vh,400px)] min-h-[60px] resize-none overflow-y-auto rounded-[1.2rem] pb-9 coarse:min-h-[84px] coarse:pb-12'
                   }
-                  disabled={isDisabled}
+                  disabled={isTypingDisabled}
                   autoFocus={editMode}
                 />
 
@@ -1774,19 +1559,20 @@ export const ChatInput: FC<Props> = ({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      className="h-5 rounded-sm px-1.5 text-[10px] text-muted-foreground transition-all hover:bg-accent hover:text-muted-foreground hover:opacity-100"
+                      className="h-5 rounded-sm px-1.5 text-[10px] text-muted-foreground transition-all hover:bg-accent hover:text-muted-foreground hover:opacity-100 coarse:h-11 coarse:min-w-9"
                       onClick={() => fileInputRef.current?.click()}
-                      title="Attach files"
+                      title="Attach files (PDF, Word, Excel and PowerPoint are read as text)"
+                      aria-label="Attach files"
                       disabled={isDisabled}
                     >
-                      <Paperclip className="mr-0.5 h-2.5 w-2.5" />
-                      Attach
+                      <Paperclip className="mr-0.5 h-2.5 w-2.5 coarse:mr-0 coarse:h-4 coarse:w-4" />
+                      <span className="hidden sm:inline">Attach</span>
                     </Button>
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-0.5 sm:gap-1">
                       <Button
                         type="button"
                         size="sm"
-                        className="h-6 px-2 text-xs"
+                        className="h-6 px-2 text-xs coarse:h-11"
                         onClick={() => void handleEditSave(false)}
                         disabled={isDisabled || (!message.trim() && attachedFiles.length === 0)}
                       >
@@ -1796,7 +1582,7 @@ export const ChatInput: FC<Props> = ({
                         type="button"
                         size="sm"
                         variant="secondary"
-                        className="h-6 px-2 text-xs"
+                        className="h-6 px-2 text-xs coarse:h-11"
                         onClick={() => void handleEditSave(true)}
                         disabled={isDisabled || (!message.trim() && attachedFiles.length === 0)}
                       >
@@ -1806,18 +1592,29 @@ export const ChatInput: FC<Props> = ({
                         type="button"
                         size="sm"
                         variant="ghost"
-                        className="h-6 px-2 text-xs"
+                        className="h-6 px-2 text-xs coarse:h-11"
                         onClick={onEditCancel}
+                        aria-label="Cancel"
                       >
-                        <X className="mr-0.5 h-3 w-3" />
-                        Cancel
+                        <X className="h-3 w-3 coarse:h-4 coarse:w-4 sm:mr-0.5" />
+                        <span className="hidden sm:inline">Cancel</span>
                       </Button>
                     </div>
                   </div>
                 ) : (
-                  /* Normal mode: full toolbar */
-                  <div className="absolute bottom-1 left-1.5 right-1 flex items-center gap-2">
-                    <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-x-auto overflow-y-hidden pr-1 sm:gap-2">
+                  /* Normal mode: full toolbar. It lies over the textarea: opaque, so long
+                     text does not show behind the controls, and a tap between them
+                     focuses the textarea. A disabled button must catch its own tap, or
+                     it would count as a gap. Popovers bubble their clicks here too. */
+                  <div
+                    className="absolute bottom-px left-px right-px flex items-center gap-2 rounded-b-[1.2rem] bg-background pb-[3px] pl-[5px] pr-[3px] [&_button:disabled]:pointer-events-auto"
+                    data-testid="composer-toolbar"
+                    onClick={({ target, currentTarget }) => {
+                      if (!(target instanceof Element) || !currentTarget.contains(target)) return;
+                      if (!target.closest('button')) textareaRef.current?.focus();
+                    }}
+                  >
+                    <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-x-auto overflow-y-hidden pr-1 coarse:gap-0.5 sm:gap-2">
                       {(!hideLocalConnectionHelp ||
                         !isDefaultLocalServerUrl(draftOwner?.baseUrl || connectionConfig.baseUrl) ||
                         isConnected ||
@@ -1834,6 +1631,7 @@ export const ChatInput: FC<Props> = ({
                           }}
                           isDisabled={isDisabled}
                           isLoading={isChatConfigLoading}
+                          noProvider={providerConfigured === false && !effectiveModel}
                         />
                       )}
                       {/* Models that report no effort levels get no control; an
@@ -1851,7 +1649,7 @@ export const ChatInput: FC<Props> = ({
                                 ? `${requestedEffort} is unsupported by this model. Using Default (inherit).`
                                 : `Reasoning effort: ${reasoningEffort || 'Default (inherits server configuration)'}`
                             }
-                            className="h-5 w-auto shrink-0 gap-1 border-0 px-1.5 text-[10px] text-muted-foreground shadow-none [&>svg:last-child]:h-3 [&>svg:last-child]:w-3"
+                            className="h-5 w-auto shrink-0 gap-1 border-0 px-1.5 text-[10px] text-muted-foreground shadow-none coarse:h-11 coarse:min-w-10 coarse:shrink-0 [&>svg:last-child]:h-3 [&>svg:last-child]:w-3"
                           >
                             <Brain className="h-3 w-3" aria-hidden="true" />
                             {/* Default shows the icon only; an explicit level shows its name. */}
@@ -1880,13 +1678,13 @@ export const ChatInput: FC<Props> = ({
                         type="button"
                         variant="ghost"
                         size="sm"
-                        className="h-5 rounded-sm px-1.5 text-[10px] text-muted-foreground transition-all hover:bg-accent hover:text-muted-foreground hover:opacity-100"
+                        className="h-5 rounded-sm px-1.5 text-[10px] text-muted-foreground transition-all hover:bg-accent hover:text-muted-foreground hover:opacity-100 coarse:h-11 coarse:min-w-10 coarse:shrink-0"
                         disabled={isDisabled}
                         onClick={() => fileInputRef.current?.click()}
-                        title="Attach files"
+                        title="Attach files (PDF, Word, Excel and PowerPoint are read as text)"
                         aria-label="Attach files"
                       >
-                        <Paperclip className="mr-0.5 h-2.5 w-2.5" />
+                        <Paperclip className="mr-0.5 h-2.5 w-2.5 coarse:mr-0 coarse:h-4 coarse:w-4" />
                         <span className="hidden sm:inline">Attach</span>
                       </Button>
 
@@ -1906,12 +1704,12 @@ export const ChatInput: FC<Props> = ({
                           setTemperature={setTemperature}
                           topP={topP}
                           setTopP={setTopP}
-                          availableWorkspaces={availableWorkspaces}
+                          availableWorkspaces={newChatWorkspaces.workspaces}
                           isDisabled={isDisabled}
                           showWorkspaceSelector={!conversationId}
                           onAddWorkspace={(path: string) => {
                             console.log('[ChatInput] Adding new workspace:', path);
-                            addCustomWorkspace(path);
+                            newChatWorkspaces.addCustomWorkspace(path);
                           }}
                           onOpenChatSettings={
                             conversationId
@@ -1933,16 +1731,16 @@ export const ChatInput: FC<Props> = ({
                         />
                       )}
 
-                      {/* Workspace badge for new conversations */}
-                      {!conversationId &&
-                        selectedWorkspace &&
-                        selectedWorkspace !== '.' &&
-                        workspaceExplicitlySelected && (
-                          <WorkspaceBadge
-                            workspace={selectedWorkspace}
-                            onRemove={() => handleWorkspaceChange('.')}
-                          />
-                        )}
+                      {!conversationId && (
+                        <NewChatFolder
+                          workspace={selectedWorkspace}
+                          isExplicit={workspaceExplicitlySelected}
+                          serverDirectory={newChatWorkspaces.serverDirectory}
+                          serverDefault={newChatWorkspaces.serverDefault}
+                          isDisabled={isDisabled}
+                          onChange={handleWorkspaceChange}
+                        />
+                      )}
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1">
@@ -1969,7 +1767,7 @@ export const ChatInput: FC<Props> = ({
                         <Button
                           type="button"
                           variant="ghost"
-                          className="h-7 shrink-0 rounded-full px-2 text-xs"
+                          className="h-7 shrink-0 rounded-full px-2 text-xs coarse:h-11"
                           disabled={isDisabled || isSteering}
                           title="Queue until the turn is done (Alt+Enter)"
                           aria-label="Queue message"

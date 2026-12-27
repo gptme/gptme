@@ -47,6 +47,7 @@ def _configure(mocker, *, server_enabled: bool = True) -> Mock:
 def _install_client(mocker, *, connect_error: Exception | None = None) -> Mock:
     """Patch ``MCPClient`` so the command gets a spy instead of a subprocess."""
     client = Mock()
+    client.failed_server_output = ""  # the real client's default
     if connect_error is None:
         client.connect.return_value = (SimpleNamespace(tools=[]), None)
     else:

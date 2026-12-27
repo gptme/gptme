@@ -49,6 +49,8 @@ def test_invalid_effort_rejected(value):
         ("openai/o3", ["low", "medium", "high"]),
         ("openai/gpt-4o", []),
         ("moonshot/kimi-k3", ["low", "high", "max"]),
+        ("moonshot/kimi-k3.1-pro", ["low", "high", "max"]),
+        ("moonshot/kimi-k3.2-flash", ["low", "medium", "high", "xhigh", "max"]),
         ("openai-subscription/gpt-6.1-sol", ["low", "medium", "high", "xhigh"]),
         ("anthropic/claude-opus-5-5", ["low", "medium", "high", "xhigh", "max"]),
         ("anthropic/claude-sonnet-5-5", ["low", "medium", "high", "xhigh", "max"]),

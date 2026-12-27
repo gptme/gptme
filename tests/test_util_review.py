@@ -1983,6 +1983,64 @@ Reviewed the diff carefully.
         # Session succeeded but validation errors mark it INCOMPLETE
         assert artifact.session_exit_reason == "done"
 
+    def test_truncated_diff_marked_incomplete(self, tmp_path, monkeypatch):
+        """Files beyond the diff limit are named and the review is INCOMPLETE."""
+        from gptme.cli import cmd_review_pr
+
+        def section(name: str, body: str) -> str:
+            return (
+                f"diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n"
+                f"@@ -0,0 +1 @@\n+{body}\n"
+            )
+
+        seen = section("seen.py", "ok = 1")
+        padded = section("padded.py", "#" * 500)
+        hidden = section("hidden.py", "MARKER = 1")
+        monkeypatch.setattr(cmd_review_pr, "_MAX_DIFF_CHARS", len(seen) + 200)
+        calls = self._make_spawn_patch(monkeypatch, self._SESSION_OUTPUT_NO_FINDINGS)
+        diff_file = tmp_path / "pr.diff"
+        diff_file.write_text(seen + padded + hidden)
+        artifact_file = tmp_path / "artifact.json"
+
+        result = self._runner().invoke(
+            util_main,
+            ["review", "pr", "10", "--repo", "owner/repo", "--diff", str(diff_file)]
+            + ["--save", str(artifact_file)],
+        )
+
+        assert result.exit_code == 0, result.output
+        assert "MARKER" not in calls[0]["prompt"]
+        assert "diff truncated" in result.output
+        artifact = ReviewArtifact.from_json(artifact_file.read_text())
+        assert artifact.review_status == ReviewStatus.INCOMPLETE
+        assert artifact.session_error.endswith(
+            "not fully reviewed: padded.py, hidden.py"
+        )
+
+        watch = self._runner().invoke(
+            util_main, ["review", "watch", "--artifact", str(artifact_file)]
+        )
+        assert watch.exit_code != 0
+        assert "hidden.py" in watch.output
+
+    def test_diff_at_the_limit_is_complete(self, tmp_path, monkeypatch):
+        from gptme.cli import cmd_review_pr
+
+        monkeypatch.setattr(cmd_review_pr, "_MAX_DIFF_CHARS", len(self._SAMPLE_DIFF))
+        self._make_spawn_patch(monkeypatch, self._SESSION_OUTPUT_NO_FINDINGS)
+        diff_file = tmp_path / "pr.diff"
+        diff_file.write_text(self._SAMPLE_DIFF)
+
+        result = self._runner().invoke(
+            util_main,
+            ["review", "pr", "10", "--repo", "owner/repo", "--diff", str(diff_file)],
+        )
+
+        assert result.exit_code == 0, result.output
+        assert (
+            self._parse_artifact(result.output).review_status == ReviewStatus.COMPLETE
+        )
+
     def test_successful_clean_review_marked_complete(self, tmp_path, monkeypatch):
         """A successful session with no validation errors is marked COMPLETE."""
         from gptme.cli import cmd_review_pr

@@ -406,6 +406,33 @@ describe('SandboxedIframePanel', () => {
     );
   });
 
+  it('does not answer the previous document after the src changes', () => {
+    const { rerender } = render(
+      <SandboxedIframePanel descriptor={baseDescriptor} conversationId="conv-old-doc" />
+    );
+    const oldFrame = getIframe();
+    const oldWindow = oldFrame.contentWindow as Window;
+    const postMessage = jest.spyOn(oldWindow, 'postMessage').mockImplementation(() => undefined);
+
+    rerender(
+      <SandboxedIframePanel
+        descriptor={{ ...baseDescriptor, src: 'http://localhost:9090' }}
+        conversationId="conv-old-doc"
+      />
+    );
+    // Compare elements: jsdom swaps contentWindow on navigation, browsers keep it.
+    expect(getIframe()).not.toBe(oldFrame);
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        data: { type: 'gptme:ready' },
+        origin: 'null',
+        source: oldWindow,
+      })
+    );
+
+    expect(postMessage).not.toHaveBeenCalled();
+  });
+
   it('bootstraps a new document that posts ready before its load event fires', async () => {
     // A cached/same-origin document can post `gptme:ready` before `load`.
     // The guard must be re-armed on the src change itself, not only on load.

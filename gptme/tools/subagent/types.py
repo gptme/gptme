@@ -412,6 +412,15 @@ class ReturnType:
         )
 
 
+def ended_now(status: Status, result: str, started_at: float) -> ReturnType:
+    """A result for a run that ends here without a log to time it from.
+
+    Without a saved duration, a restarted parent shows the time from the start
+    until now.
+    """
+    return ReturnType(status, result, duration_s=max(0.0, time.time() - started_at))
+
+
 @dataclass
 class SubagentBudget:
     """Fleet-wide output-token budget tracker. Thread-safe.

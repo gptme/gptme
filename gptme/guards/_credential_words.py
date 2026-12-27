@@ -205,7 +205,12 @@ def _decode_ansi_c(body: str) -> str:
             if hex_:
                 return chr(int(hex_, 16))
             if u4 or u8:
-                return chr(int(u4 or u8, 16))
+                point = int(u4 or u8, 16)
+                # Lone surrogates are not UTF-8; `chr(0xD800).encode()` raises.
+                # Leave the escape unchanged so data args like `$'\uD800'` split.
+                if 0xD800 <= point <= 0xDFFF:
+                    return m.group(0)
+                return chr(point)
             return chr(int(octal, 8) & 0xFF)
         except (ValueError, OverflowError):
             return m.group(0)

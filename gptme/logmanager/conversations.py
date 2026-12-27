@@ -61,7 +61,8 @@ def _format_duration(seconds: float) -> str:
 
 def _conversation_files() -> list[Path]:
     # NOTE: only returns the main conversation, not branches (to avoid duplicates)
-    # returns the conversation files sorted by modified time (newest first)
+    # returns the conversation files sorted by modified time (newest first),
+    # then by id, so that the order is the one the server's cursors rely on
     logsdir = get_logs_dir()
 
     def _mtime(f: Path) -> float:
@@ -70,7 +71,11 @@ def _conversation_files() -> list[Path]:
         except FileNotFoundError:
             return 0.0
 
-    return sorted(logsdir.glob("*/conversation.jsonl"), key=lambda f: -_mtime(f))
+    return sorted(
+        logsdir.glob("*/conversation.jsonl"),
+        key=lambda f: (_mtime(f), f.parent.name),
+        reverse=True,
+    )
 
 
 def is_test_conversation_id(conv_id: str) -> bool:
@@ -145,6 +150,76 @@ class ConversationMeta:
         return output
 
 
+_THINK_OPEN = re.compile(r"<think(?:ing)?>")
+_THINK_CLOSE = re.compile(r"</think(?:ing)?>")
+
+
+def _strip_think_blocks(content: str) -> str:
+    """Drop <think>/<thinking> blocks; an unclosed opener drops the rest."""
+    # Lazy regex per opener rescans to the end when no closer exists (quadratic
+    # on large messages), so find each closer once and stop at the first miss.
+    parts: list[str] = []
+    pos = 0
+    while opener := _THINK_OPEN.search(content, pos):
+        parts.append(content[pos : opener.start()])
+        closer = _THINK_CLOSE.search(content, opener.end())
+        if closer is None:
+            return "".join(parts)
+        pos = closer.end()
+    parts.append(content[pos:])
+    return "".join(parts)
+
+
+def _short_tool_calls(content: str) -> str:
+    """Replace native tool calls (``@name(call_id): {...}``) with a short form.
+
+    A preview reader cannot use ``← @save(call_3332767284901225715): {"path"...``;
+    ``save: fib.py`` (the tool name and its first string argument) says the
+    same thing. Text around the calls is kept.
+    """
+    if "@" not in content:
+        return content
+    from ..tools.base import _codeblock_char_ranges, find_json_end, toolcall_re
+
+    # The helper knows backtick fences only. Rewriting ~ as ` (and blanking the real
+    # backticks) keeps every offset and makes it find the tilde fences.
+    fences = sorted(
+        _codeblock_char_ranges(content)
+        + _codeblock_char_ranges(content.replace("`", " ").replace("~", "`"))
+    )
+    parts: list[str] = []
+    pos = 0
+    while match := toolcall_re.search(content, pos):
+        # A call inside a fenced block is an example, not a call: leave it alone.
+        block_end = next((e for s, e in fences if s <= match.start() < e), None)
+        if block_end is not None:
+            parts.append(content[pos:block_end])
+            pos = block_end
+            continue
+        parts.append(content[pos : match.start()])
+        json_start = match.start(3)
+        json_end = find_json_end(content, json_start)
+        args: Any = None
+        # Not just JSONDecodeError: deeply nested text raises RecursionError and a
+        # 4300+ digit number raises a plain ValueError; neither may fail the listing.
+        with suppress(ValueError, RecursionError):
+            args = json.loads(content[json_start:json_end])
+        short = match.group(1)
+        if isinstance(args, dict):
+            first = next(
+                (v for v in args.values() if isinstance(v, str) and v.strip()), None
+            )
+            if first:
+                short += ": " + first.strip().splitlines()[0]
+        parts.append(f" {short} ")
+        if json_end is None:  # unterminated call (interrupted reply): drop the rest
+            pos = len(content)
+            break
+        pos = json_end
+    parts.append(content[pos:])
+    return "".join(parts)
+
+
 def _parse_preview(last_msg_line: bytes) -> tuple[str | None, str | None]:
     """Parse a JSONL line into (role, preview) for display."""
     try:
@@ -153,15 +228,7 @@ def _parse_preview(last_msg_line: bytes) -> tuple[str | None, str | None]:
         if role in ("user", "assistant"):
             content = msg.get("content", "")
             if content:
-                # Strip <think>/<thinking> tags and their content
-                content = re.sub(
-                    r"<think(?:ing)?>[\s\S]*?</think(?:ing)?>",
-                    "",
-                    content,
-                )
-                # Also strip unclosed opening tags and any trailing content
-                content = re.sub(r"<think(?:ing)?>[\s\S]*$", "", content)
-                content = content.strip()
+                content = _short_tool_calls(_strip_think_blocks(content)).strip()
             if content:
                 # Collapse whitespace first, then truncate to 100 chars
                 collapsed = " ".join(content.split())
@@ -738,6 +805,27 @@ def get_conversation_meta_direct(
     if not conv_fn.exists():
         return None
     return _meta_from_file(conv_fn, detail=detail)
+
+
+def iter_visible_rows_reversed(conv_id: str) -> Generator[dict[str, Any], None, None]:
+    """Yield a conversation's visible log rows, newest first, from the log's end.
+
+    System rows are included, unlike in ``ConversationMeta.last_message_role``.
+    """
+    conv_dir = _conversation_dir(get_logs_dir(), conv_id)
+    if conv_dir is None:
+        return
+    path = Path(conv_dir) / "conversation.jsonl"
+    if not path.is_file():
+        return
+    with open(path, "rb") as f:
+        for line in _read_tail_lines(f, path.stat().st_size):
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and not row.get("hide"):
+                yield row
 
 
 def get_conversations(

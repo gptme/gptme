@@ -26,7 +26,7 @@ from gptme.acp.types import (
     ToolCallStatus,
     ToolKind,
 )
-from gptme.constants import INTERRUPT_CONTENT
+from gptme.constants import INTERRUPT_CONTENT, INTERRUPTED_SUFFIX
 from gptme.hooks.confirm import ConfirmAction
 from gptme.hooks.types import TurnBlockedData
 from gptme.llm.models import ModelMeta
@@ -1029,6 +1029,53 @@ class TestSendSessionOpenNotifications:
         assert "session_1" in agent._session_commands_advertised
 
 
+class TestFirstRunBannerAndInitError:
+    """A new session's banner and a failed start read as separate paragraphs."""
+
+    @staticmethod
+    def _texts(agent):
+        return [
+            c.kwargs["update"].content.text
+            for c in agent._conn.session_update.await_args_list
+            if getattr(c.kwargs.get("update"), "session_update", None)
+            == "agent_message_chunk"
+        ]
+
+    @pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+    def test_new_session_banner_is_a_paragraph_of_its_own(self):
+        """The first answer is concatenated onto the banner by clients."""
+        agent = _make_agent_with_conn()
+        _run(agent._send_session_open_notifications("s1", "m/x", "/tmp"))
+        banner = self._texts(agent)[0]
+        assert banner.endswith("Using workspace: /tmp\n\n"), banner
+
+    @pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+    def test_resumed_banner_is_a_paragraph_of_its_own(self):
+        """A loaded session's first live answer follows its banner too."""
+        agent = _make_agent_with_conn()
+        _run(agent._send_session_open_notifications("s1", "m/x", "/tmp", resumed=True))
+        banner = self._texts(agent)[0]
+        assert banner.endswith("Using workspace: /tmp\n\n"), banner
+
+    @pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+    def test_prompt_after_failed_start_repeats_the_error(self):
+        """The error is kept: a second prompt must not fall through to a traceback."""
+        agent = _make_agent_with_conn()
+        agent._init_error = "gptme initialization failed: no provider"
+        _run(agent._send_session_open_notifications("s1", None, "/tmp"))
+        for _ in range(2):
+            response = _run(
+                agent.prompt(prompt=[{"type": "text", "text": "hi"}], session_id="s1")
+            )
+            assert response.stop_reason == "cancelled"
+        assert agent._init_error is not None
+        texts = self._texts(agent)
+        error = "⚠️ gptme initialization failed: no provider\n\n"
+        # session-open error, then one per prompt: each ends in a paragraph
+        # break so a client that concatenates chunks keeps them apart.
+        assert texts[-3:] == [error] * 3, texts
+
+
 class TestSendAvailableCommands:
     """Tests for _send_available_commands method."""
 
@@ -1967,11 +2014,107 @@ class TestPromptCancel:
         assert steps == steps_at_return
         assert agent._conn.session_update.call_count == updates_at_return
         assert "s1" not in agent._active_turns
-        # Completed steps are persisted; the interrupted one is dropped.
+        # Completed steps are persisted, and the text of the interrupted one.
         persisted = [call.args[0].content for call in log.append.call_args_list]
         assert persisted[0] == "loop"
         assert persisted[-1] == INTERRUPT_CONTENT
-        assert len(persisted[:-1]) % 2 == 1
+        messages = persisted[1:-1]
+        if len(messages) % 2:
+            partial = messages.pop()
+            assert partial.startswith("streamed text")
+            assert partial.endswith(INTERRUPTED_SUFFIX)
+        assert messages == ["```shell\necho X\n```", "X"] * (len(messages) // 2)
+
+    @pytest.mark.parametrize(
+        ("tokens", "saved"),
+        [
+            (["Once upon\n", "a time\n"], ["Once upon\na time" + INTERRUPTED_SUFFIX]),
+            (["Look:\n", "```shell\n", "rm -rf x\n"], ["Look:" + INTERRUPTED_SUFFIX]),
+            ([], []),
+        ],
+    )
+    def test_cancel_keeps_text_the_client_received(self, monkeypatch, tokens, saved):
+        """A cancelled reply keeps its text, without a call that never ran."""
+        if not _import_acp():
+            pytest.skip("acp not installed")
+
+        import importlib
+
+        from gptme.message import Message
+        from gptme.tools import init_tools
+
+        init_tools(allowlist=["shell"])
+        agent, log = _make_prompt_agent()
+        streaming, release = threading.Event(), threading.Event()
+
+        def fake_step(log, on_token=None, **kwargs):
+            for token in tokens:
+                time.sleep(0.11)  # past the flush interval: sent at once
+                on_token(token)
+            streaming.set()
+            assert release.wait(5.0)
+            on_token("too late\n")
+            yield Message("assistant", "never")
+
+        monkeypatch.setattr(importlib.import_module("gptme.chat"), "step", fake_step)
+
+        async def scenario():
+            task = asyncio.create_task(
+                agent.prompt(prompt=[{"type": "text", "text": "go"}], session_id="s1")
+            )
+            await _wait_until(streaming.is_set, task)
+            await agent.cancel(session_id="s1")
+            release.set()
+            return await asyncio.wait_for(task, timeout=3.0)
+
+        assert _run(scenario()).stop_reason == "cancelled"
+        persisted = [call.args[0].content for call in log.append.call_args_list]
+        assert persisted == ["go", *saved, INTERRUPT_CONTENT]
+
+    def test_cancel_drops_unsent_text_behind_an_earlier_failed_send(self, monkeypatch):
+        """Unsent tokens of an earlier step don't make unsent ones look sent."""
+        if not _import_acp():
+            pytest.skip("acp not installed")
+
+        import importlib
+
+        from gptme.message import Message
+        from gptme.tools import init_tools
+
+        init_tools(allowlist=["shell"])
+        agent, log = _make_prompt_agent()
+        agent._conn.session_update.side_effect = RuntimeError("client gone")
+        streaming, release = threading.Event(), threading.Event()
+        steps = 0
+
+        def fake_step(log, on_token=None, **kwargs):
+            nonlocal steps
+            steps += 1
+            if steps == 1:
+                on_token("first reply\n")
+                yield Message("assistant", "```shell\necho X\n```")
+                yield Message("system", "X")
+                return
+            on_token("never ")
+            on_token("delivered")
+            streaming.set()
+            assert release.wait(5.0)
+            on_token("too late")
+
+        monkeypatch.setattr(importlib.import_module("gptme.chat"), "step", fake_step)
+
+        async def scenario():
+            task = asyncio.create_task(
+                agent.prompt(prompt=[{"type": "text", "text": "go"}], session_id="s1")
+            )
+            await _wait_until(streaming.is_set, task)
+            await agent.cancel(session_id="s1")
+            release.set()
+            return await asyncio.wait_for(task, timeout=3.0)
+
+        assert _run(scenario()).stop_reason == "cancelled"
+        persisted = [call.args[0].content for call in log.append.call_args_list]
+        assert not any("never" in content for content in persisted), persisted
 
     def test_cancel_answers_promptly_while_worker_is_blocked(self, monkeypatch):
         """A worker stuck in a tool must not hold session/prompt open."""
@@ -2045,82 +2188,75 @@ class TestPromptCancel:
             INTERRUPT_CONTENT,
         ]
 
-    @pytest.mark.parametrize("late", [False, True])
-    def test_cancel_between_tools_preserves_executed_output(
-        self, monkeypatch, tmp_path, late
+    def test_cancel_interrupts_running_tool_and_keeps_earlier_output(
+        self, monkeypatch, tmp_path
     ):
-        """The real tool loop must retain output yielded before its next checkpoint."""
+        """Stop ends the tool that runs now; a finished tool keeps its output."""
         from gptme.chat import _should_prompt_for_input
         from gptme.logmanager import Log
         from gptme.message import Message
         from gptme.tools.base import ToolSpec
 
-        assistant = "```effect\nfirst\n```\n\n```effect\nsecond\n```"
+        assistant = (
+            "```effect\nfirst\n```\n\n```effect\nsecond\n```\n\n```effect\nthird\n```"
+        )
         agent = TestPromptToolCallOutcomes._setup(monkeypatch, [assistant])
         from gptme.hooks.registry import HookRegistry
 
         agent._hook_registry = HookRegistry()
         log = agent._registry.get("s1").log
         entered = threading.Event()
-        release = threading.Event()
-        marker = tmp_path / "marker"
+        interrupted = threading.Event()
         ran = []
 
         def execute(code, args, kwargs):
             ran.append(code.strip())
-            marker.write_text(code.strip())
+            if code.strip() == "first":
+                return Message("system", "first completed")
             entered.set()
-            assert release.wait(5.0)
-            return Message("system", "effect completed")
+            try:
+                # A tool that waits for a long time, like a dev server. Short
+                # sleeps: the interrupt lands between bytecodes, not inside one.
+                for _ in range(600):
+                    time.sleep(0.05)
+            except KeyboardInterrupt:
+                interrupted.set()
+                raise
+            return Message("system", "second completed")
 
         spec = ToolSpec(name="effect", desc="", execute=execute, block_types=["effect"])
         monkeypatch.setattr("gptme.tools.get_tool", {"effect": spec}.get)
         monkeypatch.setattr("gptme.tools.get_tool_for_langtag", {"effect": spec}.get)
-        monkeypatch.setattr("gptme.acp.agent._CANCEL_GRACE_S", 0.05 if late else 1.0)
 
         async def scenario():
             task = asyncio.create_task(
                 agent.prompt(prompt=[{"type": "text", "text": "go"}], session_id="s1")
             )
-            try:
-                await _wait_until(entered.is_set, task)
-                await agent.cancel(session_id="s1")
-                if late:
-                    result = await asyncio.wait_for(task, 2.0)
-                    at_return = [c.args[0] for c in log.append.call_args_list]
-                    assert [m.content for m in at_return] == [
-                        "go",
-                        assistant,
-                        INTERRUPT_CONTENT,
-                    ]
-                    assert _should_prompt_for_input(Log(at_return))
-                    release.set()
-                else:
-                    release.set()
-                    result = await asyncio.wait_for(task, 2.0)
-                deadline = time.monotonic() + 3.0
-                while "s1" in agent._draining_sessions and time.monotonic() < deadline:
-                    await asyncio.sleep(0.01)
-                return result
-            finally:
-                release.set()
+            await _wait_until(entered.is_set, task)
+            started = time.monotonic()
+            await agent.cancel(session_id="s1")
+            result = await asyncio.wait_for(task, 5.0)
+            elapsed = time.monotonic() - started
+            # The next prompt (reopen()) waits only while the session is
+            # finishing, so the stopped tool must not hold it up.
+            while agent._session_is_finishing("s1") and time.monotonic() < started + 5:
+                await asyncio.sleep(0.01)
+            return result, elapsed, agent._session_is_finishing("s1")
 
-        result = _run(scenario())
+        result, elapsed, finishing = _run(scenario())
         assert result.stop_reason == "cancelled"
-        assert marker.read_text() == "first"
-        assert ran == ["first"]
+        assert interrupted.is_set()
+        assert elapsed < 2.0
+        assert not finishing
+        # The third call never starts, and the first one's output is kept.
+        assert ran[:2] == ["first", "second"]
+        assert "third" not in ran
         persisted = [c.args[0] for c in log.append.call_args_list]
-        expected = ["go", assistant]
-        if late:
-            expected.append(INTERRUPT_CONTENT)
-        expected.extend(["effect completed", INTERRUPT_CONTENT])
-        assert [m.content for m in persisted] == expected
-        assert _should_prompt_for_input(Log(persisted))
-        assert persisted[-1].role == "system"
-        assert persisted[1].metadata["tool_format"] == "markdown"
-        assert "tool_ms" not in persisted[1].metadata.get("timings", {})
-        result_msg = next(m for m in persisted if m.content == "effect completed")
-        assert result_msg.metadata["timings"]["tool_ms"] >= 0
+        contents = [m.content for m in persisted]
+        assert contents[:3] == ["go", assistant, "first completed"]
+        assert "second completed" not in contents
+        assert set(contents[3 : len(contents)]) == {INTERRUPT_CONTENT}
+        assert _should_prompt_for_input(Log(persisted[: len(contents)]))
 
     @pytest.mark.parametrize("blocked_part", ["worker", "cleanup"])
     def test_reload_waits_for_cancelled_session_writers(
@@ -3063,6 +3199,9 @@ class TestPromptErrorHandling:
         error_call = agent._conn.session_update.await_args_list[-1]
         update = error_call.kwargs.get("update")
         assert "boom chat import" in str(update)
+        # Clients concatenate agent chunks: the error must not glue onto the
+        # partial output before it or the next turn's first token after it.
+        assert update.content.text == "\n\nError: boom chat import\n\n"
 
 
 class TestHostSuppliedMcpServers:

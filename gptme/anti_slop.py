@@ -213,8 +213,11 @@ def detect_smells(text: str, *, em_dash_tolerance: float = 1.0) -> dict[str, Any
     total_hits = 0.0
     weighted_total = 0.0
 
+    # The patterns are written with a straight apostrophe; word processors and
+    # Markdown renderers turn it into a typographic one ("it’s worth noting").
+    phrase_text = text.replace("’", "'")
     for cat, weight, rx, label in _COMPILED:
-        n = len(rx.findall(text))
+        n = len(rx.findall(phrase_text))
         if n:
             hits.append({"category": cat, "label": label, "count": n, "weight": weight})
             by_category[cat] = by_category.get(cat, 0) + n
@@ -409,7 +412,11 @@ def _format_report(report: dict[str, Any], *, top: int = 5) -> str:
 
 
 if __name__ == "__main__":
-    text = sys.stdin.read() if len(sys.argv) < 2 else open(sys.argv[1]).read()
+    text = (
+        sys.stdin.read()
+        if len(sys.argv) < 2
+        else open(sys.argv[1], encoding="utf-8").read()
+    )
     r = evaluate_gate(text)
     print(_format_report(r))
     sys.exit(1 if r["status"] == "fail" else 0)

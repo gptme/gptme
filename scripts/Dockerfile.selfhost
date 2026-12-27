@@ -9,11 +9,18 @@
 FROM node:20-slim AS webui-builder
 WORKDIR /app/webui
 COPY webui/package.json webui/package-lock.json ./
-RUN npm ci
+COPY scripts/check_npm_optional_deps.cjs /tmp/
+# npm ci exits 0 when an optional native package fails to download, and the
+# build then dies on a missing .node binary. Reinstall once if one is missing.
+RUN npm ci && { node /tmp/check_npm_optional_deps.cjs \
+    || { echo "Reinstalling after an incomplete npm ci" && npm ci \
+         && node /tmp/check_npm_optional_deps.cjs; }; }
 COPY webui/ ./
 # audio.ts bundles the canonical chime from the repo's media/ dir (../media from webui/).
 COPY media/chime.wav /app/media/chime.wav
-RUN npm run build
+# Node sizes its heap from the machine's memory, a quarter of it. With less than
+# 4 GB that can be too little for this build ("heap out of memory"), so raise it.
+RUN NODE_OPTIONS="$(awk '/^MemTotal/ && $2 < 4194304 {print "--max-old-space-size=1024"}' /proc/meminfo)" npm run build
 
 FROM python:3.12-slim
 

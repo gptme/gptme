@@ -189,6 +189,9 @@ export const SandboxedIframePanel: FC<Props> = ({
 
   return (
     <iframe
+      // A new src gets a new frame: until it loads, a reused one still holds the
+      // old document, which would pass the source check and receive the payload.
+      key={src}
       ref={iframeRef}
       src={src}
       title={descriptor.title}

@@ -11,6 +11,8 @@ on:
   pull_request:
     branches:
       - master
+    # Drafts skip this workflow; ready_for_review starts it when one is marked ready.
+    types: [opened, synchronize, reopened, ready_for_review]
     # The web UI, desktop app, tests (except the two fixtures docs
     # literalinclude) and other workflows aren't part of the docs build.
     # Order matters: the last matching pattern wins.
@@ -46,6 +48,7 @@ concurrency:
 
 jobs:
   build:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # Read-only: checkout and the eval-results fetch only read the repo, and
@@ -61,8 +64,10 @@ jobs:
         with:
           fetch-depth: 0  # Arewetiny samples recent Git history.
 
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: latest-known
+          prune-cache: true
           python-version: '3.12'
 
       - name: Use Node.js 22

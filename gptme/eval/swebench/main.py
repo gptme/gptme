@@ -157,7 +157,7 @@ def main(
 
     if not model:
         model = [
-            "openai/gpt-4o",
+            "openai/gpt-6-luna",
             "anthropic/claude-sonnet-4-6",
         ]
 

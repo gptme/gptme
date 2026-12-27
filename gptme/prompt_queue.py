@@ -31,7 +31,14 @@ LOCK_FILENAME = ".prompt-queue.lock"
 
 
 class PromptQueueError(ValueError):
-    """A prompt cannot be queued as written (e.g. it is not valid UTF-8)."""
+    """A prompt cannot be queued as written (e.g. it is not valid UTF-8).
+
+    ``parked`` counts the valid prompts of a rejected batch that were saved.
+    """
+
+    def __init__(self, message: str, *, parked: int = 0) -> None:
+        super().__init__(message)
+        self.parked = parked
 
 
 def get_prompt_queue_path(logdir: Path) -> Path:
@@ -52,7 +59,7 @@ def _prompt_queue_lock(logdir: Path) -> Iterator[None]:
         if not logdir.is_dir():
             raise FileNotFoundError(f"Conversation no longer exists: {logdir}")
         lock_path = _get_prompt_queue_lock_path(logdir)
-        with lock_path.open("a+") as fd:
+        with lock_path.open("a+", encoding="utf-8") as fd:
             if fcntl is not None:
                 fcntl.flock(fd, fcntl.LOCK_EX)
             try:
@@ -84,6 +91,7 @@ def _record_from_message(message: Message) -> dict | None:
         record["steer"] = True
     for key in (
         "branch",
+        "client_id",
         "peer_sender",
         "peer_sender_pid",
         "peer_message_id",
@@ -107,7 +115,13 @@ def _message_from_record(record: dict) -> Message | None:
     skill_invocation_id = record.get("skill_invocation_id")
     if isinstance(skill_invocation_id, str) and skill_invocation_id.strip():
         metadata = {"skill_invocation_id": skill_invocation_id}
-    for key in ("branch", "peer_sender", "peer_message_id", "peer_sender_logdir"):
+    for key in (
+        "branch",
+        "client_id",
+        "peer_sender",
+        "peer_message_id",
+        "peer_sender_logdir",
+    ):
         value = record.get(key)
         if isinstance(value, str) and value.strip():
             metadata[key] = value
@@ -164,9 +178,25 @@ def requeue_prompts(
         # Same typed rejection as queue_prompt so HTTP callers get 400, not 500.
         raise PromptQueueError(
             f"Prompt content is not encodable as UTF-8 ({rejected} of "
-            f"{len(records)} rejected, {len(deliverable)} parked): {first_error}"
+            f"{len(records)} rejected, {len(deliverable)} parked): {first_error}",
+            parked=len(deliverable),
         ) from first_error
     return len(records)
+
+
+def park_prompts(logdir: Path, messages: list[Message], *, prepend: bool = True) -> int:
+    """``requeue_prompts`` for the chat loop, which has no caller to reject to.
+
+    Encodable prompts are parked as usual; unencodable ones are reported and
+    dropped, since no later write could encode them either. Returns the number
+    parked. The caller must clear its in-memory copies whenever this returns:
+    keeping them would run the parked prompts again once the queue is drained.
+    """
+    try:
+        return requeue_prompts(logdir, messages, prepend=prepend)
+    except PromptQueueError as error:
+        logger.error("Dropped queued prompt(s): %s", error)
+        return error.parked
 
 
 def _write_parked_lines(
@@ -179,7 +209,7 @@ def _write_parked_lines(
                 line
                 for line in queue_path.read_text(
                     encoding="utf-8", errors="surrogateescape"
-                ).splitlines()
+                ).split("\n")
                 if line.strip()
             ]
         lines = new_lines + existing if prepend else existing + new_lines
@@ -216,6 +246,7 @@ def queue_prompt(
     peer_sender_pid: int | None = None,
     peer_message_id: str | None = None,
     peer_sender_logdir: str | None = None,
+    client_id: str | None = None,
 ) -> None:
     """Append a prompt to a conversation queue.
 
@@ -230,6 +261,8 @@ def queue_prompt(
         peer_sender_pid: Sender process ID.
         peer_message_id: Correlation nonce for this peer message.
         peer_sender_logdir: Optional sender conversation directory.
+        client_id: The sender's id for this prompt, so that one sent again can be
+            recognised while it is still queued (see ``client_id_is_queued``).
     """
     queue_path = get_prompt_queue_path(logdir)
     record: dict = {
@@ -243,6 +276,8 @@ def queue_prompt(
 
     if branch != "main":
         record["branch"] = branch
+    if client_id is not None:
+        record["client_id"] = client_id
     if peer_sender is not None:
         record["peer_sender"] = peer_sender
     if peer_sender_pid is not None:
@@ -263,6 +298,57 @@ def queue_prompt(
         ) from error
     with _prompt_queue_lock(logdir), queue_path.open("a", encoding="utf-8") as f:
         f.write(json.dumps(record) + "\n")
+
+
+def _has_client_id(line: str, client_id: str, branch: str) -> bool:
+    try:
+        record = json.loads(line)
+    except (ValueError, RecursionError):
+        return False
+    return (
+        isinstance(record, dict)
+        and record.get("client_id") == client_id
+        and record.get("branch", "main") == branch
+    )
+
+
+def client_id_is_queued(logdir: Path, client_id: str, *, branch: str = "main") -> bool:
+    """Whether a prompt queued with this ``client_id`` still waits in the queue.
+
+    The queue is on disk, so this holds across a server restart, unlike a cache
+    kept in the process.
+    """
+    queue_path = get_prompt_queue_path(logdir)
+    with _prompt_queue_lock(logdir):
+        try:
+            text = queue_path.read_text(encoding="utf-8", errors="surrogateescape")
+        except FileNotFoundError:
+            return False
+    return any(_has_client_id(line, client_id, branch) for line in text.split("\n"))
+
+
+def withdraw_queued_client_id(
+    logdir: Path, client_id: str, *, branch: str = "main"
+) -> bool:
+    """Take a prompt queued with this ``client_id`` back out of the queue.
+
+    Returns False when it is not there, for example because a turn just took it.
+    """
+    queue_path = get_prompt_queue_path(logdir)
+    with _prompt_queue_lock(logdir):
+        try:
+            text = queue_path.read_text(encoding="utf-8", errors="surrogateescape")
+        except FileNotFoundError:
+            return False
+        lines = [line for line in text.split("\n") if line.strip()]
+        remaining = [x for x in lines if not _has_client_id(x, client_id, branch)]
+        if len(remaining) == len(lines):
+            return False
+        if remaining:
+            _replace_queue(logdir, queue_path, remaining)
+        else:
+            queue_path.unlink(missing_ok=True)
+        return True
 
 
 def drain_prompt_queue(
@@ -336,6 +422,27 @@ def message_in_transcript(logdir: Path, branch: str, message: Message) -> bool:
         return False
 
 
+def client_id_in_transcript(
+    logdir: Path, client_id: str, *, branch: str = "main"
+) -> bool:
+    """Whether a prompt queued with this ``client_id`` was already delivered.
+
+    Reads the full history: a turn compacted out of the active view was still
+    delivered and must not be queued again.
+    """
+    try:
+        from .logmanager import LogManager
+
+        manager = LogManager.load(logdir, branch=branch, lock=False)
+        return any(
+            (m.metadata or {}).get("client_id") == client_id
+            for m in manager.history_log.messages
+        )
+    except Exception:
+        logger.exception("Could not look for a prompt sent again in the transcript")
+        return False
+
+
 def append_steer_prompts(
     logdir: Path, append: Callable[[Message], object], *, branch: str = "main"
 ) -> int:
@@ -398,9 +505,11 @@ def _drain_prompts(
         if not queue_path.exists():
             return []
 
-        lines = queue_path.read_text(
-            encoding="utf-8", errors="surrogateescape"
-        ).splitlines()
+        # JSONL: str.splitlines() would also split on U+2028/U+2029/U+0085,
+        # which are valid unescaped inside JSON strings.
+        lines = queue_path.read_text(encoding="utf-8", errors="surrogateescape").split(
+            "\n"
+        )
         drained: list[Message] = []
         remaining: list[str] = []
         for line in lines:

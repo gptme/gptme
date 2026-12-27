@@ -14,6 +14,7 @@ See: https://github.com/gptme/gptme/issues/3652
 
 from __future__ import annotations
 
+import codecs
 import logging
 import os
 import stat
@@ -25,6 +26,7 @@ if TYPE_CHECKING:
 
 from ..constants import CONTENT_SIZE_WARN_THRESHOLD
 from ..message import Message
+from ..util import resolve_path
 
 logger = logging.getLogger(__name__)
 
@@ -87,8 +89,21 @@ def _build_file_tree(workspace: Path, max_paths: int = 500) -> str:
     """Build a compact newline-separated file list from the workspace."""
     from .selector.file_selector import get_workspace_files
 
+    try:
+        ws = resolve_path(workspace)
+    except OSError:
+        return ""
     files = get_workspace_files(workspace)
-    paths = sorted(str(f.relative_to(workspace)) for f in files)
+    rel_paths: list[str] = []
+    for f in files:
+        try:
+            rel_paths.append(str(f.relative_to(ws)))
+        except ValueError:
+            try:
+                rel_paths.append(str(f.relative_to(workspace)))
+            except ValueError:
+                continue
+    paths = sorted(rel_paths)
     # Paths whose string form contains a line separator are pathological filenames
     # that cannot be represented in the newline-delimited protocol used by
     # _advertised_resolved().  Filter them before the max_paths slice so a
@@ -114,7 +129,10 @@ def _advertised_resolved(workspace: Path, file_tree: str) -> dict[str, _Advertis
     time so a later hard-link substitution of the pathname cannot swap in
     unadvertised contents.
     """
-    ws = workspace.resolve()
+    try:
+        ws = resolve_path(workspace)
+    except OSError:
+        return {}
     advertised: dict[str, _AdvertisedFile] = {}
     for rel in file_tree.splitlines():
         if not rel:
@@ -123,7 +141,7 @@ def _advertised_resolved(workspace: Path, file_tree: str) -> dict[str, _Advertis
         try:
             if candidate.is_symlink():
                 continue
-            resolved = candidate.resolve()
+            resolved = resolve_path(candidate)
             resolved_rel = resolved.relative_to(ws).as_posix()
         except (OSError, ValueError):
             continue
@@ -162,7 +180,7 @@ def _select_advertised_path(
     raw = Path(rel)
     candidate = raw if raw.is_absolute() else workspace / rel
     try:
-        resolved = candidate.resolve()
+        resolved = resolve_path(candidate)
     except OSError:
         return None
     for item in advertised.values():
@@ -189,6 +207,8 @@ def scout_files(
         return []
 
     advertised = _advertised_resolved(workspace, file_tree)
+    if not advertised:
+        return []
 
     scout_prompt = (
         f"<file_tree>\n{file_tree}\n</file_tree>\n\n"
@@ -281,7 +301,10 @@ def _open_under_workspace(workspace: Path, path: Path) -> int | None:
         logger.debug("context-scout: skipping read, dir_fd unsupported")
         return None
 
-    ws = workspace.resolve()
+    try:
+        ws = resolve_path(workspace)
+    except OSError:
+        return None
     try:
         rel = path.relative_to(ws)
     except ValueError:
@@ -292,7 +315,7 @@ def _open_under_workspace(workspace: Path, path: Path) -> int | None:
 
     # Fail closed if the path already resolves outside (static escape).
     try:
-        path.resolve().relative_to(ws)
+        resolve_path(path).relative_to(ws)
     except (OSError, ValueError):
         return None
 
@@ -313,7 +336,11 @@ def _open_under_workspace(workspace: Path, path: Path) -> int | None:
             | getattr(os, "O_NOFOLLOW", 0),
         )
         for i, part in enumerate(parts):
-            flags = flags_nofollow
+            # O_NONBLOCK on every component prevents blocking indefinitely on a
+            # FIFO before fstat rejects it. O_DIRECTORY already fails fast with
+            # ENOTDIR on Linux/BSD, so this is defence in depth for the
+            # intermediate components.
+            flags = flags_nofollow | getattr(os, "O_NONBLOCK", 0)
             if i < len(parts) - 1:
                 flags |= os.O_DIRECTORY
             next_fd = os.open(part, flags, dir_fd=current_fd)
@@ -356,9 +383,36 @@ def _safe_read(
                 "context-scout: skipping read, inode changed since advertisement"
             )
             return None
-        with os.fdopen(fd, "r", encoding="utf-8", errors="replace") as fh:
+        # Read bounded bytes so binary files (NUL bytes / invalid UTF-8) are
+        # rejected instead of injecting replacement garbage into the prompt,
+        # while large valid multi-byte UTF-8 files truncate cleanly.
+        max_bytes = CONTENT_SIZE_WARN_THRESHOLD * 4
+        with os.fdopen(fd, "rb") as fh:
             fd = -1
-            return fh.read(CONTENT_SIZE_WARN_THRESHOLD)
+            raw = fh.read(max_bytes)
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="strict")
+        bad_byte = False
+        try:
+            text = decoder.decode(raw, final=len(raw) < max_bytes)
+        except UnicodeDecodeError as e:
+            bad_byte = True
+            text = raw[: e.start].decode("utf-8")
+        # Match the previous text-mode read: universal newlines. Normalize
+        # before the window check and the truncation, because CRLF/CR folding
+        # shrinks the text: checking the pre-normalization length would accept
+        # a bad byte that lands inside the normalized window we return, and the
+        # file would be silently truncated at the corruption point.
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        if bad_byte and len(text) < CONTENT_SIZE_WARN_THRESHOLD:
+            # Only the returned window decides rejection: keep the valid
+            # prefix and reject only if the bad byte falls inside it.
+            logger.debug("context-scout: skipping non-UTF-8 file: %s", path)
+            return None
+        text = text[:CONTENT_SIZE_WARN_THRESHOLD]
+        if "\x00" in text:
+            logger.debug("context-scout: skipping binary file (NUL bytes): %s", path)
+            return None
+        return text
     except OSError:
         return None
     finally:
@@ -441,6 +495,10 @@ def _make_turn_pre_hook(scout_model: str, workspace: Path | None):
             "",
             "<workspace-files>",
         ]
+        try:
+            ws_resolved = resolve_path(ws)
+        except OSError:
+            return
         total = 0
         for item in files:
             fpath, expected = _identity_of(item)
@@ -451,7 +509,7 @@ def _make_turn_pre_hook(scout_model: str, workspace: Path | None):
                 logger.debug("context-scout: stopping injection at total-size cap")
                 break
             try:
-                rel = fpath.relative_to(ws.resolve()).as_posix()
+                rel = fpath.relative_to(ws_resolved).as_posix()
             except ValueError:
                 continue
             parts.append(_wrap_file_payload(rel, content))

@@ -99,7 +99,7 @@ def _iter_model_ids(gptme_src: Path) -> Iterator[ModelOccurrence]:
         path = gptme_src / rel
         if not path.exists():
             continue
-        for lineno, raw in enumerate(path.read_text().splitlines(), 1):
+        for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             for m in _MODEL_RE.finditer(raw):
                 model_id = m.group(1)
                 # Strip gptme's "openrouter/" prefix to get the bare OpenRouter ID

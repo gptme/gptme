@@ -29,8 +29,9 @@ interface StreamCallbacks {
   onMessageComplete: (message: Message) => void;
   onStepComplete: () => void;
   onMessageAdded: (message: Message) => void;
-  onInterrupted: () => void;
+  onInterrupted: (message?: Message) => void;
   onError: (error: string) => void;
+  onConversationDeleted: () => void;
 }
 
 // gptme/gptme#6800: live writers target data.log, i.e. whichever branch is
@@ -50,6 +51,7 @@ describe('live events while switching branches (gptme#6800)', () => {
       getChatConfig: jest.fn().mockResolvedValue(null),
       getConversation: jest.fn(),
       closeEventStream: jest.fn(),
+      retryConversationCreation: jest.fn(() => false),
       waitForConversationCreation: jest.fn().mockResolvedValue(undefined),
       resyncLogAfterReconnect: jest.fn().mockResolvedValue(undefined),
       reconcileLateUploadOrder: jest.fn().mockResolvedValue(undefined),
@@ -81,6 +83,17 @@ describe('live events while switching branches (gptme#6800)', () => {
     const events = client.subscribeToEvents.mock.calls[0][1] as StreamCallbacks;
     return { hook, events };
   };
+
+  it('says that another device deleted the conversation and keeps the text on screen', async () => {
+    const { events } = await render();
+    act(() => events.onMessageStart());
+    act(() => events.onConversationDeleted());
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'This conversation was deleted' })
+    );
+    expect(conv().isGenerating.get()).toBe(false);
+    expect(contents()).toContain(A.content);
+  });
 
   it('refuses to leave main mid-stream and keeps the whole reply in main', async () => {
     const { hook, events } = await render();
@@ -160,6 +173,21 @@ describe('live events while switching branches (gptme#6800)', () => {
     act(() => events.onMessageAdded(m('user', 'from another tab', '2026-01-01T00:00:07Z')));
     expect(conv().currentBranch.get()).toBe('main');
     expect(contents()).toEqual([A.content, B.content, 'Hello', 'from another tab']);
+  });
+
+  it('shows the saved copy of a stopped reply', async () => {
+    const { events } = await render();
+    const saved = m('assistant', 'Look: [INTERRUPTED]', '2026-01-01T00:00:05Z');
+    act(() => {
+      events.onMessageStart();
+      events.onToken('Look:\n```shell\nrm');
+      events.onInterrupted(saved);
+    });
+    expect(contents()).toEqual([A.content, B.content, saved.content]);
+    // The saved identity: a reload must not add the row a second time.
+    expect(conv().data.log[2].timestamp.get()).toBe(saved.timestamp);
+    act(() => events.onMessageAdded(saved));
+    expect(contents()).toHaveLength(3);
   });
 
   it('an interrupt while a backup branch is shown marks main, not the backup row', async () => {

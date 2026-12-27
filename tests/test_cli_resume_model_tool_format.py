@@ -1,0 +1,586 @@
+"""Resuming with ``-m <other-model>`` must follow ``/model`` for the tool format.
+
+A CLI resume used to keep the saved conversation's frozen ``tool_format`` even
+when ``-m`` switched to a model with a different default, and it kept the
+persisted system prompt written for the old model/format.
+"""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import tomllib
+
+from gptme.config import ChatConfig, setup_config_from_cli
+
+ANTHROPIC = "anthropic/claude-sonnet-4-20250514"  # default_tool_format None -> markdown
+OPENAI = "openai/gpt-4o"  # default_tool_format "tool"
+
+
+@pytest.fixture(autouse=True)
+def isolate(tmp_path_factory, monkeypatch):
+    home = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(home / ".local/share"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(home / ".local/state"))
+    for k in list(os.environ):
+        if k.endswith("_API_KEY") or k in (
+            "MODEL",
+            "GPTME_MODEL",
+            "TOOL_FORMAT",
+            "GPTME_TOOL_FORMAT",
+            "TOOL_ALLOWLIST",
+            "GPTME_TOOL_ALLOWLIST",
+        ):
+            monkeypatch.delenv(k, raising=False)
+    import gptme.config as config_module
+    import gptme.config.user as user_module
+    from gptme.config.core import _config_var
+
+    cfg = home / ".config" / "gptme" / "config.toml"
+    monkeypatch.setattr(user_module, "config_path", str(cfg))
+    monkeypatch.setattr(config_module, "config_path", str(cfg))
+    token = _config_var.set(None)
+    cwd = os.getcwd()
+    try:
+        yield
+    finally:
+        _config_var.reset(token)
+        os.chdir(cwd)
+
+
+def _saved(logdir: Path) -> dict:
+    return tomllib.loads((logdir / "config.toml").read_text()).get("chat", {})
+
+
+def _start(tmp_path: Path, model: str, **kwargs) -> tuple[Path, Path]:
+    ws = tmp_path / "ws"
+    ws.mkdir(exist_ok=True)
+    logdir = tmp_path / "logs" / "conv"
+    logdir.mkdir(parents=True, exist_ok=True)
+    setup_config_from_cli(workspace=ws, logdir=logdir, model=model, **kwargs)
+    return ws, logdir
+
+
+def test_resume_with_different_model_uses_new_model_default(tmp_path):
+    ws, logdir = _start(tmp_path, ANTHROPIC)
+    assert _saved(logdir)["tool_format"] == "markdown"
+
+    cfg = setup_config_from_cli(workspace=ws, logdir=logdir, model=OPENAI)
+    assert cfg.chat is not None
+    assert cfg.chat.model == OPENAI
+    assert cfg.chat.tool_format == "tool"
+    # Persisted like /model, so the next resume without -m keeps "tool".
+    assert _saved(logdir)["tool_format"] == "tool"
+
+    again = setup_config_from_cli(workspace=ws, logdir=logdir)
+    assert again.chat is not None and again.chat.tool_format == "tool"
+
+
+def test_resume_switching_to_model_without_default_keeps_saved_format(tmp_path):
+    # /model: new_tool_format = default_tool_format or current_tool_format.
+    ws, logdir = _start(tmp_path, OPENAI)
+    assert _saved(logdir)["tool_format"] == "tool"
+    cfg = setup_config_from_cli(workspace=ws, logdir=logdir, model=ANTHROPIC)
+    assert cfg.chat is not None and cfg.chat.tool_format == "tool"
+
+
+def test_resume_with_same_model_keeps_saved_format(tmp_path):
+    ws, logdir = _start(tmp_path, ANTHROPIC)
+    # Saved format deliberately differs from the model's default.
+    saved = ChatConfig.from_logdir(logdir)
+    saved.tool_format = "xml"
+    saved.save()
+    cfg = setup_config_from_cli(workspace=ws, logdir=logdir, model=ANTHROPIC)
+    assert cfg.chat is not None and cfg.chat.tool_format == "xml"
+    assert _saved(logdir)["tool_format"] == "xml"
+
+
+def test_resume_without_model_flag_keeps_saved_format(tmp_path):
+    ws, logdir = _start(tmp_path, ANTHROPIC)
+    saved = ChatConfig.from_logdir(logdir)
+    saved.tool_format = "xml"
+    saved.save()
+    cfg = setup_config_from_cli(workspace=ws, logdir=logdir)
+    assert cfg.chat is not None and cfg.chat.tool_format == "xml"
+    assert cfg.chat.model == ANTHROPIC
+
+
+def test_explicit_tool_format_wins_over_model_switch(tmp_path):
+    ws, logdir = _start(tmp_path, ANTHROPIC)
+    cfg = setup_config_from_cli(
+        workspace=ws, logdir=logdir, model=OPENAI, tool_format="xml"
+    )
+    assert cfg.chat is not None and cfg.chat.tool_format == "xml"
+
+
+def test_tool_format_env_wins_over_model_switch(tmp_path, monkeypatch):
+    ws, logdir = _start(tmp_path, ANTHROPIC)
+    monkeypatch.setenv("TOOL_FORMAT", "xml")
+    cfg = setup_config_from_cli(workspace=ws, logdir=logdir, model=OPENAI)
+    assert cfg.chat is not None and cfg.chat.tool_format == "xml"
+
+
+def test_chat_env_tool_format_wins_over_model_switch_without_plugin_discovery(
+    tmp_path,
+):
+    """TUI path: ``setup_config_from_cli`` is called without ``discover_plugins``,
+    so ``config.chat`` is unattached and only the resolution copy carries the
+    saved chat's own ``[env].TOOL_FORMAT``."""
+    ws, logdir = _start(tmp_path, ANTHROPIC)
+    text = (logdir / "config.toml").read_text()
+    assert "[env]\n" in text
+    (logdir / "config.toml").write_text(
+        text.replace("[env]\n", '[env]\nTOOL_FORMAT = "xml"\n', 1)
+    )
+    cfg = setup_config_from_cli(workspace=ws, logdir=logdir, model=OPENAI)
+    assert cfg.chat is not None and cfg.chat.tool_format == "xml"
+    assert _saved(logdir)["tool_format"] == "xml"
+
+
+def test_tool_format_env_does_not_override_saved_format_without_model_switch(
+    tmp_path, monkeypatch
+):
+    ws, logdir = _start(tmp_path, ANTHROPIC)
+    monkeypatch.setenv("TOOL_FORMAT", "xml")
+    cfg = setup_config_from_cli(workspace=ws, logdir=logdir)
+    assert cfg.chat is not None and cfg.chat.tool_format == "markdown"
+
+
+def test_new_conversation_is_not_flagged_as_model_switch(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    logdir = tmp_path / "logs" / "new"
+    cfg = setup_config_from_cli(workspace=ws, logdir=logdir, model=OPENAI)
+    assert cfg.chat is not None and cfg.chat.tool_format == "tool"
+    # A new conversation has nothing to replace: no -m resume is recorded.
+    assert cfg._cli_resume_model_changed is None
+
+
+def test_resume_model_flag_distinguishes_switch_alias_and_absent_model(tmp_path):
+    ws, logdir = _start(tmp_path, ANTHROPIC)
+    assert (
+        setup_config_from_cli(workspace=ws, logdir=logdir)._cli_resume_model_changed
+        is None
+    )
+    same = setup_config_from_cli(workspace=ws, logdir=logdir, model=ANTHROPIC)
+    assert same._cli_resume_model_changed is False
+    other = setup_config_from_cli(workspace=ws, logdir=logdir, model=OPENAI)
+    assert other._cli_resume_model_changed is True
+
+
+def test_resume_with_alias_of_saved_model_keeps_explicit_saved_format(tmp_path):
+    # An alias spelling of the saved model is not a switch, so an explicitly
+    # chosen non-default format must survive (it would reset to "tool" if the
+    # raw strings were compared).
+    ws, logdir = _start(tmp_path, OPENAI)
+    saved = ChatConfig.from_logdir(logdir)
+    saved.tool_format = "markdown"
+    saved.save()
+    cfg = setup_config_from_cli(workspace=ws, logdir=logdir, model="gpt-4o")
+    assert cfg._cli_resume_model_changed is False
+    assert cfg.chat is not None and cfg.chat.tool_format == "markdown"
+
+
+# --- replacement system prompt on resume (end to end through the CLI) ---
+
+
+def _run_cli(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    workspace = tmp_path / "ws"
+    workspace.mkdir(exist_ok=True)
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path / "home"),
+        "XDG_DATA_HOME": str(tmp_path / "data"),
+        "XDG_CONFIG_HOME": str(tmp_path / "config"),
+        "XDG_STATE_HOME": str(tmp_path / "state"),
+        "GPTME_LOGS_HOME": str(tmp_path / "logs"),
+    }
+    for k in ("MODEL", "GPTME_MODEL", "TOOL_FORMAT", "GPTME_TOOL_FORMAT"):
+        env.pop(k, None)
+    return subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "gptme",
+            "-n",
+            "-w",
+            str(workspace),
+            "--tools",
+            "save,read",
+            "--name",
+            "resume-fmt",
+            *args,
+        ],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+
+
+def _log_rows(tmp_path: Path) -> list[dict]:
+    path = tmp_path / "logs" / "resume-fmt" / "conversation.jsonl"
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+def _generations(rows: list[dict]) -> list[str]:
+    gens: list[str] = []
+    for row in rows:
+        gen = (row.get("metadata") or {}).get("prompt_generation")
+        if gen and gen not in gens:
+            gens.append(gen)
+    return gens
+
+
+def test_cli_resume_with_different_model_appends_replacement_prompt(tmp_path):
+    # Offline mock models: both default to markdown, but the model differs, and
+    # /model appends a replacement prompt on any model switch.
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi")
+    assert first.returncode == 0, first.stderr
+    before = _log_rows(tmp_path)
+    assert _generations(before) == []
+
+    second = _run_cli(tmp_path, "-m", "mock/static", "hi again")
+    assert second.returncode == 0, second.stderr
+    rows = _log_rows(tmp_path)
+    gens = _generations(rows)
+    assert len(gens) == 1, second.stderr
+    replacement = [
+        r for r in rows if (r.get("metadata") or {}).get("prompt_generation") == gens[0]
+    ]
+    assert all(r["role"] == "system" for r in replacement)
+    # The replacement is appended after the existing history, not prepended.
+    assert rows.index(replacement[0]) >= len(before)
+    # The replacement names the new model.
+    text = "\n".join(r["content"] for r in replacement)
+    assert "mock/static" in text
+
+    # Resuming again with the same (now saved) model appends nothing new.
+    third = _run_cli(tmp_path, "-m", "mock/static", "once more")
+    assert third.returncode == 0, third.stderr
+    assert _generations(_log_rows(tmp_path)) == gens
+
+
+def test_cli_resume_retry_after_failed_startup_still_appends_replacement(tmp_path):
+    # Startup saved the new model to config.toml, then failed before the
+    # replacement prompt was appended. Retrying the same command must not see
+    # "model == saved model" and skip the replacement.
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi")
+    assert first.returncode == 0, first.stderr
+    config_path = tmp_path / "logs" / "resume-fmt" / "config.toml"
+    config_path.write_text(config_path.read_text().replace("mock/echo", "mock/static"))
+    assert _generations(_log_rows(tmp_path)) == []
+
+    retry = _run_cli(tmp_path, "-m", "mock/static", "hi again")
+    assert retry.returncode == 0, retry.stderr
+    rows = _log_rows(tmp_path)
+    assert len(_generations(rows)) == 1, retry.stderr
+
+
+def test_cli_resume_with_unchanged_model_keeps_prompt(tmp_path):
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi")
+    assert first.returncode == 0, first.stderr
+    before = _log_rows(tmp_path)
+
+    for args in (["-m", "mock/echo"], []):
+        res = _run_cli(tmp_path, *args, "again")
+        assert res.returncode == 0, res.stderr
+        rows = _log_rows(tmp_path)
+        assert _generations(rows) == []
+        assert [r for r in rows if r["role"] == "system"] == [
+            r for r in before if r["role"] == "system"
+        ]
+
+
+# --- replacement prompt arguments and resume-only recognition ---
+
+
+def _stamped_log(model: str, tool_format: str):
+    from gptme.message import Message
+
+    return [
+        Message(
+            "system",
+            "startup",
+            pinned=True,
+            hide=True,
+            metadata={"prompt_model": model, "prompt_tool_format": tool_format},
+        )
+    ]
+
+
+def test_replacement_uses_this_runs_prompt_choices_and_mode(tmp_path, monkeypatch):
+    import gptme.commands.llm as llm_module
+    from gptme.commands.resume_prompt import (
+        ResumePromptArgs,
+        append_cli_resume_prompt,
+        context_selection,
+    )
+
+    ws, logdir = _start(tmp_path, ANTHROPIC)
+    # -n resume of a conversation: this run is headless, the saved one was not.
+    cfg = setup_config_from_cli(
+        workspace=ws, logdir=logdir, model=OPENAI, interactive=False
+    )
+    assert cfg.chat is not None
+    assert _saved(logdir).get("interactive", True) is True
+    cfg._cli_resume_prompt = ResumePromptArgs(
+        "custom-system", *context_selection(("a.md,b.md",), False)
+    )
+
+    seen: dict = {}
+
+    def fake_replacement(chat_config, **kwargs):
+        seen["interactive"] = chat_config.interactive
+        seen["system_prompt"] = chat_config.system_prompt
+        seen.update(kwargs)
+        return []
+
+    monkeypatch.setattr(llm_module, "_replacement_prompt", fake_replacement)
+
+    class Manager:
+        log = _stamped_log(ANTHROPIC, "markdown")
+
+        def append(self, msg):
+            raise AssertionError("fake replacement returns no messages")
+
+    append_cli_resume_prompt(Manager(), model=OPENAI, tool_format="tool")
+    assert seen["interactive"] is False
+    assert seen["system_prompt"] == "custom-system"
+    assert seen["context_mode"] == "selective"
+    assert seen["context_include"] == ["a.md", "b.md"]
+    assert seen["tool_format"] == "tool"
+
+
+def test_context_selection_matches_cli_flags():
+    from gptme.commands.resume_prompt import context_selection
+
+    assert context_selection((), False) == (None, None)
+    assert context_selection((), True) == ("selective", [])
+    assert context_selection(("a,b", "c"), False) == ("selective", ["a", "b", "c"])
+
+
+def test_no_replacement_when_stamped_prompt_already_matches(tmp_path, monkeypatch):
+    import gptme.commands.llm as llm_module
+    from gptme.commands.resume_prompt import (
+        ResumePromptArgs,
+        append_cli_resume_prompt,
+    )
+
+    ws, logdir = _start(tmp_path, ANTHROPIC)
+    cfg = setup_config_from_cli(workspace=ws, logdir=logdir, model=OPENAI)
+    cfg._cli_resume_prompt = ResumePromptArgs()
+
+    def boom(*args, **kwargs):
+        raise AssertionError("prompt already targets the requested model/format")
+
+    monkeypatch.setattr(llm_module, "_replacement_prompt", boom)
+
+    class Manager:
+        log = _stamped_log(OPENAI, "tool")
+
+    append_cli_resume_prompt(Manager(), model=OPENAI, tool_format="tool")
+
+
+def test_trailing_replacement_prompt_does_not_decide_whether_to_prompt():
+    from gptme.chat import _should_prompt_for_input
+    from gptme.logmanager import Log
+    from gptme.message import Message
+
+    def replacement():
+        return Message(
+            "system",
+            "replacement",
+            hide=True,
+            pinned=True,
+            metadata={"prompt_generation": "g1"},
+        )
+
+    startup = Message("system", "startup", hide=True, pinned=True)
+    # Unanswered user turn: crash recovery must still auto-generate.
+    unanswered = Log([startup, Message("user", "do it"), replacement()])
+    assert _should_prompt_for_input(unanswered) is False
+    # Interrupted turn (trailing tool result): still auto-continues.
+    tool_result = Message("system", "result", call_id="c1")
+    interrupted = Log(
+        [
+            startup,
+            Message("user", "do it"),
+            Message("assistant", "x"),
+            tool_result,
+            replacement(),
+        ]
+    )
+    assert _should_prompt_for_input(interrupted) is False
+    # Completed assistant turn: ask for input, no unsolicited generation.
+    completed = Log(
+        [startup, Message("user", "hi"), Message("assistant", "hello"), replacement()]
+    )
+    assert _should_prompt_for_input(completed) is True
+
+
+def _replacement_text(tmp_path: Path) -> str:
+    rows = _log_rows(tmp_path)
+    gens = _generations(rows)
+    assert len(gens) == 1
+    return "\n".join(
+        r["content"]
+        for r in rows
+        if (r.get("metadata") or {}).get("prompt_generation") == gens[0]
+    )
+
+
+def test_cli_resume_replacement_keeps_saved_system_prompt_without_system_flag(
+    tmp_path,
+):
+    # `gptme --name X -m other/model` passes no --system, so the conversation's
+    # own saved system prompt (e.g. set via the server) must survive the switch.
+    saved, default = tmp_path / "saved", tmp_path / "default"
+    for root in (saved, default):
+        root.mkdir()
+        first = _run_cli(root, "-m", "mock/echo", "hi")
+        assert first.returncode == 0, first.stderr
+    config_path = saved / "logs" / "resume-fmt" / "config.toml"
+    config_path.write_text(
+        config_path.read_text().replace("[chat]", '[chat]\nsystem_prompt = "short"', 1)
+    )
+    for root in (saved, default):
+        second = _run_cli(root, "-m", "mock/static", "hi again")
+        assert second.returncode == 0, second.stderr
+
+    saved_text = _replacement_text(saved)
+    default_text = _replacement_text(default)
+    # "short" is the compact preset, not a literal body. After the default
+    # prompt was trimmed, compact is no longer under half of full, so the
+    # ratio is not a proxy for "the saved preset survived".
+    assert "You help users with programming tasks by reading code" in saved_text
+    assert (
+        "You are designed to help users with programming tasks, such as writing code"
+        in default_text
+    )
+    assert (
+        "You are designed to help users with programming tasks, such as writing code"
+        not in saved_text
+    )
+    assert len(saved_text) < len(default_text)
+
+
+def test_cli_resume_without_model_flag_catches_up_after_failed_startup(tmp_path):
+    # A failed `-m` start leaves config.toml on the new model with the old
+    # prompt in the log. The printed resume hint carries no -m, and must still
+    # replace the stale prompt.
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi")
+    assert first.returncode == 0, first.stderr
+    config_path = tmp_path / "logs" / "resume-fmt" / "config.toml"
+    config_path.write_text(config_path.read_text().replace("mock/echo", "mock/static"))
+    assert _generations(_log_rows(tmp_path)) == []
+
+    hint = _run_cli(tmp_path, "hi again")
+    assert hint.returncode == 0, hint.stderr
+    assert "mock/static" in _replacement_text(tmp_path)
+
+    # And it is a one-off: the next plain resume appends nothing further.
+    again = _run_cli(tmp_path, "once more")
+    assert again.returncode == 0, again.stderr
+    assert len(_generations(_log_rows(tmp_path))) == 1
+
+
+def _provider_context(tmp_path: Path) -> str:
+    """What the model sees: the log with superseded prompt generations dropped."""
+    from gptme.logmanager import Log, prepare_messages
+
+    path = tmp_path / "logs" / "resume-fmt" / "conversation.jsonl"
+    return "\n".join(m.content for m in prepare_messages(Log.read_jsonl(path).messages))
+
+
+@pytest.mark.parametrize("switch", [["-m", "mock/static"], ["/model mock/static", "-"]])
+def test_model_switch_keeps_explicit_prompt_choices(tmp_path, switch):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "AGENTS.md").write_text("WORKSPACE-MARKER\n")
+    choices = ["--no-workspace", "--system", "CUSTOM-MARKER be brief"]
+    first = _run_cli(tmp_path, *choices, "-m", "mock/echo", "hi")
+    assert first.returncode == 0, first.stderr
+
+    second = _run_cli(tmp_path, *switch, "again")
+    assert second.returncode == 0, second.stderr
+    assert len(_generations(_log_rows(tmp_path))) == 1
+    context = _provider_context(tmp_path)
+    assert "CUSTOM-MARKER" in context
+    assert "WORKSPACE-MARKER" not in context
+
+    # The replacement carries the choices on to the next switch.
+    third = _run_cli(tmp_path, "-m", "mock/echo", "back")
+    assert third.returncode == 0, third.stderr
+    assert len(_generations(_log_rows(tmp_path))) == 2
+    context = _provider_context(tmp_path)
+    assert "CUSTOM-MARKER" in context
+    assert "WORKSPACE-MARKER" not in context
+
+
+def test_prompt_stamped_without_a_model_is_not_stale():
+    # The server stamps an empty model when none is configured.
+    from gptme.commands.resume_prompt import _prompt_is_stale
+
+    log = _stamped_log("", "markdown")
+    assert not _prompt_is_stale(log, ANTHROPIC, "markdown", fallback=True)
+    assert _prompt_is_stale(log, ANTHROPIC, "tool", fallback=False)
+
+
+def test_unstamped_log_keeps_its_prompt_unless_the_format_changed(
+    tmp_path, monkeypatch
+):
+    import gptme.commands.llm as llm_module
+    from gptme.commands.resume_prompt import (
+        ResumePromptArgs,
+        append_cli_resume_prompt,
+    )
+    from gptme.message import Message
+
+    calls: list[str] = []
+
+    def replacement_prompt(*args, tool_format, **kwargs):
+        calls.append(tool_format)
+        return []
+
+    monkeypatch.setattr(llm_module, "_replacement_prompt", replacement_prompt)
+
+    class Manager:
+        log = [Message("system", "old custom prompt", pinned=True, hide=True)]
+
+    for new_model, tool_format, expected in (
+        ("anthropic/claude-opus-4-20250514", "markdown", []),
+        (OPENAI, "tool", ["tool"]),
+    ):
+        ws, logdir = _start(tmp_path, ANTHROPIC)
+        cfg = setup_config_from_cli(workspace=ws, logdir=logdir, model=new_model)
+        assert cfg.chat is not None and cfg.chat.tool_format == tool_format
+        cfg._cli_resume_prompt = ResumePromptArgs()
+        append_cli_resume_prompt(Manager(), model=new_model, tool_format=tool_format)
+        assert calls == expected
+        (logdir / "config.toml").unlink()
+
+
+@pytest.mark.parametrize(
+    ("saved_model", "used"),
+    [("mock/echo", "markdown"), (None, "markdown"), (OPENAI, "tool")],
+)
+def test_defaulted_saved_format_is_resolved_before_comparing(
+    tmp_path, saved_model, used
+):
+    # The server saves no tool format when it used the default. That is not a
+    # format change, so an unstamped prompt must not be replaced for it.
+    ws, logdir = tmp_path / "ws", tmp_path / "log"
+    ws.mkdir()
+    logdir.mkdir()
+    model_line = f'model = "{saved_model}"\n' if saved_model else ""
+    (logdir / "config.toml").write_text(f"[chat]\n{model_line}")
+    cfg = setup_config_from_cli(workspace=ws, logdir=logdir, model="mock/static")
+    assert cfg._cli_resume_saved_format == used

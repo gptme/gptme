@@ -3,7 +3,9 @@ use std::collections::VecDeque;
 #[cfg(desktop)]
 use std::net::TcpListener;
 #[cfg(desktop)]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
+// Not desktop-only: `server_port()` is compiled for mobile too.
+use std::sync::atomic::{AtomicU16, Ordering};
 #[cfg(desktop)]
 use std::sync::{Arc, Mutex};
 
@@ -29,14 +31,27 @@ use lan_access::{disable_lan_access, enable_lan_access, get_lan_access_status, L
 const GPTME_SERVER_PORT: u16 = 5700;
 const SERVER_TOKEN_ENV: &str = "GPTME_SERVER_TOKEN";
 
-/// Returns the port gptme-server should bind to.
-/// Override at run time with `GPTME_SERVER_PORT=<port>` for development or
-/// testing in environments where the default port is already occupied.
-pub(crate) fn server_port() -> u16 {
+/// Port picked at startup when the configured one is held by something we
+/// cannot reuse (see `resolve_server_port`). 0 means "none chosen".
+static CHOSEN_SERVER_PORT: AtomicU16 = AtomicU16::new(0);
+
+/// The port from `GPTME_SERVER_PORT`, if it is set to a valid port.
+fn explicit_server_port() -> Option<u16> {
     std::env::var("GPTME_SERVER_PORT")
         .ok()
         .and_then(|s| s.parse().ok())
-        .unwrap_or(GPTME_SERVER_PORT)
+}
+
+/// Returns the port gptme-server should bind to.
+/// Override at run time with `GPTME_SERVER_PORT=<port>` for development or
+/// testing in environments where the default port is already occupied. Without
+/// an override, this is 5700 unless startup found it taken by something else
+/// and chose a free port instead.
+pub(crate) fn server_port() -> u16 {
+    match CHOSEN_SERVER_PORT.load(Ordering::Relaxed) {
+        0 => explicit_server_port().unwrap_or(GPTME_SERVER_PORT),
+        port => port,
+    }
 }
 
 #[cfg(desktop)]
@@ -52,6 +67,40 @@ const LOCAL_SERVER_UNSUPPORTED: &str =
 #[cfg(desktop)]
 pub(crate) fn is_port_available(port: u16) -> bool {
     TcpListener::bind(format!("127.0.0.1:{}", port)).is_ok()
+}
+
+/// Ask the OS for a free loopback port.
+#[cfg(desktop)]
+fn free_local_port() -> Option<u16> {
+    let listener = TcpListener::bind("127.0.0.1:0").ok()?;
+    listener.local_addr().ok().map(|addr| addr.port())
+}
+
+/// Decide which port the bundled server should use, given `preferred`.
+///
+/// The port is kept when it is free, or when a server we can use already answers
+/// there. When something else holds it (another user's gptme-server, which needs
+/// a token we do not have, or any other program), a free port is chosen, so the
+/// app works next to it. An explicit `GPTME_SERVER_PORT` is always kept, and a
+/// conflict there is reported as before.
+#[cfg(desktop)]
+async fn resolve_server_port(preferred: u16, explicit: bool) -> u16 {
+    if explicit || is_port_available(preferred) {
+        return preferred;
+    }
+    if matches!(probe_server(preferred).await, ServerProbe::Usable) {
+        return preferred;
+    }
+    match free_local_port() {
+        Some(port) => {
+            log::warn!(
+                "Port {preferred} is held by something this app cannot use; \
+                 starting gptme-server on port {port} instead"
+            );
+            port
+        }
+        None => preferred,
+    }
 }
 
 /// Returns the PID listening on `port` (LISTEN state), excluding our own.
@@ -183,11 +232,10 @@ async fn is_server_responsive(port: u16) -> bool {
 #[cfg(desktop)]
 #[derive(Debug, PartialEq, Eq)]
 enum ServerProbe {
-    /// No TCP connection / no parseable HTTP response — not a usable server
-    /// (nothing there, or a non-responsive foreign process).
+    /// Nothing there, or not a gptme-server the app can use (no parseable HTTP
+    /// response, an error status, or some other program's web server).
     Unreachable,
-    /// Responded in a way the app can use (2xx, or any non-auth status such as
-    /// 404 from a healthy but differently-routed server).
+    /// A gptme-server that accepts requests without a token.
     Usable,
     /// Responded but rejected the request as unauthenticated (401/403). The app
     /// has no token for it, so silently reusing it would 401 every API call.
@@ -199,8 +247,12 @@ enum ServerProbe {
 /// a recognizable HTTP status line.
 #[cfg(desktop)]
 fn parse_http_status(bytes: &[u8]) -> Option<u16> {
-    let head = std::str::from_utf8(bytes).ok()?;
-    let line = head.lines().next()?;
+    // Only the status line has to be text; the body may be anything.
+    let end = bytes
+        .iter()
+        .position(|&b| b == b'\n')
+        .unwrap_or(bytes.len());
+    let line = std::str::from_utf8(&bytes[..end]).ok()?;
     let mut parts = line.split_whitespace();
     let version = parts.next()?;
     if !version.starts_with("HTTP/") {
@@ -216,37 +268,49 @@ fn parse_http_status(bytes: &[u8]) -> Option<u16> {
 /// finding F2). Uses a minimal raw HTTP/1.1 request over the existing tokio
 /// `TcpStream` so we don't pull in a full HTTP client dependency. `/api/v2/models`
 /// is auth-gated, so it cleanly separates 2xx (usable) from 401/403 (auth-gated).
+/// Another program can answer 2xx there too (a single-page app serves any path),
+/// so a 2xx only counts when `/api/v2` also names itself as the gptme API.
 #[cfg(desktop)]
 async fn probe_server(port: u16) -> ServerProbe {
+    match http_get_local(port, "/api/v2/models").await {
+        Some((401 | 403, _)) => ServerProbe::AuthRequired,
+        Some((200..=299, _)) => match http_get_local(port, "/api/v2").await {
+            Some((200..=299, body)) if body.contains(GPTME_API_MARKER) => ServerProbe::Usable,
+            _ => ServerProbe::Unreachable,
+        },
+        // Any other status, connect/read failure, non-HTTP response or timeout:
+        // treat as not-reusable so we never silently adopt a port held by
+        // something that isn't a working gptme-server.
+        _ => ServerProbe::Unreachable,
+    }
+}
+
+/// The `message` field of gptme-server's `/api/v2` root.
+#[cfg(desktop)]
+const GPTME_API_MARKER: &str = "gptme v2 API";
+
+/// `GET path` from a loopback server, returning the status and the response
+/// (headers and body, capped at 16 KiB).
+#[cfg(desktop)]
+async fn http_get_local(port: u16, path: &str) -> Option<(u16, String)> {
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
     use tokio::time::timeout;
 
-    let addr = format!("127.0.0.1:{}", port);
-    let probe = async {
-        let mut stream = TcpStream::connect(&addr).await.ok()?;
-        let request = format!(
-            "GET /api/v2/models HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
-            port
-        );
+    let mut response = Vec::new();
+    let request = async {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.ok()?;
+        let request =
+            format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
         stream.write_all(request.as_bytes()).await.ok()?;
-        let mut buf = [0u8; 256];
-        let n = stream.read(&mut buf).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        parse_http_status(&buf[..n])
+        stream.take(16 * 1024).read_to_end(&mut response).await.ok()
     };
-
-    match timeout(Duration::from_millis(750), probe).await {
-        Ok(Some(401)) | Ok(Some(403)) => ServerProbe::AuthRequired,
-        Ok(Some(_)) => ServerProbe::Usable,
-        // Connect/read failed, response wasn't HTTP, or the probe timed out:
-        // treat as not-reusable so we never silently adopt a port held by
-        // something that isn't a working gptme-server.
-        Ok(None) | Err(_) => ServerProbe::Unreachable,
-    }
+    // A server that ignores `Connection: close` runs into the timeout; what it
+    // sent until then is still in `response`.
+    let _ = timeout(Duration::from_millis(750), request).await;
+    let status = parse_http_status(&response)?;
+    Some((status, String::from_utf8_lossy(&response).into_owned()))
 }
 
 #[cfg(desktop)]
@@ -324,9 +388,7 @@ fn stop_server(state: tauri::State<'_, ServerProcess>) -> Result<(), String> {
         .map_err(|e| format!("Lock error: {}", e))?;
     if let Some(child) = guard.take() {
         log::info!("Stopping gptme-server via IPC command");
-        // Kill uvicorn workers before the parent; mirrors cleanup_server_process.
-        kill_subprocesses(child.pid());
-        child.kill().map_err(|e| format!("Kill error: {}", e))?;
+        stop_sidecar(child, SIDECAR_STOP_GRACE)?;
         // Synchronously clear owns_port so cleanup_server_process doesn't
         // call kill_server_on_port(5700) after a user-initiated stop, which
         // could kill an unrelated process that bound to the port afterward.
@@ -951,6 +1013,17 @@ pub fn run() {
 
             // LAN state must be managed on all platforms so commands can extract it
             // (even though enable_lan_access returns an error on non-desktop).
+            // Pick the port before anything reads it, so the web UI is told the
+            // right one. Only when the default port is taken, and then for at most
+            // two probe requests of 750 ms each (`probe_server`).
+            #[cfg(desktop)]
+            {
+                let port = tauri::async_runtime::block_on(resolve_server_port(
+                    server_port(),
+                    explicit_server_port().is_some(),
+                ));
+                CHOSEN_SERVER_PORT.store(port, Ordering::Relaxed);
+            }
             app.manage(LanAccess::new(server_port()));
             #[cfg(not(desktop))]
             app.manage(ServerProcess);
@@ -1080,12 +1153,7 @@ fn cleanup_server_process(app: &tauri::AppHandle) {
     if let Some(child) = guard.take() {
         let pid = child.pid();
         log::info!("Terminating gptme-server process (PID {})...", pid);
-        // Kill child processes first (e.g. uvicorn workers spawned by gptme-server,
-        // or the Python child of a PyInstaller onefile launcher).  child.kill()
-        // only sends SIGKILL to the direct child; without this step, subprocesses
-        // become orphans that keep port 5700 occupied (#2260).
-        kill_subprocesses(pid);
-        match child.kill() {
+        match stop_sidecar(child, SIDECAR_STOP_GRACE) {
             Ok(_) => log::info!("gptme-server process (PID {}) terminated", pid),
             Err(e) => log::error!("Failed to terminate gptme-server (PID {}): {}", pid, e),
         }
@@ -1110,6 +1178,83 @@ fn cleanup_server_process(app: &tauri::AppHandle) {
         kill_server_on_port(server_port(), Some(&state.token));
         state.owns_port.store(false, Ordering::Relaxed);
     }
+}
+
+/// How long a stopped sidecar gets to exit after SIGTERM before it is killed.
+/// The server normally exits well within this; the wait only runs out for a
+/// server that hangs on shutdown.
+#[cfg(desktop)]
+const SIDECAR_STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Stop the gptme-server sidecar: ask it to exit, and kill it if it has not
+/// exited within `grace`.
+///
+/// The sidecar is a PyInstaller onefile binary: a bootloader that unpacks the
+/// bundle into a `/tmp/_MEI*` folder (~87 MB) and runs Python as its child.
+/// The bootloader removes that folder only when it exits normally. On SIGTERM
+/// it forwards the signal to the Python child, waits for it, cleans up and
+/// exits; SIGKILL leaves the folder behind on every quit (gptme/gptme#7196).
+#[cfg(desktop)]
+pub(crate) fn stop_sidecar(child: CommandChild, grace: std::time::Duration) -> Result<(), String> {
+    let pid = child.pid();
+    if terminate_gracefully(pid, grace) {
+        log::info!("gptme-server (PID {}) exited after SIGTERM", pid);
+        return Ok(());
+    }
+    // Kill child processes first (e.g. the Python child of the PyInstaller
+    // onefile launcher). child.kill() only sends SIGKILL to the direct child;
+    // without this step, subprocesses become orphans that keep port 5700
+    // occupied (#2260).
+    kill_subprocesses(pid);
+    child.kill().map_err(|e| format!("Kill error: {}", e))
+}
+
+/// Send SIGTERM to `pid` and wait up to `grace` for it to exit. Returns true
+/// once the process is gone, false if it could not be signalled or is still
+/// running when the time is up.
+///
+/// "Gone" relies on the process being reaped: the shell plugin waits on every
+/// child it spawned, so `kill -0` fails as soon as the sidecar has exited.
+#[cfg(unix)]
+fn terminate_gracefully(pid: u32, grace: std::time::Duration) -> bool {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let pid = pid.to_string();
+    let signal = |sig: &str| {
+        Command::new("kill")
+            .args([sig, &pid])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+    };
+    if !signal("-TERM").unwrap_or(false) {
+        return false;
+    }
+    let deadline = Instant::now() + grace;
+    loop {
+        // If `kill` itself cannot run, treat the process as alive so the
+        // caller falls back to SIGKILL rather than assuming it exited.
+        if !signal("-0").unwrap_or(true) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            log::warn!(
+                "gptme-server (PID {}) still running {:?} after SIGTERM; killing it",
+                pid,
+                grace
+            );
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Windows has no SIGTERM to forward; keep the existing forced stop there.
+#[cfg(not(unix))]
+fn terminate_gracefully(_pid: u32, _grace: std::time::Duration) -> bool {
+    false
 }
 
 // Kill all direct children of `pid` (e.g. uvicorn workers).  The parent is
@@ -1459,11 +1604,46 @@ mod tests {
         port
     }
 
+    /// Like `spawn_canned_http_server`, but answers every connection.
+    #[cfg(desktop)]
+    async fn spawn_repeating_http_server(response: &'static str) -> u16 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        port
+    }
+
     #[tokio::test]
     #[cfg(desktop)]
-    async fn test_probe_server_usable_on_2xx() {
-        let port = spawn_canned_http_server("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await;
+    async fn test_probe_server_usable_on_gptme_server() {
+        let port = spawn_repeating_http_server(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"message\":\"gptme v2 API\"}",
+        )
+        .await;
         assert_eq!(probe_server(port).await, ServerProbe::Usable);
+    }
+
+    #[tokio::test]
+    #[cfg(desktop)]
+    async fn test_probe_server_rejects_other_web_servers() {
+        // `python3 -m http.server` answers 404; a single-page app answers 200
+        // for any path.
+        for response in [
+            "HTTP/1.0 404 File not found\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n<!doctype html>",
+        ] {
+            let port = spawn_repeating_http_server(response).await;
+            assert_eq!(probe_server(port).await, ServerProbe::Unreachable);
+            assert_ne!(resolve_server_port(port, false).await, port);
+        }
     }
 
     #[tokio::test]
@@ -1655,6 +1835,109 @@ mod tests {
         assert!(!state.owns_port.load(Ordering::Relaxed));
     }
 
+    /// Spawn `sh -c script` with `$1` set to a fresh path prefix in the temp
+    /// dir, and wait until the script has created `$1.ready`.
+    #[cfg(all(desktop, unix))]
+    fn spawn_shell_child(
+        app: &tauri::App<MockRuntime>,
+        script: &str,
+    ) -> (
+        TestCommandReceiver,
+        tauri_plugin_shell::process::CommandChild,
+        std::path::PathBuf,
+    ) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base =
+            std::env::temp_dir().join(format!("gptme-tauri-stop-{}-{}", std::process::id(), nanos));
+        let (events, child) = app
+            .shell()
+            .command("sh")
+            .args(["-c", script, "sh", base.to_str().unwrap()])
+            .spawn()
+            .unwrap();
+        let ready = base.with_extension("ready");
+        assert!(
+            wait_until(std::time::Duration::from_secs(5), || ready.exists()),
+            "child script never became ready"
+        );
+        (events, child, base)
+    }
+
+    #[cfg(all(desktop, unix))]
+    fn wait_until(timeout: std::time::Duration, mut done: impl FnMut() -> bool) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        while std::time::Instant::now() < deadline {
+            if done() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        done()
+    }
+
+    #[cfg(all(desktop, unix))]
+    fn pid_exists(pid: u32) -> bool {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap()
+    }
+
+    #[test]
+    #[cfg(all(desktop, unix))]
+    fn test_stop_sidecar_lets_the_server_clean_up_on_sigterm() {
+        // Stands in for the PyInstaller bootloader, which removes its
+        // /tmp/_MEI* folder only when it gets to exit normally (#7196).
+        let app = build_test_app();
+        let (_events, child, base) = spawn_shell_child(
+            &app,
+            r#"trap 'touch "$1.cleaned"; exit 0' TERM; touch "$1.ready"; while :; do sleep 0.05; done"#,
+        );
+        let pid = child.pid();
+        let started = std::time::Instant::now();
+
+        assert_eq!(
+            stop_sidecar(child, std::time::Duration::from_secs(5)),
+            Ok(())
+        );
+
+        assert!(
+            base.with_extension("cleaned").exists(),
+            "server was not given the chance to clean up"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert!(!pid_exists(pid));
+        let _ = std::fs::remove_file(base.with_extension("ready"));
+        let _ = std::fs::remove_file(base.with_extension("cleaned"));
+    }
+
+    #[test]
+    #[cfg(all(desktop, unix))]
+    fn test_stop_sidecar_kills_a_server_that_ignores_sigterm() {
+        let app = build_test_app();
+        let (_events, child, base) = spawn_shell_child(
+            &app,
+            r#"trap '' TERM; touch "$1.ready"; while :; do sleep 0.05; done"#,
+        );
+        let pid = child.pid();
+
+        assert_eq!(
+            stop_sidecar(child, std::time::Duration::from_millis(300)),
+            Ok(())
+        );
+
+        assert!(
+            wait_until(std::time::Duration::from_secs(5), || !pid_exists(pid)),
+            "server that ignores SIGTERM was not killed"
+        );
+        let _ = std::fs::remove_file(base.with_extension("ready"));
+    }
+
     #[test]
     fn test_desktop_cors_origin_allows_dev_and_embedded_frontends() {
         let origins: Vec<_> = desktop_cors_origin().split(',').collect();
@@ -1662,6 +1945,32 @@ mod tests {
         assert!(origins.contains(&"tauri://localhost"));
         assert!(origins.contains(&"http://tauri.localhost"));
         assert!(origins.contains(&"https://tauri.localhost"));
+    }
+
+    #[tokio::test]
+    #[cfg(desktop)]
+    async fn test_resolve_server_port_keeps_a_free_port() {
+        let port = free_local_port().unwrap();
+        assert_eq!(resolve_server_port(port, false).await, port);
+    }
+
+    #[tokio::test]
+    #[cfg(desktop)]
+    async fn test_resolve_server_port_moves_off_a_port_held_by_another_program() {
+        // A listener that accepts and never answers: not a usable gptme-server.
+        let holder = TcpListener::bind("127.0.0.1:0").unwrap();
+        let taken = holder.local_addr().unwrap().port();
+        let chosen = resolve_server_port(taken, false).await;
+        assert_ne!(chosen, taken);
+        assert!(is_port_available(chosen));
+    }
+
+    #[tokio::test]
+    #[cfg(desktop)]
+    async fn test_resolve_server_port_keeps_an_explicit_port_even_when_taken() {
+        let holder = TcpListener::bind("127.0.0.1:0").unwrap();
+        let taken = holder.local_addr().unwrap().port();
+        assert_eq!(resolve_server_port(taken, true).await, taken);
     }
 
     #[test]

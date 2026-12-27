@@ -22,6 +22,7 @@ import type { ExternalSessionDetail as ExternalSessionDetailData } from '@/types
 import { useSettings } from '@/contexts/SettingsContext';
 import { APP_TITLE, applyWindowTitle, formatWindowTitle } from '@/utils/title';
 import { conversationsCredentialsScope } from '@/hooks/useConversationsInfiniteQuery';
+import { isImeKey } from '@/utils/ime';
 
 /**
  * Detail query for one external session on the active server. Shared by the
@@ -166,6 +167,7 @@ const ExternalSessionDetailContent: FC<Props> = ({ sessionId, days }) => {
               value={steerMessage}
               onChange={(e) => setSteerMessage(e.target.value)}
               onKeyDown={(e) => {
+                if (isImeKey(e)) return;
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
                   handleSteer();

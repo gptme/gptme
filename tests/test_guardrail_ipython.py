@@ -9,6 +9,7 @@ import pytest
 
 from gptme.hooks import guardrails
 from gptme.hooks.guardrails import guardrail_hook
+from gptme.tools import python as python_tool
 from gptme.tools.base import ToolUse
 from gptme.util.workspace import current_workspace, workspace_scope
 
@@ -70,6 +71,49 @@ def _enforce(monkeypatch: pytest.MonkeyPatch) -> None:
         'import os; os.system(command="cat ~/.netrc")',
         'ip = get_ipython(); ip.system(cmd="cat ~/.netrc")',
         'get_ipython().system(cmd="cat ~/.netrc")',
+        # gptme/gptme#6866: the runner reached by an import binding or alias
+        'from subprocess import run; run("cat ~/.netrc", shell=True)',
+        'from os import system; system("cat ~/.netrc")',
+        'import subprocess as sp; sp.run("cat ~/.netrc", shell=True)',
+        'from subprocess import run as r; r("cat ~/.netrc", shell=True)',
+        '__import__("subprocess").run("cat ~/.netrc", shell=True)',
+        'import importlib; importlib.import_module("os").popen("cat ~/.netrc")',
+        # a later import binding the same name does not unhide the earlier call
+        'import os; os.popen("cat ~/.netrc")\nfrom subprocess import os',
+        'import subprocess as sp; sp.run("cat ~/.netrc", shell=True)\nfrom os import getcwd as sp',
+        'import subprocess; subprocess.run("cat ~/.netrc", shell=True)\nfrom os import path as subprocess',
+        'from os import system; system("cat ~/.netrc")\nfrom subprocess import run as system',
+        # ... even when the later binding's command sits at another position
+        'from os import system as s; s("cat ~/.netrc")\nfrom os import execv as s',
+        'from os import execv as s; s("sh", ["sh", "-c", "cat ~/.netrc"])\nfrom os import system as s',
+        'import pty; pty.spawn(argv=["sh", "-c", "cat ~/.netrc"])',
+        # imports reach a magic body, and a star import binds the runners by name
+        'from os import system\n%time system("cat ~/.netrc")',
+        'import subprocess as sp\n%timeit sp.run("cat ~/.netrc", shell=True)',
+        'from os import *; system("cat ~/.netrc")',
+        # ... and an import made inside a magic binds the names for the whole cell
+        '%time from os import system as s\ns("cat ~/.netrc")',
+        '%%time\nfrom subprocess import run\nrun("cat ~/.netrc", shell=True)',
+        '%%timeit -n1 -r1 from subprocess import run\nrun("cat ~/.netrc", shell=True)',
+        'from subprocess import *; run("cat ~/.netrc", shell=True)',
+        # a starred argument of unknown length shifts the command's position
+        'import os; a = (os.P_WAIT, "/bin/sh"); os.spawnv(*a, ["sh", "-c", "cat ~/.netrc"])',
+        # ``__import__("os.path")`` returns ``os``: a dotted name reads as its package
+        '__import__("os.path").popen("cat ~/.netrc")',
+        '__import__("asyncio.subprocess").create_subprocess_shell("cat ~/.netrc")',
+        # a command spelled as bytes, a placeholder-free f-string, or ``*[...]``
+        'import os; os.system(f"cat ~/.netrc")',
+        'import os; os.system(b"cat ~/.netrc")',
+        'import os; os.system(*["cat ~/.netrc"])',
+        'import subprocess; subprocess.run([*["sh", "-c", "cat ~/.netrc"]])',
+        # runners that were not on the list
+        'import asyncio; asyncio.create_subprocess_shell("cat ~/.netrc")',
+        'import asyncio; asyncio.create_subprocess_exec("sh", "-c", "cat ~/.netrc")',
+        'import pty; pty.spawn(["sh", "-c", "cat ~/.netrc"])',
+        'import os; os.execvp("sh", ["sh", "-c", "cat ~/.netrc"])',
+        'import os; os.execl("/bin/sh", "sh", "-c", "cat ~/.netrc")',
+        'import os; os.spawnlp(os.P_WAIT, "sh", "sh", "-c", "cat ~/.netrc")',
+        'import os; os.posix_spawn("/bin/sh", ["sh", "-c", "cat ~/.netrc"], {})',
         # the command as a list, as ``release``-style callers pass it
         'import subprocess; subprocess.run(["sh", "-c", "cat ~/.netrc"])',
         'import subprocess; subprocess.run(args=["sh", "-c", "cat ~/.netrc"])',
@@ -92,6 +136,13 @@ def _enforce(monkeypatch: pytest.MonkeyPatch) -> None:
         # the magic's name is not a literal: its literal arguments get the shell rules
         'm = "bash"\nget_ipython().run_cell_magic(m, "", "cat ~/.netrc")',
         'm = "sx"\nget_ipython().run_line_magic(m, "cat ~/.netrc")',
+        # ``-n1`` takes ``from`` as its value unless the option is read as a bare flag
+        '%timeit -n1 from os import system; system("cat ~/.netrc")',
+        '%%timeit -n1 from os import system; system("cat ~/.netrc")',
+        # the path argument is what runs; argv[0] is a display name
+        'import os; os.execv("/bin/sh", ["ls", "-c", "cat ~/.netrc"])',
+        'import os; os.posix_spawn("/bin/sh", ["ls", "-c", "cat ~/.netrc"], {})',
+        'import os; os.execl("/bin/sh", "ls", "-c", "cat ~/.netrc")',
         # %%script with a non-Python interpreter: the body is not parseable as Python
         "%%script ruby\nprint File.read('/home/u/.ssh/id_rsa')",
         '%%script perl\nopen(F, "prod.env")',
@@ -102,6 +153,43 @@ def test_ipython_secret_path_is_blocked(code: str, tmp_path: Path) -> None:
     result = guardrail_hook(ToolUse("ipython", [], code), workspace=tmp_path)
     assert result is not None
     assert "secret path access blocked" in (result.message or "").lower()
+
+
+def test_ipython_runner_readings_are_checked_one_by_one(tmp_path: Path) -> None:
+    """A name bound to two runners is read under each, not as one joined command:
+    ``printenv`` alone dumps the environment, ``printenv printenv`` does not."""
+    code = (
+        'from os import spawnv as s; s(0, "/usr/bin/printenv", ["printenv"])\n'
+        "from os import execv as s"
+    )
+    result = guardrail_hook(ToolUse("ipython", [], code), workspace=tmp_path)
+    assert result is not None
+    assert "credential output blocked" in (result.message or "").lower()
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        # ``__import__("os.path")`` returns ``os``, so this runs ``os.system``
+        '__import__("os.path").popen("printenv")',
+        '__import__("asyncio.subprocess").create_subprocess_shell("printenv")',
+        # ... and the submodule spellings of an ordinary import
+        'from asyncio.subprocess import create_subprocess_shell; create_subprocess_shell("printenv")',
+        'import asyncio.subprocess as asp; asp.create_subprocess_shell("printenv")',
+        'from asyncio import subprocess as s; s.create_subprocess_shell("printenv")',
+        'import asyncio.subprocess; asyncio.subprocess.create_subprocess_shell("printenv")',
+        'import asyncio; asyncio.subprocess.create_subprocess_exec("printenv")',
+        # the path is the program that runs, whatever argv[0] says
+        'import os; os.execv("/usr/bin/printenv", ["ls"])',
+        'import os; os.posix_spawn("/usr/bin/printenv", ["ls"], {})',
+        # the first parameter of ``create_subprocess_exec`` is named ``program``
+        'import asyncio; asyncio.create_subprocess_exec(program="printenv")',
+    ],
+)
+def test_ipython_dotted_import_reads_as_its_package(code: str, tmp_path: Path) -> None:
+    result = guardrail_hook(ToolUse("ipython", [], code), workspace=tmp_path)
+    assert result is not None
+    assert "credential output blocked" in (result.message or "").lower()
 
 
 @pytest.mark.parametrize(
@@ -140,6 +228,12 @@ def test_ipython_secret_path_is_blocked(code: str, tmp_path: Path) -> None:
         'import subprocess; subprocess.run(args=["ls", "-la"])',
         'import subprocess; subprocess.run(args="echo hi", shell=True)',
         'import subprocess; subprocess.getoutput(cmd="ls -la")',
+        'from subprocess import run; run("ls -la", shell=True)',
+        'import subprocess as sp; sp.run(["git", "status"])',
+        'import os; os.execvp("ls", ["ls", "-la"])',
+        'import asyncio; asyncio.create_subprocess_exec("echo", "hi")',
+        'from os import path; path.join("a", "b")',
+        'import os; os.system(f"echo {x}")',
     ],
 )
 def test_ipython_ordinary_cells_are_allowed(code: str, tmp_path: Path) -> None:
@@ -155,7 +249,7 @@ def test_ipython_shadow_mode_does_not_block(
     code = "open('/home/user/.ssh/id_rsa').read()"
     with caplog.at_level("WARNING"):
         assert guardrail_hook(ToolUse("ipython", [], code), workspace=tmp_path) is None
-    assert "would block" in caplog.text
+    assert "Guardrail warning: Secret path access: " in caplog.text
 
 
 def test_ipython_native_call_checks_kwargs_code(tmp_path: Path) -> None:
@@ -255,3 +349,37 @@ def test_ipython_literal_naming_a_symlink_to_a_secret_is_blocked(
         assert "secret path access blocked" in (result.message or "").lower()
         plain = ToolUse("ipython", [], "open('plain.txt').read()")
         assert guardrail_hook(plain, workspace=project) is None
+
+
+@pytest.mark.parametrize(
+    ("code", "blocked"),
+    [
+        ('view_image("~/.netrc")', True),
+        ('view_image(image_path="~/.ssh/id_rsa")', True),
+        ('view_image("plot.png")', False),
+        # a search query names a topic, not a file
+        ('rag_search("credentials")', False),
+        ('# find mentions\nrag_search("credentials")', False),
+        ('(rag_search)("credentials")', False),
+    ],
+)
+def test_ipython_single_helper_call_gets_the_ipython_rule(
+    code: str, blocked: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``execute_python`` confirms a lone helper call as the helper's tool (gptme/gptme#6866)."""
+    owners = {"view_image": "vision", "rag_search": "rag"}
+    for name, owner in owners.items():
+        monkeypatch.setitem(python_tool.registered_function_tools, name, owner)
+    owner = next(owner for name, owner in owners.items() if name in code)
+    result = guardrail_hook(ToolUse(owner, [], code), workspace=tmp_path)
+    assert (result is not None) is blocked
+
+
+def test_query_helper_with_a_nested_call_is_not_a_lone_helper_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The query exemption cannot hide a read: such a cell is confirmed as ``ipython``."""
+    monkeypatch.setitem(python_tool.registered_function_tools, "rag_search", "rag")
+    code = 'rag_search(open("/home/u/.ssh/id_rsa").read())'
+    assert python_tool._single_registered_function_owner(code) is None
+    assert guardrail_hook(ToolUse("ipython", [], code), workspace=tmp_path) is not None

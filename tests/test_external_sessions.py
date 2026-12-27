@@ -251,7 +251,7 @@ class TestCLIDiscoverAndTranscript:
         monkeypatch.setattr(
             provider,
             "_discover_paths",
-            lambda days: [{"path": "/tmp/a.jsonl"}, {"path": "/tmp/b.jsonl"}],
+            lambda days, **kw: [{"path": "/tmp/a.jsonl"}, {"path": "/tmp/b.jsonl"}],
         )
         monkeypatch.setattr(provider, "_read_transcript_cli", lambda path: None)
         with pytest.raises(ExternalSessionScanError, match="none could be read"):
@@ -334,7 +334,7 @@ class TestListSessionsSorting:
             Path("/tmp/new.jsonl"),
             Path("/tmp/mid.jsonl"),
         ]
-        provider._discover_paths = lambda days: paths  # type: ignore[method-assign]
+        provider._discover_paths = lambda days, **kw: paths  # type: ignore[method-assign]
 
         transcripts = {
             "/tmp/old.jsonl": {
@@ -375,7 +375,7 @@ class TestListSessionsSorting:
 
         provider = ExternalSessionProvider.__new__(ExternalSessionProvider)
         paths = [Path(f"/tmp/s{i}.jsonl") for i in range(5)]
-        provider._discover_paths = lambda days: paths  # type: ignore[method-assign]
+        provider._discover_paths = lambda days, **kw: paths  # type: ignore[method-assign]
 
         class _FakeTranscript:
             def __init__(self, path: Path):
@@ -400,7 +400,7 @@ class TestListSessionsSorting:
 
         provider = ExternalSessionProvider.__new__(ExternalSessionProvider)
         paths = [Path("/tmp/with.jsonl"), Path("/tmp/without.jsonl")]
-        provider._discover_paths = lambda days: paths  # type: ignore[method-assign]
+        provider._discover_paths = lambda days, **kw: paths  # type: ignore[method-assign]
 
         transcripts = {
             "/tmp/with.jsonl": {
@@ -1015,7 +1015,9 @@ def test_catalog_item_after_2000_unreadable_paths_is_reachable(mode, monkeypatch
     provider: ExternalSessionProvider | CLIExternalSessionProvider
     if mode == "python":
         provider = ExternalSessionProvider.__new__(ExternalSessionProvider)
-        monkeypatch.setattr(provider, "_discover_paths", lambda days: paths.copy())
+        monkeypatch.setattr(
+            provider, "_discover_paths", lambda days, **kw: paths.copy()
+        )
         monkeypatch.setattr(provider, "_mtime", lambda p: 0)
 
         def read(path):
@@ -1027,7 +1029,9 @@ def test_catalog_item_after_2000_unreadable_paths_is_reachable(mode, monkeypatch
     else:
         provider = CLIExternalSessionProvider()
         monkeypatch.setattr(
-            provider, "_discover_paths", lambda days: [{"path": str(p)} for p in paths]
+            provider,
+            "_discover_paths",
+            lambda days, **kw: [{"path": str(p)} for p in paths],
         )
         monkeypatch.setattr(provider, "_cli_mtime", lambda p: 0)
         monkeypatch.setattr(
@@ -1066,7 +1070,7 @@ def test_scan_reports_exhausted_path_budget(mode, monkeypatch):
         monkeypatch.setattr(
             provider,
             "_discover_paths",
-            lambda days: [Path(f"/synthetic/{i}") for i in range(3001)],
+            lambda days, **kw: [Path(f"/synthetic/{i}") for i in range(3001)],
         )
         monkeypatch.setattr(provider, "_mtime", lambda p: 0)
         provider._read_transcript = lambda p: SimpleNamespace(
@@ -1077,7 +1081,7 @@ def test_scan_reports_exhausted_path_budget(mode, monkeypatch):
         monkeypatch.setattr(
             provider,
             "_discover_paths",
-            lambda days: [{"path": f"/synthetic/{i}"} for i in range(3001)],
+            lambda days, **kw: [{"path": f"/synthetic/{i}"} for i in range(3001)],
         )
         monkeypatch.setattr(provider, "_cli_mtime", lambda p: 0)
         monkeypatch.setattr(provider, "_read_transcript_cli", transcript)
@@ -1110,7 +1114,9 @@ def test_provider_selects_newest_instant_before_item_cap(mode, monkeypatch):
     provider: ExternalSessionProvider | CLIExternalSessionProvider
     if mode == "python":
         provider = ExternalSessionProvider.__new__(ExternalSessionProvider)
-        monkeypatch.setattr(provider, "_discover_paths", lambda days: paths.copy())
+        monkeypatch.setattr(
+            provider, "_discover_paths", lambda days, **kw: paths.copy()
+        )
         monkeypatch.setattr(provider, "_mtime", lambda p: 0)
         provider._read_transcript = lambda p: SimpleNamespace(
             to_dict=lambda: transcript(p)
@@ -1118,7 +1124,9 @@ def test_provider_selects_newest_instant_before_item_cap(mode, monkeypatch):
     else:
         provider = CLIExternalSessionProvider()
         monkeypatch.setattr(
-            provider, "_discover_paths", lambda days: [{"path": str(p)} for p in paths]
+            provider,
+            "_discover_paths",
+            lambda days, **kw: [{"path": str(p)} for p in paths],
         )
         monkeypatch.setattr(provider, "_cli_mtime", lambda p: 0)
         monkeypatch.setattr(provider, "_read_transcript_cli", transcript)

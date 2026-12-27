@@ -6,37 +6,35 @@ import importlib
 import importlib.metadata as _ilm
 import logging
 import os
-import select
 import shlex
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
-import time
-import traceback
 from datetime import datetime, timezone
 from difflib import get_close_matches
-from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 import click
 from click.core import ParameterSource
 
-import gptme
-
 from ..constants import MULTIPROMPT_SEPARATOR
-from ..dirs import get_logs_dir
+from ..dirs import create_logs_dir, get_logs_dir
 from ..util.multiprompt import group_prompt_args as _group_prompt_args
 from ..util.multiprompt import parse_args_keeping_dash_text
+from ..util.stdio import reserve_json_stdout
 from .completion import complete_model, complete_prompt, complete_tools
+from .conversation_picker import pick_log
 from .fatal_error import EXIT_AUTH_ERROR as EXIT_AUTH_ERROR
 from .fatal_error import EXIT_MODEL_UNAVAIL as EXIT_MODEL_UNAVAIL
 from .fatal_error import EXIT_RATE_LIMIT as EXIT_RATE_LIMIT
 from .fatal_error import (
+    ReportLogsDirError,
     _classify_fatal_error,
     _format_fatal_error,
+    _log_fatal_error,
     _write_terminal_error_to_log,
 )
 from .fatal_error import (
@@ -44,6 +42,7 @@ from .fatal_error import (
 )
 from .named_resume import ensure_new_conversation, warn_named_resume
 from .persist_option import persist_option
+from .piped_input import read_stdin
 
 # NOTE: keep module-level imports of the wider gptme package out of this file.
 # Importing gptme.cli.main should stay cheap: `gptme --help`, `--version`, and
@@ -58,9 +57,7 @@ if TYPE_CHECKING:
 
     from click.shell_completion import CompletionItem
 
-    from ..logmanager import ConversationMeta
     from ..profiles import Profile
-    from ..prompts import ContextMode
     from ..tools import ToolFormat
 
 logger = logging.getLogger(__name__)
@@ -106,14 +103,13 @@ def _discover_gptme_plugins() -> list[str]:
     return sorted(plugins)
 
 
-class _DynamicHelpCommand(click.Command):
+class _DynamicHelpCommand(ReportLogsDirError):
     """click.Command subclass that renders the dynamic parts of --help lazily.
 
     Computing the command list, tool availability, and recommended models
-    imports most of gptme, so it happens here — at --help render time — rather
-    than at module import time. Placeholders like ``{commands_help}`` in the
-    command/option help strings are substituted on first render. Also appends
-    discovered gptme-* plugin subcommands.
+    imports most of gptme, so it happens at --help render time, not at import
+    time: placeholders like ``{commands_help}`` in the help strings are
+    substituted on first render. Also appends gptme-* plugin subcommands.
     """
 
     _help_expanded = False
@@ -312,13 +308,6 @@ def _validate_model_param(
 
 
 script_path = Path(os.path.realpath(__file__))
-_STDIN_PIPE_GRACE_PERIOD = 1.0
-
-# Sub-timeout used by the inner read loop in `_read_stdin` to disambiguate
-# "data ready" from "pipe fd is readable but write end is open and idle".
-# Tuned to 100ms — generous enough to bridge small producer gaps without
-# being so long that an idle pipe stalls the prompt for a noticeable beat.
-_STDIN_PIPE_INTER_CHUNK_TIMEOUT = 0.1
 
 
 class CommaSeparatedChoice(click.ParamType):
@@ -651,11 +640,11 @@ PROMPTS can be chained with the '{MULTIPROMPT_SEPARATOR}' separator.
 \b
 Examples:
   gptme "hello"                              Start a conversation
-  gptme "fix TODOs" main.py                  Include file or URL in context
-  gptme "review" github.com/org/repo/pull/1  Include a GitHub PR in context
+  gptme "fix TODOs" @main.py                 Include a file in context
+  gptme "review" https://github.com/org/repo/pull/1  Include a URL or GitHub PR
   gptme --tools none "what is 2+2"           No tools, just chat
   gptme -t read-only "summarize this repo"   Read files only; no writes or execution
-  gptme -t patch,save "fix typo" main.py     Only specific tools (comma-separated)
+  gptme -t patch,save "fix typo" @main.py    Only specific tools (comma-separated)
   gptme -t +subagent "plan a refactor"       Default tools + subagent
   gptme -t=-browser "summarize code"         Default tools minus browser
   gptme --context files "do task"             Skip context_cmd, keep project files
@@ -687,7 +676,7 @@ Utilities:
   gptme chats rename      Rename a conversation
   gptme models list       List available models
   gptme snapshot list     List workspace snapshots outside a session
-  gptme context index     Index project files for RAG
+  gptme context index DIR Index project files for RAG
   gptme llm generate      Direct LLM generation without chat
 
 Run 'gptme-util --help' for all utility commands."""
@@ -939,7 +928,7 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
     "--context-budget",
     type=float,
     default=None,
-    help="Compaction threshold as a window fraction (0<x≤1) or absolute tokens (>1).",
+    help="Compaction threshold as a window fraction (0<x<=1) or absolute tokens (>1).",
 )
 @click.option(
     "--context",
@@ -974,7 +963,7 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
     "allow_hosts",
     default=None,
     envvar="GPTME_ALLOW_HOSTS",
-    help="Comma-separated hostnames the agent may access via web tools (e.g. 'github.com,*.googleapis.com'). Default: unrestricted. Wildcard subdomains supported.",
+    help="Comma-separated hostnames the agent may access via web tools (e.g. 'github.com,*.googleapis.com'). Default: unrestricted. An empty value blocks every host. Wildcard subdomains supported.",
 )
 @persist_option
 def main(
@@ -1175,6 +1164,9 @@ def main(
                 "Change to an existing directory and retry."
             ) from e
 
+    if output_format == "json" and not show_version:
+        click.get_current_context().with_resource(reserve_json_stdout(_owns_process_gc))
+
     if profile and not show_version:
         import cProfile
         import pstats
@@ -1229,10 +1221,15 @@ def main(
     # Everything below is an actual chat session: import the heavy parts of
     # gptme now, after the cheap early-exit paths (--help/--version/dispatch).
     from ..chat import chat
+    from ..commands.resume_prompt import (
+        ResumePromptArgs,
+        context_selection,
+        stamp_prompt_args,
+    )
     from ..config import ensure_workspace_dir, get_config, setup_config_from_cli
     from ..init import init_logging
     from ..llm import get_provider_from_model, is_custom_provider
-    from ..llm.models import PROVIDERS, get_model
+    from ..llm.models import get_model
     from ..logmanager.manager import UnreadableConversationError
     from ..message import Message
     from ..profiles import get_profile
@@ -1274,7 +1271,7 @@ def main(
     piped_input = None
     if not sys.stdin.isatty():
         # fetch prompt from stdin
-        piped_input = _read_stdin()
+        piped_input = read_stdin()
         if piped_input:
             was_piped = True
 
@@ -1291,11 +1288,7 @@ def main(
                 interactive = False
                 no_confirm = True
                 auto_switched_noninteractive = True
-                # Reconfigure logging to stderr: the handler was set up before
-                # the auto-switch (when interactive was True, stderr=False), so
-                # it still points at stdout.  Re-init with stderr=True so that
-                # subsequent logger.info calls (e.g. from init_telemetry) don't
-                # contaminate JSON stdout.
+                # The handler set up before the auto-switch still points at stdout.
                 init_logging(verbose, stderr=True)
 
     if stop_on_answer and interactive:
@@ -1340,7 +1333,11 @@ def main(
 
     # Split only when `-` is its own CLI argument. Splitting joined text on
     # "\n\n-" also matches Markdown list items and silently truncates turns.
-    prompts = _group_prompt_args(prompts)
+    raw_prompt_args = tuple(prompts)
+    early_prompt_workspace = (
+        Path(workspace) if workspace and workspace != "@log" else None
+    )
+    prompts = _group_prompt_args(prompts, early_prompt_workspace)
     # File paths in multiprompts are expanded at runtime by include_paths() in
     # _run_chat_loop (gptme/chat.py:194), not at parse time. Each prompt from the
     # queue goes through include_paths when popped, ensuring fresh content.
@@ -1400,17 +1397,8 @@ def main(
             except ValueError as e:
                 raise click.UsageError(str(e)) from e
 
-            stats_context_mode: ContextMode | None = (
-                "selective" if (context_include or no_workspace) else None
-            )
-            stats_context_include: list[str] | None = (
-                []
-                if no_workspace
-                else (
-                    [item for val in context_include for item in val.split(",")]
-                    if context_include
-                    else None
-                )
+            stats_context_mode, stats_context_include = context_selection(
+                context_include, no_workspace
             )
             stats = get_prompt_stats(
                 tools=tools,
@@ -1476,10 +1464,19 @@ def main(
         and sys.stdin.isatty()
     ):
         logdir = pick_log()
+        # the menu lists only conversations that have a file, even an empty one
+        logdir_preexisting = (logdir / "conversation.jsonl").exists()
     else:
         logdir_preexisting = ensure_new_conversation(get_logs_dir() / name, new=new)
         logdir = get_logdir(name)
         prompt_msgs = inject_stdin(prompt_msgs, piped_input)
+
+    if name == "random":
+        # Whatever ends a new conversation before anything is saved, such as
+        # Ctrl-C during startup or setup, leaves no directory behind.
+        ctx.call_on_close(
+            lambda: _cleanup_aborted_new_logdir(logdir, preexisting=logdir_preexisting)
+        )
 
     show_resume_hint_on_exit = False
 
@@ -1513,14 +1510,13 @@ def main(
     # is startup-benchmarked.
     from ..tools._url_safety import parse_allow_hosts
 
-    # Parse allow_hosts: comma-separated string → list[str] or None.
-    # Empty string is a deliberate empty allowlist (block all hosts), not
-    # "unrestricted" -- parse_allow_hosts preserves that distinction.
-    # Invalid entries (e.g. a bare '*') surface as a click usage error,
-    # not a traceback.
+    # "" is a deliberate empty allowlist (block all), None is unrestricted. click
+    # reports an empty GPTME_ALLOW_HOSTS as unset, so recover that case here.
+    if allow_hosts is None and os.environ.get("GPTME_ALLOW_HOSTS") == "":
+        allow_hosts = ""
     try:
         allow_hosts_list = parse_allow_hosts(allow_hosts)
-    except ValueError as e:
+    except ValueError as e:  # e.g. a bare '*': a usage error, not a traceback
         raise click.UsageError(str(e)) from e
 
     # Setup complete configuration from CLI arguments and workspace
@@ -1546,6 +1542,19 @@ def main(
     except ValueError as e:
         raise click.UsageError(str(e)) from e
     assert config.chat and config.chat.tool_format
+    # The workspace attachments resolve against is only known now: a resumed
+    # conversation brings its saved one. Group again so a name with spaces is
+    # looked up there, not in the current folder.
+    if config.chat.workspace != (early_prompt_workspace or Path.cwd()):
+        regrouped = _group_prompt_args(raw_prompt_args, config.chat.workspace)
+        if regrouped != prompts:
+            prompts = regrouped
+            prompt_msgs = inject_stdin(
+                [Message("user", p) for p in prompts], piped_input
+            )
+    # Only an explicit --system may override the conversation's own saved system
+    # prompt on a resume; the defaults resolved below must not.
+    explicit_system = prompt_system
     # Resolve effective system prompt type: CLI flag > gptme.toml [prompt] system > "full"
     if prompt_system is None:
         prompt_system = (config.project.system if config.project else None) or "full"
@@ -1621,13 +1630,12 @@ def main(
         try:
             if "/" in config.chat.model:
                 get_provider_from_model(config.chat.model)
-            elif (
-                (not is_existing_conversation or model_from_cli)
-                and config.chat.model not in PROVIDERS
-                and not is_custom_provider(config.chat.model)
-            ):
+            elif not is_existing_conversation or model_from_cli:
+                # Raises for a provider that has no default model
                 resolved = get_model(config.chat.model)
-                if resolved.provider == "unknown":
+                if resolved.provider == "unknown" and not is_custom_provider(
+                    config.chat.model
+                ):
                     raise ValueError(
                         f"Unknown model {config.chat.model!r}. Use 'provider/model' "
                         "with a known provider "
@@ -1655,6 +1663,11 @@ def main(
                 "the persisted system prompt is kept unchanged"
             )
         initial_msgs = []
+        # With -m, chat() appends a replacement prompt for the new model and tool
+        # format, from this run's prompt choices or else the recorded ones.
+        config._cli_resume_prompt = ResumePromptArgs(
+            explicit_system, *context_selection(context_include, no_workspace)
+        )
         # Re-apply the profile's system prompt on resume: the persisted log has no
         # profile message when first created without a profile (or with an older
         # version), so the profile must still take effect for existing conversations.
@@ -1673,18 +1686,8 @@ def main(
                 )
             ]
     else:
-        # Infer context mode: --context-include / --no-workspace both imply selective mode
-        effective_context_mode: ContextMode | None = (
-            "selective" if (context_include or no_workspace) else None
-        )
-        effective_context_include: list[str] | None = (
-            []
-            if no_workspace
-            else (
-                [item for val in context_include for item in val.split(",")]
-                if context_include
-                else None
-            )
+        effective_context_mode, effective_context_include = context_selection(
+            context_include, no_workspace
         )
 
         # get initial system prompt
@@ -1703,6 +1706,12 @@ def main(
         )
         if no_workspace:
             initial_msgs = mark_no_workspace(initial_msgs)
+        initial_msgs = stamp_prompt_args(
+            initial_msgs,
+            ResumePromptArgs(
+                explicit_system, effective_context_mode, effective_context_include
+            ),
+        )
 
     # register a handler for Ctrl-C
     set_interruptible()  # prepare, user should be able to Ctrl+C until user prompt ready
@@ -1720,7 +1729,7 @@ def main(
     _freeze_startup_heap(interactive=config.chat.interactive)
 
     try:
-        chat(
+        interrupted = chat(
             prompt_msgs,
             initial_msgs,
             logdir,
@@ -1740,6 +1749,8 @@ def main(
             stop_on_answer=stop_on_answer,
         )
         show_resume_hint_on_exit = True
+        if interrupted:
+            sys.exit(130)  # 128 + SIGINT, like a shell; the resume hint still prints
     except click.ClickException:
         raise  # let Click handle proper exit code (2 for UsageError)
     except UnreadableConversationError as e:
@@ -1747,29 +1758,14 @@ def main(
         # That row would make it appear resumable on the next attempt.
         raise click.ClickException(str(e)) from e
     except (RuntimeError, Exception) as e:
-        logger.error("Fatal error occurred")
-        if verbose:
-            logger.exception(e)
-        else:
-            logger.error(_format_fatal_error(e))
-            # Print last call site in gptme code for context
-            tb = traceback.extract_tb(sys.exc_info()[2])
-
-            # Get actual gptme package directory
-
-            gptme_dir = Path(gptme.__file__).parent.resolve()
-
-            # Filter for frames actually in gptme source code
-            gptme_frames = [
-                frame for frame in tb if Path(frame.filename).is_relative_to(gptme_dir)
-            ]
-
-            if gptme_frames:
-                last_frame = gptme_frames[-1]
-                logger.error(
-                    f"  at {last_frame.filename}:{last_frame.lineno} in {last_frame.name}"
-                )
+        _log_fatal_error(e, verbose=verbose)
         lock_error = _is_conversation_lock_error(e)
+        from ..init import NoProviderError
+
+        # A missing provider stops a new conversation before the prompt is
+        # saved. Unless the caller named it, leave nothing behind.
+        if isinstance(e, NoProviderError) and name == "random":
+            _cleanup_aborted_new_logdir(logdir, preexisting=logdir_preexisting)
         if not config.chat.interactive:
             error_class, exit_code = _classify_fatal_error(e)
             if not lock_error:
@@ -1782,7 +1778,11 @@ def main(
         # cause is fixed (printed at exit if the log is nonempty).
         # A live lock is the exception: resume is the same failing command
         # (gptme#2607).
-        if not lock_error:
+        # So is a missing provider in a new conversation: it stops before the
+        # prompt is saved, so there is nothing to resume.
+        if not lock_error and (
+            logdir_preexisting or not isinstance(e, NoProviderError)
+        ):
             show_resume_hint_on_exit = True
         sys.exit(exit_code)
     finally:
@@ -1798,64 +1798,6 @@ def main(
                 pass
 
 
-def pick_log(limit=20) -> Path:  # pragma: no cover
-    # let user select between starting a new conversation and loading a previous one
-    # using the library
-    from ..logmanager import get_user_conversations
-    from ..util import epoch_to_age
-
-    try:
-        pick = importlib.import_module("pick").pick
-    except (ImportError, AttributeError):
-        pick = None
-
-    title = "New conversation or load previous? "
-    NEW_CONV = "New conversation"
-    LOAD_MORE = "Load more"
-    gen_convs = get_user_conversations()
-    convs: list[ConversationMeta] = []
-
-    # load conversations
-    convs.extend(islice(gen_convs, limit))
-
-    try:
-        terminal_width = os.get_terminal_size().columns
-    except OSError:
-        terminal_width = 80  # Default fallback for Windows/non-TTY
-
-    prev_convs: list[str] = []
-    for conv in convs:
-        name = conv.name
-        metadata = f"{epoch_to_age(conv.modified)}  {conv.messages:4d} msgs"
-        spacing = terminal_width - len(name) - len(metadata) - 6
-        prev_convs.append(" ".join([name, spacing * " ", metadata]))
-
-    options = (
-        [
-            NEW_CONV,
-        ]
-        + prev_convs
-        + [LOAD_MORE]
-    )
-
-    index: int
-    if pick is None:
-        # Fallback when pick library is unavailable (e.g. Windows)
-        from ..util import console
-
-        console.print(f"[bold]{title}[/bold]")
-        for i, option in enumerate(options):
-            console.print(f"  {i}: {option}")
-        index = int(input("Select option number: "))
-    else:
-        _, index = pick(options, title)
-    if index == 0:
-        return get_logdir("random")
-    if index == len(options) - 1:
-        return pick_log(limit + 100)
-    return get_logdir(convs[index - 1].id)
-
-
 def get_logdir(logdir: Path | str | Literal["random"]) -> Path:
     from ..logmanager import conversation_name_error
     from ..util.auto_naming import generate_conversation_id
@@ -1869,7 +1811,7 @@ def get_logdir(logdir: Path | str | Literal["random"]) -> Path:
             raise ValueError(error)
         logdir = logs_dir / logdir
 
-    logdir.mkdir(parents=True, exist_ok=True)
+    create_logs_dir(logdir)
     return logdir
 
 
@@ -1952,48 +1894,3 @@ def _cleanup_aborted_new_logdir(logdir: Path, *, preexisting: bool) -> None:
         shutil.rmtree(logdir)
     except OSError:
         pass
-
-
-def _read_stdin() -> str:
-    # In automation, stdin is often an open pipe with no bytes pending yet.
-    # Wait briefly for readability so we don't block forever on read-until-EOF,
-    # while still giving moderately slow pipeline producers time to write.
-    try:
-        readable, _, _ = select.select(
-            [sys.stdin.fileno()], [], [], _STDIN_PIPE_GRACE_PERIOD
-        )
-    except (AttributeError, OSError, ValueError):
-        readable = [True]
-
-    if not readable:
-        return ""
-
-    # stdin is readable (data available or pipe open but idle).
-    # Use os.read + select with sub-timeouts rather than sys.stdin.read() which
-    # blocks until EOF on a pipe — "readable" from select on a pipe fd can
-    # fire even when the write end is open but idle (e.g. under uv run).
-    try:
-        fd = sys.stdin.fileno()
-    except (OSError, ValueError, AttributeError):
-        # No real fd (e.g. StringIO in tests or piped stdin where fileno fails).
-        # Use blocking read — safe because non-pipe fds return immediately.
-        return sys.stdin.read()
-
-    all_data = ""
-    deadline = time.monotonic() + _STDIN_PIPE_GRACE_PERIOD
-
-    try:
-        while time.monotonic() < deadline:
-            r, _, _ = select.select([fd], [], [], _STDIN_PIPE_INTER_CHUNK_TIMEOUT)
-            if not r:
-                # No data arrived within the sub-timeout — pipe is open but idle.
-                # Don't block on read; return what we have.
-                break
-            chunk = os.read(fd, 4096)
-            if not chunk:
-                break  # EOF
-            all_data += chunk.decode("utf-8", errors="replace")
-    except (OSError, ValueError):
-        pass
-
-    return all_data

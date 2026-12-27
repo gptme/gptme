@@ -59,7 +59,7 @@ export function SpeechInputButton({ onTranscript, onInterimTranscript, disabled 
           onClick={handleClick}
           disabled={disabled || isTranscribing}
           className={[
-            'relative h-7 w-7 shrink-0 rounded-full transition-colors',
+            'relative h-7 w-7 shrink-0 rounded-full transition-colors coarse:h-11 coarse:w-10',
             isError
               ? 'text-destructive'
               : isListening || isTranscribing

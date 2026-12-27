@@ -14,6 +14,7 @@ const mockConnect = jest.fn();
 const mockRetryConnection = jest.fn();
 const mockRestartAutoConnect = jest.fn();
 const mockCreateConversation = jest.fn();
+const mockCreateVoiceConversation = jest.fn();
 const mockWaitForConversationCreation = jest.fn();
 const mockSendFailure = jest.fn();
 const mockFilesUploaded = jest.fn();
@@ -23,8 +24,8 @@ const mockIsTauriEnvironment = jest.fn(() => false);
 const mockInvokeTauri = jest.fn();
 const mockUseTauriServerStatus = jest.fn(() => ({
   isLoading: false,
-  managesLocalServer: false,
-  serverStatus: null,
+  managesLocalServer: false as boolean | null,
+  serverStatus: null as { port: number } | null,
 }));
 const isConnected$ = observable(true);
 const isAutoConnecting$ = observable(false);
@@ -40,6 +41,7 @@ const lastConnectionResult$ = observable<null | {
   url: string;
   reason: 'network' | 'http_error' | 'parse_error' | 'timeout' | 'cors';
   message: string;
+  blocker?: 'insecure_content' | 'cross_origin';
 }>(null);
 let mockBaseUrl = 'http://localhost:5700';
 // Controls whether isLikelyChromeCorsPna() classifies the last probe URL as PNA.
@@ -82,6 +84,7 @@ jest.mock('@/contexts/ApiContext', () => {
     useApi: () => ({
       api: {
         createConversationWithPlaceholder: mockCreateConversation,
+        createConversation: mockCreateVoiceConversation,
         waitForConversationCreation: mockWaitForConversationCreation,
         authHeader: null,
         lastConnectionResult$,
@@ -139,8 +142,18 @@ jest.mock('@/stores/servers', () => {
 });
 
 jest.mock('../ChatInput', () => ({
-  ChatInput: ({ onSend }: { onSend: (message: string, options: unknown) => Promise<void> }) => (
+  ChatInput: ({
+    onSend,
+    onStartVoice,
+  }: {
+    onSend: (message: string, options: unknown) => Promise<void>;
+    onStartVoice: (options: unknown) => Promise<string>;
+  }) => (
     <div data-testid="chat-input">
+      <button onClick={() => void onStartVoice({ workspace: '.' })}>Voice in a new folder</button>
+      <button onClick={() => void onStartVoice({ workspace: '/home/me/proj' })}>
+        Voice in the project
+      </button>
       <button onClick={() => void onSend('text draft', {}).catch(mockSendFailure)}>
         Send text fixture
       </button>
@@ -286,6 +299,22 @@ describe('WelcomeView', () => {
     expect(mockInvalidateQueries).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['Voice in a new folder', undefined],
+    ['Voice in the project', '/home/me/proj'],
+  ])('starts a voice chat in the folder the composer names: %s', async (button, workspace) => {
+    mockCreateVoiceConversation.mockReset().mockResolvedValue({});
+    render(
+      <SettingsProvider>
+        <WelcomeView />
+      </SettingsProvider>
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: button }));
+    });
+    expect(mockCreateVoiceConversation.mock.calls[0][2].chat.workspace).toBe(workspace);
+  });
+
   it('propagates attachment failure without navigating and forwards the upload handoff', async () => {
     const failure = new Error('Upload rejected');
     mockCreateConversation.mockRejectedValueOnce(failure).mockResolvedValueOnce('upload-success');
@@ -409,7 +438,7 @@ describe('WelcomeView', () => {
       screen.getByText(/Start a local gptme server or point the app at another server/i)
     ).toBeInTheDocument();
     // Brand-new users need the install step before the server command (#2479)
-    expect(screen.getByText("pipx install 'gptme[server]'")).toBeInTheDocument();
+    expect(screen.getByText("pipx install --force 'gptme[server]'")).toBeInTheDocument();
     expect(
       screen.getByText(/New to gptme\? Install it, then start a server:/i)
     ).toBeInTheDocument();
@@ -457,7 +486,7 @@ describe('WelcomeView', () => {
     expect(screen.getByRole('button', { name: /get started/i })).toBeInTheDocument();
     expect(screen.getByText(/The setup guide walks you through/i)).toBeInTheDocument();
     // Returning-user clutter is hidden for first-timers
-    expect(screen.queryByText("pipx install 'gptme[server]'")).not.toBeInTheDocument();
+    expect(screen.queryByText("pipx install --force 'gptme[server]'")).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /copy start command/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /server settings/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /use gptme\.ai/i })).not.toBeInTheDocument();
@@ -601,6 +630,75 @@ describe('WelcomeView', () => {
     expect(screen.getByRole('button', { name: /get started/i })).toBeInTheDocument();
   });
 
+  it('does not ask remote-only Tauri (mobile) users to start a local server', () => {
+    mockIsTauriEnvironment.mockReturnValue(true);
+    mockUseTauriServerStatus.mockReturnValue({
+      isLoading: false,
+      managesLocalServer: false,
+      serverStatus: null,
+    });
+    isConnected$.set(false);
+
+    render(
+      <SettingsProvider>
+        <WelcomeView />
+      </SettingsProvider>
+    );
+
+    expect(screen.getByText(/cannot run a gptme server itself/i)).toHaveTextContent(
+      'Use "Get started"'
+    );
+    expect(screen.getByRole('button', { name: 'Get started' })).toBeInTheDocument();
+    expect(screen.queryByText(/start a local gptme server/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/installing a local server/i)).not.toBeInTheDocument();
+  });
+
+  it('shows the mobile app no command to run when the local address is refused as CORS', () => {
+    mockIsTauriEnvironment.mockReturnValue(true);
+    mockUseTauriServerStatus.mockReturnValue({
+      isLoading: false,
+      managesLocalServer: false,
+      serverStatus: null,
+    });
+    isConnected$.set(false);
+    lastConnectionResult$.set({
+      ok: false,
+      url: 'http://127.0.0.1:5700/api/v2',
+      reason: 'cors',
+      message: 'CORS error',
+    });
+
+    render(
+      <SettingsProvider>
+        <WelcomeView />
+      </SettingsProvider>
+    );
+
+    expect(screen.getByText('No gptme server connected')).toBeInTheDocument();
+    expect(screen.getByText(/cannot run a gptme server itself/i)).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain('--cors-origin');
+  });
+
+  it('gives no server advice in the app until it knows whether it runs a server', () => {
+    mockIsTauriEnvironment.mockReturnValue(true);
+    mockUseTauriServerStatus.mockReturnValue({
+      isLoading: true,
+      managesLocalServer: null,
+      serverStatus: null,
+    });
+    isConnected$.set(false);
+
+    render(
+      <SettingsProvider>
+        <WelcomeView />
+      </SettingsProvider>
+    );
+
+    expect(screen.queryByText(/No gptme server connected/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/start a local gptme server/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/installing a local server/i)).not.toBeInTheDocument();
+  });
+
   it('shows docs link (but not install step) when a non-default server is disconnected', () => {
     mockBaseUrl = 'http://my-server.example.com:5700';
     isConnected$.set(false);
@@ -615,7 +713,7 @@ describe('WelcomeView', () => {
     expect(screen.getByText(/Cannot reach/i)).toBeInTheDocument();
     expect(screen.getByText(/Check the server URL and auth token/i)).toBeInTheDocument();
     // Install step is only for new users on the default local server
-    expect(screen.queryByText("pipx install 'gptme[server]'")).not.toBeInTheDocument();
+    expect(screen.queryByText("pipx install --force 'gptme[server]'")).not.toBeInTheDocument();
     expect(screen.queryByText(/New to gptme\?/i)).not.toBeInTheDocument();
     // Cloud CTA is local-server-only; a custom server user already chose their path
     expect(screen.queryByRole('button', { name: /use gptme\.ai/i })).not.toBeInTheDocument();
@@ -913,6 +1011,30 @@ describe('WelcomeView', () => {
     expect(screen.getByText(/gptme-server --cors-origin/i)).toBeInTheDocument();
   });
 
+  it('says a proxy may answer for a stopped server when something refused cross-origin', () => {
+    mockBaseUrl = 'https://gptme.example.com';
+    isConnected$.set(false);
+    lastConnectionResult$.set({
+      ok: false,
+      url: 'https://gptme.example.com/api/v2',
+      reason: 'cors',
+      blocker: 'cross_origin',
+      message:
+        'Something answers at https://gptme.example.com; if it is a proxy, check gptme-server.',
+    });
+
+    render(
+      <SettingsProvider>
+        <WelcomeView />
+      </SettingsProvider>
+    );
+
+    expect(screen.getByText(/if it is a proxy, check gptme-server/i)).toBeInTheDocument();
+    expect(screen.queryByText(/rejected cross-origin requests/i)).not.toBeInTheDocument();
+    // The command stays: it is the fix when gptme-server itself answered.
+    expect(screen.getByText(/gptme-server --cors-origin/i)).toBeInTheDocument();
+  });
+
   it('shows PNA guidance when Chrome Local Network Access blocks the connection', () => {
     mockIsLikelyChromeCorsPna.mockReturnValue(true);
     isConnected$.set(false);
@@ -1034,6 +1156,7 @@ describe('WelcomeView', () => {
 
   describe('Tauri desktop app', () => {
     beforeEach(() => {
+      mockInvokeTauri.mockResolvedValue({ running: false });
       mockIsTauriEnvironment.mockReturnValue(true);
       mockUseTauriServerStatus.mockReturnValue({
         isLoading: false,
@@ -1059,9 +1182,120 @@ describe('WelcomeView', () => {
       expect(screen.getByText(/The built-in server failed to start/i)).toBeInTheDocument();
       // CLI-oriented messages must not appear for desktop users
       expect(screen.queryByText(/The gptme server is not running/i)).not.toBeInTheDocument();
-      expect(screen.queryByText("pipx install 'gptme[server]'")).not.toBeInTheDocument();
+      expect(screen.queryByText("pipx install --force 'gptme[server]'")).not.toBeInTheDocument();
       expect(screen.queryByText(/gptme-server --cors-origin/i)).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /copy start command/i })).not.toBeInTheDocument();
+    });
+
+    it('says the server is starting while its process runs and auto-connect retries', async () => {
+      isAutoConnecting$.set(true);
+      mockInvokeTauri.mockResolvedValue({ running: true });
+
+      render(
+        <SettingsProvider>
+          <WelcomeView />
+        </SettingsProvider>
+      );
+
+      await waitFor(() => expect(mockInvokeTauri).toHaveBeenCalledWith('get_server_status'));
+      expect(screen.getByText(/The built-in server is starting/i)).toBeInTheDocument();
+      expect(screen.queryByText(/failed to start/i)).not.toBeInTheDocument();
+
+      // The process dies: the next failed probe must report it.
+      mockInvokeTauri.mockResolvedValue({ running: false });
+      act(() => {
+        lastConnectionResult$.set({
+          ok: false,
+          url: 'http://localhost:5700/api/v2',
+          reason: 'network',
+          message: 'Could not reach server (connection refused)',
+        });
+      });
+      expect(
+        await screen.findByText(/The built-in server failed to start/i, {}, { timeout: 3000 })
+      ).toBeInTheDocument();
+    });
+
+    it('reports a failure once auto-connect gives up on a running process', async () => {
+      isAutoConnecting$.set(true);
+      mockInvokeTauri.mockResolvedValue({ running: true });
+
+      render(
+        <SettingsProvider>
+          <WelcomeView />
+        </SettingsProvider>
+      );
+
+      expect(await screen.findByText(/The built-in server is starting/i)).toBeInTheDocument();
+      act(() => isAutoConnecting$.set(false));
+      expect(screen.getByText(/The built-in server failed to start/i)).toBeInTheDocument();
+    });
+
+    it('says the server is starting again after a restart of a dead process', async () => {
+      isAutoConnecting$.set(true);
+      mockInvokeTauri.mockResolvedValue({ running: false });
+
+      render(
+        <SettingsProvider>
+          <WelcomeView />
+        </SettingsProvider>
+      );
+
+      expect(await screen.findByText(/The built-in server failed to start/i)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /restart server/i }));
+      expect(await screen.findByText(/The built-in server is starting/i)).toBeInTheDocument();
+    });
+
+    it('ignores a status answer requested before a restart', async () => {
+      isAutoConnecting$.set(true);
+      let answerOldProcess: (status: { running: boolean }) => void = () => {};
+      let statusCalls = 0;
+      mockInvokeTauri.mockImplementation((cmd: string) => {
+        if (cmd !== 'get_server_status') return Promise.resolve(5700);
+        statusCalls += 1;
+        // Only the first request resolves, and only after the restart: the
+        // old process is dead, the new one is not registered yet.
+        return statusCalls === 1
+          ? new Promise((resolve) => {
+              answerOldProcess = resolve;
+            })
+          : new Promise(() => {});
+      });
+
+      render(
+        <SettingsProvider>
+          <WelcomeView />
+        </SettingsProvider>
+      );
+
+      await waitFor(() => expect(statusCalls).toBe(1));
+      fireEvent.click(screen.getByRole('button', { name: /restart server/i }));
+      await waitFor(() => expect(mockInvokeTauri).toHaveBeenCalledWith('start_server'));
+      await act(async () => {
+        answerOldProcess({ running: false });
+      });
+
+      expect(screen.getByText(/The built-in server is starting/i)).toBeInTheDocument();
+      expect(screen.queryByText(/The built-in server failed to start/i)).not.toBeInTheDocument();
+    });
+
+    it('recognizes the bundled server on a custom port', async () => {
+      mockBaseUrl = 'http://127.0.0.1:5999';
+      mockUseTauriServerStatus.mockReturnValue({
+        isLoading: false,
+        managesLocalServer: true,
+        serverStatus: { port: 5999 },
+      });
+      isAutoConnecting$.set(true);
+      mockInvokeTauri.mockResolvedValue({ running: true });
+
+      render(
+        <SettingsProvider>
+          <WelcomeView />
+        </SettingsProvider>
+      );
+
+      expect(await screen.findByText(/The built-in server is starting/i)).toBeInTheDocument();
     });
 
     it('shows "Restart server" button in Tauri that invokes start_server then retries', async () => {

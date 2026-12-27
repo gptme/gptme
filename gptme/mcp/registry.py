@@ -242,11 +242,14 @@ def remote_variables(remote: dict[str, Any]) -> dict[str, Any]:
 
 
 def select_package(packages: list[dict[str, Any]]) -> dict[str, Any]:
-    """The package a server's command is built from: the first stdio one."""
-    return next(
-        (p for p in packages if p.get("transport", {}).get("type") == "stdio"),
-        packages[0],
-    )
+    """The package a server's command is built from.
+
+    The first stdio one of a type gptme can run, so that a container image
+    listed before an npm package doesn't hide it; else the first stdio one.
+    """
+    stdio = [p for p in packages if p.get("transport", {}).get("type") == "stdio"]
+    runnable = [p for p in stdio if p.get("registryType") in ("npm", "pypi")]
+    return (runnable or stdio or packages)[0]
 
 
 def _remote_headers(
@@ -388,6 +391,21 @@ class MCPServerInfo:
         )
         if command != self.command:
             raise ValueError("registry command does not match its package runner")
+
+    def why_not_runnable(self) -> str:
+        """Why gptme has neither a command nor a URL to start this server with."""
+        packages = self.raw.get("packages")
+        if isinstance(packages, list) and packages:
+            package = select_package(packages)
+            if package.get("registryType") in ("npm", "pypi"):
+                try:
+                    package_command(package)
+                except ValueError as exc:
+                    return f"gptme cannot run its registry package: {exc}"
+        return (
+            "the registry lists no npm/pypi package or HTTP remote for it that "
+            "gptme can run"
+        )
 
     def remote_load_config(
         self, override: dict[str, Any]
@@ -541,7 +559,6 @@ class MCPRegistry:
                 install_command = ""
 
                 if packages:
-                    # Use the first stdio package if available
                     stdio_pkg = select_package(packages)
 
                     registry_type = stdio_pkg.get("registryType", "")
@@ -549,7 +566,9 @@ class MCPRegistry:
                     try:
                         command, args = package_command(stdio_pkg)
                     except ValueError as exc:
-                        logger.warning("Cannot run package for %s: %s", name, exc)
+                        # Not a warning: a search lists many servers nobody asked
+                        # about, and adding or loading this one says it can't run.
+                        logger.debug("Cannot run package for %s: %s", name, exc)
                     if command:
                         pinned_id = shlex.quote(args[0])
                         if registry_type == "npm":

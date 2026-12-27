@@ -34,7 +34,7 @@ const PLATFORMS: Array<{ name: Platform; note: string }> = [
   { name: "macOS", note: "Apple silicon" },
   { name: "Windows", note: "64-bit" },
   { name: "Linux", note: "x86-64" },
-  { name: "Android", note: "Connects to gptme.ai or your own gptme-server" },
+  { name: "Android", note: "Connects to gptme.ai or your own gptme-server over https" },
 ];
 
 interface Download {

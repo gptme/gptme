@@ -28,15 +28,19 @@ BELOW the model and ABOVE the OS that:
    lists names only. Existing secret-path rules still apply independently.
 
 **Modes** (set via ``GPTME_GUARDRAILS`` env var):
-  ``shadow``  — log what would be blocked, return ``None`` (allow, fall through).
-                This is the default — zero behavior change, fully observable.
+  ``shadow``  — warn about what ``enforce`` would block, return ``None`` (allow,
+                fall through).
+                This is the default and is fully observable. Exception: the
+                ``read`` tool is denied in shadow mode too (secret paths, and
+                a guardrail check that fails internally), because ``read`` has
+                no confirmation step to fall back on.
   ``enforce`` — return ``ConfirmationResult.skip(reason)`` to block execution.
   ``off``     — return ``None`` always (hook is a no-op; disable fully).
 
 **Priority** is 200 — higher than ``server_confirm`` (100) and ``cli_confirm``
 (0), so the guardrail fires before any interactive prompt in server/CLI mode
 and before ``auto_confirm`` in autonomous mode. In shadow mode the hook falls
-through, so existing behavior is fully preserved.
+through (except for ``read`` secret paths, see above).
 
 Example usage in a plugin or gptme.toml::
 
@@ -56,6 +60,7 @@ import logging
 import os
 import re
 from collections.abc import Generator
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -85,6 +90,12 @@ from ..guards.secret_path import (
 )
 from ..guards.secret_path import (
     _find_secret_path_in_cmd as _find_secret_path_in_cmd,
+)
+from ..guards.secret_path import (
+    _glob_may_name_secret as _glob_may_name_secret,
+)
+from ..guards.secret_path import (
+    _is_secret_basename as _is_secret_basename,
 )
 from ..guards.secret_path import (
     _is_secret_path as _is_secret_path,
@@ -178,9 +189,15 @@ def _read_secret_path_reason(
     from ..util.workspace import current_workspace
 
     for path_arg in path_candidates:
+        if not isinstance(path_arg, str):
+            # A tool-format call can carry a list or a number as ``path``.
+            # ``read`` rejects it with its own argument error before it opens
+            # anything, so there is no file for this check to protect.
+            continue
         # read expands ~, not shell variables or substitutions. Check its
         # literal spelling too: work$/../.ssh/config still reaches ~/.ssh.
-        literal = os.path.expanduser(path_arg)
+        # Path() first, as read does: it turns ./~/x into ~/x.
+        literal = os.path.expanduser(Path(path_arg))
         base: Path | None = None
         try:
             read_root, _ = _configured_read_root()
@@ -236,6 +253,8 @@ _FILE_PATH_TOOLS: tuple[str, ...] = (
     "patch",
     "morph",
     "hashline_edit",
+    # convert reads input_path and writes output_path (see _file_tool_paths).
+    "convert",
 )
 
 # ipython helper confirmation rewrites a ``rag_index(...)`` cell as tool="rag"
@@ -247,11 +266,14 @@ _RAG_INDEX_TOOLS: tuple[str, ...] = (
 
 
 def _file_tool_paths(tool_use: "ToolUse") -> list[str]:
-    """Every spelling of the target a save/append/patch/morph call may write."""
+    """Every spelling of the paths a save/append/patch/morph/convert call touches."""
     candidates: list[str] = []
     kwargs = getattr(tool_use, "kwargs", None) or {}
     if kwargs.get("path"):
         candidates.append(str(kwargs["path"]))
+    candidates.extend(
+        str(kwargs[key]) for key in ("input_path", "output_path") if kwargs.get(key)
+    )
     args = getattr(tool_use, "args", None)
     if args:
         fn = " ".join(args)
@@ -275,7 +297,8 @@ def _file_tool_secret_path_reason(tool_use: "ToolUse") -> str | None:
     from ..util.workspace import current_workspace
 
     for path_arg in _file_tool_paths(tool_use):
-        literal = os.path.expanduser(path_arg)
+        # Path() first, as these tools do: it turns ./~/x into ~/x.
+        literal = os.path.expanduser(Path(path_arg))
         base: Path | None = None
         try:
             base = current_workspace()
@@ -453,13 +476,17 @@ _IPYTHON_PYTHON_INTERPRETERS = re.compile(r"^pypy\d*$|^python[\d.]*$")
 _IPYTHON_SHELL_INTERPRETERS = frozenset(
     {"sh", "bash", "dash", "zsh", "ksh", "csh", "tcsh", "fish"}
 )
-# Calls whose first string argument is handed to a shell (or run as a command
-# line): ``os.system("cat ~/.netrc")``. The string is one token to the literal
-# rules, so ``~`` is not expanded and the path is never seen.
-_PYTHON_SHELL_CALLS = {
-    "os": frozenset({"system", "popen"}),
-    "subprocess": frozenset(
-        {
+# Calls that hand a literal command to a shell or run it as an argv:
+# ``os.system("cat ~/.netrc")``. The string is one token to the literal rules,
+# so ``~`` is not expanded and the path is never seen. Keyed by qualified name;
+# the value is ``(start, variadic)``: the command is the positional argument at
+# ``start``, or every positional argument from ``start`` on when ``variadic``
+# (``os.execl(path, arg0, arg1, ...)``).
+_PYTHON_SHELL_CALLS: dict[str, tuple[int, bool]] = {
+    **{f"os.{n}": (0, False) for n in ("system", "popen")},
+    **{
+        f"subprocess.{n}": (0, False)
+        for n in (
             "run",
             "call",
             "check_call",
@@ -467,15 +494,27 @@ _PYTHON_SHELL_CALLS = {
             "Popen",
             "getoutput",
             "getstatusoutput",
-        }
-    ),
+        )
+    },
+    "asyncio.create_subprocess_shell": (0, False),
+    "asyncio.create_subprocess_exec": (0, True),
+    "pty.spawn": (0, False),
+    **{f"os.exec{v}": (1, False) for v in ("v", "ve", "vp", "vpe")},
+    **{f"os.exec{v}": (1, True) for v in ("l", "le", "lp", "lpe")},
+    **{f"os.spawn{v}": (2, False) for v in ("v", "ve", "vp", "vpe")},
+    **{f"os.spawn{v}": (2, True) for v in ("l", "le", "lp", "lpe")},
+    "os.posix_spawn": (1, False),
+    "os.posix_spawnp": (1, False),
 }
+_PYTHON_SHELL_MODULES = frozenset(q.split(".")[0] for q in _PYTHON_SHELL_CALLS)
 # Keyword spellings of the command a ``_PYTHON_SHELL_CALLS`` runner executes.
-_PYTHON_SHELL_CALL_KEYWORDS = frozenset({"args", "command", "cmd"})
+_PYTHON_SHELL_CALL_KEYWORDS = frozenset({"args", "command", "cmd", "argv", "program"})
 # ``-n 1``, ``-s cumulative``, ``-T out.txt``: a flag and an optional plain value.
 _IPYTHON_MAGIC_OPTIONS = re.compile(
     r"^(?:\s*-\w+(?:\s+[^\s'\"()\[\]{}=-][^\s'\"()\[\]{}=]*(?=\s))?)+\s*"
 )
+# Bare flags only (``-n1 -r1``): the next token is code, not a value.
+_IPYTHON_MAGIC_FLAGS = re.compile(r"^(?:\s*-\w+)+\s*")
 _QUOTED = re.compile(r"""(['\"])(.+?)\1""")
 
 
@@ -527,22 +566,195 @@ def _magic_runner_args(call: ast.Call, func: ast.Attribute) -> list[str]:
     return texts
 
 
-def _python_shell_call_text(call: ast.Call) -> str | None:
-    """The shell text of ``os.system("...")``-style calls, if it is a literal."""
-    func = call.func
-    if not isinstance(func, ast.Attribute):
-        return None
-    module = func.value.id if isinstance(func.value, ast.Name) else None
-    # ``ip = get_ipython(); ip.system(...)``: IPython's shell runners on any
-    # reference to the shell, and the ``os``/``subprocess`` command runners.
+def _python_import_aliases(tree: ast.AST) -> dict[str, set[str]]:
+    """Every shell-runner module or function a cell may bind a name to, by import.
+
+    ``import subprocess as sp`` maps ``sp`` to ``{"subprocess"}``; ``from os import
+    system`` maps ``system`` to ``{"os.system"}``. A name keeps all its bindings,
+    and ``_call_qualnames`` also keeps the name itself, so a rebinding later in
+    the cell (``from os import path as subprocess``) adds a reading of an earlier
+    call instead of replacing it.
+    """
+    aliases: dict[str, set[str]] = {}
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in _IPYTHON_MAGIC_RUNNERS
+        ):
+            # ``%time from os import system``: a Python magic runs in the user
+            # namespace, so its imports bind names for the rest of the cell.
+            args = _magic_runner_args(node, node.func)
+            if len(args) in (2, 3) and args[0] in _IPYTHON_PYTHON_MAGICS:
+                # ``%%timeit -n1 from os import system``: setup line and body both.
+                for text in args[1:]:
+                    # Options may carry a value (``-n 1``) or not (``-n1``), and
+                    # the two cannot be told apart from the text: try both.
+                    for code in (
+                        _IPYTHON_MAGIC_OPTIONS.sub("", text),
+                        _IPYTHON_MAGIC_FLAGS.sub("", text),
+                    ):
+                        try:
+                            inner = _python_import_aliases(ast.parse(code))
+                        except SyntaxError:
+                            continue
+                        for name, targets in inner.items():
+                            aliases.setdefault(name, set()).update(targets)
+        elif isinstance(node, ast.Import):
+            for a in node.names:
+                if a.asname and a.name.split(".")[0] in _PYTHON_SHELL_MODULES:
+                    aliases.setdefault(a.asname, set()).add(a.name)
+        elif (
+            isinstance(node, ast.ImportFrom)
+            and node.module
+            and node.module.split(".")[0] in _PYTHON_SHELL_MODULES
+        ):
+            # ``from asyncio.subprocess import create_subprocess_shell`` is the
+            # package's runner under a submodule spelling.
+            package = node.module.split(".")[0]
+            for a in node.names:
+                if a.name == "*":
+                    # ``from os import *`` binds every runner of the module by name.
+                    for qual in _PYTHON_SHELL_CALLS:
+                        mod, _, fn = qual.rpartition(".")
+                        if mod == package:
+                            aliases.setdefault(fn, set()).add(qual)
+                else:
+                    aliases.setdefault(a.asname or a.name, set()).update(
+                        {f"{node.module}.{a.name}", f"{package}.{a.name}"}
+                    )
+    return aliases
+
+
+def _imported_modules(node: ast.expr) -> list[str]:
+    """Modules ``__import__("subprocess")`` / ``importlib.import_module(
+    "subprocess")`` may return.
+
+    ``__import__("os.path")`` returns the top-level ``os`` (unless ``fromlist``
+    is given), so a dotted name is read as both the full name and its package.
+    """
+    if not (isinstance(node, ast.Call) and node.args):
+        return []
+    func, arg = node.func, node.args[0]
     if not (
-        func.attr in _IPYTHON_SHELL_CALLS
-        or func.attr in _PYTHON_SHELL_CALLS.get(module or "", ())
+        (isinstance(func, ast.Name) and func.id == "__import__")
+        or (isinstance(func, ast.Attribute) and func.attr == "import_module")
     ):
+        return []
+    if not (isinstance(arg, ast.Constant) and isinstance(arg.value, str)):
+        return []
+    return sorted({arg.value, arg.value.split(".")[0]})
+
+
+def _dotted_name(node: ast.expr) -> str | None:
+    """``a.b.c`` for a chain of attribute accesses on a name, else ``None``."""
+    parts: list[str] = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
         return None
-    if call.args:
+    return ".".join([node.id, *reversed(parts)])
+
+
+def _call_qualnames(func: ast.expr, aliases: dict[str, set[str]]) -> list[str]:
+    """``module.function`` readings of a call target, through the cell's import
+    aliases. The unaliased name is always one of them, since an import later in
+    the cell does not change what an earlier call resolved to. A submodule
+    (``asyncio.subprocess.create_subprocess_exec``) is also read as its package's
+    runner, which is where the table keys it."""
+    if isinstance(func, ast.Name):
+        return sorted(aliases.get(func.id, ()))
+    if not isinstance(func, ast.Attribute):
+        return []
+    base = _dotted_name(func.value)
+    if base is not None:
+        root, _, rest = base.partition(".")
+        modules: set[str] = {base}
+        for target in aliases.get(root, ()):
+            modules.add(f"{target}.{rest}" if rest else target)
+    else:
+        modules = set(_imported_modules(func.value))
+    return sorted(
+        {f"{m}.{func.attr}" for m in modules}
+        | {f"{m.split('.')[0]}.{func.attr}" for m in modules}
+    )
+
+
+def _positional_args(call: ast.Call) -> list[ast.expr]:
+    """Positional arguments with literal ``*[...]`` / ``*(...)`` expanded."""
+    args: list[ast.expr] = []
+    for a in call.args:
+        if isinstance(a, ast.Starred) and isinstance(a.value, (ast.List, ast.Tuple)):
+            args.extend(a.value.elts)
+        else:
+            args.append(a)
+    return args
+
+
+def _python_shell_call_texts(
+    call: ast.Call, aliases: dict[str, set[str]] | None = None
+) -> list[str]:
+    """The literal commands of ``os.system("...")``-style calls, one per reading.
+
+    A callee that may resolve to several runners (a name imported twice) is
+    read under each spec. The commands stay separate: joined, one reading's
+    operands would change how the shell rules read another's.
+    """
+    func = call.func
+    # ``ip = get_ipython(); ip.system(...)``: IPython's shell runners on any
+    # reference to the shell.
+    if isinstance(func, ast.Attribute) and func.attr in _IPYTHON_SHELL_CALLS:
+        specs = [(0, False)]
+    else:
+        specs = sorted(
+            {
+                _PYTHON_SHELL_CALLS[q]
+                for q in _call_qualnames(func, aliases or {})
+                if q in _PYTHON_SHELL_CALLS
+            }
+        )
+    texts = [_call_text_for_spec(call, *spec) for spec in specs]
+    # ``os.execv(path, argv)``: the OS runs ``path``; ``argv[0]`` is only a
+    # display name. Read the call with ``path`` as the command as well.
+    texts += [_exec_path_text(call, *spec) for spec in specs if spec[0] > 0]
+    return [t for t in texts if t]
+
+
+def _exec_path_text(call: ast.Call, start: int, variadic: bool) -> str | None:
+    """The literal command of an ``exec``/``spawn``-style call read as
+    ``path argv[1:]``, where ``path`` is the argument before the argv at ``start``."""
+    args = _positional_args(call)
+    if any(isinstance(a, ast.Starred) for a in args[:start]) or len(args) < start:
+        return None  # the position is unknown; the argv reading already covers it
+    path = _literal_command(args[start - 1])
+    if path is None:
+        return None
+    rest: list[ast.expr] = []
+    if len(args) > start:
+        argv = args[start]
+        if variadic:
+            rest = args[start + 1 :]
+        elif isinstance(argv, (ast.List, ast.Tuple)):
+            rest = list(argv.elts[1:])
+    parts = [path, *(t for t in (_literal_command(a) for a in rest) if t)]
+    return " ".join(parts)
+
+
+def _call_text_for_spec(call: ast.Call, start: int, variadic: bool) -> str | None:
+    """The literal command of ``call`` when its command starts at ``start``."""
+    args = _positional_args(call)
+    if any(isinstance(a, ast.Starred) for a in args[: start + 1]):
+        # ``*a`` of unknown length shifts every later position: read them all.
+        start, variadic = 0, True
+    if len(args) > start:
         # A positional argument wins, because that is the one the call binds.
-        return _literal_command(call.args[0])
+        parts = [
+            _literal_command(a)
+            for a in (args[start:] if variadic else args[start : start + 1])
+        ]
+        texts = [t for t in parts if t]
+        return " ".join(texts) if texts else None
     # The same command is often spelled as a keyword: ``subprocess.run(
     # args="cat ~/.netrc", shell=True)``, ``os.system(command=...)``,
     # ``subprocess.getoutput(cmd=...)``.
@@ -553,22 +765,32 @@ def _python_shell_call_text(call: ast.Call) -> str | None:
 
 
 def _literal_command(node: ast.expr) -> str | None:
-    """A command given as a string, or as a list/tuple of strings
-    (``subprocess.run(["sh", "-c", "cat ~/.netrc"])``), joined by spaces."""
+    """A command given as a string (also bytes or a placeholder-free f-string),
+    or as a list/tuple of them (``subprocess.run(["sh", "-c", "cat ~/.netrc"])``),
+    joined by spaces."""
     if isinstance(node, ast.Constant):
+        if isinstance(node.value, bytes):
+            return node.value.decode("utf-8", "replace")
         return node.value if isinstance(node.value, str) else None
+    if isinstance(node, ast.JoinedStr):
+        if all(isinstance(v, ast.Constant) for v in node.values):
+            return "".join(
+                str(v.value) for v in node.values if isinstance(v, ast.Constant)
+            )
+        return None
+    if isinstance(node, ast.Starred):
+        return _literal_command(node.value)
     if isinstance(node, (ast.List, ast.Tuple)):
-        parts = [
-            e.value
-            for e in node.elts
-            if isinstance(e, ast.Constant) and isinstance(e.value, str)
-        ]
+        parts = [t for t in (_literal_command(e) for e in node.elts) if t]
         return " ".join(parts) if parts else None
     return None
 
 
 def _ipython_magic_block_reason(
-    call: ast.Call, workspace: Path | None, depth: int
+    call: ast.Call,
+    workspace: Path | None,
+    depth: int,
+    aliases: dict[str, set[str]] | None = None,
 ) -> str | None:
     """Reason for an IPython-transformed ``get_ipython().<call>(...)`` node,
     or for a Python call that hands a literal string to a shell."""
@@ -582,17 +804,19 @@ def _ipython_magic_block_reason(
         isinstance(func, ast.Attribute)
         and (_is_get_ipython_method(func) or is_magic_runner)
     ):
-        text = _python_shell_call_text(call)
-        if text is None or not text.strip():
-            return None
-        return _shell_text_block_reason(
-            text, "ipython shell command", workspace, workspace
-        )
+        for text in _python_shell_call_texts(call, aliases):
+            if not text.strip():
+                continue
+            reason = _shell_text_block_reason(
+                text, "ipython shell command", workspace, workspace
+            )
+            if reason is not None:
+                return reason
+        return None
     args = _magic_runner_args(call, func) if is_magic_runner else _str_args(call)
     if not args and func.attr in _IPYTHON_SHELL_CALLS:
         # ``get_ipython().system(cmd="...")``: the keyword spelling of the command.
-        shell_text = _python_shell_call_text(call)
-        args = [shell_text] if shell_text is not None else []
+        args = _python_shell_call_texts(call)[:1]
     texts: list[str] = []
     nested: list[str] = []
     if func.attr in _IPYTHON_SHELL_CALLS and args:
@@ -601,7 +825,10 @@ def _ipython_magic_block_reason(
         name, line = args
         if name in _IPYTHON_PYTHON_MAGICS:
             # Drop magic options (``%timeit -n 1 -r 3 expr``): not Python.
-            nested = [_IPYTHON_MAGIC_OPTIONS.sub("", line)]
+            nested = [
+                _IPYTHON_MAGIC_OPTIONS.sub("", line),
+                _IPYTHON_MAGIC_FLAGS.sub("", line),
+            ]
             reason = _quoted_secret_reason(line, workspace)
             if reason is not None:
                 return reason
@@ -618,7 +845,12 @@ def _ipython_magic_block_reason(
             nested = [body]
             if name in _IPYTHON_PYTHON_MAGICS:
                 # ``%%timeit -n1 setup``: the line is options plus setup code.
-                nested.append(_IPYTHON_MAGIC_OPTIONS.sub("", line))
+                nested.extend(
+                    (
+                        _IPYTHON_MAGIC_OPTIONS.sub("", line),
+                        _IPYTHON_MAGIC_FLAGS.sub("", line),
+                    )
+                )
                 reason = _quoted_secret_reason(line, workspace)
                 if reason is not None:
                     return reason
@@ -661,7 +893,7 @@ def _ipython_magic_block_reason(
         if reason is not None:
             return reason
     for text in nested:
-        reason = _ipython_secret_path_reason(text, workspace, depth + 1)
+        reason = _ipython_secret_path_reason(text, workspace, depth + 1, aliases)
         if reason is not None:
             return reason
     return None
@@ -727,7 +959,10 @@ def _ipython_shell_names(tree: ast.AST) -> set[str]:
 
 
 def _ipython_secret_path_reason(
-    code: str, workspace: Path | None = None, depth: int = 0
+    code: str,
+    workspace: Path | None = None,
+    depth: int = 0,
+    outer_aliases: dict[str, set[str]] | None = None,
 ) -> str | None:
     """Return the block reason if an ``ipython`` cell names a secret path.
 
@@ -767,6 +1002,10 @@ def _ipython_secret_path_reason(
     # Bodies of data magics (``%%writefile``) are file content, not paths.
     data_bodies: set[int] = set()
     shell_names = _ipython_shell_names(tree)
+    aliases = _python_import_aliases(tree)
+    # A magic body (``%time``, ``%%capture``) runs in the cell's namespace.
+    for bound_name, targets in (outer_aliases or {}).items():
+        aliases.setdefault(bound_name, set()).update(targets)
     for node in ast.walk(tree):
         # IPython's own runner, directly or through a name bound to it, by
         # position or keyword. Another object's method is ordinary code.
@@ -793,7 +1032,7 @@ def _ipython_secret_path_reason(
             data_bodies.add(id(cell))
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
-            reason = _ipython_magic_block_reason(node, workspace, depth)
+            reason = _ipython_magic_block_reason(node, workspace, depth, aliases)
             if reason is not None:
                 return reason
         if not (
@@ -902,7 +1141,7 @@ def _shell_text_block_reason(
         # gptme's confirmation chain would auto-run under auto-confirm.
         return (
             f"{reason} [rule: {decision.rule}; the rule asked for "
-            "confirmation, which gptme's guardrail treats as a block]"
+            f"confirmation{_ASK_IS_A_BLOCK}]"
         )
     return f"{reason} [rule: {decision.rule}]"
 
@@ -978,6 +1217,8 @@ def _tmux_block_reason(tool_use: "ToolUse") -> str | None:
 
 _GUARDRAILS_MODE_ENV = "GPTME_GUARDRAILS"
 _VALID_MODES = {"shadow", "enforce", "off"}
+# Ends the reason for a rule that answered ``ask``; not true in shadow mode.
+_ASK_IS_A_BLOCK = ", which gptme's guardrail treats as a block"
 
 
 def _get_mode() -> str:
@@ -992,9 +1233,49 @@ def _get_mode() -> str:
     return raw
 
 
+def _warning_reason(block_reason: str) -> str:
+    """Reword a block reason for shadow mode, where the guardrail only warns.
+
+    The reasons are written for a refusal ("Secret path access blocked: ...",
+    "Blocked: ...", "... operations are blocked.", "... (fail closed)"), which would be
+    wrong here. Don't say that the call ran, either: the user may still decline it.
+    """
+    reason = block_reason.removeprefix("Blocked: ").replace(" blocked: ", ": ", 1)
+    reason = re.sub(r"\b(is|are) blocked\.", r"\1 risky.", reason, count=1)
+    reason = reason.replace(" (fail closed)", "").rstrip()
+    reason = reason.replace(_ASK_IS_A_BLOCK, "")
+    return reason if reason.endswith(".") else f"{reason}."
+
+
+def _warn_not_blocked(block_reason: str) -> None:
+    """Tell the user about a match in shadow mode, where the guardrail only warns."""
+    logger.warning(
+        "Guardrail warning: %s Not blocked: guardrails only warn by default. "
+        "Set GPTME_GUARDRAILS=enforce to block this, or =off to hide the warning.",
+        _warning_reason(block_reason),
+    )
+
+
+def _blocks_in_shadow(tool_use: "ToolUse") -> bool:
+    """True for calls that shadow mode must still block.
+
+    ``read`` is loaded by default and never asks for confirmation, so in shadow
+    mode a secret-path rule that only logs would let every default session read
+    ``~/.ssh/id_rsa`` or ``.env`` with no prompt. ``GPTME_GUARDRAILS=off`` is the
+    explicit opt-out.
+    """
+    return tool_use.tool == "read"
+
+
 # ---------------------------------------------------------------------------
 # The guardrail hook
 # ---------------------------------------------------------------------------
+
+# The call guardrail_pre_hook warned about last, and why. save, patch, tmux and others
+# are checked by both hooks, and one call should give one warning.
+_warned_call: ContextVar[tuple["ToolUse", str] | None] = ContextVar(
+    "guardrail_warned_call", default=None
+)
 
 
 def guardrail_hook(
@@ -1004,8 +1285,9 @@ def guardrail_hook(
 ) -> ConfirmationResult | None:
     """Deterministic pre-execution guardrail hook (TOOL_CONFIRM, priority 200).
 
-    In shadow mode (default) — logs what would be blocked but returns ``None``
-    to fall through to the next hook (no behavior change).
+    In shadow mode (default) — warns about what it would block but returns ``None``
+    to fall through to the next hook, except for ``read``, which is blocked as in
+    enforce mode (see ``_blocks_in_shadow``).
 
     In enforce mode — returns ``ConfirmationResult.skip(reason)`` to prevent
     the tool from running.
@@ -1027,8 +1309,10 @@ def guardrail_hook(
     if block_reason is None:
         return None  # Allow — fall through to next hook
 
-    if mode == "shadow":
-        logger.warning("Guardrail (shadow): would block — %s", block_reason)
+    if mode == "shadow" and not _blocks_in_shadow(tool_use):
+        warned = _warned_call.get()
+        if warned is None or warned[0] is not tool_use or warned[1] != block_reason:
+            _warn_not_blocked(block_reason)
         return None  # Shadow mode: log but don't actually block
 
     # Enforce mode — policy_block_message logs the block once at WARNING
@@ -1062,11 +1346,28 @@ def _tool_block_reason(
     block_reason: str | None = None
 
     if tool_use.tool == "shell":
-        cmd = (preview or tool_use.preview_content or "").strip()
-        if cmd:
+        # Check every text that may run, not one preferred source: a Markdown
+        # call keeps its command in ``content`` while ``preview`` is a rendered
+        # (fenced) copy, so judging only the preview lets command-position rules
+        # (the secret-name glob check) miss the executed command.
+        content = getattr(tool_use, "content", None)
+        kwargs_command = (getattr(tool_use, "kwargs", None) or {}).get("command")
+        texts: list[str] = []
+        for text in (
+            content,
+            kwargs_command,
+            preview,
+            getattr(tool_use, "preview_content", None),
+        ):
+            cmd = (text or "").strip()
+            if cmd and cmd not in texts:
+                texts.append(cmd)
+        for cmd in texts:
             block_reason = _shell_text_block_reason(
                 cmd, "shell command", workspace, _shell_cwd(workspace)
             )
+            if block_reason:
+                break
 
     elif tool_use.tool == "read":
         # Not dead code: reads dispatched by ToolUse.execute() are policed at
@@ -1096,7 +1397,64 @@ def _tool_block_reason(
     elif tool_use.tool in _RAG_INDEX_TOOLS:
         block_reason = _rag_index_secret_path_reason(tool_use, preview)
 
-    return block_reason
+    return block_reason or _helper_call_secret_path_reason(tool_use)
+
+
+def guardrail_warning(tool_use: "ToolUse") -> str | None:
+    """The warning to show next to a call that waits for approval, or None.
+
+    The hooks below warn in the log, when the call is already approved. A client
+    that asks for the approval elsewhere (the web UI) needs the reason before that.
+    Paths resolve against the current workspace.
+
+    Only for shadow mode: ``enforce`` refuses the call itself, ``off`` says nothing.
+    Nor does a ``HOOK_ALLOWLIST`` without the guardrail. It is read here because hooks
+    are registered per context, and a server request thread has none to look at.
+    """
+    from ..config import get_config
+
+    if _get_mode() != "shadow":
+        return None
+    allowlist = get_config().get_env("HOOK_ALLOWLIST")
+    if allowlist and "guardrails" not in allowlist.split(","):
+        return None
+    try:
+        block_reason = _tool_block_reason(tool_use, None, None)
+    except Exception:
+        logger.exception("Guardrail check failed")
+        block_reason = "guardrail check failed internally"
+    if block_reason is None:
+        return None
+    # The rule's name helps in a log, not on an approval card.
+    return _warning_reason(re.sub(r"\s*\[rule: [^\]]*\]$", "", block_reason))
+
+
+# Helpers whose string arguments are search queries, not paths.
+_QUERY_HELPERS = frozenset({"rag_search", "search", "search_chats"})
+
+
+def _helper_call_secret_path_reason(tool_use: "ToolUse") -> str | None:
+    """Apply the ``ipython`` rule to a cell that is one registered helper call.
+
+    ``execute_python`` confirms ``view_image("x")`` as the helper's owning tool,
+    with the cell as content, so the ``ipython`` branch above never sees it.
+    """
+    from ..tools.python import (
+        _single_registered_function_owner,
+        registered_function_tools,
+    )
+
+    # Only tools that own helpers: a file tool's content is not Python.
+    if tool_use.tool not in registered_function_tools.values():
+        return None
+    code = (tool_use.content or "").strip()
+    if _single_registered_function_owner(code) != tool_use.tool:
+        return None
+    # The owner check guarantees one call to a plain name with literal arguments.
+    call = ast.parse(code).body[0].value  # type: ignore[attr-defined]
+    if call.func.id in _QUERY_HELPERS:
+        return None
+    return _ipython_secret_path_reason(code)
 
 
 def guardrail_pre_hook(
@@ -1106,9 +1464,10 @@ def guardrail_pre_hook(
 
     ``read`` is read-only and never calls ``execute_with_confirmation()``, so
     the confirmation chain cannot see it. Blocking here keeps that no-prompt
-    guarantee: nothing in this path can ask for consent, and in shadow/off
-    modes it does not block at all. A denial is reported to the model by
-    ``ToolUse.execute`` as the call's result.
+    guarantee: nothing in this path can ask for consent. Because ``read`` has
+    no confirmation step to fall back on, its secret-path rule blocks in
+    shadow mode too; the other tools here only log in shadow mode. A denial is
+    reported to the model by ``ToolUse.execute`` as the call's result.
 
     ``patch_many`` and ``tmux`` are checked here too, through their public
     structured-input accessors: one secret-path target denies the whole
@@ -1153,8 +1512,9 @@ def guardrail_pre_hook(
     if block_reason is None:
         return
 
-    if mode == "shadow":
-        logger.warning("Guardrail (shadow): would block — %s", block_reason)
+    if mode == "shadow" and not _blocks_in_shadow(tool_use):
+        _warn_not_blocked(block_reason)
+        _warned_call.set((tool_use, block_reason))
         return
 
     data.deny(

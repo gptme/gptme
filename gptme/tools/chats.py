@@ -13,12 +13,16 @@ from collections import Counter
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from ..logmanager.conversations import ConversationMeta, _format_duration
 from ..message import Message
 from ..peers import list_peers, send_peer_message
+from ..util.terminal import strip_terminal_controls
 from .base import ToolFunction, ToolSpec, ToolUse
+
+if TYPE_CHECKING:
+    from ..logmanager import LogManager  # fmt: skip
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +52,18 @@ def _label(conv: ConversationMeta) -> str:
     return conv.name if conv.name == conv.id else conv.format()
 
 
+def _print_summary(log_manager: "LogManager") -> None:
+    """Have the LLM summarize a conversation and print it."""
+    from ..llm import summarize  # fmt: skip
+
+    # The model may repeat escape sequences from tool output in the conversation.
+    summary = strip_terminal_controls(summarize(log_manager.log.messages).content)
+    print(
+        f"\n    Summary:\n{textwrap.indent(summary, '    > ', predicate=lambda _: True)}"
+    )
+    print()
+
+
 def list_chats(
     max_results: int = 5, metadata=False, include_summary: bool = False
 ) -> None:
@@ -60,7 +76,6 @@ def list_chats(
             If True, uses an LLM to generate a comprehensive summary.
             If False, uses a simple strategy showing snippets of the first and last messages.
     """
-    from ..llm import summarize  # fmt: skip
     from ..logmanager import LogManager, list_conversations  # fmt: skip
 
     conversations = list_conversations(max_results)
@@ -82,11 +97,7 @@ def list_chats(
         # Use the LLM to generate a summary if requested
         if include_summary:
             log_manager = LogManager.load(Path(conv.path), lock=False)
-            summary = summarize(log_manager.log.messages)
-            print(
-                f"\n    Summary:\n{textwrap.indent(summary.content, '    > ', predicate=lambda _: True)}"
-            )
-            print()
+            _print_summary(log_manager)
 
 
 def search_chats(
@@ -98,6 +109,7 @@ def search_chats(
     max_matches: int = 1,
     timeout: float | None = None,
     indexed: bool = False,
+    include_summary: bool = False,
 ) -> None:
     """
     Search chat history by content.
@@ -118,6 +130,8 @@ def search_chats(
             conversations. Default: no limit.
         indexed (bool): Use the gptme-sessions BM25 index (snapshot, any word
             order); falls back to the native scan when it is unavailable.
+        include_summary (bool): Add an LLM summary of each conversation found
+            (native search only).
     """
     if not query.strip():
         print("Error: search query cannot be empty.", file=sys.stderr)
@@ -202,6 +216,8 @@ def search_chats(
                 msg.content, query, context_lines=context_lines, max_matches=max_matches
             )
             print(f"     {match_str}")
+        if include_summary:
+            _print_summary(result["log_manager"])
 
 
 # ---------------------------------------------------------------------------
@@ -350,7 +366,7 @@ def _search_codex_session(path: Path, query: str) -> list[dict]:
     query_lower = query.lower()
     results: list[dict] = []
     try:
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        for line in path.read_text(encoding="utf-8", errors="replace").split("\n"):
             line = line.strip()
             if not line:
                 continue
@@ -461,9 +477,12 @@ def search_external_chats(
         agent = result["agent"]
         matches = result["matches"]
         title = matches[0]["session_title"] if matches else result["path"].stem
+        title = strip_terminal_controls(title)
         print(f"\n{i}. [{agent}] {title} ({len(matches)} match(es)):")
         for match in matches[:1]:
-            snippet = _matching_excerpt(match["content"], query, 200).replace("\n", " ")
+            snippet = _matching_excerpt(
+                strip_terminal_controls(match["content"]), query, 200
+            ).replace("\n", " ")
             print(f"   ({match['role']}): {snippet}…")
 
 
@@ -484,6 +503,8 @@ def _format_message_with_context(
     if not isinstance(content, str):
         return "[non-string content]"
     import bisect
+
+    content = strip_terminal_controls(content)
 
     query_lower = query.lower()
     if not query.strip():
@@ -750,10 +771,12 @@ def print_chat(
     first = max(0, anchor - context_messages)
     for number, msg in messages[first : first + max_results]:
         if not full:
-            print(f"{number}. {msg.format(max_length=100)}")
+            line = strip_terminal_controls(msg.format(max_length=100))
+            print(f"{number}. {line}")
             continue
         end = min(len(msg.content), content_offset + max_chars)
-        print(f"{number}. {msg.role}:\n{msg.content[content_offset:end]}")
+        page = strip_terminal_controls(msg.content[content_offset:end])
+        print(f"{number}. {msg.role}:\n{page}")
         if end < len(msg.content):
             print(
                 f"[message {number} truncated; continue with "
@@ -1021,7 +1044,7 @@ def conversation_stats(
         if conv_data["last_message"]:
             last = conv_data["last_message"]
             print("\nLast Message")
-            print(f"  {last['role']}: {last['preview']}")
+            print(f"  {last['role']}: {strip_terminal_controls(last['preview'])}")
         return
 
     from ..logmanager import get_user_conversations  # fmt: skip

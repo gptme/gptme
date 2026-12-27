@@ -25,6 +25,11 @@ USER appuser
 # Install extra dependencies (without root)
 RUN pipx install uv
 
+# Create the data directories as appuser, so a volume mounted on one of them is
+# owned by appuser too. Otherwise Docker creates the mount point as root and the
+# server cannot write its conversations there.
+RUN mkdir -p /home/appuser/.config/gptme /home/appuser/.local/share/gptme
+
 # Set the working directory
 WORKDIR /workspace
 

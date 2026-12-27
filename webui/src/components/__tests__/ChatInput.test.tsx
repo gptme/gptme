@@ -22,9 +22,11 @@ type MockChatConfig = { chat: { model?: string; reasoning_effort?: string } } | 
 const mockConversation$ = observable<{
   isGenerating: boolean;
   executingTool: { toolId: string; tooluse: { tool: string } } | null;
+  toolTurnOpen?: boolean;
   chatConfig: MockChatConfig;
   pendingModel?: string;
   pendingElicitation?: PendingElicitation | null;
+  pendingTool?: { id: string; tooluse: { tool: string } } | null;
 }>({
   isGenerating: false,
   executingTool: null,
@@ -61,6 +63,10 @@ jest.mock('@/contexts/SettingsContext', () => ({
   }),
 }));
 
+jest.mock('@/hooks/useServerDefaultWorkspace', () => ({
+  useServerDefaultWorkspaceLabel: () => undefined,
+}));
+
 jest.mock('@/contexts/ApiContext', () => {
   return {
     useApi: () => ({
@@ -94,12 +100,21 @@ jest.mock('@/stores/conversations', () => {
   };
 });
 
+// The server's provider status; the badge only reacts to a definite `false`.
+const mockFetchProviderConfigured = jest.fn();
+jest.mock('@/utils/providerStatus', () => ({
+  fetchProviderConfigured: (...args: unknown[]) => mockFetchProviderConfigured(...args),
+}));
+
 const mockSaveDefaultModel = jest.fn();
 let mockDefaultModel = '';
 let mockModelsLoading = false;
 let mockModels: ModelInfo[] = [];
 
 beforeEach(() => {
+  mockFetchProviderConfigured.mockReset();
+  // Unresolved: other tests see an unknown provider status, as before it was read.
+  mockFetchProviderConfigured.mockReturnValue(new Promise(() => {}));
   mockDefaultModel = '';
   mockModelsLoading = false;
   mockModels = [];
@@ -119,8 +134,13 @@ jest.mock('@/hooks/useModels', () => ({
   }),
 }));
 
-jest.mock('@/hooks/useWorkspaces', () => ({
-  useWorkspaces: () => ({ workspaces: [], addCustomWorkspace: jest.fn() }),
+const mockProject = { path: '/home/me/proj', name: 'proj', conversationCount: 0, lastUsed: '' };
+jest.mock('@/hooks/useNewChatWorkspaces', () => ({
+  useNewChatWorkspaces: () => ({
+    workspaces: [mockProject],
+    serverDirectory: mockProject,
+    addCustomWorkspace: jest.fn(),
+  }),
 }));
 
 jest.mock('@/hooks/useFileAutocomplete', () => ({
@@ -160,6 +180,32 @@ jest.mock('sonner', () => ({
     error: jest.fn(),
   },
 }));
+
+describe('typing while the connection is renewed', () => {
+  it('keeps every letter and the focus, and sends only once connected', async () => {
+    const onSend = jest.fn().mockResolvedValue(undefined);
+    render(
+      <TooltipProvider>
+        <ChatInput conversationId="c1" onSend={onSend} autoFocus$={observable(false)} />
+      </TooltipProvider>
+    );
+    const box = screen.getByRole('textbox');
+    box.focus();
+    fireEvent.change(box, { target: { value: 'hel' } });
+    act(() => mockConnected$.set(false));
+    expect(box).toHaveFocus();
+    expect(box).not.toBeDisabled();
+    fireEvent.change(box, { target: { value: 'hello there' } });
+    expect(box).toHaveValue('hello there');
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(box).toHaveValue('hello there');
+
+    act(() => mockConnected$.set(true));
+    fireEvent.keyDown(box, { key: 'Enter' });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+  });
+});
 
 describe('ChatInput', () => {
   beforeEach(() => {
@@ -407,6 +453,23 @@ describe('ChatInput', () => {
       await waitFor(() => expect(screen.getByText('Queued: after you finish')).toBeInTheDocument());
       expect(onSteer).not.toHaveBeenCalled();
       expect(onSend).not.toHaveBeenCalled();
+    });
+
+    it('holds the queue between the steps of a turn, and steers there', async () => {
+      const onSteer = jest.fn().mockResolvedValue(true);
+      const onSend = renderBusy(onSteer);
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'after you finish' } });
+      fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter', altKey: true });
+      // The server refuses a send here, although nothing is generating.
+      act(() => mockConversation$.assign({ isGenerating: false, toolTurnOpen: true }));
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'use tabs' } });
+      fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+      await waitFor(() => expect(onSteer).toHaveBeenCalledTimes(1));
+      expect(onSend).not.toHaveBeenCalled();
+
+      act(() => mockConversation$.toolTurnOpen.set(false));
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+      expect(onSend.mock.calls[0][0]).toBe('after you finish');
     });
 
     it('queues the message when the server cannot steer it', async () => {
@@ -947,6 +1010,31 @@ describe('ChatInput', () => {
     expect(screen.getByText('Queued: needs reattach')).toBeInTheDocument();
   });
 
+  it('sends a new chat to the project chosen under the message box', async () => {
+    const onSend = jest.fn();
+    render(<ChatInput onSend={onSend} autoFocus$={observable(false)} />);
+
+    fireEvent.keyDown(screen.getByRole('button', { name: /^Folder for this chat/ }), {
+      key: 'Enter',
+    });
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^proj/ }));
+    const badge = await screen.findByRole('button', { name: 'Remove workspace proj' });
+
+    const input = screen.getByRole('textbox', { name: 'Chat message' });
+    fireEvent.change(input, { target: { value: 'Explore my project' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() =>
+      expect(onSend).toHaveBeenCalledWith(
+        'Explore my project',
+        expect.objectContaining({ workspace: '/home/me/proj' })
+      )
+    );
+
+    // The choice is shared between composers; leave none behind.
+    fireEvent.click(badge);
+    expect(screen.getByRole('button', { name: /^Folder for this chat/ })).toBeInTheDocument();
+  });
+
   it('labels the composer and disables empty sends', async () => {
     const autoFocus$ = observable(false);
     const onSend = jest.fn();
@@ -995,6 +1083,47 @@ describe('ChatInput', () => {
     const stopButton = screen.getByRole('button', { name: 'Stop generation' });
     expect(stopButton).toBeEnabled();
     expect(stopButton).toHaveTextContent('Stop');
+  });
+
+  it('does not stop the turn on Enter in an empty composer', () => {
+    mockConversation$.set({ isGenerating: true, executingTool: null, chatConfig: { chat: {} } });
+    const onInterrupt = jest.fn().mockResolvedValue(undefined);
+    render(
+      <ChatInput
+        conversationId="conv-a"
+        onSend={jest.fn()}
+        onInterrupt={onInterrupt}
+        autoFocus$={observable(false)}
+      />
+    );
+    const textarea = screen.getByRole('textbox', { name: 'Chat message' });
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+    expect(onInterrupt).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Stop generation' }));
+    expect(onInterrupt).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes Enter on to the approval card, but not a held key', () => {
+    mockConversation$.set({
+      isGenerating: false,
+      executingTool: null,
+      chatConfig: { chat: {} },
+      pendingTool: { id: 'tool-1', tooluse: { tool: 'shell' } },
+    });
+    const onInterrupt = jest.fn().mockResolvedValue(undefined);
+    render(
+      <ChatInput
+        conversationId="conv-a"
+        onSend={jest.fn()}
+        onInterrupt={onInterrupt}
+        autoFocus$={observable(false)}
+      />
+    );
+    const textarea = screen.getByRole('textbox', { name: 'Chat message' });
+    // fireEvent returns false when the default (the keypress) was prevented.
+    expect(fireEvent.keyDown(textarea, { key: 'Enter' })).toBe(true);
+    expect(fireEvent.keyDown(textarea, { key: 'Enter', repeat: true })).toBe(false);
+    expect(onInterrupt).not.toHaveBeenCalled();
   });
 
   it('focuses the textarea on mount when autoFocus$ is true and resets the observable', async () => {
@@ -1136,6 +1265,11 @@ describe('Model selector (gptme#3440)', () => {
       'aria-label',
       'Loading model...'
     );
+  });
+
+  it('is big enough for a finger on a touch screen', () => {
+    render(<ChatInput onSend={jest.fn()} autoFocus$={observable(false)} />);
+    expect(screen.getByTestId('model-selector')).toHaveClass('coarse:h-11', 'coarse:min-w-11');
   });
 
   it('does not offer effort levels from the fallback when a new chat inherits an unknown model', () => {
@@ -1312,6 +1446,47 @@ describe('Model selector (gptme#3440)', () => {
     expect(badge).toHaveTextContent('gpt-4o');
     // Must NOT show any variant of the legacy hardcoded fallback
     expect(badge).not.toHaveTextContent('claude-sonnet');
+  });
+
+  it('says there is no provider instead of showing a fallback model that cannot answer', async () => {
+    mockFetchProviderConfigured.mockResolvedValue(false);
+    mockConversation$.set({ isGenerating: false, executingTool: null, chatConfig: null });
+
+    render(<ChatInput conversationId="conv-a" onSend={jest.fn()} autoFocus$={observable(false)} />);
+
+    await waitFor(() =>
+      expect(screen.getByTestId('model-selector')).toHaveTextContent('No provider')
+    );
+    expect(screen.getByTestId('model-selector')).not.toHaveTextContent('claude-sonnet');
+  });
+
+  it("does not apply the active server's provider status to another server's conversation", async () => {
+    mockFetchProviderConfigured.mockResolvedValue(false);
+    mockConversation$.set({ isGenerating: false, executingTool: null, chatConfig: null });
+
+    render(
+      <ChatInput
+        conversationId="conv-a"
+        serverId="secondary"
+        onSend={jest.fn()}
+        autoFocus$={observable(false)}
+      />
+    );
+
+    await act(async () => {});
+    expect(mockFetchProviderConfigured).not.toHaveBeenCalled();
+    expect(screen.getByTestId('model-selector')).not.toHaveTextContent('No provider');
+  });
+
+  it('keeps the fallback model when the server cannot say whether it has a provider', async () => {
+    mockFetchProviderConfigured.mockRejectedValue(new Error('Failed to verify provider status'));
+    mockConversation$.set({ isGenerating: false, executingTool: null, chatConfig: null });
+
+    render(<ChatInput conversationId="conv-a" onSend={jest.fn()} autoFocus$={observable(false)} />);
+
+    await waitFor(() => expect(mockFetchProviderConfigured).toHaveBeenCalled());
+    await act(async () => {}); // let the rejection settle
+    expect(screen.getByTestId('model-selector')).toHaveTextContent('claude-sonnet-4-6');
   });
 
   it('shows a loading skeleton before chatConfig loads (not the wrong fallback model)', () => {

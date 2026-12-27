@@ -369,6 +369,16 @@ class TestConfirmationText:
         for text in [prepared.confirmation_header, *(m.content for m in messages)]:
             assert not any(c in text for c in char if not c.isprintable())
 
+    def test_save_prompt_distinguishes_a_typed_escape_from_the_character(self):
+        from gptme.tools.memory import _save_prompt
+
+        target = Path("/mem/x.md")
+        shown = {
+            _save_prompt(n, "user", target)
+            for n in ("keep\\u202etxt", "keep\u202etxt", "keep\\\u202etxt")
+        }
+        assert len(shown) == 3
+
 
 class TestToolSpec:
     def test_tool_name(self):

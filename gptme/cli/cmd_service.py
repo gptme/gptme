@@ -10,7 +10,7 @@ For the full agent workspace template with examples and best practices, see:
 https://github.com/gptme/gptme-agent-template
 
 Usage:
-    gptme service init --name myagent --model gpt-4o-mini --work-dir ~/gptme-agent
+    gptme service init --name myagent --model openai/gpt-6-luna --work-dir ~/gptme-agent
     gptme service init --name myagent --timer-schedule hourly --platform linux
     gptme service init --name myagent --output-dir ~/.config/systemd/user --platform linux
     gptme service init --name myagent --output-dir ~/Library/LaunchAgents --platform macos
@@ -41,6 +41,8 @@ from xml.sax.saxutils import escape as _xml_escape
 _XML10_FORBIDDEN = re.compile(r"[\x00-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]")
 
 import click
+
+from ..util.stdio import allow_unencodable_stdout
 
 # Allowed characters for the agent name: matches systemd/launchd unit-name conventions.
 _NAME_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
@@ -92,6 +94,7 @@ Type=simple
 WorkingDirectory={work_dir}
 Environment=GPTME_AGENT_NAME={name}
 Environment="GPTME_AGENT_MODEL={model}"
+{path_line}
 ExecStart=:"{exec_work_dir}/gptme-agent-run.sh"
 StandardOutput=journal
 StandardError=journal
@@ -150,6 +153,8 @@ LAUNCHD_PLIST_TEMPLATE = """\
 		<string>{name}</string>
 		<key>GPTME_AGENT_MODEL</key>
 		<string>{model}</string>
+		<key>PATH</key>
+		<string>{path}</string>
 	</dict>
 	<key>StandardOutPath</key>
 	<string>{work_dir}/logs/stdout.log</string>
@@ -440,7 +445,7 @@ def _write_file(path: Path, content: str, force: bool = False) -> bool:
     if path.exists() and not force:
         click.echo(f"  Skipped existing {path} (use --force to overwrite)")
         return False
-    path.write_text(content)
+    path.write_text(content, encoding="utf-8")
     click.echo(f"  Created {path}")
     return True
 
@@ -454,7 +459,7 @@ def _read_model_from_unit_file(unit_path: Path) -> str | None:
     """
     last: str | None = None
     try:
-        for raw in unit_path.read_text().splitlines():
+        for raw in unit_path.read_text(encoding="utf-8").splitlines():
             line = raw.strip()
             if not line.startswith("Environment"):
                 continue
@@ -498,6 +503,8 @@ def _generate_launchd_plist(
     timer_schedule: str,
 ) -> str:
     """Generate a launchd .plist file for macOS agents."""
+    from ..agent.service import launchd_path
+
     schedule_section = ""
     if timer_schedule != "on-demand":
         interval = LAUNCHD_SCHEDULE_INTERVALS.get(timer_schedule, 86400)
@@ -510,6 +517,7 @@ def _generate_launchd_plist(
         name=_xml_escape(name),
         model=_xml_escape(model),
         work_dir=_xml_escape(work_dir),
+        path=_xml_escape(_XML10_FORBIDDEN.sub("", launchd_path())),
         schedule_section=schedule_section,
         run_at_load=run_at_load,
     )
@@ -526,6 +534,7 @@ def cli() -> None:
     Run `gptme service init` to scaffold a systemd user service for a
     headless gptme agent.
     """
+    allow_unencodable_stdout()
 
 
 @cli.command(
@@ -549,7 +558,7 @@ def cli() -> None:
     type=str,
     default=None,
     help=(
-        "Default model for the agent (default: gpt-4o-mini, or preserved from "
+        "Default model for the agent (default: openai/gpt-6-luna, or preserved from "
         "an existing systemd unit with --force on Linux). On macOS, pass "
         "--model when regenerating to retain your configured model."
     ),
@@ -624,7 +633,7 @@ def init(
 
         \b
         # Linux (systemd)
-        gptme service init --name myagent --model gpt-4o-mini --work-dir ~/gptme-agent
+        gptme service init --name myagent --model openai/gpt-6-luna --work-dir ~/gptme-agent
         gptme service init --name myagent --enable-health-check
         systemctl --user daemon-reload
         systemctl --user enable --now myagent.timer
@@ -646,7 +655,7 @@ def init(
 
     # Resolve model: when not explicitly passed, preserve an existing unit's
     # model so that `service init --force` doesn't silently downgrade it.
-    _DEFAULT_MODEL = "gpt-4o-mini"
+    _DEFAULT_MODEL = "openai/gpt-6-luna"
     if model is None:
         preserved: str | None = None
         if force:
@@ -661,6 +670,14 @@ def init(
                     preserved = _read_model_from_unit_file(_c)
                     if preserved:
                         break
+        if preserved == "gpt-4o-mini":
+            # Our own former default, shut down 2027-01-14.
+            click.echo(
+                f"  Replaced model {preserved!r}, which OpenAI switches off on "
+                f"2027-01-14, with {_DEFAULT_MODEL!r} (pass --model to override)",
+                err=True,
+            )
+            preserved = None
         if preserved:
             model = preserved
             click.echo(
@@ -776,6 +793,8 @@ def init(
         escaped_work_dir = _escape_systemd_value(str(work))
         escaped_exec_work_dir = _escape_systemd_exec_value(str(work))
         escaped_model = _escape_systemd_value(model)
+        from ..agent.service import systemd_path_line
+
         _write_file(
             out_dir / f"{name}.service",
             SYSTEMD_SERVICE_TEMPLATE.format(
@@ -783,6 +802,7 @@ def init(
                 model=escaped_model,
                 work_dir=escaped_work_dir,
                 exec_work_dir=escaped_exec_work_dir,
+                path_line=systemd_path_line(),
             ),
             force=force,
         )
@@ -900,13 +920,12 @@ def init(
         plist_file = out_dir / f"com.gptme.{name}.plist"
         click.echo(f'  launchctl load "{plist_file}"')
         click.echo(f"  launchctl start com.gptme.{name}")
-        click.echo(
-            f"  log stream --predicate 'eventMessage contains[cd] \"{name}\"'  # follow logs"
-        )
+        click.echo(f'  tail -f "{logs_dir}"/*.log   # follow logs')
     else:
         click.echo("  systemctl --user daemon-reload")
         if timer_schedule != "on-demand":
             click.echo(f"  systemctl --user enable --now {name}.timer")
+            click.echo("  loginctl enable-linger   # keep the timer when you log out")
         click.echo(f"  systemctl --user start {name}.service   # first run")
         click.echo(f"  journalctl --user -u {name}.service -f  # follow logs")
 

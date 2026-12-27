@@ -48,6 +48,10 @@ let mockConnectionConfig: { baseUrl: string; authToken: string | null; useAuthTo
   useAuthToken: false,
 };
 
+jest.mock('@/hooks/useServerDefaultWorkspace', () => ({
+  useServerDefaultWorkspaceLabel: () => undefined,
+}));
+
 jest.mock('@/contexts/ApiContext', () => {
   const { observable } = jest.requireActual('@legendapp/state');
   return {
@@ -103,8 +107,8 @@ jest.mock('@/hooks/useModels', () => ({
   }),
 }));
 
-jest.mock('@/hooks/useWorkspaces', () => ({
-  useWorkspaces: () => ({ workspaces: [], addCustomWorkspace: jest.fn() }),
+jest.mock('@/hooks/useNewChatWorkspaces', () => ({
+  useNewChatWorkspaces: () => ({ workspaces: [], addCustomWorkspace: jest.fn() }),
 }));
 
 jest.mock('@/hooks/useFileAutocomplete', () => ({

@@ -7,6 +7,7 @@ import errno
 import json
 import logging
 import os
+import threading
 from typing import TYPE_CHECKING
 
 import pytest
@@ -398,6 +399,42 @@ def test_torn_in_place_write_fails_closed(tmp_path, monkeypatch):
         tomllib.loads(db.read_text(encoding="utf-8"))
     assert is_trusted(h, ws) is False
     assert _is_denied(h, ws) is False
+
+
+@pytest.mark.parametrize("pause_at", ["truncated", "poisoned"])
+def test_read_during_in_place_write_waits_for_the_writer(
+    tmp_path, monkeypatch, pause_at
+):
+    """A reader must not see the db as empty while it is being written in place."""
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    db = tmp_path / "project-trust.toml"
+    monkeypatch.setattr(trust_mod, "_trust_db_path", lambda: db)
+    h = compute_shell_hash("echo hi", [])
+    _record(h, approved=True, workspace=ws)
+    body = db.read_text(encoding="utf-8")
+
+    torn = threading.Event()
+    finish = threading.Event()
+
+    def _slow_write() -> None:
+        with user_mod._config_write_lock(db):
+            db.write_bytes(
+                b"" if pause_at == "truncated" else b"\x00" + body.encode()[1:]
+            )
+            torn.set()
+            finish.wait(10)
+            db.write_text(body, encoding="utf-8")
+
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        writer = pool.submit(_slow_write)
+        assert torn.wait(10)
+        reader = pool.submit(is_trusted, h, ws)
+        done, _ = concurrent.futures.wait([reader], timeout=0.3)
+        finish.set()
+        writer.result(10)
+        assert reader.result(10) is True
+    assert not done, "the read returned before the write finished"
 
 
 def test_read_only_trust_db_is_not_overwritten_in_place(tmp_path, monkeypatch):
