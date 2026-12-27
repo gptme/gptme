@@ -592,7 +592,7 @@ def _responses_reasoning_scope(
     # digest so the key itself never sits in the cache.
     base_url = str(getattr(client, "base_url", "") or "").rstrip("/")
     key = str(getattr(client, "api_key", "") or "")
-    key_id = hashlib.sha256(key.encode()).hexdigest()[:12]
+    key_id = hashlib.sha256(key.encode()).hexdigest()
     return f"{provider}:{base_url}:{key_id}:{request_model}"
 
 

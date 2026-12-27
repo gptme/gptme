@@ -1,5 +1,6 @@
 """A model gets its own reasoning back between tool calls (ChatGPT subscription)."""
 
+import hashlib
 import json
 import logging
 from contextlib import nullcontext
@@ -426,6 +427,11 @@ def test_openai_reasoning_scope_separates_api_keys():
     sb = llm_openai._responses_reasoning_scope("openai", b, "gpt-5.4")
     assert sa != sb
     assert "k1" not in sa
+    # Keep the complete credential digest in the private cache scope.
+    assert (
+        sa
+        == f"openai:https://api.openai.com/v1:{hashlib.sha256(b'k1').hexdigest()}:gpt-5.4"
+    )
 
 
 def _tool_step_responses():
@@ -571,3 +577,30 @@ def test_resend_preserves_backend_error_if_reservation_loses_allowance(
             assert error.value is refused
     assert len(sent) == 2
     assert "ENC_BUDGET" in kinds(sent[1]["input"])
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_plain_openai_refusal_without_replayed_reasoning_is_not_resent(stream):
+    _, refused = _tool_step_responses()
+    client, sent = _fake_openai_client(iter([refused]))
+    meta = _openai_model_meta()
+    save_tool = get_tool("save")
+    assert save_tool is not None
+    with (
+        patch.object(llm_openai, "get_client", return_value=client),
+        patch("gptme.llm.models.get_model", return_value=meta),
+        patch("gptme.llm.get_provider_from_model", return_value="openai"),
+        pytest.raises(FakeBadRequestError) as error,
+    ):
+        messages = [Message("user", "Save a file.")]
+        if stream:
+            list(
+                llm_openai._stream_responses(
+                    messages, "openai/gpt-5.4", tools=[save_tool], model_meta=meta
+                )
+            )
+        else:
+            llm_openai.chat(messages, "openai/gpt-5.4", tools=[save_tool])
+    assert error.value is refused
+    assert len(sent) == 1
+    assert "reasoning" not in kinds(sent[0]["input"])
