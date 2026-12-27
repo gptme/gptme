@@ -907,6 +907,7 @@ def test_undo_restores_only_our_own_unfinished_switch(tmp_path, switched_since):
     from gptme.commands.resume_prompt import undo_unfinished_model_switch
 
     ws, logdir = _start(tmp_path, ANTHROPIC)
+    (logdir / "conversation.jsonl").write_text("{}\n")
     setup_config_from_cli(workspace=ws, logdir=logdir, model=OPENAI)
     assert (_saved(logdir)["model"], _saved(logdir)["tool_format"]) == (OPENAI, "tool")
     if switched_since:
@@ -919,3 +920,18 @@ def test_undo_restores_only_our_own_unfinished_switch(tmp_path, switched_since):
     assert _saved(logdir)["model"] == ("mock/echo" if switched_since else ANTHROPIC)
     if not switched_since:
         assert _saved(logdir)["tool_format"] == "markdown"
+
+
+def test_first_start_that_works_on_another_model_keeps_that_model(tmp_path):
+    # The first start failed before anything was logged. The retry on a model
+    # that works must stay on it, not go back to the one that never did.
+    failed = _run_cli(tmp_path, "-m", "openai/gpt-4o", "hi")
+    assert failed.returncode != 0
+    logdir = tmp_path / "logs" / "resume-fmt"
+    # A headless run logs the error; an interactive one leaves the log empty.
+    (logdir / "conversation.jsonl").write_text("")
+    assert _saved(logdir)["model"] == "openai/gpt-4o"
+
+    retry = _run_cli(tmp_path, "-m", "mock/echo", "hi")
+    assert retry.returncode == 0, retry.stderr
+    assert _saved(logdir)["model"] == "mock/echo"

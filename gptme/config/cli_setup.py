@@ -670,7 +670,11 @@ def setup_config_from_cli(
     # replacement system prompt, as /model does, or the persisted prompt keeps
     # instructions for the previous model and tool format.
     config._cli_resume_model_changed = cli_model_changed if cli_resume_model else None
-    config._cli_resume_undo = existing_chat_config if cli_model_changed else None
+    # A saved config with an empty log is a first start that failed. There is no
+    # conversation to keep on its old model, and no replacement prompt follows.
+    log_file = logdir / "conversation.jsonl"
+    if cli_model_changed and log_file.exists() and log_file.stat().st_size > 0:
+        config._cli_resume_undo = existing_chat_config
     if existing_chat_config is not None:
         # The server leaves a defaulted format unsaved; name the one it used.
         config._cli_resume_saved_format = (
