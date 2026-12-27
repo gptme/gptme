@@ -15,6 +15,7 @@ from gptme.message import Message
 
 THINKING = {"type": "response.in_progress"}
 DONE = {"type": "response.done"}
+KEEP_ALIVE: dict[str, Any] = {}
 
 
 class _Clock:
@@ -41,7 +42,7 @@ class _Response:
         for event in self.events:
             self.clock.now += 1.0
             self.read += 1
-            yield f"data: {json.dumps(event)}".encode()
+            yield f"data: {json.dumps(event)}".encode() if event else b": keep-alive"
 
     def close(self) -> None:
         pass
@@ -115,8 +116,9 @@ def test_slow_headers_count_against_the_deadline(clock):
     assert response.read_timeouts == [3.0]
 
 
-def test_steady_stream_ends_at_the_deadline(clock):
-    response = _Response(clock, [THINKING] * 20)
+@pytest.mark.parametrize("event", [THINKING, KEEP_ALIVE])
+def test_steady_stream_ends_at_the_deadline(clock, event):
+    response = _Response(clock, [event] * 20)
     with pytest.raises(TimeoutError, match="deadline"):
         _run(response)
     assert response.read == 5

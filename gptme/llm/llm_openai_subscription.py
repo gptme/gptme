@@ -1123,10 +1123,10 @@ def stream(
                     response = _open_response()
                     _hold_deadline(response)
                     for line in response.iter_lines():
-                        if not line:
-                            continue
-                        data = _parse_sse_response(line)
+                        data = _parse_sse_response(line) if line else None
                         if data is None:
+                            # Blank or a keep-alive comment: also ends a read.
+                            _hold_deadline(response)
                             continue
                         if data.get("done"):
                             # Preserve the subscription sentinel contract while
