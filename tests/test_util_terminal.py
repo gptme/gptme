@@ -322,6 +322,14 @@ def test_collapse_progress_reads_common_bars(frame):
     assert out.startswith("[9 progress updates omitted]")
 
 
+def test_collapse_progress_reads_a_rate_that_changes_its_unit():
+    from gptme.util.terminal import collapse_progress
+
+    rates = ["998.12kB/s", "1.02MB/s", "0.00B/s"] * 3
+    text = "".join(f"\r  {i},510 {i}%  {r}  0:00:0{i}" for i, r in enumerate(rates))
+    assert collapse_progress(text).startswith("[8 progress updates omitted]")
+
+
 def test_collapse_progress_reads_the_curl_meter():
     from gptme.util.terminal import collapse_progress
 

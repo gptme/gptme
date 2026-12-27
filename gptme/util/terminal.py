@@ -84,6 +84,8 @@ _PROGRESS_MARK = re.compile(
     r"|\d bytes .{0,60}copied, \d"  # dd status=progress
     r"|\btime=\S{1,20} bitrate= *\S{1,20} .{0,60}speed="  # ffmpeg
 )
+# `998kB/s` and `1.02MB/s` are the same line: the prefix changes as the rate does.
+_UNIT_PREFIX = re.compile(r"(?<=\d) ?[kKMGT]i?(?=B|bit)")
 
 
 def collapse_progress(text: str) -> str:
@@ -104,7 +106,8 @@ def collapse_progress(text: str) -> str:
         frames = [f for f in line.split("\r") if f.strip()]
         kept: list[str] = []
         for _, group in itertools.groupby(
-            frames, key=lambda f: "".join(filter(str.isalpha, f))
+            frames,
+            key=lambda f: "".join(filter(str.isalpha, _UNIT_PREFIX.sub("", f))),
         ):
             run = list(group)
             if len(run) >= _PROGRESS_MIN_FRAMES and all(
