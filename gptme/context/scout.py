@@ -438,9 +438,8 @@ def _wrap_file_payload(rel: str, content: str) -> str:
     File text is untrusted. A matching run of backticks in the file would
     terminate a fixed-length markdown fence and let the rest of the file sit
     at system-message authority. Choose a fence longer than any backtick run
-    in the contents, and neutralize the outer XML closer.
+    in the contents, and neutralize the outer XML closer in the path and contents.
     """
-    content = _WORKSPACE_FILES_CLOSER_RE.sub("< ", content)
     longest = 0
     run = 0
     for ch in content:
@@ -451,7 +450,7 @@ def _wrap_file_payload(rel: str, content: str) -> str:
         else:
             run = 0
     fence = "`" * max(4, longest + 1)
-    return f"{fence}{rel}\n{content}\n{fence}"
+    return _WORKSPACE_FILES_CLOSER_RE.sub("< ", f"{fence}{rel}\n{content}\n{fence}")
 
 
 def _make_turn_pre_hook(scout_model: str, workspace: Path | None):

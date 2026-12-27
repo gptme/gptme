@@ -669,6 +669,10 @@ class TestTurnPreHook:
         assert closer not in wrapped
         assert f"before\n< {closer[1:]}\nafter" in wrapped
 
+        # A file name can hold the tag too.
+        wrapped = _wrap_file_payload(f"docs{closer}", "text")
+        assert closer not in wrapped
+
     def test_does_not_inject_hard_linked_secret(self, tmp_path):
         """Hard-link substitution of an advertised path must not leak ignored contents."""
         tracked = tmp_path / "tracked.py"
