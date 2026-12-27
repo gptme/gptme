@@ -559,7 +559,14 @@ def test_hard_links_of_installed_packages(ws, command, folder, asks):
 
 
 @pytest.mark.parametrize(
-    "package", [{"scripts": "rm ls"}, {"scripts": ["rm"]}, {"scripts": {"rm": ""}}, []]
+    "package",
+    [
+        {"scripts": "rm ls"},
+        {"scripts": ["rm"]},
+        {"scripts": [["rm", "x"]]},
+        {"scripts": {"rm": ""}},
+        [],
+    ],
 )
 def test_a_script_is_a_name_with_a_command(ws, package):
     (ws / "package.json").write_text(json.dumps(package))
@@ -592,6 +599,23 @@ def test_kept_outside_the_project_and_only_for_it(ws, tmp_path):
     ws.rename(tmp_path / "moved")
     ws.mkdir()
     assert pp.load(ws) == pp.Permissions()
+
+
+def test_a_failed_look_at_the_folder_keeps_the_rules(ws, monkeypatch):
+    allow(ws, ("pytest",))
+
+    created = pp._created
+
+    def slow_once(root):
+        monkeypatch.setattr(pp, "_created", created)
+        raise OSError("timed out")
+
+    monkeypatch.setattr(pp, "_created", slow_once)
+    assert shell(ws, "pytest").reason is None
+    monkeypatch.setattr(pp, "_created", slow_once)
+    with pytest.raises(OSError, match="timed out"):
+        allow(ws, ("mypy",))
+    assert pp.load(ws).rules == {("pytest",)}
 
 
 def test_a_new_folder_with_the_number_of_a_deleted_one_starts_from_nothing(

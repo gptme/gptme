@@ -146,6 +146,8 @@ def _created(root: Path) -> str:
     birth = getattr(root.stat(), "st_birthtime", None)
     if birth is not None or os.name == "nt":  # NTFS doesn't reuse its file numbers
         return str(birth)
+    if shutil.which("stat") is None:
+        return ""
     try:  # Python has no name for it on Linux
         return subprocess.run(
             ["stat", "-c", "%w", str(root.resolve())],
@@ -157,8 +159,8 @@ def _created(root: Path) -> str:
             timeout=2,
             check=False,
         ).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        return ""
+    except subprocess.SubprocessError as e:
+        raise OSError("cannot tell when the folder was made") from e
 
 
 def _identity(root: Path) -> dict:
@@ -170,8 +172,8 @@ def _identity(root: Path) -> dict:
     }
 
 
-def load(root: Path) -> Permissions:
-    """Return what is allowed in ``root``; nothing if that cannot be told."""
+def _read(root: Path) -> Permissions:
+    """Like :func:`load`, but an ``OSError`` that may pass is raised."""
     try:
         record = json.loads(_store_path(root).read_text(encoding="utf-8"))
         if record["project"] != _identity(root):
@@ -187,8 +189,17 @@ def load(root: Path) -> Permissions:
         )
     except FileNotFoundError:
         return Permissions()
-    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+    except (ValueError, KeyError, TypeError, RecursionError):
         logger.warning("Unreadable permissions for %s; asking", root)
+        return Permissions()
+
+
+def load(root: Path) -> Permissions:
+    """Return what is allowed in ``root``; nothing if that cannot be told."""
+    try:
+        return _read(root)
+    except OSError:
+        logger.warning("Could not read the permissions for %s; asking", root)
         return Permissions()
 
 
@@ -226,7 +237,7 @@ def _changing() -> Iterator[None]:
 def remember(root: Path, offer: Offer) -> None:
     """Keep what the user agreed to for this project."""
     with _changing():
-        old = load(root)
+        old = _read(root)  # not load(): a failure must not drop the older rules
         _save(root, Permissions(old.rules | set(offer.rules), old.edits or offer.edits))
 
 
@@ -257,7 +268,7 @@ def describe(permissions: Permissions) -> list[tuple[Rule | None, str]]:
 def forget(root: Path, entry: Rule | None) -> None:
     """Remove one line of :func:`describe`."""
     with _changing():
-        old = load(root)
+        old = _read(root)
         if entry is None:
             _save(root, Permissions(old.rules, False))
         else:
@@ -505,7 +516,9 @@ def _scripts(root: Path, cwd: Path) -> list[str]:
         file = folder / "package.json"
         if file.exists():
             scripts = json.loads(file.read_text(encoding="utf-8")).get("scripts")
-            return [name for name, text in dict(scripts or {}).items() if text]
+            if not isinstance(scripts, dict):
+                return []
+            return [name for name, text in scripts.items() if text]
         if folder == root:
             break
     return []
