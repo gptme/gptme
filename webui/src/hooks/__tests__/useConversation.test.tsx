@@ -3769,9 +3769,12 @@ describe('useConversation', () => {
   );
 
   it.each([
-    "openai-subscription may have retired gpt-5.4, or your account can't use it.\nCodex API error 400: {}",
-    'Error code: 429 - Rate limit reached',
-  ])('retries a sent message after the provider answered: %s', async (text) => {
+    [
+      'input box',
+      "openai-subscription may have retired gpt-5.4, or your account can't use it.\nCodex API error 400: {}",
+    ],
+    ['chat settings', 'Error code: 429 - Rate limit reached'],
+  ])('retries after the provider answered, with the model from the %s', async (from, text) => {
     const conv$ = conversations$.get('chat-placeholder')!;
     conv$.needsInitialStep.set(false);
     const { result } = renderHook(() => useConversation('chat-placeholder'));
@@ -3795,7 +3798,8 @@ describe('useConversation', () => {
         timestamp: 'error',
       });
       eventHandlers!.onError!(text);
-      conv$.pickedModel.set({ model: 'mock/picked-since' });
+      if (from === 'input box') conv$.pickedModel.set({ model: 'mock/picked-since' });
+      else conv$.chatConfig.set({ chat: { model: 'mock/picked-since' } } as never);
     });
     await act(async () => {
       await result.current.retryMessage(prompt());

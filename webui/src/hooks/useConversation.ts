@@ -1722,7 +1722,13 @@ export function useConversation(conversationId: string, serverId?: string) {
       // Snapshot the refusal diagnostic before clearing the observable error.
       const retryMessage = { ...current };
       // "Choose another model", then Retry: ask the model picked since, not the refused one.
-      const options = { ...current._retry.options, ...conversation$?.pickedModel.peek() };
+      const options = { ...current._retry.options };
+      const chat = conversation$?.chatConfig.peek()?.chat;
+      if (chat?.model && chat.model !== options.model) {
+        options.model = chat.model; // changed in the chat's settings
+        options.reasoningEffort = chat.reasoning_effort ?? undefined;
+      }
+      Object.assign(options, conversation$?.pickedModel.peek());
       setMessageStatus(conversationId, failedMessage.timestamp!, 'pending', '');
       await sendOrResumeMessage(
         retryMessage,
