@@ -1344,7 +1344,7 @@ def test_session_end_cleans_up_conversation_jobs():
     with patch("gptme.tools.shell.close_conversation_shell"):
         (note,) = _session_end_shell_cleanup(cast(LogManager, manager))
 
-    assert "sleep 60" in note.content
+    assert "sleep 60" in getattr(note, "content", "")
     assert not job.is_running()
     token = current_conversation_id.set("conversation-a")
     try:

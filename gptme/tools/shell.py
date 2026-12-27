@@ -3470,8 +3470,8 @@ def _session_end_shell_cleanup(
     """
     conversation_id = manager.logdir.name if manager.logdir else None
     if conversation_id:
-        ended = running_terminal_jobs(conversation_id)
         close_conversation_shell(conversation_id)
+        ended = running_terminal_jobs(conversation_id)
         reset_background_jobs(conversation_id, all_conversations=False)
         if ended:
             yield jobs_ended_with_session(ended)
