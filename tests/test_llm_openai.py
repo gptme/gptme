@@ -851,7 +851,10 @@ def test_message_conversion_tool_response_with_image_no_vision():
         assert messages_dicts[2]["role"] == "tool"
         # The model must learn that the picture did not arrive.
         assert "doesn't support viewing" in str(messages_dicts[2]["content"])
-        assert str(image_path) in str(messages_dicts[2]["content"])
+        content = messages_dicts[2]["content"]
+        assert isinstance(content, list)
+        text = "".join(part["text"] for part in content if isinstance(part, dict))
+        assert str(image_path) in text
     finally:
         image_path.unlink(missing_ok=True)
 
