@@ -72,6 +72,7 @@ from .openai_responses import (
 from .responses_phase import ResponsesPhaseCapture
 from .retry_abort import backoff_wait, current_generation
 from .retry_policy import is_quota_exhausted, retry_delay_for_error
+from .subagent_deadline import remaining_subagent_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -1051,13 +1052,19 @@ def stream(
         max_stream_retries = 0
 
     def _open_response() -> requests.Response:
+        # Recomputed for every attempt: a thread-mode subagent must not wait for
+        # an answer past its max_time.
+        left = remaining_subagent_timeout()
+        timeout = (30.0, read_timeout)
+        if left is not None:
+            timeout = (min(30.0, left), min(read_timeout, left))
         reserve_recovery_request()
         resp = _http_session.post(
             CODEX_ENDPOINT,
             json=request_body,
             headers=headers,
             stream=True,
-            timeout=(30, read_timeout),
+            timeout=timeout,
             # A 307/308 can resend the POST outside the physical-send budget.
             allow_redirects=not recovery_active(),
         )
@@ -1111,6 +1118,9 @@ def stream(
                                 response = None
                             yield data
                             return
+                        # The read timeout restarts with every event, so a slow
+                        # but steady stream needs its own deadline check.
+                        remaining_subagent_timeout()
                         yielded_any = True
                         yield data
                     # The shared parser stops at completed/done/incomplete;

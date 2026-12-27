@@ -366,6 +366,54 @@ def test_stream_read_timeout_invalid_env_falls_back_to_default(monkeypatch, bad_
 
 
 @pytest.fixture
+def _subagent_deadline(monkeypatch):
+    """A thread-mode subagent with 5 s left, on a clock the test can move."""
+    from gptme.llm import subagent_deadline
+
+    now = [1000.0]
+    monkeypatch.setattr(subagent_deadline, "time", SimpleNamespace(time=lambda: now[0]))
+    subagent_deadline.set_subagent_request_deadline(1005.0)
+    yield now
+    subagent_deadline.set_subagent_request_deadline(None)
+
+
+def _stream_with(response) -> tuple[Any, Any]:
+    with (
+        patch("gptme.llm.llm_openai_subscription.get_auth", return_value=_make_auth()),
+        patch(
+            "gptme.llm.llm_openai_subscription._http_session.post",
+            return_value=response,
+        ) as mock_post,
+    ):
+        messages = [Message(role="user", content="hello")]
+        chunks = list(llm_openai_subscription.stream(messages, "gpt-5.6-sol"))
+    return chunks, mock_post
+
+
+def test_subagent_deadline_caps_request_timeout(_subagent_deadline):
+    _, mock_post = _stream_with(_FakeSSEStreamResponse([{"type": "response.done"}]))
+    assert mock_post.call_args.kwargs["timeout"] == (5.0, 5.0)
+
+
+def test_subagent_deadline_ends_a_steady_stream(_subagent_deadline):
+    """Every event restarts the read timeout, so it can't end this stream."""
+    response = _FakeSSEStreamResponse([{"type": "response.in_progress"}] * 20)
+    lines = list(response.iter_lines())
+    read = []
+
+    def slow_lines():
+        for line in lines:
+            _subagent_deadline[0] += 1.0
+            read.append(line)
+            yield line
+
+    response.iter_lines = slow_lines
+    with pytest.raises(TimeoutError, match="deadline"):
+        _stream_with(response)
+    assert len(read) == 5
+
+
+@pytest.fixture
 def _backoff_delays(monkeypatch) -> list[float]:
     """Record stream-retry backoff delays instead of sleeping."""
     delays: list[float] = []
