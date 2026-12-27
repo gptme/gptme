@@ -330,6 +330,27 @@ def test_cli_new_conversation_uses_env_model(tmp_path, var):
     assert _saved(tmp_path / "logs" / "resume-fmt")["model"] == "mock/echo"
 
 
+@pytest.mark.parametrize("var", ["TOOL_FORMAT", "GPTME_TOOL_FORMAT"])
+def test_cli_env_tool_format_is_for_new_conversations(tmp_path, var):
+    logdir = tmp_path / "logs" / "resume-fmt"
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi", extra_env={var: "xml"})
+    assert first.returncode == 0, first.stderr
+    assert _saved(logdir)["tool_format"] == "xml"
+
+    second = _run_cli(tmp_path, "again", extra_env={var: "tool"})
+    assert second.returncode == 0, second.stderr
+    assert _saved(logdir)["tool_format"] == "xml"
+    # The model isn't told to use another format either.
+    assert _generations(_log_rows(tmp_path)) == []
+
+    # --tool-format still switches, whatever the variable says.
+    third = _run_cli(
+        tmp_path, "--tool-format", "tool", "more", extra_env={var: "markdown"}
+    )
+    assert third.returncode == 0, third.stderr
+    assert _saved(logdir)["tool_format"] == "tool"
+
+
 # --- replacement prompt arguments and resume-only recognition ---
 
 
