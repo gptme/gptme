@@ -15,6 +15,8 @@ jest.mock('@/contexts/ApiContext', () => ({
   }),
 }));
 const mockConnected$ = observable(true);
+let mockChooseFolder: (() => Promise<string | null>) | undefined;
+jest.mock('@/hooks/useFolderDialog', () => ({ useFolderDialog: () => mockChooseFolder }));
 jest.mock('@/hooks/useConversationsInfiniteQuery', () => ({
   conversationsCredentialsScope: () => 'anonymous',
 }));
@@ -68,6 +70,7 @@ describe('useNewChatWorkspaces', () => {
     return renderHook(() => useNewChatWorkspaces(isNewChat), { wrapper });
   };
   beforeEach(() => {
+    mockChooseFolder = undefined;
     mockGetServerDirectory.mockReset();
     mockGetServerInfo.mockReset().mockResolvedValue({});
   });
@@ -77,6 +80,16 @@ describe('useNewChatWorkspaces', () => {
     const { result } = setup(true);
     await waitFor(() => expect(result.current.serverDirectory?.path).toBe('/home/me/proj'));
     expect(result.current.workspaces).toHaveLength(1);
+  });
+
+  it('offers the folder dialog instead in the desktop app, whose server starts inside the app', () => {
+    mockChooseFolder = jest.fn();
+    mockGetServerDirectory.mockResolvedValue('/tmp/.mount_gptme/usr');
+    const { result } = setup(true);
+    expect(result.current.chooseFolder).toBe(mockChooseFolder);
+    expect(result.current.serverDirectory).toBeUndefined();
+    expect(result.current.workspaces).toEqual([]);
+    expect(mockGetServerDirectory).not.toHaveBeenCalled();
   });
 
   it('names the default workspace of the server beside its start folder', async () => {

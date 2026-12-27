@@ -51,7 +51,7 @@ export function extractWorkspacesFromConversations(
     if (conversation.readonly || !conversation.workspace) continue;
 
     const workspace = conversation.workspace;
-    const name = workspace.split('/').pop() || workspace;
+    const name = folderName(workspace);
     const lastUsed = new Date(conversation.modified * 1000).toISOString(); // Convert Unix timestamp to ISO string
 
     if (workspaceMap.has(workspace)) {
@@ -79,6 +79,11 @@ export function extractWorkspacesFromConversations(
 }
 
 // Format path by shortening home directory to ~
+/** The last part of a folder's path, on Windows too. */
+export function folderName(path: string): string {
+  return path.split(/[\\/]/).pop() || path;
+}
+
 export function formatPath(path: string): string {
   if (!path) return path;
 
