@@ -3561,7 +3561,7 @@ If no model is configured, gptme will scan your API keys and pick the first avai
 So if you have both ``ANTHROPIC_API_KEY`` and ``GROQ_API_KEY`` set, gptme will
 use Anthropic (earlier in the list) unless you override with ``MODEL`` or ``--model``.
 A resumed conversation keeps the model it started with, so use ``-m`` or ``/model`` there.
-``requesty``, ``nvidia`` and ``azure`` have no recommended model:
+``nvidia`` and ``azure`` have no recommended model:
 if one of them is picked, startup stops with "Provider 'X' requires specifying a
 model", so set ``MODEL`` or ``--model`` to a full ``provider/model`` ID as well.
 See :doc:`providers` for the full list and :doc:`models` for model recommendations.
@@ -23544,7 +23544,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 400,857 source lines · 621,299 test lines · generated 2026-12-27T17:20:05+00:00
+Profile: **monorepo** · 400,862 source lines · 621,299 test lines · generated 2026-12-27T18:07:20+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23553,10 +23553,10 @@ Counts exclude prose and configuration files.
 | Lines | File | Group | Changes |
 |---:|---|---|---:|
 | 6,983 | `gptme/server/api_v2.py` | Server | 93 |
-| 6,450 | `gptme/tui/app.py` | Core | 79 |
+| 6,450 | `gptme/tui/app.py` | Core | 78 |
 | 5,026 | `gptme/tools/shell.py` | Tools | 51 |
 | 4,628 | `gptme/server/session_step.py` | Server | 90 |
-| 4,176 | `gptme/llm/llm_openai.py` | LLM | 73 |
+| 4,176 | `gptme/llm/llm_openai.py` | LLM | 70 |
 | 3,929 | `webui/src/utils/api.ts` | Web UI | 40 |
 | 3,853 | `gptme/logmanager/manager.py` | Core | 71 |
 | 3,286 | `gptme/tools/subagent/api.py` | Tools | 46 |
@@ -23566,7 +23566,7 @@ Counts exclude prose and configuration files.
 | 2,724 | `gptme/tools/shell_background.py` | Tools | 27 |
 | 2,614 | `gptme/tools/subagent/execution.py` | Tools | 43 |
 | 2,381 | `gptme/cli/util.py` | Core | 29 |
-| 2,342 | `gptme/llm/llm_anthropic.py` | LLM | 44 |
+| 2,342 | `gptme/llm/llm_anthropic.py` | LLM | 43 |
 
 # Over threshold
 
@@ -23578,16 +23578,16 @@ Counts exclude prose and configuration files.
 | Score | Lines | Changes | File |
 |---:|---:|---:|---|
 | 67703 | 6,983 | 93 | `gptme/server/api_v2.py` |
-| 57691 | 6,450 | 79 | `gptme/tui/app.py` |
+| 57329 | 6,450 | 78 | `gptme/tui/app.py` |
 | 44148 | 4,628 | 90 | `gptme/server/session_step.py` |
 | 36243 | 5,026 | 51 | `gptme/tools/shell.py` |
-| 35923 | 4,176 | 73 | `gptme/llm/llm_openai.py` |
+| 35188 | 4,176 | 70 | `gptme/llm/llm_openai.py` |
 | 32694 | 3,853 | 71 | `gptme/logmanager/manager.py` |
 | 25158 | 3,929 | 40 | `webui/src/utils/api.ts` |
 | 22528 | 3,286 | 46 | `gptme/tools/subagent/api.py` |
 | 17339 | 2,614 | 43 | `gptme/tools/subagent/execution.py` |
-| 15711 | 2,342 | 44 | `gptme/llm/llm_anthropic.py` |
 | 15600 | 1,935 | 64 | `gptme/server/api_v2_sessions.py` |
+| 15535 | 2,342 | 43 | `gptme/llm/llm_anthropic.py` |
 | 14866 | 2,861 | 26 | `gptme/cli/doctor.py` |
 | 14414 | 2,724 | 27 | `gptme/tools/shell_background.py` |
 | 13690 | 2,738 | 24 | `gptme/acp/agent.py` |
@@ -23602,7 +23602,7 @@ Counts exclude prose and configuration files.
 | Web UI | 68,940 | 79,310 | 54% | 2026-12-27 |
 | Server | 34,085 | 0 | 0% | 2026-12-27 |
 | Eval | 33,496 | 153 | 0% | 2026-12-27 |
-| LLM | 20,819 | 0 | 0% | 2026-12-27 |
+| LLM | 20,824 | 0 | 0% | 2026-12-27 |
 | scripts | 12,649 | 0 | 0% | 2026-12-27 |
 | Desktop | 4,017 | 267 | 6% | 2026-12-27 |
 | site | 3,437 | 353 | 9% | 2026-12-26 |
@@ -23621,7 +23621,7 @@ Counts exclude prose and configuration files.
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
-| 2026-W52 | f0c74c29c8 | 400,857 | 621,299 | `gptme/server/api_v2.py` (6,983) |
+| 2026-W52 | f267bd62e1 | 400,862 | 621,299 | `gptme/server/api_v2.py` (6,983) |
 
 
    :parser: myst_parser.parsers.docutils_
