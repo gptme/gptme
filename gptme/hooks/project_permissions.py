@@ -127,9 +127,33 @@ def _store_path(root: Path) -> Path:
     return get_state_dir() / "project-permissions" / f"{key}.json"
 
 
+def _created(root: Path) -> str:
+    """When the folder was made, or a constant where the system doesn't say."""
+    birth = getattr(root.stat(), "st_birthtime", None)
+    if birth is not None or os.name == "nt":  # NTFS doesn't reuse its file numbers
+        return str(birth)
+    try:  # Python has no name for it on Linux
+        return subprocess.run(
+            ["stat", "-c", "%w", str(root.resolve())],
+            cwd=root.anchor or "/",
+            env={**os.environ, "TZ": "UTC", "LC_ALL": "C"},
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=2,
+            check=False,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 def _identity(root: Path) -> dict:
     """Another folder that later appears at the same path starts from nothing."""
-    return {"path": str(root.resolve()), "inode": root.stat().st_ino}
+    return {
+        "path": str(root.resolve()),
+        "inode": root.stat().st_ino,  # ext4 gives the number of a deleted folder away
+        "created": _created(root),
+    }
 
 
 def load(root: Path) -> Permissions:

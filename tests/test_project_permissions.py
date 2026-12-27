@@ -552,6 +552,23 @@ def test_kept_outside_the_project_and_only_for_it(ws, tmp_path):
     assert pp.load(ws) == pp.Permissions()
 
 
+def test_a_new_folder_with_the_number_of_a_deleted_one_starts_from_nothing(
+    ws, tmp_path, monkeypatch
+):
+    if len(pp._created(ws)) < 2:
+        pytest.skip("this system does not say when a folder was made")
+    allow(ws, ("pytest",))
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    assert pp.load(ws).rules
+    ws.rename(tmp_path / "moved")
+    ws.mkdir()
+    # What ext4 does when the old folder is deleted.
+    record = json.loads(pp._store_path(ws).read_text())
+    record["project"]["inode"] = ws.stat().st_ino
+    pp._store_path(ws).write_text(json.dumps(record))
+    assert pp.load(ws) == pp.Permissions()
+
+
 def test_a_project_cannot_bring_its_own(ws, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", str(ws / "state"))
     allow(ws, ("pytest",))
