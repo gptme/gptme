@@ -4940,6 +4940,18 @@ def test_run_kind_is_recorded_when_the_conversation_starts(
     assert "GPTME_RUN_KIND='nope'" in caplog.text
 
 
+def test_unknown_saved_run_kind_leaves_the_conversation_usable(tmp_path):
+    """For example one that a newer gptme added."""
+    from gptme.config import ChatConfig
+
+    path = tmp_path / "config.toml"
+    path.write_text('[chat]\nmodel = "a/b"\nrun_kind = "demo"\n')
+    config = ChatConfig.from_logdir(tmp_path)
+    assert (config.run_kind, config.model) == (None, "a/b")
+    config.save()
+    assert 'run_kind = "demo"' in path.read_text()
+
+
 @pytest.mark.parametrize("extra", ['type = "stdio"', "args = 1"])
 @pytest.mark.parametrize("layer", ["user", "project"])
 def test_rejected_mcp_override_still_disables_the_server(

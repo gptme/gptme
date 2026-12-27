@@ -666,8 +666,6 @@ def main(
     Output from evals will be captured, unless a single eval is run, and saved to the results directory.
     """
     cli_logging = configure_logging()
-    # Inherited by the gptme processes that agents and execution checks start
-    os.environ["GPTME_RUN_KIND"] = "eval"
 
     if leaderboard:
         results_dir = Path(

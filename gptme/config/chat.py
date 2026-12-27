@@ -688,6 +688,11 @@ class ChatConfig:
                     )
                     chat.pop("tool_format", None)
                     preserved[("chat", "tool_format")] = _DROPPED
+                # A label must not make the conversation read-only.
+                if chat.get("run_kind") not in (None, *RUN_KINDS):
+                    logger.warning("Ignoring unknown saved run_kind in %s", path)
+                    del chat["run_kind"]
+                    preserved[("chat", "run_kind")] = _DROPPED
                 # The settings used to save any number here. Use the default, so
                 # that the conversation still runs and its settings can be saved.
                 for key, upper in _SAMPLING_MAX.items():

@@ -582,10 +582,13 @@ def test_eval_agent_attaches_fixture_files(monkeypatch, tmp_path):
         lambda *args, **kwargs: [Message("system", "base prompt")],
     )
 
-    def fake_chat(messages, *args, **kwargs):
+    def fake_chat(messages, *args, logdir, **kwargs):
         captured_messages.extend(messages)
+        assert os.environ["GPTME_RUN_KIND"] == "eval"
+        assert not (logdir / "config.toml").exists()  # a new conversation
 
     monkeypatch.setattr("gptme.eval.agents.gptme_chat", fake_chat)
+    monkeypatch.setenv("GPTME_RUN_KIND", "test")
 
     agent = GPTMe(model="test-model", tool_format="markdown")
     agent.act({"stats.py": "x = 1\n", "test_stats.py": "assert True\n"}, "fix bug")
@@ -600,6 +603,7 @@ def test_eval_agent_attaches_fixture_files(monkeypatch, tmp_path):
     assert all(p.exists() for p in fixture_paths)
     # and the log says that it was an eval
     assert ChatConfig.from_logdir(agent.log_dir).run_kind == "eval"
+    assert os.environ["GPTME_RUN_KIND"] == "test"
 
 
 def _detect_model():
