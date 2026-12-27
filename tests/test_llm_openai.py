@@ -4628,6 +4628,33 @@ class TestRecordUsageCacheTokens:
         assert "cache_creation_tokens" not in metadata["usage"]
 
 
+@pytest.mark.parametrize(
+    ("model_id", "supports_verbosity"),
+    [
+        ("azure/gpt-35-turbo", False),
+        ("azure/gpt-35-turbo-16k", False),
+        ("azure/gpt-35-turbo-instruct", False),
+        ("local/gpt-35-turbo", False),
+        ("openai/gpt-4o", False),
+        ("openai/gpt-5", True),
+        ("openai/gpt-6-sol", True),
+        ("openai/gpt-6.1-sol", True),
+        ("openai/gpt-10", True),
+    ],
+)
+def test_verbosity_request_config_by_model(monkeypatch, model_id, supports_verbosity):
+    monkeypatch.setattr(llm_openai, "OPENAI_VERBOSITY", "low")
+    model = get_model(model_id)
+
+    body = llm_openai.extra_body(model.provider, model)
+    text = _make_responses_text_config(None, model) or {}
+
+    for config in (body, text):
+        assert ("verbosity" in config) is supports_verbosity
+        if supports_verbosity:
+            assert config["verbosity"] == "low"
+
+
 class TestMaybeApplyVerbosity:
     """Tests for OPENAI_VERBOSITY request-body handling on GPT-5+ models."""
 

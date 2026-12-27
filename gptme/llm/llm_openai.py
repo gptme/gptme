@@ -572,7 +572,8 @@ def _should_use_responses_api(
 
 _VALID_VERBOSITY = {"low", "medium", "high"}
 _verbosity_warned = False  # warn at most once per process lifetime
-_GPT5_PLUS_RE = re.compile(r"^gpt-(?:[5-9]|\d\d)")
+# Azure calls GPT-3.5 `gpt-35-turbo`; it is not a future GPT-35 model.
+_GPT5_PLUS_RE = re.compile(r"^gpt-(?!35-turbo(?:-|$))(?:[5-9]|\d\d)")
 
 
 def _supports_verbosity(model_meta: ModelMeta) -> bool:
