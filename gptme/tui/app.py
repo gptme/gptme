@@ -91,6 +91,7 @@ from ..hooks.elicitation import (
     _cli_form,
     _confirmation_default,
 )
+from ..hooks.guardrails import guardrail_warning
 from ..hooks.types import ToolExecutePreData, emit_turn_blocked
 from ..lessons.skill_events import (
     SkillPhase,
@@ -2601,9 +2602,15 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
         Binding("a", "auto", "Auto-confirm session"),
     ]
 
-    def __init__(self, tool_use: ToolUseType | None, preview: str | None):
+    def __init__(
+        self,
+        tool_use: ToolUseType | None,
+        preview: str | None,
+        warning: str | None = None,
+    ):
         super().__init__()
         self.tool_name = tool_use.tool if tool_use else "tool"
+        self.warning = warning
         self.confirmation_header = tool_use.confirmation_header if tool_use else None
         self.confirmation_default = tool_use.confirmation_default if tool_use else True
         self.confirmation_question = (
@@ -2624,6 +2631,8 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
                 Text(self._hint()),
                 id="confirm-help",
             )
+            if self.warning:
+                yield Static(Text(f"Warning: {self.warning}"), id="confirm-warning")
             if self.confirmation_header:
                 yield Static(Text(self.confirmation_header), id="confirm-header")
             with VerticalScroll(id="confirm-preview"):
@@ -3691,6 +3700,10 @@ class GptmeApp(App):
     }
     #confirm-help {
         color: $text-muted;
+    }
+    #confirm-warning {
+        color: $text-error;
+        margin-top: 1;
     }
     #completions {
         display: none;
@@ -6224,6 +6237,8 @@ class GptmeApp(App):
         # not respond and typed chars/mouse reports would echo as garbage)
         self._restore_terminal()
 
+        # The hook's own warning goes to the log, which is not on the screen.
+        warning = guardrail_warning(tool_use)
         result: dict[str, ConfirmationResult] = {}
         done = threading.Event()
 
@@ -6235,7 +6250,7 @@ class GptmeApp(App):
                 result["r"] = r or ConfirmationResult.skip("Dialog dismissed")
                 done.set()
 
-            dialog = ConfirmScreen(tool_use, preview)
+            dialog = ConfirmScreen(tool_use, preview, warning)
             if self._child_view is not None:
                 self._pending_parent_confirm = (dialog, on_result)
             else:

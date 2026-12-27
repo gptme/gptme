@@ -263,7 +263,8 @@ turn ends, and so does everything queued after it.
 
 When a tool is about to execute, a confirmation dialog shows a preview;
 press :kbd:`y` to execute, :kbd:`n` to skip, or :kbd:`a` to auto-confirm for
-the rest of the session. These letters answer after half a second. If you go on
+the rest of the session. If the call looks risky, for example because it
+can show a password, the dialog says so. These letters answer after half a second. If you go on
 typing or paste text in that time, or begin with any other letter, you are
 writing a message, and nothing is answered. :kbd:`Backspace`, or
 scrolling the preview with a key, takes the letter back. :kbd:`Enter`, or the
