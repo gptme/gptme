@@ -275,7 +275,8 @@ keyboard to the dialog; then its own keys answer it, and a second :kbd:`Esc`
 skips it. Your message is kept.
 
 When a command is longer than the dialog, its lower edge says how many lines are
-still below. :kbd:`PageUp` and :kbd:`PageDown` scroll the preview.
+still below, as shown there: a long line that wraps counts once for each row.
+:kbd:`PageUp` and :kbd:`PageDown` scroll the preview.
 
 If the agent asks for a secret, such as an API key, pasted text goes to that
 question and not to your message, and :kbd:`Enter` doesn't send your message

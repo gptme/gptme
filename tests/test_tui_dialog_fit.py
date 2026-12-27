@@ -232,7 +232,7 @@ async def test_preview_never_jumps_while_the_window_changes(tmp_path, monkeypatc
         preview = await _open(pilot, screen, "#confirm-preview")
         await pilot.press("end")
         await pilot.wait_for_scheduled_animations()
-        heights = [preview.region.height]
+        heights = [preview.outer_size.height]
 
         def on_resize(widget: Widget) -> None:
             if widget is preview:
