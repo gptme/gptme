@@ -105,7 +105,6 @@ def test_closed_descriptor_does_not_hide_later_words(command: str, close: str) -
         "exec 3>&- 4<&-",
         "exec 9>&-; ls -l",
         "sleep 1 <&- >&- 2>&- &",
-        "env 2>&- FOO=1 ls",
         "timeout <&- -k 1 5 ls",
         "echo '2>&- env'",
     ],

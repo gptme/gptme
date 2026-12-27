@@ -103,6 +103,9 @@ def test_closed_descriptors_do_not_refuse_plain_files(
         (r"cat a\\ 2<&- b", r"cat a\\      b"),
         ("cat a2<&- b", "cat a2    b"),
         ("cat $(ls)2<&- b", "cat $(ls)2    b"),
+        ("cat {9}<&- b", "cat {9}    b"),
+        ("cat 2147483648<&- b", "cat 2147483648    b"),
+        ("cat {a[1]}<&- b", "cat           b"),
         ("cat 'a 2'<&- b", "cat 'a 2'    b"),
         ("cat a\\\n2<&- b", "cat a\\\n2    b"),
         # ... or are the target of the redirect before them.
@@ -118,12 +121,18 @@ def test_without_closes_blanks_only_the_redirect(command: str, blanked: str) -> 
     assert without_closes(command.encode()).decode() == blanked
 
 
-def test_escaped_space_before_a_closed_descriptor_stays_in_the_name(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("directory", "command"),
+    [
+        ("backup 2", r"grep -r SECRET backup\ 2<&-"),
+        ("{9}", "grep -r SECRET {9}<&- a.txt"),
+    ],
+)
+def test_a_name_that_looks_like_a_descriptor_is_read(
+    tmp_path: Path, directory: str, command: str
 ) -> None:
-    (tmp_path / "backup 2").mkdir()
-    (tmp_path / "backup 2" / ".env").write_text("SECRET=1\n", encoding="utf-8")
-    command = r"grep -r SECRET backup\ 2<&-"
+    (tmp_path / directory).mkdir()
+    (tmp_path / directory / ".env").write_text("SECRET=1\n", encoding="utf-8")
 
     assert _find_secret_path_in_cmd(command, tmp_path) is not None
     assert not is_allowlisted(command, cwd=tmp_path)

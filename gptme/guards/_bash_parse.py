@@ -24,7 +24,8 @@ def _parse_bash(source: bytes) -> Node:
 # A descriptor glued to the front of a redirect (`2>&-`, `{fd}<&-`), and the byte
 # that ends the word before it. A backslash-newline can stand anywhere between.
 _GLUED_DESCRIPTOR = re.compile(
-    rb"[\s;|&(](?P<fd>(?:\\\n)*(?:(?:\d(?:\\\n)*)+|\{\w+\}(?:\\\n)*))\Z"
+    rb"[\s;|&(](?P<fd>(?:\\\n)*(?:(?:\d(?:\\\n)*)+|"
+    rb"\{[A-Za-z_]\w*(?:\[[^\]\s]*\])?\}(?:\\\n)*))\Z"
 )
 
 # An operator that still waits for its target: the `2` of `>&2<&-` is that.
@@ -44,6 +45,9 @@ def _redirect_start(source: bytes, operator: int) -> int:
         return operator
     if _OPEN_OPERATOR.search(before, 0, match.start("fd")):
         return operator
+    digits = match["fd"].replace(b"\\\n", b"")
+    if digits.isdigit() and int(digits) >= 2**31:
+        return operator  # too large for a descriptor, so bash reads a word
     start = operator - len(match["fd"])
     separator = start - 1
     escapes = separator
@@ -59,6 +63,8 @@ def without_closes(source: bytes) -> bytes:
     it as a destination and drops the rest from the command, as an ERROR node or
     as a command of its own (`cat <&- a.txt *`). Blanks leave those words as
     ordinary arguments and keep every byte offset.
+
+    Check the original as well: a word blanked by mistake must not go unseen.
     """
     while b"<&-" in source or b">&-" in source:
         blanked = bytearray(source)
@@ -77,9 +83,9 @@ def without_closes(source: bytes) -> bytes:
     return source
 
 
-def parse_without_closes(source: bytes) -> Node:
-    """Parse `source` as `without_closes` leaves it."""
-    return _parse_bash(without_closes(source))
+def parse_readings(source: bytes) -> list[Node]:
+    """The parse of `source`, and that of `without_closes` if it differs."""
+    return [_parse_bash(s) for s in dict.fromkeys([source, without_closes(source)])]
 
 
 def _split_lines(cmd: str) -> list[str]:

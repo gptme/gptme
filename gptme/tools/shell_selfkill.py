@@ -1197,11 +1197,11 @@ def _find_self_kill_in(
     that: for an ``ERROR`` node (a leading brace) tree-sitter's recovery may not
     have read its substitutions as such, and the expanded copy parses cleanly.
     """
-    from ..guards._bash_parse import _parse_bash, without_closes
+    from ..guards._bash_parse import _parse_bash
     from ..guards._credential_captured_stdin import hoisted_operands
     from ..guards._credential_output import _last_command
 
-    src = without_closes(cmd.encode(errors="surrogateescape"))
+    src = cmd.encode(errors="surrogateescape")
     stack = [_parse_bash(src)]
     # `kill 2>/dev/null PID` parses as `kill` and a redirect that holds the PID.
     # The redirect is a sibling of the command it belongs to, so key by span.
@@ -1293,8 +1293,17 @@ def find_self_kill(cmd: str) -> str | None:
     # macOS each ancestor costs a `ps` call, and the prefilter now lets every
     # glob or brace through.
     protected: _Protected = functools.cache(protected_pids)
+    from ..guards._bash_parse import without_closes
+
+    # The parser loses words after a closed descriptor, so read it without too.
+    unclosed = without_closes(cmd.encode(errors="surrogateescape")).decode(
+        errors="surrogateescape"
+    )
     try:
-        return _find_self_kill_in(cmd, protected)
+        for reading in dict.fromkeys([cmd, unclosed]):
+            if found := _find_self_kill_in(reading, protected):
+                return found
+        return None
     except (_BraceOverflow, RecursionError):
         return (
             "Not run: the brace expressions, expansions or line continuations in "
