@@ -38,7 +38,10 @@ There are three distinct ways for work to continue in the background:
   sessions, so specify the directory inside every explicit background call.
 - **Automatic foreground promotion** leaves the already-running command in its
   existing shell when it exceeds the soft timeout. It does not relaunch that
-  command using the explicit-background inheritance rules.
+  command using the explicit-background inheritance rules. It keeps the hard
+  timeout (``GPTME_SHELL_TIMEOUT``, 1200 seconds per command by default); the
+  promotion message reports the current command's remaining time. For longer
+  work, use ``background: true`` from the start, which has no shell timeout.
 - **Bash job control** (``command &``) launches from the current shell and inherits
   its state at launch. It is not the structured ``background`` parameter.
   When a server tool worker ends with Bash jobs still running, their shell is

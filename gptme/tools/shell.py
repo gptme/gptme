@@ -409,6 +409,8 @@ def examples(tool_format):
 >
 > The command is still running. Its exit code and output will be reported automatically when it finishes.
 >
+> The current command has about 1080s left before its hard timeout (GPTME_SHELL_TIMEOUT=1200s per command). For longer work, use `background: true` when starting the shell call (no shell timeout); this job's timeout is unchanged.
+>
 > Control it with the `jobs` tool (typed calls, not shell commands):
 > - `job_output(1)` - show recent output (`job_output(1, new=True)` for output since the last check)
 > - `job_wait(1, timeout="10m")` - block until it finishes, then show its output
@@ -788,6 +790,7 @@ class ShellSession:
     # Whether the current or last statement of this run() went to the persistent
     # Bash; False while it runs on the TTY path's own ``bash -c``.
     _statement_in_shell: bool = False
+    _command_deadline: float | None = None
     _active_output: tuple[list[str], list[str]] | None
     # Every command's (stdout, stderr) chunk lists for the ``run()`` in flight,
     # in order.  A promoted job adopts this capture instead of re-reading it.
@@ -1137,6 +1140,7 @@ class ShellSession:
         self._terminal_echo.muted = self._echo_muted
         self._echo_filters = (LiveEchoFilter(), LiveEchoFilter())
         self._statement_in_shell = False
+        self._command_deadline = None
         # Jobs of earlier calls, taken before parsing: a stop that lands while
         # this call is still parsing must spare them, and the snapshot kept from
         # the previous call lacks the jobs that call started.
@@ -1738,6 +1742,7 @@ class ShellSession:
             segments.append((stdout, stderr))
         return_code: int | None = None
         start_time = time.time() if timeout else None
+        self._command_deadline = time.monotonic() + timeout if timeout else None
         max_output_bytes = _get_max_output_bytes()
 
         # Each pipe keeps incomplete UTF-8 sequences across reads. Reset for
@@ -4119,12 +4124,23 @@ def execute_shell_impl(
                 partial_stdout, partial_stderr = shell.active_output()
                 partial = format_job_output(job, partial_stdout, partial_stderr)
                 tail = f"\n\nOutput so far:\n\n{partial}" if partial else ""
+                timeout_note = ""
+                if timeout is not None:
+                    now = time.monotonic()
+                    remaining = max(0, (shell._command_deadline or now + timeout) - now)
+                    timeout_note = (
+                        f"The current command has about {remaining:.1f}s left before "
+                        f"its hard timeout (GPTME_SHELL_TIMEOUT={timeout:g}s per command). "
+                        "For longer work, use `background: true` when starting the "
+                        "shell call (no shell timeout); this job's timeout is unchanged."
+                    )
                 msg = (
                     f"Promoted to background shell job #{job.id} after "
                     f"{foreground_timeout:g}s: `{cmd}`\n\n"
                     "The command is still running. Its exit code and output "
                     "will be reported automatically when it finishes.\n\n"
-                    f"{control_commands_help(job.id)}{tail}"
+                    + (f"{timeout_note}\n\n" if timeout_note else "")
+                    + f"{control_commands_help(job.id)}{tail}"
                 )
                 yield Message(
                     "system",
@@ -4132,6 +4148,7 @@ def execute_shell_impl(
                     terminal_display_content=(
                         f"Promoted to background shell job #{job.id} after "
                         f"{foreground_timeout:g}s; completion will be reported automatically. "
+                        + (f"{timeout_note} " if timeout_note else "")
                         + (
                             f"Stop it with job_stop({job.id}) from the jobs tool (not a PID)."
                             if _jobs_tool_loaded()
