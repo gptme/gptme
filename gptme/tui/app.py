@@ -2210,8 +2210,8 @@ class DialogScreen(ModalScreen[_DialogResult]):
     # then this screen is off the stack, so the chat can't be looked up)
     _padded: tuple[ChatScroll, Spacing] | None = None
 
-    # rows of the help line when we last looked
-    _help_height = 0
+    # what the lower edge says about lines that are out of view
+    _more = ""
 
     # The user was writing a message when the dialog opened. Then the keyboard
     # stays with that message until Esc (or a click on the answer) hands it to
@@ -2285,6 +2285,7 @@ class DialogScreen(ModalScreen[_DialogResult]):
 
     def _show_help(self, text: Text) -> None:
         self.query_one("#confirm-help", Static).update(text)
+        self.call_after_refresh(self._settle)  # it can take more rows, or fewer
 
     def _start_answering(self) -> None:
         """Hand the keyboard from the message to the dialog."""
@@ -2455,23 +2456,17 @@ class DialogScreen(ModalScreen[_DialogResult]):
 
     def on_mount(self) -> None:
         self._sync_draft()
-        # where each area was scrolled to while _refit_scroll_area works
-        self._scrolled: dict[Widget, int] = {}
-        self._refits = 0
         self._dock_above_input()
-        self.call_after_refresh(self._reserve_chat_space)
+        self.call_after_refresh(self._settle)
         # the composer can move while the dialog is open without the screen
         # resizing: a held input height is released, the statusline wraps
         # ("awaiting confirmation"), the work indicator appears
-        self.set_interval(0.25, self._dock_above_input)
-        self.set_interval(0.25, self._refit_after_help)
-        self.call_after_refresh(self._fit_scroll_area)
-        self.set_interval(0.25, self._fit_scroll_area)
+        self.set_interval(0.25, self._settle)
+        for area in self.query(self.SCROLL_AREAS):
+            self.watch(area, "scroll_y", self._show_more, init=False)
 
     def on_resize(self) -> None:
-        self._dock_above_input()
-        self.call_after_refresh(self._reserve_chat_space)
-        self._refit_scroll_area()
+        self.call_after_refresh(self._settle)
 
     def on_unmount(self) -> None:
         if self._padded is not None:
@@ -2510,56 +2505,64 @@ class DialogScreen(ModalScreen[_DialogResult]):
         for dialog in self.query("#confirm-dialog"):
             if dialog.styles.margin != Spacing(0, 1, offset, 1):
                 dialog.styles.margin = (0, 1, offset, 1)
-                self._refit_scroll_area()
 
-    def _refit_after_help(self) -> None:
-        """Inline, the help shows the message being written: Esc frees its rows."""
-        for help_line in self.query("#confirm-help"):
-            height = help_line.outer_size.height
-            if height < self._help_height:
-                self._refit_scroll_area()
-            self._help_height = height
-
-    def _refit_scroll_area(self) -> None:
-        """The room changed, maybe grew: start again from the stylesheet's height."""
-        for area in self.query(self.SCROLL_AREAS):
-            # at full height there is nothing to scroll, which resets the offset
-            self._scrolled.setdefault(area, area.scroll_offset.y)
-            area.styles.max_height = None
-        self._refits += 1
-        self.call_after_refresh(self._fit_and_scroll_back, self._refits)
-
-    def _fit_and_scroll_back(self, refit: int) -> None:
+    def _settle(self) -> None:
+        """Fit the dialog to the room it has now. Changes nothing if it fits."""
+        self._dock_above_input()
         self._fit_scroll_area()
-        self.call_after_refresh(self._scroll_back, refit)
+        self.call_after_refresh(self._reserve_chat_space)
+        self.call_after_refresh(self._show_more)
 
-    def _scroll_back(self, refit: int) -> None:
-        if refit != self._refits:  # at full height again: the later one does it
-            return
-        for area, y in self._scrolled.items():
-            if not isinstance(area, OptionList):  # shows its highlight instead
-                area.scroll_to(y=y, animate=False)
-        # scroll_to waits for a refresh, too: until then this is the only record
-        self.call_after_refresh(self._forget_scrolled, refit)
-
-    def _forget_scrolled(self, refit: int) -> None:
-        if refit == self._refits:
-            self._scrolled.clear()
+    def _room(self, dialog: Widget) -> int:
+        """The most rows the dialog can have for its content."""
+        size = self.size
+        if self.app.is_inline:  # the region grows with the dialog, up to its limit
+            size = self.app.size
+            if (limit := self.styles.max_height) is not None:
+                size = Size(size.width, int(limit.resolve(size, size)))
+        size = Size(size.width, size.height - dialog.styles.margin.height)
+        if (limit := dialog.styles.max_height) is not None:
+            size = Size(size.width, int(limit.resolve(size, self.app.size)))
+        return size.height - dialog.gutter.height
 
     def _fit_scroll_area(self) -> None:
-        """Shrink the part that scrolls to the rows the dialog has for it.
+        """Limit the part that scrolls to the rows the dialog has for it.
 
         At its full height the dialog would cut off its last lines, out of
         reach of scrolling and with no scrollbar to say that there is more.
         """
         for dialog in self.query("#confirm-dialog"):
-            room = dialog.content_size.height
-            missing = dialog.virtual_size.height - room
-            if room and missing > 0:
-                for area in dialog.query(self.SCROLL_AREAS):
-                    area.styles.max_height = max(area.outer_size.height - missing, 1)
-                    if isinstance(area, OptionList):  # Enter picks this one
-                        area.call_after_refresh(area.scroll_to_highlight)
+            for area in dialog.query(self.SCROLL_AREAS):
+                if not area.outer_size.height:
+                    continue  # no layout yet
+                rest = dialog.virtual_size.height - area.outer_size.height
+                height = max(self._room(dialog) - rest, 1)
+                most = area.styles.base.max_height  # the stylesheet's
+                if most is not None and most.is_cells:
+                    height = min(height, int(most.value))
+                limit = area.styles.inline.max_height
+                if limit is not None and limit.value == height:
+                    continue
+                area.styles.max_height = height
+                if isinstance(area, OptionList):  # Enter picks this one
+                    area.call_after_refresh(area.scroll_to_highlight)
+
+    def _show_more(self) -> None:
+        """Say on the lower edge how many lines are out of view below it."""
+        for dialog in self.query("#confirm-dialog"):
+            lines = sum(
+                max(area.max_scroll_y - area.scroll_offset.y, 0)
+                for area in dialog.query(self.SCROLL_AREAS)
+            )
+            more = ""
+            if dialog.virtual_size.height > dialog.content_size.height:
+                # not even one line of the part that scrolls fits
+                more = "↓ the window is too small for the rest"
+            elif lines:
+                more = f"↓ {lines} more line{'s' if lines > 1 else ''} [pgdn]"
+            if more != self._more:
+                self._more = more
+                dialog.border_subtitle = Text(more)
 
     def _reserve_chat_space(self) -> None:
         """Pad the chat's end by the dialog's height, keeping it at the end."""
@@ -2574,7 +2577,10 @@ class DialogScreen(ModalScreen[_DialogResult]):
             self._padded = (chat, chat.styles.padding)
         at_end = chat.scroll_y >= chat.max_scroll_y
         top, right, _, left = self._padded[1]
-        chat.styles.padding = (top, right, dialog.outer_size.height, left)
+        padding = Spacing(top, right, dialog.outer_size.height, left)
+        if chat.styles.padding == padding:
+            return
+        chat.styles.padding = padding
         if at_end:
             chat.call_after_refresh(chat.scroll_end, animate=False)
 

@@ -271,8 +271,11 @@ back. :kbd:`Enter`, or the same letter twice, answers at once.
 If you are writing a message when a dialog opens, the keys you type still go to
 that message, :kbd:`Enter` and :kbd:`Tab` included. Press :kbd:`Esc` to move the
 keyboard to the dialog; then its own keys answer it, and a second :kbd:`Esc`
-skips it. Your message is kept. :kbd:`PageUp` and :kbd:`PageDown` scroll the
-preview.
+skips it. Your message is kept.
+
+When a command is longer than the dialog, its lower edge says how many lines are
+still below. :kbd:`PageUp` and :kbd:`PageDown` scroll the preview.
+
 If the agent asks for a secret, such as an API key, pasted text goes to that
 question and not to your message, and :kbd:`Enter` doesn't send your message
 until you have answered.
