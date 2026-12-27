@@ -551,17 +551,20 @@ def main(
     logdir = _select_logdir(name, resume)
 
     click.get_current_context().call_on_close(undo_unfinished_model_switch)
-    config = setup_config_from_cli(
-        workspace=workspace_path,
-        logdir=logdir,
-        model=model,
-        tool_allowlist=tool_allowlist,
-        tool_format=tool_format,  # type: ignore[arg-type]
-        # The TUI renders streamed output; never inherit a saved --no-stream.
-        stream=True,
-        interactive=True,
-        workspace_explicit=bool(workspace),
-    )
+    try:
+        config = setup_config_from_cli(
+            workspace=workspace_path,
+            logdir=logdir,
+            model=model,
+            tool_allowlist=tool_allowlist,
+            tool_format=tool_format,  # type: ignore[arg-type]
+            # The TUI renders streamed output; never inherit a saved --no-stream.
+            stream=True,
+            interactive=True,
+            workspace_explicit=bool(workspace),
+        )
+    except ValueError as e:  # e.g. a config file with a syntax error, as in the CLI
+        raise click.UsageError(str(e)) from e
     assert config.chat and config.chat.tool_format
     # A resume without -w returns to the conversation's own workspace, as in the CLI.
     workspace_path = config.chat.workspace
