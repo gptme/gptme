@@ -124,7 +124,8 @@ def _credential_locations() -> list[str]:
     return locations
 
 
-_LOGIN_FILE_ENDINGS = tuple(f"/gptme/{name}" for name in GPTME_LOGIN_FILES)
+# Without the folder name: ``~/.config/gptme`` may link to a folder called something else.
+_LOGIN_FILE_ENDINGS = tuple(f"/{name}" for name in GPTME_LOGIN_FILES)
 
 
 # Commands that are safe to auto-approve without user confirmation

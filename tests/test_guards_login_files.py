@@ -12,7 +12,7 @@ import pytest
 from gptme.tools.shell_validation import is_allowlisted
 
 
-@pytest.fixture(params=["default", "xdg", "linked-xdg", "macos"])
+@pytest.fixture(params=["default", "xdg", "linked-xdg", "dotfiles", "macos"])
 def login_files(
     request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> list[Path]:
@@ -31,7 +31,7 @@ def login_files(
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.chdir(home)
     for var, name in (("XDG_CONFIG_HOME", "conf"), ("XDG_DATA_HOME", "data")):
-        if request.param in ("default", "macos"):
+        if request.param in ("default", "dotfiles", "macos"):
             monkeypatch.delenv(var, raising=False)
             continue
         folder = tmp_path / name
@@ -39,6 +39,10 @@ def login_files(
             (tmp_path / f"real-{name}").mkdir()
             folder.symlink_to(tmp_path / f"real-{name}")
         monkeypatch.setenv(var, str(folder))
+    if request.param == "dotfiles":
+        (home / "dotfiles" / "gptme-config").mkdir(parents=True)
+        (home / ".config").mkdir()
+        (home / ".config" / "gptme").symlink_to(home / "dotfiles" / "gptme-config")
     if request.param == "macos":
         support = home / "Library" / "Application Support"
         for getter in ("user_config_dir", "user_data_dir"):
