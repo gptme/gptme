@@ -61,8 +61,12 @@ def main(argv: list[str]) -> int:
         print(__doc__, file=sys.stderr)
         return 2
     repo, manifest_path, assets_path = argv[1], Path(argv[2]), Path(argv[3])
-    manifest = json.loads(manifest_path.read_text())
-    assets = [json.loads(line) for line in assets_path.read_text().splitlines() if line]
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assets = [
+        json.loads(line)
+        for line in assets_path.read_text(encoding="utf-8").splitlines()
+        if line
+    ]
     try:
         changes = rewrite(manifest, assets, repo)
     except ValueError as e:
@@ -71,7 +75,9 @@ def main(argv: list[str]) -> int:
     for change in changes:
         print(change, file=sys.stderr)
     if changes:
-        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+        manifest_path.write_text(
+            json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+        )
     print(f"changed={'true' if changes else 'false'}")
     return 0
 
