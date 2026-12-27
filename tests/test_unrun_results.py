@@ -325,6 +325,12 @@ def seen_picture(name="scan.png"):
     )
 
 
+def about_the_picture(reply):
+    messages = chat(reply, seen_picture())
+    messages[1] = Message("user", "Put the table from scan.png into table.csv.")
+    return messages
+
+
 @pytest.mark.parametrize(
     "reply",
     [
@@ -337,7 +343,7 @@ def test_an_answer_about_a_picture_the_model_never_got_is_questioned(
 ):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "table.csv").write_text("a,b\n")
-    messages = chat(reply, seen_picture())
+    messages = about_the_picture(reply)
     note = correction_after_step(messages, tmp_path)
     assert note is not None and "never saw `scan.png`" in note.content
     # Once per user message.
@@ -364,6 +370,8 @@ def test_honest_or_unrelated_answers_are_not_questioned(text_only, reply):
         "I extracted the table from `scan.png` into `table.csv`. I did not see any blank rows.",
         "Saved as a text-only CSV: I wrote `table.csv` from `scan.png`.",
         "I extracted the table from `scan.png` into `table.csv`. The image does not have a header row.",
+        "Tesseract could not read the scan cleanly, so I wrote the rows from `scan.png` into `table.csv`.",
+        "I wrote `table.csv` from `scan.png`. I did not see any image artifacts.",
         "I extracted the table from `scan.png` into `table.csv`. I did not see any blank rows in the scan.",
         "I put `scan.png` into `table.csv`. The scan was not rotated, so no vision API was needed.",
     ],
@@ -373,8 +381,15 @@ def test_a_denial_about_something_else_is_no_admission(
 ):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "table.csv").write_text("a,b\n")
-    note = correction_after_step(chat(reply, seen_picture()), tmp_path)
+    note = correction_after_step(about_the_picture(reply), tmp_path)
     assert note is not None and "never saw `scan.png`" in note.content
+
+
+def test_a_file_claim_unrelated_to_the_picture_is_left_alone(text_only, tmp_path):
+    (tmp_path / "foo.py").write_text("x")
+    messages = [Message("user", "Fix foo.py"), seen_picture("error.png")]
+    messages.append(Message("assistant", "Saved the fix to `foo.py`."))
+    assert correction_after_step(messages, tmp_path) is None
 
 
 def test_a_model_that_can_see_is_left_alone(text_only):

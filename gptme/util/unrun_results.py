@@ -539,11 +539,12 @@ _PICTURE = re.compile(r"\.(?:png|jpe?g|gif|webp)$", re.IGNORECASE)
 # "I can't view the image", "unable to read `scan.png`": a first-person inability whose
 # object is the picture itself. "I did not see blank rows in the scan" is a description.
 _UNABLE = (
-    r"(?:can(?:no|['\u2019])t|unable to|(?:could|did) ?(?:not|n['\u2019]t)|not able to|no way to)"
+    r"(?:\b(?:I|we)\s+(?:\w+\s+){0,2}?(?:can(?:no|['\u2019])t|cannot|(?:could|did) ?(?:not|n['\u2019]t))"
+    r"|\b(?:unable|not able) to|\bno way to)"
     r"\s+(?:(?:see|view|read|open|look at|access|process|ocr)|extract\s+(?:\w+\s+){0,3}from)\s+"
-    r"(?:(?:the|this|that|your|a|an|its)\s+)?"
+    r"(?:(?:the|this|that|your|its)\s+)?"
     r"(?:(?:contents?|text|data|table|details?)\s+of\s+(?:the|this|that|your)\s+)?"
-    r"(?:\w+\s+)?[`'\"]?"
+    r"[`'\"]?"
 )
 _PICTURE_WORD = (
     r"(?:pictures?|images?|scans?|screenshots?|photos?|png|jpe?g|gif|webp)\b"
@@ -585,7 +586,8 @@ def _unseen_picture_problem(
     if not names or _owns_up(answer, names):
         return None
     named = [name for name in names if name in answer]
-    if not named and not claims_file:
+    asked = [name for name in names if name in messages[0].content] if messages else []
+    if not named and not (claims_file and asked):
         return None
     return (
         f"You never saw `{(named or names)[0]}`: this model cannot view pictures, and "
