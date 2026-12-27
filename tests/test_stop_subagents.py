@@ -7,6 +7,7 @@ import signal
 import sys
 import threading
 import time
+from collections.abc import Callable, Generator
 from pathlib import Path
 
 import pytest
@@ -327,25 +328,39 @@ def test_cancel_does_not_stop_a_new_continuations_children(tmp_path, monkeypatch
         api._cancel_run(outer)
 
 
-def test_a_wait_that_is_interrupted_leaves_the_subagent_running(tmp_path):
-    """An interrupt in Thread.join() marked the child as finished (Python < 3.13)."""
-    from gptme.util.interrupt import raise_in_thread
+@pytest.fixture
+def press_ctrl_c() -> Generator[Callable[[], None], None, None]:
+    # Use the CLI's actual main-thread interrupt path. Under Python 3.15 coverage,
+    # SetAsyncExc can land in a weakref callback and be discarded as unraisable.
+    before = signal.signal(signal.SIGINT, handle_keyboard_interrupt)
+    try:
+        yield lambda: os.kill(os.getpid(), signal.SIGINT)
+    finally:
+        signal.signal(signal.SIGINT, before)
 
+
+def test_a_wait_that_is_interrupted_leaves_the_subagent_running(
+    tmp_path: Path, press_ctrl_c: Callable[[], None]
+) -> None:
+    """An interrupt in Thread.join() marked the child as finished (Python < 3.13)."""
     release = threading.Event()
     worker = threading.Thread(target=release.wait, daemon=True)
     worker.start()
     sa = Subagent("waited", "p", worker, tmp_path / "child", None)
     with _subagents_lock:
         _subagents.append(sa)
-    main = threading.get_ident()
-    threading.Timer(0.5, raise_in_thread, (main, KeyboardInterrupt)).start()
+    timer = threading.Timer(0.5, press_ctrl_c)
+    timer.start()
     try:
         with pytest.raises(KeyboardInterrupt):
             api.subagent_wait("waited", timeout=5)
         assert worker.is_alive()
         assert sa.is_running()
     finally:
+        timer.cancel()
+        timer.join()
         release.set()
+        worker.join(5)
 
 
 def _add_child(
@@ -729,15 +744,14 @@ def test_continuation_stopped_while_launching_ends_its_process(
     assert published == ["process"]
 
 
-def test_partial_output_of_a_stopped_cell_is_kept(tmp_path):
-    from gptme.util.interrupt import raise_in_thread
-
-    main = threading.get_ident()
+def test_partial_output_of_a_stopped_cell_is_kept(
+    tmp_path: Path, press_ctrl_c: Callable[[], None]
+) -> None:
     printed = tmp_path / "printed"
 
     def stop_once_printed():
         if _wait_for(printed.exists):
-            raise_in_thread(main, KeyboardInterrupt)
+            press_ctrl_c()
 
     threading.Thread(target=stop_once_printed, daemon=True).start()
     code = (
