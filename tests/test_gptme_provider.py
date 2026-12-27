@@ -694,6 +694,39 @@ def test_device_flow_token_error_nondict_json(payload):
         device_flow_authenticate()
 
 
+@pytest.mark.parametrize("expires_in", ["3600", None, [], {}])
+def test_device_flow_token_200_invalid_expires_in(expires_in):
+    """Non-numeric expires_in from HTTP 200 /token raises RuntimeError instead of TypeError."""
+    from gptme.llm.llm_gptme import device_flow_authenticate
+
+    auth_resp, _ = _mock_device_flow_responses()
+    tok_resp = MagicMock()
+    tok_resp.status_code = 200
+    tok_resp.json.return_value = {"access_token": "test-token", "expires_in": expires_in}
+
+    with (
+        patch("requests.post", side_effect=[auth_resp, tok_resp]),
+        patch("gptme.llm.llm_gptme.time.sleep"),
+        pytest.raises(RuntimeError, match="Invalid token response"),
+    ):
+        device_flow_authenticate()
+
+
+@pytest.mark.parametrize("expires_in", ["900", None, [], {}])
+def test_device_flow_authorize_invalid_expires_in(expires_in):
+    """Non-numeric expires_in from /authorize raises RuntimeError instead of TypeError."""
+    from gptme.llm.llm_gptme import device_flow_authenticate
+
+    auth_resp, _ = _mock_device_flow_responses()
+    auth_resp.json.return_value["expires_in"] = expires_in
+
+    with (
+        patch("requests.post", return_value=auth_resp),
+        pytest.raises(RuntimeError, match="Invalid device authorization response"),
+    ):
+        device_flow_authenticate()
+
+
 @pytest.mark.parametrize(
     "source", ["runtime", "process", "chat", "project", "user", "base-url"]
 )
