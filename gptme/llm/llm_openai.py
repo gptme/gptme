@@ -1651,7 +1651,7 @@ def chat(
         text_config = _make_responses_text_config(output_schema, model_meta)
 
         response_kwargs: dict[str, Any] = {
-            "model": api_model.split("@")[0],
+            "model": _request_model(provider, model_meta, api_model),
             "input": input_items,
             "store": False,
         }
@@ -1792,7 +1792,7 @@ def chat(
             reserve_recovery_request()
             with _cancellable_caller(send_client, client) as caller:
                 return caller.chat.completions.with_raw_response.create(
-                    model=api_model.split("@")[0],
+                    model=_request_model(provider, model_meta, api_model),
                     messages=cast(list, messages_dicts),
                     extra_headers=extra_headers(provider, caller),
                     extra_body=extra_body(
@@ -1924,6 +1924,13 @@ def _gemini_thought_signature(tool_call: Any) -> str | None:
     google = extra.get("google") if isinstance(extra, dict) else None
     signature = google.get("thought_signature") if isinstance(google, dict) else None
     return signature if isinstance(signature, str) and signature else None
+
+
+def _request_model(provider: Provider, model_meta: ModelMeta, api_model: str) -> str:
+    """Model id to send: ``@provider`` is an OpenRouter suffix, elsewhere ``@`` is part of the id."""
+    if _uses_openrouter_backend(provider, model_meta):
+        return api_model.split("@")[0]
+    return api_model
 
 
 def _uses_openrouter_backend(provider: Provider, model_meta: ModelMeta) -> bool:
@@ -2302,7 +2309,7 @@ def _stream_responses(
     text_config = _make_responses_text_config(output_schema, model_meta)
 
     kwargs: dict[str, Any] = {
-        "model": api_model.split("@")[0],
+        "model": _request_model(provider, model_meta, api_model),
         "input": input_items,
         "store": False,
         "stream": True,
@@ -2588,7 +2595,7 @@ def _stream_with_client(
 
         reserve_recovery_request()
         return client.chat.completions.create(
-            model=api_model.split("@")[0],
+            model=_request_model(provider, model_meta, api_model),
             messages=cast(list, messages_dicts),
             stream=True,
             extra_headers=extra_headers(provider, client),
