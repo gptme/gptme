@@ -1250,7 +1250,7 @@ def main(
     from ..llm import get_provider_from_model, is_custom_provider
     from ..llm.models import get_model
     from ..logmanager.manager import UnreadableConversationError
-    from ..message import Message
+    from ..message import RUN_SCOPE, Message
     from ..profiles import get_profile
     from ..prompts import (
         PromptSectionStat,
@@ -1695,14 +1695,24 @@ def main(
         # persisted with the conversation, so a resume or interface switch keeps
         # the same identity without passing the flag again. ``resume_key`` makes
         # the application idempotent across resumes without content sniffing.
+        # A profile that only GPTME_AGENT_PROFILE selected is for this run:
+        # ``run_scope`` keeps the saved message from reaching later runs.
         if selected_profile and selected_profile.system_prompt:
+            this_run_only = (
+                bool(agent_profile)
+                and persisted_agent_profile is None
+                and agent_profile != config.chat.agent_profile
+            )
             resume_msgs = [
                 Message(
                     "system",
                     f"# Agent Profile: {selected_profile.name}\n\n{selected_profile.system_prompt}",
                     hide=True,
                     pinned=True,
-                    metadata={"resume_key": "agent_profile"},
+                    metadata={
+                        "resume_key": "agent_profile",
+                        **({"run_scope": RUN_SCOPE} if this_run_only else {}),
+                    },
                 )
             ]
     else:
