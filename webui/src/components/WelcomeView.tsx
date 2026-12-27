@@ -200,10 +200,17 @@ export const WelcomeView = () => {
 
   // The chat list shows only chats whose folder equals the selected one. The
   // server resolves `~` and links, so take its path for a folder that was typed.
-  const selectResolvedWorkspace = async (conversationId: string, chosen?: string) => {
-    if (!chosen || chosen !== selectedWorkspace) return;
+  const selectResolvedWorkspace = async (
+    conversationId: string,
+    chosen: string | undefined,
+    listRefreshed: Promise<void>
+  ) => {
+    // '@log' gives every chat a folder of its own, so there is none to share.
+    if (!chosen || chosen === '@log' || chosen !== selectedWorkspace) return;
     try {
       const { workspace_path } = await api.getChatConfig(conversationId);
+      // Until then the list has the new chat under the typed path.
+      await listRefreshed;
       if (workspace_path) replaceWorkspace(chosen, workspace_path);
     } catch (error) {
       // The chat itself is fine; only the list stays filtered by the typed path.
@@ -249,10 +256,10 @@ export const WelcomeView = () => {
       // Navigate first, but don't refetch the sidebar until the new chat exists.
       // Keep this running after unmount: navigating away must not skip refresh.
       await api.waitForConversationCreation(conversationId);
-      void selectResolvedWorkspace(conversationId, options?.workspace);
-      void queryClient.invalidateQueries({
+      const listRefreshed = queryClient.invalidateQueries({
         queryKey: conversationsQueryKey(connectionConfig.baseUrl),
       });
+      void selectResolvedWorkspace(conversationId, options?.workspace, listRefreshed);
     } catch (error) {
       // Propagate attachment failures so ChatInput retains the unsent draft.
       console.error('Failed to create conversation:', error);
@@ -277,10 +284,10 @@ export const WelcomeView = () => {
       },
     });
     if (mountedRef.current) navigate(chatRoute(conversationId));
-    void selectResolvedWorkspace(conversationId, options.workspace);
-    void queryClient.invalidateQueries({
+    const listRefreshed = queryClient.invalidateQueries({
       queryKey: conversationsQueryKey(connectionConfig.baseUrl),
     });
+    void selectResolvedWorkspace(conversationId, options.workspace, listRefreshed);
     return conversationId;
   };
 

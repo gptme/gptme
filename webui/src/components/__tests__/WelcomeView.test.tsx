@@ -367,6 +367,25 @@ describe('WelcomeView', () => {
       expect(selection.current.workspace).toBe('/home/me/other');
     });
 
+    it('waits for the refreshed list, which still has the new chat under the typed path', async () => {
+      let refreshed!: () => void;
+      mockInvalidateQueries.mockReturnValueOnce(new Promise<void>((done) => (refreshed = done)));
+      mockGetChatConfig.mockResolvedValue(config);
+      const selection = await start('~/Documents/bills');
+      expect(selection.current.workspace).toBe('~/Documents/bills');
+      await act(async () => refreshed());
+      expect(selection.current.workspace).toBe(resolved);
+    });
+
+    it('stays @log, which gives every chat a folder of its own', async () => {
+      mockGetChatConfig.mockResolvedValue({
+        ...config,
+        workspace_path: '/logs/in-folder/workspace',
+      });
+      const selection = await start('@log');
+      expect(selection.current.workspace).toBe('@log');
+    });
+
     it('stays when the server does not say its path', async () => {
       mockGetChatConfig.mockRejectedValue(new Error('offline'));
       const selection = await start('~/Documents/bills');
