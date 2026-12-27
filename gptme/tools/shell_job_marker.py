@@ -79,14 +79,16 @@ def mark_ended(logdir: Path | None, job_id: int) -> None:
 def _discard(mark: PrivateOutputFile) -> None:
     # Gone before it is unlocked, or another server takes the job for lost.
     # Windows does not remove an open file, so there it has to go after.
-    if os.name != "nt":
-        _remove(mark.path)
+    removed = os.name == "nt" or _remove(mark.path)
     try:
         mark.close()
     except OSError:  # the final fsync; the descriptor is closed regardless
         logger.warning("Could not sync %s", mark.path, exc_info=True)
     if os.name == "nt":
-        _remove(mark.path)
+        removed = _remove(mark.path)
+    if not removed:
+        # Its result is in the conversation; the file must not be taken for a lost job.
+        _reported.add(mark.path)
 
 
 def _remove(path: Path) -> bool:

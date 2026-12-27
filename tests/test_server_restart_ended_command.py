@@ -357,3 +357,26 @@ def test_a_symlinked_mark_directory_is_not_read(job, tmp_path):
     assert not shell_job_marker.has_marks(job.log_dir)
     assert shell_job_marker.lost_jobs(job.log_dir) == []
     assert (elsewhere / mark.path.name).exists()
+
+
+def test_a_finished_job_whose_mark_cannot_be_removed_is_not_lost(
+    client, job, monkeypatch
+):
+    """Its result was delivered; the leftover file must not read as a lost job."""
+    [mark] = shell_job_marker._markers.values()
+    unlink = type(mark.path).unlink
+
+    def refuse(self, *args, **kwargs):
+        if self == mark.path:
+            raise OSError("read-only")
+        return unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(mark.path), "unlink", refuse)
+    try:
+        shell_job_marker.mark_ended(job.log_dir, job.id)
+        assert mark.path.exists()
+        _new_process(job.conversation_id)
+        _open(client, job.conversation_id)
+        assert _notes(job.conversation_id) == []
+    finally:
+        shell_job_marker._reported.clear()
