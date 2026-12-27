@@ -630,13 +630,16 @@ def _setup_venv_paths(env_only: bool = False) -> None:
         return
 
     sp_resolved = str(sp.resolve())
-    if sp_resolved not in [str(Path(p).resolve()) for p in sys.path]:
-        # Append after gptme's own site-packages so gptme's deps always take
-        # precedence (including lazy-imported modules loaded on-demand)
-        sys.path.append(sp_resolved)
-        # Also process .pth files in the venv (handles editable installs etc.)
-        site.addsitedir(sp_resolved)
-        logger.info("Added user venv site-packages to sys.path: %s", sp_resolved)
+    if sp_resolved in [str(Path(p).resolve()) for p in sys.path]:
+        return
+
+    # A .pth file can prepend to sys.path (virtualenvwrapper's add2virtualenv
+    # writes one). Put gptme's own paths back in front, so its deps always take
+    # precedence (including lazy-imported modules loaded on-demand).
+    original = sys.path.copy()
+    site.addsitedir(sp_resolved)
+    sys.path[:] = original + [p for p in sys.path if p not in original]
+    logger.info("Added user venv site-packages to sys.path: %s", sp_resolved)
 
 
 def _load_ipython() -> None:

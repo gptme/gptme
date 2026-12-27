@@ -1,5 +1,6 @@
 import os
 import sys
+from importlib.machinery import PathFinder
 from pathlib import Path
 from typing import Literal, TypeAlias
 from unittest.mock import patch
@@ -183,6 +184,61 @@ def test_get_venv_site_packages_missing(tmp_path):
     """Should return None if no lib dir."""
     result = _get_venv_site_packages(tmp_path)
     assert result is None
+
+
+def test_setup_venv_paths_keeps_own_packages_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A .pth file that prepends to sys.path must not shadow gptme's packages."""
+    # Look up a fresh import even if pytest has already loaded packaging.
+    own = PathFinder.find_spec("packaging")
+    assert own is not None
+    sp = tmp_path / "Lib" / "site-packages"
+    sp.mkdir(parents=True)
+    (sp / "project_only.py").touch()
+    extra = tmp_path / "src"
+    extra.mkdir()
+    (extra / "packaging.py").write_text('__version__ = "0.1"')
+    (extra / "extra_only.py").touch()
+    # What virtualenvwrapper's add2virtualenv writes
+    (sp / "_virtualenv_path_extensions.pth").write_text(
+        "import sys; sys.__plen = len(sys.path)\n"
+        f"{extra}\n"
+        "import sys; new=sys.path[sys.__plen:]; del sys.path[sys.__plen:]; "
+        "p=getattr(sys,'__egginsert',0); sys.path[p:p]=new; "
+        "sys.__egginsert = p+len(new)\n"
+    )
+    monkeypatch.setattr(sys, "__plen", 0, raising=False)
+    monkeypatch.setattr(sys, "__egginsert", 0, raising=False)
+    monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path))
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+
+    _setup_venv_paths()
+
+    selected = PathFinder.find_spec("packaging")
+    assert selected is not None and selected.origin == own.origin
+    assert PathFinder.find_spec("project_only") is not None
+    assert PathFinder.find_spec("extra_only") is not None
+
+
+def test_setup_venv_paths_twice_keeps_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gptme calls this at startup and again when it builds the shell."""
+    sp = tmp_path / "Lib" / "site-packages"
+    sp.mkdir(parents=True)
+    editable = tmp_path / "src"
+    editable.mkdir()
+    (sp / "project.pth").write_text(f"{editable}\n")
+    monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path))
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+
+    _setup_venv_paths()
+    first = sys.path.copy()
+    assert first[-2:] == [str(sp.resolve()), str(editable)]
+    _setup_venv_paths()
+
+    assert sys.path == first
 
 
 def test_setup_venv_paths_adds_to_sys_path(tmp_path):
