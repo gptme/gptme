@@ -1273,7 +1273,7 @@ def test_broad_staging_opt_out(tmp_path, isolated_git_config, command):
     assert check(command, cwd=repo).action == "allow"
 
 
-@pytest.mark.parametrize("command", BROAD)
+@pytest.mark.parametrize("command", BROAD[:-1])
 def test_repo_without_commits_may_stage_broadly(tmp_path, isolated_git_config, command):
     repo = _repo(tmp_path / "repo", commit=False)
     assert check(command, cwd=repo).action == "allow"
@@ -1282,6 +1282,74 @@ def test_repo_without_commits_may_stage_broadly(tmp_path, isolated_git_config, c
 def test_first_add_in_the_command_that_creates_the_repo(tmp_path, isolated_git_config):
     command = "mkdir new && cd new && git init && git add . && git commit -m x"
     assert check(command, cwd=tmp_path).action == "allow"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git init && git add . && git commit -m x && touch y && git add -A",
+        "git init new && cd new && git add . && git commit -m x && cd src && git add .",
+        "git init new && git -C new commit --allow-empty -m x && cd new && git add .",
+        "git init && git pull /src master && git add -A",
+        'git init && git add . && git -C "$X" commit -m x && git add -A',
+        "cd empty && git add . && git commit -m x && git add -A",
+        "cd empty && git commit -am x && git add -A",
+        "cd empty/src && git add . && git commit -m x && cd .. && git add -A",
+    ],
+)
+def test_the_first_commit_ends_the_exemption(tmp_path, isolated_git_config, command):
+    (_repo(tmp_path / "empty", commit=False) / "src").mkdir()
+    assert check(command, cwd=tmp_path).rule == "shell-denylist"
+    # The user's own opt-out still counts, also for a repository made just now.
+    config = tmp_path / "gitconfig"
+    config.write_text("[safety]\n\tallowBroadStaging = true\n")
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": str(config)}
+    if "$X" not in command:
+        assert check(command, cwd=tmp_path, env=env).action == "allow"
+
+
+def test_a_commit_in_a_new_nested_repository_counts(tmp_path, isolated_git_config):
+    parent = _repo(tmp_path / "parent", commit=False)
+    (parent / "src").mkdir()
+    command = "git init src && cd src && git commit --allow-empty -m x; git add -A"
+    assert check(command, cwd=parent).rule == "shell-denylist"
+
+
+def test_a_commit_elsewhere_leaves_the_exemption(tmp_path, isolated_git_config):
+    _repo(tmp_path / "done")
+    (_repo(tmp_path / "empty", commit=False) / "src").mkdir()
+    nested = (
+        "cd empty && git init src && cd src && git add . && git commit -m x"
+        " && cd .. && git add README"
+    )
+    assert check(f"{nested} && git add -A", cwd=tmp_path).action == "allow"
+    command = (
+        "git -C done commit --allow-empty -m x && git init new && cd new && git add ."
+    )
+    assert check(command, cwd=tmp_path).action == "allow"
+
+
+def test_queries_use_the_environment_the_command_gets(tmp_path, isolated_git_config):
+    repo = _repo(tmp_path / "repo")
+
+    def env(key: str) -> dict[str, str]:
+        return {
+            **os.environ,
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": key,
+            "GIT_CONFIG_VALUE_0": "true",
+        }
+
+    shared = env("safety.sharedCheckout")
+    assert check("git restore .", cwd=repo).action == "allow"
+    assert check("git restore .", cwd=repo, env=shared).rule == "git-shared-checkout"
+    opted_out = env("safety.allowBroadStaging")
+    assert check("git add -A", cwd=repo).action == "deny"
+    assert check("git add -A", cwd=repo, env=opted_out).action == "allow"
+    _git("config", "safety.sharedCheckout", "true", cwd=repo)
+    assert check("git rebase x", cwd=repo).action == "allow"
+    autostash = env("rebase.autoStash")
+    assert check("git rebase x", cwd=repo, env=autostash).rule == "git-shared-checkout"
 
 
 @pytest.mark.parametrize(

@@ -22,12 +22,14 @@ from __future__ import annotations
 
 import os
 import re
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .shell import WRAPPERS, Op, tokenize
 
 if TYPE_CHECKING:
+    import subprocess
     from collections.abc import Callable, Mapping
 
 SHARED_CHECKOUT = "git-shared-checkout"
@@ -63,10 +65,26 @@ _QUOTING = str.maketrans("", "", "'\"\\")
 _REPO_ENV = ("GIT_DIR", "GIT_WORK_TREE")
 
 
-def _query_env() -> dict[str, str]:
-    """Environment for the guard's own git queries, which name their repo."""
+def _query(
+    cwd: Path, env: Mapping[str, str] | None, *args: str
+) -> subprocess.CompletedProcess[str]:
+    """Ask git about the repo at *cwd*, with the environment the command gets.
+
+    *env* defaults to this process's. Its repo variables are dropped: *cwd*
+    names the repo.
+    """
+    import subprocess  # lazy: most commands never ask git
+
     drop = (*_REPO_ENV, "GIT_COMMON_DIR")
-    return {k: v for k, v in os.environ.items() if k not in drop}
+    environ = os.environ if env is None else env
+    return subprocess.run(
+        ["git", "-C", str(_existing(cwd)), *args],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+        env={k: v for k, v in environ.items() if k not in drop},
+    )
 
 
 def _git_dir_marker(start: Path) -> Path | None:
@@ -111,28 +129,14 @@ def shares_stash_stack(cwd: Path) -> bool:
         return True  # can't tell: fail closed
 
 
-def is_shared_checkout(cwd: Path) -> bool:
+def is_shared_checkout(cwd: Path, env: Mapping[str, str] | None = None) -> bool:
     """True when the repo at *cwd* opted in with ``safety.sharedCheckout``."""
     import subprocess  # lazy: most commands never ask git
 
     if _git_dir_marker(cwd) is None:
         return False
     try:
-        result = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(_existing(cwd)),
-                "config",
-                "--bool",
-                "safety.sharedCheckout",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-            env=_query_env(),
-        )
+        result = _query(cwd, env, "config", "--bool", "safety.sharedCheckout")
     except (OSError, subprocess.TimeoutExpired):
         return True  # inside a repo but can't read its config: fail closed
     if result.returncode == 1:  # the key is unset
@@ -140,11 +144,25 @@ def is_shared_checkout(cwd: Path) -> bool:
     return result.returncode != 0 or result.stdout.strip() == "true"
 
 
-def allows_broad_staging(cwd: Path) -> bool:
+def _opted_out(cwd: Path, env: Mapping[str, str] | None) -> bool:
+    """Whether the config read at *cwd* has ``safety.allowBroadStaging true``."""
+    import subprocess  # lazy: most commands never ask git
+
+    try:
+        result = _query(cwd, env, "config", "--bool", "safety.allowBroadStaging")
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0 and result.stdout.strip() == "true"
+
+
+def allows_broad_staging(
+    cwd: Path, env: Mapping[str, str] | None = None, *, committed: bool = False
+) -> bool:
     """True when ``git add -A`` / ``commit -a`` may run at *cwd*.
 
     That is a repository with ``safety.allowBroadStaging true`` or without any
-    commit (the initial import). A directory outside any repository is not one:
+    commit (the initial import); *committed* says that the same command line
+    makes one first. A directory outside any repository is not one:
     git would stage there only for a repository the guard didn't see
     (``export GIT_DIR=...``). :func:`broad_staging_exempt` handles ``git init``.
     """
@@ -152,30 +170,22 @@ def allows_broad_staging(cwd: Path) -> bool:
 
     if _git_dir_marker(cwd) is None:
         return False
-
-    def query(*args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            ["git", "-C", str(_existing(cwd)), *args],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-            env=_query_env(),
-        )
-
+    if _opted_out(cwd, env):
+        return True
+    if committed:
+        return False
     try:
-        opt_out = query("config", "--bool", "safety.allowBroadStaging")
-        if opt_out.returncode == 0 and opt_out.stdout.strip() == "true":
-            return True
         # Any commit reachable from any ref. A failing query (broken ref,
         # unowned directory) must not read as "no commits".
-        commits = query("rev-list", "-n", "1", "--all")
+        commits = _query(cwd, env, "rev-list", "-n", "1", "--all")
     except (OSError, subprocess.TimeoutExpired):
         return False
     return commits.returncode == 0 and not commits.stdout.strip()
 
 
-def autostash_enabled(cwd: Path, subcommand: str) -> bool:
+def autostash_enabled(
+    cwd: Path, subcommand: str, env: Mapping[str, str] | None = None
+) -> bool:
     """Whether a plain ``pull``/``rebase``/``merge`` at *cwd* would autostash.
 
     Reads the effective config (any scope). Errors count as enabled.
@@ -189,22 +199,7 @@ def autostash_enabled(cwd: Path, subcommand: str) -> bool:
     }.get(subcommand, [])
     for key in keys:
         try:
-            result = subprocess.run(
-                [
-                    "git",
-                    "-C",
-                    str(_existing(cwd)),
-                    "config",
-                    "--type=bool",
-                    "--get",
-                    key,
-                ],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                check=False,
-                env=_query_env(),
-            )
+            result = _query(cwd, env, "config", "--type=bool", "--get", key)
         except (OSError, subprocess.TimeoutExpired):
             return True
         if result.returncode not in (0, 1) or result.stdout.strip() == "true":
@@ -795,19 +790,22 @@ def detect(
     cwd: Path,
     *,
     env: Mapping[str, str] | None = None,
-    shared_checkout: Callable[[Path], bool] = is_shared_checkout,
+    shared_checkout: Callable[[Path], bool] | None = None,
     stash_stack_shared: Callable[[Path], bool] = shares_stash_stack,
-    autostash: Callable[[Path, str], bool] = autostash_enabled,
+    autostash: Callable[[Path, str], bool] | None = None,
     calls: list[tuple[list[str], list[Path], int, bool]] | None = None,
 ) -> tuple[str, str] | None:
     """Return ``(rule id, reason)`` if *command* (run in *cwd*) must be denied.
 
-    The predicates are injectable for tests and other runtimes. Every git
+    *env* is the environment the command gets; None means this process's. The
+    predicates are injectable for tests and other runtimes. Every git
     command reached is added to *calls* with its targets (none if unknown), its
     ``&&`` chain and whether its subcommand directly follows ``git``. A command
     runs only if those before it in the same chain succeeded. Chain 0 is a
     command whose failure or absence doesn't stop the chain.
     """
+    shared_checkout = shared_checkout or partial(is_shared_checkout, env=env)
+    autostash = autostash or partial(autostash_enabled, env=env)
     tokens = tokenize(command)
     if tokens is None:
         # Only where the guard applies: unmarked repos keep their contract.
@@ -1015,14 +1013,16 @@ def _init_targets(args: list[str], targets: list[Path]) -> list[Path]:
     return [d for d in dests if d != UNKNOWN_DIR and not (d / ".git").exists()]
 
 
-def _in_fresh_repo(target: Path, fresh: set[Path]) -> bool:
-    """Whether *target* will belong to a repository in *fresh*, not to one below it."""
+def _repo_root(target: Path, fresh: set[Path]) -> Path | None:
+    """The repository *target* will belong to, counting those in *fresh*."""
     for directory in (target, *target.parents):
-        if directory in fresh:
-            return True
-        if (directory / ".git").exists():
-            return False
-    return False
+        if directory in fresh or (directory / ".git").exists():
+            return directory
+    return None
+
+
+# Subcommands that can bring the first commit into a repository.
+_COMMITTING = {"commit", "pull", "fetch", "merge", "am", "cherry-pick"}
 
 
 def broad_staging_exempt(
@@ -1057,34 +1057,52 @@ def broad_staging_exempt(
         return False
     # Fresh repositories by the `&&` chain that makes sure they exist.
     inited: dict[int, set[Path]] = {}
-    cloned = False
+    every_fresh: set[Path] = set()
+    # Repositories that may have a commit by now: no initial import any more.
+    committed: set[Path | None] = set()
+    committed_anywhere = cloned = False
     matched_count = 0
+
+    def roots(target: Path, chain: int) -> set[Path | None]:
+        """The repositories *target* may belong to: one, unless an init is unsure."""
+        fresh = inited.get(chain, set())
+        root = _repo_root(target, fresh)
+        return {root} if root in fresh else {root, _repo_root(target, every_fresh)}
+
     for words, targets, chain, direct in calls:
         sub = words[1] if len(words) > 1 else None
         if sub == "init":
+            created = _init_targets(words[2:], targets)
+            every_fresh.update(created)
             if chain:
-                inited.setdefault(chain, set()).update(
-                    _init_targets(words[2:], targets)
-                )
+                inited.setdefault(chain, set()).update(created)
             continue
         if sub == "clone":
             cloned = True
             continue
-        if not matches(shlex.join(words)):
-            continue
-        # The text has no match for `git -C dir add -A`: counting it would hide
-        # one the walk missed.
-        matched_count += direct
-        if not targets:
-            return False
-        for target in targets:
-            fresh = inited.get(chain, set())
-            # The clone may land in any directory that isn't a repository yet,
-            # and it brings commits: only a repository's own root is certain.
-            if cloned and target not in fresh and not (target / ".git").exists():
+        if matches(shlex.join(words)):
+            # The text has no match for `git -C dir add -A`: counting it would
+            # hide one the walk missed.
+            matched_count += direct
+            if not targets:
                 return False
-            if _in_fresh_repo(target, fresh):
-                continue
-            if not allows_broad_staging(target):
-                return False
+            for target in targets:
+                fresh = inited.get(chain, set())
+                # The clone may land in any directory that isn't a repository
+                # yet, and it brings commits: only a repository's own root is
+                # certain.
+                if cloned and target not in fresh and not (target / ".git").exists():
+                    return False
+                has_commit = committed_anywhere or bool(
+                    roots(target, chain) & committed
+                )
+                if _repo_root(target, fresh) in fresh:
+                    # Not created yet, so only the user's own config counts.
+                    if has_commit and not _opted_out(Path(target.anchor), env):
+                        return False
+                elif not allows_broad_staging(target, env, committed=has_commit):
+                    return False
+        if sub in _COMMITTING:
+            committed.update(*(roots(target, chain) for target in targets))
+            committed_anywhere = committed_anywhere or not targets
     return matched_count >= count
