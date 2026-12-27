@@ -46,7 +46,6 @@ import logging
 import os
 import stat
 import tempfile
-import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -460,9 +459,11 @@ def device_flow_authenticate(
         verification_uri = data["verification_uri"]
         verification_uri_complete = data.get("verification_uri_complete") or ""
         interval = data.get("interval", 5)
-        if not 0 <= interval <= threading.TIMEOUT_MAX:
+        expires_in = data.get("expires_in", 900)
+        deadline = _expiry_timestamp(expires_in)
+        # A longer interval would sleep past the deadline before the first poll.
+        if not 0 <= interval < expires_in:
             raise ValueError(f"interval out of range: {interval}")
-        deadline = _expiry_timestamp(data.get("expires_in", 900))
     except (KeyError, TypeError, ValueError, OverflowError, OSError) as e:
         raise RuntimeError(f"Invalid device authorization response: {e}") from e
 
