@@ -702,7 +702,10 @@ def test_device_flow_token_200_invalid_expires_in(expires_in):
     auth_resp, _ = _mock_device_flow_responses()
     tok_resp = MagicMock()
     tok_resp.status_code = 200
-    tok_resp.json.return_value = {"access_token": "test-token", "expires_in": expires_in}
+    tok_resp.json.return_value = {
+        "access_token": "test-token",
+        "expires_in": expires_in,
+    }
 
     with (
         patch("requests.post", side_effect=[auth_resp, tok_resp]),
@@ -712,13 +715,14 @@ def test_device_flow_token_200_invalid_expires_in(expires_in):
         device_flow_authenticate()
 
 
-@pytest.mark.parametrize("expires_in", ["900", None, [], {}])
-def test_device_flow_authorize_invalid_expires_in(expires_in):
-    """Non-numeric expires_in from /authorize raises RuntimeError instead of TypeError."""
+@pytest.mark.parametrize("field", ["expires_in", "interval"])
+@pytest.mark.parametrize("value", ["900", None, [], {}])
+def test_device_flow_authorize_invalid_number(field, value):
+    """A non-numeric field from /authorize raises RuntimeError instead of TypeError."""
     from gptme.llm.llm_gptme import device_flow_authenticate
 
     auth_resp, _ = _mock_device_flow_responses()
-    auth_resp.json.return_value["expires_in"] = expires_in
+    auth_resp.json.return_value[field] = value
 
     with (
         patch("requests.post", return_value=auth_resp),

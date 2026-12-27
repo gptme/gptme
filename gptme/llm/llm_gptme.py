@@ -441,6 +441,8 @@ def device_flow_authenticate(
         verification_uri = data["verification_uri"]
         verification_uri_complete = data.get("verification_uri_complete") or ""
         interval = data.get("interval", 5)
+        if not isinstance(interval, int | float):
+            raise TypeError(f"expected numeric interval, got {type(interval).__name__}")
         expires_in = data.get("expires_in", 900)
         deadline = time.time() + expires_in
     except (json.JSONDecodeError, KeyError, TypeError) as e:
