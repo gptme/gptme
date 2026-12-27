@@ -168,9 +168,10 @@ export function conversationTurnActions(api: IApiClient, conversationId: string)
     const text = message.trim();
     let initial: number | undefined;
     let before = 0;
-    let received = false;
+    let receivedById = false;
+    let receivedByText = false;
     const arrived = () => {
-      if (received) return true;
+      if (receivedById) return true;
       const log = conversation$?.data.log.get() ?? [];
       const older = Math.max(0, start - (conversation$?.logOffset.get() ?? 0));
       let count = 0;
@@ -179,24 +180,22 @@ export function conversationTurnActions(api: IApiClient, conversationId: string)
         if (row.role !== 'user') continue;
         const clientId = row._sendId ?? row.metadata?.client_id;
         if (clientId === id) {
-          received = ownsLog();
-          return received;
+          receivedById = ownsLog();
+          return receivedById;
         }
         // Older servers don't save IDs. Never count another sender's ID as ours.
         if (!clientId && row.content.trim() === text) count++;
       }
-      if (queuedId) return false; // Identical text alone can't confirm a queued retry.
       // Restoring a cleared log can bring back copies that predate this send.
       initial ??= count;
-      received = count > Math.max(initial, before) && ownsLog();
+      receivedByText ||= count > Math.max(initial, before) && ownsLog();
       before = count;
-      return received;
+      return receivedByText;
     };
-    const stop = queuedId
-      ? undefined
-      : observe((event) => {
-          if (arrived()) event.cancel = true;
-        });
+    // A log refresh can clear the row again before the retry returns.
+    const stop = observe((event) => {
+      if (arrived() && (!retryId || receivedById)) event.cancel = true;
+    });
     try {
       await api.steerConversation(conversationId, message, id);
       // The server has the message: settle the entry now holding it too, which another
@@ -214,9 +213,9 @@ export function conversationTurnActions(api: IApiClient, conversationId: string)
         [400, 401, 403, 404, 405, 409].includes(error.status ?? 0)
       ) {
         if (retryId && error.status !== 409) throw error;
-        // A 409 normally hands the message back. Don't resend a queued retry
-        // if its original ID has already appeared in this conversation.
-        const delivered = !!queuedId && arrived();
+        // Use the ID seen while this account owned the log. The current log
+        // may already be empty or belong to a different session.
+        const delivered = !!retryId && receivedById;
         earlier?.forget(delivered);
         return delivered;
       }
@@ -225,7 +224,7 @@ export function conversationTurnActions(api: IApiClient, conversationId: string)
       const delivered = watchUnconfirmedSteer(conversationId, key, id, arrived, earlier);
       throw new SteerUnconfirmedError(error, delivered);
     } finally {
-      stop?.();
+      stop();
     }
   };
 

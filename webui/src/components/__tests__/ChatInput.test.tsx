@@ -675,17 +675,40 @@ describe('ChatInput', () => {
       expect(screen.queryByText(/^Queued:/)).not.toBeInTheDocument();
     });
 
+    const restoreSteer = (steerConversation: jest.Mock, source: string) => {
+      const [, content, id] = steerConversation.mock.calls[0];
+      const row: Message = { role: 'user', content };
+      if (source === 'metadata' || source === 'reset') row.metadata = { client_id: id };
+      if (source === 'echo') row._sendId = id;
+      if (source === 'another') row.metadata = { client_id: 'other' };
+      mockConversation$.assign({ data: { log: [row] } });
+    };
+
     it.each([
-      [true, false],
-      [false, false],
-      [true, true],
-      [false, true],
+      { reply: 'accepted', altKey: false },
+      { reply: 'missing', altKey: false },
+      { reply: 'accepted', altKey: true },
+      { reply: 'missing', altKey: true },
+      { reply: 'metadata', altKey: false },
+      { reply: 'echo', altKey: true },
+      { reply: 'another', altKey: false },
+      { reply: 'no ID', altKey: true },
+      { reply: 'reset', altKey: false },
     ])(
-      'retries an unconfirmed steer while idle (already delivered: %s, Alt+Enter: %s)',
-      async (delivered, altKey) => {
+      'retries an unconfirmed steer while idle ($reply, Alt+Enter: $altKey)',
+      async ({ reply, altKey }) => {
+        const delivered = ['accepted', 'metadata', 'echo', 'reset'].includes(reply);
         const steerConversation = jest.fn().mockRejectedValueOnce(new TypeError('lost response'));
-        if (delivered) steerConversation.mockResolvedValueOnce(undefined);
-        else steerConversation.mockRejectedValueOnce(new ApiClientError('no turn', 409));
+        steerConversation.mockImplementationOnce(async () => {
+          if (reply === 'accepted') return;
+          if (reply !== 'missing') {
+            // A refresh can fill in the ID and clear the row again before the 409.
+            if (reply === 'reset') restoreSteer(steerConversation, 'no ID');
+            restoreSteer(steerConversation, reply);
+            if (reply === 'reset') mockConversation$.assign({ data: { log: [] } });
+          }
+          throw new ApiClientError('no turn', 409);
+        });
         const { steerMessage } = conversationTurnActions(
           { baseUrl: mockBaseUrl, steerConversation } as unknown as IApiClient,
           'conv-a'
@@ -762,23 +785,20 @@ describe('ChatInput', () => {
       }
     );
 
-    it.each(['metadata', 'echo', 'another', 'no ID'])(
+    it.each(['metadata', 'echo', 'another', 'no ID', 'reset'])(
       'checks the queued steer ID before falling back on 409 (%s)',
       async (source) => {
         const { steerConversation, onSend, input } = await queueLostSteer(true);
-        const id = steerConversation.mock.calls[0][2];
-        const row: Message = { role: 'user', content: 'use tabs' };
-        if (source === 'metadata') row.metadata = { client_id: id };
-        if (source === 'echo') row._sendId = id;
-        if (source === 'another') row.metadata = { client_id: 'other' };
-        act(() => mockConversation$.assign({ data: { log: [row] } }));
-
-        steerConversation.mockRejectedValueOnce(new ApiClientError('no turn', 409));
+        act(() => restoreSteer(steerConversation, source));
+        steerConversation.mockImplementationOnce(async () => {
+          if (source === 'reset') mockConversation$.assign({ data: { log: [] } });
+          throw new ApiClientError('no turn', 409);
+        });
         fireEvent.change(input, { target: { value: 'next task' } });
         fireEvent.keyDown(input, { key: 'Enter', altKey: true });
         act(() => mockConversation$.isGenerating.set(false));
 
-        const expected = source === 'metadata' || source === 'echo' ? 'next task' : 'use tabs';
+        const expected = ['metadata', 'echo', 'reset'].includes(source) ? 'next task' : 'use tabs';
         await waitFor(() => expect(onSend).toHaveBeenCalledWith(expected, expect.any(Object)));
         expect(onSend.mock.calls[0][0]).toBe(expected);
         expect(steerConversation.mock.calls[1]).toEqual(steerConversation.mock.calls[0]);
