@@ -62,3 +62,30 @@ it('lists the folder once when the server was started in its default one', async
 it('shows nothing when the server names no folder', () => {
   expect(setup({ serverDirectory: undefined }).container).toBeEmptyDOMElement();
 });
+
+it('takes a folder from the system dialog in the desktop app, and nothing when it is cancelled', async () => {
+  const chooseFolder = jest
+    .fn()
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce('/home/me/bills');
+  const { onChange } = setup({ chooseFolder, serverDirectory: undefined });
+  const choose = async () => {
+    await userEvent.click(screen.getByRole('button', { name: 'Folder for this chat: new folder' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Choose a folder…' }));
+  };
+  await choose();
+  expect(onChange).not.toHaveBeenCalled();
+  await choose();
+  expect(onChange).toHaveBeenCalledWith('/home/me/bills');
+});
+
+it('offers no dialog outside the desktop app', async () => {
+  setup();
+  await userEvent.click(screen.getByRole('button', { name: 'Folder for this chat: new folder' }));
+  expect(screen.queryByRole('menuitem', { name: 'Choose a folder…' })).not.toBeInTheDocument();
+});
+
+it('shows only the name of a chosen Windows folder', () => {
+  setup({ workspace: 'C:\\Users\\me\\bills', isExplicit: true });
+  expect(screen.getByText('bills')).toBeInTheDocument();
+});
