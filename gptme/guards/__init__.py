@@ -18,11 +18,12 @@ from __future__ import annotations
 
 import contextvars
 import os
+import sys
 import threading
-from collections.abc import Callable, Container, Mapping
+from collections.abc import Callable, Container, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from . import (
     _credential_output,
@@ -32,6 +33,9 @@ from . import (
     tmux,
     verify_pipe,
 )
+
+if TYPE_CHECKING:
+    from importlib.metadata import EntryPoint
 
 __all__ = ["ALLOW", "Decision", "Rule", "check", "register_rule"]
 
@@ -121,6 +125,60 @@ register_rule("tmux-server", _tmux_rule)
 register_rule("gh-quoting", _gh_rule)
 
 
+def _plugin_entry_points() -> Iterable[EntryPoint]:
+    """Entry points of installed guard plugins.
+
+    ``importlib.metadata.entry_points`` reads every installed distribution
+    (about 45 ms in a venv of 250), which would be most of the budget of a hook
+    that runs once per tool call. Nearly nothing declares this group, so look for
+    it in the raw ``entry_points.txt`` files first. Whatever this scan cannot see
+    the way ``importlib.metadata`` does goes to ``importlib.metadata``: a path
+    entry that is not a directory (a zip), an ``.egg`` directory (or an unpacked egg on ``sys.path``), or a finder
+    other than the standard one that supplies distributions.
+    """
+    from importlib.machinery import PathFinder
+
+    marker = f"[{ENTRYPOINT_GROUP}]"
+    found = any(
+        f is not PathFinder and hasattr(f, "find_distributions") for f in sys.meta_path
+    )
+    for entry in () if found else sys.path:
+        try:
+            with os.scandir(entry or ".") as listing:
+                for item in listing:
+                    name = item.name.lower()
+                    if name.endswith(".egg") or name == "egg-info":
+                        # An .egg directory next to us, or the EGG-INFO of an
+                        # unpacked egg that is itself on sys.path: let
+                        # importlib read it.
+                        found = True
+                        break
+                    if not name.endswith((".dist-info", ".egg-info")):
+                        continue
+                    try:
+                        with open(
+                            os.path.join(item.path, "entry_points.txt"),
+                            encoding="utf-8",
+                            errors="replace",
+                        ) as f:
+                            found = marker in f.read()
+                    except OSError:
+                        continue
+                    if found:
+                        break
+        except NotADirectoryError:
+            found = True
+        except OSError:
+            continue
+        if found:
+            break
+    if not found:
+        return ()
+    from importlib.metadata import entry_points
+
+    return entry_points(group=ENTRYPOINT_GROUP)
+
+
 def _load_plugins() -> None:
     global _plugins_loaded, _plugins_loading
     if _plugins_loaded:
@@ -134,9 +192,7 @@ def _load_plugins() -> None:
             return
         _plugins_loading = True
         try:
-            from importlib.metadata import entry_points
-
-            for ep in entry_points(group=ENTRYPOINT_GROUP):
+            for ep in _plugin_entry_points():
                 try:
                     register_rule(ep.name, ep.load())
                 except Exception:
