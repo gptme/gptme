@@ -1600,6 +1600,8 @@ class ToolUse:
           </invoke>
           </function_calls>
         """
+        from . import get_tool  # fmt: skip
+
         parse = cls._iter_from_xml_lxml if _LXML_AVAILABLE else cls._iter_from_xml_etree
         for offset, block, calls in iter_xml_blocks(content):
             if calls is None:
@@ -1608,8 +1610,10 @@ class ToolUse:
                     yield dataclasses.replace(use, start=start)
                 continue
             for call in calls:
+                # Models write <Shell> too, but an MCP tool may have capitals.
+                name = call.tool if get_tool(call.tool) else call.tool.lower()
                 yield ToolUse(
-                    call.tool, call.args, call.content, start=call.start, _format="xml"
+                    name, call.args, call.content, start=call.start, _format="xml"
                 )
 
     @staticmethod

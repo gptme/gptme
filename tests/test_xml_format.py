@@ -204,7 +204,6 @@ echo hello
 _PAGE = "<!DOCTYPE html>\n<h1>Tags</h1>\n<p>Use &lt;b&gt; &amp; &nbsp;</p>"
 
 
-@pytest.mark.parametrize("lxml", [True, False])
 @pytest.mark.parametrize(
     ("body", "content"),
     [
@@ -217,16 +216,20 @@ _PAGE = "<!DOCTYPE html>\n<h1>Tags</h1>\n<p>Use &lt;b&gt; &amp; &nbsp;</p>"
         ("echo '</shell>' done", "echo '</shell>' done"),
     ],
 )
-def test_xml_call_content_is_kept_as_written(monkeypatch, lxml, body, content):
+def test_xml_call_content_is_kept_as_written(body, content):
     """Models rarely escape content, and an HTML parser would change it."""
-    monkeypatch.setattr("gptme.tools.base._LXML_AVAILABLE", lxml)
     message = f"Is 1 < 2?\n<tool-use>\n<shell>\n{body}\n</shell>\n</tool-use>"
     [call] = ToolUse.iter_from_content(message, tool_format_override="xml")
     assert (call.tool, call.args, call.content) == ("shell", [], content)
     assert call.start == message.index("<shell>")
 
 
-def test_xml_calls_of_all_kinds_keep_their_order():
+@pytest.mark.parametrize("lxml", [True, False])
+def test_xml_calls_of_all_kinds_keep_their_order(monkeypatch, lxml):
+    """The <function_calls> block is read by lxml, or by etree without it."""
+    if lxml:
+        pytest.importorskip("lxml")
+    monkeypatch.setattr("gptme.tools.base._LXML_AVAILABLE", lxml)
     message = (
         "<!-- <tool-use><shell>no</shell></tool-use> -->\n"
         '<tool-use><save args="a&amp;b.html?x=1&copy=2"><i>1</i></save>'
@@ -249,3 +252,14 @@ def test_malformed_xml_call_still_goes_to_the_lenient_parser():
     message = "<tool-use>\n<shell>ls\n</tool-use>"
     [call] = ToolUse.iter_from_content(message, tool_format_override="xml")
     assert (call.tool, call.content) == ("shell", "ls")
+
+
+def test_xml_tool_name_in_capitals(monkeypatch):
+    """<Shell> is the shell tool, but a tool that is loaded with capitals keeps them."""
+    loaded = {"shell", "github.getIssue"}
+    monkeypatch.setattr("gptme.tools.get_tool", lambda name: name in loaded)
+    message = (
+        "<tool-use><Shell>ls</Shell><github.getIssue>{}</github.getIssue></tool-use>"
+    )
+    calls = ToolUse.iter_from_content(message, tool_format_override="xml")
+    assert [c.tool for c in calls] == ["shell", "github.getIssue"]
