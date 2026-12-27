@@ -1333,9 +1333,9 @@ def _find_self_kill_in(
                 # text. Brace ``depth`` is unchanged: this is not an expansion
                 # level, and consuming it would miss `{kill,2}` after a deep
                 # nest of `$()`.
-                for body in _error_substitution_bodies(text):
-                    if len(body) < len(cmd) and (
-                        found := _find_self_kill_in(body, protected, depth, seen=seen)
+                for inner in _error_substitution_bodies(text):
+                    if len(inner) < len(cmd) and (
+                        found := _find_self_kill_in(inner, protected, depth, seen=seen)
                     ):
                         return found
             if depth < _BRACE_DEPTH_MAX and "{" in text:
@@ -1394,11 +1394,11 @@ def _find_self_kill_in(
         # node text; children are covered by the extracted bodies.
         if node.type in ("string", "expansion") and not skip_substitutions:
             text = (node.text or b"").decode(errors="surrogateescape")
-            for body in _error_substitution_bodies(
+            for inner in _error_substitution_bodies(
                 text, in_double=node.type == "string"
             ):
-                if len(body) < len(cmd) and (
-                    found := _find_self_kill_in(body, protected, depth, seen=seen)
+                if len(inner) < len(cmd) and (
+                    found := _find_self_kill_in(inner, protected, depth, seen=seen)
                 ):
                     return found
         stack.extend(reversed(node.children))
