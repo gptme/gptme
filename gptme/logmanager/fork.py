@@ -158,29 +158,28 @@ def copy_workspace_for_fork(
 
 
 def detach_linked_forks(source_logdir: Path) -> None:
-    """Give forks that link into this conversation's workspace their own copy.
+    """Give forks that link into this conversation's log folder their own copy.
 
     Forks made before gptme/gptme#7424 share the source's workspace through a
     link, so removing the source would remove their files. Call this first; an
     error propagates, so that the source is kept instead.
     """
-    workspace = source_logdir / "workspace"
-    if workspace.is_symlink() or not workspace.is_dir():
-        return
-    root = resolve_path(workspace)
+    root = resolve_path(source_logdir)
     for logdir in source_logdir.parent.iterdir():
         link = logdir / "workspace"
         # os.path.islink is False, not an error, for a folder we can't read.
-        if not os.path.islink(link):
+        if logdir == source_logdir or not os.path.islink(link):
             continue
         shared = resolve_path(link)
-        if shared.is_relative_to(root):
+        if shared.is_relative_to(root) and shared.is_dir():
             logger.info("Copying the workspace of %s to its fork", source_logdir.name)
-            _detach_fork(logdir, link, shared, workspace.absolute())
+            # The log folder may itself be reached through a link.
+            alias = source_logdir.absolute() / shared.relative_to(root)
+            _detach_fork(logdir, link, shared, alias)
 
 
-def _detach_fork(logdir: Path, link: Path, shared: Path, workspace: Path) -> None:
-    """Replace the fork's ``link`` with a copy of the ``shared`` folder."""
+def _detach_fork(logdir: Path, link: Path, shared: Path, alias: Path) -> None:
+    """Replace the fork's ``link`` with a copy of ``shared``, also known as ``alias``."""
     copy = Path(tempfile.mkdtemp(prefix=".workspace-", dir=logdir))
     old_target = os.readlink(link)
     try:
@@ -191,11 +190,7 @@ def _detach_fork(logdir: Path, link: Path, shared: Path, workspace: Path) -> Non
             try:
                 copy.rename(link)
                 own = resolve_path(link)
-                roots = [
-                    shared,
-                    workspace / shared.relative_to(resolve_path(workspace)),
-                ]
-                _retarget_links(own, roots)
+                _retarget_links(own, [shared, alias])
                 # An unreadable config can't be saved; the copy still has the files.
                 if config._logdir is not None and not config._degraded:
                     if resolve_path(config.workspace) == shared:

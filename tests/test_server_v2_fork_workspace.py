@@ -258,17 +258,17 @@ def _link_like_an_old_fork(fork: Path, target: Path) -> None:
     assert (fork / "workspace").is_symlink()
 
 
-@pytest.mark.parametrize("subdir", ["", "sub"])
+@pytest.mark.parametrize("subdir", ["workspace", "workspace/sub", "projects/sub"])
 @pytest.mark.parametrize("how", ["server", "cli"])
 def test_old_fork_keeps_its_files_when_the_source_is_deleted(client, how, subdir):
     _create(client)
-    workspace = get_logs_dir() / _SRC / "workspace"
-    (workspace / "sub").mkdir()
-    (workspace / "sub" / "report.txt").write_text("work")
-    (workspace / "sub" / "link").symlink_to(workspace / "sub" / "report.txt")
+    shared = get_logs_dir() / _SRC / subdir
+    shared.mkdir(parents=True, exist_ok=True)
+    (shared / "report.txt").write_text("work")
+    (shared / "link").symlink_to(shared / "report.txt")
     forks = [_fork(client), _fork(client)]
     for fork in forks:
-        _link_like_an_old_fork(fork, workspace / subdir)
+        _link_like_an_old_fork(fork, shared)
 
     if how == "server":
         assert client.delete(f"/api/v2/conversations/{_SRC}").status_code == 200
@@ -280,9 +280,8 @@ def test_old_fork_keeps_its_files_when_the_source_is_deleted(client, how, subdir
         own = fork / "workspace"
         assert not own.is_symlink()
         assert ChatConfig.from_logdir(fork).workspace == own.resolve()
-        folder = own if subdir else own / "sub"
-        assert (folder / "report.txt").read_text() == "work"
-        assert (folder / "link").read_text() == "work"
+        assert (own / "report.txt").read_text() == "work"
+        assert (own / "link").read_text() == "work"
         assert not list(fork.glob(".workspace-*"))
 
 
@@ -315,3 +314,12 @@ def test_deleting_a_conversation_leaves_other_workspace_links_alone(client, tmp_
     assert client.delete(f"/api/v2/conversations/{_SRC}").status_code == 200
     assert (fork / "workspace").is_symlink()
     assert (fork / "workspace" / "report.txt").read_text() == "work"
+
+
+def test_deleting_a_conversation_whose_own_workspace_is_a_link(client):
+    _create(client)
+    workspace = get_logs_dir() / _SRC / "proj"
+    workspace.mkdir()
+    _link_like_an_old_fork(get_logs_dir() / _SRC, workspace)
+    assert client.delete(f"/api/v2/conversations/{_SRC}").status_code == 200
+    assert not (get_logs_dir() / _SRC).exists()
