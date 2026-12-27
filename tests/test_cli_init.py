@@ -75,3 +75,29 @@ def test_init_creates_project_in_new_directory(tmp_path):
     result = CliRunner().invoke(main, [str(target)])
     assert result.exit_code == 0, result.output
     assert (target / "gptme.toml").exists()
+
+
+@pytest.mark.parametrize("flag", ["--ci", "--makefile", "--lessons", "--skills"])
+def test_init_template_refuses_extras_it_would_drop(tmp_path, flag):
+    target = tmp_path / "p"
+    result = CliRunner().invoke(main, [str(target), "--template", "me/tpl", flag])
+    assert result.exit_code == 2, result.output
+    assert f"{flag} cannot be combined with --template" in result.output
+    assert not target.exists()
+
+
+def test_init_template_interactive_does_not_ask_for_extras(tmp_path, monkeypatch):
+    asked: list[str] = []
+    monkeypatch.setattr("gptme.cli.cmd_init._prompt_name", lambda **kw: "p")
+    monkeypatch.setattr("gptme.cli.cmd_init._prompt_description", lambda d="": d)
+    monkeypatch.setattr(
+        "gptme.cli.cmd_init._confirm", lambda m, default=True: asked.append(m) or False
+    )
+    monkeypatch.setattr(
+        "gptme.cli.cmd_init._scaffold_project", lambda *a, **k: tmp_path
+    )
+    result = CliRunner().invoke(
+        main, [str(tmp_path / "p"), "-i", "--template", "me/tpl"]
+    )
+    assert result.exit_code == 0, result.output
+    assert asked == []

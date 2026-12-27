@@ -636,7 +636,7 @@ def _scaffold_from_template(
     "template_repo",
     type=str,
     default=None,
-    help="Custom template repository (org/repo).",
+    help="Custom template repository (org/repo). Cannot be combined with --ci, --makefile, --lessons or --skills.",
 )
 @click.option(
     "--name",
@@ -709,14 +709,33 @@ def main(
     else:
         target = Path.cwd().resolve()
 
+    if template_repo:
+        # A template supplies the whole project, so these would be dropped silently.
+        ignored = [
+            flag
+            for flag, on in (
+                ("--ci", ci),
+                ("--makefile", makefile),
+                ("--lessons", lessons),
+                ("--skills", skills),
+            )
+            if on
+        ]
+        if ignored:
+            raise click.UsageError(
+                f"{', '.join(ignored)} cannot be combined with --template: "
+                "the template decides what the project contains."
+            )
+
     # Interactive mode
     if interactive:
         name = _prompt_name(target=target, default=name)
         description = _prompt_description(description)
-        ci = _confirm("Include GitHub Actions CI workflow?", default=ci)
-        makefile = _confirm("Include Makefile?", default=makefile)
-        lessons = _confirm("Include lessons/ directory?", default=lessons)
-        skills = _confirm("Include skills/ directory?", default=skills)
+        if not template_repo:
+            ci = _confirm("Include GitHub Actions CI workflow?", default=ci)
+            makefile = _confirm("Include Makefile?", default=makefile)
+            lessons = _confirm("Include lessons/ directory?", default=lessons)
+            skills = _confirm("Include skills/ directory?", default=skills)
     else:
         name = name or target.name
         description = description or f"{name} — a gptme-powered project"
