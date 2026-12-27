@@ -1171,7 +1171,7 @@ def main(
         else "tool_allowlist"
     )
     tools_for_this_run = (
-        ctx.get_parameter_source(tools_param) != ParameterSource.COMMANDLINE
+        ctx.get_parameter_source(tools_param) == ParameterSource.ENVIRONMENT
     )
 
     if not show_version:

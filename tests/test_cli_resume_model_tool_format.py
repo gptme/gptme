@@ -386,6 +386,19 @@ def test_cli_env_tools_limit_one_resume_only(tmp_path, env, flags):
     assert "shell" not in changed
 
 
+def test_cli_plain_tool_allowlist_is_still_saved_on_resume(tmp_path):
+    """TOOL_ALLOWLIST, unlike GPTME_TOOL_ALLOWLIST, fills in unset saved tools."""
+    logdir = tmp_path / "logs" / "resume-fmt"
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi", tools=None)
+    assert first.returncode == 0, first.stderr
+    assert _saved(logdir).get("tools") is None
+
+    env = {"TOOL_ALLOWLIST": "read"}
+    second = _run_cli(tmp_path, "again", extra_env=env, tools=None)
+    assert second.returncode == 0, second.stderr
+    assert _saved(logdir)["tools"] == ["read"]
+
+
 # --- replacement prompt arguments and resume-only recognition ---
 
 
