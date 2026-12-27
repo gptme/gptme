@@ -880,7 +880,7 @@ Scaffolding project in ./fancy-project...
   <td>
     <pre style="margin-right: 1em; padding: 5px; margin-bottom: 0.5em; white-space: pre-wrap;">Promoted to background shell job #1 after 120s: `python train.py`
 >
-> The command is still running. Its exit code and output will be reported automatically when it finishes.
+> The command is still running. Its exit code and output will be reported automatically when it finishes. It is stopped when this gptme session ends.
 >
 > Control it with the `jobs` tool (typed calls, not shell commands):
 > - `job_output(1)` - show recent output (`job_output(1, new=True)` for output since the last check)
@@ -1088,7 +1088,9 @@ running a build/test command. For a disposable worktree, a harmless check is:</p
 </div>
 <p>Do not set a path variable in one foreground call and assume it exists in a
 later explicit background call. Files remain shared; shell process state does
-not. Managed jobs report their completion automatically. Control them with the
+not. Managed jobs report their completion automatically, and are stopped when
+the gptme session ends: start an app that should outlive it in another terminal.
+Control them with the
 <a class="reference internal" href="jobs.html"><span class="doc">jobs</span></a> tool (<code class="docutils literal notranslate"><span class="pre">job_output</span></code>, <code class="docutils literal notranslate"><span class="pre">job_wait</span></code>, <code class="docutils literal notranslate"><span class="pre">job_stop</span></code>,
 <code class="docutils literal notranslate"><span class="pre">jobs_list</span></code>): typed calls with nothing to parse. The shell runs everything as
 Bash, so <code class="docutils literal notranslate"><span class="pre">kill</span></code>, <code class="docutils literal notranslate"><span class="pre">jobs</span></code>, <code class="docutils literal notranslate"><span class="pre">wait</span></code> and <code class="docutils literal notranslate"><span class="pre">output</span></code> are Bash’s own, where <code class="docutils literal notranslate"><span class="pre">N</span></code>
