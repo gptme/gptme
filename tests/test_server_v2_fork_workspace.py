@@ -3,6 +3,7 @@
 import errno
 import os
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -11,7 +12,7 @@ pytest.importorskip("flask")
 
 from gptme.config import ChatConfig
 from gptme.dirs import get_logs_dir
-from gptme.logmanager import LogManager
+from gptme.logmanager import LogManager, delete_conversation
 from gptme.logmanager import fork as fork_module
 from gptme.logmanager.fork import copy_workspace_for_fork
 
@@ -247,3 +248,70 @@ def test_other_copy_errors_still_fail(tmp_path, monkeypatch):
 
     with pytest.raises(shutil.Error, match="No space left"):
         copy_workspace_for_fork(source / "workspace", source, tmp_path / "dest")
+
+
+def _link_like_an_old_fork(fork: Path, target: Path) -> None:
+    """Put back what a fork was before it got its own copy: a link."""
+    shutil.rmtree(fork / "workspace")
+    config = ChatConfig.from_logdir(fork, create_workspace=False)
+    replace(config, workspace=target.resolve()).save()
+    assert (fork / "workspace").is_symlink()
+
+
+@pytest.mark.parametrize("subdir", ["", "sub"])
+@pytest.mark.parametrize("how", ["server", "cli"])
+def test_old_fork_keeps_its_files_when_the_source_is_deleted(client, how, subdir):
+    _create(client)
+    workspace = get_logs_dir() / _SRC / "workspace"
+    (workspace / "sub").mkdir()
+    (workspace / "sub" / "report.txt").write_text("work")
+    (workspace / "sub" / "link").symlink_to(workspace / "sub" / "report.txt")
+    forks = [_fork(client), _fork(client)]
+    for fork in forks:
+        _link_like_an_old_fork(fork, workspace / subdir)
+
+    if how == "server":
+        assert client.delete(f"/api/v2/conversations/{_SRC}").status_code == 200
+    else:
+        assert delete_conversation(_SRC)
+
+    assert not (get_logs_dir() / _SRC).exists()
+    for fork in forks:
+        own = fork / "workspace"
+        assert not own.is_symlink()
+        assert ChatConfig.from_logdir(fork).workspace == own.resolve()
+        folder = own if subdir else own / "sub"
+        assert (folder / "report.txt").read_text() == "work"
+        assert (folder / "link").read_text() == "work"
+        assert not list(fork.glob(".workspace-*"))
+
+
+@pytest.mark.parametrize("fails", ["copy", "save"])
+def test_source_is_kept_when_an_old_fork_cannot_be_copied(client, monkeypatch, fails):
+    _create(client)
+    workspace = get_logs_dir() / _SRC / "workspace"
+    (workspace / "report.txt").write_text("work")
+    fork = _fork(client)
+    _link_like_an_old_fork(fork, workspace)
+
+    def denied(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    if fails == "copy":
+        monkeypatch.setattr(fork_module.shutil, "copytree", denied)
+    else:
+        monkeypatch.setattr(ChatConfig, "save", denied)
+    assert client.delete(f"/api/v2/conversations/{_SRC}").status_code == 500
+
+    assert (workspace / "report.txt").read_text() == "work"
+    assert (fork / "workspace").resolve() == workspace.resolve()
+    assert not list(fork.glob(".workspace-*"))
+
+
+def test_deleting_a_conversation_leaves_other_workspace_links_alone(client, tmp_path):
+    _create(client, workspace=str(tmp_path))
+    (tmp_path / "report.txt").write_text("work")
+    fork = _fork(client)
+    assert client.delete(f"/api/v2/conversations/{_SRC}").status_code == 200
+    assert (fork / "workspace").is_symlink()
+    assert (fork / "workspace" / "report.txt").read_text() == "work"

@@ -5,9 +5,12 @@ import logging
 import os
 import shutil
 import stat
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 
+from ..config import ChatConfig
+from ..config.chat import chat_config_lock
 from ..message import Message
 from ..util import resolve_path
 from ..util.file_storage import get_stored_path
@@ -152,6 +155,58 @@ def copy_workspace_for_fork(
         relative = source.relative_to(source_root)
         _retarget_links(dest, [source, source_logdir.absolute() / relative])
     return dest
+
+
+def detach_linked_forks(source_logdir: Path) -> None:
+    """Give forks that link into this conversation's workspace their own copy.
+
+    Forks made before gptme/gptme#7424 share the source's workspace through a
+    link, so removing the source would remove their files. Call this first; an
+    error propagates, so that the source is kept instead.
+    """
+    workspace = source_logdir / "workspace"
+    if workspace.is_symlink() or not workspace.is_dir():
+        return
+    root = resolve_path(workspace)
+    for logdir in source_logdir.parent.iterdir():
+        link = logdir / "workspace"
+        # os.path.islink is False, not an error, for a folder we can't read.
+        if not os.path.islink(link):
+            continue
+        shared = resolve_path(link)
+        if shared.is_relative_to(root):
+            logger.info("Copying the workspace of %s to its fork", source_logdir.name)
+            _detach_fork(logdir, link, shared, workspace.absolute())
+
+
+def _detach_fork(logdir: Path, link: Path, shared: Path, workspace: Path) -> None:
+    """Replace the fork's ``link`` with a copy of the ``shared`` folder."""
+    copy = Path(tempfile.mkdtemp(prefix=".workspace-", dir=logdir))
+    old_target = os.readlink(link)
+    try:
+        _copy_workspace_tree(shared, copy)
+        with chat_config_lock(logdir):
+            config = ChatConfig.from_logdir(logdir, create_workspace=False)
+            link.unlink()
+            try:
+                copy.rename(link)
+                own = resolve_path(link)
+                roots = [
+                    shared,
+                    workspace / shared.relative_to(resolve_path(workspace)),
+                ]
+                _retarget_links(own, roots)
+                # An unreadable config can't be saved; the copy still has the files.
+                if config._logdir is not None and not config._degraded:
+                    if resolve_path(config.workspace) == shared:
+                        replace(config, workspace=own).save()
+            except BaseException:
+                if link.is_dir():
+                    link.rename(copy)
+                link.symlink_to(old_target, target_is_directory=True)
+                raise
+    finally:
+        shutil.rmtree(copy, ignore_errors=True)
 
 
 def point_messages_at_workspace_copy(
