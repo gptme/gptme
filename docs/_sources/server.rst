@@ -122,8 +122,10 @@ and the instance is mounted at the origin root:
     This deployment exposes authenticated live app previews in the webui.
     Bind development apps to 127.0.0.1 on ports 1024-65535 except 5700/5900.
     They are reachable at /preview/{port}/ relative to the instance server URL.
-    Configure absolute asset paths and HMR for the public preview base, e.g.
-    vite --host 127.0.0.1 --port 5173 --strictPort --base=/preview/5173/
+    The proxy removes /preview/{port} before it forwards, so an app must load
+    its files through relative URLs. A Vite dev server cannot; build instead:
+    vite build --base=./
+    vite preview --host 127.0.0.1 --port 5173 --strictPort --base=./
     WebSockets are supported by this deployment's proxy transport.
     If noVNC is running on 6080, use the computer preview panel; its
     /preview/6080/vnc.html URL includes the proxied websockify path parameter.
@@ -159,7 +161,7 @@ or manual refresh.
 .. important::
 
     Operators must substitute the actual **browser-visible instance prefix**
-    into asset/HMR bases, panel URLs, and user links. For example, a same-origin
+    into panel URLs and user links. For example, a same-origin
     server mounted at ``/instances/example`` needs
     ``/instances/example/preview/5173/``, not just ``/preview/5173/``. This path
     is illustrative, not a cloud routing API.
@@ -599,7 +601,8 @@ A preview page in a sandboxed iframe has no origin, so the browser sends no auth
 cookie with the scripts, styles and WebSockets it asks for. To show one, a client
 with the token calls ``POST /api/v2/preview/{port}/ticket`` and opens the returned
 ``path``, ``/preview/{port}/~ticket/{ticket}/``. The computer panel does this for
-noVNC. An app cannot use ``~ticket/`` as its own path. Only what the page loads through relative URLs, or through a path it was
+noVNC, and the Panels sidebar for ``live_app`` and ``iframe`` panels under
+``/preview/``. An app cannot use ``~ticket/`` as its own path. Only what the page loads through relative URLs, or through a path it was
 given, carries the ticket. Anyone who has that address can open that one port
 (``GET``, ``HEAD`` and WebSockets, never ``/api/``) until the ticket has gone unused
 for 10 minutes, 8 hours have passed, or the server restarts. The server's own request
