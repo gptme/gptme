@@ -569,34 +569,31 @@ def _unseen_picture_problem(
     if model is None or model.supports_vision:
         return None
     request = messages[turn_at] if turn_at < len(messages) else None
+    if request is None:
+        return None
+    # Only pictures the request is about: named in it, or attached to it (an upload
+    # has no name in the text). A picture a tool or the model made on the way, a
+    # chart or a screenshot, is the model's own work and not one it failed to see.
+    attached = {Path(str(f)).name for f in request.files}
     names: list[str] = []
-    for at, msg in enumerate(messages):
+    for msg in messages:
         for file in msg.files:
             name = Path(str(file)).name
-            # Pictures of the current request, or of an earlier one that it names.
             if (
                 _PICTURE.search(name)
                 and name not in names
-                and (
-                    at >= turn_at
-                    or (request is not None and _mentions(request.content, name))
-                )
+                and (name in attached or _mentions(request.content, name))
             ):
                 names.append(name)
     if not names:
         return None
     named = [name for name in names if _mentions(answer, name)]
-    # Asked about: named in the request, or attached to it (an upload has no name in the text).
-    attached = {Path(str(f)).name for f in request.files} if request else set()
-    asked = [
-        n for n in names if request and (_mentions(request.content, n) or n in attached)
-    ]
     # A written file counts only when the answer also speaks of a picture: "Saved the
     # fix to foo.py" beside a picture of a traceback is not a claim about the picture.
-    if not named and not (claims_file and asked and _PICTURE_WORD.search(answer)):
+    if not named and not (claims_file and _PICTURE_WORD.search(answer)):
         return None
     return (
-        f"You never saw `{(named or asked)[0]}`: this model cannot view pictures, and "
+        f"You never saw `{(named or names)[0]}`: this model cannot view pictures, and "
         "the tool result only says that one was attached. If your answer says "
         "anything about what is in it (rows, values, text, or a file written from it) "
         "that did not come from a tool such as OCR, remove it and tell the user you "

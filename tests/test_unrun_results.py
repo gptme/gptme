@@ -478,6 +478,17 @@ def test_picture_names_match_without_regard_to_case(text_only, tmp_path):
     assert note is not None and "never saw `IMG_0001.PNG`" in note.content
 
 
+def test_a_picture_the_model_made_itself_is_not_one_it_failed_to_see(
+    text_only, tmp_path
+):
+    messages = [
+        Message("user", "Plot the results"),
+        seen_picture("chart.png"),
+        Message("assistant", "I saved the chart to `chart.png`."),
+    ]
+    assert correction_after_step(messages, tmp_path) is None
+
+
 def test_a_file_claim_unrelated_to_the_picture_is_left_alone(text_only, tmp_path):
     (tmp_path / "foo.py").write_text("x")
     messages = [Message("user", "Fix foo.py"), seen_picture("error.png")]
