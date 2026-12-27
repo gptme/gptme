@@ -437,7 +437,7 @@ def _assess_command(command: str, root: Path, cwd: Path) -> Verdict:
         rewriter = next((word for word in rule if word in _REWRITERS), None)
         if rewriter:
             skipped = _INSTALLED.get(rewriter, frozenset())
-            if _goes_to(skipped, words[1:], cwd):
+            if _goes_to(skipped, words[1:], root, cwd):
                 skipped = frozenset()
             if _links_lead_out(root, skipped, _SOURCES.get(rule[-2:], "")):
                 return Verdict()
@@ -524,14 +524,19 @@ def _scripts(root: Path, cwd: Path) -> list[str]:
     return []
 
 
-def _goes_to(folders: frozenset[str], args: list[str], cwd: Path) -> bool:
-    """Whether a call may enter one of ``folders``: from there, or by name."""
+def _goes_to(folders: frozenset[str], args: list[str], root: Path, cwd: Path) -> bool:
+    """Whether a call may enter one of ``folders`` in ``root``: from there, or by name."""
     if any(char in arg for arg in args for char in "*?["):
         return True  # can't tell
     names = [piece for arg in args for piece in arg.split("=")]
     # Resolved: another link or, on macOS, another spelling leads there too.
     paths = [cwd, *((cwd / name).resolve() for name in names)]
-    return any(part.lower() in folders for path in paths for part in path.parts)
+    # Only below ``root``: the project itself may lie in a folder called ``venv``.
+    return any(
+        not path.is_relative_to(root)
+        or any(part.lower() in folders for part in path.relative_to(root).parts)
+        for path in paths
+    )
 
 
 def _links_lead_out(

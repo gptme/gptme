@@ -911,13 +911,14 @@ describe("InlineToolConfirmation — don't ask again", () => {
     expect(button()).toBeNull();
   });
 
-  it('lets the user answer again when it could not be kept', async () => {
+  it('says why it could not be kept and lets the user answer again', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
     renderConfirmation({
-      onRemember: jest.fn().mockRejectedValue(new Error('409')),
+      onRemember: jest.fn().mockRejectedValue(new Error('disk full')),
       pendingTool: makePendingTool({ remember: '`pytest`' }),
     });
     fireEvent.click(button()!);
     await waitFor(() => expect(button()).toBeEnabled());
+    expect(screen.getByRole('alert')).toHaveTextContent('disk full');
   });
 });

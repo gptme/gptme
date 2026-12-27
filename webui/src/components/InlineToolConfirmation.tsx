@@ -63,6 +63,8 @@ export function InlineToolConfirmation({
   const [isConfirmed, setIsConfirmed] = useState(false);
   const [customCount, setCustomCount] = useState(10);
   const [showCustomInput, setShowCustomInput] = useState(false);
+  // Why "Don't ask again" did not work, for the call with this id.
+  const [rememberError, setRememberError] = useState({ toolId: '', text: '' });
   const pendingTool = use$(pendingTool$);
   const executingToolId = use$(() => executingTool$?.get()?.id ?? null);
 
@@ -330,12 +332,18 @@ export function InlineToolConfirmation({
     confirmedToolId.current = pendingTool.id;
     const token = ++lockTokenRef.current;
     setConfirmLoading(true);
+    setRememberError({ toolId: '', text: '' });
     try {
       await onRemember(pendingTool.id, label);
       armLockTimeout(token);
     } catch (error) {
       console.error('Error keeping the answer:', error);
-      if (lockTokenRef.current === token) releaseLock();
+      if (lockTokenRef.current !== token) return;
+      releaseLock();
+      setRememberError({
+        toolId: pendingTool.id,
+        text: error instanceof Error ? error.message : String(error),
+      });
     }
   };
 
@@ -621,6 +629,11 @@ export function InlineToolConfirmation({
                           )}
                         </div>
                       </div>
+                      {rememberError.toolId === pendingTool.id && (
+                        <p role="alert" className="w-full break-words text-xs text-destructive">
+                          {rememberError.text}
+                        </p>
+                      )}
                       {!isEditing && !confirmLoading && (
                         <p className="w-full text-xs text-muted-foreground">
                           Waiting for your answer. Each tool waits here, also with the tab closed.
