@@ -151,6 +151,7 @@ describe('while the host says the server would refuse the next message', () => {
     fireEvent.click(screen.getByTestId('model-selector'));
     fireEvent.click(await screen.findByTestId('pick-groq'));
     fireEvent.change(textbox(), { target: { value: 'on my own key' } });
+    expect(screen.queryByRole('button', { name: /steer/i })).not.toBeInTheDocument();
     fireEvent.keyDown(textbox(), { key: 'Enter' });
     expect(await screen.findByText('Queued: on my own key')).toBeInTheDocument();
     expect(onSteer).not.toHaveBeenCalled();

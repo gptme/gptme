@@ -807,10 +807,20 @@ export const ChatInput: FC<Props> = ({
   // Announced tools cover an auto-confirmed tool the server has yet to start.
   const awaitsTool = !!conversation?.pendingTool || !!conversation?.announcedTools?.length;
   const isBusy = isGenerating || awaitsTool || !!conversation?.pendingElicitation;
+  // The host knows the server would refuse the next message. Typing, files and
+  // the model menu stay usable; only what starts or steers a turn waits.
+  const hostBlockFor = (model: string | undefined) =>
+    getSendBlockedReason?.(draftOwner?.baseUrl ?? '', model);
   // Steering joins the running turn at its next tool boundary. While the turn
   // waits on the user (tool approval, elicitation) there is no boundary coming.
+  // It runs on that turn's model, whatever the menu shows now.
   const canSteer =
-    !!onSteer && !editMode && isGenerating && !awaitsTool && !conversation?.pendingElicitation;
+    !!onSteer &&
+    !editMode &&
+    isGenerating &&
+    !awaitsTool &&
+    !conversation?.pendingElicitation &&
+    !hostBlockFor(unpickedModel);
   const pendingSteers = conversation?.pendingSteers ?? [];
   // A live voice call in this conversation: typed messages go to the call.
   const voiceCall = useOptionalVoiceCall();
@@ -835,13 +845,7 @@ export const ChatInput: FC<Props> = ({
   const isTypingDisabled = isReadOnly || isUploading;
   const isDisabled = isTypingDisabled || !isConnected;
 
-  // The host knows the server would refuse the next message. Typing, files and
-  // the model menu stay usable; only what starts or steers a turn waits.
-  const hostBlockFor = (model: string | undefined) =>
-    getSendBlockedReason?.(draftOwner?.baseUrl ?? '', model);
   const hostBlock = hostBlockFor(effectiveModel);
-  // A steer joins the running turn, whatever the model menu shows now.
-  const steerBlocked = !!hostBlockFor(unpickedModel);
   // A queued message goes to the model it was written for; one queued without a
   // pick runs on the conversation's own model, whatever the menu shows now.
   const queueBlocked = !!hostBlockFor(messageQueue[0]?.options.model ?? unpickedModel);
@@ -1138,11 +1142,7 @@ export const ChatInput: FC<Props> = ({
       attachedFiles.length === 0 && message.trim() && !message.trimStart().startsWith('/');
     const retrySteerId =
       onSteer && storageKey && plainText ? unconfirmedSteerId(storageKey, message) : undefined;
-    if (
-      onSteer &&
-      plainText &&
-      ((delivery === 'steer' && canSteer && !steerBlocked) || (!isBusy && retrySteerId))
-    ) {
+    if (onSteer && plainText && ((delivery === 'steer' && canSteer) || (!isBusy && retrySteerId))) {
       await submitSteer(
         message,
         {
