@@ -119,6 +119,29 @@ def _prompt_is_stale(
     return fallback
 
 
+def undo_unfinished_model_switch() -> None:
+    """Put the saved chat config back if a ``-m`` switch never took effect.
+
+    ``-m`` is saved before the provider starts. If startup then fails (missing
+    key, mistyped model, Ctrl-C), the conversation would stay on a model that
+    doesn't work, and a retry would see no switch and keep the old prompt.
+    """
+    from ..config import ChatConfig, get_config  # fmt: skip
+
+    config = get_config()
+    before, config._cli_resume_undo = config._cli_resume_undo, None
+    if before is None or before._logdir is None or config.chat is None:
+        return
+    try:
+        saved = ChatConfig.from_logdir(before._logdir)
+        if saved.model != config.chat.model:
+            return  # someone else switched it since
+        saved.model, saved.tool_format = before.model, before.tool_format
+        saved.save()
+    except (OSError, ValueError) as e:
+        logger.warning("Could not restore the conversation's model: %s", e)
+
+
 def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) -> None:
     """Append a replacement prompt when ``-m`` switched an existing conversation."""
     from ..config import get_config  # fmt: skip
@@ -148,6 +171,7 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
                 "System prompt full-noexamples has no effect when resuming an "
                 "existing conversation; the persisted system prompt is kept unchanged"
             )
+        config._cli_resume_undo = None
         return
     # The live chat config carries this run's modes; the saved one is the
     # conversation's original, so a headless run would get an interactive prompt.
@@ -161,3 +185,5 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
         context_include=args.context_include,
     ):
         manager.append(msg)
+    # Both the saved config and the prompt are for the new model now.
+    get_config()._cli_resume_undo = None

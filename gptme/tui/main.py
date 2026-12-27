@@ -19,7 +19,11 @@ if TYPE_CHECKING:
 
 from ..cli.completion import complete_model
 from ..cli.fatal_error import ReportLogsDirError
-from ..commands.resume_prompt import ResumePromptArgs, append_cli_resume_prompt
+from ..commands.resume_prompt import (
+    ResumePromptArgs,
+    append_cli_resume_prompt,
+    undo_unfinished_model_switch,
+)
 from ..config import get_config, require_workspace_exists, setup_config_from_cli
 from ..config.trust import sanitize_for_prompt
 from ..dirs import create_logs_dir, get_logs_dir
@@ -546,6 +550,7 @@ def main(
         raise click.UsageError(f"Workspace is not a directory: {workspace_path}")
     logdir = _select_logdir(name, resume)
 
+    click.get_current_context().call_on_close(undo_unfinished_model_switch)
     config = setup_config_from_cli(
         workspace=workspace_path,
         logdir=logdir,

@@ -1244,6 +1244,7 @@ def main(
         ResumePromptArgs,
         context_selection,
         stamp_prompt_args,
+        undo_unfinished_model_switch,
     )
     from ..config import ensure_workspace_dir, get_config, setup_config_from_cli
     from ..init import init_logging
@@ -1539,6 +1540,7 @@ def main(
         raise click.UsageError(str(e)) from e
 
     # Setup complete configuration from CLI arguments and workspace
+    ctx.call_on_close(undo_unfinished_model_switch)
     try:
         config = setup_config_from_cli(
             workspace=workspace_path,
