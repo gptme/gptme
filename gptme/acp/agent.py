@@ -1389,7 +1389,8 @@ class GptmeAgent:
 
         from ..commands import handle_cmd
 
-        cmd_name = msg.content.lstrip("/").split()[0]
+        parts = msg.content.lstrip("/").split()
+        cmd_name = parts[0] if parts else ""
 
         # Block commands that are unsafe in server/ACP context
         acp_blocked_commands = {"exit", "restart"}
