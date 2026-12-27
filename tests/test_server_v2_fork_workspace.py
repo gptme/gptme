@@ -433,12 +433,16 @@ def test_old_fork_whose_config_the_loader_rejects_keeps_its_files(client, monkey
     assert not list(fork.glob(".workspace-*"))
 
 
-def test_a_link_that_vanished_leaves_no_copy_folder_behind(client):
+def test_a_link_that_vanished_leaves_no_copy_folder_behind(client, monkeypatch):
     _create(client)
     workspace = get_logs_dir() / _SRC / "workspace"
     fork = _fork(client)
-    # Not a link (any more): readlink fails, as when it is removed meanwhile.
-    (fork / "workspace").mkdir(exist_ok=True)
-    with pytest.raises(OSError, match="nvalid"):
+    _link_like_an_old_fork(fork, workspace)
+
+    def gone(path):
+        raise FileNotFoundError(errno.ENOENT, "link removed meanwhile")
+
+    monkeypatch.setattr(fork_module.os, "readlink", gone)
+    with pytest.raises(OSError, match="removed meanwhile"):
         fork_module._detach_fork(fork, fork / "workspace", workspace, workspace)
     assert not list(fork.glob(".workspace-*"))
