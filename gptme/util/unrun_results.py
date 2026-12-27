@@ -636,7 +636,73 @@ def _shown_output_problem(answer: str, evidence: str) -> str | None:
     return None
 
 
-def _correction(kind: Literal["invented", "claim"], text: str) -> Message:
+_PICTURE = re.compile(r"\.(?:png|jpe?g|gif|webp)$", re.IGNORECASE)
+
+
+def _mentions(text: str, name: str) -> bool:
+    """Whether a file name appears as a whole name: `a.png` is not in `data.png`."""
+    return (
+        re.search(rf"(?<![\w.-]){re.escape(name)}(?!\w)", text, re.IGNORECASE)
+        is not None
+    )
+
+
+_PICTURE_WORD = re.compile(
+    r"\b(?:pictures?|images?|scans?|screenshots?|photos?)\b", re.IGNORECASE
+)
+
+
+def _unseen_picture_problem(
+    messages: Sequence[Message], turn_at: int, answer: str, claims_file: bool
+) -> str | None:
+    """Why an answer that rests on a picture the model never got is unbacked, or None.
+
+    A model without vision gets only a notice in place of the picture, and some
+    then write what the picture "shows" (gptme/gptme#6520). Text read by a tool
+    such as OCR is fine, but the check cannot tell where the text came from, so
+    it asks once. Telling an honest answer from an invented one by its wording was
+    a regex that every review round found a hole in, so an honest answer pays one
+    extra step instead.
+    """
+    from ..llm.models import get_default_model
+
+    model = get_default_model()
+    if model is None or model.supports_vision:
+        return None
+    request = messages[turn_at] if turn_at < len(messages) else None
+    if request is None:
+        return None
+    # Only pictures the request is about: named in it, or attached to it (an upload
+    # has no name in the text). A picture a tool or the model made on the way, a
+    # chart or a screenshot, is the model's own work and not one it failed to see.
+    attached = {Path(str(f)).name for f in request.files}
+    names: list[str] = []
+    for msg in messages:
+        for file in msg.files:
+            name = Path(str(file)).name
+            if (
+                _PICTURE.search(name)
+                and name not in names
+                and (name in attached or _mentions(request.content, name))
+            ):
+                names.append(name)
+    if not names:
+        return None
+    named = [name for name in names if _mentions(answer, name)]
+    # A written file counts only when the answer also speaks of a picture: "Saved the
+    # fix to foo.py" beside a picture of a traceback is not a claim about the picture.
+    if not named and not (claims_file and _PICTURE_WORD.search(answer)):
+        return None
+    return (
+        f"You never saw `{(named or names)[0]}`: this model cannot view pictures, and "
+        "the tool result only says that one was attached. If your answer says "
+        "anything about what is in it (rows, values, text, or a file written from it) "
+        "that did not come from a tool such as OCR, remove it and tell the user you "
+        "could not read the picture. If a tool did give you the text, say which."
+    )
+
+
+def _correction(kind: Literal["invented", "claim", "picture"], text: str) -> Message:
     from ..message import Message
 
     return Message(
@@ -703,8 +769,10 @@ def correction_after_step(
             "To quote an earlier result, put it in a code block.",
         )
 
-    if "claim" in sent or get_config().get_env_bool("GPTME_CHECK_CLAIMS") is False:
+    if get_config().get_env_bool("GPTME_CHECK_CLAIMS") is False:
         return None
+    # A claim correction was sent: those checks are done, the picture check is not.
+    spent = "claim" in sent
     # A compaction checkpoint repeats earlier results; it answers nobody.
     if "compaction_checkpoint_view" in (messages[turn_at].metadata or {}):
         return None
@@ -712,6 +780,8 @@ def correction_after_step(
     # Claims are judged on the final answer, not beside calls still to run. With
     # `complete` beside them no other answer follows: the model never saw a failure.
     if any(c.tool != "complete" for c in calls if c.is_runnable or c.call_id):
+        if spent:
+            return None
         failed = next(filter(_failed, messages[reply_at + 1 :]), None)
         if failed is None or all(c.tool != "complete" for c in calls):
             return None
@@ -745,7 +815,11 @@ def correction_after_step(
         and not m.pinned
         and (is_tool_result_message(history, i) or _TOOL_OUTPUT.match(m.content))
     ]
-    if _claims_all_pass(answer) and (problem := _test_claim_problem(history)):
+    if (
+        not spent
+        and _claims_all_pass(answer)
+        and (problem := _test_claim_problem(history))
+    ):
         return _correction("claim", problem)
 
     evidence = "\n".join(
@@ -761,10 +835,24 @@ def correction_after_step(
         ]
     )
     paths = [m.group("path") for m in _claims(_FILE_WRITTEN, answer)]
-    if paths and (problem := _file_claim_problem(paths, evidence, workspace)):
+    if (
+        not spent
+        and paths
+        and (problem := _file_claim_problem(paths, evidence, workspace))
+    ):
         return _correction("claim", problem)
     shown = remove_reasoning(reply.content, drop_unclosed=True)
     # Without a single tool result, an "output" is an explanation, not a report.
-    if results and (problem := _shown_output_problem(shown, evidence)):
+    if not spent and results and (problem := _shown_output_problem(shown, evidence)):
         return _correction("claim", problem)
+    # Last: it shares the one claim correction and also fires on honest answers,
+    # so it must not take the place of a check that names a specific line.
+    # Pictures that went to the model since the user last spoke.
+    # Its own kind: a false alarm must not use up the budget of the claim checks.
+    if "picture" not in sent and (
+        problem := _unseen_picture_problem(
+            messages[:reply_at], turn_at, answer, bool(paths)
+        )
+    ):
+        return _correction("picture", problem)
     return None

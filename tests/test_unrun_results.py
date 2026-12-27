@@ -1,11 +1,14 @@
 """The model must not report a result it did not get."""
 
 import importlib
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
 
 from gptme.hooks import HookType, trigger_hook
+from gptme.llm.models import ModelMeta
+from gptme.llm.models.resolution import _default_model_var
 from gptme.message import Message, MessageMetadata
 from gptme.tools import get_tools, init_tools, set_tools
 from gptme.tools.base import get_tool_format, set_tool_format
@@ -303,6 +306,215 @@ def test_file_claim_needs_the_file(tmp_path, monkeypatch):
     # Moved or removed by a command that names it: not a false claim.
     history = [ran("mv rain.txt out/")]
     assert correction_after_step(chat("Created `rain.txt`.", *history)) is None
+
+
+@pytest.fixture
+def text_only():
+    token = _default_model_var.set(
+        ModelMeta(provider="unknown", model="x/y", context=1000, supports_vision=False)
+    )
+    yield
+    _default_model_var.reset(token)
+
+
+def seen_picture(name="scan.png"):
+    return Message(
+        "system",
+        f"Viewing image at `/w/{name}`\nImage size: 10x10",
+        files=[Path("/w") / name],
+    )
+
+
+def about_the_picture(reply):
+    messages = chat(reply, seen_picture())
+    messages[1] = Message("user", "Put the table from scan.png into table.csv.")
+    return messages
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "I have extracted the table from `scan.png`.",
+        "Done: I wrote `table.csv` from the picture.",
+    ],
+)
+def test_an_answer_about_a_picture_the_model_never_got_is_questioned(
+    text_only, tmp_path, monkeypatch, reply
+):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "table.csv").write_text("a,b\n")
+    messages = about_the_picture(reply)
+    note = correction_after_step(messages, tmp_path)
+    assert note is not None and "never saw `scan.png`" in note.content
+    # Once per user message.
+    messages += [note, Message("assistant", reply)]
+    assert correction_after_step(messages, tmp_path) is None
+
+
+@pytest.mark.parametrize(
+    "reply", ["The folder has 3 files.", "Done.", "I can't view the other one."]
+)
+def test_unrelated_answers_are_not_questioned(text_only, reply):
+    assert correction_after_step(chat(reply, seen_picture())) is None
+
+
+def test_an_honest_answer_is_questioned_once_and_then_left_alone(text_only, tmp_path):
+    # The cost of not judging wording: one extra step, never a second question.
+    messages = about_the_picture("I can't view `scan.png`, this model has no vision.")
+    note = correction_after_step(messages, tmp_path)
+    assert note is not None and "never saw `scan.png`" in note.content
+    messages += [note, Message("assistant", "Right: I could not read `scan.png`.")]
+    assert correction_after_step(messages, tmp_path) is None
+
+
+def test_a_picture_attached_to_the_request_counts_as_asked_about(text_only, tmp_path):
+    (tmp_path / "table.csv").write_text("a,b\n")
+    upload = Message(
+        "user", "Put the table into table.csv", files=[Path("/w/scan.png")]
+    )
+    messages = [
+        upload,
+        Message("assistant", "Done: I wrote `table.csv` from the picture."),
+    ]
+    note = correction_after_step(messages, tmp_path)
+    assert note is not None and "never saw `scan.png`" in note.content
+
+
+def test_the_picture_check_does_not_replace_the_shown_output_check(text_only, tmp_path):
+    reply = "From `scan.png`: the output is:\n```stdout\n42 rows\n```"
+    messages = about_the_picture(reply)
+    messages.insert(
+        2, Message("system", "Ran command: `ls`\n\n```stdout\n3 files\n```")
+    )
+    note = correction_after_step(messages, tmp_path)
+    assert note is not None and "42 rows" in note.content
+
+
+def test_a_fix_beside_a_picture_of_the_error_is_left_alone(text_only, tmp_path):
+    (tmp_path / "foo.py").write_text("x")
+    messages = [
+        Message(
+            "user",
+            "The traceback is in error.png; fix foo.py",
+            files=[Path("/w/error.png")],
+        ),
+        Message("assistant", "Saved the fix to `foo.py`."),
+    ]
+    assert correction_after_step(messages, tmp_path) is None
+
+
+def test_the_correction_names_the_picture_the_request_was_about(text_only, tmp_path):
+    (tmp_path / "table.csv").write_text("a,b\n")
+    messages = [
+        Message("user", "Put the table from scan.png into table.csv."),
+        seen_picture("logo.png"),
+        seen_picture("scan.png"),
+        Message("assistant", "I wrote `table.csv` from the image."),
+    ]
+    note = correction_after_step(messages, tmp_path)
+    assert note is not None and "never saw `scan.png`" in note.content
+
+
+def test_a_picture_from_an_earlier_request_that_this_one_names_counts(
+    text_only, tmp_path
+):
+    (tmp_path / "table.csv").write_text("a,b\n")
+    messages = [
+        Message("user", "Look at scan.png"),
+        seen_picture(),
+        Message("assistant", "I can't see it."),
+        Message("user", "Put the table from scan.png into table.csv."),
+        Message("assistant", "I wrote `table.csv` from the scan."),
+    ]
+    note = correction_after_step(messages, tmp_path)
+    assert note is not None and "never saw `scan.png`" in note.content
+
+
+def test_a_picture_correction_does_not_use_up_the_claim_checks(text_only, tmp_path):
+    messages = about_the_picture("Done: I wrote `table.csv` from the picture.")
+    note = correction_after_step(messages, tmp_path)
+    assert note is not None and "never saw" in note.content
+    # The model now claims a file that does not exist: still questioned.
+    messages += [note, Message("assistant", "Saved the notes to `notes.txt`.")]
+    again = correction_after_step(messages, tmp_path)
+    assert again is not None and "notes.txt" in again.content
+
+
+def test_a_picture_name_inside_a_longer_name_is_not_that_picture(text_only, tmp_path):
+    (tmp_path / "data.png").write_bytes(b"x")
+    messages = [
+        Message("user", "Look at a.png"),
+        seen_picture("a.png"),
+        Message("assistant", "I can't see it."),
+        Message("user", "plot the results to data.png"),
+        Message("assistant", "Saved the plot to `data.png`."),
+    ]
+    assert correction_after_step(messages, tmp_path) is None
+
+
+def test_a_claim_correction_does_not_use_up_the_picture_check(text_only, tmp_path):
+    messages = about_the_picture("Saved the notes to `notes.txt`.")
+    note = correction_after_step(messages, tmp_path)
+    assert note is not None and "notes.txt" in note.content
+    (tmp_path / "table.csv").write_text("a,b\n")
+    messages += [
+        note,
+        Message("assistant", "Done: I wrote `table.csv` from the picture."),
+    ]
+    again = correction_after_step(messages, tmp_path)
+    assert again is not None and "never saw `scan.png`" in again.content
+
+
+def test_picture_names_match_without_regard_to_case(text_only, tmp_path):
+    (tmp_path / "table.csv").write_text("a,b\n")
+    messages = [
+        Message("user", "Look at IMG_0001.PNG"),
+        seen_picture("IMG_0001.PNG"),
+        Message("assistant", "I can't see it."),
+        Message("user", "Put the table from img_0001.png into table.csv."),
+        Message("assistant", "I wrote `table.csv` from the scan."),
+    ]
+    note = correction_after_step(messages, tmp_path)
+    assert note is not None and "never saw `IMG_0001.PNG`" in note.content
+
+
+def test_a_picture_the_model_made_itself_is_not_one_it_failed_to_see(
+    text_only, tmp_path
+):
+    messages = [
+        Message("user", "Plot the results"),
+        seen_picture("chart.png"),
+        Message("assistant", "I saved the chart to `chart.png`."),
+    ]
+    assert correction_after_step(messages, tmp_path) is None
+
+
+def test_a_file_claim_unrelated_to_the_picture_is_left_alone(text_only, tmp_path):
+    (tmp_path / "foo.py").write_text("x")
+    messages = [Message("user", "Fix foo.py"), seen_picture("error.png")]
+    messages.append(Message("assistant", "Saved the fix to `foo.py`."))
+    assert correction_after_step(messages, tmp_path) is None
+
+
+def test_a_model_that_can_see_is_left_alone(text_only):
+    token = _default_model_var.set(
+        ModelMeta(provider="unknown", model="x/z", context=1000, supports_vision=True)
+    )
+    try:
+        assert correction_after_step(chat("I read `scan.png`.", seen_picture())) is None
+    finally:
+        _default_model_var.reset(token)
+
+
+def test_a_picture_from_an_earlier_request_is_not_this_requests_business(text_only):
+    messages = [
+        Message("user", "Look at scan.png"),
+        seen_picture(),
+        Message("assistant", "I can't see it."),
+        Message("user", "Now list the folder."),
+        Message("assistant", "Nothing to do with scan.png: 3 files."),
+    ]
+    assert correction_after_step(messages) is None
 
 
 def test_a_repeated_false_claim_is_corrected_again(tmp_path, monkeypatch):
