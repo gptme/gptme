@@ -150,7 +150,9 @@ from .shell_background import (
     format_job_output,
     get_background_job,
     jobs_controls_reachable,
+    jobs_ended_with_session,
     register_background_job,
+    running_terminal_jobs,
 )
 from .shell_background import (
     list_background_jobs as list_background_jobs,
@@ -407,7 +409,7 @@ def examples(tool_format):
 {ToolUse("shell", [], "python train.py").to_output(tool_format)}
 > System: Promoted to background shell job #1 after 120s: `python train.py`
 >
-> The command is still running. Its exit code and output will be reported automatically when it finishes.
+> The command is still running. Its exit code and output will be reported automatically when it finishes. It is stopped when this gptme session ends.
 >
 > Control it with the `jobs` tool (typed calls, not shell commands):
 > - `job_output(1)` - show recent output (`job_output(1, new=True)` for output since the last check)
@@ -3468,10 +3470,11 @@ def _session_end_shell_cleanup(
     """
     conversation_id = manager.logdir.name if manager.logdir else None
     if conversation_id:
+        ended = running_terminal_jobs(conversation_id)
         close_conversation_shell(conversation_id)
         reset_background_jobs(conversation_id, all_conversations=False)
-
-    yield from ()
+        if ended:
+            yield jobs_ended_with_session(ended)
 
 
 def get_shell_command(
@@ -4123,7 +4126,8 @@ def execute_shell_impl(
                     f"Promoted to background shell job #{job.id} after "
                     f"{foreground_timeout:g}s: `{cmd}`\n\n"
                     "The command is still running. Its exit code and output "
-                    "will be reported automatically when it finishes.\n\n"
+                    "will be reported automatically when it finishes. It is stopped "
+                    "when this gptme session ends.\n\n"
                     f"{control_commands_help(job.id)}{tail}"
                 )
                 yield Message(
@@ -4722,7 +4726,8 @@ def execute_shell(
                 "system",
                 f"Started background shell job #{job.id}: `{command}`\n\n"
                 "Its exit code and output will be reported automatically when "
-                f"it finishes.\n\n{control_commands_help(job.id)}",
+                "it finishes. It is stopped when this gptme session ends.\n\n"
+                f"{control_commands_help(job.id)}",
             )
             return
         yield from execute_shell_impl(command, path, timeout=timeout)

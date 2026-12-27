@@ -4388,6 +4388,11 @@ class GptmeApp(App):
             ):
                 for msg in msgs:
                     self.manager.append(msg)
+                    if not msg.hide:
+                        # the app keeps the log's own printing quiet
+                        RichConsole().print(
+                            WithoutControls(Text(msg.content)), end="\n\n"
+                        )
 
         try:
             try:

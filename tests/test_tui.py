@@ -2743,6 +2743,17 @@ def test_finish_session_opens_web_without_reexec(tmp_path, monkeypatch):
     assert calls == ["end", ("web", "http://127.0.0.1:5700/chat/conv")]
 
 
+def test_end_session_prints_what_the_hooks_say(tmp_path, capsys, monkeypatch):
+    """The app keeps the log quiet, so a note such as "stopped job #1" needs printing."""
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    notes = [Message("system", "stopped [job] #1"), Message("system", "x", hide=True)]
+    monkeypatch.setattr("gptme.tui.app.trigger_hook", lambda *a, **k: notes)
+    monkeypatch.setattr("gptme.logmanager.manager.print_msg", lambda *a, **k: None)
+    app.end_session()
+    assert capsys.readouterr().out.strip() == "stopped [job] #1"
+    assert app.manager.log[-2].content == "stopped [job] #1"
+
+
 def test_end_session_prints_cost_summary(tmp_path, capsys):
     """Exiting the TUI fires SESSION_END in the chat context (cost summary)."""
     from gptme.hooks import HookType, register_hook, unregister_hook
