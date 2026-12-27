@@ -549,10 +549,14 @@ def _append_conversation_system_prompt(
         messages.append(Message("system", system_prompt))
 
 
+# Finds the hint in conversations created with an earlier wording, too.
+_WEBUI_HTML_HINT_START = "Output format: you are in a web interface."
 _WEBUI_HTML_HINT = (
-    "Output format: you are in a web interface. "
-    "For interactive content (dashboards, tables, diagrams), "
-    "use ```html blocks — they render live in a sandboxed preview panel."
+    f"{_WEBUI_HTML_HINT_START} It renders Markdown: write text, tables, plans "
+    "and comparisons in Markdown, not HTML. A ```html block shows its source "
+    "code first, with the live page behind a Preview tab, so use one only for "
+    "something interactive or drawn that Markdown cannot show, and never to "
+    "repeat a file you saved."
 )
 
 
@@ -5119,7 +5123,8 @@ def api_conversation_config_patch(conversation_id: str):
                 )
             ]
             had_webui_html_hint = any(
-                _WEBUI_HTML_HINT in m.content for m in existing_system_msgs
+                m.content.startswith(_WEBUI_HTML_HINT_START)
+                for m in existing_system_msgs
             )
 
             selected_checkout_paths = tuple(
