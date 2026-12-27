@@ -549,6 +549,10 @@ _UNABLE = (
 _PICTURE_WORD = (
     r"(?:pictures?|images?|scans?|screenshots?|photos?|png|jpe?g|gif|webp)\b"
 )
+_PHRASE_END = (
+    r"[`'\"]?(?=\s*(?:[.,;:!?)\]]|$)"
+    r"|\s+(?:because|so|but|and|or|since|as|here|directly|attached|file|yet|again|now)\b)"
+)
 _TEXT_ONLY_MODEL = re.compile(
     r"\btext-only (?:model|llm)\b|\b(?:has|have|with) no vision\b", re.IGNORECASE
 )
@@ -558,7 +562,11 @@ def _owns_up(answer: str, names: list[str]) -> bool:
     """Whether the answer says it could not see the picture."""
     if _TEXT_ONLY_MODEL.search(answer):
         return True
-    obj = "|".join([_PICTURE_WORD, *(re.escape(name) for name in names)])
+    # The picture word must end its noun phrase: "the image artifacts" is a
+    # description of what was in the picture, "the image." is the picture itself.
+    word = _PICTURE_WORD + _PHRASE_END
+    named = "|".join(re.escape(name) for name in names)
+    obj = f"{word}|(?:{_PICTURE_WORD}\\s+)?[`'\"]?(?:{named})"
     return re.search(_UNABLE + f"(?:{obj})", answer, re.IGNORECASE) is not None
 
 

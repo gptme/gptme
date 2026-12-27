@@ -372,6 +372,8 @@ def test_honest_or_unrelated_answers_are_not_questioned(text_only, reply):
         "I extracted the table from `scan.png` into `table.csv`. The image does not have a header row.",
         "Tesseract could not read the scan cleanly, so I wrote the rows from `scan.png` into `table.csv`.",
         "I wrote `table.csv` from `scan.png`. I did not see any image artifacts.",
+        "I wrote `table.csv` from `scan.png`. I did not see the image artifacts.",
+        "I wrote `table.csv` from `scan.png`. I could not see the picture frame in the scan border.",
         "I extracted the table from `scan.png` into `table.csv`. I did not see any blank rows in the scan.",
         "I put `scan.png` into `table.csv`. The scan was not rotated, so no vision API was needed.",
     ],
