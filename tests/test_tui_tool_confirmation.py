@@ -81,7 +81,11 @@ async def test_risky_call_is_marked_before_it_is_approved(
     async with app.run_test() as pilot:
         answer = asyncio.create_task(asyncio.to_thread(app._tui_confirm_hook, tool))
         async with asyncio.timeout(10):
-            while not isinstance(app.screen, ConfirmScreen):
+            # The dialog is the current screen before its contents are mounted.
+            while not (
+                isinstance(app.screen, ConfirmScreen)
+                and app.screen.query("#confirm-preview > Static")
+            ):
                 await pilot.pause(0.01)
         shown = [
             str(w.render())
