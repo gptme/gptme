@@ -147,6 +147,12 @@ def _load_plugins() -> None:
             _plugins_loaded = True
 
 
+def rule_names() -> tuple[str, ...]:
+    """Names of every registered rule, plugins included."""
+    _load_plugins()
+    return tuple(_rules)
+
+
 def check(
     command: str,
     *,

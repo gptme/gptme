@@ -287,6 +287,69 @@ def test_main_reads_stdin(fmt, monkeypatch, capsys, tmp_path):
     assert _action(fmt, json.loads(capsys.readouterr().out)) == "deny"
 
 
+def _run_main(args, command, monkeypatch, capsys, tmp_path):
+    payload = json.dumps(_payload("claude", command, tmp_path))
+    monkeypatch.setattr(sys, "stdin", io.StringIO(payload))
+    code = adapters.main(args)
+    return code, capsys.readouterr()
+
+
+@pytest.mark.parametrize("only", [["--only", "tmux-server"], ["--only=tmux-server"]])
+def test_only_keeps_the_scope_of_the_hook_it_replaces(
+    only, monkeypatch, capsys, tmp_path
+):
+    # tmux is what this hook is for; the denylist rule would refuse `rm -rf /`.
+    for command, action in [("tmux kill-server", "deny"), ("rm -rf /", None)]:
+        code, out = _run_main(
+            ["--format", "claude", *only], command, monkeypatch, capsys, tmp_path
+        )
+        assert code == 0
+        if action is None:
+            assert out.out == ""
+        else:
+            decision = json.loads(out.out)["hookSpecificOutput"]
+            assert decision["permissionDecision"] == action
+    code, out = _run_main(
+        ["--format", "claude"], "rm -rf /", monkeypatch, capsys, tmp_path
+    )
+    assert json.loads(out.out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_only_applies_to_the_corrected_command_too(monkeypatch, capsys, tmp_path):
+    # The corrected command is checked again; rules outside --only stay out of it.
+    code, out = _run_main(
+        ["--format", "claude", "--rewrite", "--only", "verify-pipe"],
+        "pytest | tail -1; git push",
+        monkeypatch,
+        capsys,
+        tmp_path,
+    )
+    assert code == 0
+    assert "updatedInput" in json.loads(out.out)["hookSpecificOutput"]
+
+
+@pytest.mark.parametrize("only", ["tmux-sever", "", "tmux-server,nope"])
+def test_only_with_an_unknown_rule_fails_visibly(only, monkeypatch, capsys, tmp_path):
+    code, out = _run_main(
+        ["--format", "claude", "--only", only],
+        "tmux kill-server",
+        monkeypatch,
+        capsys,
+        tmp_path,
+    )
+    assert code == 1  # not 2, which harnesses read as "block"
+    assert out.out == ""
+    assert "unknown rule" in out.err
+
+
+def test_only_without_a_value_is_a_usage_error(monkeypatch, capsys, tmp_path):
+    code, out = _run_main(
+        ["--format", "claude", "--only"], "ls", monkeypatch, capsys, tmp_path
+    )
+    assert code == 1
+    assert "--only" in out.err
+
+
 @pytest.mark.parametrize(
     ("args", "key"), [([], "permissionDecision"), (["--rewrite"], "updatedInput")]
 )
