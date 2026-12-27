@@ -69,9 +69,13 @@ def test_proxyable_providers_honour_llm_proxy_url_only(monkeypatch, provider):
     assert host in _init(monkeypatch, provider, key_var, OPENAI_BASE_URL=STUB + "/v1")
 
 
-def test_local_requires_openai_base_url(monkeypatch):
+def test_local_uses_openai_base_url_or_ollama(monkeypatch):
     assert "127.0.0.1:9991" in _init(
         monkeypatch, "local", "OPENAI_API_KEY", OPENAI_BASE_URL=STUB + "/v1"
     )
-    with pytest.raises(KeyError, match="OPENAI_BASE_URL"):
-        _init(monkeypatch, "local", "OPENAI_API_KEY", LLM_PROXY_URL=STUB)
+    assert llm_openai.clients["local"].api_key == "sk-test"
+    assert "127.0.0.1:11434" in _init(
+        monkeypatch, "local", "OPENAI_API_KEY", LLM_PROXY_URL=STUB
+    )
+    # Nobody named that server, so it must not get the key meant for OpenAI.
+    assert llm_openai.clients["local"].api_key == "ollama"
