@@ -133,7 +133,7 @@ def _plugin_entry_points() -> Iterable[EntryPoint]:
     that runs once per tool call. Nearly nothing declares this group, so look for
     it in the raw ``entry_points.txt`` files first. Whatever this scan cannot see
     the way ``importlib.metadata`` does goes to ``importlib.metadata``: a path
-    entry that is not a directory (a zip), an ``.egg`` directory, or a finder
+    entry that is not a directory (a zip), an ``.egg`` directory (or an unpacked egg on ``sys.path``), or a finder
     other than the standard one that supplies distributions.
     """
     from importlib.machinery import PathFinder
@@ -147,8 +147,11 @@ def _plugin_entry_points() -> Iterable[EntryPoint]:
             with os.scandir(entry or ".") as listing:
                 for item in listing:
                     name = item.name.lower()
-                    if name.endswith(".egg"):
-                        found = True  # EGG-INFO inside: let importlib read it
+                    if name.endswith(".egg") or name == "egg-info":
+                        # An .egg directory next to us, or the EGG-INFO of an
+                        # unpacked egg that is itself on sys.path: let
+                        # importlib read it.
+                        found = True
                         break
                     if not name.endswith((".dist-info", ".egg-info")):
                         continue

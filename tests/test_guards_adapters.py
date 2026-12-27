@@ -296,6 +296,14 @@ def test_plugin_scan_leaves_egg_directories_and_other_finders_to_importlib(
     assert list(guards._plugin_entry_points()) == []
     assert seen == [guards.ENTRYPOINT_GROUP]
 
+    # An unpacked egg directly on sys.path: its root holds EGG-INFO.
+    seen.clear()
+    egg = tmp_path / "Bar-1.0-py3.12.egg"
+    (egg / "EGG-INFO").mkdir(parents=True)
+    monkeypatch.setattr(sys, "path", [str(egg)])
+    assert list(guards._plugin_entry_points()) == []
+    assert seen == [guards.ENTRYPOINT_GROUP]
+
     class Finder:
         def find_distributions(self, context=None):
             return []
