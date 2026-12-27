@@ -144,13 +144,14 @@ def allows_broad_staging(cwd: Path) -> bool:
     """True when ``git add -A`` / ``commit -a`` may run at *cwd*.
 
     That is a repository with ``safety.allowBroadStaging true`` or without any
-    commit (the initial import). So is a directory outside any repository:
-    ``git init && git add .`` is judged before the repository exists.
+    commit (the initial import). A directory outside any repository is not one:
+    git would stage there only for a repository the guard didn't see
+    (``export GIT_DIR=...``). :func:`broad_staging_exempt` handles ``git init``.
     """
     import subprocess  # lazy: most commands never ask git
 
     if _git_dir_marker(cwd) is None:
-        return True
+        return False
 
     def query(*args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
@@ -880,13 +881,19 @@ def detect(
         argv, prefix_env, chdirs, unset, clear = _strip_wrappers(argv)
         if argv:
             word = argv[0]
-            if word == "pushd":
-                dir_stack.append(list(dirs))
+            rotates = any(re.fullmatch(r"[+-]\d+", a) for a in argv[1:])
             if word in ("cd", "pushd"):
                 rest = [a for a in argv[1:] if not a.startswith("-") or a == "-"]
-                cd_target = rest[0] if rest else "~"
-                physical = any(re.fullmatch(r"-[Le@]*P[Pe@]*", a) for a in argv[1:])
-                new = list(dict.fromkeys(_cd(cd_target, d, physical) for d in dirs))
+                if word == "pushd" and rotates:
+                    new = [UNKNOWN_DIR]
+                elif word == "pushd" and not rest:  # swaps with the last one pushed
+                    new = dir_stack.pop() if dir_stack else dirs
+                else:
+                    cd_target = rest[0] if rest else "~"
+                    physical = any(re.fullmatch(r"-[Le@]*P[Pe@]*", a) for a in argv[1:])
+                    new = list(dict.fromkeys(_cd(cd_target, d, physical) for d in dirs))
+                if word == "pushd":
+                    dir_stack.append(list(dirs))
                 seen.update(d.resolve() for d in new if d != UNKNOWN_DIR)
                 # A cd in a pipeline runs in a subshell: the parent keeps its
                 # directory, so `true | cd X && git ...` may run in either.
@@ -896,7 +903,8 @@ def detect(
                 else:
                     dirs = list(dict.fromkeys(new + dirs))
             elif word == "popd":
-                popped = dir_stack.pop() if dir_stack else dirs + [UNKNOWN_DIR]
+                has_top = bool(dir_stack) and not rotates
+                popped = dir_stack.pop() if has_top else dirs + [UNKNOWN_DIR]
                 # Like cd: a popd that may be skipped keeps the current dirs.
                 if not conditional and not in_pipeline:
                     dirs = popped

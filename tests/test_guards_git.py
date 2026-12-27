@@ -1468,3 +1468,31 @@ def test_cd_follows_the_shell_through_a_symlink(
     (other / "child").mkdir()
     (shared / "link").symlink_to(other / "child")
     assert check(command, cwd=shared).action == action
+
+
+@pytest.mark.parametrize(
+    ("command", "denied"),
+    [
+        ("pushd {other} && pushd && git restore .", True),
+        ("pushd {other} && pushd && pushd && git restore .", False),
+        ("pushd {other} && pushd +1 && git restore .", True),
+        ("pushd {other} && popd +1 && git restore .", True),
+        ("pushd {other} && git restore .", False),
+    ],
+)
+def test_pushd_without_a_directory_swaps(
+    tmp_path, isolated_git_config, command, denied
+):
+    shared, other = _repo(tmp_path / "shared"), _repo(tmp_path / "other")
+    _git("config", "safety.sharedCheckout", "true", cwd=shared)
+    action = check(command.format(other=other), cwd=shared).action
+    assert action == ("deny" if denied else "allow")
+
+
+def test_no_repository_is_no_exemption(tmp_path, isolated_git_config):
+    repo = _repo(tmp_path / "repo")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    command = f"export GIT_DIR={repo}/.git; git add -A"
+    assert check(command, cwd=elsewhere).action == "deny"
+    assert check("git init && git add -A", cwd=elsewhere).action == "allow"
