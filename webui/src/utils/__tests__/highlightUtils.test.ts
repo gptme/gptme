@@ -38,6 +38,25 @@ describe('highlightCode', () => {
     expect(result.language).toBe('diff');
   });
 
+  it.each([
+    [
+      'ls -la output',
+      '-rw------- 1 me me 65 Dec 27 fib.py\n-rw------- 1 me me 96 Dec 27 table.csv\n',
+    ],
+    ['a dash list', '- first item\n- second item\n- third item\n'],
+  ])('does not colour %s as deleted lines', (_name, text) => {
+    const result = highlightCode(text);
+    expect(result.language).not.toBe('diff');
+    expect(result.code).not.toContain('hljs-deletion');
+  });
+
+  it.each([
+    ['with a header', '@@ -1,2 +1,1 @@\n-old line\n context\n'],
+    ['without a header', '-timeout: 10\n-retries: 1\n+timeout: 30\n+retries: 3\n'],
+  ])('still guesses a diff %s', (_name, text) => {
+    expect(highlightCode(text).code).toContain('hljs-deletion');
+  });
+
   it('maps morph → diff', () => {
     // morph invocations use "// ... existing code ..." markers (morphllm.com format)
     const morphContent =
