@@ -530,6 +530,8 @@ def test_resend_preserves_backend_error_if_reservation_loses_allowance(
     initial = [reasoning("ENC_BUDGET"), *call("call_budget"), *END] if stream else first
     client, sent = _fake_openai_client(iter([initial, refused]))
     meta = _openai_model_meta()
+    save_tool = get_tool("save")
+    assert save_tool is not None
 
     def generate(messages):
         if stream:
@@ -537,11 +539,11 @@ def test_resend_preserves_backend_error_if_reservation_loses_allowance(
                 llm_openai._stream_responses(
                     messages,
                     "openai/gpt-5.4",
-                    tools=[get_tool("save")],
+                    tools=[save_tool],
                     model_meta=meta,
                 )
             )
-        return llm_openai.chat(messages, "openai/gpt-5.4", tools=[get_tool("save")])[0]
+        return llm_openai.chat(messages, "openai/gpt-5.4", tools=[save_tool])[0]
 
     with (
         patch.object(llm_openai, "get_client", return_value=client),
