@@ -170,6 +170,9 @@ To run gptme without an API key, use a local model via `Ollama <https://ollama.c
    If Ollama already runs as an app or a service, set the window
    `there <https://docs.ollama.com/context-length>`_.
 
+   The window needs memory too: at 32768 tokens about 4 GB, on top of the 5 GB for
+   ``llama3.1:8b`` itself.
+
 Very small models such as ``llama3.2:1b`` run on almost any machine, but they can't
 handle gptme's tools: use one to check the connection, not to work with.
 

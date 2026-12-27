@@ -438,10 +438,36 @@ _DETERMINISTIC_LOCAL_PROTOCOL_HINTS = ("illegal header name", "illegal header va
 _TRANSPORT_MODULE_ROOTS = frozenset({"httpx", "httpx2", "h11"})
 
 
+# Ollama's words when a model doesn't fit into memory, sent as a 500. Older versions
+# say "llama runner", newer ones "llama-server"; "signal: killed" is Linux ending the
+# process that took the last of the memory.
+_OUT_OF_MEMORY_RE = re.compile(
+    r"llama[ -](?:runner|server) (?:process |reported ).*"
+    r"(?:signal: killed|out[ -]?of[ -]?(?:device[ -]?)?memory"
+    r"|(?:not enough|insufficient) memory|(?:unable|failed) to allocate"
+    r"|allocation failed|malloc failed|failed to reserve graph)"
+    r"|model requires more system memory",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def is_out_of_memory_error(error: BaseException) -> bool:
+    """True if the user's own model server could not fit the model into memory."""
+    return getattr(error, "status_code", None) == 500 and bool(
+        # The text can be just the code, the reason in the body is cut when long.
+        _OUT_OF_MEMORY_RE.search(
+            f"{error} {_reason_in_body(getattr(error, 'body', None))}"
+        )
+    )
+
+
 def is_deterministic_request_error(error: BaseException) -> bool:
     """True if *error* or a cause is a failure that every retry would repeat: a
     malformed URL or header (bad scheme, bad base URL, API key containing a
-    newline), a certificate that does not verify, or a proxy that wants a login."""
+    newline), a certificate that does not verify, a proxy that wants a login, or
+    a model that doesn't fit into the memory of the user's own server."""
+    if is_out_of_memory_error(error):
+        return True
     seen: set[int] = set()
     err: BaseException | None = error
     while err is not None and id(err) not in seen:

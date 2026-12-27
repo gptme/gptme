@@ -77,7 +77,7 @@ def _is_users_to_fix(e: BaseException) -> bool:
         describe_missing_model,
         describe_unsendable_request,
     )
-    from ..llm.recovery import describe_connection_failure
+    from ..llm.recovery import describe_connection_failure, is_out_of_memory_error
 
     if not getattr(e, "_gptme_from_llm_reply", False):
         return False
@@ -85,6 +85,7 @@ def _is_users_to_fix(e: BaseException) -> bool:
         describe_connection_failure(e)
         or describe_unsendable_request(e)
         or describe_missing_model(e)
+        or is_out_of_memory_error(e)
     )
 
 
