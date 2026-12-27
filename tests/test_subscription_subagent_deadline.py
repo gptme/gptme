@@ -142,6 +142,37 @@ def test_no_retry_wait_past_the_deadline(clock, waits):
     assert len(_run.posts) == 1  # type: ignore[attr-defined]
 
 
+@pytest.mark.parametrize("stopped", ["cancelled", "expired"])
+@pytest.mark.parametrize("failure", ["connection", "rate-limit", "incomplete"])
+def test_retry_preserves_subagent_stop(clock, waits, stopped, failure):
+    """A stop during the first failing request is not a provider failure."""
+    request_cancel.bind_thread_request_cancel()
+
+    def opening():
+        if stopped == "cancelled":
+            request_cancel.abort_thread(threading.current_thread())
+        else:
+            clock.now += 5
+        if failure == "connection":
+            raise requests.ConnectionError("dropped connection")
+        if failure == "rate-limit":
+            response = requests.Response()
+            response.status_code = 429
+            raise requests.HTTPError("429", response=response)
+        raise llm_openai_subscription.SubscriptionStreamIncompleteError(
+            received_events=False, emitted_output=False
+        )
+
+    expected = request_cancel.RequestAborted if stopped == "cancelled" else TimeoutError
+    try:
+        with pytest.raises(expected, match="cancelled|deadline"):
+            _run(opening=opening)
+        assert waits == []
+        assert len(_run.posts) == 1  # type: ignore[attr-defined]
+    finally:
+        request_cancel.release_thread_request_cancel()
+
+
 def test_cancelled_subagent_sends_nothing_more():
     errors: list[BaseException] = []
 

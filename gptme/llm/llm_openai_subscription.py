@@ -1239,10 +1239,7 @@ def stream(
                     # Back off (honoring Retry-After) instead of re-sending at
                     # once: the backend is rate-limiting a shared quota.
                     delay = retry_delay_for_error(e, attempts)
-                    try:
-                        left = _subagent_time_left()
-                    except (TimeoutError, RequestAborted):
-                        raise e from None
+                    left = _subagent_time_left()
                     if left is not None and delay >= left:
                         raise
                     attempts += 1
