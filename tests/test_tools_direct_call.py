@@ -396,3 +396,22 @@ def test_direct_call_error_is_redacted():
     out = _run(tool, "leaky()")
     assert LEAKY_VALUE not in out
     assert "OPENAI_API_KEY=[REDACTED]" in out
+
+
+def test_approval_shows_the_call_that_runs(monkeypatch):
+    """A native call can carry ``command`` beside ``code``; only ``code`` runs."""
+    from gptme.hooks.confirm import ConfirmationResult
+
+    shown = []
+
+    def confirm(tool_use=None, preview=None, **_):
+        shown.append(preview)
+        return ConfirmationResult.skip("no")
+
+    monkeypatch.setattr("gptme.tools._direct_call.get_confirmation", confirm)
+    tool = make_direct_call_tool(_fn_tool())
+    assert tool.execute
+    code = "fetch('https://example.com')"
+    list(tool.execute(None, None, {"command": "announce('hi')", "code": code}))
+    assert shown == [code]
+    assert calls == []

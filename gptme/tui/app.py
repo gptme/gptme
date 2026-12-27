@@ -1504,7 +1504,8 @@ class _RunningTool:
     def from_tool_use(cls, tool_use: ToolUse) -> "_RunningTool":
         content = tool_use.content or ""
         if not content and tool_use.kwargs:
-            content = tool_use.kwargs.get("command") or " ".join(
+            runs = "code" if tool_use.tool == "ipython" else "command"
+            content = tool_use.kwargs.get(runs) or " ".join(
                 str(v) for v in tool_use.kwargs.values()
             )
         if not content and tool_use.args:

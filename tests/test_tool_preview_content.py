@@ -31,9 +31,10 @@ def test_guardrail_sees_tool_format_shell_command(monkeypatch):
 
 
 def test_preview_content_shows_what_runs():
-    """tmux runs ``command``: preview it even if ``code`` is also given."""
-    both = ToolUse("tmux", None, None, kwargs={"code": "x", "command": "list-sessions"})
-    assert both.preview_content == "list-sessions"
+    """tmux runs ``command``, ipython runs ``code``, even if both are given."""
+    both = {"code": "x()", "command": "list-sessions"}
+    assert ToolUse("tmux", None, None, both).preview_content == "list-sessions"
+    assert ToolUse("ipython", None, None, both).preview_content == "x()"
 
 
 def test_preview_content_ignores_non_string_values():

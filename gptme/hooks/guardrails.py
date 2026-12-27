@@ -1327,10 +1327,8 @@ def guardrail_hook(
 def _ipython_cell_text(tool_use: "ToolUse", preview: str | None) -> str:
     """The cell ``execute_python`` will run, selected the way it selects it.
 
-    ``preview_content`` prefers ``command`` because the ``shell`` and ``tmux``
-    tools run that key. A tool-format ``ipython`` call with both ``command``
-    and ``code`` would then be checked as the harmless one while
-    ``execute_python`` runs ``code``.
+    A tool-format call can carry both ``command`` and ``code``. Checked by the
+    wrong key, it would pass as harmless while ``execute_python`` runs ``code``.
     """
     if tool_use.content is not None and tool_use.args is not None:
         return tool_use.content.strip()
