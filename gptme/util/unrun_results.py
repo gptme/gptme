@@ -540,7 +540,10 @@ _PICTURE = re.compile(r"\.(?:png|jpe?g|gif|webp)$", re.IGNORECASE)
 
 def _mentions(text: str, name: str) -> bool:
     """Whether a file name appears as a whole name: `a.png` is not in `data.png`."""
-    return re.search(rf"(?<![\w.-]){re.escape(name)}(?!\w)", text) is not None
+    return (
+        re.search(rf"(?<![\w.-]){re.escape(name)}(?!\w)", text, re.IGNORECASE)
+        is not None
+    )
 
 
 _PICTURE_WORD = re.compile(

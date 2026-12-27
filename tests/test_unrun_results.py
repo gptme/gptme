@@ -465,6 +465,19 @@ def test_a_claim_correction_does_not_use_up_the_picture_check(text_only, tmp_pat
     assert again is not None and "never saw `scan.png`" in again.content
 
 
+def test_picture_names_match_without_regard_to_case(text_only, tmp_path):
+    (tmp_path / "table.csv").write_text("a,b\n")
+    messages = [
+        Message("user", "Look at IMG_0001.PNG"),
+        seen_picture("IMG_0001.PNG"),
+        Message("assistant", "I can't see it."),
+        Message("user", "Put the table from img_0001.png into table.csv."),
+        Message("assistant", "I wrote `table.csv` from the scan."),
+    ]
+    note = correction_after_step(messages, tmp_path)
+    assert note is not None and "never saw `IMG_0001.PNG`" in note.content
+
+
 def test_a_file_claim_unrelated_to_the_picture_is_left_alone(text_only, tmp_path):
     (tmp_path / "foo.py").write_text("x")
     messages = [Message("user", "Fix foo.py"), seen_picture("error.png")]
