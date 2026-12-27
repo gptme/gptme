@@ -710,7 +710,7 @@ def main(
         target = Path.cwd().resolve()
 
     if template_repo:
-        # A template supplies the whole project, so these would be dropped silently.
+        # Reject explicit extras, but keep inherited environment defaults harmless.
         ignored = [
             flag
             for flag, on in (
@@ -720,6 +720,8 @@ def main(
                 ("--skills", skills),
             )
             if on
+            and click.get_current_context().get_parameter_source(flag[2:])
+            is click.core.ParameterSource.COMMANDLINE
         ]
         if ignored:
             raise click.UsageError(

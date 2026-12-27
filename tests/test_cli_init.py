@@ -1,6 +1,7 @@
 """Tests for `gptme-init` target validation."""
 
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -84,6 +85,36 @@ def test_init_template_refuses_extras_it_would_drop(tmp_path, flag):
     assert result.exit_code == 2, result.output
     assert f"{flag} cannot be combined with --template" in result.output
     assert not target.exists()
+
+
+@pytest.mark.parametrize("extra", ["ci", "makefile", "lessons", "skills"])
+@pytest.mark.parametrize("template", [False, True])
+def test_init_env_extras_with_and_without_template(
+    tmp_path, monkeypatch, extra, template
+):
+    monkeypatch.setenv(f"GPTME_{extra.upper()}", "1")
+    target = tmp_path / "p"
+
+    def clone_template(args, **kwargs):
+        clone_dir = Path(args[-1])
+        clone_dir.mkdir()
+        (clone_dir / "README.md").write_text("# Template\n")
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    if template:
+        monkeypatch.setattr("gptme.cli.cmd_init.subprocess.run", clone_template)
+    args = [str(target)] + (["-t", "gptme/gptme-agent-template"] if template else [])
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code == 0, result.output
+    outputs = {
+        "ci": ".github/workflows/test.yml",
+        "makefile": "Makefile",
+        "lessons": "lessons",
+        "skills": "skills",
+    }
+    assert (target / outputs[extra]).exists() is not template
+    if template:
+        assert (target / "README.md").read_text() == "# p\n"
 
 
 def test_init_template_interactive_does_not_ask_for_extras(tmp_path, monkeypatch):
