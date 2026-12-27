@@ -57,7 +57,6 @@ from ..tools import ToolUse, get_native_tools, stamp_tool_result_timing
 from ..tools._url_safety import set_session_allow_hosts
 from ..tools.autocompact.recovery import overflow_advice, recover_reply
 from ..tools.base import toolcall_re, unanswered_call_ids
-from ..tools.save import pending_save_diff
 from ..tools.shell_job_marker import forget_lost_job, has_marks, lost_jobs
 from ..util.context_measurement import anchor_context_usage, input_log_digest
 from ..util.cost_tracker import CostTracker, session_id_for_logdir
@@ -88,7 +87,7 @@ from .approval_policy import (
     session_policy_allows,
 )
 from .pending_approvals import forget_pending_approval, save_pending_approvals
-from .risk_approval import assess_tool_risk
+from .risk_approval import assess_tool_risk, pending_save_diff
 from .session_cwd import publish_cwd, published_cwd, start_cwd
 from .session_models import (
     ConversationSession,
@@ -2962,7 +2961,11 @@ def step(
         warnings = [guardrail_warning(tooluse) for tooluse in tooluses]
         # Only for the first call: one before it could still change the file.
         # refresh_guardrail_warnings fills it in for the others when their turn comes.
-        save_diff = pending_save_diff(tooluses[0]) if tooluses else None
+        save_diff = (
+            pending_save_diff(tooluses[0], workspace, current_workspace())
+            if tooluses
+            else None
+        )
         # An interrupt can land after the reply commits. It revokes this epoch
         # and clears pending_tools, so check and register under one lock hold:
         # approvals registered afterwards would block every later /step and
@@ -3466,7 +3469,9 @@ def refresh_guardrail_warnings(
         return [
             (
                 guardrail_warning(tool.tooluse),
-                pending_save_diff(tool.tooluse) if tool is waiting[0] else None,
+                pending_save_diff(tool.tooluse, workspace, cwd)
+                if tool is waiting[0]
+                else None,
             )
             for tool in waiting
         ]

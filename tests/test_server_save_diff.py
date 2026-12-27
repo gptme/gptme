@@ -11,9 +11,9 @@ pytest.importorskip(
     "flask", reason="flask not installed, install server extras (-E server)"
 )
 
+from gptme.server.risk_approval import pending_save_diff
 from gptme.tools.base import ToolUse
-from gptme.tools.save import _PENDING_DIFF_MAX_BYTES, pending_save_diff
-from gptme.util.workspace import workspace_scope
+from gptme.tools.save import _PENDING_DIFF_MAX_BYTES
 
 
 def save(path, content: str) -> ToolUse:
@@ -24,11 +24,15 @@ def native(path, content: str) -> ToolUse:
     return ToolUse("save", None, None, {"path": str(path), "content": content})
 
 
+def diff_in(workspace, call: ToolUse) -> str | None:
+    return pending_save_diff(call, workspace, workspace)
+
+
 @pytest.mark.parametrize("call", [save, native])
 def test_diff_of_an_existing_file(tmp_path, call):
     (tmp_path / "prices.py").write_text("a = 1\nb = 2\nc = 3\n")
-    with workspace_scope(tmp_path):
-        diff = pending_save_diff(call("prices.py", "a = 1\nb = 20\nc = 3\n"))
+    new = call("prices.py", "a = 1\nb = 20\nc = 3\n")
+    diff = pending_save_diff(new, tmp_path, tmp_path)
     assert diff is not None
     lines = diff.splitlines()
     assert "-b = 2" in lines
@@ -42,29 +46,57 @@ def test_no_diff_when_there_is_nothing_to_compare(tmp_path):
     binary.write_bytes(b"\xff\xfe\x00")
     large = tmp_path / "large"
     large.write_text("a" * (_PENDING_DIFF_MAX_BYTES + 1))
-    assert pending_save_diff(save(tmp_path / "new", "a\n")) is None
-    assert pending_save_diff(save(tmp_path, "a\n")) is None
-    assert pending_save_diff(save(binary, "a\n")) is None
-    assert pending_save_diff(save(large, "a\n")) is None
-    assert pending_save_diff(save(text, "b" * (_PENDING_DIFF_MAX_BYTES + 1))) is None
-    assert pending_save_diff(save(text, "a\n")) is None
-    assert pending_save_diff(ToolUse("append", [str(text)], "b\n")) is None
-    assert pending_save_diff(ToolUse("save", None, None, {"path": str(text)})) is None
+    assert diff_in(tmp_path, save(tmp_path / "new", "a\n")) is None
+    assert diff_in(tmp_path, save(tmp_path, "a\n")) is None
+    assert diff_in(tmp_path, save(binary, "a\n")) is None
+    assert diff_in(tmp_path, save(large, "a\n")) is None
+    assert diff_in(tmp_path, save(text, "b" * (_PENDING_DIFF_MAX_BYTES + 1))) is None
+    assert diff_in(tmp_path, save(text, "a\n")) is None
+    assert diff_in(tmp_path, ToolUse("append", [str(text)], "b\n")) is None
+    assert diff_in(tmp_path, ToolUse("save", None, None, {"path": str(text)})) is None
 
 
 @pytest.mark.parametrize("path", [None, 1, ["a"], "", "\0"])
-def test_a_malformed_path_does_not_break_the_reply(path):
+def test_a_malformed_path_does_not_break_the_reply(tmp_path, path):
     call = ToolUse("save", None, None, {"path": path, "content": "a\n"})
-    assert pending_save_diff(call) is None
-    assert pending_save_diff(ToolUse("save", None, None, {"content": "a\n"})) is None
-    assert pending_save_diff(ToolUse("save", [], "a\n")) is None
+    assert diff_in(tmp_path, call) is None
+    assert diff_in(tmp_path, ToolUse("save", None, None, {"content": "a\n"})) is None
+    assert diff_in(tmp_path, ToolUse("save", [], "a\n")) is None
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="no named pipes")
 @pytest.mark.timeout(10)
 def test_a_named_pipe_is_not_opened(tmp_path):
     os.mkfifo(tmp_path / "pipe")
-    assert pending_save_diff(save(tmp_path / "pipe", "a\n")) is None
+    assert diff_in(tmp_path, save(tmp_path / "pipe", "a\n")) is None
+
+
+def test_no_diff_where_a_read_would_need_approval(tmp_path, monkeypatch):
+    """The old lines go to the browser before anyone approved anything."""
+    workspace = tmp_path / "workspace"
+    (workspace / ".ssh").mkdir(parents=True)
+    outside = tmp_path / "outside.txt"
+    link = workspace / "link.txt"
+    link.symlink_to(outside)
+    for path in (
+        outside,
+        workspace / ".env",
+        workspace / ".ssh" / "id_rsa",
+        workspace / "plain.txt",
+    ):
+        path.write_text("old\n")
+    assert diff_in(workspace, save("plain.txt", "new\n")) is not None
+    for name in (outside, "../outside.txt", link, ".env", ".ssh/id_rsa"):
+        assert diff_in(workspace, save(name, "new\n")) is None, name
+    assert pending_save_diff(save("plain.txt", "new\n"), None, workspace) is None
+
+    # A workspace that holds the logs: the conversation's own settings.
+    logs = workspace / "logs"
+    (logs / "chat").mkdir(parents=True)
+    config = logs / "chat" / "config.toml"
+    config.write_text("old\n")
+    monkeypatch.setattr("gptme.dirs.get_logs_dir", lambda create=True: logs)
+    assert diff_in(workspace, save(config, "new\n")) is None
 
 
 @pytest.mark.timeout(30)
@@ -74,8 +106,15 @@ def test_each_card_compares_with_the_file_as_it_is_then(client, monkeypatch, tmp
     monkeypatch.setenv("GPTME_TOOL_AUTO_APPROVE", "off")
     target = tmp_path / "prices.py"
     target.write_text("price = 1\n")
-    url = f"/api/v2/conversations/save-diff-{uuid.uuid4().hex}"
-    created = client.put(url, json={"prompt": "You are a helpful assistant."})
+    conversation_id = f"save-diff-{uuid.uuid4().hex}"
+    url = f"/api/v2/conversations/{conversation_id}"
+    created = client.put(
+        url,
+        json={
+            "prompt": "You are a helpful assistant.",
+            "config": {"chat": {"workspace": str(tmp_path)}},
+        },
+    )
     session_id = created.get_json()["session_id"]
     reply = "\n\n".join(
         save(target, f"price = {n}\n").to_output("markdown") for n in (2, 3)
@@ -89,7 +128,8 @@ def test_each_card_compares_with_the_file_as_it_is_then(client, monkeypatch, tmp
     assert session is not None
 
     def diffs() -> list[str | None]:
-        waiting = list(session.pending_tools.values())
+        with SessionManager.conversation_lock(conversation_id):
+            waiting = list(session.pending_tools.values())
         return [t.to_pending_dict()["tooluse"].get("diff") for t in waiting]
 
     first, second = diffs()

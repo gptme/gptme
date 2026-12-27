@@ -148,6 +148,19 @@ describe('a save over an existing file', () => {
     expect(shown()).toBe(diff);
   });
 
+  it.each([
+    ['fenced', { tool: 'save', args: ['a.py'], content: '' }],
+    ['native', { tool: 'save', args: null, content: null, kwargs: { path: 'a.py', content: '' } }],
+  ])('keeps the way back to the changes when the file becomes empty (%s)', (_label, toolUse) => {
+    const { container } = render(
+      <ToolPreview toolUse={{ ...toolUse, diff: '-a = 1' } as ToolUse} />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Show whole file' }));
+    expect(screen.getByText(/The file is empty after the change/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Show changes' }));
+    expect(container.querySelector('pre')?.textContent).toBe('-a = 1');
+  });
+
   it('shows the content alone when the server sends no diff', () => {
     const { container } = render(
       <ToolPreview toolUse={{ tool: 'save', args: ['a.py'], content: 'a = 1' }} />

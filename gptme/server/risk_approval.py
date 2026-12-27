@@ -39,6 +39,8 @@ from ..config import get_config
 from ..hooks.guardrails import _is_secret_path, _tool_block_reason
 from ..tools import get_tool
 from ..tools.base import ToolUse, get_path
+from ..tools.save import preview_pending_save
+from ..util.workspace import check_not_conversation_config
 
 logger = logging.getLogger(__name__)
 
@@ -175,6 +177,30 @@ def _may_hold_credentials(path: Path, root: Path) -> bool:
         _is_secret_path("~/" + "/".join(parts[i:]), Path.home())
         for i in range(len(parts))
     )
+
+
+def pending_save_diff(
+    tool_use: ToolUse, workspace: Path | None, cwd: Path
+) -> str | None:
+    """What a ``save`` waiting for approval changes, for clients to show.
+
+    The diff holds lines of the file that is there now, so showing it is a read
+    that nobody approved. Hence the rule for a ``read`` that needs no approval:
+    a file in the workspace that can't hold credentials.
+    """
+    if tool_use.tool != "save" or workspace is None:
+        return None
+    try:
+        root = workspace.resolve()
+        path = get_path(tool_use.content, tool_use.args, tool_use.kwargs)
+        resolved = _resolve_in_root(path, root, cwd)
+        if resolved is None or _may_hold_credentials(resolved, root):
+            return None
+        check_not_conversation_config(resolved)
+        return preview_pending_save(tool_use, resolved)
+    except (OSError, RuntimeError, TypeError, ValueError):
+        # TypeError: a native call can carry a path that is no string.
+        return None
 
 
 def _assess_read(tool_use: ToolUse, root: Path, cwd: Path) -> RiskAssessment | None:

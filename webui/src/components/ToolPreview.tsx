@@ -46,11 +46,15 @@ export function ToolPreview({ toolUse }: { toolUse: ToolUse }) {
       {shell && kwargs?.background === true && (
         <span className="text-xs font-medium text-muted-foreground">Background</span>
       )}
-      {code && (
+      {(code || diff) && (
         <>
           {diff && (
             <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-muted-foreground">
-              {showDiff ? 'Changes to the existing file:' : 'The whole file after the change:'}
+              {showDiff
+                ? 'Changes to the existing file:'
+                : full
+                  ? 'The whole file after the change:'
+                  : 'The file is empty after the change.'}
               <Button
                 variant="ghost"
                 size="sm"

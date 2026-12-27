@@ -36,8 +36,7 @@ from ..dirs import get_logs_dir, get_state_dir
 from ..logmanager import LogManager
 from ..logmanager.locking import held_by_another_process, hold_conversation
 from ..tools import ToolUse
-from ..tools.save import pending_save_diff
-from ..util.workspace import workspace_scope
+from .risk_approval import pending_save_diff
 from .session_cwd import published_cwd
 from .session_models import ConversationSession, SessionManager, ToolExecution
 
@@ -404,8 +403,9 @@ def restore_pending_approvals(
         # where the call would start, see start_cwd.
         first = restored[0]
         published = published_cwd(conversation_id, first.branch)
-        with workspace_scope(published[1] if published else first.workspace):
-            first.save_diff = pending_save_diff(first.tooluse)
+        cwd = published[1] if published else first.workspace
+        if cwd is not None:
+            first.save_diff = pending_save_diff(first.tooluse, first.workspace, cwd)
     session.pending_tools.update({tool.tool_id: tool for tool in restored})
     save_pending_approvals(conversation_id)
 
