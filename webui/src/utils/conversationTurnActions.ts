@@ -185,6 +185,7 @@ export function conversationTurnActions(api: IApiClient, conversationId: string)
         // Older servers don't save IDs. Never count another sender's ID as ours.
         if (!clientId && row.content.trim() === text) count++;
       }
+      if (queuedId) return false; // Identical text alone can't confirm a queued retry.
       // Restoring a cleared log can bring back copies that predate this send.
       initial ??= count;
       received = count > Math.max(initial, before) && ownsLog();
@@ -212,10 +213,12 @@ export function conversationTurnActions(api: IApiClient, conversationId: string)
         ApiClientError.isApiError(error) &&
         [400, 401, 403, 404, 405, 409].includes(error.status ?? 0)
       ) {
-        // Only a 409 confirms the server won't deliver a previous attempt.
         if (retryId && error.status !== 409) throw error;
-        earlier?.forget();
-        return false;
+        // A 409 normally hands the message back. Don't resend a queued retry
+        // if its original ID has already appeared in this conversation.
+        const delivered = !!queuedId && arrived();
+        earlier?.forget(delivered);
+        return delivered;
       }
       // The queued item already holds its ID. Don't put it back on a fresh draft.
       if (queuedId) throw error;

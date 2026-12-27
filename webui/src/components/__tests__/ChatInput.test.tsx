@@ -7,6 +7,7 @@ import { ChatInput } from '../ChatInput';
 import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
 import { ApiClientError, AttachmentUploadError, type IApiClient } from '@/utils/api';
 import { conversationTurnActions } from '@/utils/conversationTurnActions';
+import type { Message } from '@/types/conversation';
 import type { ModelInfo } from '@/hooks/useModels';
 import type { PendingElicitation } from '@/stores/conversations';
 import { composerDraftKey } from '@/utils/composerDraft';
@@ -21,6 +22,7 @@ let mockBaseUrl = 'http://localhost:5700';
 //   ChatConfig = successfully fetched
 type MockChatConfig = { chat: { model?: string; reasoning_effort?: string } } | null | undefined;
 const mockConversation$ = observable<{
+  data?: { log: Message[] };
   isGenerating: boolean;
   executingTool: { toolId: string; tooluse: { tool: string } } | null;
   toolTurnOpen?: boolean;
@@ -757,6 +759,29 @@ describe('ChatInput', () => {
             expect.objectContaining({ sendSource: 'queue' })
           );
         }
+      }
+    );
+
+    it.each(['metadata', 'echo', 'another', 'no ID'])(
+      'checks the queued steer ID before falling back on 409 (%s)',
+      async (source) => {
+        const { steerConversation, onSend, input } = await queueLostSteer(true);
+        const id = steerConversation.mock.calls[0][2];
+        const row: Message = { role: 'user', content: 'use tabs' };
+        if (source === 'metadata') row.metadata = { client_id: id };
+        if (source === 'echo') row._sendId = id;
+        if (source === 'another') row.metadata = { client_id: 'other' };
+        act(() => mockConversation$.assign({ data: { log: [row] } }));
+
+        steerConversation.mockRejectedValueOnce(new ApiClientError('no turn', 409));
+        fireEvent.change(input, { target: { value: 'next task' } });
+        fireEvent.keyDown(input, { key: 'Enter', altKey: true });
+        act(() => mockConversation$.isGenerating.set(false));
+
+        const expected = source === 'metadata' || source === 'echo' ? 'next task' : 'use tabs';
+        await waitFor(() => expect(onSend).toHaveBeenCalledWith(expected, expect.any(Object)));
+        expect(onSend.mock.calls[0][0]).toBe(expected);
+        expect(steerConversation.mock.calls[1]).toEqual(steerConversation.mock.calls[0]);
       }
     );
 
