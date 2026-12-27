@@ -158,6 +158,175 @@ def test_server_stop_stops_the_subagent(client, tmp_path):
     release.set()
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize("how", ["stop", "cancel", "timeout"])
+@pytest.mark.parametrize("continued", [False, True, "through-finished-middle"])
+def test_a_nested_subagent_that_runs_python_is_stopped(
+    client, tmp_path, how, continued
+):
+    """The waiting cell in between needs the cwd lock, which the inner cell holds."""
+    from gptme.server.session_models import SessionManager
+
+    started = tmp_path / "started"
+    work = (
+        f"import pathlib, time\npathlib.Path({str(started)!r}).touch()\ntime.sleep(20)"
+    )
+
+    def delegate(agent_id: str, cell: str) -> str:
+        prompt = f"run\n\n```ipython\n{cell}\n```"
+        return (
+            "from gptme.tools.subagent import subagent, subagent_wait\n"
+            f"subagent({agent_id!r}, {prompt!r}, model='mock/echo')\n"
+            f"subagent_wait({agent_id!r}, timeout=30)"
+        )
+
+    if continued:
+        # Leave inner running after outer's first attempt. Hold it in a shell
+        # until the continuation is waiting, so it cannot take the cwd lock
+        # while the original outer cell is still ending.
+        ready = tmp_path / "continuation-ready"
+        inner_prompt = (
+            f"run\n\n```shell\nwhile [ ! -e {shlex.quote(str(ready))} ]; do sleep 0.05; done\n```"
+            f"\n\n```ipython\n{work}\n```"
+        )
+        first = (
+            "from gptme.tools.subagent import subagent\n"
+            f"subagent('inner', {inner_prompt!r}, model='mock/echo')"
+        )
+        if continued == "through-finished-middle":
+            middle_prompt = (
+                f"run\n\n```ipython\n{first}\n```\n\n```complete\nStarted inner\n```"
+            )
+            first = (
+                "from gptme.tools.subagent import subagent, subagent_wait\n"
+                f"subagent('middle', {middle_prompt!r}, model='mock/echo')\n"
+                "subagent_wait('middle', timeout=30)"
+            )
+        first_prompt = (
+            f"run\n\n```ipython\n{first}\n```\n\n```complete\nStarted inner\n```"
+        )
+        followup = (
+            "from pathlib import Path\n"
+            "from gptme.tools.subagent import subagent_wait\n"
+            f"Path({str(ready)!r}).touch()\nsubagent_wait('inner', timeout=30)"
+        )
+        followup_prompt = f"run\n\n```ipython\n{followup}\n```"
+        cell = (
+            "from gptme.tools.subagent import subagent, subagent_wait, subagent_continue\n"
+            f"subagent('outer', {first_prompt!r}, model='mock/echo')\n"
+            "subagent_wait('outer', timeout=30)\n"
+            f"subagent_continue('outer', {followup_prompt!r})\n"
+            "subagent_wait('outer', timeout=30)"
+        )
+    else:
+        cell = delegate("outer", delegate("inner", work))
+    reply = f"```ipython\n{cell}\n```"
+    url = f"/api/v2/conversations/test-stop-nested-{time.time_ns()}"
+    response = client.put(
+        url,
+        json={
+            "prompt": "none",
+            "config": {"chat": {"model": "mock/echo"}},
+            "messages": [
+                {"role": "user", "content": "delegate it"},
+                {"role": "assistant", "content": reply},
+            ],
+        },
+    )
+    body = {"session_id": response.get_json()["session_id"]}
+    session = SessionManager.get_session(body["session_id"])
+    assert session is not None
+    tool_id = client.post(f"{url}/rerun", json=body).get_json()["tool_ids"][0]
+    client.post(
+        f"{url}/tool/confirm", json={**body, "tool_id": tool_id, "action": "confirm"}
+    )
+    assert _wait_for(started.exists), "the inner cell did not start"
+    outer, inner = _run("outer"), _run("inner")
+    if continued:
+        assert inner.started_at < outer.started_at
+        if continued == "through-finished-middle":
+            middle = _run("middle")
+            assert not middle.is_running()
+            assert middle.parent_logdir == outer.logdir
+            assert inner.parent_logdir == middle.logdir
+        else:
+            assert inner.parent_logdir == outer.logdir
+
+    try:
+        if how == "stop":
+            assert client.post(f"{url}/interrupt", json=body).status_code == 200
+        elif how == "cancel":
+            api._cancel_run(outer)
+        else:
+            api._timeout_subagent("outer", 1, outer)
+
+        # Cells run on these threads, so they end this soon only if the cell was stopped.
+        for sa in (inner, outer):
+            assert sa.thread is not None
+            assert _wait_for(lambda sa=sa: not sa.thread.is_alive(), 5), sa.agent_id
+        assert inner.status().status == "cancelled"
+        assert outer.status().status == ("timeout" if how == "timeout" else "cancelled")
+    finally:
+        # Also clean up on failure: a stranded inner cell holds the process cwd
+        # lock and would prevent the next parametrized case from starting.
+        api._cancel_run(inner)
+        api._cancel_run(outer)
+        # End the turn, which goes on by itself after a cancel or a timeout.
+        client.post(f"{url}/interrupt", json=body)
+        assert _wait_for(lambda: not session._executing_tools, 5)
+
+
+@pytest.mark.slow
+def test_cancel_does_not_stop_a_new_continuations_children(tmp_path, monkeypatch):
+    """A continuation can start after stop_worker_tool ends the old worker."""
+    from gptme.tools.subagent.stop import stop_subagents_of
+
+    started = tmp_path / "resumed-child-started"
+    original_started = tmp_path / "original-started"
+    original_prompt = (
+        f"run\n\n```shell\ntouch {shlex.quote(str(original_started))}; sleep 30\n```"
+    )
+    api.subagent("outer", original_prompt, model="mock/echo")
+    outer = _run("outer")
+    assert _wait_for(original_started.exists)
+    original_stop = api.stop_worker_tool
+    resumed = []
+
+    def stop_and_continue(thread):
+        original_stop(thread)
+        thread.join(5)
+        assert not thread.is_alive()
+        prompt = f"run\n\n```shell\ntouch {shlex.quote(str(started))}; sleep 30\n```"
+        code = (
+            "from gptme.tools.subagent import subagent, subagent_wait\n"
+            f"subagent('resumed-child', {prompt!r}, model='mock/echo')\n"
+            "subagent_wait('resumed-child', timeout=40)"
+        )
+        api.subagent_continue(
+            "outer", f"run\n\n```ipython\n{code}\n```", allow_cancelled=True
+        )
+        resumed.append(_run("outer"))
+        assert _wait_for(started.exists)
+
+    monkeypatch.setattr(api, "stop_worker_tool", stop_and_continue)
+    try:
+        api._cancel_run(outer)
+        child = _run("resumed-child")
+        assert resumed[0] is not outer
+        assert child.is_running()
+        assert child.status().status == "running"
+    finally:
+        monkeypatch.setattr(api, "stop_worker_tool", original_stop)
+        if resumed:
+            stop_subagents_of(resumed[0], "Test cleanup")
+            api._cancel_run(resumed[0])
+            for run in (resumed[0], _run("resumed-child")):
+                assert run.thread is not None
+                run.thread.join(5)
+                assert not run.thread.is_alive()
+        api._cancel_run(outer)
+
+
 def test_a_wait_that_is_interrupted_leaves_the_subagent_running(tmp_path):
     """An interrupt in Thread.join() marked the child as finished (Python < 3.13)."""
     from gptme.util.interrupt import raise_in_thread
@@ -190,6 +359,62 @@ def _add_child(
     with _subagents_lock:
         _subagents.append(sa)
     return sa
+
+
+def _nested_tree(tmp_path: Path, release: threading.Event):
+    """outer -> middle (finished) -> inner (running), as registered."""
+    from gptme.tools.subagent.types import _shadowed_subagents
+
+    outer = _add_child(tmp_path, "outer", release, tmp_path / "chat")
+    middle = _add_child(tmp_path, "middle", release, outer.logdir)
+    inner = _add_child(tmp_path, "inner", release, middle.logdir)
+    # A finished run another conversation's "middle" took the ID from.
+    with _subagents_lock:
+        _subagents.remove(middle)
+        _shadowed_subagents.append(middle)
+    return outer, middle, inner
+
+
+def test_stop_reaches_a_child_of_a_shadowed_intermediate_run(tmp_path):
+    from gptme.tools.subagent.stop import stop_subagents_of
+    from gptme.tools.subagent.types import _shadowed_subagents
+
+    release = threading.Event()
+    outer, middle, inner = _nested_tree(tmp_path, release)
+    try:
+        stop_subagents_of(outer, "Stopped")
+        assert inner.status().status == "cancelled"
+    finally:
+        release.set()
+        with _subagents_lock:
+            _shadowed_subagents.remove(middle)
+
+
+def test_a_continuation_published_before_dispatch_keeps_its_children(
+    tmp_path, monkeypatch
+):
+    """The conversation changes hands after the tree was collected."""
+    from gptme.tools.subagent import stop
+
+    release = threading.Event()
+    outer = _add_child(tmp_path, "outer", release, tmp_path / "chat")
+    child = _add_child(tmp_path, "child", release, outer.logdir)
+    original = stop._cancel_all
+
+    def publish_then_cancel(runs, reason, **kwargs):
+        worker = threading.Thread(target=release.wait, daemon=True)
+        worker.start()
+        replacement = Subagent("outer", "p", worker, outer.logdir, None)
+        with _subagents_lock:
+            _subagents.append(replacement)
+        original(runs, reason, **kwargs)
+
+    monkeypatch.setattr(stop, "_cancel_all", publish_then_cancel)
+    try:
+        stop.stop_subagents_of(outer, "Stopped")
+        assert child.status().status == "running"
+    finally:
+        release.set()
 
 
 def test_stop_spares_other_turns_and_conversations(tmp_path, monkeypatch):
