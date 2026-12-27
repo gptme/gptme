@@ -217,7 +217,7 @@ _PENDING_DIFF_MAX_BYTES = 100_000
 def preview_pending_save(call: ToolUse, path: Path) -> str | None:
     """What a ``save`` waiting for approval changes in the file at ``path``.
 
-    The terminal shows this diff before it asks (see :func:`preview_save`). A
+    The terminal shows this diff before it asks (see ``preview_save``). A
     server registers the call before running it, so it asks for the diff here.
     None when there is nothing to compare: a new file, content that is missing or
     not text, or a file too large to diff quickly.
