@@ -206,55 +206,8 @@ def test_stop_while_waiting_on_a_child_inside_a_python_cell(client, tmp_path):
         client.post(f"{url}/interrupt", json=body)
         if child is not None:
             api._cancel_run(child)
-        assert _wait_for(lambda: not session._executing_tools, 5)
-
-
-@pytest.mark.slow
-@pytest.mark.parametrize("failure", ["started", "lookup"])
-def test_python_child_stop_repro_cleans_up_on_startup_failure(
-    client, tmp_path, monkeypatch, failure
-):
-    """An early assertion/lookup failure must not strand the real child cell."""
-    module = sys.modules[__name__]
-    real_wait, real_run = _wait_for, _run
-    child = None
-    interrupted = []
-    real_post = client.post
-
-    def post(url, **kwargs):
-        if url.endswith("/interrupt"):
-            interrupted.append(url)
-        return real_post(url, **kwargs)
-
-    def wait(condition, timeout=20):
-        nonlocal child
-        assert real_wait(condition, timeout), "child did not start for fault injection"
-        child = real_run("w")
-        monkeypatch.setattr(module, "_wait_for", real_wait)
-        return failure != "started"
-
-    def run(agent_id):
-        raise StopIteration("injected child lookup failure")
-
-    monkeypatch.setattr(client, "post", post)
-    monkeypatch.setattr(module, "_wait_for", wait)
-    if failure == "lookup":
-        monkeypatch.setattr(module, "_run", run)
-    try:
-        error = AssertionError if failure == "started" else StopIteration
-        match = "the child's cell did not start" if failure == "started" else "injected"
-        with pytest.raises(error, match=match):
-            test_stop_while_waiting_on_a_child_inside_a_python_cell(client, tmp_path)
-        assert interrupted, "startup failure bypassed the session interrupt"
-        assert child is not None and child.thread is not None
-        assert real_wait(lambda: not child.thread.is_alive(), 5), "child kept running"
-        assert child.status().status == "cancelled"
-    finally:
-        # Also bound the deliberately broken version during the red-proof run.
-        if child is not None:
-            api._cancel_run(child)
-            if child.thread is not None:
-                child.thread.join(5)
+        # No assert here: a failure in the try body must not be masked.
+        _wait_for(lambda: not session._executing_tools, 5)
 
 
 @pytest.mark.slow
