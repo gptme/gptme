@@ -17,12 +17,15 @@ pub(crate) fn url(u: &url::Url) -> String {
     }
 }
 
-/// Like [`url`] for a raw argv entry; anything that is not a URL is returned
-/// unchanged.
+/// Like [`url`] for a raw argv entry, removing query/fragment suffixes even
+/// when the entry cannot be parsed as a URL.
 fn entry(raw: &str) -> String {
     match url::Url::parse(raw) {
         Ok(parsed) => url(&parsed),
-        Err(_) => raw.to_string(),
+        Err(_) => match raw.find(['?', '#']) {
+            Some(i) => format!("{}?<redacted>", &raw[..i]),
+            None => raw.to_string(),
+        },
     }
 }
 
@@ -48,6 +51,15 @@ mod tests {
     fn test_url_without_secret_is_unchanged() {
         let parsed = url::Url::parse("gptme://auth/callback").unwrap();
         assert_eq!(url(&parsed), "gptme://auth/callback");
+    }
+
+    #[test]
+    fn test_args_redacts_suffixes_without_url_parsing() {
+        let argv = vec![
+            "notes?draft=example".to_string(),
+            "notes#example".to_string(),
+        ];
+        assert_eq!(args(&argv), vec!["notes?<redacted>", "notes?<redacted>"]);
     }
 
     #[test]
