@@ -403,6 +403,18 @@ def test_a_fix_beside_a_picture_of_the_error_is_left_alone(text_only, tmp_path):
     assert correction_after_step(messages, tmp_path) is None
 
 
+def test_the_correction_names_the_picture_the_request_was_about(text_only, tmp_path):
+    (tmp_path / "table.csv").write_text("a,b\n")
+    messages = [
+        Message("user", "Put the table from scan.png into table.csv."),
+        seen_picture("logo.png"),
+        seen_picture("scan.png"),
+        Message("assistant", "I wrote `table.csv` from the image."),
+    ]
+    note = correction_after_step(messages, tmp_path)
+    assert note is not None and "never saw `scan.png`" in note.content
+
+
 def test_a_file_claim_unrelated_to_the_picture_is_left_alone(text_only, tmp_path):
     (tmp_path / "foo.py").write_text("x")
     messages = [Message("user", "Fix foo.py"), seen_picture("error.png")]

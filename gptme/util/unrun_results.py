@@ -576,7 +576,7 @@ def _unseen_picture_problem(
     if not named and not (claims_file and asked and _PICTURE_WORD.search(answer)):
         return None
     return (
-        f"You never saw `{(named or names)[0]}`: this model cannot view pictures, and "
+        f"You never saw `{(named or asked)[0]}`: this model cannot view pictures, and "
         "the tool result only says that one was attached. If your answer says "
         "anything about what is in it (rows, values, text, or a file written from it) "
         "that did not come from a tool such as OCR, remove it and tell the user you "
