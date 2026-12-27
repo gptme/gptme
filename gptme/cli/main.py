@@ -1697,7 +1697,7 @@ def main(
             interactive=config.chat.interactive,
             tool_format=config.chat.tool_format,
             model=config.chat.model,
-            workspace=workspace_path,
+            workspace=config.chat.workspace,
             agent_path=config.chat.agent,
             context_mode=effective_context_mode,
             context_include=effective_context_include,
