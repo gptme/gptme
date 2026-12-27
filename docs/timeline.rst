@@ -57,6 +57,16 @@ Unreleased
 
 December
 
+- v0.41.1 (2026-12-26)
+
+  - Typing ahead in ``gptme-tui`` no longer approves a command by accident; the ``read`` tool is on in new chats
+  - OpenAI models that are switched off in January are no longer listed or chosen; the web UI counts the cost of a whole chat
+
+- v0.41.0 (2026-12-26)
+
+  - Stop and Ctrl+C end the running command; a restart or a lost connection no longer loses what you wrote
+  - Files that gptme changed can be taken back; PDF, Word, Excel and PowerPoint files can be read
+
 - v0.40.2 (2026-12-26)
 
   - Asks before more things run, are read or are changed: the ``gh`` tool, shell reads through variables, login files

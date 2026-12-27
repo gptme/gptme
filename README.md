@@ -101,6 +101,8 @@ development.
 
 ## 📢 News
 
+- **2026-12-26** - [v0.41.1](https://github.com/gptme/gptme/releases/tag/v0.41.1): typing ahead in `gptme-tui` no longer approves a command by accident, the `read` tool is on in new chats, the web UI counts the cost of a whole chat, and gptme stops choosing the OpenAI models that are switched off on 14 January
+- **2026-12-26** - [v0.41.0](https://github.com/gptme/gptme/releases/tag/v0.41.0): Stop and Ctrl+C really end a running command, a restart or a lost connection no longer loses what you wrote, files that gptme changed can be taken back, and gptme reads PDF, Word, Excel and PowerPoint files
 - **2026-12-26** - [v0.40.2](https://github.com/gptme/gptme/releases/tag/v0.40.2): gptme asks in more cases before something runs, is read or is changed (the `gh` tool, shell reads through variables, login files), a new task in the web UI starts at once, and fixes for Moonshot-only setups, Gemini instructions and WebP pictures
 - **2026-12-25** - [v0.40.1](https://github.com/gptme/gptme/releases/tag/v0.40.1): fixes for Windows consoles (`gptme --help` and commands whose output the console can't print), Enter in the web UI accepting a Japanese or Chinese word without sending, model replies shown as written, `/undo` and `/rename`
 - **2026-12-24** - [v0.40.0](https://github.com/gptme/gptme/releases/tag/v0.40.0): Fewer confirmation prompts and clickable file names in the web UI, `/btw` for side questions, and clearer errors with local models
