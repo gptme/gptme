@@ -680,7 +680,8 @@ def resolve_tool_allowlist_spec(
             and t not in TOOL_PRESETS
             and t != "complete"
         ]
-        if non_default:
+        # Without MCP discovery an excluded MCP tool is missing here too.
+        if non_default and include_mcp:
             logger.warning(
                 "Tool(s) %s are not in the default toolset and cannot be excluded",
                 ", ".join(non_default),

@@ -421,7 +421,9 @@ def setup_config_from_cli(
             # credentials from the user's .env or settings from the saved chat,
             # and their results are cached, so both must be in place first.
             if existing_chat_config is not None:
-                config.chat = existing_chat_config
+                config.chat = replace(
+                    existing_chat_config, workspace=workspace.absolute()
+                )
             load_user_dotenv()
             _init_plugins()
         implicit_watch = False

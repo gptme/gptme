@@ -20,6 +20,7 @@ from gptme.tools import (
     get_tools,
     init_tools,
     relative_tool_selector,
+    resolve_tool_allowlist_spec,
 )
 from gptme.tools._allowlist import (
     canonicalize_relative_spec,
@@ -1164,6 +1165,39 @@ def test_early_plugin_discovery_loads_dotenv_and_saved_chat(tmp_path, monkeypatc
 
     assert calls == ["dotenv", "plugins"]
     assert seen_chat and list(seen_chat[0].tools or []) == ["+read"]
+
+
+def test_early_plugin_discovery_sees_the_workspace_in_use(tmp_path, monkeypatch):
+    """With ``-w`` on a resume, plugins read that workspace, not the saved one."""
+    _setup(tmp_path, "+read", True)
+    other = tmp_path / "other"
+    other.mkdir()
+    seen: list[Path] = []
+
+    def fake_plugins():
+        chat = get_config().chat
+        assert chat is not None
+        seen.append(chat.workspace)
+
+    monkeypatch.setattr("gptme.init._init_plugins", fake_plugins)
+    setup_config_from_cli(
+        workspace=other,
+        logdir=tmp_path / "logs",
+        interactive=True,
+        workspace_explicit=True,
+    )
+
+    assert seen == [other]
+
+
+def test_excluded_mcp_tool_does_not_warn_without_mcp_discovery(caplog):
+    """The server's check before each step skips MCP discovery: it cannot tell
+    whether an excluded MCP tool exists, so it must not say it doesn't."""
+    spec = "-github.create_issue"
+    resolve_tool_allowlist_spec(spec, interactive=True, include_mcp=False)
+    assert "cannot be excluded" not in caplog.text
+    resolve_tool_allowlist_spec(spec, interactive=True)
+    assert "cannot be excluded" in caplog.text
 
 
 def test_tools_load_of_a_tool_requiring_watch_saves_watch_as_explicit(tmp_path):
