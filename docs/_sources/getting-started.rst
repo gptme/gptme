@@ -158,8 +158,7 @@ To run gptme without an API key, use a local model via `Ollama <https://ollama.c
     # Check that gptme can see the local server (probes /v1/models)
     gptme providers list
 
-    # Use with gptme (OPENAI_BASE_URL is required by the local provider)
-    export OPENAI_BASE_URL="http://127.0.0.1:11434/v1"
+    # Use with gptme (for another server or port, set OPENAI_BASE_URL)
     gptme "hello" -m local/llama3.1:8b
 
 .. important::
