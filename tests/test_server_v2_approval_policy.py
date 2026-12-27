@@ -5,6 +5,7 @@ restarts until revoked, while every other conversation keeps asking. Turn and
 count grants stay ephemeral.
 """
 
+import importlib
 import json
 import random
 import sys
@@ -808,3 +809,54 @@ def test_config_file_write_cannot_self_grant_next_turn(
         time.sleep(0.5)
         assert not later.exists()
         assert [t.approval_source for t in _manual_tools(conversation_id)] == [None]
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize(
+    ("grant", "subagents_ask"),
+    [("policy", False), ("policy+turn", False), (True, True), (3, True)],
+)
+def test_only_an_unlimited_grant_reaches_subagents(
+    init_, setup_conversation, mock_generation, monkeypatch, grant, subagents_ask
+):
+    """Approving one call or N calls does not cover what a subagent runs (#6729)."""
+    from gptme.message import Message
+
+    # gptme.hooks exports the confirm() function under this module's name.
+    confirm = importlib.import_module("gptme.hooks.confirm")
+    # A confirming server records this at startup.
+    monkeypatch.setattr(confirm, "_session_requires_confirmation", True)
+    port, conversation_id, session_id = setup_conversation
+    if grant in ("policy", "policy+turn"):
+        resp = requests.put(
+            f"http://localhost:{port}/api/v2/conversations/{conversation_id}/approval-policy",
+            json={"policy": "session"},
+            headers=AUTH,
+        )
+        assert resp.status_code == 200
+
+    seen: list[bool] = []
+
+    def execute(self, **kwargs):
+        seen.append(confirm.session_requires_confirmation())
+        yield Message("system", "ran")
+
+    monkeypatch.setattr(ToolUse, "execute", execute)
+    mock_stream = mock_generation(
+        ["Go.\n\n" + _shell("touch /tmp/never-run-6729").to_output("markdown"), "Done."]
+    )
+    with (
+        unittest.mock.patch("gptme.server.session_step._stream", mock_stream),
+        unittest.mock.patch(
+            "gptme.server.session_step._try_auto_name_and_notify", return_value=None
+        ),
+    ):
+        if grant == "policy":
+            _post_user_and_step(port, conversation_id, session_id, "go")
+        elif grant == "policy+turn":
+            _step_with_count(port, conversation_id, session_id, True)
+        else:
+            _step_with_count(port, conversation_id, session_id, grant)
+        assert _wait_until(lambda: bool(seen)), "the tool did not run"
+        assert _wait_until(lambda: _idle(conversation_id))
+    assert seen == [subagents_ask]

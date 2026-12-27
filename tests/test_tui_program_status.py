@@ -192,11 +192,12 @@ async def test_tui_url_fetch_after_approval_reports_working(tmp_path, monkeypatc
         return msg
 
     monkeypatch.setattr("gptme.tui.app.include_paths", slow_include_paths)
-    monkeypatch.setattr(app, "_start_generation", lambda: None)
+    monkeypatch.setattr(app, "_generation_body", lambda: None)
     async with app.run_test() as pilot:
         await pilot.pause()
         app._report_program_status("blocked", "permission")
         app._send(Message("user", "read https://example.com"), ["https://example.com"])
+        await app.workers.wait_for_complete()
         assert during_fetch == [encode_report("working")]
 
 

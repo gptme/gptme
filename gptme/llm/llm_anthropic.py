@@ -2,7 +2,7 @@ import json
 import logging
 import os
 import threading
-import time
+import time  # noqa: F401 - retained for compatibility with deadline test hooks
 import zlib
 from bisect import bisect_right
 from collections.abc import Callable, Generator, Iterable
@@ -29,8 +29,9 @@ from ..message import Message, MessageMetadata, UsageData, msgs2dicts
 from ..telemetry import record_llm_request
 from ..tools.base import ToolSpec, find_json_end, toolcall_re, truncate_tool_description
 from ..tools.native_names import canonical_tool_name, native_tool_name
-from .constants import _MIN_RESPONSE_TOKENS
+from .constants import _MIN_RESPONSE_TOKENS, parse_api_timeout
 from .models import ModelMeta, get_model
+from .request_cancel import RequestAborted, owned_provider_client, request_aborted
 from .request_limits import (
     bounded_attempts,
     bounded_client,
@@ -42,7 +43,15 @@ from .retry_policy import (
     DEFAULT_BASE_DELAY,
     SDK_MAX_RETRIES,
     get_max_retries,
+    outlasts_retries,
     retry_delay_for_error,
+)
+from .subagent_deadline import (
+    remaining_subagent_timeout as _remaining_subagent_timeout,
+)
+from .subagent_deadline import (
+    set_subagent_request_deadline,  # noqa: F401 - compatibility re-export
+    subagent_request_timeout,
 )
 from .utils import (
     apply_cache_control,
@@ -78,7 +87,14 @@ _EffortLevel = Literal["low", "medium", "high", "xhigh", "max"]
 # ("Manual extended thinking is no longer supported on Claude Opus 4.7 or
 # later models and returns a 400 error.")
 _ALWAYS_THINKING_MODELS: frozenset[str] = frozenset(
-    {"claude-opus-5-5", "claude-fable-5", "claude-fable-5-1", "claude-fable-5-2"}
+    {
+        "claude-opus-5-5",
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
+        "claude-fable-5",
+        "claude-fable-5-1",
+        "claude-fable-5-2",
+    }
 )
 _ADAPTIVE_THINKING_MODELS: frozenset[str] = _ALWAYS_THINKING_MODELS | frozenset(
     {"claude-opus-4-7", "claude-opus-4-8", "claude-sonnet-5-5", "claude-haiku-5-5"}
@@ -105,9 +121,6 @@ logger = logging.getLogger(__name__)
 _anthropic: "Anthropic | None" = None
 _is_proxy: bool = False
 
-# Thread-local absolute deadline for thread-mode subagent requests. The absolute
-# value lets each request and retry recompute its shrinking remaining budget.
-_subagent_deadline = threading.local()
 
 # Per-thread opt-out of the native web search tool, so a caller can offer no
 # tools for one request without touching process-wide environment variables.
@@ -123,22 +136,6 @@ def native_web_search_disabled() -> Generator[None, None, None]:
         yield
     finally:
         _native_web_search_off.value = previous
-
-
-def set_subagent_request_deadline(deadline: float | None) -> None:
-    """Set an absolute wall-clock deadline for the current thread."""
-    _subagent_deadline.value = deadline
-
-
-def _remaining_subagent_timeout() -> float | None:
-    """Return the current deadline budget, raising once it has expired."""
-    deadline = getattr(_subagent_deadline, "value", None)
-    if deadline is None:
-        return None
-    remaining = deadline - time.time()
-    if remaining <= 0:
-        raise TimeoutError("Subagent deadline expired before LLM request")
-    return remaining
 
 
 def _inject_schema_instruction(messages, schema_name):
@@ -706,6 +703,12 @@ def _handle_anthropic_transient_error(
             )
             raise e
 
+    from .recovery import is_deterministic_request_error
+
+    # Malformed URL / illegal header: every retry fails the same way.
+    if is_deterministic_request_error(e):
+        raise e
+
     # Check if this is a transient error we should retry
     should_retry = False
     if isinstance(e, APIStatusError):
@@ -732,7 +735,11 @@ def _handle_anthropic_transient_error(
         should_retry = True
 
     # Re-raise if not transient or max retries reached
-    if not should_retry or attempt == max_retries - 1:
+    if (
+        not should_retry
+        or attempt == max_retries - 1
+        or outlasts_retries(e, max_retries - 1 - attempt)
+    ):
         raise e
 
     delay = retry_delay_for_error(e, attempt, base_delay)
@@ -743,7 +750,13 @@ def _handle_anthropic_transient_error(
     )
     if status_code in [200, "200"]:
         logger.warning(f"Status code was strangely 200. Error details: {e}")
-    if backoff_wait(delay, generation):
+    # Imported here: recovery imports the adapters' shared helpers.
+    from .recovery import notify_retry, retry_wait_aborted
+
+    notify_retry(attempt + 1, max_retries, e, delay)
+    if backoff_wait(delay, generation, retry_wait_aborted):
+        if request_aborted():
+            raise RequestAborted("Subagent cancelled during provider retry") from e
         logger.warning("Retry backoff aborted, re-raising original error")
         raise e
 
@@ -778,6 +791,10 @@ def retry_on_overloaded(
             )
             last_error: Exception | None = None
             for attempt in range(attempts):
+                # A thread-mode cancel must not start another request after the
+                # in-flight one was aborted, including during retry backoff.
+                if request_aborted():
+                    raise RequestAborted("Subagent cancelled before provider request")
                 # Do not start or retry a request after a thread-mode subagent's
                 # deadline. The wrapped function performs the same check when it
                 # computes the per-request timeout. If the deadline expires
@@ -793,7 +810,13 @@ def retry_on_overloaded(
                     raise
                 try:
                     return func(*args, **kwargs)
+                except RequestAborted:
+                    raise
                 except Exception as e:
+                    if request_aborted():
+                        raise RequestAborted(
+                            "Subagent cancelled during provider request"
+                        ) from e
                     last_error = e
                     _handle_anthropic_transient_error(
                         e, attempt, attempts, base_delay, generation=generation
@@ -926,12 +949,7 @@ def _init_anthropic(
 
     # Get configurable API timeout (default: client's own default of 10 minutes)
     timeout_str = config.get_env("LLM_API_TIMEOUT")
-    try:
-        timeout = float(timeout_str) if timeout_str else NOT_GIVEN
-    except ValueError as parse_err:
-        raise ValueError(
-            f"Invalid LLM_API_TIMEOUT value: {timeout_str!r}. Must be a valid number."
-        ) from parse_err
+    timeout = parse_api_timeout(timeout_str, NOT_GIVEN)
 
     # LLM_PROXY_URL is the generic proxy (prefixes anthropic/ on the wire).
     # ANTHROPIC_BASE_URL is the SDK-native host override and must also work from
@@ -980,12 +998,7 @@ def _get_gptme_client() -> "Anthropic":
     api_key = get_api_key(config)
     if _anthropic_gptme is None or _anthropic_gptme_key != api_key:
         timeout_str = config.get_env("LLM_API_TIMEOUT")
-        try:
-            timeout = float(timeout_str) if timeout_str else NOT_GIVEN
-        except ValueError as parse_err:
-            raise ValueError(
-                f"Invalid LLM_API_TIMEOUT value: {timeout_str!r}. Must be a valid number."
-            ) from parse_err
+        timeout = parse_api_timeout(timeout_str, NOT_GIVEN)
 
         _anthropic_gptme = Anthropic(
             api_key=api_key,
@@ -1038,12 +1051,7 @@ def _chat_timeout() -> float:
     timeout_str = config.get_env("LLM_API_TIMEOUT")
     if not timeout_str:
         return 600.0
-    try:
-        return float(timeout_str)
-    except ValueError as exc:
-        raise ValueError(
-            f"Invalid LLM_API_TIMEOUT value: {timeout_str!r}. Must be a valid number."
-        ) from exc
+    return parse_api_timeout(timeout_str, 600.0)
 
 
 def _compaction_betas_kwargs(messages: list[Message]) -> dict[str, Any]:
@@ -1098,7 +1106,7 @@ def chat(
     if not client:
         raise RuntimeError("LLM not initialized")
     messages_dicts, system_messages, tools_dict = _prepare_messages_for_api(
-        messages, tools
+        messages, tools, model=model
     )
 
     # Add schema tool for constrained output
@@ -1148,14 +1156,8 @@ def chat(
     # client created by the parent.
     _deadline_timeout = _remaining_subagent_timeout()
     if _deadline_timeout is not None:
-        _client_timeout = client.timeout
-        if isinstance(_client_timeout, Timeout):
-            _client_timeout = _client_timeout.read
-        _call_timeout: float = (
-            min(_deadline_timeout, _client_timeout)
-            if _client_timeout is not None
-            else _deadline_timeout
-        )
+        _call_timeout = subagent_request_timeout(client.timeout)
+        assert _call_timeout is not None
     else:
         _call_timeout = _chat_timeout()
 
@@ -1173,25 +1175,58 @@ def chat(
         # requirement; do not let it override bounded_client's deadline cap.
         timeout = _call_timeout
         if (remaining := recovery_remaining_seconds()) is not None:
-            timeout = cap_timeout(send_client.timeout, min(_call_timeout, remaining))
+            if isinstance(_call_timeout, (int, float)):
+                timeout = cap_timeout(
+                    send_client.timeout, min(_call_timeout, remaining)
+                )
+            else:
+                timeout = cap_timeout(_call_timeout, remaining)
         optional_params: _ChatOptionalParams = {}
         if tools_dict:
             optional_params["tools"] = tools_dict
         if thinking_param is not None:
             optional_params["thinking"] = thinking_param
-        response: anthropic.types.Message = send_client.messages.create(
-            model=api_model,
-            messages=messages_dicts,
-            system=system_messages,
-            max_tokens=max_tokens,
-            **optional_params,
-            **output_config_kwargs,
-            **_extra_headers_kwargs(messages, send_client),
-            **_fast_mode_kwargs(),
-            # Apply the subagent budget when present; ordinary calls still need
-            # an explicit timeout to bypass the SDK's streaming-required check.
-            timeout=timeout,
-        )
+        # Eligibility is the original client, so a user-supplied transport is
+        # not replaced. Timeout and redirects come from the bounded client: a
+        # recovery deadline and redirect ban must survive the private HTTP/1
+        # rebuild. max_retries=0 so the SDK cannot send again after a socket abort.
+        send_http = getattr(send_client, "_client", None)
+        follow = getattr(send_http, "follow_redirects", True)
+        follow_redirects = follow if isinstance(follow, bool) else True
+        raw_timeout = getattr(send_client, "timeout", None)
+        http_timeout: float | Timeout | None
+        match raw_timeout:
+            case bool():
+                http_timeout = None
+            case int() | float():
+                http_timeout = float(raw_timeout)
+            case Timeout() | None:
+                http_timeout = raw_timeout
+            case _:
+                http_timeout = None
+        with owned_provider_client(
+            http_timeout,
+            follow_redirects=follow_redirects,
+            http_client=getattr(client, "_client", None),
+        ) as owned:
+            caller = (
+                send_client.with_options(http_client=owned, max_retries=0)
+                if owned is not None
+                else send_client
+            )
+            response: anthropic.types.Message = caller.messages.create(
+                model=api_model,
+                messages=messages_dicts,
+                system=system_messages,
+                max_tokens=max_tokens,
+                **optional_params,
+                **output_config_kwargs,
+                **_extra_headers_kwargs(messages, caller),
+                **_fast_mode_kwargs(),
+                # Apply the subagent budget when present; ordinary calls still need
+                # an explicit timeout to bypass the SDK's streaming-required check.
+                timeout=timeout,
+            )
     content = response.content
     metadata = _stamp_served_model(
         _stamp_reasoning_effort(
@@ -1918,10 +1953,6 @@ def _handle_tools(message_dicts: Iterable[dict]) -> Generator[dict, None, None]:
             yield message
 
     yield from pending_notices
-
-
-# File extensions allowed for image uploads
-ALLOWED_FILE_EXTS = ["jpg", "jpeg", "png", "gif", "webp"]
 
 
 def _process_file(message_dict: dict) -> dict:

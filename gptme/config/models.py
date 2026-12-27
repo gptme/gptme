@@ -5,6 +5,7 @@ including their serialization helpers (from_dict, to_dict, merge).
 """
 
 import logging
+import math
 import re
 from dataclasses import MISSING, asdict, dataclass, field, fields, replace
 from pathlib import Path
@@ -117,6 +118,13 @@ def _require_str_list(key: str, value):
     return value
 
 
+def _require_str(key: str, value):
+    """Require a config value to be a string (None passes through)."""
+    if value is not None and not isinstance(value, str):
+        raise ValueError(f"{key} must be a string, got {type(value).__name__}")
+    return value
+
+
 def _require_bool(key: str, value):
     """Require a config value to be a TOML boolean (None passes through).
 
@@ -125,6 +133,25 @@ def _require_bool(key: str, value):
     if value is not None and not isinstance(value, bool):
         raise ValueError(f"{key} must be true or false, got {type(value).__name__}")
     return value
+
+
+_MCP_NULLABLE_KEYS = ("enabled", "auto_start", "servers")
+
+
+def _drop_null_keys(table: Any, keys: tuple[str, ...]) -> bool:
+    """Remove ``keys`` whose value is null, so a null reads as omitted.
+
+    A partial config that sets a key to null declares nothing; the key then
+    inherits from the lower layer instead of overriding it or failing.
+    Returns whether any key was dropped.
+    """
+    dropped = False
+    if isinstance(table, dict):
+        for key in keys:
+            if key in table and table[key] is None:
+                del table[key]
+                dropped = True
+    return dropped
 
 
 def _disable_malformed_mcp_flags(mcp: Any, source: str | Path) -> None:
@@ -225,9 +252,45 @@ class MCPServerConfig:
     oauth_redirect_port: int = 0
 
     def __post_init__(self) -> None:
-        # Dataclasses do not type-check fields. A quoted ``"false"`` is
-        # truthy, so it would start a server the user meant to disable.
-        _require_bool(f"mcp.servers[{self.name!r}].enabled", self.enabled)
+        # Dataclasses do not type-check fields, and API payloads can carry
+        # JSON nulls. A quoted ``"false"`` is truthy, so it would start a
+        # server the user meant to disable; a null cannot be saved to TOML;
+        # a non-string url or transport crashes is_http/is_sse later.
+        if not isinstance(self.name, str):
+            raise ValueError(
+                f"mcp.servers name must be a string, got {type(self.name).__name__}"
+            )
+        where = f"mcp.servers[{self.name!r}]"
+        if not isinstance(self.enabled, bool):
+            raise ValueError(
+                f"{where}.enabled must be true or false, "
+                f"got {type(self.enabled).__name__}"
+            )
+        for key in (
+            "command",
+            "url",
+            "transport",
+            "oauth_client_id",
+            "oauth_client_secret_env",
+        ):
+            if not isinstance(getattr(self, key), str):
+                raise ValueError(f"{where}.{key} must be a string")
+        if not isinstance(self.args, list) or not all(
+            isinstance(arg, str) for arg in self.args
+        ):
+            raise ValueError(f"{where}.args must be a list of strings")
+        for key in ("env", "headers"):
+            table = getattr(self, key)
+            if not isinstance(table, dict) or not all(
+                isinstance(k, str) and v is not None and not isinstance(v, (dict, list))
+                for k, v in table.items()
+            ):
+                raise ValueError(f"{where}.{key} must map strings to strings")
+            # Hand-written `env = { PORT = 8080 }` means "8080", as in `[env]`.
+            setattr(self, key, _stringify_env(table))
+        port = self.oauth_redirect_port
+        if not isinstance(port, int) or isinstance(port, bool):
+            raise ValueError(f"{where}.oauth_redirect_port must be an integer")
 
     @property
     def is_http(self) -> bool:
@@ -256,17 +319,29 @@ class ProviderConfig:
     api_key_env: str | None = None
     default_model: str | None = None
 
+    def __post_init__(self) -> None:
+        # Callers already turn TypeError into "skip this provider" (or a
+        # strict ValueError); an int name used to crash `providers list`.
+        for key in ("name", "base_url"):
+            if not isinstance(getattr(self, key), str):
+                raise TypeError(f"provider {key} must be a string")
+        for key in ("api_key", "api_key_env", "default_model"):
+            val = getattr(self, key)
+            if val is not None and not isinstance(val, str):
+                raise TypeError(f"provider {key} must be a string")
+
     def get_api_key(self, config: "Config") -> str:
         """Get the API key from direct value or environment variable."""
         if self.api_key:
             return self.api_key
         if self.api_key_env:
             return config.get_env_required(self.api_key_env)
-        # Default to provider name in uppercase
-        return (
-            config.get_env(f"{self.name.upper().replace('-', '_')}_API_KEY")
-            or "default-key"
-        )
+        return config.get_env(self.default_api_key_env) or "default-key"
+
+    @property
+    def default_api_key_env(self) -> str:
+        """The variable read when neither key setting is given."""
+        return f"{self.name.upper().replace('-', '_')}_API_KEY"
 
 
 @dataclass
@@ -736,6 +811,40 @@ class RagConfig:
     workspace_only: bool = True
     paths: list[str] = field(default_factory=list)
 
+    def __post_init__(self) -> None:
+        # TOML does not type-check hand-edited values: a quoted "false" is
+        # truthy (it would enable RAG), and paths = "src" would reach
+        # gptme-rag one character per argument.
+        for key in ("enabled", "post_process", "workspace_only"):
+            _require_bool(f"rag.{key}", getattr(self, key))
+        for key, types in (("max_tokens", int), ("min_relevance", (int, float))):
+            value = getattr(self, key)
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, types)
+            ):
+                expected = "an integer" if types is int else "a number"
+                raise ValueError(
+                    f"rag.{key} must be {expected}, got {type(value).__name__}"
+                )
+        # 0 means no limit, as it always has.
+        if self.max_tokens is not None and self.max_tokens < 0:
+            raise ValueError(
+                "rag.max_tokens must be a positive integer, or 0 for no limit, "
+                f"got {self.max_tokens}"
+            )
+        if self.min_relevance is not None:
+            try:
+                finite = math.isfinite(self.min_relevance)
+            except OverflowError:  # int too large for a float
+                finite = False
+            if not finite:
+                raise ValueError(
+                    f"rag.min_relevance must be a finite number, got {self.min_relevance}"
+                )
+        for key in ("post_process_model", "post_process_prompt"):
+            _require_str(f"rag.{key}", getattr(self, key))
+        _require_str_list("rag.paths", self.paths)
+
 
 @dataclass
 class AgentConfig:
@@ -756,6 +865,20 @@ class AgentConfig:
     """Display color for the agent's name (hex, ``rgb(...)`` or a color name)."""
 
     def __post_init__(self) -> None:
+        # Required: None would pass the shared helper, then to_dict() drops
+        # it and the next load of the written [agent] table fails.
+        if not isinstance(self.name, str):
+            raise ValueError(
+                f"agent.name must be a string, got {type(self.name).__name__}"
+            )
+        _require_str("agent.avatar", self.avatar)
+        if self.urls is not None and not (
+            isinstance(self.urls, dict)
+            and all(
+                isinstance(k, str) and isinstance(v, str) for k, v in self.urls.items()
+            )
+        ):
+            raise ValueError("agent.urls must be a table of strings")
         self.color = valid_color(self.color, "agent")
 
 
@@ -943,13 +1066,27 @@ class ProjectConfig:
     @classmethod
     def from_dict(cls, config_data: dict, workspace: Path | None = None) -> Self:
         """Create a ProjectConfig instance from a dictionary. Warns about unknown keys."""
+        # Before the presence record: a null declares nothing (it is omitted).
+        # Work on copies of the nested tables: the caller's dict keeps its nulls.
+        for section in ("mcp", "hooks"):
+            if isinstance(config_data.get(section), dict):
+                config_data[section] = dict(config_data[section])
+        _drop_null_keys(config_data.get("mcp"), _MCP_NULLABLE_KEYS)
+        # ``scripts`` is the only recognised ``hooks`` key, so a null there
+        # declares nothing and keeps the inherited hooks, whatever unknown keys
+        # sit beside it. A bare ``[hooks]`` (empty from the start) stays
+        # explicit and still clears them.
+        hooks_scripts_null = _drop_null_keys(config_data.get("hooks"), ("scripts",))
         explicit_fields = _explicit_project_fields(config_data)
+        if hooks_scripts_null:
+            explicit_fields = explicit_fields - {"hooks"}
         # Support new "prompt" section or old-style base_prompt + files + context_cmd
         prompt_data = config_data.pop("prompt", None)
         system: str | None = None
         if isinstance(prompt_data, dict):
             # New format: [prompt] section with nested values
-            prompt = prompt_data.pop("prompt", None)
+            prompt_data = dict(prompt_data)
+            prompt = _require_str("prompt.prompt", prompt_data.pop("prompt", None))
             system = prompt_data.pop("system", None)
             if system is not None and (
                 not isinstance(system, str)
@@ -957,20 +1094,28 @@ class ProjectConfig:
             ):
                 valid = ", ".join(sorted(VALID_PROJECT_SYSTEM_PROMPTS))
                 raise ValueError(f"prompt.system must be one of: {valid}")
-            base_prompt = prompt_data.pop("base_prompt", None)
+            base_prompt = _require_str(
+                "prompt.base_prompt", prompt_data.pop("base_prompt", None)
+            )
             files = _require_str_list("prompt.files", prompt_data.pop("files", None))
             exclude = _require_str_list(
                 "prompt.exclude", prompt_data.pop("exclude", [])
             )
-            context_cmd = prompt_data.pop("context_cmd", None)
+            context_cmd = _require_str(
+                "prompt.context_cmd", prompt_data.pop("context_cmd", None)
+            )
         else:
             # Old format: flat structure, prompt_data contains the prompt string
-            prompt = prompt_data
-            base_prompt = config_data.pop("base_prompt", None)
+            prompt = _require_str("prompt", prompt_data)
+            base_prompt = _require_str(
+                "base_prompt", config_data.pop("base_prompt", None)
+            )
             files = _require_str_list("files", config_data.pop("files", None))
             # to_dict() writes exclude at the top level, so read it back here
             exclude = _require_str_list("exclude", config_data.pop("exclude", []))
-            context_cmd = config_data.pop("context_cmd", None)
+            context_cmd = _require_str(
+                "context_cmd", config_data.pop("context_cmd", None)
+            )
 
         hooks_data = _pop_object_section(config_data, "hooks")
         script_hooks_data = hooks_data.pop("scripts", [])
@@ -1017,7 +1162,7 @@ class ProjectConfig:
         elif context_selector_data:
             # Create ContextConfig with selector from old config
             selector = ContextSelectorConfig.from_dict(context_selector_data)
-            context = ContextConfig(enabled=False, selector=selector)
+            context = ContextConfig(selector=selector)
         else:
             # No config, use defaults
             context = ContextConfig()
@@ -1052,7 +1197,8 @@ class ProjectConfig:
         # Extract plugin-prefixed keys (e.g., [plugin.retrieval] -> plugin["retrieval"])
         # This allows plugins to have their own config sections without triggering warnings
         plugin_config: dict[str, dict] = {}
-        if plugin_data := config_data.pop("plugin", None):
+        plugin_data = config_data.pop("plugin", None)
+        if plugin_data is not None:
             # Handle [plugin] section with nested subsections
             if not isinstance(plugin_data, dict):
                 raise ValueError("plugin must be an object")
@@ -1143,10 +1289,13 @@ class ProjectConfig:
         # ``to_dict`` skips private fields, so the withheld source pointer would
         # be dropped and a withheld config would look like its own full config
         # (the trust prompt would then disclose only the shell surfaces).
-        if other._untrusted_original is not None:
-            merged._untrusted_original = other._untrusted_original
-        elif self._untrusted_original is not None:
-            merged._untrusted_original = self._untrusted_original
+        if (
+            self._untrusted_original is not None
+            or other._untrusted_original is not None
+        ):
+            merged._untrusted_original = (self._untrusted_original or self).merge(
+                other._untrusted_original or other
+            )
         return merged
 
     def to_dict(self) -> dict:

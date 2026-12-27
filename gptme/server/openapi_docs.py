@@ -41,7 +41,13 @@ API_VERSION = 2
 # CONTRACT_REVISION bump: clients can detect the capability instead of guessing
 # whether starring returns 405 (gptme/gptme#5187).
 # Revision 4 — optional macOS computer permission status.
-CONTRACT_REVISION = 4
+# Revision 5 — transcript turns accept `role: system` with a structured
+# `tool_call`. An older server silently skips the unknown role (HTTP 200,
+# possibly `already_acked`), so a separately released voice sidecar needs the
+# revision to tell whether tool-call turns are stored.
+# Revision 6 — optional /api/v2 "default_workspace" (server --default-workspace),
+# so clients can show where a new conversation will run before the first send.
+CONTRACT_REVISION = 6
 
 logger = logging.getLogger(__name__)
 
@@ -121,12 +127,22 @@ class MessageCreateRequest(BaseModel):
         None, description="Optional per-request tool allowlist"
     )
     branch: str = Field("main", description="Conversation branch")
+    client_id: str | None = Field(
+        None,
+        description="Echoed in the message_added event (up to 100 characters). "
+        "A message sent again with the same id is not saved twice.",
+    )
 
 
 class SteerRequest(BaseModel):
     """Request to steer a running turn."""
 
     content: str = Field(..., description="User message to add to the running turn")
+    client_id: str | None = Field(
+        None,
+        description="Up to 100 characters. A message sent again with the same id "
+        "is accepted but not queued twice, even if the turn has ended.",
+    )
 
 
 class GenerateRequest(BaseModel):
@@ -214,6 +230,15 @@ class ApiCapabilities(BaseModel):
     )
 
 
+class DefaultWorkspaceInfo(BaseModel):
+    """The deployment's default workspace for new conversations."""
+
+    path: str = Field(..., description="Absolute workspace path")
+    agent_name: str | None = Field(
+        None, description="Agent name from the workspace's gptme.toml, if any"
+    )
+
+
 class ApiRootResponse(BaseModel):
     """Response from the V2 API root endpoint."""
 
@@ -233,6 +258,10 @@ class ApiRootResponse(BaseModel):
     provider_configured: bool = Field(
         True,
         description="Whether an LLM provider is configured. False means the server started in degraded mode with no API keys or cloud auth. Clients should surface onboarding UI when false.",
+    )
+    default_workspace: DefaultWorkspaceInfo | None = Field(
+        None,
+        description="Workspace applied to new conversations that name none (server --default-workspace). Null means either they get an isolated per-conversation workspace (@log), or the caller is unauthenticated: the path is deployment detail, so it is only advertised to authenticated requests.",
     )
 
 
@@ -413,7 +442,7 @@ class SubscriptionConnectStatusResponse(BaseModel):
     task_id: str = Field(..., description="Opaque task ID")
     status: str = Field(
         ...,
-        description="One of: pending, connected, error",
+        description="One of: pending, connected, error, cancelled",
     )
     provider: str = Field(..., description="Subscription provider slug")
     model: str | None = Field(
@@ -627,7 +656,12 @@ class ToolConfirmRequest(BaseModel):
     )
     tool_id: str = Field(..., description="Tool ID")
     action: str = Field(..., description="Action: confirm, edit, skip, auto")
-    content: str | None = Field(None, description="Modified content (for edit action)")
+    content: str | None = Field(
+        None,
+        description="Modified content (for edit action). Edit is refused with 400 "
+        "for native tool calls and for tools that run args rather than content, "
+        "such as gh; skip those calls instead.",
+    )
     count: int | None = Field(None, description="Auto-confirm count (for auto action)")
 
 
@@ -660,10 +694,20 @@ class TranscriptTurn(BaseModel):
 
     role: str = Field(
         ...,
-        description="Message role (user or assistant)",
-        pattern="^(user|assistant)$",
+        description=(
+            "Message role (user or assistant). system is accepted only for a "
+            "turn with a turn_id and a tool_call; the server builds its text."
+        ),
+        pattern="^(user|assistant|system)$",
     )
-    text: str = Field(..., description="Transcript text content")
+    text: str = Field("", description="Transcript text content")
+    tool_call: dict | None = Field(
+        None,
+        description=(
+            "A realtime tool call made by the voice agent: name, status, "
+            "duration_s, arguments (preview bounded to 200 chars) and at."
+        ),
+    )
     ended_at: float | None = Field(
         None, description="Unix timestamp when this turn ended"
     )
@@ -728,6 +772,18 @@ class VoiceSessionRequest(BaseModel):
 
     provider: str | None = Field(
         None, description="Provider id; defaults to the server's default provider"
+    )
+
+
+class PreviewTicketResponse(BaseModel):
+    """Ticket for showing one preview port in a sandboxed iframe."""
+
+    ticket: str = Field(..., description="The ticket")
+    path: str = Field(
+        ..., description="Server path of the preview's root, with the ticket in it"
+    )
+    expires_in: float = Field(
+        ..., description="Seconds without use after which the ticket ends"
     )
 
 

@@ -68,7 +68,9 @@ running a build/test command. For a disposable worktree, a harmless check is:
 
 Do not set a path variable in one foreground call and assume it exists in a
 later explicit background call. Files remain shared; shell process state does
-not. Managed jobs report their completion automatically. Control them with the
+not. Managed jobs report their completion automatically, and are stopped when
+the gptme session ends: start an app that should outlive it in another terminal.
+Control them with the
 :doc:`jobs <jobs>` tool (``job_output``, ``job_wait``, ``job_stop``,
 ``jobs_list``): typed calls with nothing to parse. The shell runs everything as
 Bash, so ``kill``, ``jobs``, ``wait`` and ``output`` are Bash's own, where ``N``

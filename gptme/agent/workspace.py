@@ -178,6 +178,9 @@ def create_workspace_from_template(
     temp_dir.mkdir(parents=True, exist_ok=True)
 
     _success = False
+    claim = path.with_name(f".{path.name}.creating")
+    claimed = False
+    owns_path = False
     try:
         # Clone template repository
         clone_cmd = [GIT_CMD, "clone"]
@@ -206,6 +209,23 @@ def create_workspace_from_template(
                 f"Failed to update submodules: {result.stderr.decode()}"
             )
 
+        # The clone can take minutes, and another create may have made the
+        # destination meanwhile. Theirs is not ours to write to or clean up, so
+        # claim it first: mkdir succeeds for only one of several creates. The
+        # claim is a directory beside the destination, because a fork script may
+        # refuse a destination that exists.
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            claim.mkdir()
+        except FileExistsError:
+            raise WorkspaceError(
+                f"Another create for {path} is running. If not, remove {claim}"
+            ) from None
+        claimed = True
+        if path.exists():
+            raise WorkspaceError(f"Destination path already exists: {path}")
+        owns_path = True
+
         # Run the allowlisted template fork script if provided
         if fork_script:
             argv = _fork_script_argv(fork_script, path, agent_name, temp_dir)
@@ -231,7 +251,7 @@ def create_workspace_from_template(
                 error_msg = result.stderr.decode() or result.stdout.decode()
                 raise WorkspaceError(f"Fork command failed: {error_msg}")
         else:
-            # No fork command - move temp dir and create clean git history
+            # No fork command - move the clone and create clean git history
             # (without this, the full template repo history would be included)
             shutil.move(str(temp_dir), str(path))
             _replace_template_strings(path, agent_name)
@@ -246,15 +266,17 @@ def create_workspace_from_template(
     except subprocess.TimeoutExpired as e:
         raise WorkspaceError(f"Operation timed out: {e}") from e
     finally:
-        if not _success:
-            # Clean up temp directory if it still exists
-            if temp_dir.exists():
-                shutil.rmtree(temp_dir, ignore_errors=True)
-            # If move already happened but subsequent steps failed, clean up the
-            # partially-created workspace so callers can retry without hitting
-            # "Destination path already exists".
-            elif path.exists():
-                shutil.rmtree(path, ignore_errors=True)
+        if temp_dir.exists():
+            # The fork script copies out of the clone, so the clone is left over
+            # after a successful run too.
+            shutil.rmtree(temp_dir, ignore_errors=True)
+        if owns_path and not _success and path.exists():
+            # If a step failed after something was written to the destination,
+            # clean up the partially-created workspace so callers can retry
+            # without hitting "Destination path already exists".
+            shutil.rmtree(path, ignore_errors=True)
+        if claimed:  # last, so that nobody else starts before the cleanup is done
+            shutil.rmtree(claim, ignore_errors=True)
 
 
 def create_workspace_structure(path: Path, agent_name: str) -> Path:
@@ -379,7 +401,8 @@ def generate_run_script(path: Path, agent_name: str) -> Path:
     scripts_dir.mkdir(parents=True, exist_ok=True)
 
     run_script = scripts_dir / "autonomous-run.sh"
-    run_script.write_text(f"""#!/bin/bash
+    run_script.write_text(
+        f"""#!/bin/bash
 # Autonomous run script for {agent_name}
 # This script is called by the service manager (systemd/launchd)
 
@@ -403,7 +426,9 @@ fi
 # Run gptme with autonomous prompt
 exec gptme --non-interactive --workspace . \\
     "You are {agent_name}, running in autonomous mode. Check your tasks and make progress."
-""")
+""",
+        encoding="utf-8",
+    )
     run_script.chmod(0o755)
 
     return run_script
@@ -760,7 +785,8 @@ def get_workspace_name(path: Path, quiet: bool = True) -> str | None:
 def _create_readme(path: Path, agent_name: str) -> Path:
     """Create a README.md for the workspace."""
     readme_path = path / "README.md"
-    readme_path.write_text(f"""# {agent_name}
+    readme_path.write_text(
+        f"""# {agent_name}
 
 An autonomous AI agent built on [gptme](https://gptme.org).
 
@@ -801,5 +827,7 @@ Edit `gptme.toml` to customize agent behavior:
 
 - [gptme documentation](https://gptme.org/docs/)
 - [gptme-agent-template](https://github.com/gptme/gptme-agent-template)
-""")
+""",
+        encoding="utf-8",
+    )
     return readme_path

@@ -30,17 +30,45 @@ describe('PromptTextarea', () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
-  it('does not submit on Enter while composing (IME)', () => {
+  it.each(['Enter', 'ArrowDown', 'Escape'])('leaves %s to the IME while composing', (key) => {
     const onSubmit = jest.fn();
+    const onEscape = jest.fn();
+    const onKeyDownCapture = jest.fn(() => false);
     render(
       <PromptTextarea
-        value="hi"
+        value="@ni"
         onValueChange={jest.fn()}
         onSubmit={onSubmit}
+        onEscape={onEscape}
+        onKeyDownCapture={onKeyDownCapture}
         aria-label="Prompt"
       />
     );
-    fireEvent.keyDown(screen.getByLabelText('Prompt'), { key: 'Enter', isComposing: true });
+    fireEvent.keyDown(screen.getByLabelText('Prompt'), { key, isComposing: true });
+    expect(onKeyDownCapture).not.toHaveBeenCalled();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(onEscape).not.toHaveBeenCalled();
+  });
+
+  it('does not submit on the Enter that accepts an IME candidate in WebKit', () => {
+    // Safari sends it after compositionend: isComposing is already false.
+    const onSubmit = jest.fn();
+    const onKeyDownCapture = jest.fn(() => false);
+    render(
+      <PromptTextarea
+        value="こんにちは"
+        onValueChange={jest.fn()}
+        onSubmit={onSubmit}
+        onKeyDownCapture={onKeyDownCapture}
+        aria-label="Prompt"
+      />
+    );
+    fireEvent.keyDown(screen.getByLabelText('Prompt'), {
+      key: 'Enter',
+      keyCode: 229,
+      isComposing: false,
+    });
+    expect(onKeyDownCapture).not.toHaveBeenCalled();
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
@@ -154,5 +182,17 @@ describe('PromptTextarea', () => {
       />
     );
     expect(ref.current).toBe(screen.getByLabelText('Prompt'));
+  });
+
+  it('follows the direction of the typed text', () => {
+    render(
+      <PromptTextarea
+        value="اكتب قائمة"
+        onValueChange={jest.fn()}
+        onSubmit={jest.fn()}
+        aria-label="Prompt"
+      />
+    );
+    expect(screen.getByLabelText('Prompt').getAttribute('dir')).toBe('auto');
   });
 });

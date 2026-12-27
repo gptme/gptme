@@ -129,7 +129,7 @@ def test_save_browser_state_calls_storage_state(tmp_path):
     state_path = tmp_path / "session.json"
 
     def fake_storage_state(path=None):
-        Path(path).write_text('{"cookies":[],"origins":[]}')
+        Path(path).write_text('{"cookies":[],"origins":[]}', encoding="utf-8")
 
     mock_context.storage_state.side_effect = fake_storage_state
 
@@ -156,7 +156,7 @@ def test_save_browser_state_creates_parent_dirs(tmp_path):
 
     def fake_storage_state(path=None):
         # The parent must already exist by the time this is called
-        Path(path).write_text('{"cookies":[],"origins":[]}')
+        Path(path).write_text('{"cookies":[],"origins":[]}', encoding="utf-8")
 
     mock_context.storage_state.side_effect = fake_storage_state
 

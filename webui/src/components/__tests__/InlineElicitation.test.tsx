@@ -105,6 +105,19 @@ describe('InlineElicitation', () => {
     expect(onRespond).toHaveBeenCalledWith({ action: 'accept', value: 'hunter2' });
   });
 
+  it('does not answer on the Enter that accepts an IME candidate', () => {
+    const { onRespond } = renderElicit({ id: 'e4b', type: 'text', prompt: 'Name' });
+    const input = screen.getByRole('textbox');
+    fireEvent.change(input, { target: { value: '日本語' } });
+
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 }); // WebKit
+    expect(onRespond).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 13 });
+    expect(onRespond).toHaveBeenCalledWith({ action: 'accept', value: '日本語' });
+  });
+
   it('explains that form secrets are not sent to the agent', () => {
     const { onRespond } = renderElicit({
       id: 'secret-form',

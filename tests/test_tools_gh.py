@@ -1065,6 +1065,8 @@ class TestExecuteGh:
             cwd=None,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
             check=False,
         )
@@ -1126,6 +1128,28 @@ class TestExecuteGh:
         assert "working directory" in messages[0].content
         assert str(ws) in messages[0].content
         assert "gh CLI not found" not in messages[0].content
+
+    def test_passthrough_session_cwd_is_a_file(self, tmp_path):
+        """A workspace replaced by a file is reported, not raised.
+
+        POSIX raises NotADirectoryError here, as Windows does for a missing
+        directory too, so this covers that handler on every platform.
+        """
+        import contextvars
+
+        from gptme.util.workspace import set_workspace_cwd
+
+        ws = tmp_path / "workspace"
+        ws.write_text("not a directory", encoding="utf-8")
+
+        def run():
+            set_workspace_cwd(str(ws))
+            return list(_passthrough_gh(["--version"], None))
+
+        messages = contextvars.copy_context().run(run)
+        assert len(messages) == 1
+        assert "working directory" in messages[0].content
+        assert str(ws) in messages[0].content
 
     def test_passthrough_no_command(self):
         """Pass-through rejects empty invocations explicitly."""
@@ -1668,6 +1692,8 @@ class TestUnsupportedFlagsPassThrough:
             cwd=None,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
             check=False,
         )
@@ -1717,6 +1743,8 @@ class TestUnsupportedFlagsPassThrough:
             cwd=None,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
             check=False,
         )
@@ -1779,6 +1807,8 @@ class TestUnsupportedFlagsPassThrough:
             cwd=None,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
             check=False,
         )
@@ -1806,6 +1836,8 @@ class TestUnsupportedFlagsPassThrough:
             cwd=None,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
             check=False,
         )
@@ -1827,6 +1859,8 @@ class TestUnsupportedFlagsPassThrough:
             cwd=None,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
             check=False,
         )
@@ -1870,6 +1904,8 @@ class TestUnsupportedFlagsPassThrough:
             cwd=None,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
             check=False,
         )
@@ -1927,3 +1963,10 @@ class TestUnsupportedFlagsPassThrough:
         from gptme.tools.gh import _NATIVE_REPO_FLAG_ONLY
 
         assert ("pr", "merge") not in _NATIVE_REPO_FLAG_ONLY
+
+
+def test_gh_tool_has_available_hint():
+    from gptme.tools.gh import tool
+
+    assert tool.available_hint
+    assert "gh" in tool.available_hint.lower()

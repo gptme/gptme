@@ -1,8 +1,10 @@
 import '@testing-library/jest-dom';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { createPortal } from 'react-dom';
 import type { EmbeddedMenuItem } from '@/lib/embeddedContext';
 import { shortcutsDialogOpen$ } from '@/stores/shortcutsDialog';
+import { leftSidebarCollapsed$ } from '@/stores/sidebar';
 import { observable } from '@legendapp/state';
 import { MenuBar } from '../MenuBar';
 import { ShortcutsDialog } from '../ShortcutsDialog';
@@ -22,7 +24,12 @@ jest.mock('@/contexts/ApiContext', () => ({
 
 let mockIsEmbedded = false;
 let mockMenuItems: EmbeddedMenuItem[] = [];
+let mockIsTauriMacOS = false;
 const mockSendAction = jest.fn();
+
+jest.mock('@/utils/tauri', () => ({
+  isTauriMacOS: () => mockIsTauriMacOS,
+}));
 
 jest.mock('@/contexts/EmbeddedContext', () => ({
   useEmbeddedContext: () => ({
@@ -35,8 +42,10 @@ jest.mock('@/contexts/EmbeddedContext', () => ({
 beforeEach(() => {
   mockIsEmbedded = false;
   mockMenuItems = [];
+  mockIsTauriMacOS = false;
   mockSendAction.mockClear();
   shortcutsDialogOpen$.set(false);
+  leftSidebarCollapsed$.set(false);
   compatibilityWarning$.set(null);
 });
 
@@ -215,5 +224,75 @@ describe('MenuBar keyboard shortcuts and embedded menu', () => {
     await user.click(signOut);
     expect(mockSendAction).toHaveBeenCalledWith('logout', 'logout');
     expect(shortcutsDialogOpen$.get()).toBe(false);
+  });
+
+  it('adds macOS traffic-light inset and drag region only in Tauri on macOS', () => {
+    render(<MenuBar showSidebarToggle />);
+    const webBar = screen.getByTestId('menubar');
+    expect(webBar).not.toHaveAttribute('data-tauri-drag-region');
+    expect(webBar.className).not.toContain('pl-[76px]');
+
+    mockIsTauriMacOS = true;
+    render(<MenuBar showSidebarToggle />);
+    const bars = screen.getAllByTestId('menubar');
+    const macBar = bars[1];
+    expect(macBar).toHaveAttribute('data-tauri-drag-region');
+    expect(macBar.className).toContain('pl-[76px]');
+    const toggle = within(macBar).getByTestId('desktop-sidebar-toggle');
+    expect(toggle).not.toHaveAttribute('data-tauri-drag-region');
+  });
+
+  it.each([false, true])(
+    'marks the empty title-slot target as draggable only for the macOS overlay (macOS=%s)',
+    async (macOS) => {
+      mockIsTauriMacOS = macOS;
+      const user = userEvent.setup();
+      const onTitleClick = jest.fn();
+      const { rerender } = render(
+        <>
+          <MenuBar showSidebarToggle />
+        </>
+      );
+      const slot = screen.getByTestId('menubar-title-slot');
+
+      // Tauri checks the event target itself, not its draggable ancestors.
+      if (macOS) {
+        expect(slot).toHaveAttribute('data-tauri-drag-region');
+      } else {
+        expect(slot).not.toHaveAttribute('data-tauri-drag-region');
+      }
+
+      rerender(
+        <>
+          <MenuBar showSidebarToggle />
+          {createPortal(<button onClick={onTitleClick}>Edit title</button>, slot)}
+        </>
+      );
+      expect(screen.getByTestId('menubar-title-slot')).toBe(slot);
+      expect(slot).toBeInTheDocument();
+      const titleButton = within(slot).getByRole('button', { name: 'Edit title' });
+      expect(titleButton).not.toHaveAttribute('data-tauri-drag-region');
+      await user.click(titleButton);
+      expect(onTitleClick).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('hides the desktop sidebar toggle by default on pages without a sidebar', () => {
+    render(<MenuBar />);
+    expect(screen.queryByTestId('desktop-sidebar-toggle')).not.toBeInTheDocument();
+  });
+
+  it('toggles desktop sidebar collapsed state from the top bar', async () => {
+    const user = userEvent.setup();
+    render(<MenuBar showSidebarToggle />);
+    const toggle = screen.getByTestId('desktop-sidebar-toggle');
+    expect(toggle).toHaveAttribute('aria-label', 'Collapse sidebar');
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(toggle).not.toHaveAttribute('aria-pressed');
+
+    await user.click(toggle);
+    expect(leftSidebarCollapsed$.get()).toBe(true);
+    expect(toggle).toHaveAttribute('aria-label', 'Expand sidebar');
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
   });
 });

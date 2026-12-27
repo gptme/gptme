@@ -37,6 +37,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from ..util.install import get_extras_install_command
+
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
 
@@ -52,7 +54,7 @@ def _check_acp() -> None:
     except ImportError as exc:
         raise RuntimeError(
             "The 'acp' package is required for ACP client support. "
-            "Install with: pip install 'gptme[acp]'"
+            "Install with: " + get_extras_install_command("acp")
         ) from exc
 
 
@@ -285,7 +287,7 @@ class GptmeAcpClient:
         if not shutil.which(self.command):
             raise FileNotFoundError(
                 f"ACP agent command not found: {self.command!r}. "
-                "Install gptme with ACP support: pip install 'gptme[acp]'"
+                "Install gptme with ACP support: " + get_extras_install_command("acp")
             )
 
         client = (

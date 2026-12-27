@@ -1002,16 +1002,34 @@ class TestAutoMemoryDirectory:
         assert get_cc_memory_dir(ws).parts[-4:-2] == (".claude", "projects")
 
 
-def test_mcp_import_resolves_a_rejected_config_dir_like_memory():
-    """MCP import and the CC memory scope must agree on the config root."""
+def test_mcp_import_resolves_a_rejected_config_dir_like_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MCP import and the CC memory scope must share the fail-closed policy."""
     from gptme.mcp import imports
+    from gptme.memory.roots import resolve_roots
+
+    home = Path.home()
+    (home / ".claude.json").parent.mkdir(parents=True, exist_ok=True)
+    (home / ".claude.json").write_text(
+        json.dumps({"mcpServers": {"home-server": {"command": "x"}}}),
+        encoding="utf-8",
+    )
+    (home / ".claude").mkdir(parents=True, exist_ok=True)
+    imports._file_cache.clear()
 
     env = {"CLAUDE_CONFIG_DIR": "relative-claude"}
-    assert imports._claude_code_dir(env) == Path.home() / ".claude"
-    assert imports._claude_code_config_path(env) == Path.home() / ".claude.json"
+    assert imports._read_claude_code(None, env) == []
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    roots = resolve_roots(ws, env=env, config_dir=tmp_path / "cfg")
+    assert "cc" not in {r.scope for r in roots}
 
 
-@pytest.mark.parametrize("value", ["relative-claude", " rel/claude "])
+@pytest.mark.parametrize(
+    "value",
+    ["relative-claude", " rel/claude ", "~gptme-test-missing-user/custom-claude"],
+)
 def test_rejected_config_dir_does_not_read_the_default_profile(
     tmp_path, monkeypatch, value
 ):
@@ -1022,6 +1040,17 @@ def test_rejected_config_dir_does_not_read_the_default_profile(
     """
     from gptme.mcp import imports
     from gptme.memory.roots import default_write_root, resolve_roots
+
+    if value.startswith("~"):
+        # Named-user expansion differs across operating systems.
+        expanduser = Path.expanduser
+
+        def expanduser_with_missing_user(path: Path) -> Path:
+            if path == Path(value):
+                raise RuntimeError("Could not determine home directory.")
+            return expanduser(path)
+
+        monkeypatch.setattr(Path, "expanduser", expanduser_with_missing_user)
 
     home = Path.home()
     (home / ".claude.json").parent.mkdir(parents=True, exist_ok=True)
@@ -1097,3 +1126,58 @@ def test_unset_config_dir_keeps_the_default_profile(tmp_path, monkeypatch):
     ws = tmp_path / "ws"
     ws.mkdir()
     assert "cc" in {r.scope for r in resolve_roots(ws, env={})}
+
+
+def test_lessons_respect_and_fail_closed_on_claude_config_dir(tmp_path, monkeypatch):
+    from gptme.lessons.index import LessonIndex
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    monkeypatch.chdir(ws)
+    home_skills = Path.home() / ".claude" / "skills"
+    home_skills.mkdir(parents=True)
+    custom_dir = tmp_path / "custom-claude"
+    custom_skills = custom_dir / "skills"
+    custom_skills.mkdir(parents=True)
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(custom_dir))
+    dirs = LessonIndex._default_dirs()
+    assert custom_skills in dirs
+    assert home_skills not in dirs
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "relative-claude")
+    dirs_rejected = LessonIndex._default_dirs()
+    assert home_skills not in dirs_rejected
+    assert custom_skills not in dirs_rejected
+
+    missing = "~gptme-test-missing-user/custom-claude"
+    expanduser = Path.expanduser
+
+    def expanduser_with_missing_user(path: Path) -> Path:
+        if path == Path(missing):
+            raise RuntimeError("Could not determine home directory.")
+        return expanduser(path)
+
+    monkeypatch.setattr(Path, "expanduser", expanduser_with_missing_user)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", missing)
+    assert home_skills not in LessonIndex._default_dirs()
+
+
+def test_workspace_agents_respect_and_fail_closed_on_claude_config_dir(
+    tmp_path, monkeypatch
+):
+    from gptme.hooks.workspace_agents import _parse_claude_code
+
+    cwd = "/workspace"
+    encoded = _claude_project_dirname(cwd)
+    home_project = Path.home() / ".claude" / "projects" / encoded
+    home_project.mkdir(parents=True)
+    custom_dir = tmp_path / "custom-claude"
+    custom_project = custom_dir / "projects" / encoded
+    custom_project.mkdir(parents=True)
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(custom_dir))
+    assert _parse_claude_code(101, ["claude", "hi"], cwd).log_dir == str(custom_project)
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "relative-claude")
+    assert _parse_claude_code(101, ["claude", "hi"], cwd).log_dir is None

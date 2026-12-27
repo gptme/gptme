@@ -152,19 +152,28 @@ class TestSaveMemory:
         assert path.endswith("fact.md")
 
     def test_slug_collision_produces_one_index_entry(self, tmp_path):
-        """Two names that normalise to the same slug must not create duplicate index entries."""
+        """Distinct noncanonical names that normalise to the same slug are rejected without overwriting."""
         workspace = tmp_path / "workspace"
         workspace.mkdir()
         # Both names slugify to "prefer-short-answers"
         save_memory("prefer short answers", "First version.", workspace=workspace)
-        save_memory("prefer-short answers", "Second version.", workspace=workspace)
+        with pytest.raises(ValueError, match="already exists"):
+            save_memory("prefer-short answers", "Second version.", workspace=workspace)
         memory_dir = get_cc_memory_dir(workspace)
         index = (memory_dir / "MEMORY.md").read_text()
         # Only one entry for the slug, not two
         assert index.count("prefer-short-answers.md") == 1
-        # The file has the second content
+        # The original file content remains intact
         content = (memory_dir / "prefer-short-answers.md").read_text()
-        assert "Second version." in content
+        assert "First version." in content
+        # Updating via the canonical slug succeeds and keeps one index entry
+        save_memory("prefer-short-answers", "Updated version.", workspace=workspace)
+        assert (memory_dir / "MEMORY.md").read_text().count(
+            "prefer-short-answers.md"
+        ) == 1
+        assert (
+            "Updated version." in (memory_dir / "prefer-short-answers.md").read_text()
+        )
 
     def test_index_uses_slug_not_raw_name(self, tmp_path):
         """The MEMORY.md index key is the slug, not the original name with spaces."""
@@ -359,6 +368,16 @@ class TestConfirmationText:
         assert prepared.confirmation_header is not None
         for text in [prepared.confirmation_header, *(m.content for m in messages)]:
             assert not any(c in text for c in char if not c.isprintable())
+
+    def test_save_prompt_distinguishes_a_typed_escape_from_the_character(self):
+        from gptme.tools.memory import _save_prompt
+
+        target = Path("/mem/x.md")
+        shown = {
+            _save_prompt(n, "user", target)
+            for n in ("keep\\u202etxt", "keep\u202etxt", "keep\\\u202etxt")
+        }
+        assert len(shown) == 3
 
 
 class TestToolSpec:

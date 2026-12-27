@@ -1,3 +1,4 @@
+import contextlib
 import importlib
 import json
 import os
@@ -23,6 +24,7 @@ import gptme.cli.main as cli
 import gptme.constants
 import gptme.tools.browser
 from gptme.__version__ import __version__
+from gptme.cli import piped_input
 from gptme.cli.cmd_capabilities import capabilities
 from gptme.message import Message
 from gptme.tools import ToolUse
@@ -85,6 +87,17 @@ def _write_conversation(
         workspace.mkdir(parents=True, exist_ok=True)
         (conv_dir / "config.toml").write_text(f'[chat]\nworkspace = "{workspace}"\n')
     return conv_dir
+
+
+def test_help_examples_attach_what_they_name(runner: CliRunner):
+    """A bare path, or a URL without a scheme, reaches the model as plain text."""
+    result = runner.invoke(cli.main, ["--help"], terminal_width=200)
+    assert result.exit_code == 0
+    examples = re.findall(
+        r'^ +gptme .*"[^"]+" (\S*[./]\S*)', result.output, re.MULTILINE
+    )
+    assert len(examples) >= 3, result.output
+    assert all(e.startswith(("@", "https://")) for e in examples), examples
 
 
 def test_help(runner: CliRunner):
@@ -373,7 +386,7 @@ def test_read_stdin_open_pipe_without_data_returns_empty(monkeypatch):
     """An idle pipe should not block forever waiting for stdin bytes."""
     read_fd, write_fd = os.pipe()
     read_file = os.fdopen(read_fd)
-    monkeypatch.setattr(cli.sys, "stdin", read_file)
+    monkeypatch.setattr(piped_input.sys, "stdin", read_file)
 
     def _timeout(_signum, _frame):
         raise TimeoutError("stdin read blocked on an idle pipe")
@@ -381,7 +394,7 @@ def test_read_stdin_open_pipe_without_data_returns_empty(monkeypatch):
     previous_handler = signal.signal(signal.SIGALRM, _timeout)
     signal.setitimer(signal.ITIMER_REAL, 1.5)
     try:
-        assert cli._read_stdin() == ""
+        assert piped_input.read_stdin() == ""
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous_handler)
@@ -395,10 +408,10 @@ def test_read_stdin_pipe_with_data_reads_all(monkeypatch):
     os.write(write_fd, b"hello from pipe")
     os.close(write_fd)
     read_file = os.fdopen(read_fd)
-    monkeypatch.setattr(cli.sys, "stdin", read_file)
+    monkeypatch.setattr(piped_input.sys, "stdin", read_file)
 
     try:
-        assert cli._read_stdin() == "hello from pipe"
+        assert piped_input.read_stdin() == "hello from pipe"
     finally:
         read_file.close()
 
@@ -407,7 +420,7 @@ def test_read_stdin_waits_briefly_for_slow_pipe_writer(monkeypatch):
     """A slightly slow producer should still count as piped stdin."""
     read_fd, write_fd = os.pipe()
     read_file = os.fdopen(read_fd)
-    monkeypatch.setattr(cli.sys, "stdin", read_file)
+    monkeypatch.setattr(piped_input.sys, "stdin", read_file)
 
     def _writer():
         time.sleep(0.2)
@@ -417,7 +430,7 @@ def test_read_stdin_waits_briefly_for_slow_pipe_writer(monkeypatch):
     writer = threading.Thread(target=_writer)
     writer.start()
     try:
-        assert cli._read_stdin() == "hello after delay"
+        assert piped_input.read_stdin() == "hello after delay"
     finally:
         writer.join()
         read_file.close()
@@ -428,12 +441,12 @@ def test_read_stdin_does_not_truncate_chunks_separated_by_subtimeout(monkeypatch
 
     Regression test for the Greptile-flagged concern: the previous 50ms inner
     sub-timeout could silently drop chunks from pipelines that write in bursts
-    with inter-chunk gaps slightly above 50ms. The new sub-timeout (100ms via
-    `_STDIN_PIPE_INTER_CHUNK_TIMEOUT`) bridges typical small producer gaps.
+    with inter-chunk gaps slightly above 50ms. `read_stdin` now reads until
+    EOF, so producer gaps of any length are bridged.
     """
     read_fd, write_fd = os.pipe()
     read_file = os.fdopen(read_fd)
-    monkeypatch.setattr(cli.sys, "stdin", read_file)
+    monkeypatch.setattr(piped_input.sys, "stdin", read_file)
 
     chunks = [b"first ", b"second ", b"third"]
 
@@ -446,10 +459,377 @@ def test_read_stdin_does_not_truncate_chunks_separated_by_subtimeout(monkeypatch
     writer = threading.Thread(target=_writer)
     writer.start()
     try:
-        assert cli._read_stdin() == "first second third"
+        assert piped_input.read_stdin() == "first second third"
     finally:
         writer.join()
         read_file.close()
+
+
+def test_read_stdin_preserves_multibyte_across_chunk_boundary(monkeypatch):
+    """Multibyte UTF-8 characters straddling 4096-byte read boundaries must not corrupt."""
+    # Place a 4-byte emoji at byte 4095 (split 1+3 across the first 4096-byte boundary)
+    # and a 3-byte CJK character at byte 8190 (split 2+1 across the second boundary).
+    first_segment = "a" * 4095 + "🚀"
+    assert len(first_segment.encode("utf-8")) == 4099
+    second_segment = "b" * (8190 - 4099) + "中" + "tail"
+    payload = first_segment + second_segment
+    payload_bytes = payload.encode("utf-8")
+
+    read_fd, write_fd = os.pipe()
+    read_file = os.fdopen(read_fd)
+    monkeypatch.setattr(piped_input.sys, "stdin", read_file)
+
+    def _writer():
+        view = memoryview(payload_bytes)
+        offset = 0
+        while offset < len(view):
+            offset += os.write(write_fd, view[offset:])
+        os.close(write_fd)
+
+    writer = threading.Thread(target=_writer)
+    writer.start()
+    try:
+        result = piped_input.read_stdin()
+        assert result == payload
+        assert "\ufffd" not in result
+    finally:
+        writer.join()
+        read_file.close()
+
+
+def test_read_stdin_reads_until_eof_across_long_pause(monkeypatch):
+    """A producer pausing longer than 100ms (or grace period) must not lose later input."""
+    monkeypatch.setattr(piped_input, "_STDIN_PIPE_GRACE_PERIOD", 0.2)
+    read_fd, write_fd = os.pipe()
+    read_file = os.fdopen(read_fd)
+    monkeypatch.setattr(piped_input.sys, "stdin", read_file)
+
+    os.write(write_fd, b"part1\n")
+
+    def _writer():
+        time.sleep(0.3)
+        os.write(write_fd, b"part2\n")
+        os.close(write_fd)
+
+    writer = threading.Thread(target=_writer)
+    writer.start()
+    try:
+        assert piped_input.read_stdin() == "part1\npart2\n"
+    finally:
+        writer.join()
+        read_file.close()
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "set_blocking"), reason="os.set_blocking is POSIX-only"
+)
+def test_read_stdin_nonblocking_pipe_preserves_delayed_chunks(monkeypatch):
+    """Non-blocking stdin hitting EAGAIN between chunks must wait and keep decoder state."""
+    read_fd, write_fd = os.pipe()
+    os.set_blocking(read_fd, False)
+    read_file = os.fdopen(read_fd)
+    monkeypatch.setattr(piped_input.sys, "stdin", read_file)
+
+    emoji_bytes = "🚀".encode()
+    os.write(write_fd, b"part1\n" + emoji_bytes[:2])
+
+    def _writer():
+        time.sleep(0.04)
+        os.write(write_fd, emoji_bytes[2:] + b"part2\n")
+        os.close(write_fd)
+
+    writer = threading.Thread(target=_writer)
+    writer.start()
+    try:
+        result = piped_input.read_stdin()
+        assert result == "part1\n🚀part2\n"
+        assert "\ufffd" not in result
+    finally:
+        writer.join()
+        read_file.close()
+
+
+def test_read_stdin_select_fallback_idle_pipe_returns_empty(monkeypatch):
+    """When select() is unsupported on pipes (e.g. Windows), an idle pipe must still time out."""
+    monkeypatch.setattr(piped_input, "_STDIN_PIPE_GRACE_PERIOD", 0.05)
+
+    def _unsupported_select(*_args, **_kwargs):
+        raise OSError("select on pipe not supported")
+
+    monkeypatch.setattr(piped_input.select, "select", _unsupported_select)
+
+    read_fd, write_fd = os.pipe()
+    read_file = os.fdopen(read_fd)
+    monkeypatch.setattr(piped_input.sys, "stdin", read_file)
+
+    watchdog_fired = False
+    write_closed = False
+    close_lock = threading.Lock()
+
+    def _close_write_end():
+        nonlocal write_closed
+        with close_lock:
+            if not write_closed:
+                write_closed = True
+                os.close(write_fd)
+
+    def _watchdog():
+        nonlocal watchdog_fired
+        watchdog_fired = True
+        _close_write_end()
+
+    timer = threading.Timer(0.5, _watchdog)
+    timer.start()
+    start = time.monotonic()
+    try:
+        result = piped_input.read_stdin()
+        elapsed = time.monotonic() - start
+        assert not watchdog_fired, "stdin read blocked past watchdog on idle pipe"
+        assert result == ""
+        assert elapsed < 0.4
+    finally:
+        timer.cancel()
+        _close_write_end()
+        read_file.close()
+
+
+def test_read_stdin_select_fallback_reads_piped_data(monkeypatch):
+    """When select() is unsupported on pipes, real piped input is still read until EOF."""
+    monkeypatch.setattr(piped_input, "_STDIN_PIPE_GRACE_PERIOD", 0.2)
+
+    def _unsupported_select(*_args, **_kwargs):
+        raise OSError("select on pipe not supported")
+
+    monkeypatch.setattr(piped_input.select, "select", _unsupported_select)
+
+    read_fd, write_fd = os.pipe()
+    read_file = os.fdopen(read_fd)
+    monkeypatch.setattr(piped_input.sys, "stdin", read_file)
+
+    emoji_bytes = "🚀".encode()
+    os.write(write_fd, b"hello " + emoji_bytes[:2])
+
+    def _writer():
+        time.sleep(0.03)
+        os.write(write_fd, emoji_bytes[2:] + b" world\n")
+        os.close(write_fd)
+
+    writer = threading.Thread(target=_writer)
+    writer.start()
+    try:
+        result = piped_input.read_stdin()
+        assert result == "hello 🚀 world\n"
+        assert "\ufffd" not in result
+    finally:
+        writer.join()
+        read_file.close()
+
+
+def test_read_stdin_select_fallback_timeout_does_not_swallow_late_input(monkeypatch):
+    """After a select-fallback timeout on an idle pipe, late bytes must stay readable."""
+    monkeypatch.setattr(piped_input, "_STDIN_PIPE_GRACE_PERIOD", 0.05)
+
+    def _unsupported_select(*_args, **_kwargs):
+        raise OSError("select on pipe not supported")
+
+    monkeypatch.setattr(piped_input.select, "select", _unsupported_select)
+
+    read_fd, write_fd = os.pipe()
+    read_file = os.fdopen(read_fd)
+    monkeypatch.setattr(piped_input.sys, "stdin", read_file)
+
+    write_closed = False
+    try:
+        assert piped_input.read_stdin() == ""
+        if hasattr(os, "get_blocking"):
+            assert os.get_blocking(read_fd) is True
+
+        os.write(write_fd, b"late input\n")
+        os.close(write_fd)
+        write_closed = True
+
+        # Give any lingering reader thread a chance to consume the late bytes.
+        time.sleep(0.02)
+        assert piped_input.sys.stdin.read() == "late input\n"
+    finally:
+        if not write_closed:
+            os.close(write_fd)
+        read_file.close()
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "set_blocking"), reason="os.set_blocking is POSIX-only"
+)
+def test_read_stdin_select_fallback_nonblocking_pipe_preserves_chunks(monkeypatch):
+    """Select fallback on an already non-blocking pipe preserves mode and decoder state."""
+    monkeypatch.setattr(piped_input, "_STDIN_PIPE_GRACE_PERIOD", 0.2)
+
+    def _unsupported_select(*_args, **_kwargs):
+        raise OSError("select on pipe not supported")
+
+    monkeypatch.setattr(piped_input.select, "select", _unsupported_select)
+
+    read_fd, write_fd = os.pipe()
+    os.set_blocking(read_fd, False)
+    read_file = os.fdopen(read_fd)
+    monkeypatch.setattr(piped_input.sys, "stdin", read_file)
+
+    emoji_bytes = "🚀".encode()
+
+    def _writer():
+        time.sleep(0.02)
+        os.write(write_fd, b"hello " + emoji_bytes[:2])
+        time.sleep(0.03)
+        os.write(write_fd, emoji_bytes[2:] + b" world\n")
+        os.close(write_fd)
+
+    writer = threading.Thread(target=_writer)
+    writer.start()
+    try:
+        result = piped_input.read_stdin()
+        assert result == "hello 🚀 world\n"
+        assert "\ufffd" not in result
+        assert os.get_blocking(read_fd) is False
+    finally:
+        writer.join()
+        read_file.close()
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "set_blocking"), reason="os.set_blocking is POSIX-only"
+)
+def test_read_stdin_nonblocking_spurious_select_readability_respects_grace_period(
+    monkeypatch,
+):
+    """Spurious select readiness on an idle non-blocking pipe must still time out."""
+    monkeypatch.setattr(piped_input, "_STDIN_PIPE_GRACE_PERIOD", 0.05)
+
+    read_fd, write_fd = os.pipe()
+    os.set_blocking(read_fd, False)
+    read_file = os.fdopen(read_fd)
+    monkeypatch.setattr(piped_input.sys, "stdin", read_file)
+
+    calls = 0
+
+    def _spurious_select(rlist, _wlist, _xlist, _timeout=None):
+        nonlocal calls
+        calls += 1
+        return (rlist, [], []) if calls == 1 else ([], [], [])
+
+    monkeypatch.setattr(piped_input.select, "select", _spurious_select)
+
+    try:
+        assert piped_input.read_stdin() == ""
+        assert calls >= 2
+
+        # If data arrives during the remaining grace period after a spurious wakeup,
+        # _wait_for_fd_readable returns True and the loop retries to read it.
+        calls = 0
+
+        def _spurious_then_ready_select(rlist, _wlist, _xlist, _timeout=None):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                os.write(write_fd, b"arrived\n")
+                os.close(write_fd)
+            return (rlist, [], [])
+
+        monkeypatch.setattr(piped_input.select, "select", _spurious_then_ready_select)
+        assert piped_input.read_stdin() == "arrived\n"
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(write_fd)
+        read_file.close()
+
+
+def test_read_stdin_error_and_timeout_propagation(monkeypatch):
+    """OSErrors return cleanly while TimeoutError (e.g. SIGALRM) propagates."""
+    read_fd, write_fd = os.pipe()
+    read_file = os.fdopen(read_fd)
+    monkeypatch.setattr(piped_input.sys, "stdin", read_file)
+
+    try:
+        # 1. TimeoutError from select() in read_stdin and _wait_for_fd_readable propagates
+        def _timeout_select(*_args, **_kwargs):
+            raise TimeoutError("alarm")
+
+        monkeypatch.setattr(piped_input.select, "select", _timeout_select)
+        with pytest.raises(TimeoutError):
+            piped_input.read_stdin()
+        with pytest.raises(TimeoutError):
+            piped_input._wait_for_fd_readable(read_fd, 0.05)
+
+        # 2. TimeoutError during select-fallback read propagates
+        def _unsupported_select(*_args, **_kwargs):
+            raise OSError("select unsupported")
+
+        def _timeout_read(*_args, **_kwargs):
+            raise TimeoutError("alarm")
+
+        monkeypatch.setattr(piped_input.select, "select", _unsupported_select)
+        monkeypatch.setattr(piped_input.os, "read", _timeout_read)
+        with pytest.raises(TimeoutError):
+            piped_input.read_stdin()
+
+        # 3. OSError during select-fallback probe returns empty cleanly
+        def _failing_read(*_args, **_kwargs):
+            raise OSError("bad read")
+
+        monkeypatch.setattr(piped_input.os, "read", _failing_read)
+        assert piped_input.read_stdin() == ""
+
+        # 4. Mid-stream OSError returns decoded prefix; mid-stream TimeoutError propagates
+        monkeypatch.setattr(
+            piped_input.select, "select", lambda rlist, _w, _x, _t=None: (rlist, [], [])
+        )
+        chunks_or_errors: list[bytes | Exception] = [b"partial ", OSError("read error")]
+
+        def _seq_read(*_args, **_kwargs):
+            item = chunks_or_errors.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+        monkeypatch.setattr(piped_input.os, "read", _seq_read)
+        assert piped_input.read_stdin() == "partial "
+
+        chunks_or_errors[:] = [b"partial ", TimeoutError("alarm")]
+        with pytest.raises(TimeoutError):
+            piped_input.read_stdin()
+    finally:
+        os.close(write_fd)
+        read_file.close()
+
+
+def test_read_stdin_says_when_it_keeps_waiting(monkeypatch, capsys):
+    """A writer that pauses for long is waited for, visibly; a quick one is silent."""
+    monkeypatch.setattr(piped_input, "_NOTICE_AFTER", 0.05)
+
+    def read(pause: float) -> tuple[str, str]:
+        read_fd, write_fd = os.pipe()
+        os.write(write_fd, b"part1\n")
+
+        def _writer():
+            time.sleep(pause)
+            os.write(write_fd, b"part2\n")
+            os.close(write_fd)
+
+        writer = threading.Thread(target=_writer)
+        with os.fdopen(read_fd) as read_file:
+            monkeypatch.setattr(piped_input.sys, "stdin", read_file)
+            writer.start()
+            try:
+                return piped_input.read_stdin(), capsys.readouterr().err
+            finally:
+                writer.join()
+
+    text, err = read(pause=0.3)
+    assert text == "part1\npart2\n"
+    assert err.count("Still reading piped input") == 1
+
+    text, err = read(pause=0)
+    assert text == "part1\npart2\n"
+    assert err == ""
 
 
 @pytest.mark.parametrize("bad_name", ["../bad-name", ".", "..", "foo/bar", "foo\\bar"])
@@ -619,6 +999,24 @@ def test_model_rejects_unknown_provider_before_context_cmd(
     assert result.exit_code == 2, result.output
     assert "Unknown provider: badprovider" in result.output
     assert "Traceback" not in result.output
+
+
+@pytest.mark.parametrize("provider", ["local", "azure"])
+def test_provider_without_default_model_asks_for_one(
+    monkeypatch, tmp_path: Path, runner: CliRunner, provider: str
+):
+    """A bare provider name that has no default model ended in a traceback."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setattr(
+        "gptme.prompts.get_prompt",
+        lambda **kwargs: pytest.fail("get_prompt was called before model validation"),
+    )
+    monkeypatch.setattr("gptme.telemetry.init_telemetry", lambda **kwargs: None)
+
+    result = runner.invoke(cli.main, ["-m", provider, "--non-interactive", "hello"])
+
+    assert result.exit_code == 2, result.output
+    assert f"gptme -m {provider}/your-model-name" in " ".join(result.output.split())
 
 
 def test_model_rejects_unknown_bare_name_before_context_cmd(
@@ -1571,7 +1969,7 @@ def test_fileblock(args: list[str], runner: CliRunner):
     assert result.exit_code == 0
 
     # read the file
-    with open("hello.py") as f:
+    with open("hello.py", encoding="utf-8") as f:
         content = f.read()
     assert content == "print('hello')\n"
 
@@ -1584,7 +1982,7 @@ def test_fileblock(args: list[str], runner: CliRunner):
     assert result.exit_code == 0
 
     # read the file
-    with open("hello.py") as f:
+    with open("hello.py", encoding="utf-8") as f:
         content = f.read()
     assert content == "print('hello')\nprint('world')\n"
 
@@ -1606,7 +2004,7 @@ def test_fileblock(args: list[str], runner: CliRunner):
     assert result.exit_code == 0
 
     # read the file
-    with open("hello/hello.py") as f:
+    with open("hello/hello.py", encoding="utf-8") as f:
         content = f.read()
     assert content == 'print("hello world")\n'
 
@@ -1628,7 +2026,7 @@ def test_shell_file(args: list[str], runner: CliRunner):
     # make sure we don't accidentally expand the filename and include it in the shell command
     # create new file with contents
     tmp_path = tempfile.mktemp()
-    with open(tmp_path, "w") as f:
+    with open(tmp_path, "w", encoding="utf-8") as f:
         f.write("yes")
     args.append(f"/shell cat {tmp_path}")
     result = runner.invoke(cli.main, args)
@@ -1797,6 +2195,92 @@ def test_cli_lone_separator_prepends_to_piped_stdin(
     content = received_prompts[0].content
     assert content.startswith("-\n\n")
     assert "hello" in content
+
+
+@pytest.mark.parametrize("name", ["Screenshot 2026-12-25 at 10.11.12.png", "my dir"])
+def test_attached_name_with_spaces_stays_whole(tmp_path, monkeypatch, name) -> None:
+    """The shell passes such a name as one argument; it must still be attached."""
+    from gptme.util.context import _find_potential_paths
+
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / name
+    path.mkdir() if name == "my dir" else path.write_bytes(b"x")
+
+    for arg in (f"@{name}", f"@{path}"):
+        [prompt] = cli._group_prompt_args(("what is this?", arg))
+        assert _find_potential_paths(prompt, auto_include=False) == [arg[1:]]
+
+
+@pytest.mark.parametrize(
+    "arg",
+    ["@notes.txt", "@bob look at this", "`@my notes.txt`", "my notes.txt", "@~x y"],
+)
+def test_other_arguments_are_not_quoted(tmp_path, monkeypatch, arg) -> None:
+    monkeypatch.chdir(tmp_path)
+    for name in ("notes.txt", "my notes.txt"):
+        (tmp_path / name).write_text("x")
+
+    assert cli._group_prompt_args((arg,)) == [arg]
+
+
+def test_attached_name_with_spaces_is_looked_up_in_the_workspace(
+    tmp_path, monkeypatch, runner: CliRunner
+) -> None:
+    """With -w, the name is relative to the workspace, not to where gptme started."""
+    workspace = tmp_path / "proj"
+    workspace.mkdir()
+    (workspace / "my notes.txt").write_text("x")
+    Path("only here.txt").write_text(
+        "x", encoding="utf-8"
+    )  # the runner starts in its own directory
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    prompts: list[str] = []
+
+    def fake_chat(prompt_msgs, *args, **kwargs):
+        prompts.extend(msg.content for msg in prompt_msgs)
+
+    monkeypatch.setattr("gptme.prompts.get_prompt", lambda **kwargs: [])
+    monkeypatch.setattr(importlib.import_module("gptme.chat"), "chat", fake_chat)
+    monkeypatch.setattr("gptme.telemetry.init_telemetry", lambda **kwargs: None)
+    args = ["--non-interactive", "-w", str(workspace), "hi"]
+    result = runner.invoke(cli.main, [*args, "@my notes.txt", "@only here.txt"])
+
+    assert result.exit_code == 0, result.output
+    assert prompts == ["hi\n\n`@my notes.txt`\n\n@only here.txt"]
+
+
+def test_attached_name_with_spaces_uses_the_saved_workspace_on_resume(
+    tmp_path, monkeypatch, runner: CliRunner
+) -> None:
+    """Continuing a named conversation from another folder looks in its workspace.
+
+    The runner starts in its own directory, which is not the workspace.
+    """
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "my notes.txt").write_text("x")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.delenv("GPTME_LOGS_HOME", raising=False)
+    prompts: list[str] = []
+
+    def fake_chat(prompt_msgs, *args, **kwargs):
+        prompts.extend(msg.content for msg in prompt_msgs)
+
+    monkeypatch.setattr("gptme.prompts.get_prompt", lambda **kwargs: [])
+    monkeypatch.setattr(importlib.import_module("gptme.chat"), "chat", fake_chat)
+    monkeypatch.setattr("gptme.telemetry.init_telemetry", lambda **kwargs: None)
+    args = ["--non-interactive", "--name", "reop"]
+    first = runner.invoke(cli.main, [*args, "-w", str(workspace), "hi"])
+    assert first.exit_code == 0, first.output
+    prompts.clear()
+    result = runner.invoke(cli.main, [*args, "@my notes.txt"])
+
+    assert result.exit_code == 0, result.output
+    assert prompts == ["`@my notes.txt`"]
 
 
 def test_group_prompt_args_joins_non_separator_arguments() -> None:
@@ -2111,7 +2595,8 @@ def test_tools_glob_matching_no_tool_fails_cli_validation(
         pytest.param(
             ["--tools", "+hashline_edit,read"],
             None,
-            ["hashline_edit", "read"],
+            # `read` is a default tool, so the additive entry is already present.
+            ["hashline_edit"],
             id="additive",
         ),
         pytest.param(
@@ -2797,3 +3282,32 @@ def test_stop_on_answer_auto_noninteractive(
     )
     assert result.exit_code == 0, result.output
     assert seen == [explicit]
+
+
+LONG_COMPONENTS = [
+    pytest.param("a" * 256, id="ascii-256"),
+    pytest.param("é" * 128, id="utf8-256-bytes"),
+]
+
+
+@pytest.mark.parametrize("component", LONG_COMPONENTS)
+def test_workspace_over_long_component_is_usage_error(tmp_path: Path, component: str):
+    """A >255-byte path component must fail like any missing directory (exit 2,
+    no OSError traceback from Path.exists)."""
+    result = CliRunner().invoke(
+        cli.main, ["-n", "-w", str(tmp_path / component), "hi"], catch_exceptions=True
+    )
+    assert result.exit_code == 2, result.output
+    assert not isinstance(result.exception, OSError)
+    assert "does not exist" in result.output
+
+
+@pytest.mark.parametrize("component", LONG_COMPONENTS)
+def test_capabilities_workspace_missing_or_over_long_is_usage_error(
+    tmp_path: Path, component: str
+):
+    for ws in (tmp_path / component, tmp_path / "missing"):
+        result = CliRunner().invoke(capabilities, ["--workspace", str(ws)])
+        assert result.exit_code == 2, result.output
+        assert not isinstance(result.exception, OSError)
+        assert "does not exist" in result.output

@@ -13,7 +13,8 @@ from pathlib import Path
 import tomlkit
 
 from ..config.user import _read_config_text
-from ..util.git_cmd import GIT_CMD
+from ..util import resolve_path
+from ..util.git_cmd import GIT_CMD, git_inspect_cmd, git_inspect_env
 
 try:
     import yaml
@@ -289,12 +290,13 @@ def check_submodules(workspace: Path, report: DoctorReport, fix: bool = False) -
 
     try:
         result = subprocess.run(
-            [GIT_CMD, "submodule", "status"],
+            [*git_inspect_cmd(), "submodule", "status"],
             cwd=workspace,
             capture_output=True,
             text=True,
             timeout=10,
             check=False,
+            env=git_inspect_env(),
         )
         if result.returncode != 0:
             report.warn("Submodules", "could not check status")
@@ -374,7 +376,7 @@ def check_lessons(workspace: Path, report: DoctorReport) -> None:
         lesson_dirs.insert(0, default_lessons)
 
     if not lesson_dirs:
-        report.warn("Lessons", "no lesson directories found")
+        report.warn("Lessons", f"no lesson directories found in {workspace}")
         return
 
     # Scan all lesson files (track seen files to avoid double-counting overlapping dirs)
@@ -390,7 +392,18 @@ def check_lessons(workspace: Path, report: DoctorReport) -> None:
             # Skip READMEs and already-counted files (overlapping dirs)
             if md_file.name.lower() == "readme.md":
                 continue
-            resolved = md_file.resolve()
+            try:
+                resolved = resolve_path(md_file)
+            except OSError:  # e.g. a looping symlink
+                # Key on the resolved parent so overlapping (even aliased) dirs
+                # count it once
+                key = resolve_path(md_file.parent) / md_file.name
+                if key in seen_files:
+                    continue
+                seen_files.add(key)
+                total += 1
+                parse_errors.append(md_file.name)
+                continue
             if resolved in seen_files:
                 continue
             seen_files.add(resolved)
@@ -418,7 +431,7 @@ def check_lessons(workspace: Path, report: DoctorReport) -> None:
             if HAS_YAML:
                 try:
                     fm = yaml.safe_load(parts[1])
-                except yaml.YAMLError:
+                except (yaml.YAMLError, ValueError):
                     parse_errors.append(md_file.name)
                     continue
 
@@ -506,6 +519,29 @@ def check_autonomous_run(workspace: Path, report: DoctorReport) -> None:
     report.warn("Run script", "no autonomous run script found")
 
 
+def check_config_approval(workspace: Path, report: DoctorReport) -> None:
+    """Warn when unattended runs would skip the workspace's own gptme.toml."""
+    from ..config.project import get_project_config
+    from ..config.trust import is_project_trusted, trust_source
+
+    try:
+        project = get_project_config(workspace)
+    except Exception as e:
+        report.warn("Config approval", f"could not read gptme.toml: {e}")
+        return
+    if project is None:
+        return
+    if is_project_trusted(trust_source(project), workspace, stored_only=True):
+        report.passed("Config approval", "gptme.toml approved for unattended runs")
+    else:
+        report.warn(
+            "Config approval",
+            "gptme.toml not fully approved: scheduled runs skip the parts you "
+            "haven't approved (context_cmd, MCP, plugins, env). Run `gptme` here "
+            "once to approve it",
+        )
+
+
 def run_doctor(workspace: Path, fix: bool = False) -> DoctorReport:
     """Run all health checks on the workspace.
 
@@ -527,6 +563,7 @@ def run_doctor(workspace: Path, fix: bool = False) -> DoctorReport:
     check_submodules(workspace, report, fix=fix)
     check_lessons(workspace, report)
     check_context_script(workspace, report)
+    check_config_approval(workspace, report)
     check_autonomous_run(workspace, report)
 
     return report

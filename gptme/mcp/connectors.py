@@ -190,9 +190,7 @@ def plan_from_registry(
         return _plan_package(info, name)
     if info.url:
         return _plan_remote(info, name, ask)
-    raise ConnectorError(
-        f"{info.name} offers no npm/pypi package or HTTP remote that gptme can run"
-    )
+    raise ConnectorError(f"Cannot add {info.name}: {info.why_not_runnable()}")
 
 
 def _spec_required(spec: dict[str, Any], definitions: dict[str, Any]) -> bool:
@@ -279,7 +277,12 @@ def _input_for(kind: str, spec: dict[str, Any], plan: ConnectorPlan) -> None:
 
 def _plan_package(info: MCPServerInfo, name: str) -> ConnectorPlan:
     package = select_package(info.raw.get("packages") or [{}])
-    transport = package.get("transport", {}).get("type", "stdio")
+    transport_info = package.get("transport")
+    transport = (
+        transport_info.get("type", "stdio")
+        if isinstance(transport_info, dict)
+        else "stdio"
+    )
     if transport != "stdio":
         raise ConnectorError(
             f"{info.name}: package transport {transport!r} unsupported"

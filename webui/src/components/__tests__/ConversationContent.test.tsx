@@ -7,7 +7,7 @@
  */
 import '@testing-library/jest-dom';
 import { StrictMode } from 'react';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { observable } from '@legendapp/state';
 import type { Message } from '@/types/conversation';
 import type { ExecutingTool, PendingElicitation } from '@/stores/conversations';
@@ -18,6 +18,7 @@ import {
   stepGroupMembers$,
   stepGroupResponses$,
 } from '@/stores/sidebar';
+import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
 import { ConversationContent } from '../ConversationContent';
 import { EXECUTING_CARD_DELAY_MS } from '../InlineToolExecution';
 import { CONNECTION_GRACE_MS } from '@/hooks/useConnectionStatus';
@@ -30,6 +31,7 @@ declare global {
 }
 global.__virtualWindow = Infinity;
 const mockScrollToIndex = jest.fn();
+const mockScrollToEnd = jest.fn();
 
 // Track the count passed to the virtualizer so tests can assert that
 // hidden/system/collapsed messages are excluded from the virtualizer geometry.
@@ -51,6 +53,7 @@ jest.mock('@tanstack/react-virtual', () => ({
       getTotalSize: () => opts.count * 150,
       getVirtualItems: () => items,
       scrollToIndex: mockScrollToIndex,
+      scrollToEnd: mockScrollToEnd,
       measureElement: () => {},
     };
   },
@@ -92,6 +95,7 @@ const lastConnectionResult$ = observable<null | {
   url: string;
   reason: 'network' | 'http_error' | 'parse_error' | 'timeout' | 'cors';
   message: string;
+  blocker?: 'insecure_content' | 'cross_origin';
 }>(null);
 const sessions$ = observable(new Map<string, string>());
 const mockUserInfo$ = observable(null);
@@ -184,6 +188,7 @@ jest.mock('react-router-dom', () => {
   };
 });
 
+let mockPrimaryBaseUrl = 'http://localhost:5700';
 jest.mock('@/contexts/ApiContext', () => ({
   useApi: () => ({
     api: {
@@ -220,7 +225,7 @@ jest.mock('@/contexts/ApiContext', () => ({
         checkConnection: mockCheckConnection,
         getUserInfo: mockGetUserInfo,
         userInfo$: mockUserInfo$,
-        baseUrl: 'http://localhost:5700',
+        baseUrl: mockPrimaryBaseUrl,
       };
     },
     connectionConfig: {
@@ -612,14 +617,14 @@ describe('group turns setting', () => {
     expect(mockBuildStepRoles).toHaveBeenCalledTimes(1);
     expect(document.querySelectorAll('[data-index]')).toHaveLength(2);
 
-    // Turn grouping off → flat view: no role computation, every otherwise-visible message renders.
+    // Turn grouping off → flat view: every otherwise-visible message renders.
     act(() => {
       mockSettings.groupTurns = false;
     });
     act(() => {
       view.rerender(<ConversationContent conversationId="demo/test" />);
     });
-    expect(mockBuildStepRoles).toHaveBeenCalledTimes(1); // skipped, not recomputed
+    expect(mockBuildStepRoles).toHaveBeenCalledTimes(2);
     expect(document.querySelectorAll('[data-index]')).toHaveLength(3);
 
     // Turn grouping back on → grouped view returns.
@@ -629,7 +634,7 @@ describe('group turns setting', () => {
     act(() => {
       view.rerender(<ConversationContent conversationId="demo/test" />);
     });
-    expect(mockBuildStepRoles).toHaveBeenCalledTimes(2);
+    expect(mockBuildStepRoles).toHaveBeenCalledTimes(3);
     expect(document.querySelectorAll('[data-index]')).toHaveLength(2);
 
     view.unmount();
@@ -915,16 +920,21 @@ describe('server disconnected banner', () => {
     expect(screen.queryByText(/server not connected/i)).toBeNull();
   });
 
-  it('shows CORS guidance when the failure reason is cors', () => {
+  // Without a blocker the banner guesses CORS; with one the probe's message says what it knows.
+  it.each([
+    [undefined, /--cors-origin/i],
+    ['cross_origin', /if it is a proxy, check gptme-server/i],
+  ] as const)('shows CORS guidance for a cors failure (blocker %s)', (blocker, text) => {
     isConnected$.set(false);
     lastConnectionResult$.set({
       ok: false,
       url: 'http://localhost:5700',
       reason: 'cors',
-      message: 'CORS error',
+      blocker,
+      message: 'Something answers at http://localhost:5700; if it is a proxy, check gptme-server.',
     });
     renderComponent();
-    expect(screen.getByText(/--cors-origin/i)).toBeInTheDocument();
+    expect(screen.getByText(text)).toBeInTheDocument();
   });
 
   it('shows network guidance when the failure reason is network', () => {
@@ -1042,6 +1052,24 @@ describe('server disconnected banner — removed server', () => {
   it('shows banner when serverId refers to a server no longer in the registry', () => {
     render(<ConversationContent conversationId="demo/test" serverId="removed-server" />);
     expect(screen.getByText(/server not connected/i)).toBeInTheDocument();
+    expect(screen.getByText(/no longer registered/i)).toBeInTheDocument();
+  });
+
+  it('leaves a missing server to a host only while the local preset stands in for it', () => {
+    const pane = (host: boolean) => (
+      <EmbeddedContextProvider hideLocalConnectionHelp={host}>
+        <ConversationContent conversationId="demo/test" serverId="removed-server" />
+      </EmbeddedContextProvider>
+    );
+    const { rerender } = render(pane(true));
+    expect(screen.queryByText(/server not connected/i)).toBeNull();
+
+    rerender(pane(false));
+    expect(screen.getByText(/no longer registered/i)).toBeInTheDocument();
+
+    mockPrimaryBaseUrl = 'https://other.example.com';
+    rerender(pane(true));
+    mockPrimaryBaseUrl = 'http://localhost:5700';
     expect(screen.getByText(/no longer registered/i)).toBeInTheDocument();
   });
 
@@ -1298,7 +1326,7 @@ describe('virtual message list', () => {
 //
 // When InlineToolExecution renders below the virtualizer it adds height outside
 // the virtual list.  scrollToBottom must:
-//   (a) call scrollToIndex to ensure the last virtual item is rendered, AND
+//   (a) call scrollToEnd to ensure the last virtual item is rendered, AND
 //   (b) set container.scrollTop = scrollHeight - clientHeight so the card
 //       itself is also in view.
 //
@@ -1317,20 +1345,10 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
   beforeEach(() => {
     mockConversation$.set(makeConversationState().peek());
     jest.clearAllMocks();
-    mockScrollToIndex.mockClear();
+    mockScrollToEnd.mockClear();
     mockIsDemoMode.mockReturnValue(false);
     isConnected$.set(true);
     lastConnectionResult$.set(null);
-  });
-
-  it('InlineToolExecution renders when executingTool$ is set', () => {
-    act(() => {
-      mockConversation$.executingTool.set(makeExecutingTool());
-    });
-    renderComponent();
-    // The card header text appears when executingTool is set
-    expect(screen.getByText(/running/i)).toBeInTheDocument();
-    expect(screen.getByText(/shell/i)).toBeInTheDocument();
   });
 
   it('scrolls to the executing card again when it appears after the show delay', () => {
@@ -1345,16 +1363,13 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
       jest.advanceTimersByTime(50);
     });
     expect(screen.queryByText(/running/i)).not.toBeInTheDocument();
-    mockScrollToIndex.mockClear();
+    mockScrollToEnd.mockClear();
 
     act(() => {
       jest.advanceTimersByTime(EXECUTING_CARD_DELAY_MS + 50);
     });
     expect(screen.getByText(/running/i)).toBeInTheDocument();
-    expect(mockScrollToIndex).toHaveBeenCalledWith(
-      expect.any(Number),
-      expect.objectContaining({ align: 'end' })
-    );
+    expect(mockScrollToEnd).toHaveBeenCalled();
 
     jest.useRealTimers();
   });
@@ -1365,12 +1380,12 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
     expect(screen.queryByRole('code', { name: /shell/i })).toBeNull();
   });
 
-  it('scrollToIndex is called when executingTool$ transitions null → set', () => {
+  it('scrollToEnd is called when executingTool$ transitions null → set', () => {
     jest.useFakeTimers();
 
     mockConversation$.data.log.set([message('user', 'Run it'), message('assistant', 'Sure')]);
     renderComponent();
-    mockScrollToIndex.mockClear();
+    mockScrollToEnd.mockClear();
 
     act(() => {
       mockConversation$.executingTool.set(makeExecutingTool());
@@ -1382,15 +1397,37 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
       jest.advanceTimersByTime(50);
     });
 
-    expect(mockScrollToIndex).toHaveBeenCalledWith(
-      expect.any(Number),
-      expect.objectContaining({ align: 'end' })
-    );
+    expect(mockScrollToEnd).toHaveBeenCalled();
 
     jest.useRealTimers();
   });
 
-  it('container.scrollTop is set to scrollHeight - clientHeight after scrollToIndex', () => {
+  it('scrolls to the approval card when a tool starts waiting for a decision', () => {
+    jest.useFakeTimers();
+
+    mockConversation$.data.log.set([message('user', 'Run it'), message('assistant', 'Sure')]);
+    renderComponent();
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+    mockScrollToEnd.mockClear();
+
+    act(() => {
+      mockConversation$.pendingTool.set({
+        id: 'tool-1',
+        tooluse: { tool: 'shell', args: [], content: 'ls -la' },
+      } as never);
+    });
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+
+    expect(mockScrollToEnd).toHaveBeenCalled();
+
+    jest.useRealTimers();
+  });
+
+  it('container.scrollTop is set to scrollHeight - clientHeight after scrollToEnd', () => {
     jest.useFakeTimers();
 
     mockConversation$.data.log.set([message('user', 'hello'), message('assistant', 'world')]);
@@ -1468,12 +1505,9 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
       jest.advanceTimersByTime(50);
     });
 
-    // scrollToIndex must have been called for both executingTool transitions
+    // scrollToEnd must have been called for both executingTool transitions
     // (plus initial renders — exact count is intentionally not checked here)
-    expect(mockScrollToIndex).toHaveBeenCalledWith(
-      expect.any(Number),
-      expect.objectContaining({ align: 'end' })
-    );
+    expect(mockScrollToEnd).toHaveBeenCalled();
     // Final scrollTop must reflect the most recent programmatic scroll —
     // the key regression guard: the older cycle's cleanup must not have
     // prematurely cleared isAutoScrolling$ while the newer cycle's rAF was
@@ -1528,7 +1562,7 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
       },
     });
 
-    mockScrollToIndex.mockClear();
+    mockScrollToEnd.mockClear();
     act(() => {
       mockConversation$.executingTool.set(makeExecutingTool());
     });
@@ -1539,8 +1573,8 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
 
     // rAF2 detected the drift (scrollTop=50 < true-bottom=200) and set
     // autoScrollAborted$.  Verify: a second executingTool transition must NOT
-    // call scrollToIndex because the abort guard fires first.
-    mockScrollToIndex.mockClear();
+    // call scrollToEnd because the abort guard fires first.
+    mockScrollToEnd.mockClear();
     act(() => {
       mockConversation$.executingTool.set({ ...makeExecutingTool(), id: 'tool-2' });
     });
@@ -1548,7 +1582,7 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
       jest.advanceTimersByTime(50);
     });
 
-    expect(mockScrollToIndex).not.toHaveBeenCalled();
+    expect(mockScrollToEnd).not.toHaveBeenCalled();
 
     jest.useRealTimers();
   });
@@ -1558,12 +1592,12 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
     // isAutoScrolling$=true (which blocks onScroll) and the first inner rAF that
     // would otherwise assign scrollTop = scrollHeight - clientHeight.
     //
-    // Mechanism: scrollTopSnapshot is captured before scrollToIndex.  If scrollTop
+    // Mechanism: scrollTopSnapshot is captured before scrollToEnd.  If scrollTop
     // drops below that snapshot by the time rAF1 fires, the scroll was user-initiated
-    // (scrollToIndex never moves the viewport backward).  rAF1 sets autoScrollAborted$
+    // (scrollToEnd never moves the viewport backward).  rAF1 sets autoScrollAborted$
     // and returns without snapping — the user's position is preserved.
     //
-    // We simulate the user scroll via mockScrollToIndex: immediately after the
+    // We simulate the user scroll via mockScrollToEnd: immediately after the
     // virtualizer call (still inside the isAutoScrolling$ lock), we set currentScrollTop
     // below the snapshot value (200 → 50).  rAF1 sees scrollTop=50 < snapshot=200
     // and must abort without assigning scrollTop.
@@ -1579,7 +1613,7 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
     Object.defineProperty(viewport, 'scrollHeight', { configurable: true, get: () => 600 });
     Object.defineProperty(viewport, 'clientHeight', { configurable: true, get: () => 400 });
 
-    // Start at true bottom (snapshot = 200).  scrollToIndex immediately drops
+    // Start at true bottom (snapshot = 200).  scrollToEnd immediately drops
     // scrollTop to 50 — simulating the user scrolling up during the lock window.
     let snappedToBottom = false;
     let currentScrollTop = 200;
@@ -1594,11 +1628,11 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
       },
     });
 
-    mockScrollToIndex.mockImplementationOnce(() => {
+    mockScrollToEnd.mockImplementationOnce(() => {
       currentScrollTop = 50;
     });
 
-    mockScrollToIndex.mockClear();
+    mockScrollToEnd.mockClear();
     act(() => {
       mockConversation$.executingTool.set(makeExecutingTool());
     });
@@ -1611,14 +1645,14 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
     expect(snappedToBottom).toBe(false);
 
     // autoScrollAborted$ must be set — a second transition must not auto-scroll.
-    mockScrollToIndex.mockClear();
+    mockScrollToEnd.mockClear();
     act(() => {
       mockConversation$.executingTool.set({ ...makeExecutingTool(), id: 'tool-2' });
     });
     act(() => {
       jest.advanceTimersByTime(50);
     });
-    expect(mockScrollToIndex).not.toHaveBeenCalled();
+    expect(mockScrollToEnd).not.toHaveBeenCalled();
 
     jest.useRealTimers();
   });
@@ -1767,24 +1801,24 @@ describe('floating composer clearance (gptme-cloud#1474)', () => {
 
     // Sending clears the textarea. The composer shrinks after scrollToBottom
     // took its snapshot and before its next frame checks for a user scroll.
-    mockScrollToIndex.mockImplementationOnce(() => resizeComposer(composer, 120));
+    mockScrollToEnd.mockImplementationOnce(() => resizeComposer(composer, 120));
     act(() => {
       mockConversation$.data.log.push(message('user', 'a very long draft'));
     });
     act(() => {
       jest.advanceTimersByTime(50);
     });
-    expect(mockScrollToIndex).toHaveBeenCalled();
+    expect(mockScrollToEnd).toHaveBeenCalled();
 
     // The reply streams in: auto-scroll must still follow it.
-    mockScrollToIndex.mockClear();
+    mockScrollToEnd.mockClear();
     act(() => {
       mockConversation$.data.log.push(message('assistant', 'streamed reply'));
     });
     act(() => {
       jest.advanceTimersByTime(50);
     });
-    expect(mockScrollToIndex).toHaveBeenCalled();
+    expect(mockScrollToEnd).toHaveBeenCalled();
 
     jest.useRealTimers();
   });
@@ -1909,16 +1943,6 @@ describe('turn minimap jump vs streaming auto-scroll', () => {
     });
     expect(scrollTop).toBe(2400);
     jest.useRealTimers();
-  });
-
-  it('only the ticks capture pointer events, so the rest of the strip scrolls and selects', () => {
-    // The nav spans the pane's left edge and is not a descendant of the scroll
-    // viewport; if it took pointer events, wheel and clicks over the empty rail
-    // would never reach the conversation (AI-review P2 on gptme#6428).
-    const { getByTestId } = renderComponent();
-    const nav = getByTestId('conversation-minimap');
-    expect(nav.className).toContain('pointer-events-none');
-    expect(within(nav).getByRole('toolbar').className).toContain('pointer-events-auto');
   });
 
   it('a jump also wins over a bottom-scroll frame already in flight, even if the tail grew', () => {

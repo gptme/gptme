@@ -1,4 +1,4 @@
-import { type FC, useState } from 'react';
+import { type FC, useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -20,7 +20,7 @@ import {
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { GitBranch, Folder, Settings } from 'lucide-react';
+import { Folder, Settings } from 'lucide-react';
 import { WorkspaceSelector } from '@/components/WorkspaceSelector';
 import { useWorkspaces } from '@/hooks/useWorkspaces';
 import type { CreateTaskRequest, TargetType } from '@/types/task';
@@ -28,7 +28,8 @@ import type { CreateTaskRequest, TargetType } from '@/types/task';
 interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onTaskCreated: (task: CreateTaskRequest) => void;
+  /** Rejects when the task could not be created; the dialog then shows why and keeps the input. */
+  onTaskCreated: (task: CreateTaskRequest) => Promise<void>;
 }
 
 const TaskCreationDialog: FC<Props> = ({ open, onOpenChange, onTaskCreated }) => {
@@ -38,28 +39,37 @@ const TaskCreationDialog: FC<Props> = ({ open, onOpenChange, onTaskCreated }) =>
     target_repo: '',
     workspace: '',
   });
-  const [useWorktree, setUseWorktree] = useState(true);
-  const [createBranch, setCreateBranch] = useState(true);
   const [useExistingWorkspace, setUseExistingWorkspace] = useState(true);
   const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // The dialog stays mounted while closed, so the last failure would greet the next task
+  useEffect(() => {
+    if (open) setError(null);
+  }, [open]);
 
   // Get available workspaces
   const { workspaces, addCustomWorkspace } = useWorkspaces();
+
+  // The picker's "." means that no folder was chosen
+  const workspace = formData.workspace === '.' ? '' : (formData.workspace ?? '').trim();
+  const worksIn =
+    workspace ||
+    (formData.target_repo ? `New clone of ${formData.target_repo}` : 'New folder for this task');
 
   const handleSubmit = async () => {
     if (!formData.content.trim()) return;
 
     setIsLoading(true);
+    setError(null);
     try {
-      // Simulate API call
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-
       const taskData: CreateTaskRequest = {
         ...formData,
         content: formData.content.trim(),
+        workspace,
       };
 
-      onTaskCreated(taskData);
+      await onTaskCreated(taskData);
 
       // Reset form
       setFormData({
@@ -68,11 +78,10 @@ const TaskCreationDialog: FC<Props> = ({ open, onOpenChange, onTaskCreated }) =>
         target_repo: '',
         workspace: '',
       });
-      setUseWorktree(true);
-      setCreateBranch(true);
       setUseExistingWorkspace(true);
     } catch (error) {
       console.error('Error creating task:', error);
+      setError(error instanceof Error ? error.message : String(error));
     } finally {
       setIsLoading(false);
     }
@@ -88,7 +97,7 @@ const TaskCreationDialog: FC<Props> = ({ open, onOpenChange, onTaskCreated }) =>
         <DialogHeader>
           <DialogTitle>Create New Task</DialogTitle>
           <DialogDescription>
-            Set up a new development task with isolated workspace and git integration.
+            Describe the task and choose the folder it works in.
           </DialogDescription>
         </DialogHeader>
 
@@ -136,7 +145,8 @@ const TaskCreationDialog: FC<Props> = ({ open, onOpenChange, onTaskCreated }) =>
                 onChange={(e) => handleInputChange('target_repo', e.target.value)}
               />
               <p className="text-xs text-muted-foreground">
-                GitHub repository where the PR will be created
+                GitHub repository where the PR will be created. It is cloned for the task unless you
+                choose a workspace below.
               </p>
             </div>
           )}
@@ -148,7 +158,7 @@ const TaskCreationDialog: FC<Props> = ({ open, onOpenChange, onTaskCreated }) =>
                 <Settings className="h-4 w-4" />
                 Workspace Settings
               </CardTitle>
-              <CardDescription>Configure isolated development environment</CardDescription>
+              <CardDescription>The folder on the server that the task works in</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
               {/* Workspace Selection Mode Toggle */}
@@ -177,6 +187,7 @@ const TaskCreationDialog: FC<Props> = ({ open, onOpenChange, onTaskCreated }) =>
                   onWorkspaceChange={(workspace) => handleInputChange('workspace', workspace)}
                   workspaces={workspaces}
                   placeholder="Choose a workspace"
+                  defaultWorkspaceLabel="New folder for this task"
                   showConversationCount={true}
                   allowCustomPath={true}
                   onAddWorkspace={(path: string) => {
@@ -192,40 +203,6 @@ const TaskCreationDialog: FC<Props> = ({ open, onOpenChange, onTaskCreated }) =>
                     placeholder="Enter custom workspace path or leave empty for auto-generated"
                     value={formData.workspace}
                     onChange={(e) => handleInputChange('workspace', e.target.value)}
-                  />
-                </div>
-              )}
-
-              {/* Git Worktree Option */}
-              <div className="flex items-center justify-between">
-                <div className="space-y-0.5">
-                  <div className="flex items-center gap-2">
-                    <GitBranch className="h-4 w-4" />
-                    <Label htmlFor="use-worktree">Use Git Worktree</Label>
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    Create isolated git worktree for this task
-                  </p>
-                </div>
-                <Switch id="use-worktree" checked={useWorktree} onCheckedChange={setUseWorktree} />
-              </div>
-
-              {/* Branch Creation Option */}
-              {useWorktree && (
-                <div className="flex items-center justify-between">
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-2">
-                      <Folder className="h-4 w-4" />
-                      <Label htmlFor="create-branch">Create New Branch</Label>
-                    </div>
-                    <p className="text-xs text-muted-foreground">
-                      Create a new branch for this task (task/&lt;task-id&gt;)
-                    </p>
-                  </div>
-                  <Switch
-                    id="create-branch"
-                    checked={createBranch}
-                    onCheckedChange={setCreateBranch}
                   />
                 </div>
               )}
@@ -249,20 +226,20 @@ const TaskCreationDialog: FC<Props> = ({ open, onOpenChange, onTaskCreated }) =>
                     <span>{formData.target_repo}</span>
                   </div>
                 )}
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Git Worktree:</span>
-                  <span>{useWorktree ? 'Yes' : 'No'}</span>
+                <div className="flex justify-between gap-4">
+                  <span className="text-muted-foreground">Works in:</span>
+                  <span className="break-all text-right">{worksIn}</span>
                 </div>
-                {useWorktree && (
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">New Branch:</span>
-                    <span>{createBranch ? 'Yes' : 'No'}</span>
-                  </div>
-                )}
               </div>
             </CardContent>
           </Card>
         </div>
+
+        {error && (
+          <p role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+        )}
 
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>

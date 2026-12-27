@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
@@ -376,6 +377,39 @@ def test_diff_checkpoint_shows_changes(clean_repo):
     assert "new.txt" in out
 
 
+@pytest.fixture
+def cp1252_locale(monkeypatch):
+    """Decode text pipes as cp1252 unless the caller names an encoding.
+
+    This is what ``text=True`` alone does on many Windows installs.
+    """
+    real_run = subprocess.run
+
+    def run(*args, **kwargs):
+        if kwargs.get("text"):
+            kwargs.setdefault("encoding", "cp1252")
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr("gptme.checkpoint.subprocess.run", run)
+
+
+def test_diff_checkpoint_is_read_as_utf8(clean_repo, cp1252_locale):
+    create_checkpoint(clean_repo)
+    # The right quote's UTF-8 form contains 0x9d, which cp1252 cannot decode.
+    (clean_repo / "README.md").write_text("café “quoted” 🐛\n", encoding="utf-8")
+
+    assert "+café “quoted” 🐛" in diff_checkpoint(clean_repo, "1")
+
+
+def test_checkpoint_in_a_folder_with_a_non_ascii_name(clean_repo, cp1252_locale):
+    repo = clean_repo.rename(clean_repo.with_name("josé-project"))
+
+    assert classify(repo).repo_root == repo.resolve()
+    record, _ = create_checkpoint(repo)
+    assert record is not None
+    assert record.workspace == str(repo.resolve())
+
+
 # --- CLI ---
 
 
@@ -468,6 +502,14 @@ def test_cli_list_empty_repo(clean_repo):
 # --- Unknown inspection must never authorize a mutation ---
 
 
+def _without_flags(command: list[str]) -> list[str]:
+    """The git subcommand and its arguments, without the inspection flags."""
+    args = command[1:]
+    while args[0] == "-c":
+        args = args[2:]
+    return args
+
+
 @pytest.mark.parametrize("query", ["root", "head", "status", "worktree", "submodule"])
 @pytest.mark.parametrize(
     "failure", ["nonzero", "missing", "permission", "timeout", "decode"]
@@ -491,7 +533,7 @@ def test_failed_inspection_refuses_operations(
     mutations = []
 
     def fail_query(command, *args, **kwargs):
-        git_args = command[1:]
+        git_args = _without_flags(command)
         kind = git_args[0]
         if kind == "rev-parse":
             kind = "root" if "--show-toplevel" in git_args else "head"
@@ -555,7 +597,7 @@ def test_invalid_inspection_output_refuses_operations(
     mutations = []
 
     def invalid_query(command, *args, **kwargs):
-        git_args = command[1:]
+        git_args = _without_flags(command)
         kind = git_args[0]
         if kind == "rev-parse":
             kind = "root" if "--show-toplevel" in git_args else "head"
@@ -606,9 +648,9 @@ def test_unborn_repository_refuses_checkpoint(tmp_path):
 
 @pytest.mark.parametrize("command", ["create", "restore", "list", "diff"])
 def test_cli_inspection_failure_has_diagnostic(clean_repo, monkeypatch, command):
-    from gptme import checkpoint
+    from gptme.util import git_cmd
 
-    monkeypatch.setattr(checkpoint, "GIT_CMD", str(clean_repo / "missing-git"))
+    monkeypatch.setattr(git_cmd, "GIT_CMD", str(clean_repo / "missing-git"))
     args = [command]
     if command in {"restore", "diff"}:
         args.append("1")
@@ -697,3 +739,16 @@ def test_repository_root_preserves_trailing_space(clean_repo):
     assert decision.repo_root == renamed
     record, _ = create_checkpoint(renamed)
     assert record is not None
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="needs a file name that is not valid UTF-8"
+)
+def test_folder_name_that_is_not_utf8_is_refused(clean_repo):
+    raw = os.fsencode(clean_repo.with_name("caf")) + b"\xe9"
+    os.rename(clean_repo, raw)
+    repo = os.fsdecode(raw)
+
+    assert classify(repo).kind == "inspection_failed"
+    with pytest.raises(CheckpointError, match="git inspection failed"):
+        create_checkpoint(repo)

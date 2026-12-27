@@ -67,3 +67,21 @@ def test_pdf_to_images_tool_selection():
     assert isinstance(pdftoppm, bool)
     assert isinstance(imagemagick, bool)
     assert isinstance(vips, bool)
+
+
+def test_imagemagick_pages_sorted_numerically(tmp_path):
+    """Unpadded ImageMagick names must come back in page order (#6159)."""
+    from unittest.mock import patch
+
+    from gptme.tools.browser import _convert_with_imagemagick
+
+    prefix = tmp_path / "page"
+
+    def fake_convert(cmd, **kwargs):
+        for i in range(12):
+            (tmp_path / f"page-{i}.png").write_bytes(b"")
+
+    with patch("gptme.tools.browser.subprocess.run", side_effect=fake_convert):
+        images = _convert_with_imagemagick(tmp_path / "a.pdf", prefix, None, 150)
+
+    assert [p.name for p in images] == [f"page-{i}.png" for i in range(12)]

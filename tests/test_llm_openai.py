@@ -1,5 +1,8 @@
 import logging
+import threading
+import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import MagicMock, Mock, patch
@@ -24,9 +27,12 @@ from gptme.llm.llm_openai import (
     _should_use_responses_api,
 )
 from gptme.llm.models import get_default_model, get_model, set_default_model
-from gptme.llm.openai_responses import _tool_spec_to_responses_tool
+from gptme.llm.openai_responses import (
+    ResponsesStreamError,
+    _tool_spec_to_responses_tool,
+)
 from gptme.message import Message
-from gptme.tools import ToolSpec, get_tool, init_tools
+from gptme.tools import ToolSpec, clear_tools, get_tool, init_tools
 from gptme.tools.base import MAX_TOOL_DESCRIPTION_LENGTH
 
 EXPECTED_SAVE_TOOL_DESCRIPTION = (
@@ -66,6 +72,156 @@ def _collect_stream_result(generator):
             chunks.append(next(generator))
         except StopIteration as exc:
             return "".join(chunks), exc.value
+
+
+def test_openai_request_timeout_respects_subagent_deadline(monkeypatch) -> None:
+    from gptme.llm.subagent_deadline import set_subagent_request_deadline
+
+    now = 1000.0
+    monkeypatch.setattr(llm_openai.time, "time", lambda: now)
+    client = SimpleNamespace(timeout=60.0)
+    set_subagent_request_deadline(now + 30.0)
+    try:
+        assert llm_openai._subagent_timeout_kwargs(client) == {"timeout": 30.0}
+        now += 20.0
+        assert llm_openai._subagent_timeout_kwargs(client) == {"timeout": 10.0}
+    finally:
+        set_subagent_request_deadline(None)
+
+
+def test_openai_request_timeout_keeps_shorter_client_timeout(monkeypatch) -> None:
+    from gptme.llm.subagent_deadline import set_subagent_request_deadline
+
+    now = 1000.0
+    monkeypatch.setattr(llm_openai.time, "time", lambda: now)
+    client = SimpleNamespace(timeout=5.0)
+    set_subagent_request_deadline(now + 30.0)
+    try:
+        assert llm_openai._subagent_timeout_kwargs(client) == {"timeout": 5.0}
+    finally:
+        set_subagent_request_deadline(None)
+
+
+def test_openai_request_timeout_caps_each_httpx_phase(monkeypatch) -> None:
+    from gptme.llm.subagent_deadline import set_subagent_request_deadline
+
+    now = 1000.0
+    monkeypatch.setattr(llm_openai.time, "time", lambda: now)
+    client = SimpleNamespace(
+        timeout=httpx2.Timeout(connect=2.0, read=15.0, write=5.0, pool=12.0)
+    )
+    set_subagent_request_deadline(now + 10.0)
+    try:
+        timeout = llm_openai._subagent_timeout_kwargs(client)["timeout"]
+    finally:
+        set_subagent_request_deadline(None)
+
+    assert isinstance(timeout, httpx2.Timeout)
+    assert timeout.connect == 2.0
+    assert timeout.read == 10.0
+    assert timeout.write == 5.0
+    assert timeout.pool == 10.0
+
+
+def test_subagent_timeout_caps_none_httpx_phases(monkeypatch) -> None:
+    from gptme.llm.subagent_deadline import (
+        set_subagent_request_deadline,
+        subagent_request_timeout,
+    )
+
+    now = 1000.0
+    monkeypatch.setattr(llm_openai.time, "time", lambda: now)
+    set_subagent_request_deadline(now + 10.0)
+    try:
+        timeout = subagent_request_timeout(
+            httpx2.Timeout(connect=2.0, read=None, write=5.0, pool=12.0)
+        )
+    finally:
+        set_subagent_request_deadline(None)
+
+    assert isinstance(timeout, httpx2.Timeout)
+    assert (timeout.connect, timeout.read, timeout.write, timeout.pool) == (
+        2.0,
+        10.0,
+        5.0,
+        10.0,
+    )
+
+
+def test_subagent_request_timeout_without_deadline() -> None:
+    from gptme.llm.subagent_deadline import (
+        set_subagent_request_deadline,
+        subagent_request_timeout,
+    )
+
+    set_subagent_request_deadline(None)
+    try:
+        assert subagent_request_timeout(60.0) is None
+    finally:
+        set_subagent_request_deadline(None)
+
+
+def test_stalled_openai_subagent_request_releases_worker(monkeypatch) -> None:
+    from gptme.llm.subagent_deadline import set_subagent_request_deadline
+
+    max_time = 0.2
+    request_started = threading.Event()
+    request_calls = 0
+
+    def stalled_response(**kwargs):
+        nonlocal request_calls
+        request_calls += 1
+        timeout = kwargs["timeout"]
+        assert 0 < timeout <= max_time
+        request_started.set()
+        threading.Event().wait(timeout)
+        raise httpx2.ReadTimeout("fake provider stalled")
+
+    mock_client = SimpleNamespace(
+        responses=SimpleNamespace(create=stalled_response),
+        timeout=60.0,
+    )
+    monkeypatch.setattr(llm_openai, "get_client", lambda _provider: mock_client)
+    monkeypatch.setattr(llm_openai, "_is_proxy", lambda _client: False)
+
+    def subagent_request():
+        set_subagent_request_deadline(time.time() + max_time)
+        try:
+            return llm_openai.chat(
+                [Message(role="user", content="Say hello.")],
+                "openai/gpt-5",
+                None,
+            )
+        finally:
+            set_subagent_request_deadline(None)
+
+    started = time.monotonic()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(subagent_request)
+        assert request_started.wait(timeout=1.0)
+        with pytest.raises(httpx2.ReadTimeout, match="fake provider stalled"):
+            future.result(timeout=1.0)
+
+    assert future.done()
+    assert request_calls == 1
+    assert time.monotonic() - started < 1.0
+
+
+def test_openai_request_timeout_rejects_expired_deadline(monkeypatch) -> None:
+    from gptme.llm.subagent_deadline import set_subagent_request_deadline
+
+    monkeypatch.setattr(llm_openai.time, "time", lambda: 1000.0)
+    client = SimpleNamespace(timeout=60.0)
+    set_subagent_request_deadline(999.0)
+    try:
+        with pytest.raises(TimeoutError, match="deadline expired"):
+            llm_openai._subagent_timeout_kwargs(client)
+    finally:
+        set_subagent_request_deadline(None)
+
+
+def test_openai_request_timeout_is_omitted_without_subagent_deadline() -> None:
+    assert llm_openai._subagent_timeout_kwargs(SimpleNamespace()) == {}
 
 
 @pytest.mark.parametrize("consume_all", [False, True], ids=["early-close", "eof"])
@@ -619,6 +775,45 @@ def test_message_conversion_tool_response_with_image():
         image_path.unlink(missing_ok=True)
 
 
+@pytest.mark.parametrize(
+    ("name", "size", "reason"),
+    [
+        ("scan.tiff", 4, "only local PNG, JPEG, GIF and WebP"),
+        ("scan.png", 20 * 1024 * 1024 + 1, "Image size exceeds 20MB"),
+    ],
+)
+def test_message_conversion_tool_response_says_why_a_file_is_not_shown(
+    tmp_path, name, size, reason
+):
+    """A vision model must learn why a picture did not arrive, and not that it lacks vision."""
+    init_tools(allowlist=["save"])
+    scan = tmp_path / name
+    with scan.open("wb") as f:
+        f.truncate(size)
+    call = '@ipython(call1): {"code": "view_image(\'scan\')"}'
+    messages = [
+        Message(role="user", content="Can you view this image?"),
+        Message(role="assistant", content=call),
+        Message("system", "Viewing image", call_id="call1", files=[scan]),
+    ]
+    tool_save = get_tool("save")
+    assert tool_save
+    model = get_model("openai/gpt-4o")
+    messages_dicts, _ = _prepare_messages_for_api(messages, model.full, [tool_save])
+    assert messages_dicts[-1]["role"] == "user"
+    content = str(messages_dicts[-1]["content"])
+    assert reason in content
+    assert name in content
+    assert "Model doesn't support" not in content
+
+    # The same file attached to a user message gets the same reason
+    attached = [Message(role="user", content="What is this?", files=[scan])]
+    messages_dicts, _ = _prepare_messages_for_api(attached, model.full, None)
+    content = str(messages_dicts[-1]["content"])
+    assert reason in content
+    assert "Model doesn't support" not in content
+
+
 def test_message_conversion_tool_response_with_image_no_vision():
     """Tool responses with images on non-vision models should not generate follow-up messages."""
     import tempfile
@@ -657,6 +852,12 @@ def test_message_conversion_tool_response_with_image_no_vision():
             "Non-vision model should not generate follow-up image message"
         )
         assert messages_dicts[2]["role"] == "tool"
+        # The model must learn that the picture did not arrive.
+        assert "doesn't support viewing" in str(messages_dicts[2]["content"])
+        content = messages_dicts[2]["content"]
+        assert isinstance(content, list)
+        text = "".join(part["text"] for part in content if isinstance(part, dict))
+        assert str(image_path) in text
     finally:
         image_path.unlink(missing_ok=True)
 
@@ -923,19 +1124,28 @@ def test_chat_uses_responses_api_for_gpt5_by_default(monkeypatch):
     mock_client = SimpleNamespace(
         responses=SimpleNamespace(create=responses_create),
         chat=SimpleNamespace(completions=SimpleNamespace(create=Mock())),
+        timeout=60.0,
     )
 
     monkeypatch.setattr(llm_openai, "get_client", lambda provider: mock_client)
     monkeypatch.setattr(llm_openai, "_is_proxy", lambda client: False)
 
-    result, metadata = llm_openai.chat(
-        [
-            Message(role="system", content="You are concise."),
-            Message(role="user", content="Say hello."),
-        ],
-        "openai/gpt-5",
-        None,
-    )
+    from gptme.llm.subagent_deadline import set_subagent_request_deadline
+
+    now = 1000.0
+    monkeypatch.setattr(llm_openai.time, "time", lambda: now)
+    set_subagent_request_deadline(now + 30.0)
+    try:
+        result, metadata = llm_openai.chat(
+            [
+                Message(role="system", content="You are concise."),
+                Message(role="user", content="Say hello."),
+            ],
+            "openai/gpt-5",
+            None,
+        )
+    finally:
+        set_subagent_request_deadline(None)
 
     # Reasoning summary is embedded as a <think> block, consistent with the
     # streaming path and the Anthropic provider (instead of being dropped).
@@ -949,7 +1159,69 @@ def test_chat_uses_responses_api_for_gpt5_by_default(monkeypatch):
     assert kwargs["instructions"] == "You are concise."
     assert kwargs["input"] == [{"role": "user", "content": "Say hello."}]
     assert kwargs["store"] is False
+    assert kwargs["timeout"] == pytest.approx(30.0, abs=0.1)
     mock_client.chat.completions.create.assert_not_called()
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_chat_rejects_failed_responses_and_counts_usage(
+    monkeypatch: pytest.MonkeyPatch, partial: bool
+) -> None:
+    from openai.types.responses import Response
+
+    message = {
+        "type": "message",
+        "content": [{"type": "output_text", "text": "private partial answer"}],
+    }
+    response = Response.model_construct(
+        status="failed",
+        instructions="private instructions",
+        error={"code": "invalid_prompt", "message": "Invalid input"},
+        output=[message] if partial else [],
+        usage={"input_tokens": 10, "output_tokens": 2, "total_tokens": 12},
+    )
+    create = Mock(return_value=response)
+    client = SimpleNamespace(responses=SimpleNamespace(create=create))
+    monkeypatch.setattr(llm_openai, "get_client", lambda provider: client)
+    monkeypatch.setattr(llm_openai, "_is_proxy", lambda client: False)
+    record = Mock()
+    monkeypatch.setattr(llm_openai, "record_llm_request", record)
+
+    with pytest.raises(
+        ResponsesStreamError, match="invalid_prompt.*Invalid input"
+    ) as exc:
+        llm_openai.chat([Message(role="user", content="Hello")], "openai/gpt-5", None)
+
+    assert "private" not in str(exc.value)
+    create.assert_called_once()
+    record.assert_called_once()
+    assert record.call_args.kwargs["success"] is False
+    assert record.call_args.kwargs["total_tokens"] == 12
+
+
+def test_chat_does_not_send_after_subagent_deadline_expires(monkeypatch) -> None:
+    from gptme.llm.subagent_deadline import set_subagent_request_deadline
+
+    responses_create = Mock()
+    mock_client = SimpleNamespace(
+        responses=SimpleNamespace(create=responses_create),
+        timeout=60.0,
+    )
+    monkeypatch.setattr(llm_openai, "get_client", lambda _provider: mock_client)
+    monkeypatch.setattr(llm_openai, "_is_proxy", lambda _client: False)
+    monkeypatch.setattr(llm_openai.time, "time", lambda: 1000.0)
+    set_subagent_request_deadline(999.0)
+    try:
+        with pytest.raises(TimeoutError, match="deadline expired"):
+            llm_openai.chat(
+                [Message(role="user", content="Say hello.")],
+                "openai/gpt-5",
+                None,
+            )
+    finally:
+        set_subagent_request_deadline(None)
+
+    responses_create.assert_not_called()
 
 
 def test_chat_responses_api_formats_function_calls(monkeypatch):
@@ -1011,20 +1283,32 @@ def test_chat_completions_embeds_reasoning_content(monkeypatch):
             completions=SimpleNamespace(
                 with_raw_response=SimpleNamespace(create=completions_create)
             )
-        )
+        ),
+        timeout=60.0,
     )
 
     monkeypatch.setattr(llm_openai, "get_client", lambda provider: mock_client)
     monkeypatch.setattr(llm_openai, "_is_proxy", lambda client: False)
     monkeypatch.setattr(llm_openai, "_should_use_responses_api", lambda *args: False)
 
-    result, _ = llm_openai.chat(
-        [Message(role="user", content="What is 2+2?")],
-        "openai/gpt-4o",
-        None,
-    )
+    from gptme.llm.subagent_deadline import set_subagent_request_deadline
+
+    now = 1000.0
+    monkeypatch.setattr(llm_openai.time, "time", lambda: now)
+    set_subagent_request_deadline(now + 30.0)
+    try:
+        result, _ = llm_openai.chat(
+            [Message(role="user", content="What is 2+2?")],
+            "openai/gpt-4o",
+            None,
+        )
+    finally:
+        set_subagent_request_deadline(None)
 
     assert result == "<think>\nAdding 2 and 2 gives 4.\n</think>\n\nThe answer is 4."
+    assert completions_create.call_args.kwargs["timeout"] == pytest.approx(
+        30.0, abs=0.1
+    )
 
 
 def test_extract_responses_reasoning_prefers_summary_over_content():
@@ -1205,6 +1489,15 @@ def test_make_responses_text_config_includes_schema_and_verbosity(monkeypatch):
     }
 
 
+@pytest.mark.parametrize("model_id", ["openai/gpt-6-sol", "openai/gpt-6.1-sol"])
+def test_make_responses_text_config_includes_verbosity_for_gpt6(monkeypatch, model_id):
+    monkeypatch.setattr(llm_openai, "OPENAI_VERBOSITY", "low")
+
+    config = _make_responses_text_config(None, get_model(model_id))
+
+    assert config == {"verbosity": "low"}
+
+
 def test_stream_forwards_output_schema_to_responses_path(monkeypatch):
     class OutputSchema(BaseModel):
         answer: str
@@ -1264,24 +1557,35 @@ def test_stream_responses_includes_output_schema_in_text_config(monkeypatch):
         ),
     ]
     responses_create = Mock(return_value=events)
-    mock_client = SimpleNamespace(responses=SimpleNamespace(create=responses_create))
+    mock_client = SimpleNamespace(
+        responses=SimpleNamespace(create=responses_create), timeout=60.0
+    )
 
     monkeypatch.setattr(llm_openai, "get_client", lambda provider: mock_client)
     monkeypatch.setattr(llm_openai, "_is_proxy", lambda client: False)
 
-    text, metadata = _collect_stream_result(
-        llm_openai._stream_responses(
-            [Message(role="user", content="Return structured output.")],
-            "openai/gpt-5",
-            None,
-            get_model("openai/gpt-5"),
-            output_schema=OutputSchema,
+    from gptme.llm.subagent_deadline import set_subagent_request_deadline
+
+    now = 1000.0
+    monkeypatch.setattr(llm_openai.time, "time", lambda: now)
+    set_subagent_request_deadline(now + 30.0)
+    try:
+        text, metadata = _collect_stream_result(
+            llm_openai._stream_responses(
+                [Message(role="user", content="Return structured output.")],
+                "openai/gpt-5",
+                None,
+                get_model("openai/gpt-5"),
+                output_schema=OutputSchema,
+            )
         )
-    )
+    finally:
+        set_subagent_request_deadline(None)
 
     assert text == ""
     assert metadata is None
     responses_create.assert_called_once()
+    assert responses_create.call_args.kwargs["timeout"] == pytest.approx(30.0, abs=0.1)
     assert responses_create.call_args.kwargs["text"] == {
         "format": {
             "type": "json_schema",
@@ -1865,7 +2169,9 @@ class TestOpenAIRetryLogic:
             _handle_openai_transient_error(
                 error, attempt=0, max_retries=3, base_delay=0.1
             )
-        mock_wait.assert_called_once_with(12, None)
+        from gptme.llm.recovery import retry_wait_aborted
+
+        mock_wait.assert_called_once_with(12, None, retry_wait_aborted)
 
     @pytest.mark.slow
     def test_handle_openai_transient_error_server_error(self):
@@ -2100,6 +2406,52 @@ class TestOpenAIRetryLogic:
         ), (
             f"Expected an actionable 402 diagnostic mentioning max_tokens, got: {warning_messages}"
         )
+
+    @staticmethod
+    def _warnings_for(
+        caplog, status: int, message: str, text: str | None = None
+    ) -> list[str]:
+        import httpx2
+        from openai import APIStatusError
+
+        from gptme.llm.llm_openai import _handle_openai_transient_error
+
+        response = httpx2.Response(status, request=httpx2.Request("POST", "http://x"))
+        error = APIStatusError(
+            text or f"Error code: {status} - {message}",
+            response=response,
+            body={"detail" if text else "message": message},
+        )
+        with caplog.at_level("WARNING"), pytest.raises(APIStatusError):
+            _handle_openai_transient_error(
+                error, attempt=0, max_retries=3, base_delay=0.1
+            )
+        return [r.getMessage() for r in caplog.records]
+
+    def test_out_of_credits_says_the_reason_once(self, caplog):
+        reason = "Insufficient credits. Add more at https://example.com/Credits"
+        (warning,) = self._warnings_for(caplog, 402, reason)
+        assert warning.count(reason) == 1
+        assert "{" not in warning
+
+    def test_out_of_credits_reason_only_in_the_body(self, caplog):
+        """openai 3 leaves just the code in the text for some body shapes."""
+        (warning,) = self._warnings_for(
+            caplog, 402, "Insufficient credits", text="Error code: 402"
+        )
+        assert "Insufficient credits" in warning
+
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "registry.ollama.ai/library/gemma:2b does not support tools",
+            '"auto" tool choice requires --enable-auto-tool-choice and '
+            "--tool-call-parser to be set",
+        ],
+    )
+    def test_server_without_tool_calls_names_the_way_out(self, caplog, message):
+        (warning,) = self._warnings_for(caplog, 400, message)
+        assert "--tool-format markdown" in warning
 
     def test_handle_openai_transient_error_generic_402_no_diagnostic(self, caplog):
         """Test that a generic 402 (no OpenRouter hint keywords) does NOT emit the
@@ -2357,7 +2709,11 @@ class TestOpenAIRetryLogic:
         assert return_value == {"metadata": "value"}
 
 
-def test_prepare_kimi_k3_preserves_reasoning_across_turns():
+@pytest.mark.parametrize(
+    "model",
+    ["moonshot/kimi-k3", "moonshot/kimi-k3.1-pro", "moonshot/kimi-k3.2-flash"],
+)
+def test_prepare_kimi_k3_preserves_reasoning_across_turns(model):
     """K3 requires historical reasoning content even without a tool call."""
     messages = [
         Message(role="user", content="Solve this."),
@@ -2368,13 +2724,17 @@ def test_prepare_kimi_k3_preserves_reasoning_across_turns():
         Message(role="user", content="Check that answer."),
     ]
 
-    result, _ = _prepare_messages_for_api(messages, "moonshot/kimi-k3", None)
+    result, _ = _prepare_messages_for_api(messages, model, None)
 
     assert result[1]["reasoning_content"] == "Work through it."
     assert result[1]["content"] == "The answer is 42."
 
 
-def test_prepare_kimi_k3_preserves_reasoning_for_tool_calls():
+@pytest.mark.parametrize(
+    "model",
+    ["moonshot/kimi-k3", "moonshot/kimi-k3.1-pro", "moonshot/kimi-k3.2-flash"],
+)
+def test_prepare_kimi_k3_preserves_reasoning_for_tool_calls(model):
     """K3 requires complete historical assistant messages on tool turns."""
     init_tools(allowlist=["shell"])
     shell = get_tool("shell")
@@ -2391,7 +2751,7 @@ def test_prepare_kimi_k3_preserves_reasoning_for_tool_calls():
         Message(role="system", content="README.md", call_id="call_123"),
     ]
 
-    result, _ = _prepare_messages_for_api(messages, "moonshot/kimi-k3", [shell])
+    result, _ = _prepare_messages_for_api(messages, model, [shell])
 
     assert result[1]["reasoning_content"] == "Inspect the directory first."
     assert result[1].get("content") is None
@@ -4310,6 +4670,34 @@ class TestRecordUsageCacheTokens:
         assert "cache_creation_tokens" not in metadata["usage"]
 
 
+@pytest.mark.parametrize(
+    ("model_id", "supports_verbosity"),
+    [
+        ("azure/gpt-35-turbo", False),
+        ("azure/gpt-35-turbo-16k", False),
+        ("azure/gpt-35-turbo-instruct", False),
+        ("local/gpt-35-turbo", False),
+        ("openai/gpt-4o", False),
+        ("openai/gpt-5", True),
+        ("openai/gpt-6-sol", True),
+        ("openai/gpt-6.1-sol", True),
+        ("openai/gpt-10", True),
+    ],
+)
+def test_verbosity_request_config_by_model(monkeypatch, model_id, supports_verbosity):
+    monkeypatch.setattr(llm_openai, "OPENAI_VERBOSITY", "low")
+    model = get_model(model_id)
+    assert model.provider != "unknown"
+
+    body = llm_openai.extra_body(model.provider, model)
+    text = _make_responses_text_config(None, model) or {}
+
+    for config in (body, text):
+        assert ("verbosity" in config) is supports_verbosity
+        if supports_verbosity:
+            assert config["verbosity"] == "low"
+
+
 class TestMaybeApplyVerbosity:
     """Tests for OPENAI_VERBOSITY request-body handling on GPT-5+ models."""
 
@@ -4339,6 +4727,17 @@ class TestMaybeApplyVerbosity:
         monkeypatch.setattr(llm_openai, "OPENAI_VERBOSITY", "low")
         body: dict = {}
         model = get_model("openai/gpt-5.5")
+        _maybe_apply_verbosity(body, model)
+        assert body["verbosity"] == "low"
+
+    @pytest.mark.parametrize(
+        "model_id",
+        ["openai/gpt-6-sol", "openai/gpt-6.1-sol", "openai/gpt-6-luna"],
+    )
+    def test_valid_level_applied_to_gpt6(self, monkeypatch, model_id):
+        monkeypatch.setattr(llm_openai, "OPENAI_VERBOSITY", "low")
+        body: dict = {}
+        model = get_model(model_id)
         _maybe_apply_verbosity(body, model)
         assert body["verbosity"] == "low"
 
@@ -4412,9 +4811,47 @@ class TestOpenrouterModelToModelmeta:
         from gptme.llm.llm_openai import openrouter_model_to_modelmeta
 
         meta = openrouter_model_to_modelmeta(
-            self._model_data("openrouter/anthropic/claude-sonnet-4-20250514")
+            self._model_data("openrouter/anthropic/claude-sonnet-4-20250514"),
+            proxied=True,
         )
         assert meta.full == "openrouter/anthropic/claude-sonnet-4-20250514"
+
+    @pytest.mark.parametrize(
+        ("model_id", "proxied"),
+        [("openrouter/free", False), ("openrouter/openrouter/free", True)],
+    )
+    def test_genuine_openrouter_prefixed_id_is_kept(self, model_id, proxied):
+        """gptme/gptme#6904: "openrouter/free" became model "free", which 404s."""
+        from gptme.llm import _get_base_model
+        from gptme.llm.llm_openai import openrouter_model_to_modelmeta
+
+        meta = openrouter_model_to_modelmeta(
+            self._model_data(model_id), proxied=proxied
+        )
+        assert meta.full == "openrouter/openrouter/free"
+        assert _get_base_model(meta.full) == "openrouter/free"
+
+    @pytest.mark.parametrize("proxied", [False, True])
+    @patch("gptme.llm.llm_openai.requests.get")
+    @patch("gptme.llm.llm_openai.get_config")
+    def test_listing_strips_only_proxy_ids(self, mock_get_config, mock_get, proxied):
+        from gptme.llm.llm_openai import get_available_models
+
+        get_available_models.cache_clear()
+        env = {"OPENROUTER_API_KEY": "sk-or"}
+        if proxied:
+            env |= {"LLM_PROXY_API_KEY": "k", "LLM_PROXY_URL": "https://p/messages"}
+        mock_get_config.return_value.get_env.side_effect = env.get
+        mock_get_config.return_value.get_env_required.side_effect = env.__getitem__
+        model_id = "openrouter/openrouter/free" if proxied else "openrouter/free"
+        mock_get.return_value.json.return_value = {"data": [self._model_data(model_id)]}
+
+        try:
+            models = get_available_models("openrouter")
+        finally:
+            get_available_models.cache_clear()
+
+        assert [m.full for m in models] == ["openrouter/openrouter/free"]
 
 
 class TestGetAvailableModels:
@@ -5043,6 +5480,7 @@ def test_handle_tools_keeps_pairing_for_unavailable_tool_call():
     strict providers (DeepSeek) 400 every later request: "Messages with role
     'tool' must be a response to a preceding message with 'tool_calls'".
     """
+    clear_tools()  # init_tools() is additive; start without the default set
     init_tools(allowlist=["shell"])
     assert get_tool("read") is None
 
@@ -5859,6 +6297,71 @@ def test_openai_compatible_models_unreachable_logs_one_line(caplog):
     assert "HTTPConnectionPool" not in caplog.text
 
 
+@pytest.mark.parametrize(
+    "bad",
+    [{"id": "bad", "architecture": None}, {"id": "bad", "context_length": None}, None],
+)
+def test_openai_compatible_unreadable_entry_does_not_hide_the_others(bad, caplog):
+    """gptme/gptme#7253: one null field must not drop the provider's whole list."""
+    from gptme.llm.llm_openai import _get_openai_compatible_models
+
+    resp = MagicMock()
+    resp.json.return_value = {"data": [{"id": "first"}, bad, {"id": "last"}]}
+    with (
+        patch("gptme.llm.llm_openai.requests.get", return_value=resp),
+        caplog.at_level("WARNING", logger="gptme.llm.llm_openai"),
+    ):
+        models = _get_openai_compatible_models(None, "myserver", "http://x/v1")
+    if bad is None:
+        assert [m.model for m in models] == ["first", "last"]
+        assert "Skipped 1 unreadable myserver model(s)" in caplog.text
+    else:
+        # A null field is read as absent, so the entry itself is kept.
+        assert [m.model for m in models] == ["first", "bad", "last"]
+        assert all(m.context == 128_000 for m in models)
+
+
+@pytest.mark.parametrize(
+    ("entry", "vision"),
+    [
+        (
+            {
+                "id": "m",
+                "architecture": {
+                    "input_modalities": None,
+                    "modality": "text+image->text",
+                },
+            },
+            True,
+        ),
+        ({"id": "m", "architecture": {"modality": None}}, False),
+        ({"id": None, "name": "m"}, False),
+        ({"id": "m", "supports_streaming": None, "supports_reasoning": None}, False),
+    ],
+)
+def test_openai_compatible_null_field_reads_as_absent(entry, vision):
+    from gptme.llm.llm_openai import _openai_compatible_model_to_modelmeta
+
+    model = _openai_compatible_model_to_modelmeta(entry, "myserver")
+    assert model.model == "m"
+    assert model.supports_vision is vision
+    assert model.supports_streaming is True
+    assert model.supports_reasoning is False
+
+
+def test_openai_compatible_all_unreadable_warns_for_local_server(caplog):
+    from gptme.llm.llm_openai import _get_openai_compatible_models
+
+    resp = MagicMock()
+    resp.json.return_value = {"data": ["not-a-model"]}
+    with (
+        patch("gptme.llm.llm_openai.requests.get", return_value=resp),
+        caplog.at_level("WARNING", logger="gptme.llm.llm_openai"),
+    ):
+        assert _get_openai_compatible_models(None, "local", "http://x/v1") == []
+    assert "Skipped 1 unreadable local model(s), 0 listed" in caplog.text
+
+
 # Gemini's OpenAI-compatible endpoint attaches an opaque thought signature to
 # each function call and rejects the next request (HTTP 400, "Function call is
 # missing a thought_signature") unless it is sent back on that call.
@@ -5999,7 +6502,12 @@ def test_stream_completions_captures_gemini_thought_signature(monkeypatch, tmp_p
     }
 
 
-def _stream_text(monkeypatch, deltas: list[dict], model: str) -> str:
+def _stream_text(
+    monkeypatch,
+    deltas: list[dict],
+    model: str,
+    create_calls: list[Mock] | None = None,
+) -> str:
     """Run llm_openai.stream() over fake Chat Completions deltas and join it."""
     from openai.types.chat.chat_completion_chunk import ChoiceDeltaToolCall
 
@@ -6027,8 +6535,10 @@ def _stream_text(monkeypatch, deltas: list[dict], model: str) -> str:
     chunks = [chunk(d) for d in deltas] + [chunk({}, finish_reason="stop")]
     create = Mock(return_value=chunks)
     client = SimpleNamespace(
-        chat=SimpleNamespace(completions=SimpleNamespace(create=create))
+        timeout=60.0, chat=SimpleNamespace(completions=SimpleNamespace(create=create))
     )
+    if create_calls is not None:
+        create_calls.append(create)
     monkeypatch.setattr(llm_openai, "get_client", lambda provider: client)
     monkeypatch.setattr(llm_openai, "_is_proxy", lambda client: False)
     monkeypatch.setattr(llm_openai, "_should_use_responses_api", lambda *a: False)
@@ -6036,6 +6546,28 @@ def _stream_text(monkeypatch, deltas: list[dict], model: str) -> str:
 
 
 _OPENCODE_DEEPSEEK = "opencode-go/deepseek-v4.1-flash"
+
+
+def test_stream_chat_completions_passes_subagent_timeout(monkeypatch) -> None:
+    from gptme.llm.subagent_deadline import set_subagent_request_deadline
+
+    create_calls: list[Mock] = []
+    now = 1000.0
+    monkeypatch.setattr(llm_openai.time, "time", lambda: now)
+    set_subagent_request_deadline(now + 30.0)
+    try:
+        text = _stream_text(
+            monkeypatch,
+            [{"content": "Hello"}],
+            _OPENCODE_DEEPSEEK,
+            create_calls,
+        )
+    finally:
+        set_subagent_request_deadline(None)
+
+    assert text == "Hello"
+    assert len(create_calls) == 1
+    assert create_calls[0].call_args.kwargs["timeout"] == pytest.approx(30.0, abs=0.1)
 
 
 def test_stream_transition_delta_with_reasoning_and_content_keeps_content(
@@ -6709,3 +7241,126 @@ class TestDegenerationDetectorRunawayCode:
             for i in range(500)
         )
         assert not self._feed_chunked(det, code)
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "-inf"])
+def test_llm_api_timeout_rejects_non_positive_or_nan(monkeypatch, value):
+    """0 made every request time out instantly (11 retries with backoff); -1/nan
+    failed late with an opaque httpx error. Reject them at client init."""
+    from unittest.mock import patch
+
+    import gptme.llm.llm_openai as llm_openai
+    from gptme.config import get_config
+
+    monkeypatch.setenv("LLM_API_TIMEOUT", value)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    llm_openai.clients.clear()
+    with (
+        patch("openai.OpenAI"),
+        pytest.raises(ValueError, match="Invalid LLM_API_TIMEOUT"),
+    ):
+        llm_openai.init("openai", get_config())
+
+
+def test_parse_api_timeout_values():
+    from gptme.llm.constants import parse_api_timeout
+
+    assert parse_api_timeout("", None) is None
+    assert parse_api_timeout("300", None) == 300.0
+    assert parse_api_timeout("0.5", None) == 0.5
+
+
+class TestReasoningOutsideOutputCount:
+    """Providers that bill reasoning as output but leave it out of the output count.
+
+    The usage objects are real replies from 2026-12-24.
+    """
+
+    @staticmethod
+    def _usage(prompt: int, completion: int, total: int, reasoning: int | None = None):
+        from openai.types.completion_usage import CompletionUsage
+
+        raw: dict = {
+            "prompt_tokens": prompt,
+            "completion_tokens": completion,
+            "total_tokens": total,
+        }
+        if reasoning is not None:
+            raw["completion_tokens_details"] = {"reasoning_tokens": reasoning}
+        return CompletionUsage.model_validate(raw)
+
+    @pytest.mark.parametrize(
+        ("model", "usage", "output", "reasoning"),
+        [
+            # Gemini: only the total shows it
+            ("gemini/gemini-3-flash-preview", (13, 11, 158), 145, 134),
+            # cut off by the token limit while still thinking
+            ("gemini/gemini-3-flash-preview", (18, 0, 55), 37, 37),
+            # xAI: named in the details, not in the output count
+            ("xai/grok-4-fast", (206, 2, 624, 416), 418, 416),
+            # OpenAI: already part of the output count
+            ("openai/gpt-5", (100, 50, 150, 40), 50, 40),
+            # an unexplained gap elsewhere is not guessed to be reasoning
+            ("groq/some-model", (13, 11, 158), 11, None),
+            ("gemini/gemini-2.5-flash", (13, 3, 16), 3, None),
+        ],
+    )
+    def test_output_includes_reasoning(self, model, usage, output, reasoning):
+        from gptme.llm.llm_openai import _record_usage
+
+        metadata = _record_usage(self._usage(*usage), model)
+
+        assert metadata is not None
+        assert metadata["usage"]["input_tokens"] == usage[0]
+        assert metadata["usage"]["output_tokens"] == output
+        assert metadata["usage"].get("reasoning_tokens") == reasoning
+
+    def test_reasoning_is_in_the_cost(self):
+        from gptme.llm.llm_openai import _record_usage
+        from gptme.llm.models import get_model
+
+        model = "gemini/gemini-3-flash-preview"
+        metadata = _record_usage(self._usage(13, 11, 158), model)
+
+        meta = get_model(model)
+        assert metadata is not None
+        assert metadata["cost"] == pytest.approx(
+            (13 * meta.price_input + 145 * meta.price_output) / 1e6
+        )
+
+    def test_token_mismatch_is_not_shown_to_users(self, caplog):
+        from gptme.llm.llm_openai import _record_usage
+
+        with caplog.at_level("INFO"):
+            _record_usage(self._usage(13, 11, 158), "gemini/gemini-3-flash-preview")
+            _record_usage(self._usage(13, 11, 158), "groq/some-model")
+
+        assert "does not match sum of parts" not in caplog.text
+
+
+@pytest.mark.parametrize("model", ["qwen@q4_k_m", "@cf/meta/llama"])
+@pytest.mark.parametrize("kind", ["stream", "chat"])
+def test_model_id_with_at_sign_is_sent_whole(kind, model):
+    """``@`` is only an OpenRouter suffix; other providers use it in model ids."""
+    from unittest import mock
+
+    from gptme.llm import llm_openai as o
+    from gptme.message import Message
+
+    sent = {}
+
+    def create(**kw):
+        sent.update(kw)
+        raise SystemExit
+
+    client = mock.MagicMock()
+    client.base_url = "http://127.0.0.1:1/v1"
+    client.chat.completions.create = create
+    client.chat.completions.with_raw_response.create = create
+    client.with_options.return_value = client
+    patched = mock.patch.object(o, "get_client", return_value=client)
+    with patched, pytest.raises(SystemExit):
+        result = getattr(o, kind)([Message("user", "hi")], f"local/{model}", None)
+        if kind == "stream":
+            list(result)
+    assert sent["model"] == model

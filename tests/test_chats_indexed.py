@@ -37,7 +37,8 @@ def _write(path: Path, rows: list[dict]) -> Path:
         "".join(
             json.dumps({**row, "timestamp": f"2026-12-09T12:00:{i:02d}+00:00"}) + "\n"
             for i, row in enumerate(rows)
-        )
+        ),
+        encoding="utf-8",
     )
     return path
 

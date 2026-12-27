@@ -38,9 +38,13 @@ def _max_concurrent() -> int:
         if project is not None:
             mc = project.subagent.max_concurrent
             if mc is not None:
-                if mc < 1:
+                # The config dataclass does not type-check: a float reaches
+                # BoundedSemaphore and never blocks (1.5 -> unlimited), and a
+                # string raises TypeError below, which was swallowed silently.
+                if not isinstance(mc, int) or isinstance(mc, bool) or mc < 1:
                     logger.warning(
-                        f"Ignoring invalid [subagent] max_concurrent={mc!r}: must be >= 1"
+                        f"Ignoring invalid [subagent] max_concurrent={mc!r}: "
+                        "must be an integer >= 1"
                     )
                 else:
                     return mc

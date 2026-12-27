@@ -228,3 +228,16 @@ def test_cli_summary_and_shard_output(
         collected.extend(capsys.readouterr().out.splitlines())
 
     assert sorted(collected) == [f"tests/test_{i}.py" for i in range(6)]
+
+
+def test_only_restricts_sharding_to_listed_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "tests").mkdir()
+    for name in ("test_a.py", "test_b.py", "test_c.py"):
+        (tmp_path / "tests" / name).write_text("def test_x():\n    pass\n")
+    (tmp_path / "selected.txt").write_text("tests/test_a.py\ntests/test_c.py\n")
+    monkeypatch.chdir(tmp_path)
+    args = ["--shard", "1", "--total", "1", "--roots", "tests"]
+    assert ci_shard_tests.main([*args, "--only", "selected.txt"]) == 0
+    assert capsys.readouterr().out == "tests/test_a.py\ntests/test_c.py\n"

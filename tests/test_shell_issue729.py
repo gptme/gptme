@@ -63,7 +63,9 @@ def test_jq_complex_syntax_nested_pipe(shell):
         ]
     }
 
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".json", delete=False
+    ) as f:
         json.dump(test_data, f)
         temp_file = f.name
 
@@ -95,7 +97,9 @@ def test_jq_function_in_filter(shell):
     """
     test_data = {"data": {"result": [1, 2, 3, 4, 5]}}
 
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".json", delete=False
+    ) as f:
         json.dump(test_data, f)
         temp_file = f.name
 
@@ -156,7 +160,9 @@ def test_ampersand_redirect(shell):
 
     These are bash-specific operators for redirecting both streams.
     """
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".txt", delete=False
+    ) as f:
         temp_file = f.name
 
     try:
@@ -169,7 +175,7 @@ def test_ampersand_redirect(shell):
         assert returncode == 0
 
         # Check file contains both streams
-        with open(temp_file) as f:
+        with open(temp_file, encoding="utf-8") as f:
             content = f.read()
             assert "stdout" in content
             assert "stderr" in content

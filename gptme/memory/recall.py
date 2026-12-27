@@ -8,6 +8,7 @@ minimal gptme installation and makes the fallback explicit in every result.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
@@ -94,12 +95,76 @@ class RecallResult:
         return {"backend": self.backend, "hits": [hit.to_dict() for hit in self.hits]}
 
 
-def _tokens(text: str) -> set[str]:
-    return {
-        token
-        for token in re.findall(r"[a-z0-9]+", text.lower())
-        if len(token) >= 3 and token not in STOPWORDS
+def _words(text: str) -> list[str]:
+    """Runs of letters, digits and combining marks (``re`` splits Hindi at the marks)."""
+    return "".join(
+        c if unicodedata.category(c)[0] in "LNM" else " " for c in text
+    ).split()
+
+
+# Scripts written without spaces (Chinese, Japanese) or with particles joined to
+# the word (Korean). Runs of one script, so a word is not glued to its particle.
+_CJK_RUN = re.compile(
+    r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3005\U00020000-\U0003ffff]+"  # Han
+    r"|[\u30a1-\u30ff]+"  # Katakana
+    r"|[\u3041-\u309f]+"  # Hiragana
+    r"|[\uac00-\ud7a3]+"  # Hangul
+)
+
+
+def _pairs(run: str) -> list[str]:
+    """Neighboring characters, the usual stand-in for words in these scripts."""
+    return [run[i : i + 2] for i in range(len(run) - 1)] or [run]
+
+
+def _query_tokens(query: str) -> dict[str, str]:
+    """Like ``_tokens``, but leaves out what is weak evidence if there is better:
+    single characters and Hiragana, which is mostly grammar."""
+    tokens = _tokens(query)
+    strong = {
+        token: word
+        for token, word in tokens.items()
+        if not _CJK_RUN.fullmatch(token)
+        or (len(token) > 1 and not "\u3041" <= token[0] <= "\u309f")
     }
+    return strong or tokens
+
+
+def _matched_terms(
+    query: str, query_tokens: dict[str, str], common: set[str]
+) -> list[str]:
+    """The words found, with overlapping pairs joined: 東京, 京都 → 東京都.
+
+    One long word then counts as one word in common, not as several.
+    """
+    terms = {query_tokens[t] for t in common if not _CJK_RUN.fullmatch(t)}
+    for run in _CJK_RUN.findall(unicodedata.normalize("NFC", query.lower())):
+        term = ""
+        for pair in _pairs(run):
+            if pair in common:
+                term = term + pair[1:] if term else pair
+            elif term:
+                terms.add(term)
+                term = ""
+        if term:
+            terms.add(term)
+    return sorted(terms)
+
+
+def _tokens(text: str) -> dict[str, str]:
+    """Words worth matching, in any script: comparison form → word as written.
+
+    A plural ``s`` is ignored, so "answer" finds "answers" and the reverse.
+    """
+    text = unicodedata.normalize("NFC", text.lower())
+    tokens = {pair: pair for run in _CJK_RUN.findall(text) for pair in _pairs(run)}
+    text = _CJK_RUN.sub(" ", text)
+    for word in _words(text):
+        if len(word) < 3 or word in STOPWORDS:
+            continue
+        plural = len(word) > 3 and word.endswith("s") and not word.endswith("ss")
+        tokens.setdefault(word[:-1] if plural else word, word)
+    return tokens
 
 
 def _entry_text(entry: MemoryEntry) -> str:
@@ -117,19 +182,30 @@ def _entry_text(entry: MemoryEntry) -> str:
 
 
 def _recall_overlap(
-    entries: list[MemoryEntry], query: str, limit: int
+    entries: list[MemoryEntry], query: str, limit: int, *, single_term: bool = False
 ) -> list[RecallHit]:
-    query_tokens = _tokens(query)
-    if len(query_tokens) < 2:
-        return []
+    query_tokens = _query_tokens(query)
 
     hits: list[RecallHit] = []
     for entry in entries:
-        matched = sorted(query_tokens & _tokens(_entry_text(entry)))
-        if len(matched) < 2:
+        text = _entry_text(entry)
+        common = query_tokens.keys() & _tokens(text).keys()
+        # One character on its own can be part of a longer word: 猫 in 黒猫.
+        common |= {
+            t
+            for t in query_tokens
+            if len(t) == 1 and t in unicodedata.normalize("NFC", text)
+        }
+        if not common:
             continue
-        score = round(len(matched) / len(query_tokens), 4)
+        matched = _matched_terms(query, query_tokens, common)
+        score = round(len(common) / len(query_tokens), 4)
         hits.append(RecallHit(entry=entry, score=score, matched_terms=matched[:5]))
+    # One shared word is weak evidence: good enough for a direct question that
+    # finds nothing better, too noisy to inject into every prompt.
+    strong = [hit for hit in hits if len(hit.matched_terms) >= 2]
+    if strong or not single_term:
+        hits = strong
     return sorted(hits, key=lambda hit: (-hit.score, hit.entry.name))[:limit]
 
 
@@ -182,19 +258,24 @@ def recall(
     *,
     limit: int = 3,
     backend: RecallBackend = "auto",
+    single_term: bool = False,
 ) -> RecallResult:
     """Recall living entries across every layered root.
 
     ``auto`` prefers gptme-rag's TF-IDF backend and falls back to the built-in
     overlap scorer only when the optional backend is unavailable. A forced
     ``tfidf`` request fails instead of silently changing semantics.
+
+    The overlap scorer wants two words in common. With ``single_term`` it settles
+    for one when no entry has two, for a query a person or agent asked directly.
     """
     if limit <= 0:
         raise ValueError("limit must be positive")
     query = query.strip()
     entries = store.entries(status="living")
 
-    if backend in {"auto", "tfidf"}:
+    # TF-IDF splits at spaces, so it finds only whole phrases in these scripts.
+    if backend == "tfidf" or (backend == "auto" and not _CJK_RUN.search(query)):
         try:
             return RecallResult(
                 backend="tfidf", hits=_recall_tfidf(entries, query, limit)
@@ -203,7 +284,18 @@ def recall(
             if backend == "tfidf":
                 raise
 
-    return RecallResult(backend="overlap", hits=_recall_overlap(entries, query, limit))
+    return RecallResult(
+        backend="overlap",
+        hits=_recall_overlap(entries, query, limit, single_term=single_term),
+    )
+
+
+def _shorten(text: str, limit: int) -> str:
+    """``text`` on one line, at most ``limit`` characters."""
+    text = re.sub(r"\s+", " ", text.strip())
+    if len(text) <= limit:
+        return text
+    return text[:limit] if limit <= 3 else text[: limit - 3].rstrip() + "..."
 
 
 def render_recall(result: RecallResult, *, body_chars: int = DEFAULT_BODY_CHARS) -> str:
@@ -218,19 +310,23 @@ def render_recall(result: RecallResult, *, body_chars: int = DEFAULT_BODY_CHARS)
     ]
     for hit in result.hits:
         entry = hit.entry
+        description = _shorten(entry.description, body_chars)
+        # Named here unless the summary below is or contains the description.
+        shown = (
+            ""
+            if not entry.body.strip()
+            or entry.description_in(_shorten(entry.body, body_chars))
+            else description
+        )
         lines.append(
-            f"- [{entry.type}] {entry.name} "
+            f"- [{entry.type}] {entry.name}{': ' if shown else ''}{shown} "
             f"(score {hit.score:.3f}, scope {entry.scope or 'unknown'})"
         )
         if hit.matched_terms:
             lines.append(f"  Match: {', '.join(hit.matched_terms)}")
-        summary = re.sub(r"\s+", " ", entry.body.strip() or entry.description)
-        if summary:
-            if len(summary) > body_chars:
-                if body_chars <= 3:
-                    summary = summary[:body_chars]
-                else:
-                    summary = summary[: body_chars - 3].rstrip() + "..."
+        # Description and body share the budget.
+        left = body_chars - len(shown)
+        if summary := _shorten(entry.body, left) if entry.body.strip() else description:
             lines.append(f"  {summary}")
     lines.append("</memory_relevant_entries>")
     return "\n".join(lines)

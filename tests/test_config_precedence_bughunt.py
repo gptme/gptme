@@ -41,7 +41,7 @@ def test_reload_config_keeps_chat_config(isolated: Path):
     from gptme.config.core import Config, get_config, reload_config, set_config
     from gptme.config.user import load_user_config
 
-    isolated.write_text("")
+    isolated.write_text("", encoding="utf-8")
     chat = ChatConfig(env={"CHAT_ONLY": "from-chat"}, watch_autowake=False)
     set_config(Config(user=load_user_config(), chat=chat))
     assert get_config().get_env("CHAT_ONLY") == "from-chat"
@@ -59,7 +59,7 @@ def test_set_config_value_mid_chat_keeps_chat_config(isolated: Path):
     from gptme.config.core import Config, get_config, set_config
     from gptme.config.user import load_user_config, set_config_value
 
-    isolated.write_text("")
+    isolated.write_text("", encoding="utf-8")
     chat = ChatConfig(watch_autowake=False)
     set_config(Config(user=load_user_config(), chat=chat))
 
@@ -75,7 +75,7 @@ def test_reload_config_keeps_env_overrides(isolated: Path):
     from gptme.config.core import Config, get_config, reload_config, set_config
     from gptme.config.user import load_user_config
 
-    isolated.write_text("")
+    isolated.write_text("", encoding="utf-8")
     set_config(
         Config(user=load_user_config(), env_overrides={"THINKING_EFFORT": "low"})
     )
@@ -90,7 +90,7 @@ def test_toml_bool_true_in_env_section_does_not_crash_get_env_bool(isolated: Pat
     from gptme.config.core import Config
     from gptme.config.user import load_user_config
 
-    isolated.write_text("[env]\nLESSONS_AUTO_INCLUDE = true\n")
+    isolated.write_text("[env]\nLESSONS_AUTO_INCLUDE = true\n", encoding="utf-8")
     config = Config(user=load_user_config(str(isolated)))
     assert config.get_env_bool("GPTME_LESSONS_AUTO_INCLUDE", False) is True
 
@@ -101,7 +101,7 @@ def test_toml_bool_false_in_env_section_is_honored(isolated: Path):
     from gptme.config.core import Config
     from gptme.config.user import load_user_config
 
-    isolated.write_text("[env]\nSHELL_REDACT_SECRETS = false\n")
+    isolated.write_text("[env]\nSHELL_REDACT_SECRETS = false\n", encoding="utf-8")
     config = Config(user=load_user_config(str(isolated)))
     assert config.get_env_bool("GPTME_SHELL_REDACT_SECRETS", True) is False
 
@@ -116,7 +116,7 @@ def test_env_source_ignores_empty_shell_var_like_get_env(
     from gptme.config.core import Config
     from gptme.config.user import get_user_config_env_source, load_user_config
 
-    isolated.write_text("")
+    isolated.write_text("", encoding="utf-8")
     (isolated.parent / "config.local.toml").write_text(
         '[env]\nOPENAI_API_KEY = "sk-local"\n'
     )
@@ -133,7 +133,7 @@ def test_user_config_env_not_a_table_is_a_clear_error(isolated: Path):
     """`env = []` must fail with a config error, not AttributeError."""
     from gptme.config.user import load_user_config
 
-    isolated.write_text("env = []\n")
+    isolated.write_text("env = []\n", encoding="utf-8")
     with pytest.raises(ValueError, match="env must be an object"):
         load_user_config(str(isolated))
 
@@ -145,7 +145,7 @@ def test_malformed_user_env_entry_keeps_runtime_default(isolated: Path):
     TOOL_ALLOWLIST entirely, silently re-enabling the default tool set."""
     from gptme.config.user import get_user_config_runtime_path, load_user_config
 
-    isolated.write_text("[env]\nTOOL_ALLOWLIST = { shell = true }\n")
+    isolated.write_text("[env]\nTOOL_ALLOWLIST = { shell = true }\n", encoding="utf-8")
     runtime = get_user_config_runtime_path(str(isolated))
     runtime.write_text('[env]\nTOOL_ALLOWLIST = "read,save"\n')
 
@@ -162,7 +162,7 @@ def test_env_source_skips_dropped_compound_values(isolated: Path):
     from gptme.config.core import Config
     from gptme.config.user import get_user_config_env_source, load_user_config
 
-    isolated.write_text('[env]\nTEST_SETTING = "from-main"\n')
+    isolated.write_text('[env]\nTEST_SETTING = "from-main"\n', encoding="utf-8")
     (isolated.parent / "config.local.toml").write_text('[env]\nTEST_SETTING = ["x"]\n')
 
     assert Config(user=load_user_config(str(isolated))).get_env("TEST_SETTING") == (

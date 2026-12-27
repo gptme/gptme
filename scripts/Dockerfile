@@ -2,7 +2,12 @@
 FROM node:20-slim AS webui-builder
 WORKDIR /app/webui
 COPY webui/package.json webui/package-lock.json ./
-RUN npm ci
+COPY scripts/check_npm_optional_deps.cjs /tmp/
+# npm ci exits 0 when an optional native package fails to download, and the
+# build then dies on a missing .node binary. Reinstall once if one is missing.
+RUN npm ci && { node /tmp/check_npm_optional_deps.cjs \
+    || { echo "Reinstalling after an incomplete npm ci" && npm ci \
+         && node /tmp/check_npm_optional_deps.cjs; }; }
 COPY webui/ ./
 # audio.ts bundles the canonical chime from the repo's media/ dir (../media from webui/).
 COPY media/chime.wav /app/media/chime.wav

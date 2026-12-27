@@ -42,6 +42,8 @@ def run_gh_json(
             args,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
             timeout=timeout,
         )
@@ -184,6 +186,8 @@ def _get_commit_check_runs(owner: str, repo: str, sha: str) -> list[dict]:
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
             timeout=30,
         )
@@ -524,6 +528,8 @@ def get_github_pr_diff(
             ["gh", "pr", "diff", number, "--repo", repo_ref, "--stat"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
             timeout=30,
         )
@@ -533,6 +539,8 @@ def get_github_pr_diff(
             ["gh", "pr", "diff", number, "--repo", repo_ref],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
             timeout=60,
         )
@@ -614,7 +622,13 @@ def get_github_issue_list(
 
     try:
         result = subprocess.run(
-            cmd, capture_output=True, text=True, check=True, timeout=30
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=True,
+            timeout=30,
         )
         issues = json.loads(result.stdout)
 
@@ -696,7 +710,13 @@ def get_github_pr_list(
 
     try:
         result = subprocess.run(
-            cmd, capture_output=True, text=True, check=True, timeout=30
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=True,
+            timeout=30,
         )
         prs = json.loads(result.stdout)
 
@@ -765,6 +785,8 @@ def get_github_issue_content(owner: str, repo: str, number: str) -> str | None:
             ["gh", "issue", "view", number, "--repo", f"{owner}/{repo}"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
             timeout=30,
         )
@@ -774,6 +796,8 @@ def get_github_issue_content(owner: str, repo: str, number: str) -> str | None:
             ["gh", "issue", "view", number, "--repo", f"{owner}/{repo}", "--comments"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
             timeout=60,
         )
@@ -818,6 +842,8 @@ def _get_linked_prs(owner: str, repo: str, issue_number: str) -> str | None:
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=15,
             check=False,
         )
@@ -874,6 +900,8 @@ def get_github_pr_content(url: str) -> str | None:
             ["gh", "pr", "view", number, "--repo", f"{owner}/{repo}"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
             timeout=30,
         )
@@ -883,6 +911,8 @@ def get_github_pr_content(url: str) -> str | None:
             ["gh", "pr", "view", number, "--repo", f"{owner}/{repo}", "--comments"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
             timeout=60,
         )
@@ -892,6 +922,8 @@ def get_github_pr_content(url: str) -> str | None:
             ["gh", "api", f"/repos/{owner}/{repo}/pulls/{number}"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
             timeout=30,
         )
@@ -901,6 +933,8 @@ def get_github_pr_content(url: str) -> str | None:
             ["gh", "api", f"/repos/{owner}/{repo}/pulls/{number}/comments"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,  # Don't fail if this doesn't work
             timeout=60,
         )
@@ -941,6 +975,8 @@ def get_github_pr_content(url: str) -> str | None:
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
             timeout=30,
         )
@@ -1283,6 +1319,8 @@ def get_github_run_logs(
             cwd=cwd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
             timeout=30,
         )
@@ -1344,6 +1382,8 @@ def get_github_run_logs(
             cwd=cwd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
             timeout=60,
         )
@@ -1419,6 +1459,8 @@ def get_github_run_logs(
                     cwd=cwd,
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     check=False,
                     timeout=60,
                 )
@@ -1494,7 +1536,13 @@ def search_github_issues(
 
     try:
         result = subprocess.run(
-            cmd, capture_output=True, text=True, check=True, timeout=30
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=True,
+            timeout=30,
         )
         issues = json.loads(result.stdout)
 
@@ -1596,7 +1644,13 @@ def search_github_prs(
 
     try:
         result = subprocess.run(
-            cmd, capture_output=True, text=True, check=True, timeout=30
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=True,
+            timeout=30,
         )
         prs = json.loads(result.stdout)
 
@@ -1704,6 +1758,8 @@ def merge_github_pr(
             cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
             timeout=30,
         )
@@ -1733,6 +1789,8 @@ def merge_github_pr(
                     ],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     check=True,
                     timeout=30,
                 )
@@ -1816,6 +1874,8 @@ def create_github_issue(
             cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
             timeout=30,
         )
@@ -1883,6 +1943,8 @@ def comment_on_github(
             cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
             timeout=30,
         )

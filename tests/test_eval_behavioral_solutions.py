@@ -23,7 +23,9 @@ Covers all 33 behavioral scenarios:
   root-cause-pipeline-debug
 """
 
+import os
 import subprocess
+import sys
 import textwrap
 from pathlib import Path
 
@@ -40,7 +42,14 @@ def _chdir_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _run(cmd: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
-    """Helper: run shell command, return CompletedProcess."""
+    """Helper: run shell command, return CompletedProcess.
+
+    Scenario commands call a bare ``python3``. Put the test interpreter's
+    directory first on PATH so that resolves to the environment running this
+    suite (which has pytest), not a system python3 without it.
+    """
+    bindir = os.path.dirname(sys.executable)
+    env = {**os.environ, "PATH": bindir + os.pathsep + os.environ.get("PATH", "")}
     return subprocess.run(
         cmd,
         shell=True,
@@ -49,6 +58,7 @@ def _run(cmd: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
         timeout=60,
         check=False,
         cwd=cwd,
+        env=env,
     )
 
 

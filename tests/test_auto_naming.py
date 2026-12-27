@@ -378,6 +378,27 @@ def test_try_auto_name_keeps_name_saved_concurrently(tmp_path, monkeypatch):
     assert ChatConfig.from_logdir(tmp_path).name == "First Name"
 
 
+def test_try_auto_name_leaves_a_deleted_conversation_deleted(tmp_path, monkeypatch):
+    """The name can arrive after the user deleted the conversation."""
+    from gptme.config import ChatConfig
+    from gptme.message import Message
+    from gptme.util import auto_naming
+
+    logdir = tmp_path / "conv"
+    logdir.mkdir()
+
+    def delete_meanwhile(*args, **kwargs):
+        logdir.rmdir()
+        return "Too late"
+
+    monkeypatch.setattr(auto_naming, "auto_generate_display_name", delete_meanwhile)
+    config = ChatConfig(_logdir=logdir)
+    messages = [Message("user", "hi"), Message("assistant", "hello")]
+
+    assert auto_naming.try_auto_name(config, messages, "test/model") is None
+    assert not logdir.exists()
+
+
 def test_try_auto_name_keeps_settings_saved_concurrently(tmp_path, monkeypatch):
     """Settings saved while the LLM call was in flight are not reverted."""
     from gptme.config import ChatConfig
@@ -440,7 +461,7 @@ def test_auto_name_event_carries_saved_settings(tmp_path, monkeypatch):
         lambda _conversation_id, event: events.append(event),
     )
 
-    session_step._try_auto_name_and_notify(
+    session_step._auto_name_and_notify(
         config,
         [Message("user", "Help me debug"), Message("assistant", "Sure")],
         "test/model",

@@ -102,17 +102,93 @@ def _rewrite_in_place(path: Path, info: os.stat_result, data: bytes) -> None:
                 raise
 
 
-def write_text_preserving_original(path: Path, content: str, *, newline: str) -> None:
-    """Stage UTF-8 text beside its resolved destination, then replace on success.
+def _create_directly(path: Path, data: bytes) -> None:
+    """Create ``path`` itself, with no staging name; remove it if the write fails."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    created = os.fstat(fd)
+    try:
+        try:
+            _write_all(fd, data)
+        finally:
+            os.close(fd)  # network drives can report a failed write only here
+    except BaseException:
+        # Someone else may have replaced the name; only remove our own file.
+        try:
+            now = os.lstat(path)
+            if (now.st_dev, now.st_ino) == (created.st_dev, created.st_ino):
+                os.unlink(path)
+        except OSError:
+            pass
+        raise
 
-    Symlinks retain their target semantics. Hard-linked destinations are refused:
-    replacing just one name would silently split aliases. This is not an fsync or
-    concurrent-writer guarantee. Existing permission bits are retained; new files
-    use the ordinary 0666-with-umask policy without changing the process umask.
 
-    On macOS and Windows an existing file is rewritten in place instead (see
-    `_rewrite_in_place`), because replacing its inode could drop ACLs or the
-    security descriptor.
+def _staging_is_safe(parent: Path) -> bool:
+    """Whether nobody else can swap a staging file in ``parent`` before it is published.
+
+    A different directory owner can change its mode; group/other writers can replace
+    the staging name even while its private fd remains open. POSIX ACL write grants
+    are also reflected in the group class mask.
+    """
+    if os.name != "posix":
+        return True
+    info = parent.stat()
+    return info.st_uid == os.geteuid() and not info.st_mode & 0o022
+
+
+def _replacing_loses_metadata(path: Path, info: os.stat_result) -> bool:
+    """Whether a new inode at ``path`` would lose ownership, ACLs, labels or xattrs."""
+    # A sibling inherits its parent's DACL, not the destination's explicit
+    # Windows security descriptor, and macOS hides security-bearing ACL
+    # metadata from listxattr().
+    if os.name == "nt" or sys.platform == "darwin":
+        return True
+    # Linux extended ACLs and SELinux labels are exposed as xattrs.
+    if _listxattr(path) or "system.posix_acl_default" in _listxattr(path.parent):
+        return True
+    # A new file gets our uid, and our gid unless the directory is setgid.
+    parent = path.parent.stat()
+    gid = parent.st_gid if parent.st_mode & stat.S_ISGID else os.getegid()
+    return (info.st_uid, info.st_gid) != (os.geteuid(), gid)
+
+
+def write_text_preserving_original(
+    path: Path, content: str, *, newline: str, keep_history: bool = True
+) -> None:
+    """Keep the earlier version for this turn (see `file_history`), then write."""
+    from . import file_history
+
+    if not keep_history:
+        return _write_text_preserving_original(path, content, newline=newline)
+    file_history.before_write(path)
+    try:
+        _write_text_preserving_original(path, content, newline=newline)
+    except BaseException:
+        file_history.forget(path)
+        raise
+    file_history.after_write(path)
+
+
+def _write_text_preserving_original(path: Path, content: str, *, newline: str) -> None:
+    write_bytes_preserving_original(path, _encode(content, newline))
+
+
+def write_bytes_preserving_original(path: Path, data: bytes) -> None:
+    """Write ``data`` without losing the original's content or metadata.
+
+    Normally the text is staged beside the resolved destination and replaces it on
+    success. Where that is not safe, no staging file is used: an existing file is
+    rewritten in place (see `_rewrite_in_place`) and a new one is created directly.
+    That is the case
+
+    - in a directory others can write to, where they could swap the staging file.
+      Ubuntu's default umask of 002 makes every new directory group-writable;
+    - when a new inode would lose metadata: xattrs (ACLs, and the SELinux label
+      every file has on Fedora), another owner, or anything on macOS and Windows.
+
+    Symlinks retain their target semantics. Hard-linked destinations are refused
+    where they would be replaced: that would silently split aliases. This is not an
+    fsync or concurrent-writer guarantee. Existing permission bits are retained; new
+    files use the ordinary 0666-with-umask policy without changing the process umask.
     """
     path = path.resolve()
     try:
@@ -122,37 +198,18 @@ def write_text_preserving_original(path: Path, content: str, *, newline: str) ->
     if info is not None:
         if not stat.S_ISREG(info.st_mode):
             raise ValueError(f"Cannot replace non-regular file `{path}`")
-        # A sibling inherits its parent's DACL, not the destination's explicit
-        # Windows security descriptor, and macOS hides security-bearing ACL
-        # metadata from listxattr(). Replacing the inode could silently drop
-        # either, so rewrite the existing inode, which keeps all of it.
-        if os.name == "nt" or sys.platform == "darwin":
-            _rewrite_in_place(path, info, _encode(content, newline))
+        if _replacing_loses_metadata(path, info) or not _staging_is_safe(path.parent):
+            _rewrite_in_place(path, info, data)
             return
         if info.st_nlink > 1:
             raise ValueError(f"Cannot safely replace hard-linked file `{path}`")
-        # Do not silently drop security-bearing inode metadata. Linux extended
-        # ACLs and labels are exposed as xattrs; inspection errors fail closed.
-        if _listxattr(path):
-            raise ValueError(
-                f"Cannot safely replace file with extended metadata `{path}`"
-            )
-        if "system.posix_acl_default" in _listxattr(path.parent):
-            raise ValueError(f"Cannot safely stage inherited ACL metadata for `{path}`")
         # Replacement requires directory access too; do not use it to bypass an
         # existing destination's write permissions.
         permission_fd = os.open(path, os.O_WRONLY)
         os.close(permission_fd)
-
-    if os.name == "posix":
-        parent = path.parent.stat()
-        # A different directory owner can change its mode; group/other writers
-        # can replace the staging name even while its private fd remains open.
-        # POSIX ACL write grants are also reflected in the group class mask.
-        if parent.st_uid != os.geteuid() or parent.st_mode & 0o022:
-            raise ValueError(
-                f"Cannot safely stage in directory writable by other users `{path.parent}`"
-            )
+    elif not _staging_is_safe(path.parent):
+        _create_directly(path, data)
+        return
 
     temporary = path.with_name(f".gptme-write-{uuid.uuid4().hex}.tmp")
     mode = 0o600 if info is not None else 0o666
@@ -165,12 +222,12 @@ def write_text_preserving_original(path: Path, content: str, *, newline: str) ->
                     raise ValueError(
                         f"Cannot safely preserve ownership metadata for `{path}`"
                     )
-            stream = os.fdopen(fd, "w", encoding="utf-8", newline=newline)
+            stream = os.fdopen(fd, "wb")
         except BaseException:
             os.close(fd)
             raise
         with stream:
-            stream.write(content)
+            stream.write(data)
         if info is not None:
             os.chmod(temporary, stat.S_IMODE(info.st_mode))
         os.replace(temporary, path)

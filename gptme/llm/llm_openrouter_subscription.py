@@ -35,10 +35,13 @@ import secrets
 import socket
 import sys
 import threading
+import time
 from collections.abc import Callable
 from urllib.parse import parse_qs, urlencode, urlparse
 
 import requests
+
+from .oauth_signin import CANCEL_POLL_S, CANCEL_READ_TIMEOUT_S, raise_if_cancelled
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +63,7 @@ def _generate_pkce() -> tuple[str, str]:
 def oauth_get_api_key(
     timeout: float = 300.0,
     on_url_ready: Callable[[str], object] | None = None,
+    cancel: threading.Event | None = None,
 ) -> str:
     """Run the OpenRouter PKCE OAuth flow and return the API key.
 
@@ -71,6 +75,7 @@ def oauth_get_api_key(
         on_url_ready: Optional callback invoked with the auth URL before the
             browser is opened.  Return ``False`` to skip opening a browser
             while leaving the PKCE flow running.  Raise to abort the flow.
+        cancel: Optional event that ends the flow with ``SignInCancelled``.
 
     Raises
     ------
@@ -136,13 +141,28 @@ def oauth_get_api_key(
 
     # Bound accepted-socket reads so shutdown() cannot wait forever on a
     # stalled preconnect after Event.wait times out.
-    _Handler.timeout = max(0.05, min(30.0, timeout))
+    _Handler.timeout = max(
+        0.05, min(30.0 if cancel is None else CANCEL_READ_TIMEOUT_S, timeout)
+    )
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
     server_thread.start()
     try:
-        should_open_browser = True
         if on_url_ready is not None:
             should_open_browser = on_url_ready(auth_url) is not False
+        else:
+            from ..util.headless import headless_oauth_hint, is_headless
+
+            should_open_browser = not is_headless()
+            if not should_open_browser:
+                print(
+                    f"\n🔐 Headless host — open this URL to authenticate:\n   {auth_url}",
+                    flush=True,
+                )
+                print(f"   {headless_oauth_hint(OAUTH_CALLBACK_PORT)}", flush=True)
+                print(
+                    f"   Waiting for authentication callback on port {OAUTH_CALLBACK_PORT}...",
+                    flush=True,
+                )
         if should_open_browser:
             if sys.platform == "darwin":
                 # Use Launch Services instead of webbrowser's AppleScript/terminal
@@ -161,10 +181,18 @@ def oauth_get_api_key(
                     auth_url,
                 )
 
-        if not _done.wait(timeout=timeout):
-            raise RuntimeError(
-                f"OpenRouter OAuth timed out (no browser callback after {timeout:.0f} seconds)."
-            )
+        deadline = time.monotonic() + timeout
+        while True:
+            raise_if_cancelled(cancel)
+            remaining = max(0.0, deadline - time.monotonic())
+            if _done.wait(
+                remaining if cancel is None else min(remaining, CANCEL_POLL_S)
+            ):
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    f"OpenRouter OAuth timed out (no browser callback after {timeout:.0f} seconds)."
+                )
     finally:
         server.shutdown()
         server.server_close()
@@ -176,6 +204,7 @@ def oauth_get_api_key(
     if not isinstance(auth_code, str):
         raise RuntimeError("OpenRouter OAuth callback did not return a code.")
 
+    raise_if_cancelled(cancel)
     # Exchange the authorization code for a permanent API key
     try:
         resp = requests.post(

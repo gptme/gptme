@@ -12,10 +12,18 @@ from pathlib import Path
 import tomlkit
 
 from ..util import path_with_tilde
-from ._plugins_migration import warn_legacy_empty_enabled
+from ._plugins_migration import (
+    find_generated_empty_enabled,
+    remember_generated,
+)
 from .models import ProjectConfig, _disable_malformed_mcp_flags
 from .trust import withhold_untrusted
-from .user import InvalidConfigError, _merge_config_data, _read_config_text
+from .user import (
+    InvalidConfigError,
+    _merge_config_data,
+    _read_config_text,
+    _validate_mcp_server_flags,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +61,7 @@ def get_project_config(
     # key, then return the wrong config when that previous content is restored.
     # The files are small; reading them is cheap next to parsing and validation.
     try:
-        config = _get_project_config_cached(
+        config, generated = _get_project_config_cached(
             workspace, config_text, local_text, config_path
         )
     except (tomlkit.exceptions.TOMLKitError, ValueError) as exc:
@@ -61,6 +69,9 @@ def get_project_config(
             config_path, config_text, local_config_path, local_text
         )
         raise InvalidConfigError(f"Invalid project config {culprit}: {exc}") from exc
+
+    # Here and not in the cached function, which does not run when a file is restored
+    remember_generated(workspace, generated)
 
     # Log only on first non-quiet access per workspace
     if not quiet and workspace not in _config_logged_workspaces:
@@ -140,8 +151,10 @@ def _get_project_config_cached(
     config_text: str,
     local_text: str | None,
     config_path: Path,
-) -> ProjectConfig:
+) -> tuple[ProjectConfig, str | None]:
     """Parse and validate the exact text snapshots used as cache keys.
+
+    Also returns the file in which gptme wrote an empty plugin allowlist, if any.
 
     Args:
         workspace: Path to the workspace directory
@@ -160,8 +173,11 @@ def _get_project_config_cached(
     # Per file and before the merge, so the warning names the file to fix.
     for source, data in layers:
         _disable_malformed_mcp_flags(data.get("mcp"), source)
+        # A table-shaped [mcp.servers.NAME] override would be dropped by
+        # the merge, leaving the server it meant to disable enabled.
+        _validate_mcp_server_flags(data, source)
     if local_text is not None:
         config_data = _merge_config_data(config_data, local_config_data)
 
-    warn_legacy_empty_enabled(config_path, layers)
-    return ProjectConfig.from_dict(config_data, workspace=workspace)
+    generated = find_generated_empty_enabled(layers)  # before from_dict()
+    return ProjectConfig.from_dict(config_data, workspace=workspace), generated

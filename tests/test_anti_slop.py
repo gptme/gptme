@@ -58,6 +58,24 @@ def test_detect_high_confidence_tells():
     assert report["weighted_score"] > 0
 
 
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "It's worth noting that the cache is cold.",
+        "It's important to note that the cache is cold.",
+        "It's not just fast, it's small.",
+        "This isn't just fast but small.",
+        "I'd be happy to look at the cache.",
+        "Here's the thing about the cache.",
+        "Let's explore the cache.",
+    ],
+)
+def test_detect_typographic_apostrophe_like_straight(phrase):
+    report = detect_smells(phrase)
+    assert report["total_hits"] == 1
+    assert detect_smells(phrase.replace("'", "’")) == report
+
+
 def test_detect_em_dash_tolerance():
     # 100 words of clean text with 6 em-dashes
     text = ("word " * 100).strip() + " — " * 6

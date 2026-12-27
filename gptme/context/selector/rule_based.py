@@ -8,7 +8,7 @@ from gptme.util.keyword_matching import (
     _match_pattern,
 )
 
-from .base import ContextItem, ContextSelector
+from .base import ContextItem, ContextSelector, check_cap
 from .config import ContextSelectorConfig
 
 logger = logging.getLogger(__name__)
@@ -31,6 +31,9 @@ class RuleBasedSelector(ContextSelector):
         max_results: int = 5,
     ) -> list[ContextItem]:
         """Select items by keyword matching."""
+        check_cap("max_results", max_results)
+        if max_results == 0:
+            return []
         query_lower = query.lower()
         scored_items: list[tuple[float, ContextItem, list[str]]] = []
 
@@ -62,7 +65,7 @@ class RuleBasedSelector(ContextSelector):
 
             # Priority boost (for lessons/tasks)
             priority = metadata.get("priority")
-            if priority and self.config.lesson_use_yaml_metadata:
+            if isinstance(priority, str) and self.config.lesson_use_yaml_metadata:
                 boost = self.config.lesson_priority_boost.get(priority, 1.0)
                 if boost > 1.0:
                     score *= boost
@@ -70,9 +73,12 @@ class RuleBasedSelector(ContextSelector):
 
             # Tool matching (for lessons)
             tools = metadata.get("tools", [])
+            if isinstance(tools, str):
+                tools = [tools]
             if tools and "tool:" in query_lower:
                 for tool in tools:
-                    if f"tool:{tool}" in query_lower or tool in query_lower:
+                    # `tool:<name>` contains the name, so this covers both forms
+                    if isinstance(tool, str) and tool and tool.lower() in query_lower:
                         score += 2.0
                         matched_by.append(f"tool:{tool}")
 

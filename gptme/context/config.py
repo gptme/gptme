@@ -21,7 +21,8 @@ def parse_context_budget(
         raise ValueError(error)
     try:
         parsed = float(value)
-    except ValueError as e:
+    except (ValueError, OverflowError) as e:
+        # OverflowError: an int too large for a float (JSON ints are unbounded)
         raise ValueError(error) from e
     if (
         not math.isfinite(parsed)
@@ -49,7 +50,7 @@ class ContextConfig:
     """
 
     # Master switch - replaces GPTME_FRESH env var
-    enabled: bool = False  # Default: opt-in
+    enabled: bool | None = None  # Unset: GPTME_FRESH decides (default off)
 
     # Nested selector configuration
     selector: ContextSelectorConfig = field(default_factory=ContextSelectorConfig)
@@ -118,8 +119,25 @@ class ContextConfig:
             )
         keep_recent = keep_recent_raw
 
+        # A non-string scout_model would register a scout hook that fails every
+        # turn; a non-string compact_instructions is stringified into the prompt.
+        # "" stays valid: projects use it to disable a user-level scout_model.
+        for key in ("scout_model", "compact_instructions"):
+            value = config_dict.get(key)
+            if value is not None and not isinstance(value, str):
+                raise ValueError(
+                    f"context.{key} must be a string, got {type(value).__name__}"
+                )
+
+        # A quoted "false" is a non-empty string, so it would read as true.
+        enabled = config_dict.get("enabled")
+        if enabled is not None and not isinstance(enabled, bool):
+            raise ValueError(
+                f"context.enabled must be true or false, got {type(enabled).__name__}"
+            )
+
         return cls(
-            enabled=config_dict.get("enabled", False),
+            enabled=enabled,
             scout_model=config_dict.get("scout_model"),
             selector=selector,
             budget=budget,

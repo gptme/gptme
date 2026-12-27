@@ -15,7 +15,7 @@ from ..memory.policy import POLICY_FILENAME
 from ..message import CheckoutTrustMetadata, Message
 from ..util.context import md_codeblock
 from ..util.context_dedup import _content_hash
-from ..util.git_cmd import git_inspect_cmd
+from ..util.git_cmd import git_inspect_cmd, git_inspect_env
 from ..util.tree import get_tree_output
 from . import AGENT_FILES, DEFAULT_CONTEXT_FILES, _loaded_agent_files_var
 from .context_cmd import get_project_context_cmd_output
@@ -132,6 +132,7 @@ def _get_git_status(workspace: Path) -> str | None:
             capture_output=True,
             text=True,
             timeout=2,
+            env=git_inspect_env(),
         )
         if result.returncode != 0:
             return None
@@ -144,6 +145,7 @@ def _get_git_status(workspace: Path) -> str | None:
             capture_output=True,
             text=True,
             timeout=2,
+            env=git_inspect_env(),
         )
         branch = (
             branch_result.stdout.strip() if branch_result.returncode == 0 else "unknown"
@@ -151,16 +153,22 @@ def _get_git_status(workspace: Path) -> str | None:
 
         # Get short status (modified/untracked files)
         status_result = subprocess.run(
-            [*git_inspect_cmd(), "status", "--short"],
+            [
+                *git_inspect_cmd(workspace),
+                "status",
+                "--short",
+                "--ignore-submodules=dirty",
+            ],
             check=False,
             cwd=workspace,
             capture_output=True,
             text=True,
             timeout=5,
+            env=git_inspect_env(),
         )
-        status_lines = (
-            status_result.stdout.strip() if status_result.returncode == 0 else ""
-        )
+        if status_result.returncode != 0:
+            return f"**Branch:** `{branch}`"  # unknown is not "clean"
+        status_lines = status_result.stdout.strip()
 
         if status_lines:
             # Truncate if too many changes (keep it concise)
@@ -293,10 +301,10 @@ def resolve_prompt_file_paths(
             p = config_dir / entry
         try:
             resolved = p.resolve()
-        except OSError:
-            # If resolve fails (e.g., path doesn't exist yet), keep as-is
+        except (OSError, RuntimeError, ValueError):
+            # If resolve fails (e.g., symlink loop, over-long name, NUL byte), keep as-is
             resolved = p
-        if not resolved.exists():
+        if not os.path.exists(resolved):
             logger.debug(f"User-configured file not found: {resolved}")
             continue
         pairs.append((p, resolved))
@@ -523,20 +531,42 @@ def read_agent_file(
 
     if os.open in os.supports_dir_fd and hasattr(os, "O_NOFOLLOW"):
         # Search permission suffices for ancestors; do not require listing them.
+        has_o_path = hasattr(os, "O_PATH")
         directory_flags = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY
+        remainder: list[str] = []
         directory = os.open(target.anchor, directory_flags)
         try:
-            for part in target.parts[1:-1]:
-                child = os.open(
-                    part,
-                    directory_flags | os.O_NOFOLLOW,
-                    dir_fd=directory,
-                )
+            parts = target.parts[1:-1]
+            for index, part in enumerate(parts):
+                try:
+                    child = os.open(
+                        part,
+                        directory_flags | os.O_NOFOLLOW,
+                        dir_fd=directory,
+                    )
+                except PermissionError:
+                    if has_o_path:
+                        raise
+                    # Without O_PATH (macOS/BSD) a directory descriptor needs
+                    # read permission, so a search-only (0711) ancestor fails.
+                    # Open the rest relative to the last descriptor: macOS
+                    # O_NOFOLLOW_ANY rejects symlinks in every remaining
+                    # component. Where that flag is absent the join follows an
+                    # intermediate symlink, so the read may traverse it; a
+                    # substituted file is still refused, because the opened
+                    # descriptor's (dev, ino, uid) must match the validated
+                    # target and every selected entry must be unchanged.
+                    remainder = list(parts[index:])
+                    break
                 os.close(directory)
                 directory = child
+            # O_NOFOLLOW_ANY subsumes O_NOFOLLOW; macOS rejects the pair (EINVAL).
+            nofollow = os.O_NOFOLLOW
+            if remainder:
+                nofollow = getattr(os, "O_NOFOLLOW_ANY", nofollow)
             fd = os.open(
-                target.name,
-                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                os.path.join(*remainder, target.name),
+                os.O_RDONLY | nofollow | os.O_NONBLOCK,
                 dir_fd=directory,
             )
         finally:
@@ -609,6 +639,26 @@ def _trusted_checkout(workspace: Path) -> CheckoutTrust | None:
         if dir_path == home_dir:
             break
     return root, owner
+
+
+def _has_foreign_config(root: Path, owner: int) -> bool:
+    """Whether another user wrote a project config file in this checkout.
+
+    The owner of the directory does not vouch for it in a shared one: in ``/tmp``
+    any local user can plant a ``.git`` and a ``gptme.toml``, and for a session
+    run by root both ``/tmp`` and the workspace below it belong to root.
+    """
+    getuid = getattr(os, "getuid", None)
+    if getuid is None:
+        return False
+    trusted = {getuid(), 0, owner}
+    return any(
+        # The link and its target separately, as for agent files.
+        _file_owner_uid(folder / name, follow_symlinks=follow) not in {None, *trusted}
+        for folder in (root, root / ".github")
+        for name in ("gptme.toml", "gptme.local.toml")
+        for follow in (False, True)
+    )
 
 
 def _capture_checkout_trust(
@@ -889,36 +939,44 @@ def prompt_workspace(
 
     # 2. Walk from home down to workspace, loading any AGENT_FILES found
     #    Uses find_agent_files_in_tree() -- shared with the agents_md_inject hook
-    #    Skipped when include_user_context=False: eval workspaces often live under
-    #    ~/.local/share/gptme/, so without this guard ~/AGENTS.md would still leak.
-    if include_user_context:
-        checkout = (
-            _trusted_checkout(workspace)
-            if checkout_trust is None
-            else _checkout_for_workspace(checkout_trust, workspace)
-        )
-        for agent_file in find_agent_files_in_tree(
-            workspace_resolved,
-            exclude=seen_paths,
-            checkout=checkout,
-            discovery_aliases=instruction_aliases,
+    #    With include_user_context=False only files inside the workspace load:
+    #    eval workspaces often live under ~/.local/share/gptme/, so the walk would
+    #    otherwise leak ~/AGENTS.md, but the workspace's own AGENTS.md is the task's.
+    checkout = (
+        _trusted_checkout(workspace)
+        if checkout_trust is None
+        else _checkout_for_workspace(checkout_trust, workspace)
+    )
+    for agent_file in find_agent_files_in_tree(
+        workspace_resolved,
+        exclude=seen_paths,
+        checkout=checkout,
+        discovery_aliases=instruction_aliases,
+    ):
+        if not include_user_context and (
+            not agent_file.resolve().is_relative_to(workspace_resolved)
+            # a workspace that is the home dir: ~/AGENTS.md is the user's file.
+            # Not keyed on the discovered path's scope: a ~/AGENTS.md link into
+            # the workspace is the only path discovery returns for that target.
+            or workspace_resolved == Path.home().resolve()
         ):
-            try:
-                content = read_agent_file(agent_file, checkout=checkout)
-            except (OSError, UnicodeError) as exc:
-                logger.warning("Could not read agent file %s: %s", agent_file, exc)
-                continue
-            resolved = str(agent_file.resolve())
-            if resolved in seen_paths:
-                continue
-            content_hash = _content_hash(content)
-            agent_files.append(agent_file)
-            captured_instructions[agent_file] = content
-            captured_sources[resolved] = content_hash
-            seen_paths.add(resolved)
-            loaded_agent_files.add(resolved)
-            loaded_agent_files.add(f"{_HASH_PREFIX}{content_hash}")
-            logger.debug(f"Loaded agent file from tree: {agent_file}")
+            continue  # an ancestor's file, such as ~/AGENTS.md
+        try:
+            content = read_agent_file(agent_file, checkout=checkout)
+        except (OSError, UnicodeError) as exc:
+            logger.warning("Could not read agent file %s: %s", agent_file, exc)
+            continue
+        resolved = str(agent_file.resolve())
+        if resolved in seen_paths:
+            continue
+        content_hash = _content_hash(content)
+        agent_files.append(agent_file)
+        captured_instructions[agent_file] = content
+        captured_sources[resolved] = content_hash
+        seen_paths.add(resolved)
+        loaded_agent_files.add(resolved)
+        loaded_agent_files.add(f"{_HASH_PREFIX}{content_hash}")
+        logger.debug(f"Loaded agent file from tree: {agent_file}")
 
     # Determine which additional file patterns to use (from config or defaults)
     if project is None or project.files is None:
@@ -968,6 +1026,8 @@ def prompt_workspace(
                     logger.warning(
                         f"Skipping file outside workspace: {f} (from glob '{fileglob}')"
                     )
+                except (OSError, RuntimeError) as e:
+                    logger.warning(f"Skipping unresolvable file {f}: {e}")
         else:
             # Only warn for explicitly configured files, not defaults
             if project and project.files is not None:

@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { act } from 'react';
 import { ConversationTitleBar } from '../ConversationTitleBar';
 import { setMenuBarTitleSlot } from '@/stores/menuBarTitleSlot';
-import { conversations$, updateConversation } from '@/stores/conversations';
+import { conversations$, updateConversation, updateConversationName } from '@/stores/conversations';
 import type { ConversationSummary } from '@/types/conversation';
 
 const mockGetChatConfig = jest.fn();
@@ -56,6 +56,17 @@ describe('ConversationTitleBar', () => {
   it('shows the conversation name as the menu trigger', () => {
     render(<ConversationTitleBar conversation={conv()} onOpenInSplitView={jest.fn()} />);
     expect(screen.getByTestId('conversation-title-bar-name')).toHaveTextContent('Planning chat');
+  });
+
+  it('shows the name the server gives a new conversation without a reload', () => {
+    const id = '2026-12-17-dancing-sad-rat';
+    conversations$.set(new Map());
+    updateConversation(id, { data: { name: 'Dancing Sad Rat', log: [] } } as never);
+    render(<ConversationTitleBar conversation={conv({ id })} onOpenInSplitView={jest.fn()} />);
+    act(() => updateConversationName(id, 'Simple Sum Question'));
+    expect(screen.getByTestId('conversation-title-bar-name')).toHaveTextContent(
+      'Simple Sum Question'
+    );
   });
 
   it('groups session actions with delete last and marked destructive', async () => {
@@ -112,6 +123,23 @@ describe('ConversationTitleBar', () => {
     fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
     expect(input).toBeInTheDocument();
     expect(mockGetChatConfig).not.toHaveBeenCalled();
+  });
+
+  it('does not submit on the WebKit IME commit Enter (isComposing false, keyCode 229)', async () => {
+    const user = userEvent.setup();
+    render(<ConversationTitleBar conversation={conv()} onOpenInSplitView={jest.fn()} />);
+    await openMenu(user);
+    await user.click(screen.getByRole('menuitem', { name: 'Rename' }));
+    const input = await screen.findByRole('textbox', { name: 'Conversation name' });
+    fireEvent.change(input, { target: { value: 'ロードマップ' } });
+    // WebKit dispatches the Enter that commits an IME candidate after
+    // compositionend, so isComposing is already false.
+    const event = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'keyCode', { get: () => 229 });
+    fireEvent(input, event);
+    expect(input).toBeInTheDocument();
+    expect(mockGetChatConfig).not.toHaveBeenCalled();
+    expect(mockUpdateChatConfig).not.toHaveBeenCalled();
   });
 
   it('shows the new name of an open chat on a secondary server', async () => {

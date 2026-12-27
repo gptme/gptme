@@ -17,6 +17,8 @@ from typing import TYPE_CHECKING
 
 import click
 
+from ..util.stdio import allow_unencodable_stdout
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -76,7 +78,7 @@ def _prepare_write_test(tmpdir: Path) -> None:
 def _prepare_fix_bug(tmpdir: Path) -> None:
     script = tmpdir / "buggy.py"
     _remove_path(script)
-    script.write_text(BUGGY_SCRIPT)
+    script.write_text(BUGGY_SCRIPT, encoding="utf-8")
 
 
 def _validate_summarize(tmpdir: Path) -> tuple[bool, str]:
@@ -84,7 +86,7 @@ def _validate_summarize(tmpdir: Path) -> tuple[bool, str]:
     summary = tmpdir / "summary.md"
     if not summary.is_file():
         return False, "summary.md not found — did gptme write the summary to a file?"
-    content = summary.read_text().strip()
+    content = summary.read_text(encoding="utf-8").strip()
     if not content:
         return False, "summary.md is empty"
     return True, "Summary written to summary.md!"
@@ -100,7 +102,7 @@ def _validate_write_test(tmpdir: Path) -> tuple[bool, str]:
     ]
     if not test_files:
         return False, "No test file (test_*.py) found in the directory"
-    content = test_files[0].read_text()
+    content = test_files[0].read_text(encoding="utf-8")
     if "def test_" not in content:
         return False, f"{test_files[0].name}: no test function (def test_…)"
     if "assert" not in content:
@@ -173,7 +175,16 @@ def _run_task(task: TutorialTask, tmpdir: Path, num: int, total: int) -> TaskRes
 
     while True:
         click.echo("[Enter] Run with gptme  [s] Skip  [q] Quit: ", nl=False)
-        choice = click.getchar()
+        try:
+            choice = click.getchar()
+        except OSError as e:
+            # stdin is not a terminal and /dev/tty cannot be opened (CI, a pipe,
+            # a container without a pty).
+            click.echo()
+            raise click.ClickException(
+                "The tutorial is interactive and needs a terminal. "
+                "Run gptme-tutorial directly in a terminal window."
+            ) from e
         click.echo()
 
         if choice in ("q", "Q"):
@@ -230,6 +241,7 @@ def main(task_num: int | None) -> None:
 
     Run a specific task: gptme-tutorial --task 2
     """
+    allow_unencodable_stdout()
     click.echo("\nWelcome to the gptme interactive tutorial!")
     click.echo("Complete 3 hands-on tasks to learn the basics.\n")
 
@@ -244,8 +256,8 @@ def main(task_num: int | None) -> None:
 
     with tempfile.TemporaryDirectory(prefix="gptme-tutorial-") as tmpdir_str:
         tmpdir = Path(tmpdir_str)
-        (tmpdir / "README.md").write_text(README)
-        (tmpdir / "buggy.py").write_text(BUGGY_SCRIPT)
+        (tmpdir / "README.md").write_text(README, encoding="utf-8")
+        (tmpdir / "buggy.py").write_text(BUGGY_SCRIPT, encoding="utf-8")
 
         completed = 0
         for i, task in enumerate(tasks, start=start_num):
