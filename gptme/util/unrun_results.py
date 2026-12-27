@@ -626,8 +626,10 @@ def _shown_output_problem(answer: str, evidence: str) -> str | None:
             "\n".join(lines[first + 1 : last]), evidence
         ):
             text = ", ".join(f'"{k}": {v}' for k, v in unreturned.items())
+            if len(text) > 120:  # cut between entries, never inside an escape
+                text = text[:120].rsplit(", ", 1)[0] + ", ..."
             return (
-                f"Your answer shows `{{{text[:120]}}}` in an output, but no tool "
+                f"Your answer shows `{{{text}}}` in an output, but no tool "
                 "returned these values together. Show what the tools really "
                 "returned, run it now, or say plainly that it is what you expect."
             )

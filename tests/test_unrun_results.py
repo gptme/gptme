@@ -414,6 +414,23 @@ def test_a_boolean_printed_by_python_is_not_an_invented_object():
     assert correction_after_step(chat(reply, *history)) is None
 
 
+def test_a_long_invented_object_is_cut_between_entries():
+    keys = [f"k{i}" for i in range(20)]
+
+    def row(first):
+        entries = [f'  "{k}": {first if k == "k0" else 7}' for k in keys]
+        return "{\n" + ",\n".join(entries) + "\n}"
+
+    # Only `k0` differs, so the line check stays quiet and the object check speaks.
+    reply = "# Result\n\n```json\n" + row(8) + "\n```"
+    note = correction_after_step(chat(reply, ran("python a.py", row(7))))
+    assert note is not None
+    shown = note.content.split("`")[1]
+    assert (
+        shown.endswith(", ...}") and shown.startswith('{"k0": 8') and len(shown) < 140
+    )
+
+
 def test_removed_result_is_reported_twice_at_most():
     messages = chat(REMOVED_MARKER, invented_result_removed=True)
     for _ in range(2):
