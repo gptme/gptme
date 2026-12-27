@@ -71,6 +71,11 @@ from .openai_responses import (
 )
 from .request_cancel import RequestAborted, request_aborted
 from .responses_phase import ResponsesPhaseCapture
+from .responses_reasoning import (
+    ReasoningCapture,
+    with_reasoning,
+    without_reasoning,
+)
 from .retry_abort import backoff_wait, current_generation
 from .retry_policy import is_quota_exhausted, retry_delay_for_error
 from .subagent_deadline import remaining_subagent_timeout
@@ -834,6 +839,7 @@ def _transform_to_codex_request(
         "input": input_items,
         "stream": stream,
         "store": False,
+        "include": ["reasoning.encrypted_content"],
         "reasoning": {
             "effort": reasoning_level,
         },
@@ -1048,8 +1054,9 @@ def stream(
         messages, get_model(f"openai-subscription/{base_model}")
     )
 
+    reasoning_scope = f"{auth.account_id}:{base_model}"
     request_body = _transform_to_codex_request(
-        input_items=api_messages,
+        input_items=with_reasoning(api_messages, reasoning_scope),
         model=model,
         instructions=instructions,
         stream=True,
@@ -1150,6 +1157,14 @@ def stream(
                 response=resp,
             )
             resp.close()
+            items = request_body["input"]
+            if "invalid_encrypted_content" in error_text and any(
+                item.get("type") == "reasoning" for item in items
+            ):
+                # Replaying it is an optimization; don't end the session over it.
+                logger.warning("Backend refused earlier reasoning; retrying without it")
+                request_body["input"] = without_reasoning(items, reasoning_scope)
+                return _open_response()
             raise err
         return resp
 
@@ -1164,6 +1179,7 @@ def stream(
         generation = current_generation()
         attempts = 0
         yielded_any = False
+        reasoning = ReasoningCapture(reasoning_scope)
         response: requests.Response | None = None
         try:
             while True:
@@ -1192,6 +1208,7 @@ def stream(
                                 return
                             _hold_deadline(response)
                             yielded_any = True
+                            reasoning.feed(data)
                             yield data
                     # The shared parser stops at completed/done/incomplete;
                     # closing this generator there (or on a consumer tool break)

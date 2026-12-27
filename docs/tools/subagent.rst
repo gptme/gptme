@@ -121,6 +121,9 @@ back. Both thread-mode and subprocess subagents get ``complete``, ``clarify``,
   ACP sub-agent is marked as cancelled, but its external program may work on for a
   while. Declining a tool call stops no sub-agent.
 
+- Ending a thread-mode sub-agent (Stop, ``subagent_cancel`` or ``max_time``) also
+  ends the sub-agents it started itself.
+
 - ``timeout`` (default 1800 s) — subprocess monitor kills the child process after
   this many seconds. Only applies in subprocess mode.
 

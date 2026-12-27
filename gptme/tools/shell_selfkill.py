@@ -1161,10 +1161,11 @@ def _expand_braces(cmd: str, protected: _Protected) -> str:
 _CONTINUATION_RE = re.compile(rb"(?:\\\n)+")
 
 
-def _command_words(node: Node, src: bytes) -> list[str]:
+def _command_words(node: Node, src: bytes, hoisted: list[Node]) -> list[str]:
+    """The words of a command, then those a redirect in its middle took along."""
     words: list[str] = []
     prev_end: int | None = None
-    for c in node.named_children:
+    for c in [*node.named_children, *hoisted]:
         if c.text is None or c.type not in _WORD_NODE_TYPES:
             continue
         word = _decode_word(c)
@@ -1289,7 +1290,9 @@ def _find_self_kill_in(
     that: for an ``ERROR`` node (a leading brace) tree-sitter's recovery may not
     have read its substitutions as such, and the expanded copy parses cleanly.
     """
-    from .shell import _parse_bash
+    from ..guards._bash_parse import _parse_bash
+    from ..guards._credential_captured_stdin import hoisted_operands
+    from ..guards._credential_output import _last_command
 
     # The same substitution is reached through the tree and through the raw text.
     # Checking each text once keeps nesting linear.
@@ -1300,24 +1303,39 @@ def _find_self_kill_in(
 
     src = cmd.encode(errors="surrogateescape")
     stack = [_parse_bash(src)]
+    # `kill 2>/dev/null PID` parses as `kill` and a redirect that holds the PID.
+    # The redirect is a sibling of the command it belongs to, so key by span.
+    redirected: dict[tuple[int, int, str], list[Node]] = {}
     while stack:
         node = stack.pop()
+        if node.type == "redirected_statement" and (
+            body := node.child_by_field_name("body")
+        ):
+            owner = _last_command(body)
+            redirected.setdefault(
+                (owner.start_byte, owner.end_byte, owner.type), []
+            ).extend(c for c in node.named_children if c.type.endswith("_redirect"))
+        hoisted = hoisted_operands(
+            redirected.get((node.start_byte, node.end_byte, node.type), [])
+        )
         # A leading brace (`{kill,2}`) does not parse as a command: it is an ERROR.
         if node.type in ("command", "ERROR"):
             # Braces expand per command, before the command is read: `{kill,2}`
             # is `kill 2`. Doing it per parsed command (not over the script text)
             # keeps heredoc bodies, comments and `$(...)` bodies out of the
             # quote scan: each command inside a substitution is visited below.
-            text = (node.text or b"").decode(errors="surrogateescape")
+            text = b" ".join(n.text or b"" for n in [node, *hoisted]).decode(
+                errors="surrogateescape"
+            )
             if node.type == "ERROR":
                 # Re-check ``$(...)`` / backtick bodies as their own script.
                 # Strict shrink so a malformed node cannot recurse on the same
                 # text. Brace ``depth`` is unchanged: this is not an expansion
                 # level, and consuming it would miss `{kill,2}` after a deep
                 # nest of `$()`.
-                for body in _error_substitution_bodies(text):
-                    if len(body) < len(cmd) and (
-                        found := _find_self_kill_in(body, protected, depth, seen=seen)
+                for inner in _error_substitution_bodies(text):
+                    if len(inner) < len(cmd) and (
+                        found := _find_self_kill_in(inner, protected, depth, seen=seen)
                     ):
                         return found
             if depth < _BRACE_DEPTH_MAX and "{" in text:
@@ -1329,7 +1347,7 @@ def _find_self_kill_in(
                 ):
                     return found
         if node.type == "command":
-            words = _command_words(node, src)
+            words = _command_words(node, src, hoisted)
             for stripped, wrappers in _peel_wrappers(words):
                 if not stripped or not any(
                     _is_kill_word(w) for w in _spellings(stripped[0])
@@ -1376,11 +1394,11 @@ def _find_self_kill_in(
         # node text; children are covered by the extracted bodies.
         if node.type in ("string", "expansion") and not skip_substitutions:
             text = (node.text or b"").decode(errors="surrogateescape")
-            for body in _error_substitution_bodies(
+            for inner in _error_substitution_bodies(
                 text, in_double=node.type == "string"
             ):
-                if len(body) < len(cmd) and (
-                    found := _find_self_kill_in(body, protected, depth, seen=seen)
+                if len(inner) < len(cmd) and (
+                    found := _find_self_kill_in(inner, protected, depth, seen=seen)
                 ):
                     return found
         stack.extend(reversed(node.children))
@@ -1399,8 +1417,17 @@ def find_self_kill(cmd: str) -> str | None:
     # macOS each ancestor costs a `ps` call, and the prefilter now lets every
     # glob or brace through.
     protected: _Protected = functools.cache(protected_pids)
+    from ..guards._bash_parse import without_closes
+
+    # The parser loses words after a closed descriptor, so read it without too.
+    unclosed = without_closes(cmd.encode(errors="surrogateescape")).decode(
+        errors="surrogateescape"
+    )
     try:
-        return _find_self_kill_in(cmd, protected)
+        for reading in dict.fromkeys([cmd, unclosed]):
+            if found := _find_self_kill_in(reading, protected):
+                return found
+        return None
     except (_BraceOverflow, RecursionError):
         return (
             "Not run: the brace expressions, expansions or line continuations in "

@@ -1552,7 +1552,7 @@ def _fallback_dir_listing(
                     rel = Path(entry.path).relative_to(path)
                 except ValueError:
                     continue
-                entries.append(str(rel))
+                entries.append(rel.as_posix())  # same separators as git
                 if len(entries) >= max_entries:
                     truncated = True
                     return True
