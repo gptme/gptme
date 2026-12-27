@@ -306,7 +306,9 @@ def _read_line_range(
     return selected, total, False, True, has_invalid_utf8
 
 
-_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"})
+_IMAGE_SUFFIXES = frozenset(
+    {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".heic", ".heif"}
+)
 
 
 def _image_hint(path: Path) -> str:

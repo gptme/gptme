@@ -45,6 +45,9 @@ The terminal shows only the first and last lines of a long attachment. The model
 gets all of it, up to 100,000 characters per file. Of a longer document it gets
 the beginning, and can search the rest with its tools.
 
+Pictures can be PNG, JPEG, GIF, WebP or HEIC, the format of iPhone photos. HEIC is
+not read with Python 3.15 or on Windows for ARM; convert it to JPEG there.
+
 Inside a chat, wrap the reference in backticks: ```@my notes.txt```. Clipboard
 image paste in the CLI inserts an explicit attachment.
 Ordinary pasted text follows the same rules as typed text.

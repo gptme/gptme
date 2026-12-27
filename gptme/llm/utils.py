@@ -20,6 +20,7 @@ from ..tools.base import (
     toolcall_re,
     truncate_parameter_description,
 )
+from ..util.heif import is_heif, register_heif
 from ..util.uri import is_uri
 
 
@@ -206,7 +207,9 @@ def parameters2dict(parameters: list[Parameter]) -> dict[str, object]:
 _SHRUNK_IMAGE_EDGE = 2576
 
 
-@lru_cache(maxsize=8)
+# About 1 MB each. A chat with more pictures than this converts them all again
+# for every request, at a second or more per phone photo.
+@lru_cache(maxsize=64)
 def _shrink_image(
     path: Path, mtime_ns: int, size: int, max_bytes: int
 ) -> tuple[bytes, str]:
@@ -217,6 +220,7 @@ def _shrink_image(
     """
     from PIL import Image, ImageOps  # deferred: slow to import
 
+    register_heif()
     with Image.open(path) as img:
         # Lets a JPEG decode at a reduced size, which is much faster.
         img.draft("RGB", (_SHRUNK_IMAGE_EDGE, _SHRUNK_IMAGE_EDGE))
@@ -327,28 +331,33 @@ def process_image_file(
 
     # check that the file is not too large (check raw bytes before encoding)
     max_size_bytes = max_size_mb * 1_024 * 1_024
-    if len(data_bytes) > max_size_bytes:
+    heif = is_heif(data_bytes)  # no provider takes it, whatever its size
+    if heif or len(data_bytes) > max_size_bytes:
         try:
             data_bytes, dimensions = _shrink_image(
                 f.absolute(), f.stat().st_mtime_ns, len(data_bytes), max_size_bytes
             )
         except Exception as e:
-            logger.warning(
-                "%s was not sent: it is larger than %sMB and could not be scaled down (%s)",
-                f.name,
-                max_size_mb,
-                e,
-            )
+            if not heif:
+                logger.warning(
+                    "%s was not sent: it is larger than %sMB and could not be scaled down (%s)",
+                    f.name,
+                    max_size_mb,
+                    e,
+                )
+                content_parts.append(
+                    {
+                        "type": "text",
+                        "text": f"Image size exceeds {max_size_mb}MB. Please upload a smaller image.",
+                    }
+                )
+                return None
+            logger.debug("Could not convert %s: %s", f.name, e)  # said below
+        else:
+            why = "" if heif else " to fit"
             content_parts.append(
-                {
-                    "type": "text",
-                    "text": f"Image size exceeds {max_size_mb}MB. Please upload a smaller image.",
-                }
+                {"type": "text", "text": f"(re-encoded as a {dimensions} JPEG{why})"}
             )
-            return None
-        content_parts.append(
-            {"type": "text", "text": f"(re-encoded as a {dimensions} JPEG to fit)"}
-        )
 
     # Providers refuse the whole request for an empty file or a web page saved as
     # .png, and again on every later turn, because the file stays in the chat.

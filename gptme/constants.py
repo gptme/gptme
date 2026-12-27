@@ -243,4 +243,4 @@ def is_supabase_service_url(url: str) -> bool:
 
 # Image types the providers accept, as file extensions. Attaching a file and
 # sending it must agree on these, or an attached image never arrives.
-IMAGE_EXTS = ("jpg", "jpeg", "png", "gif", "webp")
+IMAGE_EXTS = ("jpg", "jpeg", "png", "gif", "webp", "heic", "heif")
