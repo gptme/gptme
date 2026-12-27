@@ -65,6 +65,9 @@ from ..util.file_write import fsync_directory
 
 logger = logging.getLogger(__name__)
 
+# A token counts as expired this many seconds early.
+_EXPIRY_MARGIN_S = 60
+
 
 class GptmeAuthError(KeyError):
     """Raised when no valid gptme.ai credentials are found.
@@ -280,7 +283,9 @@ def _load_token(
     except (OverflowError, OSError, ValueError):
         logger.warning("gptme token has out-of-range expires_at, treating as expired")
         return None
-    if not allow_expired and (not expires_at or time.time() > expires_at - 60):
+    if not allow_expired and (
+        not expires_at or time.time() > expires_at - _EXPIRY_MARGIN_S
+    ):
         if expires_at:
             logger.warning(
                 "gptme token expired, run `gptme-auth login` to re-authenticate"
@@ -404,11 +409,14 @@ def get_models_url(config: Config) -> str:
     return DEFAULT_MODELS_BASE_URL
 
 
-def _expiry_timestamp(expires_in: float) -> float:
-    """Turn a server's ``expires_in`` into a timestamp that ``_load_token`` accepts.
+def _expiry_timestamp(expires_in: float, more_than: float = 0) -> float:
+    """Turn a server's ``expires_in`` (seconds) into a usable timestamp.
 
-    Raises for values that are not numbers, not finite or out of range.
+    Raises for values that are not numbers, not finite, out of range, or not
+    ``more_than`` the given number of seconds.
     """
+    if expires_in <= more_than:
+        raise ValueError(f"expires_in too short: {expires_in}")
     expires_at = time.time() + expires_in
     datetime.fromtimestamp(expires_at, tz=timezone.utc)
     return expires_at
@@ -491,7 +499,10 @@ def device_flow_authenticate(
                         f"expected JSON object, got {type(token_data).__name__}"
                     )
                 access_token = token_data["access_token"]
-                expires_at = _expiry_timestamp(token_data.get("expires_in", 86400))
+                expires_at = _expiry_timestamp(
+                    token_data.get("expires_in", 86400),
+                    more_than=_EXPIRY_MARGIN_S,
+                )
             except (KeyError, TypeError, ValueError, OverflowError, OSError) as e:
                 raise RuntimeError(f"Invalid token response: {e}") from e
 
