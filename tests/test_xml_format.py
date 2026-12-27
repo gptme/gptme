@@ -199,3 +199,53 @@ echo hello
     assert len(tools) == 1
     assert tools[0].tool == "shell"
     assert tools[0].content == "echo hello"
+
+
+_PAGE = "<!DOCTYPE html>\n<h1>Tags</h1>\n<p>Use &lt;b&gt; &amp; &nbsp;</p>"
+
+
+@pytest.mark.parametrize("lxml", [True, False])
+@pytest.mark.parametrize(
+    ("body", "content"),
+    [
+        (_PAGE, _PAGE),
+        ("cat <<EOF > f\n<b>x</b>\nEOF", "cat <<EOF > f\n<b>x</b>\nEOF"),
+        ("curl 'x?a=1&copy=2&notify=3'", "curl 'x?a=1&copy=2&notify=3'"),
+        ("ls <file> 2>&1 | sort", "ls <file> 2>&1 | sort"),
+        ("make &amp;&amp; sort &lt; in", "make && sort < in"),
+        ("echo &amp;lt; &#39;x&#39;", "echo &lt; 'x'"),
+        ("echo '</shell>' done", "echo '</shell>' done"),
+    ],
+)
+def test_xml_call_content_is_kept_as_written(monkeypatch, lxml, body, content):
+    """Models rarely escape content, and an HTML parser would change it."""
+    monkeypatch.setattr("gptme.tools.base._LXML_AVAILABLE", lxml)
+    message = f"Is 1 < 2?\n<tool-use>\n<shell>\n{body}\n</shell>\n</tool-use>"
+    [call] = ToolUse.iter_from_content(message, tool_format_override="xml")
+    assert (call.tool, call.args, call.content) == ("shell", [], content)
+    assert call.start == message.index("<shell>")
+
+
+def test_xml_calls_of_all_kinds_keep_their_order():
+    message = (
+        "<!-- <tool-use><shell>no</shell></tool-use> -->\n"
+        '<tool-use><save args="a&amp;b.html?x=1&copy=2"><i>1</i></save>'
+        "<read>2</read></tool-use>\n"
+        '<function_calls><invoke name="shell"><command>3</command></invoke>'
+        "</function_calls>\n"
+        "<tool-use><shell>4</shell></tool-use>"
+    )
+    calls = list(ToolUse.iter_from_content(message, tool_format_override="xml"))
+    assert [(c.tool, c.args, c.content) for c in calls] == [
+        ("save", ["a&b.html?x=1&copy=2"], "<i>1</i>"),
+        ("read", [], "2"),
+        ("shell", [], "3"),
+        ("shell", [], "4"),
+    ]
+
+
+def test_malformed_xml_call_still_goes_to_the_lenient_parser():
+    pytest.importorskip("lxml")
+    message = "<tool-use>\n<shell>ls\n</tool-use>"
+    [call] = ToolUse.iter_from_content(message, tool_format_override="xml")
+    assert (call.tool, call.content) == ("shell", "ls")
