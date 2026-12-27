@@ -22,6 +22,11 @@ from .session_models import SessionManager
 project_permissions_api = flask.Blueprint("project_permissions_api", __name__)
 
 
+@project_permissions_api.errorhandler(OSError)
+def _not_saved(e: OSError):
+    return flask.jsonify({"error": f"Could not save the permissions: {e}"}), 500
+
+
 class RememberRequest(BaseModel):
     """Don't ask again for what a waiting tool call does."""
 

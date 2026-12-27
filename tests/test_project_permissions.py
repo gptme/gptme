@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -558,6 +559,15 @@ def test_hard_links_of_installed_packages(ws, command, folder, asks):
     assert (shell(ws, command) == pp.Verdict()) is asks
 
 
+def test_a_project_below_a_folder_called_like_an_environment(ws, tmp_path):
+    project = tmp_path / "venv" / "node_modules" / "app"
+    (project / ".venv").mkdir(parents=True)
+    (project / ".venv" / "x.py").hardlink_to(tmp_path / "outside.py")
+    assert shell(project, "ruff format .").offer
+    assert shell(project, "ruff format .venv") == pp.Verdict()
+    assert shell(project, "cd .venv && ruff format .") == pp.Verdict()
+
+
 @pytest.mark.parametrize(
     "package",
     [
@@ -786,6 +796,12 @@ def test_web_keeps_only_what_was_shown_lists_and_removes_it(ws, monkeypatch):
     try:
         assert keep("t1", "`ruff`") == keep("t2", "`rm`") == 409
         assert keep("t3", "`pytest`") == 404
+        assert client.get(listing).json == {"projects": []}
+        with monkeypatch.context() as broken:
+            broken.setattr(pp, "_save", Mock(side_effect=OSError("disk full")))
+            reply = client.post(url, json={"tool_id": "t1", "label": "`pytest`"})
+            assert reply.status_code == 500
+            assert "disk full" in reply.json["error"]
         assert client.get(listing).json == {"projects": []}
         # A second press, when the confirmation after the first one failed.
         assert keep("t1", "`pytest`") == keep("t1", "`pytest`") == 200
