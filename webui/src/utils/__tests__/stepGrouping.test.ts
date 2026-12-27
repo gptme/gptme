@@ -693,7 +693,7 @@ describe('a command that a restart ended', () => {
     const waiting = msg('assistant', 'I will wait for it.');
     const lost = msg(
       'system',
-      'The gptme server restarted while background shell job #1 was running: `make`'
+      'The gptme server restarted before it could report background shell job #1: `make`'
     );
     const roles = buildStepRoles([msg('user', 'go'), call, started, waiting, lost], () => false);
     expect(roles.get(3)?.type).toBe('response');

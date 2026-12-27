@@ -1667,7 +1667,6 @@ def _notify_completion(job: BackgroundJob) -> None:
         ):
             return
         job._completion_notified = True
-        mark_ended(job.log_dir, job.id)
         _completion_queue.put(job)
         if condition := _job_conditions.get(job.conversation_id):
             condition.notify_all()
@@ -1749,6 +1748,9 @@ def wake_server_for_completed_jobs(conversation_id: str | None) -> bool:
             delivered = False
         if not delivered:
             undelivered.extend(indexes)
+            continue
+        for i in indexes:
+            mark_ended(jobs[i].log_dir, jobs[i].id)
     if undelivered:
         _requeue_completed_jobs([(jobs[i], notices[i]) for i in sorted(undelivered)])
     return len(undelivered) < len(jobs)
@@ -2214,7 +2216,10 @@ def background_job_completion_hook(
     with _job_lock:
         own_jobs = _take_completed_jobs_locked(conversation_id, branch=branch)
         messages = [_completion_message(job) for job in own_jobs]
-    yield from messages
+    for job, message in zip(own_jobs, messages):
+        yield message
+        # Only now: a result still in the queue is lost with the process too.
+        mark_ended(job.log_dir, job.id)
 
 
 def _take_completed_jobs_locked(

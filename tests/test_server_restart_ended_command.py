@@ -192,7 +192,7 @@ def test_opening_names_the_background_job_a_restart_ended(client, job):
 
     [note] = _notes(conversation_id)
     assert note.startswith(
-        "The gptme server restarted while background shell job #1 was running: `sleep 600`"
+        "The gptme server restarted before it could report background shell job #1: `sleep 600`"
     )
     assert (event["type"], event["message"]["content"]) == ("message_added", note)
 
@@ -201,12 +201,51 @@ def test_opening_names_the_background_job_a_restart_ended(client, job):
     assert len(_notes(conversation_id)) == 1
 
 
-@pytest.mark.parametrize("ending", ["finished", "session closed"])
+def _finish(job) -> None:
+    job.kill()
+    job._capture_finished.wait(10)
+    job._reader_thread.join(10)
+
+
+def _deliver(job) -> list[Message]:
+    manager = LogManager.load(job.conversation_id, lock=False)
+    return list(shell_background.background_job_completion_hook(manager))
+
+
+def test_a_result_that_was_not_delivered_is_named(client, job):
+    """A finished job's result waits in memory while the conversation is busy."""
+    _finish(job)
+    _new_process(job.conversation_id)
+    _open(client, job.conversation_id)
+    assert len(_notes(job.conversation_id)) == 1
+
+
+@pytest.mark.parametrize("delivered", [True, False])
+def test_a_wake_removes_the_mark_only_if_it_delivers(job, monkeypatch, delivered):
+    monkeypatch.undo()
+    monkeypatch.setattr(
+        SessionManager, "request_shell_wake", lambda *_, **__: delivered
+    )
+    _finish(job)
+    shell_background.wake_server_for_completed_jobs(job.conversation_id)
+    assert shell_job_marker.has_marks(job.log_dir) is not delivered
+
+
+def test_a_failing_sync_of_the_mark_does_not_stop_the_result(job, monkeypatch):
+    def fail(_fd):
+        raise OSError("disk")
+
+    _finish(job)
+    monkeypatch.setattr("gptme.util.output_storage.os.fsync", fail)
+    assert len(_deliver(job)) == 1
+    assert not shell_job_marker.has_marks(job.log_dir)
+
+
+@pytest.mark.parametrize("ending", ["delivered", "session closed"])
 def test_a_job_that_ended_before_the_restart_is_not_named(client, job, ending):
-    if ending == "finished":
-        job.kill()
-        job._capture_finished.wait(10)
-        job._reader_thread.join(10)
+    if ending == "delivered":
+        _finish(job)
+        assert len(_deliver(job)) == 1
     else:
         shell_background.reset_background_jobs(
             job.conversation_id, all_conversations=False
@@ -219,8 +258,11 @@ def test_a_job_that_ended_before_the_restart_is_not_named(client, job, ending):
 def test_an_unreadable_mark_does_not_break_the_stream(client, job):
     [mark] = shell_job_marker._markers.values()
     _new_process(job.conversation_id)
+    good = mark.path.read_text()
     mark.path.write_text("[]")
-    assert _open(client, job.conversation_id)[-1]["type"] == "connected"
+    mark.path.with_name("running-job-2.json").write_text(good)
+    _open(client, job.conversation_id)
+    assert len(_notes(job.conversation_id)) == 1  # the readable one
 
 
 def test_the_job_of_another_running_server_is_not_lost(client, job):
@@ -246,10 +288,10 @@ def test_the_job_of_another_running_server_is_not_lost(client, job):
             assert _notes(conversation_id) == []
         finally:
             other.kill()
-    _new_process(conversation_id)
+    # The other server ended; this one has had the conversation open before.
     _open(client, conversation_id)
     [note] = _notes(conversation_id)
-    assert "job #7 was running: `make`" in note
+    assert "job #7: `make`" in note
 
 
 def test_a_fork_does_not_lose_the_job_of_its_original(client, job):

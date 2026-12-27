@@ -1,14 +1,15 @@
-"""A file per running background job, so that a restart does not lose the job silently.
+"""A file per unreported background job, so that a restart does not lose it silently.
 
 A server tells the user when a background job ends, but it knows its jobs only in
-memory. Each job of a server conversation therefore leaves a small file while it
-runs, locked by the server. The lock goes with the process, however that ends, so
+memory. Each job of a server conversation therefore leaves a small file until its
+result is in the conversation, locked by the server. The lock goes with the process, however that ends, so
 a file that nobody locks is a job that nobody reports any more.
 """
 
 import json
 import logging
 import threading
+from collections.abc import Iterator
 from io import FileIO
 from pathlib import Path
 
@@ -64,13 +65,16 @@ def mark_running(logdir: Path | None, job_id: int, command: str, branch: str) ->
 
 
 def mark_ended(logdir: Path | None, job_id: int) -> None:
-    """The job ended, and this process will say so."""
+    """The conversation has the job's result, or no longer waits for it."""
     if logdir is None:
         return
     with _lock:
         mark = _markers.pop((logdir, job_id), None)
     if mark is not None:
-        mark.close()  # Windows does not remove an open file
+        try:
+            mark.close()  # Windows does not remove an open file
+        except OSError:  # the final fsync; the descriptor is closed regardless
+            logger.warning("Could not sync %s", mark.path, exc_info=True)
         _remove(mark.path)
 
 
@@ -81,12 +85,21 @@ def _remove(path: Path) -> None:
         logger.warning("Could not remove %s", path, exc_info=True)
 
 
+def has_marks(logdir: Path) -> bool:
+    """Whether any job of the conversation, lost or not, is unreported."""
+    return any(_marks(logdir))
+
+
+def _marks(logdir: Path) -> Iterator[Path]:
+    return (logdir / TOOL_OUTPUTS_DIRNAME / _OUTPUT_TYPE).glob(f"{_PREFIX}*.json")
+
+
 def lost_jobs(logdir: Path) -> list[tuple[Path, dict]]:
     """The jobs whose server ended before it could report them, by id."""
     from ..logmanager import LogManager
 
     jobs = []
-    for path in (logdir / TOOL_OUTPUTS_DIRNAME / _OUTPUT_TYPE).glob(f"{_PREFIX}*.json"):
+    for path in _marks(logdir):
         if path.is_symlink():
             continue
         try:

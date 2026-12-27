@@ -157,7 +157,9 @@ function isEndedCommand(message: Message | undefined): boolean {
         'Tool call interrupted before it returned a result: the process'
       )) ||
       // A background job, whose own call was answered long ago (`_report_lost_jobs`).
-      message.content.startsWith('The gptme server restarted while background shell job #'))
+      message.content.startsWith(
+        'The gptme server restarted before it could report background shell job #'
+      ))
   );
 }
 
