@@ -9,6 +9,7 @@ export function ToolPreview({ toolUse }: { toolUse: ToolUse }) {
   const [expanded, setExpanded] = useState(false);
   const [wrap, setWrap] = useState(true);
   const [showRaw, setShowRaw] = useState(false);
+  const [showFull, setShowFull] = useState(false);
   const id = useId();
   const rawId = useId();
   const kwargs = toolUse.kwargs;
@@ -17,7 +18,12 @@ export function ToolPreview({ toolUse }: { toolUse: ToolUse }) {
   const command = shell && typeof kwargs?.command === 'string' ? kwargs.command : null;
   // Legacy content remains authoritative when present (it is also the edit payload).
   const content = toolUse.content || command;
-  const code = content ?? kwargsJson;
+  // A save over an existing file shows what changes; the whole file is one press away.
+  const diff = toolUse.diff || null;
+  const full =
+    content ?? (diff && typeof kwargs?.content === 'string' ? kwargs.content : kwargsJson);
+  const showDiff = diff != null && !showFull;
+  const code = showDiff ? diff : full;
   const isCommand = shell && content != null;
   // Raw arguments only when they hold something the preview does not already show:
   // the code is the kwargs JSON itself, or the shell command is the code and the
@@ -40,6 +46,19 @@ export function ToolPreview({ toolUse }: { toolUse: ToolUse }) {
       )}
       {code && (
         <>
+          {diff && (
+            <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-muted-foreground">
+              {showDiff ? 'Changes to the existing file:' : 'The whole file after the change:'}
+              <Button
+                variant="ghost"
+                size="sm"
+                className="text-xs coarse:h-11"
+                onClick={() => setShowFull(!showFull)}
+              >
+                {showDiff ? 'Show whole file' : 'Show changes'}
+              </Button>
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-2">
             {long && (
               <Button
@@ -61,9 +80,11 @@ export function ToolPreview({ toolUse }: { toolUse: ToolUse }) {
             <CodeDisplay
               code={code}
               language={
-                content
-                  ? detectToolLanguage(toolUse.tool, toolUse.args ?? undefined, content)
-                  : 'json'
+                showDiff
+                  ? 'diff'
+                  : content
+                    ? detectToolLanguage(toolUse.tool, toolUse.args ?? undefined, content)
+                    : 'json'
               }
               maxHeight={expanded ? 'none' : '200px'}
               showLineNumbers={!wrap}

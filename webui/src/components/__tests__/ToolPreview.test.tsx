@@ -121,3 +121,36 @@ it('supports generic tools and empty content', () => {
   rerender(<ToolPreview toolUse={{ tool: 'shell', args: [], content: null }} />);
   expect(container.querySelector('pre')).toBeNull();
 });
+
+describe('a save over an existing file', () => {
+  const diff = '-b = 2\n+b = 20';
+  it.each([
+    ['fenced', { tool: 'save', args: ['a.py'], content: 'a = 1\nb = 20', diff }],
+    [
+      'native',
+      {
+        tool: 'save',
+        args: null,
+        content: null,
+        kwargs: { path: 'a.py', content: 'a = 1\nb = 20' },
+        diff,
+      },
+    ],
+  ])('shows the changes first and the whole file on request (%s)', (_label, toolUse) => {
+    const { container } = render(<ToolPreview toolUse={toolUse as ToolUse} />);
+    const shown = () => container.querySelector('pre')?.textContent;
+    expect(shown()).toBe(diff);
+    fireEvent.click(screen.getByRole('button', { name: 'Show whole file' }));
+    expect(shown()).toBe('a = 1\nb = 20');
+    fireEvent.click(screen.getByRole('button', { name: 'Show changes' }));
+    expect(shown()).toBe(diff);
+  });
+
+  it('shows the content alone when the server sends no diff', () => {
+    const { container } = render(
+      <ToolPreview toolUse={{ tool: 'save', args: ['a.py'], content: 'a = 1' }} />
+    );
+    expect(container.querySelector('pre')?.textContent).toBe('a = 1');
+    expect(screen.queryByRole('button', { name: 'Show whole file' })).not.toBeInTheDocument();
+  });
+});

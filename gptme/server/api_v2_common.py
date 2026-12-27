@@ -687,6 +687,8 @@ class ToolUseDict(TypedDict):
     # False when POST /tool/confirm would refuse action "edit" for this call.
     editable: NotRequired[bool]
     guardrail_warning: NotRequired[str | None]
+    # What a save changes in the file that is there now, as a diff.
+    diff: NotRequired[str]
 
 
 # Event Type Definitions

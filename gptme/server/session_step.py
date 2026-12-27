@@ -57,6 +57,7 @@ from ..tools import ToolUse, get_native_tools, stamp_tool_result_timing
 from ..tools._url_safety import set_session_allow_hosts
 from ..tools.autocompact.recovery import overflow_advice, recover_reply
 from ..tools.base import toolcall_re, unanswered_call_ids
+from ..tools.save import pending_save_diff
 from ..tools.shell_job_marker import forget_lost_job, has_marks, lost_jobs
 from ..util.context_measurement import anchor_context_usage, input_log_digest
 from ..util.cost_tracker import CostTracker, session_id_for_logdir
@@ -2959,6 +2960,9 @@ def step(
         first_auto_id: str | None = None
         # Before the locks: the check for a tmux call asks tmux for the pane's directory.
         warnings = [guardrail_warning(tooluse) for tooluse in tooluses]
+        # Only for the first call: one before it could still change the file.
+        # refresh_guardrail_warnings fills it in for the others when their turn comes.
+        save_diff = pending_save_diff(tooluses[0]) if tooluses else None
         # An interrupt can land after the reply commits. It revokes this epoch
         # and clears pending_tools, so check and register under one lock hold:
         # approvals registered afterwards would block every later /step and
@@ -3002,6 +3006,7 @@ def step(
                     risk_class=risk.risk_class if risk else None,
                     approval_reason=risk.reason if risk else None,
                     guardrail_warning=warning,
+                    save_diff=save_diff if tooluse is tooluses[0] else None,
                     branch=branch,
                     assistant_msg_timestamp=msg.timestamp,
                     max_tokens=max_tokens,
@@ -3429,9 +3434,11 @@ def _dispatch_pending_tool_continuation(conversation_id: str) -> bool | None:
 def refresh_guardrail_warnings(
     conversation_id: str, session: ConversationSession, branch: str
 ) -> None:
-    """Work out again what the guardrail warns about for the calls that still wait.
+    """Work out again what the guardrail warns about for the calls that still wait,
+    and what the next one changes if it is a ``save``.
 
-    A call before them may have changed the directory their paths resolve against.
+    A call before them may have changed the directory their paths resolve against,
+    or the file.
     That is the published directory, where the next call starts, not the one of the
     caller: a worker's own shell can be behind it (a sibling published a ``cd``
     meanwhile) or somewhere else (an interrupt revoked the worker).
@@ -3454,20 +3461,28 @@ def refresh_guardrail_warnings(
             and tool_id not in session.handled_tools
         ]
 
-    def check_waiting() -> list[str | None]:
+    def check_waiting() -> list[tuple[str | None, str | None]]:
         start_workspace_context(workspace, cwd)
-        return [guardrail_warning(tool.tooluse) for tool in waiting]
+        return [
+            (
+                guardrail_warning(tool.tooluse),
+                pending_save_diff(tool.tooluse) if tool is waiting[0] else None,
+            )
+            for tool in waiting
+        ]
 
     # In a copy of the context: the caller keeps its own shell and directory.
-    warnings = contextvars.copy_context().run(check_waiting)
+    checks = contextvars.copy_context().run(check_waiting)
     with SessionManager.conversation_lock(conversation_id):
         changed = False
-        for tool, warning in zip(waiting, warnings, strict=True):
+        for tool, (warning, save_diff) in zip(waiting, checks, strict=True):
             if check < tool.guardrail_check:
                 continue
             tool.guardrail_check = check
-            changed = changed or warning != tool.guardrail_warning
+            now = (tool.guardrail_warning, tool.save_diff)
+            changed = changed or (warning, save_diff) != now
             tool.guardrail_warning = warning
+            tool.save_diff = save_diff
         if changed:
             from .api_v2_sessions import _publish_tool_state
 
