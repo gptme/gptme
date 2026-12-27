@@ -724,9 +724,16 @@ def test_subshell_recovery_budget_refuses_before_execution(_shellcheck, scans):
     assert not any("Not run:" in m.content for m in messages)
     bash.assert_called_once()
 
-    with patch.object(
-        shell_selfkill, "_SUBSHELL_SCAN_MAX", sum(costs[:scans]), create=True
-    ):
+    with patch.object(shell_selfkill, "_SUBSHELL_SCAN_MAX", sum(costs[:scans])):
+        with patch.object(
+            shell_selfkill, "_is_arithmetic", wraps=shell_selfkill._is_arithmetic
+        ) as arithmetic:
+            if scans < len(costs):
+                with pytest.raises(shell_selfkill._SubshellOverflow):
+                    shell_selfkill._split_subshells(script)
+            else:
+                assert shell_selfkill._split_subshells(script) == script
+            assert arithmetic.call_count == scans
         messages, bash = _run_shell(script)
     if scans < len(costs):
         assert any("too much parsing work" in m.content for m in messages)
@@ -734,6 +741,21 @@ def test_subshell_recovery_budget_refuses_before_execution(_shellcheck, scans):
     else:
         assert not any("Not run:" in m.content for m in messages)
         bash.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("span", "expected"),
+    [
+        ("$(( (1+2) ))", True),
+        ("$(((1+2)*3))", True),
+        ("$((1+(2*(3+4))))", True),
+        ("$(( (1+2) )", False),
+    ],
+)
+def test_arithmetic_classification_counts_nested_parentheses(span, expected):
+    from gptme.tools.shell_selfkill import _is_arithmetic
+
+    assert _is_arithmetic(span) is expected
 
 
 @pytest.mark.timeout(5)
