@@ -827,10 +827,15 @@ def test_dir_to_listing_bounds_directory_heavy_walk(tmp_path):
     tree = tmp_path / "dirs"
     tree.mkdir()
     cursor = tree
-    for i in range(80):
-        cursor = cursor / f"d{i:02d}"
+    # Keep nesting under Windows's 260-char MAX_PATH while still exceeding
+    # max_visited=12 along the chain to deep.txt, and add sibling dirs so an
+    # unbounded walk would still exceed 40 scandir calls.
+    for _ in range(15):
+        cursor = cursor / "d"
         cursor.mkdir()
     (cursor / "deep.txt").write_text("late")
+    for i in range(65):
+        (tree / f"b{i:02d}").mkdir()
     (tree / "early.txt").write_text("early")
 
     scandir_calls: list[str] = []
@@ -902,8 +907,9 @@ def test_dir_to_listing_bounds_excluded_entries(tmp_path):
     tree = tmp_path / "mixed"
     tree.mkdir()
     cursor = tree
-    for i in range(30):
-        cursor = cursor / f"dir_{i:02d}"
+    # Keep nesting under Windows's 260-char MAX_PATH while exceeding max_visited=10.
+    for _ in range(15):
+        cursor = cursor / "d"
         cursor.mkdir()
     (cursor / "late.txt").write_text("late")
     (tree / "only.txt").write_text("one")
