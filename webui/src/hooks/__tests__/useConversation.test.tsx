@@ -3,7 +3,7 @@ import { act, render, renderHook, screen, fireEvent, waitFor } from '@testing-li
 import { InlineElicitation } from '@/components/InlineElicitation';
 import { useApi } from '@/contexts/ApiContext';
 import { getClientForServer } from '@/stores/serverClients';
-import { serverRegistry$ } from '@/stores/servers';
+import { getActiveServer, serverRegistry$ } from '@/stores/servers';
 import {
   conversations$,
   initConversation,
@@ -113,6 +113,7 @@ describe('useConversation', () => {
   let primaryClient: Record<string, unknown>;
 
   const makeClient = (subscribeImpl: jest.Mock) => ({
+    baseUrl: getActiveServer()!.baseUrl,
     subscribeToEvents: subscribeImpl,
     step,
     sendMessage: sendMessageApi,
@@ -228,6 +229,61 @@ describe('useConversation', () => {
       expect(step).toHaveBeenCalledTimes(2);
     }
   );
+
+  it.each(['event', 'message'])(
+    'keeps a pending steer when a different %s ID arrives with the same text',
+    async (source) => {
+      const chat = conversations$.get('chat-placeholder')!;
+      chat.needsInitialStep.set(false);
+      primaryClient.steerConversation = jest.fn(async (_, content, id) => {
+        const other: Message = { role: 'user', content, timestamp: '2026-12-07T12:00:00Z' };
+        if (source === 'message') other.metadata = { client_id: 'other' };
+        const original = chat.generationPrompt.peek();
+        eventHandlers!.onMessageAdded!(other, source === 'event' ? 'other' : undefined);
+        expect(chat.pendingSteers.peek()).toHaveLength(1);
+        expect(chat.generationPrompt.peek()).toBe(original);
+        expect(other._retry).toBeUndefined();
+        expect(chat.data.log.peek().at(-1)?.metadata?.client_id).toBe('other');
+
+        const own: Message = {
+          role: 'user',
+          content,
+          timestamp: '2026-12-07T12:00:01Z',
+          metadata: { client_id: id },
+        };
+        eventHandlers!.onMessageAdded!(own);
+        expect(chat.pendingSteers.peek()).toEqual([]);
+        expect(chat.generationPrompt.peek()).toBe(own.timestamp);
+        expect(own._retry?.persistence).toBe('saved');
+      });
+      const { result } = renderHook(() => useConversation('chat-placeholder'));
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      await act(async () => {
+        await expect(result.current.steerMessage('use tabs')).resolves.toBe(true);
+      });
+    }
+  );
+
+  it('keeps adjacent steers with distinct IDs but ignores a replay', async () => {
+    const chat = conversations$.get('chat-placeholder')!;
+    chat.needsInitialStep.set(false);
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const post = (id: string) =>
+      eventHandlers!.onMessageAdded!({
+        role: 'user',
+        content: 'use tabs',
+        timestamp: '2026-12-07T12:00:00Z',
+        metadata: { client_id: id },
+      });
+    act(() => {
+      post('first');
+      post('second');
+      post('second');
+    });
+    const ids = chat.data.log.peek().map((row) => row.metadata?.client_id);
+    expect(ids.slice(-2)).toEqual(['first', 'second']);
+  });
 
   it.each([401, 403])('keeps an HTTP %s steer rejection retryable', async (status) => {
     primaryClient.steerConversation = jest

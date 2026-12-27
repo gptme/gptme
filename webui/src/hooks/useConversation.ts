@@ -637,14 +637,19 @@ export function useConversation(conversationId: string, serverId?: string) {
                 });
               }
             },
-            onMessageAdded: (message, sendId) => {
+            onMessageAdded: (incoming, sendId) => {
               showMainForLiveEvent(conversationId);
+              // Keep event-only IDs in the log. Otherwise a different window's
+              // message can confirm a lost steer just by having the same text.
+              const message =
+                sendId && !incoming.metadata?.client_id
+                  ? { ...incoming, metadata: { ...incoming.metadata, client_id: sendId } }
+                  : incoming;
+              const clientId = message.metadata?.client_id;
               if (message.role === 'user') {
-                const wasSteered = conversation$?.pendingSteers
-                  .peek()
-                  ?.some((item) => item.trim() === message.content.trim());
-                removePendingSteer(conversationId, message.content);
-                if (wasSteered) ownDeliveredSteer(conversationId, message);
+                if (removePendingSteer(conversationId, message.content, clientId)) {
+                  ownDeliveredSteer(conversationId, message);
+                }
                 // A steer after the final reply: another step follows, so the
                 // turn-finished fallback must not run.
                 if (messageJustCompleted.current && generationCompleteTimerRef.current !== null) {
@@ -672,9 +677,9 @@ export function useConversation(conversationId: string, serverId?: string) {
               }
               // Check if this message already exists (ignoring timestamp)
               const lastMessage$ = messages$?.[messages$.length - 1];
-              // An id that isn't ours: the same words, but from another window.
+              // Only fall back to the last row's text when there's no ID.
               if (
-                !sendId &&
+                !clientId &&
                 lastMessage$?.role.get() === message.role &&
                 lastMessage$?.content.get() === message.content
               ) {
