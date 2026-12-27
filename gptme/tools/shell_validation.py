@@ -114,9 +114,13 @@ def _credential_locations() -> list[str]:
     Listing gptme's config folder itself is fine here: only the logins in it are
     secret.
     """
+    known = (*_SECRET_HOME_DIRS, *_agent_credential_files())
+    folders = {location for location in known if location.endswith("/gptme")}
+    # The folder may link to one with another name.
+    folders |= {os.path.realpath(os.path.expanduser(folder)) for folder in folders}
     locations: list[str] = []
-    for location in (*_SECRET_HOME_DIRS, *_agent_credential_files()):
-        if location.endswith("/gptme"):
+    for location in known:
+        if location in folders:
             names = (*GPTME_LOGIN_FILES, *GPTME_LOGIN_DIRS)
             locations.extend(f"{location}/{name}" for name in names)
         else:
