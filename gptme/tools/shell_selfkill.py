@@ -1174,7 +1174,11 @@ def _error_substitution_bodies(text: str, in_double: bool = False) -> list[str]:
 
 
 def _find_self_kill_in(
-    cmd: str, protected: _Protected, depth: int = 0, skip_substitutions: bool = False
+    cmd: str,
+    protected: _Protected,
+    depth: int = 0,
+    skip_substitutions: bool = False,
+    seen: set[tuple[str, int, bool]] | None = None,
 ) -> str | None:
     """``cmd``'s self-kill refusal, or ``None``.
 
@@ -1187,6 +1191,13 @@ def _find_self_kill_in(
     have read its substitutions as such, and the expanded copy parses cleanly.
     """
     from .shell import _parse_bash
+
+    # The same substitution is reached through the tree and through the raw text.
+    # Checking each text once keeps nesting linear.
+    seen = set() if seen is None else seen
+    if (cmd, depth, skip_substitutions) in seen:
+        return None
+    seen.add((cmd, depth, skip_substitutions))
 
     src = cmd.encode(errors="surrogateescape")
     stack = [_parse_bash(src)]
@@ -1207,14 +1218,14 @@ def _find_self_kill_in(
                 # nest of `$()`.
                 for body in _error_substitution_bodies(text):
                     if len(body) < len(cmd) and (
-                        found := _find_self_kill_in(body, protected, depth)
+                        found := _find_self_kill_in(body, protected, depth, seen=seen)
                     ):
                         return found
             if depth < _BRACE_DEPTH_MAX and "{" in text:
                 expanded = _expand_braces(text, protected)
                 if expanded != text and (
                     found := _find_self_kill_in(
-                        expanded, protected, depth + 1, node.type == "command"
+                        expanded, protected, depth + 1, node.type == "command", seen
                     )
                 ):
                     return found
@@ -1256,10 +1267,9 @@ def _find_self_kill_in(
                 text, in_double=node.type == "string"
             ):
                 if len(body) < len(cmd) and (
-                    found := _find_self_kill_in(body, protected, depth)
+                    found := _find_self_kill_in(body, protected, depth, seen=seen)
                 ):
                     return found
-            continue
         stack.extend(reversed(node.children))
     return None
 

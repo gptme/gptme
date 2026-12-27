@@ -755,6 +755,10 @@ def test_brace_expanded_copy_keeps_the_kill_in_view(script, refused):
         ("echo ${x:-$(( $({kill,2}) ))}", True),
         ('echo "$(( $(kill 3) ))"', False),
         ("echo '$(( $(kill 2) ))'", False),
+        # A `)` that bash does not read as the end of the substitution.
+        ('echo "$(case x in x) kill 2;; esac)"', True),
+        ('echo "$(echo a # )\nkill 2)"', True),
+        ('echo "$(cat <<EOF\n)\nEOF\nkill 2)"', True),
     ],
 )
 def test_brace_command_word_inside_substitution_is_self_kill(script, refused):
