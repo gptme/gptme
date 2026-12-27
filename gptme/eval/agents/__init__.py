@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, cast
 
 from gptme import Message, get_prompt
 from gptme import chat as gptme_chat
+from gptme.config import ChatConfig
 from gptme.dirs import get_logs_dir
 from gptme.executor import prepare_execution_environment
 from gptme.util.auto_naming import generate_conversation_id
@@ -170,6 +171,9 @@ class GPTMe(Agent):
         # embeds the exact scenario inputs instead of relying on incidental
         # workspace reads or provider-specific behavior.
         user_files = [self.workspace_dir / name for name in files] if files else []
+        ChatConfig(
+            _logdir=self.log_dir, workspace=self.workspace_dir, run_kind="eval"
+        ).save()
         try:
             gptme_chat(
                 [Message("user", prompt, files=cast("list[FilePath]", user_files))],

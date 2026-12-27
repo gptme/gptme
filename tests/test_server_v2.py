@@ -3933,6 +3933,8 @@ def _normalize_config_for_comparison(config_dict: dict) -> dict:
     if "chat" in result:
         result["chat"] = dict(result["chat"])
         result["chat"].pop("approval_policy", None)
+        # run_kind is what this suite declares for its conversations
+        result["chat"].pop("run_kind", None)
     return result
 
 

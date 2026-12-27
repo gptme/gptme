@@ -4909,6 +4909,37 @@ def test_chat_config_default_implicit_watch_is_not_saved(tmp_path):
     assert ChatConfig.from_logdir(logdir).implicit_watch is True
 
 
+def test_run_kind_is_recorded_when_the_conversation_starts(
+    tmp_path, monkeypatch, caplog
+):
+    from gptme.config import ChatConfig
+
+    def saved(logdir):
+        return ChatConfig.from_logdir(logdir).run_kind
+
+    monkeypatch.setenv("GPTME_RUN_KIND", "eval")
+    ChatConfig(_logdir=tmp_path / "eval").save()
+    assert saved(tmp_path / "eval") == "eval"
+
+    # A later run in the same conversation doesn't change what it was started for.
+    monkeypatch.setenv("GPTME_RUN_KIND", "test")
+    ChatConfig.load_or_create(tmp_path / "eval").save()
+    assert saved(tmp_path / "eval") == "eval"
+
+    # Nothing is claimed for a run whose starter said nothing, now or later.
+    monkeypatch.delenv("GPTME_RUN_KIND")
+    ChatConfig(_logdir=tmp_path / "plain").save()
+    assert "run_kind" not in (tmp_path / "plain" / "config.toml").read_text()
+    monkeypatch.setenv("GPTME_RUN_KIND", "test")
+    ChatConfig.load_or_create(tmp_path / "plain").save()
+    assert saved(tmp_path / "plain") is None
+
+    monkeypatch.setenv("GPTME_RUN_KIND", "nope")
+    ChatConfig(_logdir=tmp_path / "typo").save()
+    assert saved(tmp_path / "typo") is None
+    assert "GPTME_RUN_KIND='nope'" in caplog.text
+
+
 @pytest.mark.parametrize("extra", ['type = "stdio"', "args = 1"])
 @pytest.mark.parametrize("layer", ["user", "project"])
 def test_rejected_mcp_override_still_disables_the_server(

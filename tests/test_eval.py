@@ -15,7 +15,7 @@ from unittest.mock import patch
 import pytest
 from click.testing import CliRunner
 
-from gptme.config import get_config
+from gptme.config import ChatConfig, get_config
 from gptme.eval import execute, tests
 from gptme.eval.agents import Agent, GPTMe
 from gptme.eval.cost import CostSummary
@@ -598,6 +598,8 @@ def test_eval_agent_attaches_fixture_files(monkeypatch, tmp_path):
     assert {p.name for p in fixture_paths} == {"stats.py", "test_stats.py"}
     assert all(p.parent == agent.workspace_dir for p in fixture_paths)
     assert all(p.exists() for p in fixture_paths)
+    # and the log says that it was an eval
+    assert ChatConfig.from_logdir(agent.log_dir).run_kind == "eval"
 
 
 def _detect_model():
