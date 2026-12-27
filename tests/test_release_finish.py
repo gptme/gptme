@@ -261,10 +261,10 @@ def test_a_tag_on_an_old_commit_still_gets_the_whole_wait() -> None:
     assert not gh.issues
 
 
-def test_a_draft_without_publish_date_counts_from_createdat() -> None:
+def test_without_a_publish_date_the_age_comes_from_createdat() -> None:
     gh = FakeGh(without("aarch64"), age_hours=3.5, published=False)
-    assert rf.finish(TAG, gh=gh, checks_passed=True, sleep=lambda s: None) == 1
-    assert len(gh.issues) == 1
+    # Asked directly: finish() also returns 1 with an issue if the date is unreadable.
+    assert rf.snapshot(TAG, gh).age == pytest.approx(3.5, abs=0.01)
 
 
 def test_red_lint_or_test_leaves_the_release_alone_and_says_so() -> None:
