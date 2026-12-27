@@ -63,6 +63,7 @@ def allow(ws: Path, *rules: tuple[str, ...], edits: bool = False) -> None:
         ("uv run pytest", ("uv", "run", "pytest")),
         ("npm run build:web", ("npm", "run", "build:web")),
         ("cargo test --all", ("cargo", "test")),
+        ("cargo clippy --all-targets", ("cargo", "clippy")),
         ("make lint", ("make", "lint")),
         ("bash run.sh", ("bash", "run.sh")),
     ],
@@ -85,7 +86,9 @@ EVERYTHING = (
     ("make", "lint"),
     ("npm", "test"),
     ("cargo", "test"),
+    ("cargo", "clippy"),
     ("go", "test"),
+    ("go", "vet"),
     ("python3", "test_a.py"),
     ("python3", "-m", "pytest"),
 )
@@ -135,6 +138,9 @@ EVERYTHING = (
         "npm publish",
         "npm install x",
         "cargo run",
+        "cargo clippy --fix",
+        "cargo clippy --workspace --fix",
+        "go vet --fix",
         # options that run or empty something
         "go test -exec ./run.sh",
         "go test -toolexec=./run.sh",
@@ -517,7 +523,8 @@ def test_asks_before_files_outside_are_rewritten_through_a_link(ws, command):
     pp.remember(ws, offer)
     assert shell(ws, command).reason
     # A hard link shares its content with the file outside.
-    (ws / "sub" / "hard.py").hardlink_to(ws.parent / "outside.py")
+    name = "hard.go" if command == "go fmt" else "hard.py"
+    (ws / "sub" / name).hardlink_to(ws.parent / "outside.py")
     assert shell(ws, command) == pp.Verdict()
 
 
@@ -536,6 +543,9 @@ def test_asks_before_files_outside_are_rewritten_through_a_link(ws, command):
         ("ruff format .ve*", ".venv", True),
         ("ruff format installed", ".venv", True),
         ("ruff format .", "lib", True),
+        # ``cargo build`` links its results, and none of them is a source file.
+        ("cargo fmt --all --check", "target", False),
+        ("go fmt ./sub", "target", False),
     ],
 )
 def test_hard_links_of_installed_packages(ws, command, folder, asks):

@@ -83,15 +83,19 @@ _INSTALLED = {
     "eslint": frozenset({"node_modules"}),
     "prettier": frozenset({"node_modules"}),
 }
+# ``cargo build`` links its results twice in ``target``; ``cargo fmt`` and
+# ``go fmt`` rewrite nothing but source files.
+_SOURCES: dict[Rule, str] = {("cargo", "fmt"): ".rs", ("go", "fmt"): ".go"}
 # Interpreters: the rule names the file that is run, or one of these modules.
 _INTERPRETER = re.compile(r"python|python\d(?:\.\d+)?|node|ruby|bash|sh")
 _MODULES = frozenset({"pytest", "ruff", "mypy", "black", "isort", "flake8", "pylint"})
-# Build tools: the rule is the program with its first argument.
+# Build tools: the rule is the program with its first argument. The options of
+# the checkers don't count here: ``cargo clippy --fix`` rewrites the sources.
 _BUILD_TOOLS = {
     "cargo": (
         "test check build clippy fmt",
         r"""--(?:all|workspace|release|lib|bins|tests|all-features|all-targets|no-run
-        | locked|offline)? | -D""",
+        | locked|offline|check)? | -D""",
     ),
     "go": ("test vet build fmt", r"-(?:race|short|cover|run|count) | -count=\d+"),
 }
@@ -424,7 +428,7 @@ def _assess_command(command: str, root: Path, cwd: Path) -> Verdict:
             skipped = _INSTALLED.get(rewriter, frozenset())
             if _goes_to(skipped, words[1:], cwd):
                 skipped = frozenset()
-            if _links_lead_out(root, skipped):
+            if _links_lead_out(root, skipped, _SOURCES.get(rule[-2:], "")):
                 return Verdict()
         (used if rule in allowed else missing).append(rule)
     if missing:
@@ -465,7 +469,8 @@ def rule_for(words: list[str], root: Path, cwd: Path) -> Rule | None:
         actions, options = _BUILD_TOOLS[name]
         if not args or args[0] not in actions.split():
             return None
-        return (name, args[0]) if _known_options(args[1:], options) else None
+        known = _known_options(args[1:], options, checks="")
+        return (name, args[0]) if known else None
     if (name, *args[:1]) in _RUNNERS:
         inner = rule_for(args[1:], root, cwd) if len(args) > 1 else None
         return (name, args[0], *inner) if inner else None
@@ -516,11 +521,14 @@ def _goes_to(folders: frozenset[str], args: list[str], cwd: Path) -> bool:
     return any(part.lower() in folders for path in paths for part in path.parts)
 
 
-def _links_lead_out(root: Path, skipped: frozenset[str] | None = None) -> bool:
+def _links_lead_out(
+    root: Path, skipped: frozenset[str] | None = None, ending: str = ""
+) -> bool:
     """Whether a link in ``root`` leads to a file outside it.
 
     With ``skipped``, for a program that rewrites files, hard links count too,
     except in ``.git`` and the folders named there, which it does not enter.
+    ``ending`` is that of the only files it rewrites.
     """
     folders, seen = [root], 0
     while folders:
@@ -547,15 +555,15 @@ def _links_lead_out(root: Path, skipped: frozenset[str] | None = None) -> bool:
                     ):
                         return True
                 # ``entry.stat()`` always says 0 links on Windows.
-                elif hard_links and os.lstat(entry.path).st_nlink > 1:
-                    return True
+                elif hard_links and entry.name.lower().endswith(ending):
+                    if os.lstat(entry.path).st_nlink > 1:
+                        return True
     return False
 
 
-def _known_options(args: list[str], options: str) -> bool:
+def _known_options(args: list[str], options: str, checks: str = _CHECK_OPTIONS) -> bool:
     known = re.compile(
-        rf"{_COMMON_OPTIONS} | {_CHECK_OPTIONS}" + (f" | {options}" if options else ""),
-        re.VERBOSE,
+        " | ".join(filter(None, (_COMMON_OPTIONS, checks, options))), re.VERBOSE
     )
     return all(known.fullmatch(arg) for arg in args if arg.startswith("-"))
 
