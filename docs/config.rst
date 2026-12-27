@@ -739,7 +739,8 @@ Common examples:
 - ``GPTME_TOOL_FORMAT`` - Set the tool format. Unlike ``--tool-format``, it doesn't replace the
   format saved with a resumed conversation, see :doc:`tool-formats`
 - ``GPTME_WORKSPACE`` - Set the workspace (equivalent to ``--workspace``)
-- ``GPTME_TOOL_ALLOWLIST`` - Set allowed tools (equivalent to ``--tools``)
+- ``GPTME_TOOL_ALLOWLIST`` - Set allowed tools. Unlike ``--tools``, it applies to a resumed conversation
+  for that run only, and the saved tools stay as they are
 
 CLI arguments take precedence over environment variables, which take precedence over config file values,
 except that a resumed conversation keeps its saved model and tool format over ``GPTME_MODEL`` and
