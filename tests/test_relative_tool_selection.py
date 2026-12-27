@@ -1033,6 +1033,48 @@ def test_excluded_watch_resume_and_load_do_not_warn(
     assert "cannot be excluded" not in caplog.text
 
 
+def test_excluded_complete_does_not_warn_on_resume(tmp_path, caplog):
+    """A saved ``-complete`` re-resolves on each resume; it is a valid exclusion."""
+    first = _setup(tmp_path, "-complete", True)
+    assert first.chat
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == ["-complete"]
+
+    clear_tools()
+    caplog.clear()
+    resumed = _setup(tmp_path, None, True)
+    assert resumed.chat
+    init_tools(resumed.chat.tools)
+    assert "cannot be excluded" not in caplog.text
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == ["-complete"]
+
+
+def test_live_save_after_env_limited_resume_keeps_the_saved_selector(tmp_path):
+    """A later save of the live config must not freeze this run's env tools."""
+    first = _setup(tmp_path, "-browser", True)
+    assert first.chat
+    logdir = tmp_path / "logs"
+    assert ChatConfig.from_logdir(logdir).tools == ["-browser"]
+
+    clear_tools()
+    resumed = setup_config_from_cli(
+        workspace=tmp_path / "workspace",
+        logdir=logdir,
+        model=None,
+        tool_allowlist="+read",
+        tool_format=None,
+        stream=True,
+        interactive=True,
+        agent_path=None,
+        tools_for_this_run=True,
+    )
+    assert resumed.chat
+    assert "read" in (resumed.chat.tools or [])
+
+    # ``/tools load`` and other later saves write from the live config.
+    resumed.chat.save()
+    assert ChatConfig.from_logdir(logdir).tools == ["-browser"]
+
+
 @pytest.mark.parametrize("value", [",", ",,", " , "])
 def test_tui_separator_only_selection_disables_tools(tmp_path, monkeypatch, value):
     pytest.importorskip("textual")

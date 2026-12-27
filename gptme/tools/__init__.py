@@ -669,14 +669,16 @@ def resolve_tool_allowlist_spec(
         interactive_tools = interactive_default_tools(
             default_tools, include_mcp=include_mcp
         )
-        # Non-interactive runs append ``complete`` after resolving, so it is
-        # excludable there even though it is no default tool.
+        # ``complete`` is no default tool, but it is excludable in every mode:
+        # an autonomous run would append it after resolving, and a saved
+        # ``-complete`` re-resolves on each resume, so warning here would
+        # repeat a valid choice on every interactive resume.
         non_default = [
             t
             for t in excluded_tools
             if t not in default_tools + interactive_tools
             and t not in TOOL_PRESETS
-            and not (t == "complete" and not interactive)
+            and t != "complete"
         ]
         if non_default:
             logger.warning(

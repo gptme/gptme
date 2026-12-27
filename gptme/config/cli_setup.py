@@ -640,7 +640,13 @@ def setup_config_from_cli(
             implicit_watch=existing_chat_config.implicit_watch,
             _relative_tool_spec=None,
         )
-        config.chat._relative_tool_spec = None
+        # The live config is what later saves write from (``/tools load``
+        # updates it). Leaving it without a hint would persist this run's
+        # env-limited expansion over the conversation's saved selector, so
+        # keep that selector as the hint while ``tools`` stays this run's.
+        config.chat._relative_tool_spec = relative_tool_selector(
+            existing_chat_config.tools
+        )
     elif persist_relative_spec is not None:
         persist_chat = replace(
             persist_chat,
