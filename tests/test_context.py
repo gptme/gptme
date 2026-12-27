@@ -599,7 +599,6 @@ def test_read_text_capped_survives_path_removed_after_read(tmp_path, monkeypatch
 
 def test_binary_file_metadata(tmp_path):
     """Test that binary files return metadata instead of None."""
-    import mimetypes
 
     from gptme.util.context import _binary_file_metadata, _human_readable_size
 
@@ -618,7 +617,7 @@ def test_binary_file_metadata(tmp_path):
     result = _binary_file_metadata(zip_file, str(zip_file))
     assert result is not None
     # Windows registers .zip as application/x-zip-compressed
-    assert str(mimetypes.guess_type(zip_file.name)[0]) in result
+    assert any(f"Type: {t}" in result for t in ("application/zip", "application/x-zip-compressed"))
 
     # Test non-existent file returns None
     missing = tmp_path / "missing.bin"
