@@ -5,9 +5,12 @@ import logging
 import os
 import shutil
 import stat
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 
+from ..config import ChatConfig
+from ..config.chat import chat_config_lock
 from ..message import Message
 from ..util import resolve_path
 from ..util.file_storage import get_stored_path
@@ -152,6 +155,61 @@ def copy_workspace_for_fork(
         relative = source.relative_to(source_root)
         _retarget_links(dest, [source, source_logdir.absolute() / relative])
     return dest
+
+
+def detach_linked_forks(source_logdir: Path) -> None:
+    """Give forks that link into this conversation's log folder their own copy.
+
+    Forks made before gptme/gptme#7424 share the source's workspace through a
+    link, so removing the source would remove their files. Call this first; an
+    error propagates, so that the source is kept instead.
+    """
+    root = resolve_path(source_logdir)
+    for logdir in source_logdir.parent.iterdir():
+        link = logdir / "workspace"
+        # os.path.islink is False, not an error, for a folder we can't read.
+        if logdir == source_logdir or not os.path.islink(link):
+            continue
+        try:
+            shared = resolve_path(link)
+        except OSError as exc:
+            # A link that loops leads to no files. Anything else may hide some.
+            if exc.errno != errno.ELOOP:
+                raise
+            continue
+        # If it links to the log folder itself, the source's records are copied too:
+        # the user's files are among them, and deleting is final.
+        if shared.is_relative_to(root) and shared.is_dir():
+            logger.info("Copying the workspace of %s to its fork", source_logdir.name)
+            # The log folder may itself be reached through a link.
+            alias = source_logdir.absolute() / shared.relative_to(root)
+            _detach_fork(logdir, link, shared, alias)
+
+
+def _detach_fork(logdir: Path, link: Path, shared: Path, alias: Path) -> None:
+    """Replace the fork's ``link`` with a copy of ``shared``, also known as ``alias``."""
+    copy = Path(tempfile.mkdtemp(prefix=".workspace-", dir=logdir))
+    old_target = os.readlink(link)
+    try:
+        _copy_workspace_tree(shared, copy)
+        with chat_config_lock(logdir):
+            config = ChatConfig.from_logdir(logdir, create_workspace=False)
+            link.unlink()
+            try:
+                copy.rename(link)
+                own = resolve_path(link)
+                _retarget_links(own, [shared, alias])
+                # An unreadable config can't be saved; the copy still has the files.
+                if config._logdir is not None and not config._degraded:
+                    if resolve_path(config.workspace) == shared:
+                        replace(config, workspace=own).save()
+            except BaseException:
+                if link.is_dir():
+                    link.rename(copy)
+                link.symlink_to(old_target, target_is_directory=True)
+                raise
+    finally:
+        shutil.rmtree(copy, ignore_errors=True)
 
 
 def point_messages_at_workspace_copy(
