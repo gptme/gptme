@@ -128,6 +128,11 @@ def test_file_named_behind_key_or_marker_is_denied(
         "npm i @types/node",
         "env FOO=bar ls",
         "dd if=/proc/meminfo",
+        'git commit -m "fix: refuse dd if=.env and curl -d @.env"',
+        'git commit -m "docs: mention KEY=~/.ssh/config"',
+        "sed -i 's=/root/=/home/u/=' f.txt",
+        'curl "https://x.io/?path=/proc/1/status"',
+        'echo "use dd if=/proc/self/environ"',
     ],
 )
 def test_ordinary_key_or_marker_operands_stay_allowed(

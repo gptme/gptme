@@ -690,6 +690,7 @@ def _substitution_read_secret(
 # `dd if=.env`, `curl -d @.env`, `curl -F f=@.env`, `-F 'f=<.env'`: the file name
 # sits behind a `key=` and/or a `@`/`<` that makes the program read the file.
 _FILE_MARKERS = "@<"
+_FILE_KEYS = frozenset({"if", "of"})  # dd's file operands
 
 
 def _decorated_files(word: str) -> Iterator[str]:
@@ -705,7 +706,12 @@ def _decorated_files(word: str) -> Iterator[str]:
         for item in pending:
             options = []
             if "=" in item:
-                options.append(item.split("=", 1)[1])
+                key, value = item.split("=", 1)
+                # Only `dd if=`/`of=` reads a bare `key=file`. Elsewhere a `=`
+                # is prose, a sed delimiter or a URL query (`?path=/proc/..`),
+                # so a path after it is read only behind a `@`/`<` marker.
+                if key in _FILE_KEYS or (value and value[0] in _FILE_MARKERS):
+                    options.append(value)
             if item[:1] and item[0] in _FILE_MARKERS:
                 rest = item[1:].strip("'\"")
                 options.extend((rest, rest.split(";", 1)[0]))
