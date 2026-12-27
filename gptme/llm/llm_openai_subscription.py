@@ -69,6 +69,7 @@ from .openai_responses import (
     _tool_spec_to_responses_tool,
     clamp_responses_instructions,
 )
+from .request_cancel import RequestAborted, request_aborted
 from .responses_phase import ResponsesPhaseCapture
 from .retry_abort import backoff_wait, current_generation
 from .retry_policy import is_quota_exhausted, retry_delay_for_error
@@ -886,6 +887,23 @@ def _parse_sse_response(line: bytes | str) -> dict[str, Any] | None:
         return None
 
 
+def _subagent_time_left() -> float | None:
+    """Seconds until a thread-mode subagent's max_time; None outside of one.
+
+    Raises when the subagent was cancelled or its time is up.
+    """
+    if request_aborted():
+        raise RequestAborted("Subagent cancelled during provider request")
+    return remaining_subagent_timeout()
+
+
+def _set_read_timeout(response: requests.Response, timeout: float) -> None:
+    """Change how long the next read of an open response may block."""
+    connection = getattr(getattr(response, "raw", None), "connection", None)
+    if (sock := getattr(connection, "sock", None)) is not None:
+        sock.settimeout(timeout)
+
+
 def _drain_completed_response(response: requests.Response) -> bool:
     """Finish a small response tail so urllib3 can reuse the connection."""
     raw = getattr(response, "raw", None)
@@ -1042,19 +1060,18 @@ def stream(
     # reply() owns the recovery loop when active; nested adapter retries must
     # not multiply its request allowance. Keep the direct-adapter policy intact.
     from .recovery import (
-        generation_gate_aborted,
         notify_retry,
         recovery_active,
         reserve_recovery_request,
+        retry_wait_aborted,
     )
 
     if recovery_active():
         max_stream_retries = 0
 
     def _open_response() -> requests.Response:
-        # Recomputed for every attempt: a thread-mode subagent must not wait for
-        # an answer past its max_time.
-        left = remaining_subagent_timeout()
+        # A thread-mode subagent must not wait for an answer past its max_time.
+        left = _subagent_time_left()
         timeout = (30.0, read_timeout)
         if left is not None:
             timeout = (min(30.0, left), min(read_timeout, left))
@@ -1118,9 +1135,9 @@ def stream(
                                 response = None
                             yield data
                             return
-                        # The read timeout restarts with every event, so a slow
-                        # but steady stream needs its own deadline check.
-                        remaining_subagent_timeout()
+                        # The read timeout restarts with every event.
+                        if (left := _subagent_time_left()) is not None:
+                            _set_read_timeout(response, min(read_timeout, left))
                         yielded_any = True
                         yield data
                     # The shared parser stops at completed/done/incomplete;
@@ -1152,6 +1169,12 @@ def stream(
                     # Back off (honoring Retry-After) instead of re-sending at
                     # once: the backend is rate-limiting a shared quota.
                     delay = retry_delay_for_error(e, attempts)
+                    try:
+                        left = _subagent_time_left()
+                    except (TimeoutError, RequestAborted):
+                        raise e from None
+                    if left is not None and delay >= left:
+                        raise
                     attempts += 1
                     logger.warning(
                         "Subscription request failed before first event (%s); "
@@ -1162,7 +1185,7 @@ def stream(
                         max_stream_retries,
                     )
                     notify_retry(attempts, max_stream_retries + 1, e, delay)
-                    if backoff_wait(delay, generation, generation_gate_aborted):
+                    if backoff_wait(delay, generation, retry_wait_aborted):
                         raise
         finally:
             # Runs on every exit path: normal return, exception, or GeneratorExit
