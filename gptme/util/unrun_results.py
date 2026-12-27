@@ -15,6 +15,7 @@ Two checks, both against what the tools really returned:
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -513,6 +514,53 @@ def _file_claim_problem(
     return None
 
 
+def _json_objects(text: str) -> list[dict[str, str]]:
+    """Every JSON object in ``text``, nested ones too, with its values as JSON."""
+    decoder = json.JSONDecoder()
+    found: list[dict[str, str]] = []
+    at = text.find("{")
+    while at != -1:
+        try:
+            value, end = decoder.raw_decode(text, at)
+        except (ValueError, RecursionError):
+            end = at + 1
+        else:
+            todo = [value]
+            while todo:
+                item = todo.pop()
+                if isinstance(item, dict):
+                    found.append({k: json.dumps(v) for k, v in item.items()})
+                    todo.extend(item.values())
+                elif isinstance(item, list):
+                    todo.extend(item)
+        at = text.find("{", end)
+    return found
+
+
+def _unreturned_object(shown: str, evidence: str) -> dict[str, str] | None:
+    """A shown JSON object that differs from every real one like it, or None.
+
+    Only objects with the same keys are compared, so a selection of fields is left
+    alone. So is a string or a decimal no tool returned: it may be shortened.
+    """
+    if not (objects := [o for o in _json_objects(shown) if len(o) > 1]):
+        return None
+    real = _json_objects(evidence)
+    for obj in objects:
+        alike = [r for r in real if r.keys() == obj.keys()]
+        if (
+            alike
+            and obj not in alike
+            and all(
+                re.fullmatch(r"-?\d+|true|false", value)
+                or any(r[key] == value for r in alike)
+                for key, value in obj.items()
+            )
+        ):
+            return obj
+    return None
+
+
 def _shown_output_problem(answer: str, evidence: str) -> str | None:
     """Why a block shown as output is not backed by the tool results, or None."""
     lines = answer.split("\n")
@@ -531,6 +579,16 @@ def _shown_output_problem(answer: str, evidence: str) -> str | None:
                 f"Your answer shows an output with the line `{unseen[0][:80]}`, but no "
                 "tool returned that. Show what the tools really returned, run it now, "
                 "or say plainly that it is what you expect."
+            )
+        # Nearly every line can be real while the object they form is not.
+        if unreturned := _unreturned_object(
+            "\n".join(lines[first + 1 : last]), evidence
+        ):
+            text = ", ".join(f'"{k}": {v}' for k, v in unreturned.items())
+            return (
+                f"Your answer shows `{{{text[:120]}}}` in an output, but no tool "
+                "returned these values together. Show what the tools really "
+                "returned, run it now, or say plainly that it is what you expect."
             )
     return None
 

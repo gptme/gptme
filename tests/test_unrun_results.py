@@ -346,6 +346,38 @@ def test_a_system_notice_is_not_a_tool_result():
     assert correction_after_step(chat(shown, ran("python a.py", "ok"))) is not None
 
 
+def board(front, side, back):
+    return f'{{\n  "front": {front},\n  "side": {side},\n  "back": {back}\n}}'
+
+
+@pytest.mark.parametrize(
+    ("shown", "corrected"),
+    [
+        # gptme/gptme#6520: one of the shown boards was never printed.
+        ([board(50, 70, 100), board(0, 0, 100), board(50, 55, 85)], True),
+        # Real values, put together wrongly.
+        ([board(50, 70, 100), board(0, 70, 85)], True),
+        # Real boards in another order, some left out.
+        ([board(0, 0, 85), board(50, 70, 100)], False),
+        # A selection of fields.
+        (['{\n  "front": 50,\n  "back": 100\n}', board(0, 0, 100)], False),
+    ],
+)
+def test_a_shown_object_must_have_been_returned(shown, corrected):
+    boards = [board(50, 70, 100), board(0, 0, 100), board(0, 0, 85)]
+    reply = "# Result\n\n```json\n" + "\n".join(shown) + "\n```"
+    note = correction_after_step(chat(reply, ran("python desk.py", "\n".join(boards))))
+    assert (note is not None) is corrected
+
+
+@pytest.mark.parametrize("values", [("abc...", "0.3333333"), ("abcdef123", "0.33")])
+def test_a_shortened_or_rounded_value_is_not_an_invented_object(values):
+    row = '{\n  "id": 7,\n  "key": "%s",\n  "mean": %s,\n  "ok": true\n}'
+    reply = "The output:\n\n```json\n" + row % values + "\n```"
+    real = ran("python a.py", row % ("abcdef123", "0.3333333"))
+    assert correction_after_step(chat(reply, real)) is None
+
+
 def test_removed_result_is_reported_twice_at_most():
     messages = chat(REMOVED_MARKER, invented_result_removed=True)
     for _ in range(2):
