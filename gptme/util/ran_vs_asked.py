@@ -23,6 +23,14 @@ _MAX_LISTED = 15
 _MAX_COMMAND_CHARS = 160
 
 
+def _shorten(line: str) -> str:
+    """Keep both ends of a long command: the program is started at the end."""
+    if len(line) <= _MAX_COMMAND_CHARS:
+        return line
+    half = _MAX_COMMAND_CHARS // 2
+    return f"{line[:half]} … {line[-half:]}"
+
+
 def _commands(episode: list[Message]) -> list[str]:
     # Imported here: tools.base imports hooks, which import this package.
     from ..tools.base import ToolUse
@@ -52,7 +60,7 @@ def _commands(episode: list[Message]) -> list[str]:
             kwargs = tu.kwargs or {}
             text = tu.content or kwargs.get("command") or kwargs.get("code") or ""
             if line := " ".join(text.split()):
-                commands.append(f"- {tu.tool}: {line[:_MAX_COMMAND_CHARS]}")
+                commands.append(f"- {tu.tool}: {_shorten(line)}")
     return commands
 
 
@@ -98,6 +106,11 @@ def shows_notice(messages: list[Message]) -> bool:
 def ran_vs_asked_notice(episode: list[Message]) -> Message | None:
     """The notice for this request, or None if it was given or nothing ran."""
     if count_notices(episode):
+        return None
+    # A subagent's `complete` is read by its parent, not by a user.
+    from .persist import _in_subagent
+
+    if _in_subagent():
         return None
     commands = _commands(episode)
     if not commands:

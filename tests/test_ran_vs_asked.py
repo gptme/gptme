@@ -211,3 +211,24 @@ def test_denied_calls_are_not_reported_as_run(native, tool, monkeypatch, tmp_pat
         assert saved_notice.content == notice.content
     finally:
         set_tool_format("markdown")
+
+
+def test_a_long_command_keeps_its_end():
+    script = "cat > run.py <<EOF\n" + "x = 1\n" * 60 + "EOF\npython viewer.py"
+    notice = ran_vs_asked_notice([Message("assistant", f"```shell\n{script}\n```")])
+    assert notice is not None
+    assert " … " in notice.content
+    assert "python viewer.py" in notice.content
+
+
+def test_no_notice_for_a_subagent(monkeypatch):
+    monkeypatch.setenv("GPTME_SUBAGENT_AGENT_ID", "child")
+    assert ran_vs_asked_notice([RUN]) is None
+
+
+def test_subagent_complete_ends_on_the_first_call(tmp_path, monkeypatch):
+    monkeypatch.setenv("GPTME_SUBAGENT_AGENT_ID", "child")
+    manager = _log(tmp_path, RUN, COMPLETE[0])
+    with pytest.raises(SessionCompleteException):
+        _complete(manager)
+    assert count_notices(manager.log.messages) == 0
