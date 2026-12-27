@@ -907,6 +907,24 @@ def test_brace_expanded_copy_keeps_the_kill_in_view(script, refused):
         # Real arithmetic: bash reports a syntax error and never runs the kill.
         ('echo "$((kill 2))"', False),
         ('x="$((kill 2))"', False),
+        # The same `((` anywhere a command can start, not only right after `$(`.
+        ('echo "$( ((kill 2); true) )"', True),
+        ('echo "$(true; ((kill 2); true))"', True),
+        ("((kill 2); true)", True),
+        ("if true; then\n((kill 2) )\nfi", True),
+        ("((kill 2))", False),
+        ("((kill 3); true)", False),
+        # tree-sitter reads this as an unclosed `{ ...; }` group.
+        ("{kill,2} # it's\n", True),
+        ("{kill,3} # it's\n", False),
+        ("{ kill 3; } # it's\n", False),
+        # An unquoted heredoc expands substitutions.
+        ("cat <<EOF\ndon't `{kill,2}`\nEOF", True),
+        ("cat <<-EOF\n\t$( ((kill 2); true) )\n\tEOF", True),
+        ("cat <<'EOF'\ndon't `{kill,2}`\nEOF", False),
+        ("cat <<EOF\ndon't $({kill,2})\nEOF\n # it's\n", True),
+        # ... and also a quoted one that bash reads twice because of the `((`.
+        ("((cat <<'EOF'\n$({kill,2})\nEOF\n) )", True),
         # A quote in a heredoc body is text, not the start of a quoted span.
         ("cat <<EOF\ndon't\nEOF\nx=\"$(((kill 2); true) )\" # it's", True),
         ("echo '$((true); {kill,2})'", False),
