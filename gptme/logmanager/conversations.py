@@ -29,7 +29,6 @@ from ..config.chat import chat_config_lock
 from ..config.user import _back_up_before_reencoding, _read_config_text
 from ..dirs import get_logs_dir
 from ..util.generate_name import display_name_from_id
-from .fork import detach_linked_forks
 from .metadata import METADATA_READ_ERRORS, ConversationMetadata, read_metadata
 
 logger = logging.getLogger(__name__)
@@ -1010,6 +1009,9 @@ def remove_conversation_dir(conv_dir: Path) -> None:
     storage that is not ours to delete. Older forks that link into the
     conversation's workspace get their own copy first.
     """
+    # Listing conversations must not load gptme.message, which .fork needs.
+    from .fork import detach_linked_forks
+
     detach_linked_forks(conv_dir)
     if conv_dir.is_symlink():
         conv_dir.unlink()
