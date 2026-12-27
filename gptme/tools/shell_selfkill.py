@@ -1364,8 +1364,8 @@ def _find_self_kill_in(
         # Not from heredoc bodies: a quote there is text (`don't`), and the walk
         # below visits their substitutions.
         text = _without_heredoc_bodies(root, src).decode(errors="surrogateescape")
-        for body in _error_substitution_bodies(text):
-            if found := _find_self_kill_in(body, protected, depth, seen=seen):
+        for inner in _error_substitution_bodies(text):
+            if found := _find_self_kill_in(inner, protected, depth, seen=seen):
                 return found
     stack = [root]
     # `kill 2>/dev/null PID` parses as `kill` and a redirect that holds the PID.
