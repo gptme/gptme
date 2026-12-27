@@ -95,7 +95,7 @@ export function ToolPreview({ toolUse }: { toolUse: ToolUse }) {
               maxHeight={expanded ? 'none' : '200px'}
               showLineNumbers={!wrap}
               wrap={wrap}
-              copyLabel={isCommand ? 'Copy command' : 'Copy content'}
+              copyLabel={showDiff ? 'Copy changes' : isCommand ? 'Copy command' : 'Copy content'}
             />
           </div>
         </>

@@ -148,6 +148,34 @@ describe('a save over an existing file', () => {
     expect(shown()).toBe(diff);
   });
 
+  it.each(['fenced', 'native'])('labels and copies the displayed save (%s)', async (format) => {
+    const full = 'import a\nb = 20';
+    const toolUse: ToolUse =
+      format === 'fenced'
+        ? { tool: 'save', args: ['a.py'], content: full, diff }
+        : {
+            tool: 'save',
+            args: null,
+            content: null,
+            kwargs: { path: 'a.py', content: full },
+            diff,
+          };
+    const writeText = jest.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    const { unmount } = render(<ToolPreview toolUse={toolUse} />);
+    expect(screen.queryByRole('button', { name: 'Copy content' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Copy changes' }));
+    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(diff));
+    await screen.findByRole('button', { name: 'Copied' });
+    unmount();
+
+    render(<ToolPreview toolUse={toolUse} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Show whole file' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Copy content' }));
+    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(full));
+    await screen.findByRole('button', { name: 'Copied' });
+  });
+
   it.each([
     ['fenced', { tool: 'save', args: ['a.py'], content: '' }],
     ['native', { tool: 'save', args: null, content: null, kwargs: { path: 'a.py', content: '' } }],
