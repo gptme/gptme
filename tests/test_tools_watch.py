@@ -1578,13 +1578,17 @@ def test_tmux_successful_capture_preserves_empty_stability_and_match(
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="needs tmux")
 @pytest.mark.parametrize("name", ["gptme_1", "build"])
 @pytest.mark.parametrize("suffix", ["", ":", ":0", ":0.0", ".0"])
-def test_tmux_watch_reads_only_the_named_session(monkeypatch, tmp_path, name, suffix):
+def test_tmux_watch_reads_only_the_named_session(monkeypatch, name, suffix):
     """tmux completes names: without the session, it reads a longer-named one."""
     import re
     import subprocess
+    import tempfile
 
-    # A server of its own, so the developer's sessions are not involved.
-    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path))
+    # A server of its own, so the developer's sessions are not involved. Its
+    # socket path must stay short (about 104 bytes on macOS), which pytest's
+    # tmp_path does not guarantee.
+    tmux_dir = tempfile.mkdtemp(prefix="gtw", dir="/tmp")
+    monkeypatch.setenv("TMUX_TMPDIR", tmux_dir)
     monkeypatch.delenv("TMUX", raising=False)
     monkeypatch.setattr(_watch_mod, "_deliver", lambda *args: None)
 
@@ -1614,6 +1618,7 @@ def test_tmux_watch_reads_only_the_named_session(monkeypatch, tmp_path, name, su
         assert watch() == f"pattern matched: output of {name}"
     finally:
         subprocess.run(["tmux", "kill-server"], check=False, timeout=10)
+        shutil.rmtree(tmux_dir, ignore_errors=True)
 
 
 @pytest.mark.parametrize("cancelled", [False, True])
