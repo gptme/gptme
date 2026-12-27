@@ -1446,3 +1446,25 @@ def test_pull_with_a_false_rebase_value_is_a_merge(
     _git("config", "safety.sharedCheckout", "true", cwd=repo)
     _git("config", "merge.autoStash", "true", cwd=repo)
     assert check(f"git pull --rebase={value}", cwd=repo).action == "deny"
+
+
+@pytest.mark.parametrize(
+    ("command", "action"),
+    [
+        ("cd link && cd .. && git restore .", "deny"),
+        ("cd link/.. && git restore .", "deny"),
+        ("pushd link && cd .. && git restore .", "deny"),
+        ("cd link && git restore .", "allow"),
+        ("cd link && git -C .. restore .", "allow"),
+        ("cd -P link && cd .. && git restore .", "allow"),
+    ],
+)
+def test_cd_follows_the_shell_through_a_symlink(
+    tmp_path, isolated_git_config, command, action
+):
+    """``cd ..`` goes back over the link; ``git -C ..`` goes to the real parent."""
+    shared, other = _repo(tmp_path / "shared"), _repo(tmp_path / "other")
+    _git("config", "safety.sharedCheckout", "true", cwd=shared)
+    (other / "child").mkdir()
+    (shared / "link").symlink_to(other / "child")
+    assert check(command, cwd=shared).action == action

@@ -364,6 +364,16 @@ def _resolve(path: str, base: Path) -> Path:
         return candidate
 
 
+def _cd(path: str, base: Path, physical: bool) -> Path:
+    """Where ``cd path`` leads: ``..`` drops the last name, also behind a symlink."""
+    real = _resolve(path, base)
+    if physical or real == UNKNOWN_DIR:
+        return real
+    logical = Path(os.path.normpath(base / os.path.expanduser(path)))
+    # Like the shell: if that is no directory, the path is taken as it is.
+    return real if real.is_dir() and not logical.is_dir() else logical
+
+
 def _git_invocation(
     argv: list[str],
     dirs: list[Path],
@@ -800,8 +810,9 @@ def detect(
     tokens = tokenize(command)
     if tokens is None:
         # Only where the guard applies: unmarked repos keep their contract.
-        guarded = shared_checkout(cwd) or stash_stack_shared(cwd)
-        if guarded and _may_be_destructive(command):
+        if _may_be_destructive(command) and (
+            shared_checkout(cwd) or stash_stack_shared(cwd)
+        ):
             return UNPARSED, (
                 "Blocked: the command could not be tokenized (unbalanced "
                 "quotes?), so the guard cannot check its git invocations."
@@ -874,8 +885,9 @@ def detect(
             if word in ("cd", "pushd"):
                 rest = [a for a in argv[1:] if not a.startswith("-") or a == "-"]
                 cd_target = rest[0] if rest else "~"
-                new = list(dict.fromkeys(_resolve(cd_target, d) for d in dirs))
-                seen.update(d for d in new if d != UNKNOWN_DIR)
+                physical = any(re.fullmatch(r"-[Le@]*P[Pe@]*", a) for a in argv[1:])
+                new = list(dict.fromkeys(_cd(cd_target, d, physical) for d in dirs))
+                seen.update(d.resolve() for d in new if d != UNKNOWN_DIR)
                 # A cd in a pipeline runs in a subshell: the parent keeps its
                 # directory, so `true | cd X && git ...` may run in either.
                 if separator == "&&" and not skipped_cd and not in_pipeline:
@@ -894,7 +906,9 @@ def detect(
                 else:
                     dirs = list(dict.fromkeys(popped + dirs))
             elif os.path.basename(word) == "git":
-                here = dirs
+                here = list(
+                    dict.fromkeys(d if d == UNKNOWN_DIR else d.resolve() for d in dirs)
+                )
                 for chdir in chdirs:
                     here = [_resolve(chdir, d) for d in here]
                     seen.update(d for d in here if d != UNKNOWN_DIR)
