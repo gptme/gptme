@@ -1293,11 +1293,16 @@ The variable name is derived from the parameter name in uppercase.</p>
 <ul class="simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">GPTME_MODEL</span></code> - Set the model. Unlike <code class="docutils literal notranslate"><span class="pre">--model</span></code>, it doesn’t replace the model
 saved with a resumed conversation, see <a class="reference internal" href="#how-model-selection-works"><span class="std std-ref">How model selection works</span></a></p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">GPTME_TOOL_FORMAT</span></code> - Set the tool format (equivalent to <code class="docutils literal notranslate"><span class="pre">--tool-format</span></code>), see <a class="reference internal" href="tool-formats.html"><span class="doc">Tool Formats</span></a></p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">GPTME_TOOL_FORMAT</span></code> - Set the tool format. Unlike <code class="docutils literal notranslate"><span class="pre">--tool-format</span></code>, it doesn’t replace the
+format saved with a resumed conversation (unless <code class="docutils literal notranslate"><span class="pre">--model</span></code> switches the model in
+the same command), see <a class="reference internal" href="tool-formats.html"><span class="doc">Tool Formats</span></a></p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">GPTME_WORKSPACE</span></code> - Set the workspace (equivalent to <code class="docutils literal notranslate"><span class="pre">--workspace</span></code>)</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">GPTME_TOOL_ALLOWLIST</span></code> - Set allowed tools (equivalent to <code class="docutils literal notranslate"><span class="pre">--tools</span></code>)</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">GPTME_TOOL_ALLOWLIST</span></code> - Set allowed tools. Unlike <code class="docutils literal notranslate"><span class="pre">--tools</span></code>, it applies to a resumed conversation
+for that run only, and the saved tools stay as they are</p></li>
 </ul>
-<p>CLI arguments take precedence over environment variables, which take precedence over config file values.</p>
+<p>CLI arguments take precedence over environment variables, which take precedence over config file values,
+except that a resumed conversation keeps its saved model and tool format over <code class="docutils literal notranslate"><span class="pre">GPTME_MODEL</span></code> and
+<code class="docutils literal notranslate"><span class="pre">GPTME_TOOL_FORMAT</span></code>, unless <code class="docutils literal notranslate"><span class="pre">--model</span></code> switches the model.</p>
 <section id="cross-conversation-context">
 <h3>Cross-Conversation Context<a class="headerlink" href="#cross-conversation-context" title="Link to this heading">#</a></h3>
 <p>When <code class="docutils literal notranslate"><span class="pre">GPTME_CHAT_HISTORY=true</span></code> is set, gptme will automatically include summaries from recent conversations in new chat sessions, providing continuity across conversations.</p>
