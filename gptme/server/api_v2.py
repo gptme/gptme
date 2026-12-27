@@ -104,6 +104,10 @@ from ..logmanager import (
 )
 from ..logmanager import conversations as conversations_module
 from ..logmanager.fork import copy_messages_for_fork as _copy_messages_for_fork
+from ..logmanager.fork import (
+    copy_workspace_for_fork,
+    point_messages_at_workspace_copy,
+)
 from ..logmanager.manager import UnreadableConversationError
 from ..logmanager.metadata import (
     MetadataUnreadableError,
@@ -545,10 +549,14 @@ def _append_conversation_system_prompt(
         messages.append(Message("system", system_prompt))
 
 
+# Finds the hint in conversations created with an earlier wording, too.
+_WEBUI_HTML_HINT_START = "Output format: you are in a web interface."
 _WEBUI_HTML_HINT = (
-    "Output format: you are in a web interface. "
-    "For interactive content (dashboards, tables, diagrams), "
-    "use ```html blocks — they render live in a sandboxed preview panel."
+    f"{_WEBUI_HTML_HINT_START} It renders Markdown: write text, tables, plans "
+    "and comparisons in Markdown, not HTML. A ```html block shows its source "
+    "code first, with the live page behind a Preview tab, so use one only for "
+    "something interactive or drawn that Markdown cannot show, and never to "
+    "repeat a file you saved."
 )
 
 
@@ -4204,13 +4212,23 @@ def api_conversation_fork(conversation_id: str):
         try:  # A failure after creation must not leave a listed, config-less fork.
             msgs = source_messages[: after_message + 1]
             forked = _copy_messages_for_fork(msgs, manager.logdir, new_logdir)
+            workspace = copy_workspace_for_fork(
+                source_config.workspace, manager.logdir, new_logdir
+            )
+            forked = point_messages_at_workspace_copy(
+                forked, source_config.workspace, workspace
+            )
             LogManager.load(
                 logdir=new_logdir, initial_msgs=forked, create=True, lock=False
             ).write()
             # A fork is a new conversation: it asks again until granted there.
             fork_name = f"Fork of {manager.name} @ msg {after_message + 1}"
             replace(
-                source_config, _logdir=new_logdir, name=fork_name, approval_policy=None
+                source_config,
+                _logdir=new_logdir,
+                name=fork_name,
+                approval_policy=None,
+                workspace=workspace,
             ).save()
         except BaseException:
             shutil.rmtree(new_logdir, ignore_errors=True)
@@ -5105,7 +5123,8 @@ def api_conversation_config_patch(conversation_id: str):
                 )
             ]
             had_webui_html_hint = any(
-                _WEBUI_HTML_HINT in m.content for m in existing_system_msgs
+                m.content.startswith(_WEBUI_HTML_HINT_START)
+                for m in existing_system_msgs
             )
 
             selected_checkout_paths = tuple(

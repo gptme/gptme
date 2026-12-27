@@ -26,6 +26,16 @@ from ._secret_reach import find_secret_reach
 
 RULE = "secret-path"
 
+# Where gptme keeps its own logins inside its config directory. ``auth``,
+# ``oauth`` and ``mcp-oauth`` hold one token file per account or server.
+GPTME_LOGIN_FILES = (
+    "config.toml",
+    "config.local.toml",
+    "config.runtime.toml",
+    "credentials.toml",
+)
+GPTME_LOGIN_DIRS = ("credentials", "auth", "oauth", "mcp-oauth")
+
 # Sensitive home-relative directory prefixes (resolved against "~").
 # If a tool reads a path under one of these, it's a secret-path access.
 _SECRET_HOME_DIRS: tuple[str, ...] = (
@@ -52,17 +62,21 @@ _SECRET_HOME_DIRS: tuple[str, ...] = (
     "~/.cargo/credentials",
     # Agent login tokens: only the file, the directory also holds settings.
     "~/.grok/auth.json",
-    "~/.config/gptme/config.toml",
-    "~/.config/gptme/config.local.toml",
     "~/.config/gptme",
+    "~/.local/share/gptme/server-token",
+    # macOS keeps what goes through ``gptme.dirs`` in one folder of its own.
+    "~/Library/Application Support/gptme/server-token",
+    "~/Library/Application Support/gptme/mcp-oauth",
 )
 
 # Agent CLIs that keep a login file under a directory an environment variable can
-# move: (variable, credential file name). The default spellings are in
+# move: (variable, credential file or directory in it). The default spellings are in
 # ``_SECRET_HOME_DIRS``.
 _AGENT_CREDENTIAL_ENV: tuple[tuple[str, str], ...] = (
     ("CLAUDE_CONFIG_DIR", ".credentials.json"),
     ("CODEX_HOME", "auth.json"),
+    ("XDG_CONFIG_HOME", "gptme"),
+    ("XDG_DATA_HOME", "gptme/server-token"),
 )
 
 
@@ -99,7 +113,7 @@ def _credential_files_scoped(func: _F) -> _F:
 def _agent_credential_files() -> list[str]:
     """Login files of agent CLIs, at the directory the environment points them to.
 
-    ``CLAUDE_CONFIG_DIR`` and ``CODEX_HOME`` move the file, so the default entries
+    The variables in ``_AGENT_CREDENTIAL_ENV`` move the file, so the default entries
     alone leave the login file of a relocated profile readable. Claude ignores
     relative config dirs; Codex resolves them against the process cwd, not the
     tool workspace. Each file is listed as spelled, ``..``-collapsed and
@@ -111,6 +125,8 @@ def _agent_credential_files() -> list[str]:
     files: list[str] = []
     for var, name in _AGENT_CREDENTIAL_ENV:
         raw = os.environ.get(var, "")
+        if var.startswith("XDG_"):
+            raw = raw.strip()  # as ``gptme.dirs`` reads them
         if not raw:
             continue
         directory = os.path.expanduser(raw)
@@ -687,6 +703,75 @@ def _substitution_read_secret(
     return None
 
 
+# `dd if=.env`, `curl -d @.env`, `curl -F f=@.env`, `-F 'f=<.env'`: the file name
+# sits behind a `key=` and/or a `@`/`<` that makes the program read the file.
+_FILE_MARKERS = "@<"
+_FILE_KEYS = frozenset({"if", "of"})  # dd's file operands
+# `name@file` as curl's `--data-urlencode` reads it, with any name (`q[]@.env`)
+# except one with a space, which is prose far more often. The file must be
+# path-shaped or a dotfile, so `user@host` and `a@b.com` are not read as files.
+_NAMED_FILE = re.compile(r"[^\s=@]+@([/~.$][^@]*)")
+
+
+def _decorated_files(word: str) -> Iterator[str]:
+    """Yield the file names ``word`` can carry behind ``key=``, ``@`` or ``<``.
+
+    Not ``word`` itself. A `;type=...` suffix (curl's form options) is cut off
+    from names behind a marker, and both readings are yielded.
+    """
+    seen = {word}
+    pending = [word]
+    for _ in range(3):
+        nxt: list[str] = []
+        for item in pending:
+            options = []
+            if "=" in item:
+                key, value = item.split("=", 1)
+                # Only `dd if=`/`of=` reads a bare `key=file`. Elsewhere a `=`
+                # is prose, a sed delimiter or a URL query (`?path=/proc/..`),
+                # so a path after it is read only behind a `@`/`<` marker.
+                if key in _FILE_KEYS or (value and value[0] in _FILE_MARKERS):
+                    options.append(value)
+            if item[:1] and item[0] in _FILE_MARKERS:
+                rest = item[1:].strip("'\"")
+                options.extend((rest, rest.split(";", 1)[0]))
+            elif named := _NAMED_FILE.fullmatch(item):
+                # `curl --data-urlencode name@file`: the marker sits mid-word.
+                options.append(named.group(1))
+            for option in options:
+                if option and option not in seen:
+                    seen.add(option)
+                    nxt.append(option)
+                    yield option
+        pending = nxt
+
+
+def _path_shaped(value: str) -> bool:
+    return (
+        "/" in value
+        or "~" in value
+        or "$HOME" in value
+        or "${HOME}" in value
+        or value.startswith(".")
+    )
+
+
+def _decorated_secret(
+    word: str, workspace: Path | None, exempt: Path | None
+) -> str | None:
+    """The file name behind a ``key=``/``@``/``<`` in ``word`` if it is a secret."""
+    for value in _decorated_files(word):
+        if _links_to_secret(value, workspace) or (
+            _path_shaped(value) and _is_secret_path(value, workspace, exempt)
+        ):
+            return value
+    # `name@notes`: without a path shape only a link shows what it reads.
+    name, marker, file = word.partition("@")
+    if name and marker and "=" not in name and _links_to_secret(file, workspace):
+        return file
+    return None
+
+
 _SHORT_CLUSTER = re.compile(r"-[A-Za-z0-9]+(-.+)\Z", re.DOTALL)
 # Option letters whose attached value is a pattern, delimiter or replace
 # string, not a file: grep/sed -e, xargs -d/-I. Not -i (`ssh -i~/.ssh/key`) and
@@ -716,14 +801,19 @@ def _attached_short_values(word: str) -> Iterator[str]:
         letter = word[i - 1]
         if not _OPTION_LETTER.match(letter):
             break
-        if letter in _SHORT_NON_PATH_OPTIONS:
+        # `curl -d@file` is an exempt letter, but `@` and `<` mark a file read.
+        # Behind an `-e` they belong to a script (`sed -es@/root/@x@`).
+        if word[i] in _FILE_MARKERS:
+            if "e" in word[1:i]:
+                continue
+        elif letter in _SHORT_NON_PATH_OPTIONS:
             continue
         # `/`, `~` and `$` start a path anywhere. A `.` is also a file
         # extension, so it only counts after a short cluster (`-0rta.env`),
         # unless it is unmistakably a path (`./x`) or an env file (`.env*`),
         # which a longer cluster must not hide (`xargs -0prta.env`).
         first = word[i]
-        if first in "/~$" or (
+        if first in "/~$" + _FILE_MARKERS or (
             first == "."
             and (
                 i <= 5 or word.startswith("./", i) or word[i : i + 4].lower() == ".env"
@@ -813,6 +903,10 @@ def _scan_for_secret_path(
                 linked = operand.split("=", 1)[1]
                 if _links_to_secret(linked, workspace):
                     return linked
+                if decorated := _decorated_secret(
+                    operand.split("=", 1)[1], workspace, exempt
+                ):
+                    return decorated
             # A short option can carry a dash-named value without a separator
             # (`ssh -F-notes`, `xargs -a-notes`), including after other
             # switches in a cluster (`xargs -ra-notes`, `tar -xf-notes`).
@@ -829,8 +923,10 @@ def _scan_for_secret_path(
             # spaced one (`xargs -a.env`, `grep -f.env`, gptme#5954).
             if not is_operand and token.startswith("-") and not token.startswith("--"):
                 for value in _attached_short_values(token):
-                    if _is_secret_path(value, workspace, exempt) or _links_to_secret(
-                        value, workspace
+                    if (
+                        _is_secret_path(value, workspace, exempt)
+                        or _links_to_secret(value, workspace)
+                        or _decorated_secret(value, workspace, exempt)
                     ):
                         return value
             # After `--` or a redirect, a leading dash is part of a file name.
@@ -845,6 +941,8 @@ def _scan_for_secret_path(
         # before the path-shape heuristic below.
         if _links_to_secret(operand, workspace):
             return operand
+        if decorated := _decorated_secret(operand, workspace, exempt):
+            return decorated
         # Skip command names (heuristic: no path separators and no home marker)
         if (
             "/" not in token

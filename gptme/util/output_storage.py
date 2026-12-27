@@ -89,6 +89,9 @@ class PrivateOutputFile:
         self._closed = False
         self.bytes_written = 0
 
+    def fileno(self) -> int:
+        return self._fd
+
     def append(self, data: bytes) -> None:
         if self._closed:
             raise ValueError("append to closed PrivateOutputFile")

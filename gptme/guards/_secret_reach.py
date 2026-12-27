@@ -1089,11 +1089,12 @@ def find_secret_reach(
         hoisted = redirected.get((node.start_byte, node.end_byte, node.type), [])
         extra_arg_nodes = hoisted_operands(hoisted)  # type: ignore[arg-type]
         node_words = _split_words(node)
-        if node_words is None:
+        hoisted_words = _hoisted_words(hoisted)  # type: ignore[arg-type]
+        if node_words is None or hoisted_words is None:
             # Not `[]`: an unsplittable command would pass unchecked, and so
             # would any secret operand beside the word that defeated the split.
             return (node.text or b"").decode(errors="replace")
-        raw_words = [*node_words, *_hoisted_words(hoisted)]  # type: ignore[arg-type]
+        raw_words = [*node_words, *hoisted_words]
         words = _unwrap(raw_words)
         if not words:
             continue

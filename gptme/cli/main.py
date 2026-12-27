@@ -1098,6 +1098,11 @@ def main(
     if ctx.get_parameter_source("context_budget") != ParameterSource.COMMANDLINE:
         context_budget = None
 
+    # Same for GPTME_MODEL: as a CLI override it would replace the model saved
+    # with a resumed conversation. The config layer reads it below that model.
+    if ctx.get_parameter_source("model") != ParameterSource.COMMANDLINE:
+        model = None
+
     # Same rule for --agent-profile: only a profile passed on the command line
     # becomes the conversation's persisted identity. An ambient
     # GPTME_AGENT_PROFILE still applies to this run, but must not be written
@@ -1697,7 +1702,7 @@ def main(
             interactive=config.chat.interactive,
             tool_format=config.chat.tool_format,
             model=config.chat.model,
-            workspace=workspace_path,
+            workspace=config.chat.workspace,
             agent_path=config.chat.agent,
             context_mode=effective_context_mode,
             context_include=effective_context_include,

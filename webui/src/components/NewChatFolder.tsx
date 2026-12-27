@@ -1,5 +1,6 @@
 import type { FC } from 'react';
 import { ChevronDown, Folder } from 'lucide-react';
+import { toast } from 'sonner';
 import { WorkspaceBadge } from '@/components/ChatInputControls';
 import { NEW_CHAT_FOLDER_LABEL } from '@/components/WorkspaceSelector';
 import { Button } from '@/components/ui/button';
@@ -21,16 +22,19 @@ interface Props {
   serverDirectory?: WorkspaceProject;
   /** Where a chat without a choice runs, when the server has a --default-workspace. */
   serverDefault?: ServerDefaultWorkspace;
+  /** Opens the system's folder dialog, in the desktop app. */
+  chooseFolder?: () => Promise<string | null>;
   isDisabled: boolean;
   onChange: (workspace: string) => void;
 }
 
-/** Says which folder a new chat will work in, and offers the one the server was started in. */
+/** Says which folder a new chat will work in, and offers others: the server's, or any in the desktop app. */
 export const NewChatFolder: FC<Props> = ({
   workspace,
   isExplicit,
   serverDirectory,
   serverDefault,
+  chooseFolder,
   isDisabled,
   onChange,
 }) => {
@@ -39,7 +43,17 @@ export const NewChatFolder: FC<Props> = ({
       <WorkspaceBadge workspace={workspace} onRemove={() => onChange('.')} />
     ) : null;
   }
-  if (!serverDirectory && !serverDefault) return null;
+  if (!serverDirectory && !serverDefault && !chooseFolder) return null;
+
+  const handleChooseFolder = async () => {
+    try {
+      const path = await chooseFolder?.();
+      if (path) onChange(path);
+    } catch (error) {
+      console.error('Failed to open the folder dialog:', error);
+      toast.error('Could not open the folder dialog. Options → Workspace takes a path.');
+    }
+  };
 
   return (
     <DropdownMenu>
@@ -77,6 +91,11 @@ export const NewChatFolder: FC<Props> = ({
                 {formatPath(serverDirectory.path)}, where gptme-server was started
               </span>
             </div>
+          </DropdownMenuItem>
+        )}
+        {chooseFolder && (
+          <DropdownMenuItem onSelect={() => void handleChooseFolder()}>
+            Choose a folder…
           </DropdownMenuItem>
         )}
       </DropdownMenuContent>

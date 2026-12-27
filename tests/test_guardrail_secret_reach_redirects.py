@@ -80,6 +80,21 @@ def test_plain_redirects_and_heredocs_stay_approved(
 @pytest.mark.parametrize(
     "command",
     [
+        "cat 2>&1 $'\\cé' a.txt",
+        "cat <<EOF $'\\cé' a.txt\nx\nEOF",
+    ],
+)
+def test_unsplittable_word_after_a_redirect_fails_closed(
+    tmp_path: Path, command: str
+) -> None:
+    # The words after a redirect are split apart from the command's own words.
+    (tmp_path / "a.txt").write_text("plain\n", encoding="utf-8")
+    assert _find_secret_path_in_cmd(command, tmp_path) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "cat <&- a.txt *",
         "cat 2>&- a.txt *",
         # The pattern is not a file, whatever is glued to the redirect.
