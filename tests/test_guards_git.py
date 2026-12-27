@@ -1496,3 +1496,11 @@ def test_no_repository_is_no_exemption(tmp_path, isolated_git_config):
     command = f"export GIT_DIR={repo}/.git; git add -A"
     assert check(command, cwd=elsewhere).action == "deny"
     assert check("git init && git add -A", cwd=elsewhere).action == "allow"
+
+
+def test_init_shared_takes_no_separate_value(tmp_path, isolated_git_config):
+    """``--shared child`` creates ``child``; the parent keeps its history."""
+    repo = _repo(tmp_path / "repo")
+    (repo / "src").mkdir()
+    command = "git init --shared child && git add -A"
+    assert check(command, cwd=repo / "src").action == "deny"

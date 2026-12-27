@@ -1348,8 +1348,8 @@ def test_is_denylisted_git_bulk_operations():
 
     expected_reason = (
         "Instead of bulk git operations, use selective commands: `git add <specific-files>` "
-        "to stage only intended files, then `git commit`. In a repository where only you "
-        "work, `git config safety.allowBroadStaging true` allows them."
+        "to stage only intended files, then `git commit`. The user can allow them for a "
+        "repository with `git config safety.allowBroadStaging true`: ask, don't set it yourself."
     )
 
     for cmd in dangerous_git_commands:

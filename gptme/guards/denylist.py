@@ -34,8 +34,8 @@ RULE = "shell-denylist"
 # The one group with exits: see :func:`gptme.guards.git.allows_broad_staging`.
 _BROAD_STAGING_REASON = (
     "Instead of bulk git operations, use selective commands: `git add <specific-files>` "
-    "to stage only intended files, then `git commit`. In a repository where only you "
-    "work, `git config safety.allowBroadStaging true` allows them."
+    "to stage only intended files, then `git commit`. The user can allow them for a "
+    "repository with `git config safety.allowBroadStaging true`: ask, don't set it yourself."
 )
 
 # Commands that should be denied without user confirmation due to their dangerous nature

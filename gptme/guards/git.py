@@ -1006,7 +1006,6 @@ def _init_targets(args: list[str], targets: list[Path]) -> list[Path]:
             "--object-format",
             "--ref-format",
             "--initial-branch",
-            "--shared",
         ),
     )
     if positionals:
