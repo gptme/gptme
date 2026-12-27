@@ -11,6 +11,9 @@ to get around a rule, is out of scope.
 Rules
 -----
 
+The table says which commands a rule matches. Inside gptme a match only gives a
+warning, unless you set ``GPTME_GUARDRAILS=enforce`` (see `Inside gptme`_).
+
 .. list-table::
    :header-rows: 1
    :widths: 28 72
@@ -27,8 +30,10 @@ Rules
    * - ``secret-path``
      - Shell commands that read secret locations: ``~/.ssh``, ``~/.aws``,
        ``~/.gnupg``, ``~/.kube``, ``~/.config/gh``, ``~/.config/gptme``,
-       ``/etc/shadow`` and similar, plus ``.pem``/``.key``-style files and globs
-       that expand to them.
+       ``/etc/shadow`` and similar, plus ``.env`` files, ``config.local.toml``,
+       ``.pem``/``.key``-style files and globs that expand to them, also inside
+       ``bash -c '...'``. A recursive search is denied only if it would print a
+       value from such a file.
    * - ``credential-output``
      - Commands that print credentials: shell xtrace (``bash -x``, ``set -x``),
        environment dumps (``env``, ``printenv``, bare ``set``/``export -p``) and
@@ -38,12 +43,6 @@ Rules
      - ``tmux kill-server`` without ``-L``/``-S`` (or with one that still reaches
        your server), and ``pkill``/``killall`` of tmux. ``TMUX_TMPDIR`` does not
        help, because ``$TMUX`` takes precedence over it.
-   * - ``shell-denylist``, ``credential-output``
-     - Destructive commands, and commands that print tokens or the environment.
-   * - ``secret-path``
-     - Reads of keys, ``.env`` files, ``config.local.toml`` and credential
-       directories, also inside ``bash -c '...'``. A recursive search is denied
-       only if it would print a value from such a file.
    * - ``verify-pipe``
      - ``pytest | tail -1 && git commit``: the pipe hides a failed check from the
        ``git commit``, ``git push`` or ``gh pr create``/``merge`` after it. Run

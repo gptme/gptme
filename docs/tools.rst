@@ -299,13 +299,22 @@ Example MCP server configuration that exposes a read-only filesystem tool:
 Once connected, ``gptme --tools "hint:read-only"`` will include ``read_file``
 while excluding any MCP tools without the ``read-only`` annotation.
 
+.. warning::
+
+    The annotation is the server's own claim, and gptme does not check it. A tool
+    that calls itself read-only can still write files or run commands. Use
+    ``hint:`` patterns only with servers you trust, and name the tools exactly
+    otherwise. gptme never skips a confirmation because of an MCP annotation, but
+    ``--no-confirm`` skips it for every tool.
+
 Example profiles
 ~~~~~~~~~~~~~~~~
 
 These are ad-hoc allowlists; for gptme's built-in agent profiles (``explorer``,
 ``researcher``, ``developer``, ``verifier``), see :doc:`profiles`.
 
-**Read-only research agent** — cannot write files or run commands:
+**Research agent** — no shell or file-editing tools, plus the MCP tools whose
+server says that they are read-only:
 
 .. code-block:: bash
 
@@ -317,7 +326,8 @@ These are ad-hoc allowlists; for gptme's built-in agent profiles (``explorer``,
 
     gptme --tools "read,save,patch,morph,ipython" "refactor this module"
 
-**Safe MCP integration** — built-in defaults plus only read-only MCP tools:
+**Limited MCP integration** — built-in defaults plus only the MCP tools whose
+server says that they are read-only:
 
 .. code-block:: bash
 
