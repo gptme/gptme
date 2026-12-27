@@ -74,6 +74,46 @@ def _make_entry_point(plugin: ProviderPlugin) -> MagicMock:
     return ep
 
 
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [("sample/priced", 3.6e-6), ("sample/unpriced", 0.0), ("openai/gpt-4o", 6e-5)],
+)
+def test_usage_cost_with_plugin(
+    monkeypatch: pytest.MonkeyPatch, model: str, expected: float
+) -> None:
+    from gptme.llm.llm_openai import _record_usage
+    from gptme.util.cost_tracker import CostTracker
+
+    plugin = ProviderPlugin(
+        name="sample",
+        models=[
+            ModelMeta(
+                "unknown",
+                "sample/priced",
+                context=1024,
+                price_input=0.15,
+                price_output=0.6,
+            ),
+            ModelMeta("unknown", "sample/unpriced", context=1024),
+        ],
+    )
+    monkeypatch.setattr(
+        "gptme.llm.provider_plugins.discover_provider_plugins", lambda: (plugin,)
+    )
+    usage = SimpleNamespace(prompt_tokens=20, completion_tokens=1, total_tokens=21)
+    CostTracker.start_session("plugin-pricing")
+    try:
+        metadata = _record_usage(usage, model)
+    finally:
+        costs = CostTracker.end_session("plugin-pricing")
+
+    assert costs is not None
+    (entry,) = costs.entries
+    assert entry.cost == pytest.approx(expected)
+    assert metadata is not None
+    assert metadata.get("cost", 0.0) == pytest.approx(expected)
+
+
 # ---------------------------------------------------------------------------
 # ProviderPlugin dataclass
 # ---------------------------------------------------------------------------
