@@ -294,7 +294,14 @@ def _run_main(args, command, monkeypatch, capsys, tmp_path):
     return code, capsys.readouterr()
 
 
-@pytest.mark.parametrize("only", [["--only", "tmux-server"], ["--only=tmux-server"]])
+@pytest.mark.parametrize(
+    "only",
+    [
+        ["--only", "tmux-server"],
+        ["--only=tmux-server"],
+        ["--only", "tmux-kill-server"],  # the id denials and the docs use
+    ],
+)
 def test_only_keeps_the_scope_of_the_hook_it_replaces(
     only, monkeypatch, capsys, tmp_path
 ):
@@ -326,6 +333,21 @@ def test_only_applies_to_the_corrected_command_too(monkeypatch, capsys, tmp_path
     )
     assert code == 0
     assert "updatedInput" in json.loads(out.out)["hookSpecificOutput"]
+    # A command another rule would deny: with no --only it stays denied; with
+    # --only verify-pipe the re-check leaves that rule out, so it is corrected.
+    command = "pytest | tail -1; git push; rm -rf /"
+    code, out = _run_main(
+        ["--format", "claude", "--rewrite", "--only", "verify-pipe"],
+        command,
+        monkeypatch,
+        capsys,
+        tmp_path,
+    )
+    assert "updatedInput" in json.loads(out.out)["hookSpecificOutput"]
+    code, out = _run_main(
+        ["--format", "claude", "--rewrite"], command, monkeypatch, capsys, tmp_path
+    )
+    assert "permissionDecision" in json.loads(out.out)["hookSpecificOutput"]
 
 
 @pytest.mark.parametrize("only", ["tmux-sever", "", "tmux-server,nope"])

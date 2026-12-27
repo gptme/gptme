@@ -90,12 +90,12 @@ pipeline stages in the parent shell; the correction's subshell would lose their
 state. Leave ``--rewrite`` off for those shells. The hook cannot detect the
 caller's shell or inherited options from its input.
 
-``--only RULE[,RULE]`` runs just the named rules (``shell-denylist``,
-``credential-output``, ``secret-path``, ``verify-pipe``, ``tmux-server``,
-``gh-quoting`` and any plugin). A hook that replaces an older, narrower one can
-keep that hook's scope this way. An unknown name exits 1 with a message
-instead of running no rules; a harness treats that as a hook error and runs the
-tool, so a wrapper can fall back to what it replaced.
+``--only RULE[,RULE]`` runs just the named rules, by the ids in the table above
+(a rule's registry name, ``tmux-server`` or ``gh-quoting``, also works) and any
+plugin's name. A hook that replaces an older, narrower one can keep that hook's
+scope this way. An unknown name exits 1 with a message instead of running no
+rules; a harness treats that as a hook error and runs the tool, so a wrapper
+can fall back to what it replaced.
 
 Use it only with ``Monitor`` in the matcher: with ``Bash``
 alone, Claude Code also sends the commands of its Monitor tool to the hook, but

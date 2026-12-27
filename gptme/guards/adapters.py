@@ -36,6 +36,11 @@ USAGE = (
 )
 
 
+# Two rules report an id (the one in the docs and in denials) that differs from
+# the name they are registered under; --only takes either.
+_REPORTED_AS = {"tmux-kill-server": "tmux-server", "gh-body-quoting": "gh-quoting"}
+
+
 class _AllBut:
     """``check(skip=...)`` container: every rule except the selected ones."""
 
@@ -166,14 +171,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(USAGE, file=sys.stderr)
         return 1
     if names is not None:
-        only = frozenset(n for n in names.split(",") if n)
-        unknown = sorted(only - set(rule_names()))
-        if not only or unknown:
+        wanted = [n for n in names.split(",") if n]
+        only = frozenset(_REPORTED_AS.get(n, n) for n in wanted)
+        unknown = sorted(
+            n for n in wanted if _REPORTED_AS.get(n, n) not in rule_names()
+        )
+        if not wanted or unknown:
             # A typo, or a rule this gptme lacks, must not read as "no rules":
             # fail visibly (exit 1 lets the tool run) so a stub can fall back.
             print(
                 f"guard check: unknown rule(s) {', '.join(unknown) or '(none given)'};"
-                f" known: {', '.join(rule_names())}",
+                f" known: {', '.join((*rule_names(), *_REPORTED_AS))}",
                 file=sys.stderr,
             )
             return 1
