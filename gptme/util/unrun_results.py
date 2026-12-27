@@ -568,8 +568,9 @@ def _exact_in_text(value: str, evidence: str) -> bool:
     objects are left out: a value found under another key is not that key's value.
     """
     # Case-insensitive: Python prints a JSON `true` as `True`.
-    # A trailing `.` ends a sentence (`side set to 55.`) unless digits follow (`55.3`).
-    pattern = rf"(?<![\w.-]){re.escape(value)}(?!\w|\.\d)"
+    # A trailing `.` ends a sentence (`side set to 55.`) unless a word follows
+    # (`55.3`, `55.json`).
+    pattern = rf"(?<![\w.-]){re.escape(value)}(?!\w|\.\w)"
     return re.search(pattern, _outside_json(evidence), re.IGNORECASE) is not None
 
 

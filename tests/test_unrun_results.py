@@ -631,6 +631,12 @@ def test_a_number_before_a_full_stop_is_not_an_invented_object():
         chat(reply, ran("python desk.py", "\n".join(boards)), decimal)
     )
     assert note is not None
+    # A file name that starts with 55 does not print the number 55 either.
+    listing = ran("ls out", "55.json")
+    note = correction_after_step(
+        chat(reply, ran("python desk.py", "\n".join(boards)), listing)
+    )
+    assert note is not None
 
 
 def test_a_boolean_printed_by_python_is_not_an_invented_object():
