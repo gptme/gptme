@@ -758,9 +758,58 @@ def test_arithmetic_classification_counts_nested_parentheses(span, expected):
     assert _is_arithmetic(span) is expected
 
 
+@pytest.mark.parametrize(
+    ("script", "runs_kill"),
+    [
+        # A subshell inside `$(...)`, with and without a leading space.
+        ("x=$( (kill 2) ); echo $x", True),
+        ("x=$( ((kill 2); true) ); echo $x", True),
+        ("echo $( ((kill 2); true) )", True),
+        # `$((` that closes late is a substitution that starts with a subshell.
+        ("echo $((kill 2; true) )", True),
+        ("echo $((echo ')'; kill 2) )", True),
+        ('echo $((echo ")"; kill 2); true)', True),
+        ("echo $((cd /; kill 2) | cat)", True),
+        ("echo $((kill 2)\n)", True),
+        ("echo $(((1)); kill 2)", True),
+        ("echo $(((1+1)) ); kill 2", True),
+        # Arithmetic syntax errors: bash never reaches the kill.
+        ("echo $(( (kill 2) ))", False),
+        ("echo $(((kill 2); true))", False),
+        ("echo $(( 1 + 2 )) $((3))", False),
+    ],
+)
+def test_substitution_subshell_matches_bash(script, runs_kill):
+    """The inputs of the consensus-gate findings on the PR, checked against bash."""
+    import shutil
+    import subprocess
+
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={2}):
+        assert bool(find_self_kill(script)) is runs_kill
+    if shutil.which("bash"):
+        # `kill` is a function, so nothing is signalled.
+        out = subprocess.run(
+            ["bash", "-c", f"kill(){{ echo KILLED; }}; {script}"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        assert ("KILLED" in out.stdout) is runs_kill
+
+
 @pytest.mark.timeout(5)
 def test_subshell_recovery_default_budget():
+    import re
+
+    from gptme.tools import shell_selfkill
+
     script = "echo kill; " + "((1+2)); " * 2000 + "{echo,ok}"
+    # The script must exceed the default budget, whatever its value is.
+    cost = sum(len(script) - m.start() for m in re.finditer(r"\(\(", script))
+    assert cost > shell_selfkill._SUBSHELL_SCAN_MAX
     messages, bash = _run_shell(script)
     assert any("too much parsing work" in m.content for m in messages)
     bash.assert_not_called()
