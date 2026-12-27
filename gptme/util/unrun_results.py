@@ -536,6 +536,9 @@ def _shown_output_problem(answer: str, evidence: str) -> str | None:
 
 
 _PICTURE = re.compile(r"\.(?:png|jpe?g|gif|webp)$", re.IGNORECASE)
+_PICTURE_WORD = re.compile(
+    r"\b(?:pictures?|images?|scans?|screenshots?|photos?)\b", re.IGNORECASE
+)
 
 
 def _unseen_picture_problem(
@@ -568,7 +571,9 @@ def _unseen_picture_problem(
     first = messages[0] if messages else None
     attached = {Path(str(f)).name for f in first.files} if first else set()
     asked = [n for n in names if first and (n in first.content or n in attached)]
-    if not named and not (claims_file and asked):
+    # A written file counts only when the answer also speaks of a picture: "Saved the
+    # fix to foo.py" beside a picture of a traceback is not a claim about the picture.
+    if not named and not (claims_file and asked and _PICTURE_WORD.search(answer)):
         return None
     return (
         f"You never saw `{(named or names)[0]}`: this model cannot view pictures, and "

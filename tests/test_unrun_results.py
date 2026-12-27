@@ -390,6 +390,19 @@ def test_the_picture_check_does_not_replace_the_shown_output_check(text_only, tm
     assert note is not None and "42 rows" in note.content
 
 
+def test_a_fix_beside_a_picture_of_the_error_is_left_alone(text_only, tmp_path):
+    (tmp_path / "foo.py").write_text("x")
+    messages = [
+        Message(
+            "user",
+            "The traceback is in error.png; fix foo.py",
+            files=[Path("/w/error.png")],
+        ),
+        Message("assistant", "Saved the fix to `foo.py`."),
+    ]
+    assert correction_after_step(messages, tmp_path) is None
+
+
 def test_a_file_claim_unrelated_to_the_picture_is_left_alone(text_only, tmp_path):
     (tmp_path / "foo.py").write_text("x")
     messages = [Message("user", "Fix foo.py"), seen_picture("error.png")]
