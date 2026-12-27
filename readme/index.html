@@ -362,7 +362,7 @@ gptme-agent status    # check on it
 <h4 id="headless-agents-with-systemd" class="group relative"><a class="absolute -left-[1.1em] font-normal text-muted opacity-0 group-hover:opacity-100" href="#headless-agents-with-systemd" aria-hidden="true" tabindex="-1">#</a>Headless Agents with systemd</h4>
 <p>For quick setup of a gptme agent as a persistent systemd service on any Linux machine, use <code>gptme service init</code>:</p>
 <pre><code class="language-sh"># Generate a complete headless agent setup
-gptme service init --name Ada --model anthropic/claude-haiku-4-5 --work-dir ~/ada
+gptme service init --name Ada --model anthropic/claude-haiku-5-5 --work-dir ~/ada
 
 # Install and start on a daily timer
 systemctl --user daemon-reload
