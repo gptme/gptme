@@ -23549,7 +23549,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 400,956 source lines · 621,591 test lines · generated 2026-12-27T19:25:55+00:00
+Profile: **monorepo** · 400,975 source lines · 621,646 test lines · generated 2026-12-27T19:38:44+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23561,7 +23561,7 @@ Counts exclude prose and configuration files.
 | 6,462 | `gptme/tui/app.py` | Core | 78 |
 | 5,026 | `gptme/tools/shell.py` | Tools | 50 |
 | 4,628 | `gptme/server/session_step.py` | Server | 90 |
-| 4,176 | `gptme/llm/llm_openai.py` | LLM | 70 |
+| 4,176 | `gptme/llm/llm_openai.py` | LLM | 69 |
 | 3,929 | `webui/src/utils/api.ts` | Web UI | 40 |
 | 3,853 | `gptme/logmanager/manager.py` | Core | 71 |
 | 3,286 | `gptme/tools/subagent/api.py` | Tools | 46 |
@@ -23586,7 +23586,7 @@ Counts exclude prose and configuration files.
 | 57436 | 6,462 | 78 | `gptme/tui/app.py` |
 | 44148 | 4,628 | 90 | `gptme/server/session_step.py` |
 | 35893 | 5,026 | 50 | `gptme/tools/shell.py` |
-| 35188 | 4,176 | 70 | `gptme/llm/llm_openai.py` |
+| 34939 | 4,176 | 69 | `gptme/llm/llm_openai.py` |
 | 32694 | 3,853 | 71 | `gptme/logmanager/manager.py` |
 | 25158 | 3,929 | 40 | `webui/src/utils/api.ts` |
 | 22528 | 3,286 | 46 | `gptme/tools/subagent/api.py` |
@@ -23603,7 +23603,7 @@ Counts exclude prose and configuration files.
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
 | Core | 151,909 | 12,069 | 7% | 2026-12-27 |
-| Tools | 70,730 | 0 | 0% | 2026-12-27 |
+| Tools | 70,749 | 0 | 0% | 2026-12-27 |
 | Web UI | 68,940 | 79,310 | 54% | 2026-12-27 |
 | Server | 34,110 | 0 | 0% | 2026-12-27 |
 | Eval | 33,496 | 153 | 0% | 2026-12-27 |
@@ -23613,7 +23613,7 @@ Counts exclude prose and configuration files.
 | site | 3,437 | 353 | 9% | 2026-12-26 |
 | docs | 731 | 0 | 0% | 2026-12-27 |
 | .github | 88 | 0 | 0% | 2026-12-27 |
-| Tests | 0 | 529,439 | 100% | 2026-12-27 |
+| Tests | 0 | 529,494 | 100% | 2026-12-27 |
 
 # Trend (weekly git samples)
 
@@ -23626,7 +23626,7 @@ Counts exclude prose and configuration files.
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
-| 2026-W52 | be3b122d26 | 400,956 | 621,591 | `gptme/server/api_v2.py` (6,983) |
+| 2026-W52 | 6fa0e22782 | 400,975 | 621,646 | `gptme/server/api_v2.py` (6,983) |
 
 
    :parser: myst_parser.parsers.docutils_
