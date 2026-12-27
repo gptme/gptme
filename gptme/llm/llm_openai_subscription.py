@@ -1105,6 +1105,11 @@ def stream(
             raise err
         return resp
 
+    def _hold_deadline(response: requests.Response) -> None:
+        # The read timeout starts anew with every read, so shorten it each time.
+        if (left := _subagent_time_left()) is not None:
+            _set_read_timeout(response, min(read_timeout, left))
+
     def _sse_events():
         # Captured when the request starts, so an interrupt that lands during
         # a request (before the backoff wait) still aborts the retry.
@@ -1116,6 +1121,7 @@ def stream(
             while True:
                 try:
                     response = _open_response()
+                    _hold_deadline(response)
                     for line in response.iter_lines():
                         if not line:
                             continue
@@ -1135,9 +1141,7 @@ def stream(
                                 response = None
                             yield data
                             return
-                        # The read timeout restarts with every event.
-                        if (left := _subagent_time_left()) is not None:
-                            _set_read_timeout(response, min(read_timeout, left))
+                        _hold_deadline(response)
                         yielded_any = True
                         yield data
                     # The shared parser stops at completed/done/incomplete;

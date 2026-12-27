@@ -47,6 +47,12 @@ class _Response:
         pass
 
 
+@pytest.fixture(autouse=True)
+def _default_settings(monkeypatch):
+    monkeypatch.delenv("GPTME_SUBSCRIPTION_READ_TIMEOUT", raising=False)
+    monkeypatch.delenv("GPTME_SUBSCRIPTION_STREAM_RETRIES", raising=False)
+
+
 @pytest.fixture
 def clock(monkeypatch):
     """The subagent has 5 seconds left."""
@@ -69,7 +75,12 @@ def waits(monkeypatch) -> list[float]:
     return waits
 
 
-def _run(*responses):
+def _run(*responses, opening=lambda: None):
+    def post(*_, **__):
+        opening()
+        return next(answers)
+
+    answers = iter(responses)
     auth = llm_openai_subscription.SubscriptionAuth(
         access_token="t",
         refresh_token="r",
@@ -79,20 +90,29 @@ def _run(*responses):
     with (
         patch.object(llm_openai_subscription, "get_auth", return_value=auth),
         patch.object(
-            llm_openai_subscription._http_session, "post", side_effect=responses
-        ) as post,
+            llm_openai_subscription._http_session, "post", side_effect=post
+        ) as mock_post,
     ):
         messages = [Message("user", "hello")]
         try:
             list(llm_openai_subscription.stream(messages, "gpt-5.6-sol"))
         finally:
-            _run.posts = post.call_args_list  # type: ignore[attr-defined]
-    return post.call_args_list
+            _run.posts = mock_post.call_args_list  # type: ignore[attr-defined]
+    return mock_post.call_args_list
 
 
 def test_request_timeouts_end_at_the_deadline(clock):
     posts = _run(_Response(clock, [DONE]))
     assert posts[0].kwargs["timeout"] == (5.0, 5.0)
+
+
+def test_slow_headers_count_against_the_deadline(clock):
+    def opening():
+        clock.now += 2
+
+    response = _Response(clock, [DONE])
+    _run(response, opening=opening)
+    assert response.read_timeouts == [3.0]
 
 
 def test_steady_stream_ends_at_the_deadline(clock):
@@ -106,7 +126,7 @@ def test_pause_after_events_ends_at_the_deadline(clock):
     response = _Response(clock, [THINKING, THINKING, THINKING])
     with pytest.raises(llm_openai_subscription.SubscriptionStreamIncompleteError):
         _run(response)
-    assert response.read_timeouts == [4.0, 3.0, 2.0]
+    assert response.read_timeouts == [5.0, 4.0, 3.0, 2.0]
 
 
 def test_no_retry_wait_past_the_deadline(clock, waits):
