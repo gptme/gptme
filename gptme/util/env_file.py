@@ -1,9 +1,12 @@
 """Loading of the user's own ``.env`` file."""
 
+import logging
 import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
+
+logger = logging.getLogger(__name__)
 
 
 def _candidates() -> list[Path]:
@@ -36,4 +39,8 @@ def load_user_dotenv() -> None:
     for path in _candidates():
         if path.is_file() or path.is_fifo():
             # Earlier files win: load_dotenv does not override set variables.
-            load_dotenv(path)
+            try:
+                load_dotenv(path)
+            except (OSError, UnicodeDecodeError) as e:
+                # The file may belong to another tool; it must not stop startup.
+                logger.warning("Skipping %s: %s", path, e)
