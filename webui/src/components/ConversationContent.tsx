@@ -9,7 +9,7 @@ import { MergedUserMessage } from './MergedUserMessage';
 import { mergeUserRuns } from '@/utils/messageUtils';
 import { deriveTurnTicks, turnPreview, type TurnTick } from '@/utils/turnMinimap';
 import { ConversationMinimap } from './ConversationMinimap';
-import { ChatInput, type ChatOptions } from './ChatInput';
+import { ChatInput, type ChatOptions, type PickedModel } from './ChatInput';
 import { CollapsedStepGroup } from './CollapsedStepGroup';
 import { TurnFileChangesRow } from './TurnFileChangesRow';
 import { isCommandMessage, turnBefore, useTurnFileChanges } from '@/hooks/useTurnFileChanges';
@@ -115,6 +115,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // Store the previous conversation ID to detect changes
   const prevConversationIdRef = useRef<string | null>(null);
   const paneRef = useRef<HTMLElement | null>(null);
+  const pickedModelRef = useRef<PickedModel | undefined>(undefined);
   const paneOwnerRef = useRef<symbol>(Symbol('conversation-pane'));
 
   const { api, connectionConfig, connect, getClient } = useApi();
@@ -1224,7 +1225,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // step and row measurement, so new functions would re-render every row.
   const messageActions = useStableActions(
     {
-      onRetry: retryMessage,
+      onRetry: (message: Message) => retryMessage(message, pickedModelRef.current),
       onEdit: editMessage,
       onDelete: deleteMessage,
       onRerun: rerunFromMessage,
@@ -1875,6 +1876,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
             </div>
           )}
           <ChatInput
+            pickedModelRef={pickedModelRef}
             conversationId={conversationId}
             serverId={serverId}
             onSend={handleSendMessage}

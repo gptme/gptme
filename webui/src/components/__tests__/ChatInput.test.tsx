@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { observable } from '@legendapp/state';
 import { serverRegistry$ } from '@/stores/servers';
 import { TooltipProvider } from '@/components/ui/tooltip';
-import { ChatInput } from '../ChatInput';
+import { ChatInput, type PickedModel } from '../ChatInput';
 import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
 import { ApiClientError, AttachmentUploadError, type IApiClient } from '@/utils/api';
 import { conversationTurnActions } from '@/utils/conversationTurnActions';
@@ -164,7 +164,9 @@ jest.mock('@/hooks/useFileAutocomplete', () => ({
 }));
 
 jest.mock('@/components/ModelPicker', () => ({
-  ModelPicker: () => null,
+  ModelPicker: ({ onSelect }: { onSelect: (id: string) => void }) => (
+    <button data-testid="pick-model" onClick={() => onSelect('openai/picked')} />
+  ),
   ModelPickerField: () => null,
 }));
 
@@ -1913,6 +1915,8 @@ describe('focus of the message field', () => {
 });
 
 describe('Set-default footer (gptme#3768)', () => {
+  let unmountInput: () => void;
+
   beforeEach(() => {
     mockSaveDefaultModel.mockReset();
     mockSaveDefaultModel.mockResolvedValue({ ok: true, restartRequired: false });
@@ -1924,12 +1928,30 @@ describe('Set-default footer (gptme#3768)', () => {
     });
   });
 
-  async function openModelPicker() {
+  async function openModelPicker(pickedModelRef?: { current: PickedModel | undefined }) {
     const autoFocus$ = observable(false);
-    render(<ChatInput conversationId="conv-a" onSend={jest.fn()} autoFocus$={autoFocus$} />);
+    const { unmount } = render(
+      <ChatInput
+        pickedModelRef={pickedModelRef}
+        conversationId="conv-a"
+        onSend={jest.fn()}
+        autoFocus$={autoFocus$}
+      />
+    );
+    unmountInput = unmount;
     fireEvent.click(screen.getByTestId('model-selector'));
     return waitFor(() => screen.getByTestId('set-default-model'));
   }
+
+  it('shares a picked model before it is sent with, so Retry can use it', async () => {
+    const picked: { current: PickedModel | undefined } = { current: undefined };
+    await openModelPicker(picked);
+    expect(picked.current).toBeUndefined();
+    fireEvent.click(screen.getByTestId('pick-model'));
+    expect(picked.current).toMatchObject({ model: 'openai/picked' });
+    unmountInput();
+    expect(picked.current).toBeUndefined();
+  });
 
   it('uses a Bookmark icon, not Star, for set-default', async () => {
     const footer = await openModelPicker();
