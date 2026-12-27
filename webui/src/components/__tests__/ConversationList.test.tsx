@@ -6,7 +6,7 @@ import '@testing-library/jest-dom';
 import { observable } from '@legendapp/state';
 import type { ConversationSummary } from '@/types/conversation';
 import { TooltipProvider } from '@/components/ui/tooltip';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { conversations$ } from '@/stores/conversations';
 import * as textSearch from '@/hooks/useTextSearch';
 
@@ -406,6 +406,51 @@ describe('ConversationList', () => {
       expect(screen.getAllByText(/Boiler manual/)).toHaveLength(1);
       expect(screen.getByText('boiler').tagName).toBe('MARK');
     } finally {
+      search.mockRestore();
+    }
+  });
+
+  it('keeps the other URL params when a text hit is opened', () => {
+    const conv = createConversation({ id: 'letter', name: 'Letter to the landlord' });
+    const search = jest.spyOn(textSearch, 'useTextSearch').mockReturnValue({
+      query: 'boiler',
+      hits: [
+        {
+          id: 'letter',
+          name: 'Letter to the landlord',
+          modified: conv.modified,
+          message_index: 1,
+          role: 'user',
+          before: 'The ',
+          match: 'boiler',
+          after: ' is broken',
+        },
+      ],
+      isSearching: false,
+      hasOlder: false,
+      searchOlder: jest.fn(),
+    });
+    const ShowLocation = () => {
+      const location = useLocation();
+      return <div data-testid="location">{`${location.pathname}${location.search}`}</div>;
+    };
+    // `chatRoute` forwards from the browser URL, which is what a hit opened from
+    // this list has to keep.
+    window.history.replaceState(null, '', '/?demo=1&search=boiler');
+    try {
+      render(
+        <MemoryRouter initialEntries={['/?demo=1&search=boiler']}>
+          <TooltipProvider>
+            <ConversationList {...defaultProps} conversations={[conv]} />
+            <ShowLocation />
+          </TooltipProvider>
+        </MemoryRouter>
+      );
+      fireEvent.click(screen.getByRole('button', { name: /You: The boiler is broken/ }));
+      // A title row in the same list keeps `demo=1`; a text hit must too.
+      expect(screen.getByTestId('location')).toHaveTextContent('/chat/letter?demo=1&search=boiler');
+    } finally {
+      window.history.replaceState(null, '', '/');
       search.mockRestore();
     }
   });

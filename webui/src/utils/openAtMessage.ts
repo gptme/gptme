@@ -28,9 +28,11 @@ export function openHit(
     messageIndex: hit.message_index,
     query,
   };
-  const destination = chatRoute(hit.id, options.queryString);
-  const [pathname, search] = destination.split('?');
-  const params = new URLSearchParams(search);
+  // Start from what `chatRoute` forwards (`demo`), so opening a hit keeps the
+  // same params a title row in the same list keeps; then add the caller's own.
+  const [pathname, forwarded] = chatRoute(hit.id).split('?');
+  const params = new URLSearchParams(forwarded);
+  for (const [key, value] of new URLSearchParams(options.queryString)) params.set(key, value);
   if (hit.serverId) params.set('server', hit.serverId);
   const queryText = params.toString();
   navigate(`${pathname}${queryText ? `?${queryText}` : ''}`, {

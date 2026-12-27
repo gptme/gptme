@@ -1,4 +1,5 @@
 import { act, renderHook } from '@testing-library/react';
+import { toast } from 'sonner';
 import { useOpenAtMessage } from '../useOpenAtMessage';
 
 let location: { key: string; state: unknown };
@@ -7,6 +8,7 @@ jest.mock('react-router-dom', () => ({
   useLocation: () => location,
   useNavigate: () => navigate,
 }));
+jest.mock('sonner', () => ({ toast: { error: jest.fn() } }));
 
 const openAt = { id: '1', conversationId: 'lisbon', messageIndex: 2, query: 'pastry' };
 const frames = () => act(async () => void (await jest.advanceTimersByTimeAsync(50)));
@@ -69,7 +71,6 @@ describe('useOpenAtMessage', () => {
     rerender({ ...base, messageCount: 50, logOffset: 10 });
     await frames();
     expect(open).not.toHaveBeenCalledWith(openAt);
-    expect(navigate).not.toHaveBeenCalled();
     expect(loadOlder).toHaveBeenCalledWith(0);
     rerender({ ...base, messageCount: 60, logOffset: 0 });
     await frames();
@@ -103,12 +104,19 @@ describe('useOpenAtMessage', () => {
     expect(open).toHaveBeenCalledWith(openAt);
   });
 
-  it('asks again for an older page that did not come, but not for ever', async () => {
+  it('asks again for an older page that did not come, then says so once', async () => {
     renderHook(() => useOpenAtMessage({ ...base, messageCount: 50, logOffset: 194 }));
     await frames();
     await frames();
     expect(loadOlder).toHaveBeenCalledTimes(2);
     expect(open).not.toHaveBeenCalled();
+    // A silent click is the bug: the place is out of reach, so say so and drop
+    // the request from the entry (a reload or Back must not fetch again).
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(navigate).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ replace: true, state: { openAt: undefined } })
+    );
   });
 
   it('fetches a message that the loaded transcript does not hold yet', async () => {
@@ -121,10 +129,12 @@ describe('useOpenAtMessage', () => {
     expect(loadNewer).toHaveBeenCalledTimes(2);
     expect(loadOlder).not.toHaveBeenCalled();
     expect(open).not.toHaveBeenCalled();
-    expect(navigate).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    // Dropped from the entry, but the click still opens once the message arrives.
     rerender({ ...base, messageCount: 3 });
     await frames();
     expect(open).toHaveBeenCalledWith(openAt);
+    expect(toast.error).toHaveBeenCalledTimes(1);
   });
 
   it('asks once more when fetching newer messages fails', async () => {

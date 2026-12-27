@@ -205,6 +205,8 @@ export const ConversationList: FC<Props> = ({
     // Selecting is the owner's business (and closes the drawer on a phone); the
     // entry it leaves in the history then gets the place to stand at.
     onSelect(hit.id, hit.serverId);
+    // `openHit` keeps the params `chatRoute` forwards (`demo`) and adds these, as
+    // a title row in this list does; passing only `search` here dropped them.
     const queryString = filterQuery ? new URLSearchParams({ search: filterQuery }).toString() : '';
     openHit(navigate, hit, textSearch.query, { queryString, replace: true });
   };

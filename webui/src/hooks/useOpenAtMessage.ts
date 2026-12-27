@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { toast } from 'sonner';
 import { openAtFrom, type OpenAt } from '@/utils/openAtMessage';
 
 // Older messages to load before the one that was found, for context.
@@ -42,6 +43,11 @@ export function useOpenAtMessage({
   const loadsRef = useRef({ key: '', count: 0 });
   const [loadsEnded, setLoadsEnded] = useState(0);
   const cancelRef = useRef<(() => void) | null>(null);
+  // A place the loaded window never reached: dropped from the entry (a reload or
+  // Back must not fetch again) but kept here, so a message the stream brings
+  // later still opens. `toldRef` keeps the notice to one per click.
+  const pendingRef = useRef<OpenAt | null>(null);
+  const toldRef = useRef<string | null>(null);
   // The browser keeps the state through a reload and Back: once used, it goes.
   const forget = () => {
     const { pathname, search, hash, state } = location;
@@ -51,8 +57,11 @@ export function useOpenAtMessage({
   callbacksRef.current = { loadOlder, loadNewer, open, forget, showMain };
 
   useEffect(() => {
+    const request = openAt ?? pendingRef.current;
+    // A new click replaces one that is still waiting.
+    if (openAt) pendingRef.current = null;
     // Leaving the entry that holds the request ends one that waits for its frames.
-    if (!openAt) {
+    if (!request) {
       cancelRef.current?.();
       cancelRef.current = null;
       return;
@@ -65,7 +74,7 @@ export function useOpenAtMessage({
       cancelRef.current = null;
       return;
     }
-    if (openedRef.current === openAt.id) return;
+    if (openedRef.current === request.id) return;
     // The search read the log of main; on a backup branch the index is another message.
     if (branch !== 'main') {
       callbacksRef.current.showMain();
@@ -75,26 +84,36 @@ export function useOpenAtMessage({
     cancelRef.current?.();
     cancelRef.current = null;
     const end = logOffset + messageCount;
-    const isOlder = openAt.messageIndex < logOffset;
+    const isOlder = request.messageIndex < logOffset;
     // A search also finds what another program wrote after this transcript was
     // loaded, which no live event announces.
-    if (isOlder || openAt.messageIndex >= end) {
-      const key = `${openAt.id}:${isOlder ? logOffset : `to ${end}`}`;
+    if (isOlder || request.messageIndex >= end) {
+      const key = `${request.id}:${isOlder ? logOffset : `to ${end}`}`;
       if (loadsRef.current.key !== key) loadsRef.current = { key, count: 0 };
-      if (loadsRef.current.count++ >= MAX_LOADS) return;
+      if (loadsRef.current.count++ >= MAX_LOADS) {
+        // Out of reach after the retries: the message was edited away, or the
+        // page did not come. Say so instead of leaving the click silent.
+        if (toldRef.current !== request.id) {
+          toldRef.current = request.id;
+          pendingRef.current = request;
+          toast.error('That message is no longer in this conversation.');
+          callbacksRef.current.forget();
+        }
+        return;
+      }
       const { loadOlder, loadNewer } = callbacksRef.current;
       // Runs again when the page moved the window, or when it did not come.
-      void (isOlder ? loadOlder(Math.max(0, openAt.messageIndex - CONTEXT_MESSAGES)) : loadNewer())
+      void (isOlder ? loadOlder(Math.max(0, request.messageIndex - CONTEXT_MESSAGES)) : loadNewer())
         .catch((error) => console.warn('[useOpenAtMessage] Failed to load messages:', error))
         .finally(() => setLoadsEnded((n) => n + 1));
       return;
     }
-    openedRef.current = openAt.id;
+    openedRef.current = request.id;
     // Two frames: the first lets the opened conversation draw, and lets its own
     // scroll to the newest message happen before this one.
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => {
-        callbacksRef.current.open(openAt);
+        callbacksRef.current.open(request);
         callbacksRef.current.forget();
       });
     });
@@ -106,6 +125,8 @@ export function useOpenAtMessage({
     () => () => {
       cancelRef.current?.();
       openedRef.current = null;
+      pendingRef.current = null;
+      toldRef.current = null;
     },
     [conversationId]
   );
