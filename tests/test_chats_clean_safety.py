@@ -583,3 +583,45 @@ def test_delete_conversation_removes_symlinked_history_link_only(
     assert delete_conversation(link.name)
     assert not link.is_symlink()
     assert (target / "conversation.jsonl").exists()
+
+
+def test_clean_reads_the_workspace_links_once_for_all_deletions(
+    histories: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for i in range(5):
+        make_history(histories, f"empty-{i}")
+    scans: list[Path] = []
+    real_iterdir = Path.iterdir
+
+    def counting_iterdir(self: Path):
+        if self == histories:
+            scans.append(self)
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", counting_iterdir)
+    # find_empty_conversations lists the folder too; count only after discovery.
+    results = find_empty_conversations(max_messages=1, include_test=True)
+    assert len(results) == 5
+    scans.clear()
+    assert clean("--delete")["deleted"] == 5
+    # One scan to find the chats, one to find the links; not one per deleted chat.
+    assert len(scans) <= 3
+
+
+def test_clean_still_keeps_the_files_of_an_old_fork_of_a_deleted_chat(
+    histories: Path,
+) -> None:
+    source = make_history(histories, "empty-source")
+    (source / "workspace").mkdir()
+    (source / "workspace" / "report.txt").write_text("work")
+    fork = make_history(histories, "fork-of-it")
+    (fork / "workspace").symlink_to(source / "workspace", target_is_directory=True)
+    for i in range(3):
+        make_history(histories, f"empty-{i}")
+    # The fork has a message more than the limit, so only the others are empty.
+    with (fork / "conversation.jsonl").open("a") as f:
+        f.write(json.dumps({"role": "user", "content": "hi"}) + "\n")
+    assert clean("--delete")["deleted"] == 4
+    assert not source.exists()
+    assert (fork / "workspace").is_dir() and not (fork / "workspace").is_symlink()
+    assert (fork / "workspace" / "report.txt").read_text() == "work"

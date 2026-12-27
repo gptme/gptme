@@ -6,6 +6,9 @@ import os
 import shutil
 import stat
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import replace
 from pathlib import Path
 
@@ -157,6 +160,41 @@ def copy_workspace_for_fork(
     return dest
 
 
+# Workspace links per log folder, set while a clean-up removes many conversations.
+_links_read_once: ContextVar[dict[Path, list[Path]] | None] = ContextVar(
+    "workspace_links_read_once", default=None
+)
+
+
+@contextmanager
+def read_workspace_links_once() -> Iterator[None]:
+    """Look for forks' workspace links once, not once per deleted conversation.
+
+    Each deletion otherwise scans every conversation folder (72 ms at 3,300
+    chats). Links are re-checked when used, so a link removed meanwhile is
+    skipped; one made meanwhile is not seen. Forks made since gptme/gptme#7424
+    don't link, and this is meant for one clean-up run, not a long-lived server.
+    """
+    token = _links_read_once.set({})
+    try:
+        yield
+    finally:
+        _links_read_once.reset(token)
+
+
+def _workspace_links(logs_dir: Path) -> list[Path]:
+    cache = _links_read_once.get()
+    if cache is not None and logs_dir in cache:
+        return cache[logs_dir]
+    # os.path.islink is False, not an error, for a folder we can't read.
+    links = [
+        link for d in logs_dir.iterdir() if os.path.islink(link := d / "workspace")
+    ]
+    if cache is not None:
+        cache[logs_dir] = links
+    return links
+
+
 def detach_linked_forks(source_logdir: Path) -> None:
     """Give forks that link into this conversation's log folder their own copy.
 
@@ -165,9 +203,8 @@ def detach_linked_forks(source_logdir: Path) -> None:
     error propagates, so that the source is kept instead.
     """
     root = resolve_path(source_logdir)
-    for logdir in source_logdir.parent.iterdir():
-        link = logdir / "workspace"
-        # os.path.islink is False, not an error, for a folder we can't read.
+    for link in _workspace_links(source_logdir.parent):
+        logdir = link.parent
         if logdir == source_logdir or not os.path.islink(link):
             continue
         try:
