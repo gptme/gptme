@@ -139,10 +139,14 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
     # persisted, so the stamp check still catches the stale prompt on a retry.
     full_model = _full_model_name(model or config.chat.model)
     if not _prompt_is_stale(manager.log, full_model, tool_format, fallback=fallback):
-        if args.system_prompt == "full-noexamples":
+        # The prompt choice main() acted on: --system, else gptme.toml [prompt] system.
+        project = config.project
+        if (args.system_prompt or (project.system if project else None)) == (
+            "full-noexamples"
+        ):
             logger.warning(
-                "--system full-noexamples has no effect when resuming an existing "
-                "conversation; the persisted system prompt is kept unchanged"
+                "System prompt full-noexamples has no effect when resuming an "
+                "existing conversation; the persisted system prompt is kept unchanged"
             )
         return
     # The live chat config carries this run's modes; the saved one is the

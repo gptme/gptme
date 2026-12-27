@@ -141,13 +141,18 @@ def _replacement_prompt(
     )
     added = chat_config.system_prompt
     # The server's own message with this text is not pinned, so it stays in the
-    # history when the startup prompt is replaced. Don't send it twice.
-    if added and not any(
-        msg.role == "system"
-        and not msg.pinned
-        and msg.content == added
-        and "prompt_generation" not in (msg.metadata or {})
-        for msg in previous_messages
+    # history when the startup prompt is replaced. Don't send it twice, and don't
+    # add it to an explicit --system that already is this text.
+    if (
+        added
+        and added != system_prompt
+        and not any(
+            msg.role == "system"
+            and not msg.pinned
+            and msg.content == added
+            and "prompt_generation" not in (msg.metadata or {})
+            for msg in previous_messages
+        )
     ):
         messages.append(
             Message(

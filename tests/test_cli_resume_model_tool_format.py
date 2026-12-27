@@ -635,12 +635,14 @@ def test_model_switch_keeps_explicit_system_equal_to_server_text(tmp_path):
     )
     assert explicit.returncode == 0, explicit.stderr
     assert "You are gptme" not in _provider_context(tmp_path)
+    assert _provider_context(tmp_path).count("Always answer in French.") == 1
 
     switched = _run_cli(tmp_path, "/model mock/echo", "-", "more")
     assert switched.returncode == 0, switched.stderr
     # The equal text is still an explicit CLI replacement, not a legacy server
     # prompt incorrectly stamped as --system by an older replacement function.
     assert "You are gptme" not in _provider_context(tmp_path)
+    assert _provider_context(tmp_path).count("Always answer in French.") == 1
 
 
 @pytest.mark.parametrize("source", [None, "cli"])
@@ -695,6 +697,28 @@ def test_full_noexamples_warns_only_when_the_prompt_is_kept(
         assert calls[0]["system_prompt"] == "full-noexamples"
     # A nested chat() in this process must not apply it again.
     assert get_config()._cli_resume_prompt is None
+
+
+def test_full_noexamples_from_gptme_toml_warns_when_the_prompt_is_kept(
+    tmp_path, caplog
+):
+    from gptme.commands.resume_prompt import (
+        ResumePromptArgs,
+        append_cli_resume_prompt,
+    )
+    from gptme.config import ProjectConfig
+
+    ws, logdir = _start(tmp_path, ANTHROPIC)
+    cfg = setup_config_from_cli(workspace=ws, logdir=logdir, model=OPENAI)
+    # main() sets GPTME_NO_EXAMPLES for this too, though no --system was given.
+    cfg.project = ProjectConfig(system="full-noexamples")
+    cfg._cli_resume_prompt = ResumePromptArgs()
+
+    class Manager:
+        log = _stamped_log(ANTHROPIC, "tool")
+
+    append_cli_resume_prompt(Manager(), model=ANTHROPIC, tool_format="tool")
+    assert "full-noexamples has no effect" in caplog.text
 
 
 def test_cli_resume_without_model_flag_catches_up_after_failed_startup(tmp_path):
