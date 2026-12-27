@@ -625,3 +625,44 @@ def test_clean_still_keeps_the_files_of_an_old_fork_of_a_deleted_chat(
     assert not source.exists()
     assert (fork / "workspace").is_dir() and not (fork / "workspace").is_symlink()
     assert (fork / "workspace" / "report.txt").read_text() == "work"
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+@pytest.mark.parametrize("config_kind", ["wrong-type", "malformed"])
+def test_clean_keeps_source_when_legacy_fork_config_cannot_be_updated(
+    histories: Path, json_output: bool, config_kind: str
+) -> None:
+    from gptme.config import ChatConfig
+
+    source = make_history(histories, "empty-source")
+    workspace = source / "workspace"
+    workspace.mkdir()
+    (workspace / "report.txt").write_text("work")
+    fork = make_history(histories, "fork-of-it")
+    (fork / "workspace").symlink_to(workspace, target_is_directory=True)
+    with (fork / "conversation.jsonl").open("a") as file:
+        file.write(json.dumps({"role": "user", "content": "Keep this fork"}) + "\n")
+    valid_config = f'[chat]\nname = "fork"\nworkspace = "{workspace.as_posix()}"\n'
+    broken_config = (
+        valid_config + "system_prompt = 42\n"
+        if config_kind == "wrong-type"
+        else valid_config + "unfinished = [\n"
+    )
+    (fork / "config.toml").write_text(broken_config)
+    abandoned = make_history(histories, "unrelated-empty")
+
+    result = CliRunner().invoke(
+        chats_clean,
+        ["--include-test", "--delete", *(["--json"] if json_output else [])],
+    )
+    assert result.exit_code == 0, result.output + repr(result.exception)
+    assert source.exists(), result.output
+    assert not abandoned.exists()
+    assert "could not delete empty-source" in result.output
+    assert (fork / "config.toml").read_text() == broken_config
+    assert (fork / "workspace").is_symlink()
+    assert not list(fork.glob(".workspace-*"))
+    # Repairing just the invalid field must still reach the original files.
+    (fork / "config.toml").write_text(valid_config)
+    loaded = ChatConfig.from_logdir(fork, create_workspace=False)
+    assert (loaded.workspace / "report.txt").read_text() == "work"

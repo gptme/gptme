@@ -305,17 +305,23 @@ def test_old_fork_with_invalid_config_keeps_its_files(client, how, config_kind):
         config = "[chat]\ntools = 42\n"
     config_path.write_text(config)
 
+    can_save = config_kind == "unknown-key"
     if how == "server":
-        assert client.delete(f"/api/v2/conversations/{_SRC}").status_code == 200
-    else:
+        assert client.delete(f"/api/v2/conversations/{_SRC}").status_code == (
+            200 if can_save else 500
+        )
+    elif can_save:
         assert delete_conversation(_SRC)
+    else:
+        with pytest.raises(OSError, match="repair the fork config"):
+            delete_conversation(_SRC)
 
-    assert not (get_logs_dir() / _SRC).exists()
+    assert (get_logs_dir() / _SRC).exists() == (not can_save)
     own = fork / "workspace"
-    assert not own.is_symlink()
+    assert own.is_symlink() == (not can_save)
     assert (own / "report.txt").read_text() == "work"
     assert not list(fork.glob(".workspace-*"))
-    if config_kind == "unknown-key":
+    if can_save:
         assert "future_key = 1" in config_path.read_text()
         assert ChatConfig.from_logdir(fork).workspace == own.resolve()
     else:
@@ -411,7 +417,10 @@ def test_a_looping_workspace_link_elsewhere_does_not_block_deleting(client):
     assert (other / "workspace").is_symlink()
 
 
-def test_old_fork_whose_config_the_loader_rejects_keeps_its_files(client, monkeypatch):
+@pytest.mark.parametrize("how", ["server", "cli"])
+def test_old_fork_whose_config_the_loader_rejects_keeps_its_files(
+    client, monkeypatch, how
+):
     _create(client)
     workspace = get_logs_dir() / _SRC / "workspace"
     (workspace / "report.txt").write_text("work")
@@ -425,10 +434,14 @@ def test_old_fork_whose_config_the_loader_rejects_keeps_its_files(client, monkey
         return real(cls, path, **kwargs)
 
     monkeypatch.setattr(ChatConfig, "from_logdir", classmethod(rejects_the_fork))
-    assert delete_conversation(_SRC)
+    if how == "server":
+        assert client.delete(f"/api/v2/conversations/{_SRC}").status_code == 500
+    else:
+        with pytest.raises(OSError, match="Cannot update workspace"):
+            delete_conversation(_SRC)
 
-    assert not (get_logs_dir() / _SRC).exists()
-    assert not (fork / "workspace").is_symlink()
+    assert (get_logs_dir() / _SRC).exists()
+    assert (fork / "workspace").is_symlink()
     assert (fork / "workspace" / "report.txt").read_text() == "work"
     assert not list(fork.glob(".workspace-*"))
 

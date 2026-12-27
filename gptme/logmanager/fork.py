@@ -232,26 +232,25 @@ def _detach_fork(logdir: Path, link: Path, shared: Path, alias: Path) -> None:
         _copy_workspace_tree(shared, copy)
         with chat_config_lock(logdir):
             try:
-                config: ChatConfig | None = ChatConfig.from_logdir(
-                    logdir, create_workspace=False
-                )
+                config = ChatConfig.from_logdir(logdir, create_workspace=False)
             except ValueError as exc:
-                # A rejected config can't be saved; the copy still has the files.
-                logger.warning("Not updating the config of %s: %s", logdir.name, exc)
-                config = None
+                raise OSError(
+                    f"Cannot update workspace in {logdir / 'config.toml'}: {exc}"
+                ) from exc
+            # A repaired config may still point at the source. Keep it and the
+            # link intact until the config can be safely repointed to the copy.
+            if config._logdir is None or config._degraded:
+                raise OSError(
+                    f"Cannot update workspace in {logdir / 'config.toml'}; "
+                    "repair the fork config before deleting its source"
+                )
             link.unlink()
             try:
                 copy.rename(link)
                 own = resolve_path(link)
                 _retarget_links(own, [shared, alias])
-                # An unreadable config can't be saved; the copy still has the files.
-                if (
-                    config is not None
-                    and config._logdir is not None
-                    and not config._degraded
-                ):
-                    if resolve_path(config.workspace) == shared:
-                        replace(config, workspace=own).save()
+                if resolve_path(config.workspace) == shared:
+                    replace(config, workspace=own).save()
             except BaseException:
                 if link.is_dir():
                     link.rename(copy)
