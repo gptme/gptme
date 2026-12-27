@@ -5,7 +5,8 @@ import { serverRegistry$ } from '@/stores/servers';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { ChatInput } from '../ChatInput';
 import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
-import { AttachmentUploadError } from '@/utils/api';
+import { ApiClientError, AttachmentUploadError, type IApiClient } from '@/utils/api';
+import { conversationTurnActions } from '@/utils/conversationTurnActions';
 import type { ModelInfo } from '@/hooks/useModels';
 import type { PendingElicitation } from '@/stores/conversations';
 import { composerDraftKey } from '@/utils/composerDraft';
@@ -94,6 +95,8 @@ jest.mock('@/stores/conversations', () => {
     conversations$: {
       get: jest.fn(() => mockConversation$),
     },
+    addPendingSteer: jest.fn(),
+    removePendingSteer: jest.fn(),
     setMaxTokens: jest.fn(),
     setTemperature: jest.fn(),
     setTopP: jest.fn(),
@@ -669,6 +672,46 @@ describe('ChatInput', () => {
       expect(screen.getByRole('textbox')).toHaveValue('maybe sent');
       expect(screen.queryByText(/^Queued:/)).not.toBeInTheDocument();
     });
+
+    it.each([
+      [true, false],
+      [false, false],
+      [true, true],
+      [false, true],
+    ])(
+      'retries an unconfirmed steer while idle (already delivered: %s, Alt+Enter: %s)',
+      async (delivered, altKey) => {
+        const steerConversation = jest.fn().mockRejectedValueOnce(new TypeError('lost response'));
+        if (delivered) steerConversation.mockResolvedValueOnce(undefined);
+        else steerConversation.mockRejectedValueOnce(new ApiClientError('no turn', 409));
+        const { steerMessage } = conversationTurnActions(
+          { steerConversation } as unknown as IApiClient,
+          'conv-a'
+        );
+        const onSend = renderBusy(jest.fn(steerMessage));
+        const input = screen.getByRole('textbox');
+        const enter = () => fireEvent.keyDown(input, { key: 'Enter' });
+        fireEvent.change(input, { target: { value: 'try again' } });
+        await act(async () => {
+          enter();
+        });
+        expect(input).toHaveValue('try again');
+
+        act(() => mockConversation$.isGenerating.set(false));
+        fireEvent.keyDown(input, { key: 'Enter', altKey });
+        await waitFor(() => expect(input).toHaveValue(''));
+        expect(steerConversation).toHaveBeenCalledTimes(2);
+        expect(steerConversation.mock.calls[1]).toEqual(steerConversation.mock.calls[0]);
+        await waitFor(() => expect(onSend).toHaveBeenCalledTimes(delivered ? 0 : 1));
+        if (!delivered) expect(onSend).toHaveBeenCalledWith('try again', expect.any(Object));
+
+        // A later, deliberate repeat is a new message.
+        fireEvent.change(input, { target: { value: 'try again' } });
+        enter();
+        await waitFor(() => expect(onSend).toHaveBeenCalledTimes(delivered ? 1 : 2));
+        expect(steerConversation).toHaveBeenCalledTimes(2);
+      }
+    );
 
     it('queues commands rather than steering them', async () => {
       const onSteer = jest.fn().mockResolvedValue(true);

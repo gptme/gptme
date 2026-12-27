@@ -1,4 +1,5 @@
 import { observe } from '@legendapp/state';
+import { isTurnRunning } from '@/utils/turnState';
 import { ApiClientError, type IApiClient, type ElicitationResponse } from '@/utils/api';
 import {
   addPendingSteer,
@@ -59,6 +60,10 @@ type UnconfirmedSteer = {
 };
 const unconfirmedSteers = new Map<string, UnconfirmedSteer>();
 const steerKey = (conversationId: string, text: string) => `${conversationId}\0${text}`;
+
+export function hasUnconfirmedSteer(conversationId: string, text: string): boolean {
+  return unconfirmedSteers.has(steerKey(conversationId, text));
+}
 
 /** After this, with no turn running, a message with the same text is taken for a new one. */
 const UNCONFIRMED_STEER_MS = 30 * 60_000;
@@ -128,9 +133,13 @@ export function conversationTurnActions(api: IApiClient, conversationId: string)
 
   /** Add to the running turn. False: the server can't steer it, so keep it queued. */
   const steerMessage = async (message: string): Promise<boolean> => {
-    // Added first: message_added can arrive before the POST response.
-    addPendingSteer(conversationId, message);
     const earlier = unconfirmedSteers.get(steerKey(conversationId, message));
+    // An idle retry can confirm a message already in the log. No message_added
+    // event will follow to clear a new pending badge in that case.
+    const turn = conversation$?.peek();
+    const showPending = !earlier || (turn && isTurnRunning(turn));
+    // Added first: message_added can arrive before the POST response.
+    if (showPending) addPendingSteer(conversationId, message);
     const id = earlier?.id ?? crypto.randomUUID();
     // The server stores the message trimmed. A deleted conversation has no log.
     // Older history loaded later is not this message arriving.
@@ -153,7 +162,7 @@ export function conversationTurnActions(api: IApiClient, conversationId: string)
       earlier?.forget(true);
       return true;
     } catch (error) {
-      removePendingSteer(conversationId, message);
+      if (showPending) removePendingSteer(conversationId, message);
       // Rejected before queueing: no running turn, a command, or an older server.
       if (
         ApiClientError.isApiError(error) &&

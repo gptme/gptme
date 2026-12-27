@@ -67,6 +67,20 @@ describe('a steer whose answer was lost', () => {
     expect(ids()[2]).not.toBe(ids()[0]);
   });
 
+  it.each([true, false])(
+    'only shows a pending steer on retry while a turn is running (running: %s)',
+    async (running) => {
+      setGenerating(chat, true);
+      steerConversation.mockRejectedValueOnce(lost).mockResolvedValueOnce(undefined);
+      await expect(steer('be brief')).rejects.toThrow('Failed to fetch');
+      setGenerating(chat, running);
+      await expect(steer('be brief')).resolves.toBe(true);
+      expect(conversations$.get(chat)!.pendingSteers.peek() ?? []).toEqual(
+        running ? ['be brief'] : []
+      );
+    }
+  );
+
   it('keeps the id of a newer message when an older retry finishes late', async () => {
     let delivered!: () => void;
     steerConversation

@@ -24,6 +24,7 @@ import { serverRegistry$ } from '@/stores/servers';
 import { getClientForServer } from '@/stores/serverClients';
 import { AgentAvatar, AgentBadge, type AgentAvatarClientResolver } from '@/components/AgentAvatar';
 import { composerDraftKey } from '@/utils/composerDraft';
+import { hasUnconfirmedSteer } from '@/utils/conversationTurnActions';
 import { isDefaultLocalServerUrl } from '@/utils/localServer';
 import { useComposerDraft } from '@/hooks/useComposerDraft';
 import { useMessageQueue, type QueuedMessage } from '@/hooks/useMessageQueue';
@@ -1094,31 +1095,33 @@ export const ChatInput: FC<Props> = ({
     const uploadedPaths =
       attachedFiles.length > 0 ? attachedFiles.filter((f) => f.path).map((f) => f.path) : undefined;
 
+    // Alt+Enter waits out a running turn. Once idle, either shortcut must first
+    // resolve a lost steer: after a restart it may still be queued on disk.
+    if (
+      onSteer &&
+      message.trim() &&
+      !message.trimStart().startsWith('/') &&
+      attachedFiles.length === 0 &&
+      ((delivery === 'steer' && canSteer) ||
+        (!isBusy && conversationId && hasUnconfirmedSteer(conversationId, message)))
+    ) {
+      await submitSteer(
+        message,
+        {
+          model: hasExplicitModelSelection ? effectiveModel : undefined,
+          reasoningEffort,
+          stream: streamingEnabled,
+          workspace: selectedWorkspace || undefined,
+          maxTokens,
+          temperature,
+          topP,
+        },
+        onSteer
+      );
+      return;
+    }
+
     if (isBusy) {
-      // Plain text mid-turn steers the running turn. Attachments, commands and
-      // an explicit Alt+Enter wait in the queue until the turn is done.
-      if (
-        delivery === 'steer' &&
-        canSteer &&
-        message.trim() &&
-        !message.trimStart().startsWith('/') &&
-        attachedFiles.length === 0
-      ) {
-        await submitSteer(
-          message,
-          {
-            model: hasExplicitModelSelection ? effectiveModel : undefined,
-            reasoningEffort,
-            stream: streamingEnabled,
-            workspace: selectedWorkspace || undefined,
-            maxTokens,
-            temperature,
-            topP,
-          },
-          onSteer!
-        );
-        return;
-      }
       // If there's a message, queue it instead of interrupting
       if (message.trim() || attachedFiles.length > 0) {
         console.log('[ChatInput] Queueing message for after generation completes', {
