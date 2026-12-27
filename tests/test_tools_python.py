@@ -1,5 +1,6 @@
 import os
 import sys
+import time
 from importlib.machinery import PathFinder
 from pathlib import Path
 from typing import Literal, TypeAlias
@@ -806,11 +807,17 @@ def test_teeio_write_reports_full_length_when_truncating():
         "from time import sleep\nsleep(30)",
         "import subprocess\nsubprocess.run(['sleep', '30'])",
         "while True: pass",
+        # the first interrupt is swallowed by the cell's own handler ...
+        "import time\ntry:\n    time.sleep(30)\nexcept:\n    pass\ntime.sleep(30)",
+        # ... or by Python, which discards exceptions raised in weakref callbacks
+        "import time, weakref\nclass K: pass\nk = K()\n"
+        "ref = weakref.ref(k, lambda _: time.sleep(30))\ndel k\ntime.sleep(30)",
     ],
 )
 def test_execute_python_times_out(code, tmp_path):
     """GPTME_IPYTHON_TIMEOUT interrupts a blocked cell, including one waiting
-    in time.sleep or on a subprocess (which is killed)."""
+    in time.sleep or on a subprocess (which is killed), and one that loses the
+    first interrupt."""
     import subprocess
 
     # A fresh interpreter is required: pausing coverage after IPython has run
@@ -819,8 +826,10 @@ def test_execute_python_times_out(code, tmp_path):
     script = """
 import sys
 import time
+from gptme.tools import python
 from gptme.tools.python import execute_python
 
+python._TIMEOUT_RETRY_S = 0.5
 start = time.monotonic()
 msgs = list(execute_python(sys.argv[1], [], None))
 assert time.monotonic() - start < 5
@@ -878,6 +887,32 @@ def test_execute_python_timeout_before_result(monkeypatch):
     assert "timed out after 1s" in output
     assert "setup started" in output
     assert "42" in run("6 * 7")
+
+
+def test_execute_python_timeout_spares_output_restore(monkeypatch):
+    """The timeout covers the cell only, not putting stdout back afterwards."""
+    from contextlib import contextmanager
+
+    from gptme.tools import python as python_tool
+
+    monkeypatch.setattr(python_tool, "_IPYTHON_BACKEND", "inprocess")
+    monkeypatch.setenv("GPTME_IPYTHON_TIMEOUT", "0.5")
+    run("1")  # start IPython outside the timed part
+    real_capture = python_tool.capture_and_display
+    restored = []
+
+    @contextmanager
+    def slow_restore():
+        with real_capture() as captured:
+            yield captured
+            end = time.monotonic() + 1
+            while time.monotonic() < end:
+                time.sleep(0.01)
+            restored.append(True)
+
+    monkeypatch.setattr(python_tool, "capture_and_display", slow_restore)
+    assert "42" in run("6 * 7")
+    assert restored == [True]
 
 
 def test_execute_python_reraises_cli_termination(monkeypatch):
