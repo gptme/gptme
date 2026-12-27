@@ -55,6 +55,30 @@ pub(crate) struct UpdaterState {
     staged: tokio::sync::Mutex<Option<(tauri_plugin_updater::Update, Vec<u8>)>>,
     available_info: Mutex<Option<UpdateInfo>>,
     ready_version: Mutex<Option<String>>,
+    /// Set while `install_update` runs, so a reloaded page that shows the Update
+    /// button again can't start a second download and install on top of it.
+    installing: std::sync::atomic::AtomicBool,
+}
+
+/// Holds `UpdaterState::installing` for one install; releases it on drop.
+#[cfg(desktop)]
+struct InstallGuard<'a>(&'a std::sync::atomic::AtomicBool);
+
+#[cfg(desktop)]
+impl<'a> InstallGuard<'a> {
+    fn acquire(flag: &'a std::sync::atomic::AtomicBool) -> Option<Self> {
+        use std::sync::atomic::Ordering;
+        flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self(flag))
+    }
+}
+
+#[cfg(desktop)]
+impl Drop for InstallGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
 }
 
 #[cfg(desktop)]
@@ -65,6 +89,7 @@ impl UpdaterState {
             staged: tokio::sync::Mutex::new(None),
             available_info: Mutex::new(None),
             ready_version: Mutex::new(None),
+            installing: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -242,6 +267,9 @@ pub(crate) async fn install_update(
     app: tauri::AppHandle,
     state: tauri::State<'_, UpdaterState>,
 ) -> Result<(), String> {
+    let Some(_installing) = InstallGuard::acquire(&state.installing) else {
+        return Err("An update is already being installed.".to_string());
+    };
     let update =
         state.pending.lock().await.clone().ok_or_else(|| {
             "No update is currently pending. Check for updates first.".to_string()
@@ -369,6 +397,16 @@ pub(crate) async fn check_for_updates_background(app: tauri::AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(desktop)]
+    #[test]
+    fn second_install_is_refused_until_the_first_ends() {
+        let flag = std::sync::atomic::AtomicBool::new(false);
+        let first = InstallGuard::acquire(&flag).expect("first install starts");
+        assert!(InstallGuard::acquire(&flag).is_none());
+        drop(first);
+        assert!(InstallGuard::acquire(&flag).is_some());
+    }
 
     #[test]
     fn keeps_a_summary_and_shortens_full_notes() {
