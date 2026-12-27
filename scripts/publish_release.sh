@@ -63,7 +63,11 @@ else
     NOTES_START="$PREV_STABLE"
 fi
 
-PRERELEASE_FLAG=""
+# A stable release is created as NOT latest: GitHub would otherwise point
+# /releases/latest (the desktop updater's latest.json, the download links) at it
+# before its installers exist. The final job of tauri.yml runs
+# scripts/release_finish.py, which marks it latest once its files are there.
+PRERELEASE_FLAG="--latest=false"
 if [ "$PRERELEASE" = "true" ]; then
     PRERELEASE_FLAG="--prerelease"
 fi

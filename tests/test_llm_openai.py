@@ -851,7 +851,10 @@ def test_message_conversion_tool_response_with_image_no_vision():
         assert messages_dicts[2]["role"] == "tool"
         # The model must learn that the picture did not arrive.
         assert "doesn't support viewing" in str(messages_dicts[2]["content"])
-        assert str(image_path) in str(messages_dicts[2]["content"])
+        content = messages_dicts[2]["content"]
+        assert isinstance(content, list)
+        text = "".join(part["text"] for part in content if isinstance(part, dict))
+        assert str(image_path) in text
     finally:
         image_path.unlink(missing_ok=True)
 
@@ -4626,6 +4629,34 @@ class TestRecordUsageCacheTokens:
         assert metadata["usage"]["output_tokens"] == 120
         assert metadata["usage"]["cache_read_tokens"] == 200
         assert "cache_creation_tokens" not in metadata["usage"]
+
+
+@pytest.mark.parametrize(
+    ("model_id", "supports_verbosity"),
+    [
+        ("azure/gpt-35-turbo", False),
+        ("azure/gpt-35-turbo-16k", False),
+        ("azure/gpt-35-turbo-instruct", False),
+        ("local/gpt-35-turbo", False),
+        ("openai/gpt-4o", False),
+        ("openai/gpt-5", True),
+        ("openai/gpt-6-sol", True),
+        ("openai/gpt-6.1-sol", True),
+        ("openai/gpt-10", True),
+    ],
+)
+def test_verbosity_request_config_by_model(monkeypatch, model_id, supports_verbosity):
+    monkeypatch.setattr(llm_openai, "OPENAI_VERBOSITY", "low")
+    model = get_model(model_id)
+    assert model.provider != "unknown"
+
+    body = llm_openai.extra_body(model.provider, model)
+    text = _make_responses_text_config(None, model) or {}
+
+    for config in (body, text):
+        assert ("verbosity" in config) is supports_verbosity
+        if supports_verbosity:
+            assert config["verbosity"] == "low"
 
 
 class TestMaybeApplyVerbosity:

@@ -939,6 +939,11 @@ export interface ToolConfirmationRequest {
   count?: number;
 }
 
+/** Why no reply appears although the server is there: shown on the page and with a failed message. */
+export const EVENT_STREAM_HELD =
+  "The server answers, but its live updates don't get through, so replies can't appear here. " +
+  'A proxy in front of the server is probably holding them back: turn off response buffering there.';
+
 export type EventStreamConnectionState =
   | { status: 'connecting' }
   | { status: 'connected' }
@@ -947,6 +952,8 @@ export type EventStreamConnectionState =
       attempt: number;
       maxAttempts: number;
       retryInMs: number;
+      /** The cause, once it is known. */
+      message?: string;
     }
   | { status: 'disconnected'; message: string };
 
@@ -1046,6 +1053,9 @@ export class ApiClient {
   private eventCallbacks = new Map<string, Parameters<ApiClient['subscribeToEvents']>[1]>();
   // Slow background retries for streams whose fast reconnect budget ran out.
   private deadStreamRetries = new Map<string, { attempt: number; timer?: number }>();
+  // Streams that got no greeting in time, `times` in a row, although nothing refused
+  // them. `held`: a normal request was answered meanwhile (see checkHeldStream).
+  private ungreetedStreams = new Map<string, { times: number; held: boolean }>();
   private wakeListenersInstalled = false;
   private wakeHandler: (() => void) | null = null;
   private isCleaningUp = false;
@@ -1262,10 +1272,40 @@ export class ApiClient {
       if (sessionId) return sessionId;
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
+    const held = this.heldStreamReason(conversationId);
+    if (held) throw new ApiClientError(held, 503);
     throw new ApiClientError(
       'Could not connect the event stream for this conversation — check your connection and retry',
       503
     );
+  }
+
+  private heldStreamReason(conversationId: string): string | undefined {
+    // Once can be a slow server; the next attempt waits longer.
+    const seen = this.ungreetedStreams.get(conversationId);
+    return seen?.held && seen.times > 1 ? EVENT_STREAM_HELD : undefined;
+  }
+
+  /**
+   * The stream was not refused, but its greeting never came. If a normal request is
+   * answered at the same time, something between us and the server holds the stream
+   * back. A server that is down or busy doesn't answer that request either.
+   */
+  private async checkHeldStream(conversationId: string, onHeld: () => void): Promise<void> {
+    const previous = this.ungreetedStreams.get(conversationId);
+    const seen = { times: (previous?.times ?? 0) + 1, held: previous?.held ?? false };
+    this.ungreetedStreams.set(conversationId, seen);
+    let answered = false;
+    try {
+      const response = await this.fetchWithTimeout(`${this.baseUrl}/api/v2`, {}, 3000, 0);
+      answered = response.ok;
+    } catch {
+      // No answer to this either: the connection itself is the problem.
+    }
+    // Greeted, refused, closed or superseded while we asked: this answer is stale.
+    if (this.ungreetedStreams.get(conversationId) !== seen) return;
+    seen.held = answered;
+    onHeld();
   }
 
   /** Drop a session id the server no longer knows (restart/eviction) and get a fresh one. */
@@ -1854,6 +1894,12 @@ export class ApiClient {
     // says why and offers Retry, which subscribes again.
     if (failedCreations.get(conversationId)?.refused) return;
 
+    // A fresh subscription supersedes pending diagnostics; internal retries
+    // still share the probe started by their greeting timeout.
+    if (reconnectAttempt === 0) {
+      const seen = this.ungreetedStreams.get(conversationId);
+      if (seen) this.ungreetedStreams.set(conversationId, { ...seen });
+    }
     // Close any existing event stream for this conversation (keeping its
     // callbacks: this is a (re)subscription, not the app giving up on it).
     this.teardownEventStream(conversationId);
@@ -1863,6 +1909,7 @@ export class ApiClient {
       callbacks.onConnectionState?.({ status: 'disconnected', message: CLOUD_SIGN_IN_ENDED });
       return;
     }
+    const held = this.heldStreamReason(conversationId);
     callbacks.onConnectionState?.(
       reconnectAttempt > 0
         ? {
@@ -1870,6 +1917,7 @@ export class ApiClient {
             attempt: reconnectAttempt,
             maxAttempts: maxReconnects,
             retryInMs: 0,
+            ...(held && { message: held }),
           }
         : { status: 'connecting' }
     );
@@ -1899,13 +1947,26 @@ export class ApiClient {
           `[ApiClient] Timed out waiting for session ID for ${conversationId}, reconnecting`
         );
         const nextAttempt = reconnectAttempt + 1;
+        const report = () => {
+          const held = this.heldStreamReason(conversationId);
+          callbacks.onConnectionState?.(
+            nextAttempt <= maxReconnects
+              ? {
+                  status: 'reconnecting',
+                  attempt: nextAttempt,
+                  maxAttempts: maxReconnects,
+                  retryInMs: 0,
+                  ...(held && { message: held }),
+                }
+              : {
+                  status: 'disconnected',
+                  message: held ?? 'Timed out waiting for event stream session',
+                }
+          );
+        };
+        void this.checkHeldStream(conversationId, report);
         if (nextAttempt <= maxReconnects) {
-          callbacks.onConnectionState?.({
-            status: 'reconnecting',
-            attempt: nextAttempt,
-            maxAttempts: maxReconnects,
-            retryInMs: 0,
-          });
+          report();
           // A session-ID timeout is NOT an auth failure: an auth rejection fires
           // onerror (which clears this timeout), so reaching here means the stream
           // either connected (auth already succeeded) or is still connecting with no
@@ -1917,10 +1978,7 @@ export class ApiClient {
         } else {
           this.teardownEventStream(conversationId);
           this.scheduleDeadStreamRetry(conversationId);
-          callbacks.onConnectionState?.({
-            status: 'disconnected',
-            message: 'Timed out waiting for event stream session',
-          });
+          report();
           callbacks.onError?.('Timed out waiting for event stream session');
         }
       },
@@ -2146,6 +2204,7 @@ export class ApiClient {
             this.sessions$.set(conversationId, data.session_id);
             // Clear the session ID timeout
             window.clearTimeout(sessionIdTimeout);
+            this.ungreetedStreams.delete(conversationId);
             this.eventStreamTimers.set(conversationId, {
               ...this.eventStreamTimers.get(conversationId),
               sessionIdTimeout: undefined,
@@ -2247,6 +2306,7 @@ export class ApiClient {
 
       // Clear the session ID timeout
       window.clearTimeout(sessionIdTimeout);
+      this.ungreetedStreams.delete(conversationId);
       this.eventStreamTimers.set(conversationId, {
         ...this.eventStreamTimers.get(conversationId),
         sessionIdTimeout: undefined,
@@ -2345,6 +2405,9 @@ export class ApiClient {
     if (!this.eventCallbacks.has(conversationId)) return;
     window.clearTimeout(this.deadStreamRetries.get(conversationId)?.timer);
     this.teardownEventStream(conversationId);
+    // Preserve the diagnosis for wake, but invalidate a pending probe's callback.
+    const seen = this.ungreetedStreams.get(conversationId);
+    if (seen) this.ungreetedStreams.set(conversationId, { ...seen });
     this.deadStreamRetries.set(conversationId, { attempt: 1 });
     this.installWakeListeners();
   }
@@ -2369,6 +2432,7 @@ export class ApiClient {
     const dead = this.deadStreamRetries.get(conversationId);
     if (dead?.timer !== undefined) window.clearTimeout(dead.timer);
     this.deadStreamRetries.delete(conversationId);
+    this.ungreetedStreams.delete(conversationId);
     this.teardownEventStream(conversationId);
   }
 

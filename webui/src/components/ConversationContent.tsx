@@ -1842,8 +1842,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
               {connectionStatus === 'reconnecting' ? (
                 <div className="flex items-center gap-2 text-muted-foreground">
                   <RefreshCw className="h-4 w-4 shrink-0 animate-spin text-amber-500" />
-                  <span className="truncate">
-                    Reconnecting event stream
+                  <span className={connectionError ? 'min-w-0 break-words' : 'truncate'}>
+                    {connectionError ? `${connectionError} ` : ''}Reconnecting event stream
                     {reconnectAttempt && reconnectMaxAttempts
                       ? ` (${reconnectAttempt}/${reconnectMaxAttempts})`
                       : ''}
@@ -1853,7 +1853,9 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
               ) : (
                 <div className="flex items-center gap-2 text-muted-foreground">
                   <WifiOff className="h-4 w-4 shrink-0 text-destructive" />
-                  <span className="truncate">{connectionError || 'Event stream disconnected'}</span>
+                  <span className="min-w-0 break-words">
+                    {connectionError || 'Event stream disconnected'}
+                  </span>
                 </div>
               )}
             </div>

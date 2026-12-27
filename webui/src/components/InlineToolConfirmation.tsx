@@ -227,6 +227,8 @@ export function InlineToolConfirmation({
         !isConfirmed &&
         !isConfirmingRef.current &&
         e.key === 'Enter' &&
+        // A held key repeats: each repeat would approve the next tool as it arrives.
+        !e.repeat &&
         !e.shiftKey &&
         !e.ctrlKey &&
         !e.altKey

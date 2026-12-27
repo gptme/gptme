@@ -442,7 +442,7 @@ def test_readable_config_response_not_degraded(client, logs):
 
 
 def test_fork_initializes_missing_log_workspace(client, logs):
-    """The real fork caller resolves @log before saving its workspace link."""
+    """A fork of a conversation without a workspace folder gets its own."""
     d = _mkconv(logs, "c", b'[chat]\nworkspace = "@log"\n')
     assert not (d / "workspace").exists()
     response = client.post("/api/v2/conversations/c/fork?after_message=0")
@@ -450,7 +450,7 @@ def test_fork_initializes_missing_log_workspace(client, logs):
     fork = logs / response.get_json()["conversation_id"]
     assert (d / "workspace").is_dir()
     assert (fork / "workspace").is_dir()
-    assert (fork / "workspace").resolve() == (d / "workspace").resolve()
+    assert not (fork / "workspace").is_symlink()
 
 
 @pytest.mark.parametrize(

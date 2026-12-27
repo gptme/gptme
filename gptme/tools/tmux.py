@@ -8,6 +8,7 @@ It allows for inspecting pane contents and sending input.
 
 import functools
 import logging
+import re
 import shlex
 import shutil
 import subprocess
@@ -238,15 +239,21 @@ def get_sessions() -> list[str]:
 
 
 def _exact_target(target: str) -> str:
-    """Make a gptme session target match that session name only.
+    """Make a session target match that session name only.
 
     tmux resolves ``-t gptme_1`` by prefix when no such session exists, so it
     would act on ``gptme_10``. ``=`` disables that; pane commands also need the
-    ``:`` to read a bare name as a session.
+    ``:`` to read a bare name as a session. A session name can hold neither ``:``
+    nor ``.``, so ``name.1`` is a pane of that session.
     """
-    if not target.startswith("gptme_"):
-        return target  # native pane IDs (%5) have no name to match
-    return f"={target}" if ":" in target else f"={target}:"
+    if not re.match(r"\w", target):
+        # IDs (%5, @2, $1), relative targets (:1, .1, {last}) and exact ones
+        # have no name to complete.
+        return target
+    if ":" in target:
+        return f"={target}"
+    name, dot, pane = target.partition(".")
+    return f"={name}:{dot}{pane}"
 
 
 def _capture_pane(pane_id: str) -> str:
