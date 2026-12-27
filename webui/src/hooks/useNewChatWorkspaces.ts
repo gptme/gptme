@@ -29,9 +29,9 @@ export function withServerDirectory(
  * Workspaces a new chat can start in. `serverDirectory` is the folder
  * gptme-server was started in; undefined while unknown and on older servers.
  * `serverDefault` is its --default-workspace: where a chat without a choice runs.
- * `chooseFolder` opens the system's folder dialog, in the desktop app. The app
- * starts its server in a directory of its own (the AppImage's `usr`, `/` on
- * macOS), which is no folder to offer, so `serverDirectory` is undefined there.
+ * `chooseFolder` opens the system's folder dialog, in the desktop app. There
+ * `serverDirectory` is undefined: the app's server usually starts in no folder
+ * the user knows (the AppImage's `usr`, `/` on macOS).
  */
 export function useNewChatWorkspaces(isNewChat: boolean) {
   const { workspaces, addCustomWorkspace } = useWorkspaces(false);

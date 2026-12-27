@@ -78,12 +78,12 @@ export function extractWorkspacesFromConversations(
   return result;
 }
 
-// Format path by shortening home directory to ~
 /** The last part of a folder's path, on Windows too. */
 export function folderName(path: string): string {
   return path.split(/[\\/]/).pop() || path;
 }
 
+// Format path by shortening home directory to ~
 export function formatPath(path: string): string {
   if (!path) return path;
 
