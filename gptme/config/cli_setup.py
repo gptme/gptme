@@ -387,8 +387,9 @@ def setup_config_from_cli(
 
     approve_project_config(interactive, workspace=workspace)
 
-    if discover_plugins:
-        config.chat = existing_chat_config
+    if discover_plugins and existing_chat_config:
+        # With an explicit -w, the saved workspace is not the one in use.
+        config.chat = replace(existing_chat_config, workspace=workspace.absolute())
 
     # The plain CLI initializes tools before init(), and validates additive
     # allowlists below. Discover plugins after trust approval but before either
