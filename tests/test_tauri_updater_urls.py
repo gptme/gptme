@@ -164,6 +164,27 @@ def test_workflow_serializes_runs_that_publish_to_one_tag() -> None:
     )
 
 
+def test_macos_recovery_run_does_not_share_a_group_with_the_run_that_starts_it() -> (
+    None
+):
+    workflow = yaml.safe_load(WORKFLOW.read_text())
+    group = workflow["concurrency"]["group"]
+    # `finish-release` dispatches `-f tag=TAG -f macos_only=true` and keeps
+    # polling in its own run; in one `release-<tag>` group the retry could not
+    # start before the run waiting for it had ended.
+    assert (
+        "inputs.macos_only && inputs.tag != '' && format('release-macos-{0}'" in group
+    )
+    assert group.index("release-macos-") < group.index(
+        "format('release-{0}', inputs.tag)"
+    )
+    # The group must not be the plain release group for a macos_only run.
+    assert "format('release-macos-{0}', inputs.tag)" in group
+    # finish-release still waits for updater-urls, so the retry only starts once
+    # latest.json has been written for the last time.
+    assert "updater-urls" in workflow["jobs"]["finish-release"]["needs"]
+
+
 def test_failed_upload_restores_the_original_manifest() -> None:
     job = yaml.safe_load(WORKFLOW.read_text())["jobs"]["updater-urls"]
     run_script = job["steps"][1]["run"]
