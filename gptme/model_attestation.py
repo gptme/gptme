@@ -301,6 +301,8 @@ def record_runtime_selection(
     from .llm.models import MODEL_ALIASES, get_model
 
     model_meta = get_model(model)
+    if "/" not in model:  # saved as typed, e.g. `-m claude-sonnet-5-5`
+        model = model_meta.full
     transport_provider, model_name = model.split("/", 1)
     resolved_model = model
     if transport_provider == "gptme" and "/" in model_meta.model:
