@@ -234,7 +234,8 @@ def pending_save_diff(call: ToolUse) -> str | None:
         if _read_text_safe(path) is None:
             return None
         return preview_save(content, path)
-    except (OSError, RuntimeError, ValueError):
+    except (OSError, RuntimeError, TypeError, ValueError):
+        # TypeError: a native call can carry a path that is no string.
         return None
 
 

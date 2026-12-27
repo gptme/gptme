@@ -20,8 +20,10 @@ export function ToolPreview({ toolUse }: { toolUse: ToolUse }) {
   const content = toolUse.content || command;
   // A save over an existing file shows what changes; the whole file is one press away.
   const diff = toolUse.diff || null;
-  const full =
-    content ?? (diff && typeof kwargs?.content === 'string' ? kwargs.content : kwargsJson);
+  const written = content ?? (diff && typeof kwargs?.content === 'string' ? kwargs.content : null);
+  const full = written ?? kwargsJson;
+  // A native call has its path in the kwargs.
+  const args = toolUse.args ?? (typeof kwargs?.path === 'string' ? [kwargs.path] : undefined);
   const showDiff = diff != null && !showFull;
   const code = showDiff ? diff : full;
   const isCommand = shell && content != null;
@@ -82,8 +84,8 @@ export function ToolPreview({ toolUse }: { toolUse: ToolUse }) {
               language={
                 showDiff
                   ? 'diff'
-                  : content
-                    ? detectToolLanguage(toolUse.tool, toolUse.args ?? undefined, content)
+                  : written
+                    ? detectToolLanguage(toolUse.tool, args, written)
                     : 'json'
               }
               maxHeight={expanded ? 'none' : '200px'}

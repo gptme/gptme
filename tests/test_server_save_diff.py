@@ -52,6 +52,14 @@ def test_no_diff_when_there_is_nothing_to_compare(tmp_path):
     assert pending_save_diff(ToolUse("save", None, None, {"path": str(text)})) is None
 
 
+@pytest.mark.parametrize("path", [None, 1, ["a"], "", "\0"])
+def test_a_malformed_path_does_not_break_the_reply(path):
+    call = ToolUse("save", None, None, {"path": path, "content": "a\n"})
+    assert pending_save_diff(call) is None
+    assert pending_save_diff(ToolUse("save", None, None, {"content": "a\n"})) is None
+    assert pending_save_diff(ToolUse("save", [], "a\n")) is None
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="no named pipes")
 @pytest.mark.timeout(10)
 def test_a_named_pipe_is_not_opened(tmp_path):

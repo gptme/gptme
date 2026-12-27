@@ -125,14 +125,14 @@ it('supports generic tools and empty content', () => {
 describe('a save over an existing file', () => {
   const diff = '-b = 2\n+b = 20';
   it.each([
-    ['fenced', { tool: 'save', args: ['a.py'], content: 'a = 1\nb = 20', diff }],
+    ['fenced', { tool: 'save', args: ['a.py'], content: 'import a\nb = 20', diff }],
     [
       'native',
       {
         tool: 'save',
         args: null,
         content: null,
-        kwargs: { path: 'a.py', content: 'a = 1\nb = 20' },
+        kwargs: { path: 'a.py', content: 'import a\nb = 20' },
         diff,
       },
     ],
@@ -141,7 +141,9 @@ describe('a save over an existing file', () => {
     const shown = () => container.querySelector('pre')?.textContent;
     expect(shown()).toBe(diff);
     fireEvent.click(screen.getByRole('button', { name: 'Show whole file' }));
-    expect(shown()).toBe('a = 1\nb = 20');
+    expect(shown()).toBe('import a\nb = 20');
+    // Highlighted as the file it is, not as JSON.
+    expect(container.querySelector('.hljs-keyword')?.textContent).toBe('import');
     fireEvent.click(screen.getByRole('button', { name: 'Show changes' }));
     expect(shown()).toBe(diff);
   });
