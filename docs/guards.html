@@ -691,7 +691,11 @@ only if it would print a value from such a file.</p></td>
 <code class="docutils literal notranslate"><span class="pre">git</span> <span class="pre">commit</span></code>, <code class="docutils literal notranslate"><span class="pre">git</span> <span class="pre">push</span></code> or <code class="docutils literal notranslate"><span class="pre">gh</span> <span class="pre">pr</span> <span class="pre">create</span></code>/<code class="docutils literal notranslate"><span class="pre">merge</span></code> after it. Run
 the check on its own, or start with <code class="docutils literal notranslate"><span class="pre">set</span> <span class="pre">-o</span> <span class="pre">pipefail;</span></code>. With the opt-in
 <code class="docutils literal notranslate"><span class="pre">--rewrite</span></code> flag and Bash/Monitor matcher described below, Claude Code
-gets a corrected command where one can be built; otherwise it is denied.</p></td>
+gets a corrected command where one can be built; otherwise it is denied.
+In shell syntax the rule cannot read (<code class="docutils literal notranslate"><span class="pre">if</span></code>, <code class="docutils literal notranslate"><span class="pre">(</span> <span class="pre">...</span> <span class="pre">)</span></code>, <code class="docutils literal notranslate"><span class="pre">$(...)</span></code>), it
+only refuses when it finds a known check such as <code class="docutils literal notranslate"><span class="pre">pytest</span></code> or <code class="docutils literal notranslate"><span class="pre">npm</span> <span class="pre">test</span></code>
+before a pipe and a later publication. Other unsupported commands are
+allowed; this heuristic does not understand arbitrary shell programs.</p></td>
 </tr>
 <tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">gh-body-quoting</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">gh</span></code> commands whose text the shell would expand, and <code class="docutils literal notranslate"><span class="pre">gh</span></code> commands
