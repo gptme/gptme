@@ -283,6 +283,22 @@ class TestValidateAnthropic:
         assert is_valid  # Key itself is valid (will work after reset)
         assert "quota" in error.lower() or "usage limits" in error.lower()
 
+    @patch("gptme.llm.validate.requests.post")
+    def test_retired_probe_model_keeps_key_valid(self, mock_post):
+        """The key is fine when Anthropic no longer has the model we probe with."""
+        mock_post.return_value = Mock(
+            status_code=404,
+            json=Mock(
+                return_value={
+                    "error": {
+                        "type": "not_found_error",
+                        "message": "model: claude-haiku-5-5",
+                    }
+                }
+            ),
+        )
+        assert _validate_anthropic("sk-ant-valid-key", 10) == (True, "")
+
     @pytest.mark.parametrize(
         "payload",
         [

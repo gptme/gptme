@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 from click.testing import CliRunner
 
 from gptme.cli.util import main
+from gptme.llm import PROVIDER_DEFAULT_MODELS
 
 
 class TestModelsTest:
@@ -152,7 +153,7 @@ class TestModelsTest:
             result = runner.invoke(main, ["models", "test", "anthropic"])
         assert result.exit_code == 0, result.output
         assert "Using default model for anthropic" in result.output
-        assert "claude-haiku-4-5" in result.output
+        assert PROVIDER_DEFAULT_MODELS["anthropic"] in result.output
 
     def test_bare_provider_no_default(self):
         """Test that providers without a default model (e.g. azure) give a clear error."""

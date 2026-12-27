@@ -204,7 +204,7 @@ def _validate_anthropic(api_key: str, timeout: int) -> tuple[bool, str]:
             "content-type": "application/json",
         },
         json={
-            "model": "claude-haiku-4-5",
+            "model": "claude-haiku-5-5",
             "max_tokens": 1,
             "messages": [],  # Empty messages will fail validation but key is checked first
         },
@@ -250,6 +250,9 @@ def _validate_anthropic(api_key: str, timeout: int) -> tuple[bool, str]:
             # Key is valid but account has hit its usage quota
             return True, f"API quota exhausted — {raw_msg}"
         return True, ""  # Key is valid, request format was just wrong
+    if response.status_code == 404:
+        # Anthropic checks the key before the model: only the probe model is gone
+        return True, ""
     if response.status_code == 429:
         # Rate limited but key is valid
         return True, ""
