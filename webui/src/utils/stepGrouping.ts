@@ -152,8 +152,14 @@ function isRequestError(message: Message): boolean {
 function isEndedCommand(message: Message | undefined): boolean {
   return (
     message?.role === 'system' &&
-    message.call_id != null &&
-    message.content.startsWith('Tool call interrupted before it returned a result: the process')
+    ((message.call_id != null &&
+      message.content.startsWith(
+        'Tool call interrupted before it returned a result: the process'
+      )) ||
+      // A background job, whose own call was answered long ago (`_report_lost_jobs`).
+      message.content.startsWith(
+        'The gptme server restarted before it could report background shell job #'
+      ))
   );
 }
 

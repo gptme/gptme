@@ -1052,7 +1052,7 @@ def find_secret_reach(
     workspace: Path | None = None,
 ) -> str | None:
     """Find a literal reader's direct, glob or shallow recursive secret operand."""
-    from ._bash_parse import _parse_bash
+    from ._bash_parse import parse_readings
 
     def anchor(path: str) -> str:
         # Shell sessions can have a cwd distinct from the server process. Anchor
@@ -1062,7 +1062,7 @@ def find_secret_reach(
     # Each script brings its own redirect table: byte offsets start at 0 in every
     # parsed tree, so a shared one would hand a command another script's redirects.
     pending: list[tuple[Any, dict[tuple[int, int, str], list[object]]]] = [
-        (_parse_bash(command.encode()), {})
+        (root, {}) for root in parse_readings(command.encode())
     ]
     while pending:
         node, redirected = pending.pop()
@@ -1103,7 +1103,7 @@ def find_secret_reach(
             # `bash -c 'cat .env'`: the script is judged like the outer command.
             # Each nested script is shorter than its parent, so this ends.
             if script := _command_string(words[1:], wrapper=name):
-                pending.append((_parse_bash(script.encode()), {}))
+                pending.extend((root, {}) for root in parse_readings(script.encode()))
             continue
         if name not in _READERS:
             continue

@@ -127,6 +127,13 @@ def hoisted_operands(redirects: "list[Node]") -> "list[Node]":
     found: list[Node] = []
     for redirect in redirects:
         if redirect.type == "file_redirect":
+            # `cat *2>&1` has the argument `*2`, but tree-sitter tries to read a
+            # descriptor there and leaves the word in an ERROR node up front.
+            for child in redirect.children:
+                if child.type not in {"file_descriptor", "ERROR"}:
+                    break
+                if child.type == "ERROR":
+                    found += child.named_children
             # `>&-` / `<&-` close a descriptor and take no operand, so a word
             # after them is argv (`eval 2>&- "$(cat)"`), unlike `2>&1 -c env`.
             # tree-sitter reads the `-c` of `2>&- -c env` as an ERROR node.
@@ -151,7 +158,12 @@ def _redirect_target(redirect: "Node", operator: str) -> int:
     )
     digits = (descriptor.text or b"") if descriptor is not None else b""
     if digits.isdigit():
-        return int(digits)
+        number = digits.lstrip(b"0")
+        if len(number) <= 10:
+            return int(number or b"0")
+        # Too long for bash to read as a descriptor, and int() refuses over
+        # 4,300 digits. It rewrites none of 0, 1 and 2.
+        return -1 - redirect.start_byte
     if descriptor is None and _names_new_descriptor(redirect):
         # `{fd}<file` opens a fresh descriptor (>= 10) and leaves 0, 1 and 2
         # alone. Keyed by position so two of them never share a table slot.
