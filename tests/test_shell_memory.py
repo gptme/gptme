@@ -3,11 +3,18 @@ import shlex
 import sys
 import threading
 import time
+from unittest.mock import mock_open
 
 import pytest
 
 from gptme.tools import shell_memory
-from gptme.tools.shell_memory import MemoryGuard, Target, group_rss, system_memory
+from gptme.tools.shell_memory import (
+    LOW_AVAILABLE,
+    MemoryGuard,
+    Target,
+    group_rss,
+    system_memory,
+)
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX only")
 
@@ -57,6 +64,31 @@ def test_guard_forgets_finished_targets():
     guard._targets[1] = Target(1, "done", lambda: None, lambda: False, lambda r: None)
     assert guard.check() is None
     assert guard._targets == {}
+
+
+def _meminfo(monkeypatch, **mb):
+    text = "".join(f"{key}: {value * 1024} kB\n" for key, value in mb.items())
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr("builtins.open", mock_open(read_data=text))
+    memory = system_memory()
+    assert memory is not None
+    return memory[1]
+
+
+def test_gvisor_mapped_files_are_not_memory_pressure(monkeypatch):
+    """Readings from a 768 MB gVisor sandbox while a browser started: the host
+    counted 456 MB, but MemAvailable was 0 and the browser got killed."""
+    sandbox = {"MemTotal": 768, "MemFree": 0, "MemAvailable": 0, "Cached": 449}
+    assert _meminfo(monkeypatch, **sandbox, AnonPages=381) > 0.3
+    # Memory that really is in use still counts as pressure.
+    assert _meminfo(monkeypatch, **sandbox, AnonPages=640) < LOW_AVAILABLE
+
+
+def test_linux_memavailable_is_used_as_reported(monkeypatch):
+    linux = {"MemTotal": 1000, "MemFree": 20, "AnonPages": 300, "Cached": 600}
+    assert _meminfo(monkeypatch, **linux, MemAvailable=50) == 0.05
+    del linux["AnonPages"]
+    assert _meminfo(monkeypatch, **linux, MemAvailable=20) == 0.02
 
 
 def test_system_memory_readings_are_sane():
