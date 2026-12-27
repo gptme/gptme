@@ -152,7 +152,7 @@ from .shell_background import (
     jobs_controls_reachable,
     jobs_ended_with_session,
     register_background_job,
-    running_terminal_jobs,
+    running_jobs,
 )
 from .shell_background import (
     list_background_jobs as list_background_jobs,
@@ -3461,7 +3461,7 @@ def close_conversation_shell(conversation_id: str) -> None:
 
 
 def _session_end_shell_cleanup(
-    manager: "LogManager", **kwargs
+    manager: "LogManager", server_managed: bool = False, **kwargs
 ) -> "Generator[Message | StopPropagation, None, None]":
     """Close shell session for a conversation to prevent file descriptor leaks.
 
@@ -3471,9 +3471,10 @@ def _session_end_shell_cleanup(
     conversation_id = manager.logdir.name if manager.logdir else None
     if conversation_id:
         close_conversation_shell(conversation_id)
-        ended = running_terminal_jobs(conversation_id)
+        ended = running_jobs(conversation_id)
         reset_background_jobs(conversation_id, all_conversations=False)
-        if ended:
+        # On a server the last closed tab ends the session, and gptme runs on.
+        if ended and not server_managed:
             yield jobs_ended_with_session(ended)
 
 

@@ -2178,11 +2178,11 @@ def reset_background_jobs(
                 job.kill()
 
 
-def running_terminal_jobs(conversation_id: str) -> list[BackgroundJob]:
-    """The conversation's jobs that still run, except those of a server session."""
+def running_jobs(conversation_id: str) -> list[BackgroundJob]:
+    """The conversation's jobs that still run."""
     with _job_lock:
         jobs = list(_jobs_for(conversation_id).values())
-    return [job for job in jobs if job.server_session_id is None and job.is_running()]
+    return [job for job in jobs if job.is_running()]
 
 
 def jobs_ended_with_session(jobs: list[BackgroundJob]) -> Message:

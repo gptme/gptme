@@ -23,7 +23,7 @@ def end_session(tmp_path: Path):
     reset_background_jobs()
     token = current_conversation_id.set(tmp_path.name)
     manager: Any = SimpleNamespace(logdir=tmp_path)
-    yield lambda: list(_session_end_shell_cleanup(manager))
+    yield lambda **kwargs: list(_session_end_shell_cleanup(manager, **kwargs))
     current_conversation_id.reset(token)
     reset_background_jobs()
 
@@ -57,6 +57,5 @@ def test_says_nothing_without_running_jobs(end_session):
 
 def test_a_server_session_adds_no_note(end_session):
     job = start_background_job("sleep 60")
-    job.server_session_id = "s1"
-    assert end_session() == []
+    assert end_session(server_managed=True) == []
     assert not job.is_running()

@@ -107,7 +107,7 @@ from ..llm.recovery import (
     recovery_notifications,
 )
 from ..logmanager import LogManager
-from ..message import Message
+from ..message import Message, turn_messages
 from ..prompt_queue import drain_peer_prompts, drain_prompt_queue
 from ..tools import ToolFormat, ToolUse
 from ..tools.base import ToolUse as ToolUseType
@@ -4380,6 +4380,8 @@ class GptmeApp(App):
         """
         from ..tools.mcp_adapter import close_mcp_clients
 
+        notes: list[str] = []
+
         def run_hooks() -> None:
             if msgs := trigger_hook(
                 HookType.SESSION_END,
@@ -4389,10 +4391,7 @@ class GptmeApp(App):
                 for msg in msgs:
                     self.manager.append(msg)
                     if not msg.hide:
-                        # the app keeps the log's own printing quiet
-                        RichConsole().print(
-                            WithoutControls(Text(msg.content)), end="\n\n"
-                        )
+                        notes.append(msg.content)
 
         try:
             try:
@@ -4402,6 +4401,11 @@ class GptmeApp(App):
                 # a generation thread that outlived the app still holds the context
                 logger.warning("Skipping session-end hooks: generation still running")
             self.manager.write(sync=True)
+            # The app keeps the log's own printing quiet. A terminal that is gone
+            # or can't show the text must not stop the rest of the exit.
+            with contextlib.suppress(OSError, UnicodeError):
+                for note in notes:
+                    RichConsole().print(WithoutControls(Text(note)), end="\n\n")
         finally:
             close_mcp_clients()
 
@@ -5076,7 +5080,9 @@ class GptmeApp(App):
             self.call_later(self._submit, msg)
 
     def _can_resume(self) -> bool:
-        last = next((m for m in reversed(self.manager.log) if not m.hide), None)
+        # Notices, such as the jobs that quitting stopped, leave nothing to answer.
+        turns = turn_messages(self.manager.log)
+        last = next((m for m in reversed(turns) if not m.hide), None)
         return last is not None and last.role != "assistant"
 
     # commands that take over the terminal (e.g. spawn $EDITOR), which would
