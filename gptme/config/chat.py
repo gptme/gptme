@@ -224,6 +224,20 @@ def _restore_unowned(
                 table[k] = v
 
 
+RUN_KINDS = ("eval", "test", "work")
+
+
+def declared_run_kind() -> str | None:
+    """The kind of run its starter declared in GPTME_RUN_KIND."""
+    kind = os.environ.get("GPTME_RUN_KIND") or None
+    if kind is not None and kind not in RUN_KINDS:
+        logger.warning(
+            "Ignoring GPTME_RUN_KIND=%r; use one of %s", kind, ", ".join(RUN_KINDS)
+        )
+        return None
+    return kind
+
+
 @dataclass
 class ChatConfig:
     """Configuration for a chat session."""
@@ -271,6 +285,10 @@ class ChatConfig:
     # Persisted so a resume or interface switch re-applies the profile's
     # system prompt even when the flag is not passed again.
     agent_profile: str | None = None
+
+    # What the conversation was started for: "eval", "test" or "work". Set from
+    # GPTME_RUN_KIND by the first save; None when the starter didn't say.
+    run_kind: str | None = None
 
     # A lenient read may serve metadata, but must never persist its defaults.
     _degraded: bool = False
@@ -444,6 +462,8 @@ class ChatConfig:
             or not all(isinstance(t, str) for t in tools_val)
         ):
             raise ValueError("chat.tools must be a list of strings")
+        if chat_data.get("run_kind") not in (None, *RUN_KINDS):
+            raise ValueError(f"chat.run_kind must be one of {', '.join(RUN_KINDS)}")
         for field_name in ("name", "model"):
             val = chat_data.get(field_name)
             if val is not None and not isinstance(val, str):
@@ -679,6 +699,11 @@ class ChatConfig:
                     )
                     chat.pop("tool_format", None)
                     preserved[("chat", "tool_format")] = _DROPPED
+                # A label must not make the conversation read-only.
+                if chat.get("run_kind") not in (None, *RUN_KINDS):
+                    logger.warning("Ignoring unknown saved run_kind in %s", path)
+                    del chat["run_kind"]
+                    preserved[("chat", "run_kind")] = _DROPPED
                 # The settings used to save any number here. Use the default, so
                 # that the conversation still runs and its settings can be saved.
                 for key, upper in _SAMPLING_MAX.items():
@@ -841,6 +866,19 @@ class ChatConfig:
                     "Could not clean workspace staging dir %s: %s", tmp, error
                 )
 
+    def _declare_run_kind(self) -> None:
+        """Take GPTME_RUN_KIND for a conversation that is only now starting.
+
+        One without a config can still be old: whoever opens it didn't start it.
+        """
+        if (
+            self.run_kind is None
+            and self._logdir is not None
+            and not (self._logdir / "config.toml").exists()
+            and not (self._logdir / "conversation.jsonl").exists()
+        ):
+            self.run_kind = declared_run_kind()
+
     def save(self) -> Self:
         """Save the chat config to the log directory.
 
@@ -871,6 +909,7 @@ class ChatConfig:
             raise ValueError("ChatConfig has no logdir set")
         self._logdir.mkdir(parents=True, exist_ok=True)
         chat_config_path = self._logdir / "config.toml"
+        self._declare_run_kind()
 
         config_dict = self.to_dict()
         if (
@@ -1165,4 +1204,5 @@ class ChatConfig:
         if config.system_prompt == "":
             config = replace(config, system_prompt=None)
 
+        config._declare_run_kind()  # here too: some callers write the log before save()
         return config

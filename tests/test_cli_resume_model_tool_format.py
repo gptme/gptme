@@ -402,6 +402,29 @@ def test_cli_env_relative_tools_do_not_replace_a_saved_relative_selection(tmp_pa
     assert _saved(logdir)["tools"] == saved
 
 
+def test_cli_env_profile_prompt_is_for_one_resume_only(tmp_path):
+    """The profile's instructions from GPTME_AGENT_PROFILE are saved with the
+    run's scope, so a later run does not send them; --agent-profile is for good."""
+
+    def profile_rows():
+        return [
+            r
+            for r in _log_rows(tmp_path)
+            if str(r.get("content", "")).startswith("# Agent Profile: explorer")
+        ]
+
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi")
+    assert first.returncode == 0, first.stderr
+    second = _run_cli(tmp_path, "two", extra_env={"GPTME_AGENT_PROFILE": "explorer"})
+    assert second.returncode == 0, second.stderr
+    (row,) = profile_rows()
+    assert row["metadata"]["run_scope"]
+
+    third = _run_cli(tmp_path, "three", "--agent-profile", "explorer")
+    assert third.returncode == 0, third.stderr
+    assert "run_scope" not in profile_rows()[-1]["metadata"]
+
+
 def test_cli_plain_tool_allowlist_is_still_saved_on_resume(tmp_path):
     """TOOL_ALLOWLIST, unlike GPTME_TOOL_ALLOWLIST, fills in unset saved tools."""
     logdir = tmp_path / "logs" / "resume-fmt"

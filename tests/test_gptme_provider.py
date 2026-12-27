@@ -642,6 +642,58 @@ def test_device_flow_falls_back_to_verification_uri(capsys):
     assert "verification_uri_complete" not in out
 
 
+@pytest.mark.parametrize("payload", [None, [], "error", 123])
+def test_device_flow_authorize_nondict_json(payload):
+    """Non-dict JSON from /authorize raises RuntimeError instead of TypeError."""
+    from gptme.llm.llm_gptme import device_flow_authenticate
+
+    auth_resp = MagicMock()
+    auth_resp.status_code = 200
+    auth_resp.json.return_value = payload
+
+    with (
+        patch("requests.post", return_value=auth_resp),
+        pytest.raises(RuntimeError, match="Invalid device authorization response"),
+    ):
+        device_flow_authenticate()
+
+
+@pytest.mark.parametrize("payload", [None, [], "ok", 123])
+def test_device_flow_token_200_nondict_json(payload):
+    """Non-dict JSON from HTTP 200 /token raises RuntimeError instead of TypeError."""
+    from gptme.llm.llm_gptme import device_flow_authenticate
+
+    auth_resp, _ = _mock_device_flow_responses()
+    tok_resp = MagicMock()
+    tok_resp.status_code = 200
+    tok_resp.json.return_value = payload
+
+    with (
+        patch("requests.post", side_effect=[auth_resp, tok_resp]),
+        patch("gptme.llm.llm_gptme.time.sleep"),
+        pytest.raises(RuntimeError, match="Invalid token response"),
+    ):
+        device_flow_authenticate()
+
+
+@pytest.mark.parametrize("payload", [None, [], "bad request", 400])
+def test_device_flow_token_error_nondict_json(payload):
+    """Non-dict JSON from error /token falls back to HTTP status instead of AttributeError."""
+    from gptme.llm.llm_gptme import device_flow_authenticate
+
+    auth_resp, _ = _mock_device_flow_responses()
+    tok_resp = MagicMock()
+    tok_resp.status_code = 400
+    tok_resp.json.return_value = payload
+
+    with (
+        patch("requests.post", side_effect=[auth_resp, tok_resp]),
+        patch("gptme.llm.llm_gptme.time.sleep"),
+        pytest.raises(RuntimeError, match="Device flow failed: HTTP 400"),
+    ):
+        device_flow_authenticate()
+
+
 @pytest.mark.parametrize(
     "source", ["runtime", "process", "chat", "project", "user", "base-url"]
 )

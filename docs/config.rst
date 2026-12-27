@@ -675,6 +675,7 @@ Besides the configuration files, gptme supports several environment variables to
 .. rubric:: Paths
 
 - ``GPTME_LOGS_HOME`` - Override the default logs folder location
+- ``GPTME_RUN_KIND`` - What new conversations are for: ``eval``, ``test`` or ``work``. Saved as ``run_kind`` in the conversation's ``config.toml``, so that tools reading the logs can leave evals and tests out. ``gptme-eval`` sets it to ``eval``.
 
 All boolean flags accept "1", "true" (case-insensitive) as truthy values.
 

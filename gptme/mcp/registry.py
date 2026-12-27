@@ -247,7 +247,12 @@ def select_package(packages: list[dict[str, Any]]) -> dict[str, Any]:
     The first stdio one of a type gptme can run, so that a container image
     listed before an npm package doesn't hide it; else the first stdio one.
     """
-    stdio = [p for p in packages if p.get("transport", {}).get("type") == "stdio"]
+    stdio = [
+        p
+        for p in packages
+        if isinstance(p.get("transport"), dict)
+        and p["transport"].get("type") == "stdio"
+    ]
     runnable = [p for p in stdio if p.get("registryType") in ("npm", "pypi")]
     return (runnable or stdio or packages)[0]
 

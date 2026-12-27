@@ -599,7 +599,6 @@ def test_read_text_capped_survives_path_removed_after_read(tmp_path, monkeypatch
 
 def test_binary_file_metadata(tmp_path):
     """Test that binary files return metadata instead of None."""
-    import mimetypes
 
     from gptme.util.context import _binary_file_metadata, _human_readable_size
 
@@ -618,7 +617,10 @@ def test_binary_file_metadata(tmp_path):
     result = _binary_file_metadata(zip_file, str(zip_file))
     assert result is not None
     # Windows registers .zip as application/x-zip-compressed
-    assert str(mimetypes.guess_type(zip_file.name)[0]) in result
+    assert any(
+        f"Type: {t}" in result
+        for t in ("application/zip", "application/x-zip-compressed")
+    )
 
     # Test non-existent file returns None
     missing = tmp_path / "missing.bin"
@@ -827,10 +829,15 @@ def test_dir_to_listing_bounds_directory_heavy_walk(tmp_path):
     tree = tmp_path / "dirs"
     tree.mkdir()
     cursor = tree
-    for i in range(80):
-        cursor = cursor / f"d{i:02d}"
+    # Keep nesting under Windows's 260-char MAX_PATH while still exceeding
+    # max_visited=12 along the chain to deep.txt, and add sibling dirs so an
+    # unbounded walk would still exceed 40 scandir calls.
+    for _ in range(15):
+        cursor = cursor / "d"
         cursor.mkdir()
     (cursor / "deep.txt").write_text("late")
+    for i in range(65):
+        (tree / f"b{i:02d}").mkdir()
     (tree / "early.txt").write_text("early")
 
     scandir_calls: list[str] = []
@@ -902,8 +909,9 @@ def test_dir_to_listing_bounds_excluded_entries(tmp_path):
     tree = tmp_path / "mixed"
     tree.mkdir()
     cursor = tree
-    for i in range(30):
-        cursor = cursor / f"dir_{i:02d}"
+    # Keep nesting under Windows's 260-char MAX_PATH while exceeding max_visited=10.
+    for _ in range(15):
+        cursor = cursor / "d"
         cursor.mkdir()
     (cursor / "late.txt").write_text("late")
     (tree / "only.txt").write_text("one")
@@ -1481,6 +1489,22 @@ def test_codeblock_stripper_treats_tab_indented_fence_as_content():
     content = "```\n\t```\n@src/private.py\n```\n@src/outer.py\n"
     refs = _iter_discovered_paths(content, auto_include=False)
     assert [ref.path for ref in refs] == ["src/outer.py"]
+
+
+@pytest.mark.parametrize(
+    "fence", ["```", "~~~", "~~~~"], ids=["backtick", "tilde", "long-tilde"]
+)
+def test_include_paths_ignores_path_in_fenced_block(tmp_path, monkeypatch, fence):
+    from gptme.message import Message
+    from gptme.util.context import include_paths
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("GPTME_DISABLE_PATH_INCLUDE", raising=False)
+    (tmp_path / "notes.txt").write_text("FILE-BODY")
+
+    msg = Message("user", f"look:\n{fence}\n@notes.txt\n{fence}\n")
+
+    assert "FILE-BODY" not in include_paths(msg, tmp_path).content
 
 
 @pytest.mark.parametrize("ext", ["json", "yaml", "toml", "sql"])
