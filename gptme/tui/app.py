@@ -2605,27 +2605,32 @@ class DialogScreen(ModalScreen[_DialogResult]):
         self.app.call_later(self._page, message.direction)
 
     def _page(self, direction: int) -> None:
-        """Scroll through the parts of the dialog as if they were one."""
-        for area in list(self.query(self.SCROLL_AREAS))[::direction]:
-            if not area.scrollable_content_region.height:
-                continue  # out of view: a list crashes then
-            if isinstance(area, OptionList):
-                end = area.option_count - 1 if direction > 0 else 0
-                if area.has_focus and area.highlighted != end:
-                    if direction > 0:
-                        area.action_page_down()
-                    else:
-                        area.action_page_up()
-                    return
-                continue
-            # the target can be past the end after the part has grown
-            target = min(area.scroll_target_y, area.max_scroll_y)
-            if target != (area.max_scroll_y if direction > 0 else 0):
+        """Scroll through the texts of the dialog as if they were one.
+
+        A list only moves if there is no text to read: one PageDown too many
+        would mark another answer, and Enter sends the marked one.
+        """
+        # a list that is out of view would crash
+        areas = [
+            area
+            for area in self.query(self.SCROLL_AREAS)
+            if area.scrollable_content_region.height
+        ]
+        texts = [a for a in areas if a.max_scroll_y and not isinstance(a, OptionList)]
+        for text in texts[::direction]:
+            # not scroll_target_y: it keeps an old value when the window changes
+            if text.scroll_offset.y != (text.max_scroll_y if direction > 0 else 0):
                 if direction > 0:
-                    area.scroll_page_down()
+                    text.scroll_page_down()
                 else:
-                    area.scroll_page_up()
+                    text.scroll_page_up()
                 return
+        for area in areas:
+            if isinstance(area, OptionList) and area.has_focus and not texts:
+                if direction > 0:
+                    area.action_page_down()
+                else:
+                    area.action_page_up()
 
     def _show_more(self) -> None:
         """Say on the lower edge how many lines are out of view below it."""

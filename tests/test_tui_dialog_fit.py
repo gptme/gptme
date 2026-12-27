@@ -397,10 +397,8 @@ async def test_long_question_leaves_room_for_its_answers(
         await _until(pilot, lambda: _edge(screen) == "")
         if isinstance(answer, OptionList):
             assert answer.highlighted == 0
-            await pilot.press("pagedown")  # goes on in the list
-            await _until(pilot, lambda: answer.highlighted == 4)
-            await pilot.press("pageup")
-            await _until(pilot, lambda: answer.highlighted == 0)
+            await pilot.press("down", "pagedown", "pagedown", "up", "down")
+            assert answer.highlighted == 1  # one too many marks no other answer
         await pilot.press("pageup")
         await _until(pilot, lambda: part.scroll_offset.y < part.max_scroll_y)
 
@@ -541,3 +539,26 @@ async def test_page_down_works_at_once_after_the_window_grew(tmp_path):
         await pilot.press("pagedown")
         preview = screen.query_one("#confirm-preview")
         await _until(pilot, lambda: preview.scroll_offset.y > 0)
+
+
+@pytest.mark.asyncio
+async def test_page_down_finds_a_header_that_went_back_to_its_start(tmp_path):
+    """After a larger window it counted as read, and stayed out of reach."""
+    screen = ConfirmScreen(None, _command(60))
+    screen.confirmation_header = _command(12)
+    app = _app(tmp_path)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        await app.push_screen(screen)
+        await _until(pilot, lambda: _shown(screen))
+        header = screen.query_one("#confirm-header").parent
+        assert isinstance(header, Widget)
+        header.scroll_end(animate=False)
+        await _until(pilot, lambda: header.scroll_offset.y > 0)
+        await pilot.resize_terminal(80, 50)
+        await _until(pilot, lambda: header.max_scroll_y == 0)
+        await pilot.resize_terminal(80, 24)
+        await _until(pilot, lambda: header.max_scroll_y > 0 and _shown(screen))
+        assert header.scroll_offset.y == 0
+        await pilot.press("pagedown")
+        await _until(pilot, lambda: header.scroll_offset.y > 0)

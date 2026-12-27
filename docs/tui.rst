@@ -277,8 +277,8 @@ skips it. Your message is kept.
 When a command is longer than the dialog, its lower edge says how many lines are
 still below, as shown there: a long line that wraps counts once for each row.
 :kbd:`PageUp` and :kbd:`PageDown` scroll the preview. A long question or
-description scrolls with the same keys, and its answers stay in view below it;
-at the end of the text, the keys go on through the list of answers.
+description scrolls with the same keys, and its answers stay in view below it.
+The arrow keys move through the answers.
 
 If the agent asks for a secret, such as an API key, pasted text goes to that
 question and not to your message, and :kbd:`Enter` doesn't send your message
