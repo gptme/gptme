@@ -196,7 +196,28 @@ class MemoryEntry:
 
 
 def _quote(value: str) -> str:
-    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    # Escape line breaks and other control characters too: a raw newline
+    # (e.g. one followed by "---") would end the frontmatter early and
+    # corrupt the fields after it.
+    escapes = {
+        "\\": "\\\\",
+        '"': '\\"',
+        "\n": "\\n",
+        "\r": "\\r",
+        "\t": "\\t",
+        "\x85": "\\N",
+        "\u2028": "\\L",
+        "\u2029": "\\P",
+    }
+    out = []
+    for ch in value:
+        if ch in escapes:
+            out.append(escapes[ch])
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+            out.append(f"\\x{ord(ch):02x}")
+        else:
+            out.append(ch)
+    return '"' + "".join(out) + '"'
 
 
 def _dump_block(data: dict[str, Any], indent: int) -> str:
