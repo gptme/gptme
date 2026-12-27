@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 from click.testing import CliRunner
 
 from gptme.cli.util import main
+from gptme.llm import PROVIDER_DEFAULT_MODELS
 
 
 class TestModelsTest:
@@ -152,7 +153,24 @@ class TestModelsTest:
             result = runner.invoke(main, ["models", "test", "anthropic"])
         assert result.exit_code == 0, result.output
         assert "Using default model for anthropic" in result.output
-        assert "claude-haiku-4-5" in result.output
+        assert PROVIDER_DEFAULT_MODELS["anthropic"] in result.output
+
+    def test_no_model_uses_the_anthropic_default(self):
+        """Without a model or MODEL, the shared Anthropic default is tested."""
+        mock_config = Mock()
+        mock_config.get_env.side_effect = lambda k: (
+            "sk-test" if k == "ANTHROPIC_API_KEY" else None
+        )
+        with (
+            patch("gptme.cli.util.get_config", return_value=mock_config),
+            patch("gptme.llm.init_llm"),
+            patch("gptme.llm._chat_complete", return_value=("OK", {})) as complete,
+        ):
+            result = CliRunner().invoke(main, ["models", "test"])
+        assert result.exit_code == 0, result.output
+        default = PROVIDER_DEFAULT_MODELS["anthropic"]
+        assert f"No model specified, using: {default}" in result.output
+        assert complete.call_args[0][1] == default
 
     def test_bare_provider_no_default(self):
         """Test that providers without a default model (e.g. azure) give a clear error."""
