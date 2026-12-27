@@ -67,6 +67,7 @@ from .persistence import (
     remove_subagent_meta,
     scan_rehydrate_subagents,
 )
+from .stop import stop_subagents_of
 from .types import (
     ReturnType,
     Role,
@@ -1764,6 +1765,8 @@ def _timeout_subagent(
         parent_logdir=sa.parent_logdir,
         parent_branch=sa.parent_branch,
     )
+    if sa.execution_mode == "thread":
+        stop_subagents_of(sa, "Its parent sub-agent timed out")
 
 
 def subagent_cancel(agent_id: str) -> str:
@@ -1835,6 +1838,7 @@ def _cancel_pipeline_attempt(sa: Subagent) -> str:
                 except OSError:
                     # The attempt's checkpoint already observes cancel_event.
                     logger.debug("Could not queue cancel for '%s'", sa.agent_id)
+        stop_subagents_of(sa, "Cancelled by orchestrator")
     return f"Subagent '{sa.agent_id}' marked cancelled."
 
 
@@ -1949,6 +1953,7 @@ def _cancel_run(
         if sa.thread is not None:
             stop_worker_tool(sa.thread)
             abort_thread(sa.thread)
+        stop_subagents_of(sa, reason)
         logger.info(
             "Subagent '%s' marked cancelled; stopping its tool or provider read.",
             agent_id,

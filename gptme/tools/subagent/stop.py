@@ -39,14 +39,6 @@ def stop_turn_subagents(
     Those from an earlier turn were left in the background and keep running.
     With ``wait``, returns once their processes are gone (at most a few seconds).
     """
-    from .api import _cancel_run  # api imports the hooks that load with the tool
-
-    def cancel(sa: Subagent) -> None:
-        try:
-            _cancel_run(sa, reason=STOPPED_BY_USER)
-        except Exception:
-            logger.exception("Failed to stop sub-agent '%s'", sa.agent_id)
-
     with _subagents_lock:
         runs = [
             sa
@@ -55,6 +47,34 @@ def stop_turn_subagents(
             and sa.parent_branch in (None, manager.current_branch)
             and sa.started_at >= since
         ]
+    _cancel_all(runs, STOPPED_BY_USER, wait=wait)
+
+
+def stop_subagents_of(parent: Subagent, reason: str) -> None:
+    """Cancel the sub-agents that this run started. Call after stopping its tool.
+
+    Its own chat loop would stop those only after its tool has ended. A Python
+    cell that waits for one can't end before that one's cell does: both need the
+    lock on the process's working directory.
+    """
+    with _subagents_lock:
+        runs = [
+            sa
+            for sa in _subagents
+            if sa.parent_logdir == parent.logdir and sa.started_at >= parent.started_at
+        ]
+    _cancel_all(runs, reason, wait=True)
+
+
+def _cancel_all(runs: list[Subagent], reason: str, *, wait: bool) -> None:
+    from .api import _cancel_run  # api imports the hooks that load with the tool
+
+    def cancel(sa: Subagent) -> None:
+        try:
+            _cancel_run(sa, reason=reason)
+        except Exception:
+            logger.exception("Failed to stop sub-agent '%s'", sa.agent_id)
+
     threads = [
         threading.Thread(target=cancel, args=(sa,), daemon=True)
         for sa in runs

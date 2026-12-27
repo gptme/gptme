@@ -158,6 +158,67 @@ def test_server_stop_stops_the_subagent(client, tmp_path):
     release.set()
 
 
+@pytest.mark.parametrize("how", ["stop", "cancel", "timeout"])
+def test_a_nested_subagent_that_runs_python_is_stopped(client, tmp_path, how):
+    """The waiting cell in between needs the cwd lock, which the inner cell holds."""
+    from gptme.server.session_models import SessionManager
+
+    started, finished = tmp_path / "started", tmp_path / "finished"
+    work = (
+        "import pathlib, time\n"
+        f"pathlib.Path({str(started)!r}).touch()\ntime.sleep(8)\n"
+        f"pathlib.Path({str(finished)!r}).touch()"
+    )
+
+    def delegate(agent_id: str, cell: str) -> str:
+        prompt = f"run\n\n```ipython\n{cell}\n```"
+        return (
+            "from gptme.tools.subagent import subagent, subagent_wait\n"
+            f"subagent({agent_id!r}, {prompt!r}, model='mock/echo')\n"
+            f"subagent_wait({agent_id!r}, timeout=30)"
+        )
+
+    reply = f"```ipython\n{delegate('outer', delegate('inner', work))}\n```"
+    url = f"/api/v2/conversations/test-stop-nested-{time.time_ns()}"
+    response = client.put(
+        url,
+        json={
+            "prompt": "none",
+            "config": {"chat": {"model": "mock/echo"}},
+            "messages": [
+                {"role": "user", "content": "delegate it"},
+                {"role": "assistant", "content": reply},
+            ],
+        },
+    )
+    body = {"session_id": response.get_json()["session_id"]}
+    session = SessionManager.get_session(body["session_id"])
+    assert session is not None
+    tool_id = client.post(f"{url}/rerun", json=body).get_json()["tool_ids"][0]
+    client.post(
+        f"{url}/tool/confirm", json={**body, "tool_id": tool_id, "action": "confirm"}
+    )
+    assert _wait_for(started.exists), "the inner cell did not start"
+    outer, inner = _run("outer"), _run("inner")
+
+    if how == "stop":
+        assert client.post(f"{url}/interrupt", json=body).status_code == 200
+    elif how == "cancel":
+        api._cancel_run(outer)
+    else:
+        api._timeout_subagent("outer", 1, outer)
+
+    for sa in (inner, outer):
+        assert sa.thread is not None
+        assert _wait_for(lambda sa=sa: not sa.thread.is_alive(), 5), sa.agent_id
+    assert inner.status().status == "cancelled"
+    assert outer.status().status == ("timeout" if how == "timeout" else "cancelled")
+    assert not finished.exists(), "the inner cell ran to its end"
+    # End the turn, which goes on by itself after a cancel or a timeout.
+    client.post(f"{url}/interrupt", json=body)
+    assert _wait_for(lambda: not session._executing_tools, 5)
+
+
 def test_a_wait_that_is_interrupted_leaves_the_subagent_running(tmp_path):
     """An interrupt in Thread.join() marked the child as finished (Python < 3.13)."""
     from gptme.util.interrupt import raise_in_thread
