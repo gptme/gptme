@@ -42,7 +42,7 @@ import time
 import webbrowser
 from base64 import urlsafe_b64decode
 from collections.abc import Callable, Generator
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from math import isfinite
 from pathlib import Path
@@ -897,11 +897,58 @@ def _subagent_time_left() -> float | None:
     return remaining_subagent_timeout()
 
 
+def _response_socket(response: requests.Response) -> Any:
+    raw = getattr(response, "raw", None)
+    sock = getattr(getattr(raw, "connection", None), "sock", None)
+    if sock is None:
+        # Connection: close responses detach the socket from the connection,
+        # but the HTTPResponse's buffered reader still owns it.
+        reader = getattr(getattr(getattr(raw, "_fp", None), "fp", None), "raw", None)
+        sock = getattr(reader, "_sock", None)
+    return sock
+
+
 def _set_read_timeout(response: requests.Response, timeout: float) -> None:
     """Change how long the next read of an open response may block."""
-    connection = getattr(getattr(response, "raw", None), "connection", None)
-    if (sock := getattr(connection, "sock", None)) is not None:
+    if (sock := _response_socket(response)) is not None:
         sock.settimeout(timeout)
+
+
+@contextmanager
+def _response_deadline(response: requests.Response) -> Generator[bool, None, None]:
+    """Interrupt even a read buffering an unfinished SSE line or HTTP chunk."""
+    left = _subagent_time_left()
+    sock = _response_socket(response)
+    if left is None or sock is None:
+        yield False
+        return
+
+    def interrupt() -> None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass  # The worker may already have closed the socket.
+
+    raw = response.raw
+    pool = getattr(raw, "_pool", None)
+    # urllib3 can release a connection at EOF before iter_lines yields. Keep
+    # this response out of the shared pool until the watchdog has stopped,
+    # so it cannot shut down a socket another request has already borrowed.
+    raw._pool = None
+    watchdog = threading.Timer(left, interrupt)
+    watchdog.daemon = True
+    watchdog.start()
+    try:
+        yield True
+    finally:
+        watchdog.cancel()
+        watchdog.join()
+        # Close before restoring the pool, then return its connection slot.
+        # Streaming subagent responses are closed rather than drained for reuse.
+        response.close()
+        raw._pool = pool
+        if pool is not None:
+            raw.release_conn()
 
 
 def _drain_completed_response(response: requests.Response) -> bool:
@@ -1087,7 +1134,8 @@ def stream(
         )
         if resp.status_code != 200:
             try:
-                error_text = resp.text[:500]
+                with _response_deadline(resp):
+                    error_text = resp.text[:500]
             except BaseException:
                 # Reading the error body can itself time out or drop; close
                 # the response so each retry doesn't leak a socket.
@@ -1121,29 +1169,30 @@ def stream(
             while True:
                 try:
                     response = _open_response()
-                    _hold_deadline(response)
-                    for line in response.iter_lines():
-                        data = _parse_sse_response(line) if line else None
-                        if data is None:
-                            # Blank or a keep-alive comment: also ends a read.
-                            _hold_deadline(response)
-                            continue
-                        if data.get("done"):
-                            # Preserve the subscription sentinel contract while
-                            # giving the shared parser an explicit terminal event.
-                            data = {"type": "response.done"}
-                        if data.get("type") in (
-                            "response.completed",
-                            "response.done",
-                            "response.incomplete",
-                        ):
-                            if _drain_completed_response(response):
-                                response = None
-                            yield data
-                            return
+                    with _response_deadline(response) as watched:
                         _hold_deadline(response)
-                        yielded_any = True
-                        yield data
+                        for line in response.iter_lines():
+                            data = _parse_sse_response(line) if line else None
+                            if data is None:
+                                # Blank or a keep-alive comment: also ends a read.
+                                _hold_deadline(response)
+                                continue
+                            if data.get("done"):
+                                # Preserve the subscription sentinel contract while
+                                # giving the shared parser an explicit terminal event.
+                                data = {"type": "response.done"}
+                            if data.get("type") in (
+                                "response.completed",
+                                "response.done",
+                                "response.incomplete",
+                            ):
+                                if not watched and _drain_completed_response(response):
+                                    response = None
+                                yield data
+                                return
+                            _hold_deadline(response)
+                            yielded_any = True
+                            yield data
                     # The shared parser stops at completed/done/incomplete;
                     # closing this generator there (or on a consumer tool break)
                     # bypasses EOF validation. Only natural, unterminated EOF is
