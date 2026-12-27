@@ -1826,8 +1826,8 @@ that owns its own context) ignores the parameter entirely.</p>
 marks the subagent result as <code class="docutils literal notranslate"><span class="pre">&quot;timeout&quot;</span></code> after <code class="docutils literal notranslate"><span class="pre">max_time</span></code> seconds
 and delivers a timeout status notification via the LOOP_CONTINUE hook.
 In subprocess mode the child process is terminated. In thread mode
-the child stops at its next step boundary; an in-flight call can
-finish first. Defaults to <code class="docutils literal notranslate"><span class="pre">None</span></code> (no limit).</p>
+the command or provider read in progress is stopped, and the child
+ends at its next step boundary. Defaults to <code class="docutils literal notranslate"><span class="pre">None</span></code> (no limit).</p>
 <p>Use this for defensive orchestration (prevent a stuck subagent from
 blocking the parent) or hard time budgets in autonomous sessions.
 <code class="docutils literal notranslate"><span class="pre">max_time=None</span></code> is fully backwards-compatible — no change in behavior.</p>
@@ -1981,10 +1981,11 @@ is_complete() to check status, and get_completed() for partial results.</p>
 so the agent’s cooperative checkpoint can exit cleanly before SIGTERM arrives,
 then sends SIGTERM (and SIGKILL after 5s) as escalation.</p>
 <p>For thread-mode subagents, writes the cancel op and marks the result cache.
-A non-streaming read on that worker’s private HTTP client is aborted once
-its socket is registered, so a call blocked before response headers can
-raise and the worker can exit. The shared provider client is not closed
-and the thread is not killed. A call that has not reached the provider
+The tool it is running is stopped, as Ctrl+C does, along with the command it
+started. A non-streaming read on that worker’s private HTTP client is
+aborted once its socket is registered, so a call blocked before response
+headers can raise and the worker can exit. The shared provider client is
+not closed. A call that has not reached the provider
 stops at the cancel flag or its next STEP_PRE checkpoint. A user-supplied
 transport is not replaced, and a connect that has not exposed a socket yet
 is not aborted.</p>
@@ -2577,8 +2578,15 @@ back. Both thread-mode and subprocess subagents get <code class="docutils litera
 <li><p><code class="docutils literal notranslate"><span class="pre">max_time</span></code> (seconds) — a watchdog timer that marks the subagent result as
 <code class="docutils literal notranslate"><span class="pre">&quot;timeout&quot;</span></code> after the specified duration and delivers a timeout status
 notification. In subprocess mode the child process is terminated. In thread
-mode the watchdog signals the worker to stop at its next step boundary.
-An in-flight call may still finish before the worker reaches that boundary.</p></li>
+mode the command or provider read in progress is stopped, and the worker ends
+at its next step boundary.</p></li>
+<li><p><strong>Stop and Ctrl+C</strong> also stop the sub-agents started in the current turn,
+with the commands they are running. Their status is <code class="docutils literal notranslate"><span class="pre">cancelled</span></code>, with the result
+<code class="docutils literal notranslate"><span class="pre">Stopped</span> <span class="pre">by</span> <span class="pre">the</span> <span class="pre">user</span></code>. Sub-agents from an earlier turn, which were left to work
+in the background, keep running; ask for <code class="docutils literal notranslate"><span class="pre">subagent_cancel(id)</span></code> to end one. A
+reply that starts by itself because background work reported back is a turn too. An
+ACP sub-agent is marked as cancelled, but its external program may work on for a
+while. Declining a tool call stops no sub-agent.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">timeout</span></code> (default 1800 s) — subprocess monitor kills the child process after
 this many seconds. Only applies in subprocess mode.</p></li>
 <li><p>The parent does not block waiting for subagents. Completion is delivered via the
