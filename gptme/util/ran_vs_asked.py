@@ -28,10 +28,24 @@ def _commands(episode: list[Message]) -> list[str]:
     from ..tools.base import ToolUse
 
     commands = []
-    for m in episode:
+    for i, m in enumerate(episode):
         if m.role != "assistant":
             continue
-        for tu in ToolUse.iter_from_content(m.content):
+        # Indices (and sometimes call IDs) are reused in later assistant messages.
+        denied_ids = set()
+        denied_indices = set()
+        for result in episode[i + 1 :]:
+            if result.role in {"assistant", "user"}:
+                break
+            metadata = result.metadata or {}
+            if metadata.get("tool_status") == "denied":
+                if result.call_id is not None:
+                    denied_ids.add(result.call_id)
+                else:
+                    denied_indices.add(metadata.get("tool_call"))
+        for index, tu in enumerate(ToolUse.iter_from_content(m.content)):
+            if tu.call_id in denied_ids or index in denied_indices:
+                continue
             if tu.tool not in _RUN_TOOLS:
                 continue
             # Native tool calls carry the command in kwargs, not in content.

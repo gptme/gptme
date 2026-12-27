@@ -125,3 +125,88 @@ def test_long_lists_keep_the_last_commands():
     assert notice is not None
     assert "- ... 5 earlier\n- shell: echo 5\n" in notice.content
     assert "echo 19" in notice.content
+
+
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize("tool", ["shell", "ipython", "tmux"])
+def test_denied_calls_are_not_reported_as_run(native, tool, monkeypatch, tmp_path):
+    """Use execute_msg's actual denial results, including per-message indices."""
+    from gptme.hooks import HookType
+    from gptme.tools import execute_msg
+    from gptme.tools.base import ToolSpec
+
+    executed = []
+
+    def execute(code, args, kwargs):
+        executed.append(code or (kwargs or {}).get("command"))
+        yield Message("system", "checked helper only")
+
+    def hooks(hook_type, data, **kwargs):
+        if (
+            hook_type == HookType.TOOL_EXECUTE_PRE
+            and data.tool_use.content == "python viewer.py"
+        ):
+            data.deny("not approved")
+        if (
+            hook_type == HookType.TOOL_EXECUTE_PRE
+            and (data.tool_use.kwargs or {}).get("command") == "python viewer.py"
+        ):
+            data.deny("not approved")
+        return []
+
+    monkeypatch.setattr("gptme.hooks.trigger_hook", hooks)
+    monkeypatch.setattr(
+        "gptme.tools.get_tool",
+        lambda name: ToolSpec(name=tool, desc="test", execute=execute),
+    )
+    set_tool_format("tool" if native else "markdown")
+    try:
+
+        def calls(*commands):
+            if native:
+                import json
+
+                return Message(
+                    "assistant",
+                    "\n".join(
+                        f"@{tool}(call-{i}): {json.dumps({'command': command})}"
+                        for i, command in enumerate(commands)
+                    ),
+                )
+            return Message(
+                "assistant",
+                "\n".join(f"```{tool}\n{command}\n```" for command in commands),
+            )
+
+        attempted = calls("python viewer.py", "python check_viewer.py")
+        results = list(execute_msg(attempted))
+        assert len(results) == 2
+        assert results[0].metadata["tool_status"] == "denied"
+        assert executed == ["python check_viewer.py"]
+        # A later message reuses call index zero: it must not inherit the denial.
+        later = calls("python another_check.py")
+        later_results = list(execute_msg(later))
+        episode = [
+            Message("user", "Rehearse viewer"),
+            attempted,
+            *results,
+            later,
+            *later_results,
+        ]
+        notice = ran_vs_asked_notice(episode)
+        assert notice is not None
+        assert "python viewer.py" not in notice.content
+        assert f"- {tool}: python check_viewer.py" in notice.content
+        assert f"- {tool}: python another_check.py" in notice.content
+        denied_only = calls("python viewer.py")
+        assert ran_vs_asked_notice([denied_only, *execute_msg(denied_only)]) is None
+        completion = (
+            [Message("assistant", "Done.\n@complete(call-end): {}"), COMPLETE[1]]
+            if native
+            else COMPLETE
+        )
+        manager = _log(tmp_path, *episode, *completion)
+        (saved_notice,) = _complete(manager)
+        assert saved_notice.content == notice.content
+    finally:
+        set_tool_format("markdown")
