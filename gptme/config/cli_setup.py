@@ -670,6 +670,7 @@ def setup_config_from_cli(
     # replacement system prompt, as /model does, or the persisted prompt keeps
     # instructions for the previous model and tool format.
     config._cli_resume_model_changed = cli_model_changed if cli_resume_model else None
+    config._cli_resume_undo = existing_chat_config if cli_model_changed else None
     if existing_chat_config is not None:
         # The server leaves a defaulted format unsaved; name the one it used.
         config._cli_resume_saved_format = (

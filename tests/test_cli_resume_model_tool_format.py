@@ -869,3 +869,53 @@ def test_defaulted_saved_format_is_resolved_before_comparing(
     (logdir / "config.toml").write_text(f"[chat]\n{model_line}")
     cfg = setup_config_from_cli(workspace=ws, logdir=logdir, model="mock/static")
     assert cfg._cli_resume_saved_format == used
+
+
+@pytest.mark.parametrize("bad_model", ["openai/gpt-4o", "no-such-provider/model"])
+def test_failed_model_switch_leaves_the_conversation_as_it_was(tmp_path, bad_model):
+    # No key for it, or a typo: the switch never happened, so the conversation
+    # stays usable, and a retry still sees a switch.
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi")
+    assert first.returncode == 0, first.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+    # A conversation from before prompts were stamped with their format.
+    rows = [{**row, "metadata": None} for row in _log_rows(tmp_path)]
+    (logdir / "conversation.jsonl").write_text(
+        "".join(json.dumps(row) + "\n" for row in rows)
+    )
+    before = _saved(logdir)
+
+    failed = _run_cli(tmp_path, "-m", bad_model, "again")
+    assert failed.returncode != 0
+    assert _generations(_log_rows(tmp_path)) == []
+    assert _saved(logdir) == before
+
+    if bad_model == "openai/gpt-4o":
+        # The key works now as far as startup can tell; the request still fails.
+        env = {"OPENAI_API_KEY": "x", "OPENAI_BASE_URL": "http://127.0.0.1:9/v1"}
+        _run_cli(tmp_path, "-m", bad_model, "again", extra_env=env)
+        assert len(_generations(_log_rows(tmp_path))) == 1
+        assert _saved(logdir)["model"] == bad_model
+        assert _saved(logdir)["tool_format"] == "tool"
+    else:
+        plain = _run_cli(tmp_path, "still here")
+        assert plain.returncode == 0, plain.stderr
+
+
+@pytest.mark.parametrize("switched_since", [False, True])
+def test_undo_restores_only_our_own_unfinished_switch(tmp_path, switched_since):
+    from gptme.commands.resume_prompt import undo_unfinished_model_switch
+
+    ws, logdir = _start(tmp_path, ANTHROPIC)
+    setup_config_from_cli(workspace=ws, logdir=logdir, model=OPENAI)
+    assert (_saved(logdir)["model"], _saved(logdir)["tool_format"]) == (OPENAI, "tool")
+    if switched_since:
+        other = ChatConfig.from_logdir(logdir)
+        other.model = "mock/echo"
+        other.save()
+    reload_config()  # init() may reload before it fails
+
+    undo_unfinished_model_switch()
+    assert _saved(logdir)["model"] == ("mock/echo" if switched_since else ANTHROPIC)
+    if not switched_since:
+        assert _saved(logdir)["tool_format"] == "markdown"
