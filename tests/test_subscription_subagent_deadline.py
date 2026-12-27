@@ -96,7 +96,9 @@ def _run(*responses, opening=lambda: None):
     ):
         messages = [Message("user", "hello")]
         try:
-            list(llm_openai_subscription.stream(messages, "gpt-5.6-sol"))
+            _run.output = list(  # type: ignore[attr-defined]
+                llm_openai_subscription.stream(messages, "gpt-5.6-sol")
+            )
         finally:
             _run.posts = mock_post.call_args_list  # type: ignore[attr-defined]
     return mock_post.call_args_list
@@ -122,6 +124,21 @@ def test_steady_stream_ends_at_the_deadline(clock, event):
     with pytest.raises(TimeoutError, match="deadline"):
         _run(response)
     assert response.read == 5
+
+
+def test_terminal_event_reached_at_the_deadline_is_delivered(clock):
+    """A complete reply is delivered even when it is the last thing the deadline allows."""
+    text = {"type": "response.output_text.delta", "delta": "hello"}
+    completed = {
+        "type": "response.completed",
+        "response": {"output": [], "usage": {}},
+    }
+    # The terminal event is the 5th read: it arrives exactly as time runs out,
+    # and the events after it are never read (the response is closed, not drained).
+    response = _Response(clock, [text, THINKING, THINKING, THINKING, completed, text])
+    _run(response)
+    assert response.read == 5
+    assert "".join(_run.output) == "hello"  # type: ignore[attr-defined]
 
 
 def test_pause_after_events_ends_at_the_deadline(clock):
