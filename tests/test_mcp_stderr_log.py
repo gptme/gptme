@@ -119,7 +119,9 @@ def test_stdio_server_stderr_goes_to_log(
     script = tmp_path / "server.py"
     script.write_text(SERVER)
     server = MCPServerConfig(name="fixture", command=sys.executable, args=[str(script)])
-    config: Any = SimpleNamespace(mcp=SimpleNamespace(enabled=True, servers=[server]))
+    config: Any = SimpleNamespace(
+        mcp=SimpleNamespace(enabled=True, servers=[server]), chat=None, project=None
+    )
     client = MCPClient(config)
     errlog = None
     try:

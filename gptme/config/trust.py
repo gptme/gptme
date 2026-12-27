@@ -745,15 +745,36 @@ def disable_prompts() -> None:
 
 
 def can_prompt() -> bool:
-    """True when a person can answer on this process's terminal; never in the server."""
-    return _can_prompt(None)
+    """True when a person can answer on this process's terminal; never in the server.
+
+    Unlike the trust question, callers here may read through prompt_toolkit, which
+    reads the terminal's file descriptor, so a write-only ``sys.stdin`` (set after
+    a piped prompt) still counts: only ``isatty()`` is required.
+    """
+    try:
+        return sys.stdin.isatty() and not _prompts_disabled
+    except (AttributeError, ValueError, OSError):
+        return False
+
+
+def _stdin_can_answer() -> bool:
+    """True when stdin is a terminal we can also read an answer from.
+
+    After reading a piped prompt the CLI sets ``sys.stdin = sys.stdout``: that is
+    a terminal, but a write-only one, so ``input()`` raises and the question
+    would be recorded as "denied by user" without anyone being asked.
+    """
+    try:
+        return sys.stdin.isatty() and sys.stdin.readable()
+    except (AttributeError, ValueError, OSError):
+        return False
 
 
 def _can_prompt(interactive: bool | None) -> bool:
     """True only when this process can actually ask the user."""
     if interactive is None:
-        interactive = sys.stdin.isatty()
-    return bool(interactive) and not _prompts_disabled and sys.stdin.isatty()
+        interactive = _stdin_can_answer()
+    return bool(interactive) and not _prompts_disabled and _stdin_can_answer()
 
 
 def _legacy_shell_approved(project: ProjectConfig, workspace: Path | None) -> bool:
@@ -1244,7 +1265,7 @@ def approve_precommit_config(
     # nested or symlinked cwd, and a different workspace key would miss the
     # approval recorded here.
     trust_workspace = config_path.parent
-    can_prompt = bool(interactive) and not server and sys.stdin.isatty()
+    can_prompt = bool(interactive) and not server and _stdin_can_answer()
     if not can_prompt:
         approved = check_precommit_trust(config_path, trust_workspace, prompt=False)
         if not approved:

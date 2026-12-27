@@ -72,6 +72,10 @@ project, start ``gptme-server`` in its folder, then
 click **New folder** under the message box and choose the project before you send the
 first message. Any other folder can be entered under **Options → Workspace**.
 
+A server that should start new chats in one folder, such as an agent's workspace,
+takes ``gptme-server --default-workspace DIR``. **Options → Workspace** then names
+that folder, and there is no **New folder** button.
+
 .. note::
 
    Release packages ship the modern UI, which ``gptme-server`` serves from

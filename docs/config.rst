@@ -391,7 +391,7 @@ The project configuration file is intended to let the user configure how gptme w
 
     The project configuration file is a very early feature and is likely to change/break in the future.
 
-gptme will look for a ``gptme.toml`` file in the workspace root (this is the working directory if not overridden by the ``--workspace`` option). This file contains project-specific configuration options.
+gptme will look for a ``gptme.toml`` file in the workspace root (this is the working directory if not overridden by the ``--workspace`` option, or the saved workspace of a resumed conversation). This file contains project-specific configuration options.
 
 Start gptme in that directory, not in a subfolder of it. In a subfolder of a git repository, only ``prompt`` and ``base_prompt`` are taken from the ``gptme.toml`` at the repository root. Its other settings and the root's ``lessons/`` and ``skills/`` are not loaded. To load them from anywhere, run ``gptme -w path/to/project``. If the root enables :ref:`rag`, its search functions are available in the subfolder, but context is not added automatically.
 
@@ -490,7 +490,7 @@ This file currently supports a few options:
 
 - ``env``, a dictionary of environment variables to set for this project. These take precedence over global config but are overridden by shell environment variables.
 - ``mcp``, MCP server configuration for this project. See :ref:`mcp` for more information.
-- ``lessons``, extra lesson directories for this project. Relative paths are resolved against the active workspace. The CLI takes the workspace from ``--workspace`` or ``GPTME_WORKSPACE``, defaulting to the directory gptme is started from. The special value ``@log`` uses the chat log's ``workspace`` entry, which may be a symlink to an existing project workspace rather than a separate directory. A new chat uses the resulting path. A resumed chat keeps its saved workspace if the resulting path is the launch directory, including when you pass ``--workspace .``; otherwise it uses the resulting path. ``~`` is not expanded here, and missing directories are skipped silently. A directory outside the workspace is ignored until you approve the project (see :doc:`security`). See :doc:`lessons` for the lesson format. Example:
+- ``lessons``, extra lesson directories for this project. Relative paths are resolved against the active workspace. The CLI takes the workspace from ``--workspace`` or ``GPTME_WORKSPACE``, defaulting to the directory gptme is started from. The special value ``@log`` uses the chat log's ``workspace`` entry, which may be a symlink to an existing project workspace rather than a separate directory. A new chat uses the resulting path. A resumed chat keeps its saved workspace unless you pass ``--workspace`` (``--workspace .`` moves it to the launch directory) or ``GPTME_WORKSPACE`` names another directory. ``~`` is not expanded here, and missing directories are skipped silently. A directory outside the workspace is ignored until you approve the project (see :doc:`security`). See :doc:`lessons` for the lesson format. Example:
 
   .. code-block:: toml
 
@@ -734,12 +734,18 @@ The variable name is derived from the parameter name in uppercase.
 
 Common examples:
 
-- ``GPTME_MODEL`` - Set the model (equivalent to ``--model``)
-- ``GPTME_TOOL_FORMAT`` - Set the tool format (equivalent to ``--tool-format``), see :doc:`tool-formats`
+- ``GPTME_MODEL`` - Set the model. Unlike ``--model``, it doesn't replace the model
+  saved with a resumed conversation, see :ref:`how-model-selection-works`
+- ``GPTME_TOOL_FORMAT`` - Set the tool format. Unlike ``--tool-format``, it doesn't replace the
+  format saved with a resumed conversation (unless ``--model`` switches the model in
+  the same command), see :doc:`tool-formats`
 - ``GPTME_WORKSPACE`` - Set the workspace (equivalent to ``--workspace``)
-- ``GPTME_TOOL_ALLOWLIST`` - Set allowed tools (equivalent to ``--tools``)
+- ``GPTME_TOOL_ALLOWLIST`` - Set allowed tools. Unlike ``--tools``, it applies to a resumed conversation
+  for that run only, and the saved tools stay as they are
 
-CLI arguments take precedence over environment variables, which take precedence over config file values.
+CLI arguments take precedence over environment variables, which take precedence over config file values,
+except that a resumed conversation keeps its saved model and tool format over ``GPTME_MODEL`` and
+``GPTME_TOOL_FORMAT``, unless ``--model`` switches the model.
 
 Cross-Conversation Context
 ~~~~~~~~~~~~~~~~~~~~~~~~~~

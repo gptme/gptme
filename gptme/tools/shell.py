@@ -150,7 +150,9 @@ from .shell_background import (
     format_job_output,
     get_background_job,
     jobs_controls_reachable,
+    jobs_ended_with_session,
     register_background_job,
+    running_jobs,
 )
 from .shell_background import (
     list_background_jobs as list_background_jobs,
@@ -408,7 +410,7 @@ def examples(tool_format):
 {ToolUse("shell", [], "python train.py").to_output(tool_format)}
 > System: Promoted to background shell job #1 after 120s: `python train.py`
 >
-> The command is still running. Its exit code and output will be reported automatically when it finishes.
+> The command is still running. Its exit code and output will be reported automatically when it finishes. It is stopped when this gptme session ends.
 >
 > Control it with the `jobs` tool (typed calls, not shell commands):
 > - `job_output(1)` - show recent output (`job_output(1, new=True)` for output since the last check)
@@ -1144,6 +1146,14 @@ class ShellSession:
         self._terminal_echo.muted = self._echo_muted
         self._echo_filters = (LiveEchoFilter(), LiveEchoFilter())
         self._statement_in_shell = False
+        # Jobs of earlier calls, taken before parsing: a stop that lands while
+        # this call is still parsing must spare them, and the snapshot kept from
+        # the previous call lacks the jobs that call started.
+        process = self.process
+        protected_pids = (
+            None if _is_windows else _snapshot_descendants(self._command_parent_pid())
+        )
+        self._jobs_before = (process, protected_pids or {})
         result: tuple[int | None, str, str] | None = None
         error_text: str | None = None
         try:
@@ -1211,11 +1221,10 @@ class ShellSession:
     ) -> tuple[int | None, str, str]:
         # Protect only jobs that predate this call, regardless of how the
         # script splits into commands. Windows does not use this recovery path.
-        process = self.process
-        protected_pids = (
-            None if _is_windows else _snapshot_descendants(self._command_parent_pid())
-        )
-        self._jobs_before = (process, protected_pids or {})
+        # run() took the snapshot before parsing.
+        assert self._jobs_before is not None
+        process, snapshot = self._jobs_before
+        protected_pids: dict[int, int | None] | None = None if _is_windows else snapshot
         res_code: int | None = None
         res_stdout, res_stderr = "", ""
         self._restart_failed = False
@@ -3459,7 +3468,7 @@ def close_conversation_shell(conversation_id: str) -> None:
 
 
 def _session_end_shell_cleanup(
-    manager: "LogManager", **kwargs
+    manager: "LogManager", server_managed: bool = False, **kwargs
 ) -> "Generator[Message | StopPropagation, None, None]":
     """Close shell session for a conversation to prevent file descriptor leaks.
 
@@ -3469,18 +3478,21 @@ def _session_end_shell_cleanup(
     conversation_id = manager.logdir.name if manager.logdir else None
     if conversation_id:
         close_conversation_shell(conversation_id)
+        ended = running_jobs(conversation_id)
         reset_background_jobs(conversation_id, all_conversations=False)
         # The remote executor is long-lived: without this, every conversation
         # that ran shell or Python leaves a bash and a Jupyter kernel behind.
         # Server cleanup is serialized with reconnects by SessionManager
         # (_evict_idle_conversation_state); a delayed SESSION_END hook must not
         # close a replacement session's shell.
-        if not kwargs.get("server_managed"):
+        if not server_managed:
             from .remote_executor import release_remote_session
 
             release_remote_session(conversation_id)
 
-    yield from ()
+        # On a server the last closed tab ends the session, and gptme runs on.
+        if ended and not server_managed:
+            yield jobs_ended_with_session(ended)
 
 
 def get_shell_command(
@@ -4244,7 +4256,8 @@ def execute_shell_impl(
                     f"Promoted to background shell job #{job.id} after "
                     f"{foreground_timeout:g}s: `{cmd}`\n\n"
                     "The command is still running. Its exit code and output "
-                    "will be reported automatically when it finishes.\n\n"
+                    "will be reported automatically when it finishes. It is stopped "
+                    "when this gptme session ends.\n\n"
                     f"{control_commands_help(job.id)}{tail}"
                 )
                 yield Message(
@@ -4695,15 +4708,18 @@ def _jobs_tool_loaded() -> bool:
 
 
 def _legacy_job_control_pointer(cmd: str) -> str | None:
-    """Point a bare legacy job control at the jobs tool, once per command text.
+    """Point a bare legacy job control at the jobs tool.
 
     ``job-kill N`` is not a Bash command, so it is always answered. ``jobs``,
-    ``output N``, ``wait N`` and ``kill N`` are Bash's own: they are answered
-    once when they name this conversation's managed jobs, then run as Bash.
+    ``output N`` and ``wait N`` are Bash's own: they are answered once per
+    command text when they name this conversation's managed jobs, then run as
+    Bash. ``kill N`` is answered for as long as job N runs: a repeat usually
+    still means the job, and Bash would signal whatever process has PID N.
     """
     if not jobs_controls_reachable():
         return None  # Nothing to point at: the command runs as Bash.
     always = False
+    tail = ""
     if cmd == "jobs":
         if not list_background_jobs():
             return None
@@ -4714,11 +4730,15 @@ def _legacy_job_control_pointer(cmd: str) -> str | None:
             return None
         verb, job_id = match.group("verb"), int(match.group("id"))
         always = verb == "job-kill"
-        if not always and get_background_job(job_id) is None:
+        job = get_background_job(job_id)
+        if not always and job is None:
             return None
         arg = match.group("arg")
         if arg and verb == "kill":
             return None  # `kill N SIG-or-PID`: not a job control, runs as Bash.
+        if verb == "kill" and job is not None and job.is_running():
+            always = True
+            tail = f" To signal PID {job_id} instead, use `command kill {job_id}`."
         if (
             arg
             and verb == "wait"
@@ -4742,7 +4762,8 @@ def _legacy_job_control_pointer(cmd: str) -> str | None:
         if not always and key in _legacy_pointer_shown:
             return None
         _legacy_pointer_shown.add(key)
-    tail = "" if always else " Send the same command again to run it as Bash."
+    if not always:
+        tail = " Send the same command again to run it as Bash."
     return (
         f"Not run: `{cmd}` is no longer a gptme job control. Managed background jobs "
         f"are controlled with the `jobs` tool: `{use}`. In the shell this is plain "
@@ -4782,7 +4803,7 @@ def execute_shell(
     )
 
     # Job control lives in the typed `jobs` tool. The shell runs everything as
-    # Bash, except that a bare legacy control naming a managed job gets one
+    # Bash, except that a bare legacy control naming a managed job gets a
     # pointer before it runs, so `kill 2` never silently means PID 2.
     if (pointer := _legacy_job_control_pointer(cmd_stripped)) is not None:
         yield Message("system", pointer)
@@ -4851,7 +4872,8 @@ def execute_shell(
                 "system",
                 f"Started background shell job #{job.id}: `{command}`\n\n"
                 "Its exit code and output will be reported automatically when "
-                f"it finishes.\n\n{control_commands_help(job.id)}",
+                "it finishes. It is stopped when this gptme session ends.\n\n"
+                f"{control_commands_help(job.id)}",
             )
             return
         yield from execute_shell_impl(command, path, timeout=timeout)

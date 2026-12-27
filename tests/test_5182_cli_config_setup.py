@@ -15,6 +15,7 @@ import importlib
 import os
 import stat
 import subprocess
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -464,6 +465,80 @@ def test_cli_resume_workspace_flag(
     assert (logs / "conv/workspace").resolve() == expected
 
 
+@pytest.mark.parametrize("explicit", [False, True])
+def test_tui_resume_workspace_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, explicit: bool
+) -> None:
+    """`gptme-tui -r conv` runs in the saved workspace; `-w .` moves it."""
+    pytest.importorskip("textual")
+    from gptme.tui import main as tui_main
+    from gptme.tui.app import GptmeApp
+
+    ws_a, ws_b = tmp_path / "a", tmp_path / "b"
+    ws_a.mkdir()
+    ws_b.mkdir()
+    logs = tmp_path / "logs"
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(logs))
+    os.chdir(ws_a)
+    setup_config_from_cli(workspace=ws_a, logdir=logs / "conv", model="openai/gpt-4o")
+    (logs / "conv/conversation.jsonl").write_text('{"role":"user","content":"hello"}\n')
+    os.chdir(ws_b)
+
+    monkeypatch.setattr(tui_main, "init", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tui_main, "init_logging", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tui_main, "set_output_format", lambda *args: None)
+    monkeypatch.setattr(tui_main, "_finish_session", lambda *args: None)
+    # It replaces the process-wide SIGINT handler and would leave it to later tests.
+    monkeypatch.setattr(tui_main, "_quiet_sigint_during_shutdown", nullcontext)
+    ran_in: list[tuple[Path, Path]] = []
+    monkeypatch.setattr(
+        GptmeApp,
+        "run",
+        lambda self, **kwargs: ran_in.append((self.workspace.resolve(), Path.cwd())),
+    )
+    result = CliRunner().invoke(
+        tui_main.main, ["--resume", "conv", *(["-w", "."] if explicit else [])]
+    )
+    assert result.exit_code == 0, result.output
+    expected = (ws_b if explicit else ws_a).resolve()
+    assert ran_in == [(expected, expected)]
+    assert ChatConfig.from_logdir(logs / "conv").workspace.resolve() == expected
+
+
+def test_tui_resume_missing_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deleted saved workspace is one clear error; a bad -w is never saved."""
+    pytest.importorskip("textual")
+    from gptme.tui import main as tui_main
+
+    ws = tmp_path / "gone"
+    ws.mkdir()
+    logs = tmp_path / "logs"
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(logs))
+    monkeypatch.setattr(tui_main, "init_logging", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tui_main, "set_output_format", lambda *args: None)
+    setup_config_from_cli(workspace=ws, logdir=logs / "conv", model="openai/gpt-4o")
+    (logs / "conv/conversation.jsonl").write_text('{"role":"user","content":"hello"}\n')
+
+    os.chdir(tmp_path)
+    result = CliRunner().invoke(tui_main.main, ["-r", "conv", "-w", "typo"])
+    assert result.exit_code == 2, result.output
+    assert "Workspace is not a directory" in result.output
+    assert ChatConfig.from_logdir(logs / "conv").workspace.resolve() == ws.resolve()
+
+    # A new conversation with a bad -w leaves no empty directory behind.
+    result = CliRunner().invoke(tui_main.main, ["-w", "typo"])
+    assert result.exit_code == 2, result.output
+    assert [p.name for p in logs.iterdir()] == ["conv"]
+
+    ws.rmdir()
+    result = CliRunner().invoke(tui_main.main, ["-r", "conv"])
+    assert result.exit_code == 1, result.output
+    assert "does not exist" in result.output
+    assert "pass -w DIR" in result.output
+
+
 def test_resume_honours_explicit_workspace_equal_to_cwd(tmp_path):
     ws_a = tmp_path / "a"
     ws_b = tmp_path / "b"
@@ -498,6 +573,26 @@ def test_resume_without_workspace_flag_keeps_saved_workspace(tmp_path):
     cfg = setup_config_from_cli(workspace=ws_b.resolve(), logdir=logdir)
     assert cfg.chat is not None
     assert cfg.chat.workspace.resolve() == ws_a.resolve()
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_resume_loads_project_config_of_its_workspace(tmp_path, explicit):
+    ws_a = tmp_path / "a"
+    ws_b = tmp_path / "b"
+    for ws in (ws_a, ws_b):
+        ws.mkdir()
+        (ws / "gptme.toml").write_text(f'[env]\nMARKER = "{ws.name}"\n')
+    logdir = tmp_path / "logs" / "conv"
+
+    os.chdir(ws_a)
+    setup_config_from_cli(workspace=ws_a, logdir=logdir, model="openai/gpt-4o")
+
+    # cd b && gptme --resume --name conv [-w .]
+    os.chdir(ws_b)
+    cfg = setup_config_from_cli(
+        workspace=Path.cwd(), logdir=logdir, workspace_explicit=explicit
+    )
+    assert cfg.get_env("MARKER") == ("b" if explicit else "a")
 
 
 def test_autodetected_provider_gets_its_default_tool_format(tmp_path, monkeypatch):

@@ -444,3 +444,11 @@ def test_tool_interrupt_end_stops_tracking_after_a_late_interrupt(monkeypatch):
     assert threading.get_ident() not in interrupt._tracking
     tool.end()  # a second end is a no-op
     assert len(calls) == 2
+
+
+def test_a_stop_reads_as_keyboardinterrupt_in_a_traceback():
+    """The model reads the class name in a cell's traceback."""
+    from gptme.util.interrupt import UserInterrupt
+
+    assert issubclass(UserInterrupt, KeyboardInterrupt)
+    assert type(UserInterrupt()).__name__ == "KeyboardInterrupt"

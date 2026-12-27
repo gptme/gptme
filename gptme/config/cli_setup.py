@@ -7,6 +7,7 @@ resolving precedence between CLI args, saved configs, env vars, and defaults.
 import errno
 import logging
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -216,12 +217,89 @@ def _parse_tool_setting(value: str) -> str | None:
         raise ToolSettingError(f"Invalid TOOL_ALLOWLIST {value!r}: {e}") from e
 
 
+def _resolve_relative_allowlist(
+    spec: str,
+    default_tools: list[str],
+    *,
+    interactive: bool,
+    include_mcp: bool = True,
+) -> tuple[list[str], bool]:
+    """Resolve a ``+...`` or ``-...`` tool spec against ``default_tools``.
+
+    Returns ``(tools, implicit_watch)`` where ``implicit_watch`` records
+    whether ``watch`` was added as an interactive default (so a later
+    non-interactive resume can drop it without touching explicit ``watch``).
+    """
+    names = [t.strip() for t in spec[1:].split(",") if t.strip()]
+    if spec.startswith("+"):
+        resolved = list(dict.fromkeys([*default_tools, *names]))
+        excluded: list[str] = []
+    else:
+        _reject_excluded_presets(names)
+        interactive_tools = (
+            interactive_default_tools(default_tools, include_mcp=include_mcp)
+            if interactive
+            else []
+        )
+        # Non-interactive runs append ``complete`` after resolving, so it is
+        # excludable there even though it is no default tool.
+        non_default = [
+            t
+            for t in names
+            if t not in default_tools + interactive_tools
+            and t not in TOOL_PRESETS
+            and not (t == "complete" and not interactive)
+        ]
+        # Unknown exclusions warn like --tools does. Validating them here
+        # would force a plugin-discovery pass during config setup, which
+        # the TUI relies on not happening, and would turn a typo into a
+        # hard startup failure rather than the CLI flag's warning.
+        if non_default:
+            logger.warning(
+                "Tool(s) %s are not in the default toolset and cannot be excluded",
+                ", ".join(non_default),
+            )
+        resolved = [tool for tool in default_tools if tool not in names]
+        excluded = names
+
+    implicit_watch = False
+    if interactive:
+        # Recomputed after exclusion so that '-shell' drops watch too.
+        extra = [
+            tool
+            for tool in interactive_default_tools(resolved, include_mcp=include_mcp)
+            if tool not in excluded
+        ]
+        implicit_watch = "watch" in extra
+        resolved += extra
+    return resolved, implicit_watch
+
+
+def _add_noninteractive_complete(tools: list[str]) -> list[str]:
+    """Append ``complete`` if missing, without mutating ``tools``."""
+    return tools if "complete" in tools else [*tools, "complete"]
+
+
+def _excludes_complete(spec: str | None) -> bool:
+    """Whether a ``-...`` spec names ``complete``, so no mode may add it back."""
+    if not spec or not spec.startswith("-"):
+        return False
+    return "complete" in {tool.strip() for tool in spec[1:].split(",")}
+
+
 def tools_from_setting(
-    value: str, default_tools: "Callable[[], list[ToolSpec]]"
+    value: str,
+    default_tools: "Callable[[], list[ToolSpec]]",
+    *,
+    interactive: bool | None = None,
+    include_mcp: bool = True,
 ) -> list[str] | None:
     """The tools a ``TOOL_ALLOWLIST`` value names, or None for the defaults.
 
-    ``default_tools`` is what ``+a`` adds to and ``-a`` removes from.
+    ``default_tools`` is what ``+a`` adds to and ``-a`` removes from. When
+    ``interactive`` is given, ``+``/``-`` specs also get the same mode-specific
+    defaults as :func:`setup_config_from_cli`: ``interactive_default_tools``
+    when ``True``, and ``complete`` when ``False``.
 
     For callers outside :func:`setup_config_from_cli`, which resolves the value
     itself. Raises :class:`ToolSettingError` for an invalid value.
@@ -232,22 +310,22 @@ def tools_from_setting(
     if spec is None:
         return None
     has_mode = spec.startswith(("+", "-"))
-    names = [t for t in spec[has_mode:].split(",") if t]
     if has_mode:
         defaults = [t.name for t in default_tools()]
-        if spec.startswith("+"):
-            names = list(dict.fromkeys([*defaults, *names]))
-        else:
-            if unknown := [t for t in names if t not in defaults]:
-                logger.warning(
-                    "Tool(s) %s are not in the default toolset and cannot be excluded",
-                    ", ".join(unknown),
-                )
-            names = [t for t in defaults if t not in names]
+        names, _ = _resolve_relative_allowlist(
+            spec,
+            defaults,
+            interactive=bool(interactive),
+            include_mcp=include_mcp,
+        )
+    else:
+        names = [t for t in spec.split(",") if t]
     try:
         expand_tool_allowlist_presets(names)  # rejects a preset mixed with tools
     except ValueError as e:
         raise ToolSettingError(f"Invalid TOOL_ALLOWLIST {value!r}: {e}") from e
+    if has_mode and interactive is False and not _excludes_complete(spec):
+        names = _add_noninteractive_complete(names)
     return names
 
 
@@ -272,6 +350,9 @@ def setup_config_from_cli(
     # True when the workspace came from an explicit -w/--workspace flag, so a
     # resume honours it even when it equals the cwd (gptme/gptme#5182).
     workspace_explicit: bool = False,
+    # True when tool_allowlist came from the environment: it limits this run,
+    # but a resumed conversation keeps its saved tools.
+    tools_for_this_run: bool = False,
 ) -> Config:
     """
     Initialize and return a complete config from CLI arguments and workspace.
@@ -285,6 +366,18 @@ def setup_config_from_cli(
     if context_budget is not None:
         context_budget = parse_context_budget(context_budget, "--context-budget")
 
+    # Check if we're resuming an existing conversation. Plugin factories need
+    # its environment before they compute tool availability during discovery.
+    existing_chat_config = None
+    if logdir.exists() and (logdir / "config.toml").exists():
+        existing_chat_config = ChatConfig.from_logdir(logdir)
+        # A workspace equal to the cwd is only the default, and the resume keeps
+        # the saved one (see ChatConfig.load_or_create). Load its gptme.toml.
+        if not workspace_explicit:
+            with suppress(FileNotFoundError):
+                if workspace == Path.cwd():
+                    workspace = existing_chat_config.workspace
+
     # Load base config from workspace
     set_config_from_workspace(workspace)
     config = get_config()
@@ -294,13 +387,9 @@ def setup_config_from_cli(
 
     approve_project_config(interactive, workspace=workspace)
 
-    # Check if we're resuming an existing conversation. Plugin factories need
-    # its environment before they compute tool availability during discovery.
-    existing_chat_config = None
-    if logdir.exists() and (logdir / "config.toml").exists():
-        existing_chat_config = ChatConfig.from_logdir(logdir)
-    if discover_plugins:
-        config.chat = existing_chat_config
+    if discover_plugins and existing_chat_config:
+        # With an explicit -w, the saved workspace is not the one in use.
+        config.chat = replace(existing_chat_config, workspace=workspace.absolute())
 
     # The plain CLI initializes tools before init(), and validates additive
     # allowlists below. Discover plugins after trust approval but before either
@@ -355,60 +444,11 @@ def setup_config_from_cli(
     )
     if allowlist_spec is not None:
         implicit_watch = False
-        # Check for additive syntax (starts with '+')
-        if allowlist_spec.startswith("+"):
-            # Strip the '+' prefix and parse the additional tools
-            tool_list_str = allowlist_spec[1:]
-            additional_tools = [
-                tool.strip() for tool in tool_list_str.split(",") if tool.strip()
-            ]
-            # Get default tools and add the additional ones
+        if allowlist_spec.startswith(("+", "-")):
             default_tools = [tool.name for tool in get_toolchain(None)]
-            resolved_tool_allowlist = default_tools.copy()
-            for tool in additional_tools:
-                if tool not in resolved_tool_allowlist:
-                    resolved_tool_allowlist.append(tool)
-            if interactive:
-                extra = interactive_default_tools(resolved_tool_allowlist)
-                implicit_watch = "watch" in extra
-                resolved_tool_allowlist += extra
-        elif allowlist_spec.startswith("-"):
-            # Exclusion syntax: start with defaults, remove specified tools
-            tool_list_str = allowlist_spec[1:]
-            excluded_tools = [
-                tool.strip() for tool in tool_list_str.split(",") if tool.strip()
-            ]
-            _reject_excluded_presets(excluded_tools)
-            default_tools = [tool.name for tool in get_toolchain(None)]
-            interactive_tools = (
-                interactive_default_tools(default_tools) if interactive else []
+            resolved_tool_allowlist, implicit_watch = _resolve_relative_allowlist(
+                allowlist_spec, default_tools, interactive=interactive
             )
-            non_default = [
-                t
-                for t in excluded_tools
-                if t not in default_tools + interactive_tools and t not in TOOL_PRESETS
-            ]
-            # Unknown exclusions warn like --tools does. Validating them here
-            # would force a plugin-discovery pass during config setup, which
-            # the TUI relies on not happening, and would turn a typo into a
-            # hard startup failure rather than the CLI flag's warning.
-            if non_default:
-                logger.warning(
-                    "Tool(s) %s are not in the default toolset and cannot be excluded",
-                    ", ".join(non_default),
-                )
-            resolved_tool_allowlist = [
-                tool for tool in default_tools if tool not in excluded_tools
-            ]
-            if interactive:
-                # Recomputed after exclusion so that '-shell' drops watch too.
-                extra = [
-                    tool
-                    for tool in interactive_default_tools(resolved_tool_allowlist)
-                    if tool not in excluded_tools
-                ]
-                implicit_watch = "watch" in extra
-                resolved_tool_allowlist += extra
         elif allowlist_spec == "":
             # Explicitly empty: disable all tools (--tools none)
             resolved_tool_allowlist = []
@@ -556,9 +596,14 @@ def setup_config_from_cli(
     )
 
     if prune_tool_output is not None:
+        prune_value = "1" if prune_tool_output else "0"
         config.chat.env = {
             **config.chat.env,
-            "PRUNE_TOOL_OUTPUT": "1" if prune_tool_output else "0",
+            "PRUNE_TOOL_OUTPUT": prune_value,
+        }
+        config.env_overrides = {
+            **config.env_overrides,
+            "PRUNE_TOOL_OUTPUT": prune_value,
         }
 
     # Set tools if not already set or if a CLI override was provided
@@ -587,6 +632,12 @@ def setup_config_from_cli(
             interactive=saved_run_modes[1],
             no_confirm=saved_run_modes[2],
         )
+    if existing_chat_config is not None and tools_for_this_run:
+        persist_chat = replace(
+            persist_chat,
+            tools=existing_chat_config.tools,
+            implicit_watch=existing_chat_config.implicit_watch,
+        )
     try:
         persist_chat.save()
     except OSError as e:
@@ -604,10 +655,10 @@ def setup_config_from_cli(
     # without turning that default into an operator boundary (which would
     # incorrectly disable ACP delegation). Only an explicit boundary is extended.
     if not interactive and not tool_preset_selected and config.chat.tools is not None:
+        # Copy rather than mutate saved lists; preserve hint/glob filters.
         tools = list(config.chat.tools)
-        if "complete" not in tools:
-            # Copy rather than mutate saved lists; preserve hint/glob filters.
-            tools.append("complete")
+        if not _excludes_complete(allowlist_spec):
+            tools = _add_noninteractive_complete(tools)
         # Only remove a default we actually recorded adding. Saved lists with
         # no provenance predate this feature and remain explicit boundaries.
         if config.chat.implicit_watch:

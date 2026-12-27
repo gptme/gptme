@@ -350,9 +350,9 @@ def test_tool_allowlist_setting_relative_values(client, monkeypatch):
     with client.application.app_context():
         defaults = set(_default_conversation_tools())
         assert "shell" in defaults
-        assert "read" not in defaults
+        assert "form" not in defaults
         for setting, expected in [
-            ("+read", defaults | {"read"}),
+            ("+form", defaults | {"form"}),
             ("-shell", defaults - {"shell"}),
             (
                 "-shell,-save",
@@ -370,12 +370,15 @@ def test_invalid_tool_allowlist_setting_creates_nothing(client, monkeypatch, set
     tools than the defaults, so no conversation starts with those."""
     client.application.config["SERVER_TOOL_ALLOWLIST"] = None
     monkeypatch.setenv("TOOL_ALLOWLIST", setting)
-    url = f"/api/v2/conversations/invalid-allowlist-{uuid.uuid4().hex[:10]}"
+    conversation_id = f"invalid-allowlist-{uuid.uuid4().hex[:10]}"
+    url = f"/api/v2/conversations/{conversation_id}"
 
     response = client.put(url, json={"messages": []})
 
     assert response.status_code == 400
     assert f"Invalid TOOL_ALLOWLIST '{setting}'" in response.get_json()["error"]
+    # Rejected before the lock: a fresh id per attempt must not leak an entry.
+    assert conversation_id not in SessionManager._conversation_locks
     assert client.get(url).status_code == 404
 
     monkeypatch.delenv("TOOL_ALLOWLIST")

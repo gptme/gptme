@@ -43,8 +43,9 @@ def test_get_prompt_short():
     # Ceiling bumped to 4550 for the todo tool's command parameter,
     # then to 4600 for the memory tool's type and remember/skip guidance,
     # and to 5100 for feedback's report instructions and optional dev tools,
-    # then to 5250 for #6520 (do not invent Ran command / command output)
-    assert 400 < len_tokens(combined_content, "gpt-4") < 5250 + user_config_size
+    # then to 5250 for #6520 (do not invent Ran command / command output),
+    # then to 5400 for #6720 (enable read tool by default)
+    assert 400 < len_tokens(combined_content, "gpt-4") < 5400 + user_config_size
 
 
 def test_get_prompt_custom():

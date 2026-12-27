@@ -3485,6 +3485,7 @@ class TestRedactSecretsThreadExecution:
             context_include=None,
             workspace=tmp_path,
             redact_secrets=True,
+            parent_allow_hosts=None,
         )
 
         assert redact_called_with, "redact_secrets_from_messages was not called"
@@ -3663,6 +3664,7 @@ class TestContextWindow:
             workspace=tmp_path,
             redact_secrets=False,
             context_window=0,
+            parent_allow_hosts=None,
         )
 
         # Should NOT include the workspace secret file
@@ -3719,6 +3721,7 @@ class TestContextWindow:
             workspace=tmp_path,
             redact_secrets=False,
             context_window=None,
+            parent_allow_hosts=None,
         )
 
         contents = [m.content for m in chat_initial_msgs]
@@ -3795,6 +3798,7 @@ class TestContextWindow:
             workspace=tmp_path,
             redact_secrets=False,
             context_window=3,
+            parent_allow_hosts=None,
         )
 
         # The combined core message is always present
@@ -7011,6 +7015,7 @@ class TestThreadToolIsolation:
                         context_include=None,
                         workspace=tmp_path,
                         redact_secrets=False,
+                        parent_allow_hosts=None,
                     )
                 except Exception as e:
                     thread_exc.append(e)
@@ -8460,11 +8465,10 @@ class TestProfileToolResolution:
         init_tools(allowlist=None)
 
     def test_profile_loads_disabled_by_default_tool(self):
-        """`read` is disabled by default; explorer's allowlist must still load it.
+        """Profile allowlists can load opt-in tools (now restart, formerly read).
 
         Regression: the subagent executor filtered the already-loaded tools and
-        never loaded disabled-by-default tools named by the profile, so the
-        built-in explorer/verifier/researcher profiles silently lost file reads.
+        never loaded disabled-by-default tools named by the profile.
         """
         from gptme.tools import get_tools
         from gptme.tools.subagent.execution import (
@@ -8473,13 +8477,13 @@ class TestProfileToolResolution:
         )
 
         self._setup_base_tools()
-        assert "read" not in {t.name for t in get_tools()}, (
-            "read is expected to be disabled by default"
+        assert "restart" not in {t.name for t in get_tools()}, (
+            "restart is expected to be disabled by default"
         )
 
         _ensure_subagent_signal_tools_loaded()
-        names = {t.name for t in _resolve_profile_tools(["read", "chats"], "explorer")}
-        assert "read" in names
+        names = {t.name for t in _resolve_profile_tools(["restart", "chats"], "x")}
+        assert "restart" in names
         assert "chats" in names
         # Signal tools are always retained so the subagent can end/ask cleanly.
         assert {"complete", "clarify"} <= names
@@ -8619,6 +8623,7 @@ class TestProfileToolResolution:
                     context_include=None,
                     workspace=tmp_path,
                     profile_name="explorer",
+                    parent_allow_hosts=None,
                 )
             seen["session_read_only"] = is_read_only_session()
 
@@ -8737,7 +8742,7 @@ class TestProfileToolResolution:
 
         Regression (Greptile P1): only exact tool names were loaded, so a
         read-only profile expressed as ``hint:read-only`` or a name glob lost
-        ``read`` because it was never loaded before filtering.
+        opt-in tools because they were never loaded before filtering.
         """
         from gptme.tools import clear_tools, get_tools
         from gptme.tools.subagent.execution import (
@@ -8745,16 +8750,18 @@ class TestProfileToolResolution:
             _resolve_profile_tools,
         )
 
-        for pattern in ("hint:read-only", "r*"):
+        for pattern in ("hint:file-ops", "hashline_*"):
             clear_tools()
             self._setup_base_tools()
-            assert "read" not in {t.name for t in get_tools()}
+            assert "hashline_edit" not in {t.name for t in get_tools()}
             _ensure_subagent_signal_tools_loaded()
             names = {
                 t.name
                 for t in _resolve_profile_tools([pattern, "complete", "clarify"], "x")
             }
-            assert "read" in names, f"pattern {pattern!r} did not load read"
+            assert "hashline_edit" in names, (
+                f"pattern {pattern!r} did not load hashline_edit"
+            )
 
     def test_session_allowlist_not_overridden_by_profile(self):
         """The operator's session allowlist stays authoritative over a profile.
@@ -8763,12 +8770,13 @@ class TestProfileToolResolution:
         tool the operator excluded — an explorer profile naming ``read`` must
         not regain file reads under a TOOL_ALLOWLIST=shell session.
         """
-        from gptme.tools import get_tools, init_tools
+        from gptme.tools import clear_tools, get_tools, init_tools
         from gptme.tools.subagent.execution import (
             _ensure_subagent_signal_tools_loaded,
             _resolve_profile_tools,
         )
 
+        clear_tools()
         init_tools(allowlist=["shell"])
         _ensure_subagent_signal_tools_loaded()
         names = {
@@ -8786,12 +8794,13 @@ class TestProfileToolResolution:
         """A real tool the session allowlist excluded is not reported unknown (#6481)."""
         import logging
 
-        from gptme.tools import init_tools
+        from gptme.tools import clear_tools, init_tools
         from gptme.tools.subagent.execution import (
             _ensure_subagent_signal_tools_loaded,
             _resolve_profile_tools,
         )
 
+        clear_tools()
         init_tools(allowlist=["shell"])
         _ensure_subagent_signal_tools_loaded()
         with caplog.at_level(logging.WARNING):
@@ -8827,9 +8836,9 @@ class TestProfileToolResolution:
 
         monkeypatch.setattr(execution, "load_tool", _fail)
         with caplog.at_level(logging.WARNING):
-            _resolve_profile_tools(["read", "shell"], "x")
+            _resolve_profile_tools(["restart", "shell"], "x")
         assert "excluded by the session tool allowlist" not in caplog.text
-        assert "unknown tools: read" in caplog.text
+        assert "unknown tools: restart" in caplog.text
 
     def test_file_backed_tool_survives_profile_resolution(self, tmp_path):
         """A tool loaded from an operator-allowed .py file survives resolution.
@@ -9195,6 +9204,7 @@ class TestForkContextMode:
             workspace=tmp_path,
             redact_secrets=False,
             fork_messages=fork_msgs,
+            parent_allow_hosts=None,
         )
 
         contents = [m.content for m in chat_initial_msgs]
@@ -9253,6 +9263,7 @@ class TestForkContextMode:
             workspace=tmp_path,
             redact_secrets=False,
             fork_messages=None,
+            parent_allow_hosts=None,
         )
 
         contents = [m.content for m in chat_initial_msgs]
@@ -9317,6 +9328,7 @@ class TestReasoningEffort:
                 "workspace": tmp_path,
                 "redact_secrets": False,
                 "reasoning_effort": "low",
+                "parent_allow_hosts": None,
             },
         )
         thread.start()
@@ -9392,6 +9404,7 @@ class TestReasoningEffort:
             workspace=tmp_path,
             redact_secrets=False,
             reasoning_effort=None,
+            parent_allow_hosts=None,
         )
 
         assert seen_effort == [None]
@@ -9421,6 +9434,7 @@ class TestReasoningEffort:
                 model=None,
                 workspace=tmp_path,
                 reasoning_effort="high",
+                parent_allow_hosts=None,
             )
 
         assert captured_env.get("GPTME_THINKING_EFFORT") == "high"
@@ -9456,6 +9470,7 @@ class TestReasoningEffort:
                 model=None,
                 workspace=tmp_path,
                 context_window=0,
+                parent_allow_hosts=None,
             )
 
         cmd = captured_subprocess_cmd["cmd"]
@@ -9484,6 +9499,7 @@ class TestReasoningEffort:
                 context_mode="selective",
                 context_include=["files"],
                 context_window=0,
+                parent_allow_hosts=None,
             )
 
         cmd = captured_subprocess_cmd["cmd"]
@@ -9510,6 +9526,7 @@ class TestReasoningEffort:
                 model=None,
                 workspace=tmp_path,
                 context_window=3,
+                parent_allow_hosts=None,
             )
 
         cmd = captured_subprocess_cmd["cmd"]
@@ -9529,6 +9546,7 @@ class TestReasoningEffort:
                 logdir=logdir,
                 model=None,
                 workspace=tmp_path,
+                parent_allow_hosts=None,
             )
 
         assert "--no-workspace" not in captured_subprocess_cmd["cmd"]

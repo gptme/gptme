@@ -614,7 +614,9 @@ export const ConversationList: FC<Props> = ({
             <div className="flex items-center justify-between px-1 pt-1">
               {realConversations.length > 0 ? (
                 <button
-                  aria-label={showStarredOnly ? 'Show all conversations' : 'Show starred only'}
+                  aria-label={
+                    showStarredOnly ? 'Starred: show all conversations' : 'All: show starred only'
+                  }
                   aria-pressed={showStarredOnly}
                   className={`flex items-center gap-1 rounded px-2 py-0.5 text-xs transition-colors ${
                     showStarredOnly
@@ -751,7 +753,9 @@ export const ConversationList: FC<Props> = ({
                       <Badge variant="secondary" className="h-4 flex-shrink-0 px-1.5 text-[10px]">
                         {ext.label}
                       </Badge>
-                      <span className="min-w-0 flex-1 truncate text-xs">{conv.name}</span>
+                      <span dir="auto" className="min-w-0 flex-1 truncate text-xs">
+                        {conv.name}
+                      </span>
                       {conv.modified > 0 && (
                         <span className="flex-shrink-0 text-[10px] text-muted-foreground">
                           {getRelativeTimeString(new Date(conv.modified * 1000))}
@@ -922,7 +926,9 @@ export const ConversationList: FC<Props> = ({
                       <Badge variant="secondary" className="h-4 flex-shrink-0 px-1.5 text-[10px]">
                         {ext.label}
                       </Badge>
-                      <span className="min-w-0 flex-1 truncate text-xs">{conv.name}</span>
+                      <span dir="auto" className="min-w-0 flex-1 truncate text-xs">
+                        {conv.name}
+                      </span>
                       {conv.modified > 0 && (
                         <span className="flex-shrink-0 text-[10px] text-muted-foreground">
                           {getRelativeTimeString(new Date(conv.modified * 1000))}

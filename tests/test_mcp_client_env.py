@@ -15,7 +15,9 @@ from gptme.mcp.client import MCPClient
 def make_client(server: MCPServerConfig) -> Any:
     """Exercise connect without opening a transport or private event loop."""
     client: Any = MCPClient.__new__(MCPClient)
-    client.config = SimpleNamespace(mcp=SimpleNamespace(enabled=True, servers=[server]))
+    client.config = SimpleNamespace(
+        mcp=SimpleNamespace(enabled=True, servers=[server]), chat=None, project=None
+    )
     client._setup_stdio_connection = Mock()
     client._setup_http_connection = Mock()
     client._run_async = Mock(return_value=(SimpleNamespace(tools=[]), object()))

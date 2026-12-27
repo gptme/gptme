@@ -10,7 +10,7 @@ For the full agent workspace template with examples and best practices, see:
 https://github.com/gptme/gptme-agent-template
 
 Usage:
-    gptme service init --name myagent --model gpt-4o-mini --work-dir ~/gptme-agent
+    gptme service init --name myagent --model openai/gpt-6-luna --work-dir ~/gptme-agent
     gptme service init --name myagent --timer-schedule hourly --platform linux
     gptme service init --name myagent --output-dir ~/.config/systemd/user --platform linux
     gptme service init --name myagent --output-dir ~/Library/LaunchAgents --platform macos
@@ -132,6 +132,7 @@ SCHEDULES: dict[str, str] = {
     "daily": "*-*-* 00:00:00",
     "weekly": "Mon *-*-* 00:00:00",
 }
+_SCHEDULE_BY_CALENDAR: dict[str, str] = {v: k for k, v in SCHEDULES.items()}
 
 LAUNCHD_PLIST_TEMPLATE = """\
 <?xml version="1.0" encoding="UTF-8"?>
@@ -478,6 +479,49 @@ def _read_model_from_unit_file(unit_path: Path) -> str | None:
     return last or None
 
 
+def _read_work_dir_from_unit_file(unit_path: Path) -> str | None:
+    """Read WorkingDirectory from an existing systemd service unit file.
+
+    systemd uses the last assignment when a directive appears more than once,
+    and doubles literal '%' as '%%'.
+    """
+    last: str | None = None
+    try:
+        for raw in unit_path.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line.startswith("WorkingDirectory"):
+                continue
+            key, sep, value = line.partition("=")
+            if not sep or key.strip() != "WorkingDirectory":
+                continue
+            val = value.strip()
+            last = val.replace("%%", "%") if val else None
+    except OSError:
+        pass
+    return last
+
+
+def _read_on_calendar_from_timer_file(timer_path: Path) -> list[str]:
+    """Read the OnCalendar schedules from an existing systemd timer unit file.
+
+    systemd runs at every OnCalendar= in the file; an empty one clears the
+    ones above it.
+    """
+    schedules: list[str] = []
+    try:
+        for raw in timer_path.read_text(encoding="utf-8").splitlines():
+            key, sep, value = raw.partition("=")
+            if not sep or key.strip() != "OnCalendar":
+                continue
+            if val := value.strip():
+                schedules.append(val)
+            else:
+                schedules.clear()
+    except OSError:
+        pass
+    return schedules
+
+
 def _detect_platform() -> str:
     """Detect the current platform: 'macos' or 'linux'.
 
@@ -558,7 +602,7 @@ def cli() -> None:
     type=str,
     default=None,
     help=(
-        "Default model for the agent (default: gpt-4o-mini, or preserved from "
+        "Default model for the agent (default: openai/gpt-6-luna, or preserved from "
         "an existing systemd unit with --force on Linux). On macOS, pass "
         "--model when regenerating to retain your configured model."
     ),
@@ -633,7 +677,7 @@ def init(
 
         \b
         # Linux (systemd)
-        gptme service init --name myagent --model gpt-4o-mini --work-dir ~/gptme-agent
+        gptme service init --name myagent --model openai/gpt-6-luna --work-dir ~/gptme-agent
         gptme service init --name myagent --enable-health-check
         systemctl --user daemon-reload
         systemctl --user enable --now myagent.timer
@@ -655,7 +699,7 @@ def init(
 
     # Resolve model: when not explicitly passed, preserve an existing unit's
     # model so that `service init --force` doesn't silently downgrade it.
-    _DEFAULT_MODEL = "gpt-4o-mini"
+    _DEFAULT_MODEL = "openai/gpt-6-luna"
     if model is None:
         preserved: str | None = None
         if force:
@@ -670,6 +714,14 @@ def init(
                     preserved = _read_model_from_unit_file(_c)
                     if preserved:
                         break
+        if preserved == "gpt-4o-mini":
+            # Our own former default, shut down 2027-01-14.
+            click.echo(
+                f"  Replaced model {preserved!r}, which OpenAI switches off on "
+                f"2027-01-14, with {_DEFAULT_MODEL!r} (pass --model to override)",
+                err=True,
+            )
+            preserved = None
         if preserved:
             model = preserved
             click.echo(
@@ -706,6 +758,57 @@ def init(
             output_dir = "~/Library/LaunchAgents"
         else:
             output_dir = "~/.config/systemd/user"
+
+    # Preserve existing work_dir and timer_schedule on Linux --force when not
+    # explicitly passed on the command line (matching --model preservation).
+    preserved_on_calendar: str | None = None
+    if force and platform_choice == "linux":
+        ctx = click.get_current_context(silent=True)
+        existing_dir = Path(output_dir).expanduser()
+        existing_service = existing_dir / f"{name}.service"
+        existing_timer = existing_dir / f"{name}.timer"
+
+        work_dir_is_default = (
+            ctx is not None
+            and ctx.get_parameter_source("work_dir")
+            == click.core.ParameterSource.DEFAULT
+        )
+        if work_dir_is_default and existing_service.exists():
+            preserved_work_dir = _read_work_dir_from_unit_file(existing_service)
+            if preserved_work_dir:
+                work_dir = preserved_work_dir
+                click.echo(
+                    f"  Preserved existing work directory {work_dir!r} "
+                    "(pass --work-dir to override)",
+                    err=True,
+                )
+
+        schedule_is_default = (
+            ctx is not None
+            and ctx.get_parameter_source("timer_schedule")
+            == click.core.ParameterSource.DEFAULT
+        )
+        if schedule_is_default:
+            if existing_timer.exists():
+                existing_cals = _read_on_calendar_from_timer_file(existing_timer)
+                if existing_cals:
+                    shown = ", ".join(existing_cals)
+                    if named_schedule := _SCHEDULE_BY_CALENDAR.get(shown):
+                        timer_schedule = shown = named_schedule
+                    else:
+                        preserved_on_calendar = "\nOnCalendar=".join(existing_cals)
+                    click.echo(
+                        f"  Preserved existing timer schedule {shown!r} "
+                        "(pass --timer-schedule to override)",
+                        err=True,
+                    )
+            elif existing_service.exists():
+                timer_schedule = "on-demand"
+                click.echo(
+                    "  Preserved existing timer schedule 'on-demand' "
+                    "(pass --timer-schedule to override)",
+                    err=True,
+                )
 
     # Validate model consistently across platforms BEFORE creating any directories.
     # systemd rejects newlines/quotes/backslashes; launchd must too (else the same
@@ -855,7 +958,9 @@ def init(
                     )
                     click.echo(f"    systemctl --user disable --now {name}.timer")
         else:
-            schedule = SCHEDULES.get(timer_schedule, SCHEDULES["daily"])
+            schedule = preserved_on_calendar or SCHEDULES.get(
+                timer_schedule, SCHEDULES["daily"]
+            )
             _write_file(
                 out_dir / f"{name}.timer",
                 SYSTEMD_TIMER_TEMPLATE.format(name=name, schedule=schedule),

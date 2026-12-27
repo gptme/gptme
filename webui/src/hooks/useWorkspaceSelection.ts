@@ -25,5 +25,9 @@ export function useWorkspaceSelection() {
     selections.set(scope, path);
     listeners.forEach((listener) => listener());
   };
-  return { workspace, setWorkspace, scope };
+  /** Replace `from` with the path the server uses for it, unless another choice was made since. */
+  const replaceWorkspace = (from: string, to: string) => {
+    if (selections.get(scope) === from) setWorkspace(to);
+  };
+  return { workspace, setWorkspace, replaceWorkspace, scope };
 }

@@ -21,7 +21,9 @@ import type {
 } from '@/types/api';
 import type { ConversationSummary, GenerationRetry, Message, ToolUse } from '@/types/conversation';
 import type { PendingElicitation } from '@/stores/conversations';
+import { hasAssistantReplyAfter } from '@/utils/assistantReply';
 import { getApiBaseUrl } from '@/utils/connectionConfig';
+import { CLOUD_SIGN_IN_ENDED, cloudSignInExpired } from '@/utils/cloudSession';
 import { isTauriAndroid } from '@/utils/tauri';
 import { getTargetAddressSpace, isLocalUrl, withLocalAddressSpace } from '@/utils/addressSpace';
 import {
@@ -136,7 +138,15 @@ function isEventDebugEnabled(): boolean {
   }
 }
 
+/** The id a message was sent with. Older servers don't save it. */
+const sendIdOf = (message: Message) => message._sendId ?? message.metadata?.client_id;
+
+/** The same message by its id, even if a window edited its text since. */
+const sameSend = (a: Message, b: Message) => !!sendIdOf(a) && sendIdOf(a) === sendIdOf(b);
+
 export function sameLogMessage(a: Message, b: Message): boolean {
+  const [aId, bId] = [sendIdOf(a), sendIdOf(b)];
+  if (aId && bId) return aId === bId;
   // A prompt sent from here keeps its own timestamp; the server saved it under another.
   const [at, bt] = [a._savedAt ?? a.timestamp, b._savedAt ?? b.timestamp];
   if (at === undefined || bt === undefined) return false;
@@ -150,21 +160,32 @@ export function sameLogMessage(a: Message, b: Message): boolean {
 function mergeAuthoritativeLogPrefix(conversationId: string, snapshot: Message[]): Message[] {
   const local = conversations$.get(conversationId)!.data.log.get();
   return [
-    ...snapshot.map((entry) => {
+    ...snapshot.map((entry, snapshotIndex) => {
       const previous = local.find((candidate) => sameLogMessage(candidate, entry));
       // Preserve the local identity spelling used by in-flight status updates.
       // The server may serialize the same instant with different precision/zone.
-      return previous
-        ? {
-            ...previous,
-            ...entry,
-            timestamp: previous.timestamp,
-            ...(previous._status ? { _status: previous._status } : {}),
-            ...('isComplete' in previous && previous.isComplete === false
-              ? { content: previous.content, isComplete: false }
-              : {}),
-          }
-        : entry;
+      if (!previous) return entry;
+      const stepAnswered =
+        previous._status === 'failed' &&
+        previous._retry?.stepUnconfirmed &&
+        hasAssistantReplyAfter(snapshot, snapshotIndex, previous._retry.continuation);
+      const retry =
+        stepAnswered && previous._retry
+          ? (({ stepUnconfirmed: _drop, ...rest }) => rest)(previous._retry)
+          : previous._retry;
+      return {
+        ...previous,
+        ...entry,
+        timestamp: previous.timestamp,
+        ...(stepAnswered
+          ? { _status: 'sent' as const, _error: '', _retry: retry }
+          : previous._status
+            ? { _status: previous._status }
+            : {}),
+        ...('isComplete' in previous && previous.isComplete === false
+          ? { content: previous.content, isComplete: false }
+          : {}),
+      };
     }),
     ...local.filter((entry) => !snapshot.some((saved) => sameLogMessage(entry, saved))),
   ];
@@ -214,8 +235,9 @@ export const SAVED_BUT_UNFINISHED = 'Message saved, but sending it did not finis
 /**
  * Settle prompts whose save could not be confirmed (the answer to the POST was
  * lost), now that the server has shown its log: `saved`, or `rejected`, which
- * offers Retry. The server stamps its own time on a prompt, so look for the same
- * text after the last row both sides know, past earlier prompts with that text.
+ * offers Retry. The server saves the id a prompt was sent with. A row without one
+ * (from an older server) has only the server's own time, so look for the same text
+ * after the last row both sides know, past earlier prompts with that text.
  */
 function settleUnconfirmedPrompts(
   local: Message[],
@@ -227,11 +249,31 @@ function settleUnconfirmedPrompts(
     a.content === b.content &&
     JSON.stringify(a.files ?? []) === JSON.stringify(b.files ?? []);
   return local.map((entry, index) => {
-    if (entry._status !== 'failed' || entry._retry?.persistence !== 'unknown') return entry;
+    if (entry._status !== 'failed') return entry;
+    if (entry._retry?.stepUnconfirmed) {
+      const at = snapshot.findIndex(
+        (saved) =>
+          sameLogMessage(entry, saved) ||
+          (entry._savedAt !== undefined &&
+            sameLogMessage({ ...entry, timestamp: entry._savedAt }, saved))
+      );
+      if (at < 0) return entry;
+      const answered = hasAssistantReplyAfter(snapshot, at, entry._retry.continuation);
+      if (!answered) return entry;
+      const { stepUnconfirmed: _drop, ...retry } = entry._retry;
+      return {
+        ...entry,
+        _retry: retry,
+        _status: 'sent',
+        _error: '',
+      };
+    }
+    if (entry._retry?.persistence !== 'unknown') return entry;
     // Still being sent when the snapshot was requested: it may predate the save.
     if (options.pendingAtStart?.includes(entry)) return entry;
     let at = snapshot.findIndex(
-      (saved) => sameLogMessage(entry, saved) && samePrompt(entry, saved)
+      (saved) =>
+        sameSend(entry, saved) || (sameLogMessage(entry, saved) && samePrompt(entry, saved))
     );
     if (at < 0) {
       let known = -1;
@@ -244,9 +286,16 @@ function settleUnconfirmedPrompts(
       if (known < 0 && !options.fromStart) return entry;
       const earlier = local
         .slice(before + 1, index)
-        .filter((row) => samePrompt(row, entry) && row._retry?.persistence !== 'rejected').length;
+        .filter(
+          (row) =>
+            samePrompt(row, entry) &&
+            row._retry?.persistence !== 'rejected' &&
+            !snapshot.some((saved) => sameSend(row, saved))
+        ).length;
+      // A row with an id was compared above: it is another window's message.
       const candidates = [...snapshot.keys()].filter(
-        (key) => key > known && samePrompt(snapshot[key], entry)
+        (key) =>
+          key > known && !snapshot[key].metadata?.client_id && samePrompt(snapshot[key], entry)
       );
       at = candidates[earlier] ?? -1;
     }
@@ -316,6 +365,7 @@ export function mergeReconnectSnapshot(
     // colliding peer prompt must not inherit its Retry state or swallow it.
     if (
       unsavedPrompt &&
+      !sameSend(entry, saved) &&
       (entry.content !== saved.content ||
         JSON.stringify(entry.files ?? []) !== JSON.stringify(saved.files ?? []))
     ) {
@@ -889,6 +939,11 @@ export interface ToolConfirmationRequest {
   count?: number;
 }
 
+/** Why no reply appears although the server is there: shown on the page and with a failed message. */
+export const EVENT_STREAM_HELD =
+  "The server answers, but its live updates don't get through, so replies can't appear here. " +
+  'A proxy in front of the server is probably holding them back: turn off response buffering there.';
+
 export type EventStreamConnectionState =
   | { status: 'connecting' }
   | { status: 'connected' }
@@ -897,6 +952,8 @@ export type EventStreamConnectionState =
       attempt: number;
       maxAttempts: number;
       retryInMs: number;
+      /** The cause, once it is known. */
+      message?: string;
     }
   | { status: 'disconnected'; message: string };
 
@@ -959,6 +1016,8 @@ export class ApiClient {
   /** Short-lived instance-scoped token used specifically for EventSource ?token= (gptme-cloud#1076). */
   public sseToken: string | null = null;
   public readonly isConnected$: Observable<boolean> = observable(false);
+  /** The gptme.ai sign-in ran out. Stays set: signing in again makes a new client. */
+  public readonly signInEnded$: Observable<boolean> = observable(false);
   public readonly lastConnectionResult$: Observable<ConnectionProbeResult | null> =
     observable<ConnectionProbeResult | null>(null);
   public readonly compatibilityWarning$: Observable<ApiCompatibilityWarning | null> =
@@ -994,6 +1053,9 @@ export class ApiClient {
   private eventCallbacks = new Map<string, Parameters<ApiClient['subscribeToEvents']>[1]>();
   // Slow background retries for streams whose fast reconnect budget ran out.
   private deadStreamRetries = new Map<string, { attempt: number; timer?: number }>();
+  // Streams that got no greeting in time, `times` in a row, although nothing refused
+  // them. `held`: a normal request was answered meanwhile (see checkHeldStream).
+  private ungreetedStreams = new Map<string, { times: number; held: boolean }>();
   private wakeListenersInstalled = false;
   private wakeHandler: (() => void) | null = null;
   private isCleaningUp = false;
@@ -1185,6 +1247,9 @@ export class ApiClient {
     conversationId: string,
     { timeoutMs = 15_000, signal }: { timeoutMs?: number; signal?: AbortSignal } = {}
   ): Promise<string> {
+    // Before the cached id: a chat that was connected keeps its session id, and a
+    // request with it would go out with the token that was refused.
+    if (this.signInEnded$.get()) throw new ApiClientError(CLOUD_SIGN_IN_ENDED, 401);
     const existing = this.sessions$.get(conversationId).get();
     if (existing) return existing;
 
@@ -1202,14 +1267,45 @@ export class ApiClient {
     while (Date.now() < deadline) {
       if (signal?.aborted)
         throw new DOMException('Aborted while waiting for session', 'AbortError');
+      if (this.signInEnded$.get()) throw new ApiClientError(CLOUD_SIGN_IN_ENDED, 401);
       const sessionId = this.sessions$.get(conversationId).get();
       if (sessionId) return sessionId;
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
+    const held = this.heldStreamReason(conversationId);
+    if (held) throw new ApiClientError(held, 503);
     throw new ApiClientError(
       'Could not connect the event stream for this conversation — check your connection and retry',
       503
     );
+  }
+
+  private heldStreamReason(conversationId: string): string | undefined {
+    // Once can be a slow server; the next attempt waits longer.
+    const seen = this.ungreetedStreams.get(conversationId);
+    return seen?.held && seen.times > 1 ? EVENT_STREAM_HELD : undefined;
+  }
+
+  /**
+   * The stream was not refused, but its greeting never came. If a normal request is
+   * answered at the same time, something between us and the server holds the stream
+   * back. A server that is down or busy doesn't answer that request either.
+   */
+  private async checkHeldStream(conversationId: string, onHeld: () => void): Promise<void> {
+    const previous = this.ungreetedStreams.get(conversationId);
+    const seen = { times: (previous?.times ?? 0) + 1, held: previous?.held ?? false };
+    this.ungreetedStreams.set(conversationId, seen);
+    let answered = false;
+    try {
+      const response = await this.fetchWithTimeout(`${this.baseUrl}/api/v2`, {}, 3000, 0);
+      answered = response.ok;
+    } catch {
+      // No answer to this either: the connection itself is the problem.
+    }
+    // Greeted, refused, closed or superseded while we asked: this answer is stale.
+    if (this.ungreetedStreams.get(conversationId) !== seen) return;
+    seen.held = answered;
+    onHeld();
   }
 
   /** Drop a session id the server no longer knows (restart/eviction) and get a fresh one. */
@@ -1401,6 +1497,10 @@ export class ApiClient {
     );
 
     if (!response.ok) {
+      if ([401, 403].includes(response.status) && cloudSignInExpired(this)) {
+        this.signInEnded$.set(true);
+        throw new ApiClientError(CLOUD_SIGN_IN_ENDED, 401); // not the gateway's "invalid or expired token"
+      }
       // Try to extract error message from response body (may be non-JSON, e.g. proxy HTML)
       const errorData = await parseErrorJson(response);
       if (isApiErrorResponse(errorData)) {
@@ -1629,9 +1729,17 @@ export class ApiClient {
       ) {
         // Chrome is not blocking, so either nothing answers or it is CORS.
         if (await isAnswering(url)) {
+          // A no-cors answer is opaque: a proxy's 502 for a stopped server, a
+          // network login page or another program on the port look the same
+          // as gptme-server without --cors-origin, so name them all.
+          const origin = window.location.origin;
           reason = 'cors';
           blocker = 'cross_origin';
-          message = `The server does not allow requests from ${window.location.origin}. Restart it with --cors-origin='${window.location.origin}'.`;
+          message =
+            `Something answers at ${this.baseUrl}, but it does not allow requests from ${origin}. ` +
+            `If that is gptme-server, restart it with --cors-origin='${origin}'. ` +
+            'If it is a proxy, a network login page or another program, check that gptme-server ' +
+            'is running and reachable there.';
         } else {
           reason = 'network';
           message = url.startsWith('https:')
@@ -1699,6 +1807,7 @@ export class ApiClient {
       onInterrupted: (message?: Message) => void;
       onError: (error: string) => void;
       onConfigChanged?: (config: ChatConfig, changedFields: string[]) => void;
+      onConversationDeleted?: () => void;
       onConnected?: () => void;
       onConnectionState?: (state: EventStreamConnectionState) => void;
       onToolState?: (state: {
@@ -1785,10 +1894,22 @@ export class ApiClient {
     // says why and offers Retry, which subscribes again.
     if (failedCreations.get(conversationId)?.refused) return;
 
+    // A fresh subscription supersedes pending diagnostics; internal retries
+    // still share the probe started by their greeting timeout.
+    if (reconnectAttempt === 0) {
+      const seen = this.ungreetedStreams.get(conversationId);
+      if (seen) this.ungreetedStreams.set(conversationId, { ...seen });
+    }
     // Close any existing event stream for this conversation (keeping its
     // callbacks: this is a (re)subscription, not the app giving up on it).
     this.teardownEventStream(conversationId);
     this.eventCallbacks.set(conversationId, callbacks);
+    // Every retry, slow or on wake, comes through here: none can succeed any more.
+    if (this.signInEnded$.get()) {
+      callbacks.onConnectionState?.({ status: 'disconnected', message: CLOUD_SIGN_IN_ENDED });
+      return;
+    }
+    const held = this.heldStreamReason(conversationId);
     callbacks.onConnectionState?.(
       reconnectAttempt > 0
         ? {
@@ -1796,6 +1917,7 @@ export class ApiClient {
             attempt: reconnectAttempt,
             maxAttempts: maxReconnects,
             retryInMs: 0,
+            ...(held && { message: held }),
           }
         : { status: 'connecting' }
     );
@@ -1825,13 +1947,26 @@ export class ApiClient {
           `[ApiClient] Timed out waiting for session ID for ${conversationId}, reconnecting`
         );
         const nextAttempt = reconnectAttempt + 1;
+        const report = () => {
+          const held = this.heldStreamReason(conversationId);
+          callbacks.onConnectionState?.(
+            nextAttempt <= maxReconnects
+              ? {
+                  status: 'reconnecting',
+                  attempt: nextAttempt,
+                  maxAttempts: maxReconnects,
+                  retryInMs: 0,
+                  ...(held && { message: held }),
+                }
+              : {
+                  status: 'disconnected',
+                  message: held ?? 'Timed out waiting for event stream session',
+                }
+          );
+        };
+        void this.checkHeldStream(conversationId, report);
         if (nextAttempt <= maxReconnects) {
-          callbacks.onConnectionState?.({
-            status: 'reconnecting',
-            attempt: nextAttempt,
-            maxAttempts: maxReconnects,
-            retryInMs: 0,
-          });
+          report();
           // A session-ID timeout is NOT an auth failure: an auth rejection fires
           // onerror (which clears this timeout), so reaching here means the stream
           // either connected (auth already succeeded) or is still connecting with no
@@ -1843,10 +1978,7 @@ export class ApiClient {
         } else {
           this.teardownEventStream(conversationId);
           this.scheduleDeadStreamRetry(conversationId);
-          callbacks.onConnectionState?.({
-            status: 'disconnected',
-            message: 'Timed out waiting for event stream session',
-          });
+          report();
           callbacks.onError?.('Timed out waiting for event stream session');
         }
       },
@@ -2072,6 +2204,7 @@ export class ApiClient {
             this.sessions$.set(conversationId, data.session_id);
             // Clear the session ID timeout
             window.clearTimeout(sessionIdTimeout);
+            this.ungreetedStreams.delete(conversationId);
             this.eventStreamTimers.set(conversationId, {
               ...this.eventStreamTimers.get(conversationId),
               sessionIdTimeout: undefined,
@@ -2132,6 +2265,12 @@ export class ApiClient {
             }
             break;
 
+          case 'conversation_deleted':
+            // Nothing is left to reconnect to.
+            this.closeEventStream(conversationId);
+            if (!this.deletedHere.has(conversationId)) callbacks.onConversationDeleted?.();
+            break;
+
           case 'watch_event': {
             console.log(`[ApiClient] Watch event:`, data);
             const watch = data as {
@@ -2167,6 +2306,7 @@ export class ApiClient {
 
       // Clear the session ID timeout
       window.clearTimeout(sessionIdTimeout);
+      this.ungreetedStreams.delete(conversationId);
       this.eventStreamTimers.set(conversationId, {
         ...this.eventStreamTimers.get(conversationId),
         sessionIdTimeout: undefined,
@@ -2179,6 +2319,12 @@ export class ApiClient {
       }
       eventSource.close();
       this.eventSources.delete(conversationId);
+
+      // The error carries no status. Ask with a normal request, whose refusal
+      // sets signInEnded$ (fetchJson) and so ends the retries scheduled below.
+      if (cloudSignInExpired(this)) {
+        this.fetchJson(`${this.baseUrl}/api/v2/user`).catch(() => {});
+      }
 
       // Decide whether to skip the sseToken on the next retry.
       // Never clear this.sseToken: the ApiClient is pooled and clearing it would
@@ -2259,9 +2405,15 @@ export class ApiClient {
     if (!this.eventCallbacks.has(conversationId)) return;
     window.clearTimeout(this.deadStreamRetries.get(conversationId)?.timer);
     this.teardownEventStream(conversationId);
+    // Preserve the diagnosis for wake, but invalidate a pending probe's callback.
+    const seen = this.ungreetedStreams.get(conversationId);
+    if (seen) this.ungreetedStreams.set(conversationId, { ...seen });
     this.deadStreamRetries.set(conversationId, { attempt: 1 });
     this.installWakeListeners();
   }
+
+  // Conversations this page deleted itself; their own echo needs no notice.
+  private deletedHere = new Set<string>();
 
   /** The app no longer wants events for this conversation. */
   closeEventStream(conversationId: string): void {
@@ -2280,6 +2432,7 @@ export class ApiClient {
     const dead = this.deadStreamRetries.get(conversationId);
     if (dead?.timer !== undefined) window.clearTimeout(dead.timer);
     this.deadStreamRetries.delete(conversationId);
+    this.ungreetedStreams.delete(conversationId);
     this.teardownEventStream(conversationId);
   }
 
@@ -2313,11 +2466,15 @@ export class ApiClient {
     return info;
   }
 
+  /** Server --default-workspace from the last getServerInfo(), if any. */
+  private serverDefaultWorkspace: string | undefined;
+
   async getServerInfo(): Promise<ServerInfo> {
     if (!this.isConnected) {
       throw new ApiClientError('Not connected to API');
     }
     const data = await this.fetchJson<ServerInfo>(`${this.baseUrl}/api/v2`);
+    this.serverDefaultWorkspace = data.default_workspace?.path;
     return data;
   }
 
@@ -2500,9 +2657,15 @@ export class ApiClient {
       throw new ApiClientError('Not connected to API');
     }
     try {
+      // '.' is the selector's unset choice: send no workspace so the server
+      // applies its default (--default-workspace, else @log), as text sends do.
+      const chat = config?.chat && {
+        ...config.chat,
+        workspace: requestWorkspace(config.chat.workspace),
+      };
       const request: CreateConversationRequest = {
         messages,
-        ...(config && { config }),
+        ...(config && { config: { ...config, ...(chat && { chat }) } }),
       };
       const response = await this.fetchJson<{
         status: string;
@@ -2674,6 +2837,11 @@ export class ApiClient {
     const lastAtStart = logAtStart[logAtStart.length - 1];
     const lengthAtStart = logAtStart.length;
     const pendingAtStart = logAtStart.filter((message) => message._status === 'pending');
+    // Only the rows before a prompt tell where the server has it. The last page alone may
+    // not reach back to them, and the prompt would then be kept behind that page for good.
+    const unconfirmed = logAtStart.some(
+      (message) => message._status !== 'sent' && message._retry?.persistence === 'unknown'
+    );
     const offsetAtStart = state.logOffset.peek();
     // The resync has its own cancellation, independent of `step()`: a stalled
     // history request would otherwise block every later reconnect (they wait
@@ -2689,7 +2857,7 @@ export class ApiClient {
     try {
       data = await this.getConversation(
         conversationId,
-        full ? undefined : { limit: RECONNECT_RESYNC_LIMIT },
+        full || unconfirmed ? undefined : { limit: RECONNECT_RESYNC_LIMIT },
         { detached: true, signal: abort.signal }
       );
     } catch (error) {
@@ -2819,7 +2987,8 @@ export class ApiClient {
         log: [message],
         logfile: conversationId,
         branches: {},
-        workspace: requestWorkspace(options?.workspace) ?? '@log',
+        // Unset workspace: the server applies its --default-workspace, else @log.
+        workspace: requestWorkspace(options?.workspace) ?? this.serverDefaultWorkspace ?? '@log',
       },
       {
         needsInitialStep: true,
@@ -3091,7 +3260,7 @@ export class ApiClient {
   }
 
   /** Add a user message to the running turn; 409 when there is none to steer. */
-  async steerConversation(logfile: string, content: string): Promise<void> {
+  async steerConversation(logfile: string, content: string, clientId?: string): Promise<void> {
     // Not fetchJson: an older server answers with HTML, and the status must
     // survive so the message can be queued instead.
     const url = `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}/steer`;
@@ -3105,7 +3274,7 @@ export class ApiClient {
             'Content-Type': 'application/json',
             ...(this.authHeader ? { Authorization: this.authHeader } : {}),
           },
-          body: JSON.stringify({ content }),
+          body: JSON.stringify({ content, client_id: clientId }),
           signal: controller.signal,
         })
       )
@@ -3548,13 +3717,20 @@ export class ApiClient {
       throw new ApiClientError('Not connected to API');
     }
 
-    await this.fetchJson<{ status: string }>(
-      `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}`,
-      {
-        method: 'DELETE',
-        signal: this.controller?.signal,
-      }
-    );
+    this.deletedHere.add(logfile);
+    try {
+      await this.fetchJson<{ status: string }>(
+        `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}`,
+        {
+          method: 'DELETE',
+          signal: this.controller?.signal,
+        }
+      );
+    } catch (error) {
+      // Refused: a later delete on another device is news again.
+      this.deletedHere.delete(logfile);
+      throw error;
+    }
   }
 
   async createAgent(agentData: CreateAgentRequest): Promise<CreateAgentResponse> {

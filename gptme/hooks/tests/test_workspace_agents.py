@@ -18,6 +18,7 @@ from gptme.hooks.workspace_agents import (
     _extract_flag,
     _format_agent_line,
     _format_duration,
+    _get_all_cmdlines,
     _get_all_pids,
     _get_process_cmdline,
     _get_process_cwd,
@@ -26,6 +27,7 @@ from gptme.hooks.workspace_agents import (
     _has_flag,
     _init_tracking,
     _parse_etime,
+    _parse_gptme,
     _split_windows_cmdline,
     assess_staleness,
     detect_runtime,
@@ -61,6 +63,139 @@ class TestDetectRuntime:
         """A helper such as an MCP server gptme started is not a parallel agent."""
         cmd = ["/x/venv/bin/python", f"/home/bob/.local/bin/gptme-{name}"]
         assert detect_runtime(cmd) is None
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            ["tail", "-f", "/home/bob/gptme"],
+            ["/usr/bin/vim", "/home/bob/src/claude"],
+            ["less", "/home/bob/.local/bin/claude"],
+            ["python3", "-I", "walk.py", "/home/bob/.local/bin/gptme"],
+            ["python3", "-c", "run('/home/bob/.local/bin/claude')"],
+            ["bash", "-lc", "/home/bob/.local/bin/claude -p hi"],
+        ],
+    )
+    def test_path_argument_is_not_an_agent(self, cmd: list[str]) -> None:
+        """Only the program that runs counts, not a file or folder it was given."""
+        assert detect_runtime(cmd) is None
+
+    @pytest.mark.parametrize(
+        ("cmd", "runtime"),
+        [
+            (["node", "--no-warnings", "/usr/bin/claude", "-p", "x"], "claude-code"),
+            (["node", "-r", "/x/hook.js", "/x/codex/bin/codex.js"], "codex"),
+            (["python3", "-X", "utf8", "/home/bob/.local/bin/gptme"], "gptme"),
+            (["/usr/bin/env", "python3", "/home/bob/.local/bin/gptme"], "gptme"),
+            (["bash", "/home/bob/.local/bin/claude"], "claude-code"),
+            (["/usr/bin/python3", "-m", "gptme", "hello"], "gptme"),
+            (["/usr/bin/python3", "-m", "pytest", "/x/gptme"], None),
+            (["/usr/bin/python3", "-mpytest", "/x/gptme"], None),
+            (["/usr/bin/python3", "-Impytest", "/x/gptme"], None),
+            (["/usr/bin/python3", "-mgptme", "hello"], "gptme"),
+            (["/usr/bin/python3", "-cimport gptme", "/x/gptme"], None),
+            (["env", "A=1", "claude", "-p", "x"], "claude-code"),
+            (["/bin/bash", "-e", "/x/bin/claude", "-p", "x"], "claude-code"),
+            (["/bin/bash", "-xc", "/x/bin/claude"], None),
+            (
+                ["/bin/bash", "-o", "pipefail", "/x/bin/claude", "-p", "x"],
+                "claude-code",
+            ),
+            (["/bin/bash", "-euo", "pipefail", "/x/bin/claude"], "claude-code"),
+            (["/bin/bash", "-r", "/x/bin/claude"], "claude-code"),
+            (["/bin/bash", "-O", "extglob", "/x/bin/claude"], "claude-code"),
+            (["/bin/bash", "--rcfile", "/x/rc", "/x/bin/claude"], "claude-code"),
+            (
+                ["python3", "--check-hash-based-pycs", "always", "/x/bin/gptme"],
+                "gptme",
+            ),
+            (["/bin/bash", "-o", "pipefail", "/x/bin/tail"], None),
+            (["env", "tail", "-f", "/x/gptme"], None),
+            # The program comes from stdin; what follows is data.
+            (["python3", "-", "/x/bin/gptme"], None),
+            (["node", "-", "/x/bin/claude"], None),
+            (["bash", "-s", "/x/bin/claude"], None),
+            (["bash", "-es", "--", "/x/bin/claude"], None),
+            # node -p / --print evaluate their argument as code.
+            (["node", "-p", "require('/x/bin/claude')"], None),
+            (["node", "--print", "require('/x/bin/claude')"], None),
+            (["bun", "--print", "require('/x/bin/claude')"], None),
+            # For a shell, a lone "-" only ends the options.
+            (["bash", "-", "/x/bin/claude"], "claude-code"),
+            (["grep", "-r", "node", "/x/claude"], None),
+            (["rg", "python", "/x/gptme"], None),
+            (["/F/Python.app/Contents/MacOS/Python", "/x/bin/gptme"], "gptme"),
+        ],
+    )
+    def test_interpreter_script_is_an_agent(
+        self, cmd: list[str], runtime: str | None
+    ) -> None:
+        assert detect_runtime(cmd) == runtime
+
+    @pytest.mark.parametrize("shell", ["/bin/bash", "/bin/sh", "/bin/dash", "/bin/zsh"])
+    @pytest.mark.parametrize("flags", ["-ce", "-cx", "-ecx", "-xc"])
+    def test_shell_inline_code_is_not_an_agent(self, shell: str, flags: str) -> None:
+        assert detect_runtime([shell, flags, "/x/bin/claude -p hi"]) is None
+
+    @pytest.mark.parametrize("flag", ["-Wignore", "-Xdev"])
+    def test_python_attached_option_keeps_script(self, flag: str) -> None:
+        assert detect_runtime(["python3", flag, "/x/bin/gptme", "-n"]) == "gptme"
+
+    def test_module_text_in_prompt_keeps_metadata(self) -> None:
+        cmd = ["gptme", "--model", "opus", "--name", "run", "-n", "--", "-m", "gptme"]
+        info = _parse_gptme(1, cmd, "/x")
+        assert info.model == "opus"
+        assert info.conversation_id == "run"
+        assert info.mode == "autonomous"
+
+    @pytest.mark.parametrize("flag", ["--model", "-m"])
+    def test_model_of_gptme_started_as_a_module(self, flag: str) -> None:
+        cmd = ["/usr/bin/python3", "-m", "gptme", flag, "opus", "-n"]
+        assert _parse_gptme(1, cmd, "/x").model == "opus"
+        assert _parse_gptme(1, cmd[:3], "/x").model is None
+        attached = ["/usr/bin/python3", "-mgptme", *cmd[3:]]
+        assert _parse_gptme(1, attached, "/x").model == "opus"
+
+    def test_macos_program_path_with_a_space(self) -> None:
+        """`ps` prints no quotes; Claude's desktop app runs from such a path."""
+        program = "/Users/x/Library/Application Support/Claude/claude"
+        with (
+            patch(
+                "gptme.hooks.workspace_agents.platform.system", return_value="Darwin"
+            ),
+            patch(
+                "gptme.hooks.workspace_agents.subprocess.check_output",
+                return_value=f"  12 {program} -p hi\n  13 tail -f {program}\n",
+            ),
+            patch(
+                "gptme.hooks.workspace_agents.os.path.isfile",
+                side_effect=lambda path: path == program,
+            ),
+        ):
+            cmdlines = _get_all_cmdlines()
+        assert cmdlines is not None
+        assert cmdlines[12] == [program, "-p", "hi"]
+        assert detect_runtime(cmdlines[12]) == "claude-code"
+        assert detect_runtime(cmdlines[13]) is None
+
+    def test_macos_interpreter_script_with_a_space(self) -> None:
+        program = "/Users/Jane Doe/.local/bin/gptme"
+        with (
+            patch(
+                "gptme.hooks.workspace_agents.platform.system", return_value="Darwin"
+            ),
+            patch(
+                "gptme.hooks.workspace_agents.subprocess.check_output",
+                return_value=f"  12 /usr/bin/python3 {program} -n\n",
+            ),
+            patch(
+                "gptme.hooks.workspace_agents.os.path.isfile",
+                side_effect=lambda path: path in {"/usr/bin/python3", program},
+            ),
+        ):
+            cmdlines = _get_all_cmdlines()
+        assert cmdlines is not None
+        assert cmdlines[12] == ["/usr/bin/python3", program, "-n"]
+        assert detect_runtime(cmdlines[12]) == "gptme"
 
     def test_claude_code(self) -> None:
         assert detect_runtime(["claude", "-p", "do stuff"]) == "claude-code"

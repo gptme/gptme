@@ -490,3 +490,25 @@ def test_a_tool_that_prints_the_correction_does_not_block_complete(before):
     ]
     with pytest.raises(SessionCompleteException):
         list(complete_hook(done))
+
+
+@pytest.mark.parametrize(
+    ("code", "end", "corrected"),
+    [
+        (2, "\n\n```complete\n```", True),
+        (0, "\n\n```complete\n```", False),
+        (2, "", False),
+    ],
+)
+def test_complete_beside_a_call_that_failed_gets_one_more_step(code, end, corrected):
+    # From a run with gemini-3-flash-preview: `src/` did not exist.
+    reply = f"```shell\ngrep -r TODO src/\n```\nThere are 3 TODO comments.{end}"
+    result = ran("grep -r TODO src/", "grep: src/: No such file", code=code)
+    messages = [*chat(reply), result]
+    note = correction_after_step(messages)
+    assert (note is not None) is corrected
+    if note is not None:
+        assert "`grep -r TODO src/` failed" in note.content
+        assert (
+            correction_after_step([*messages, note, *chat(reply)[2:], result]) is None
+        )

@@ -17,10 +17,18 @@ from ._credential_budget import budgeted_reading
 from ._credential_captured_stdin import (
     _herestring_offsets,
     _names_new_descriptor,
-    captured_redirect_reason,
     captured_stdin_reason,
+    compound_consumer_reason,
     hoisted_operands,
     last_command_piped,
+    stdin_consumers,
+)
+from ._credential_positionals import (
+    _POSITIONAL_REASON,
+    _SECRET_NAME,
+    _prints_secret_expansion,
+    positional_secret_reason,
+    wrapper_secret_words,
 )
 from ._credential_shells import (
     CSH_SHELLS,
@@ -33,7 +41,12 @@ from ._credential_shells import (
     fish_set_prints,
 )
 from ._credential_sudo import without_sudo_assignments
-from ._credential_words import _glued_descriptors, _hoisted_words, _split_words
+from ._credential_words import (
+    _glued_descriptors,
+    _hoisted_words,
+    _split_node,
+    _split_words,
+)
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -51,10 +64,6 @@ _SU_SHELLS = frozenset({"bash", "sh", "dash", "zsh", "ksh"})
 # so it follows the same secret-name rule as echo "$NAME"; compgen -e (names
 # only) is not a value dump.
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
-_SECRET_NAME = re.compile(
-    r"(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)(?:_|$)",
-    re.IGNORECASE,
-)
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*=")
 # GNU timeout DURATION: a number (`.5`, `0.5`, `5`, `+5`) with optional unit
 # suffixes (`5s`, `.5s`, `1h30m`), or the unbounded spellings `inf`/`infinity`.
@@ -289,9 +298,9 @@ def _long_option(name: str, word: str) -> tuple[str, bool] | None:
 _UNKNOWN_OPTION = -1
 
 
-def _bwrap_command_index(args: list[str]) -> int:
+def _bwrap_command_index(args: list[str], start: int = 0) -> int:
     """`_wrapper_command_index` for bwrap, whose options are exact long names."""
-    i = 0
+    i = max(0, min(start, len(args)))
     while i < len(args):
         arg = args[i]
         if arg == "--":
@@ -304,17 +313,17 @@ def _bwrap_command_index(args: list[str]) -> int:
     return i
 
 
-def _wrapper_command_index(name: str, args: list[str]) -> int | None:
-    """Index of the first word after a wrapper's options.
+def _wrapper_command_index(name: str, args: list[str], start: int = 0) -> int | None:
+    """Index of the first word after a wrapper's options, scanning from `start`.
 
     None means the options stop the wrapper from running a command;
     `_UNKNOWN_OPTION` means the command cannot be located.
     """
     if name == "bwrap":
-        return _bwrap_command_index(args)
+        return _bwrap_command_index(args, start)
     value_options = _WRAPPER_VALUE_OPTIONS[name]
     no_run = _WRAPPER_NO_RUN_FLAGS.get(name, set())
-    i = 0
+    i = max(0, min(start, len(args)))
     while i < len(args):
         arg = args[i]
         if arg == "--":
@@ -964,8 +973,7 @@ def _trace_env_operand(words: list[str]) -> bool:
     """
 
     def traced(operands: list[str]) -> bool:
-        # shlex leaves a `$` ahead of ANSI-C / locale-quoted words (`$'fish_trace=1'`).
-        return any(w.lstrip("$").startswith(_TRACE_ENV) for w in operands)
+        return any(w.startswith(_TRACE_ENV) for w in operands)
 
     if not words:
         return False
@@ -1390,12 +1398,8 @@ def _keeps_stdin(words: list[str]) -> bool:
 
 def _unquoted(node: "Node") -> str:
     """A redirect target as the shell reads it: `"/dev/stdin"` is `/dev/stdin`."""
-    text = (node.text or b"").decode()
-    try:
-        # `$'…'` and `$"…"` are quotes too; shlex would keep their `$`.
-        return "".join(shlex.split(re.sub(r"\$(?=[\"'])", "", text)))
-    except ValueError:
-        return text
+    split = _split_node(node)
+    return "".join(split) if split is not None else (node.text or b"").decode()
 
 
 def _stdin_after(redirects: list["Node"], piped: bool) -> bool:
@@ -1584,35 +1588,14 @@ def _command_reason(
         if stdin_code is None:
             return _SHELL_OPTION_REASON
         if name in _SHELLS:
+            if reason := positional_secret_reason(name, args, scripts, stdin_code):
+                return reason
             for script in scripts:
                 if reason := credential_output_reason(
                     script, depth + 1, shell=name, piped=piped
                 ):
                     return reason
     return None
-
-
-def _prints_secret_expansion(arguments: list["Node"]) -> bool:
-    pending = list(arguments)
-    while pending:
-        child = pending.pop()
-        # Substitutions execute their own commands; the main traversal checks
-        # those separately. Assignments and redirects are not printed argv.
-        if child.type == "command_substitution":
-            continue
-        if child.type == "variable_name" and _SECRET_NAME.search(
-            (child.text or b"").decode()
-        ):
-            parent_text = (child.parent.text or b"") if child.parent else b""
-            # Length/presence diagnostics do not print the value. Continue
-            # visiting children so ${TOKEN:+$OTHER_TOKEN} still gets checked.
-            suffix = parent_text[len(child.text or b"") + 2 :]
-            if not parent_text.startswith(b"${#") and not suffix.startswith(
-                (b":+", b"+")
-            ):
-                return True
-        pending.extend(child.named_children)
-    return False
 
 
 # Quoted and escaped text, which bash neither brace-expands nor word-splits.
@@ -1642,13 +1625,9 @@ def _find_print_arguments(args: list[str], arguments: list["Node"]) -> list["Nod
     # Wrappers can remove a prefix; the find operands still form a suffix of
     # the outer argv. If the AST and lexer disagree, retain the broad check.
     operands = arguments[-len(args) :]
-    try:
-        if len(operands) != len(args) or any(
-            shlex.split((node.text or b"").decode()) != [word]
-            for node, word in zip(operands, args, strict=True)
-        ):
-            return arguments
-    except ValueError:
+    if len(operands) != len(args) or any(
+        _split_node(node) != [word] for node, word in zip(operands, args, strict=True)
+    ):
         return arguments
     # Wrappers repeat their own operands in diagnostics (`env -C`, `nice -n`),
     # so a secret anywhere in the stripped prefix keeps the broad check.
@@ -1766,18 +1745,18 @@ def _herestring_reason(node: "Node", words: list[str], depth: int) -> str | None
     raw: list[str] = []
     name = node.child_by_field_name("name")
     if name is not None:
-        try:
-            raw.extend(shlex.split((name.text or b"").decode()))
-        except ValueError:
+        split = _split_node(name)
+        if split is None:
             return None
+        raw.extend(split)
     glued = _glued_descriptors(node)
     for child in node.children_by_field_name("argument"):
         if (child.start_byte, child.end_byte) in glued:
             continue
-        try:
-            raw.extend(shlex.split((child.text or b"").decode()))
-        except ValueError:
+        split = _split_node(child)
+        if split is None:
             return None
+        raw.extend(split)
     unwrapped = _unwrap(raw)
     if not unwrapped or PurePosixPath(unwrapped[0]).name != shell:
         return None
@@ -1789,11 +1768,10 @@ def _herestring_reason(node: "Node", words: list[str], depth: int) -> str | None
         if child.type != "herestring_redirect":
             continue
         for value in child.named_children:
-            text = (value.text or b"").decode()
-            try:
-                code = " ".join(shlex.split(text))
-            except ValueError:
-                code = text
+            split = _split_node(value)
+            code = (
+                " ".join(split) if split is not None else (value.text or b"").decode()
+            )
             if reason := credential_output_reason(code, depth + 1, shell=shell):
                 return reason
     return None
@@ -1815,12 +1793,11 @@ def _herestring_raw_reason(node: "Node", depth: int, shell: str) -> str | None:
     offsets = _herestring_offsets(node)
     if not offsets:
         return None
+    from ._bash_parse import _parse_bash
+
     text, idx = offsets[-1]
     operand = text[idx + 3 :].decode().strip()
-    try:
-        parts = shlex.split(operand)
-    except ValueError:
-        parts = operand.split()
+    parts = _split_node(_parse_bash(operand.encode())) or operand.split()
     if not parts:
         return None
     return credential_output_reason(" ".join(parts), depth + 1, shell=shell)
@@ -1843,8 +1820,14 @@ def credential_output_reason(
         # around `env` pass), or fish tracing the bash parser cannot see.
         return _REASON
     # Already a shell runtime dependency; load lazily to preserve CLI startup.
-    from ._bash_parse import _parse_bash
+    from ._bash_parse import _parse_bash, without_closes
 
+    # The parser loses words after a closed descriptor, so also read the command
+    # without them. Both readings are checked, so this can only add refusals.
+    unclosed = without_closes(command.encode()).decode()
+    if unclosed != command:
+        if reason := credential_output_reason(unclosed, depth, shell, piped):
+            return reason
     # tree-sitter misreads some redirect spellings (`bash 0<<EOF`,
     # `X=1 00<<EOF bash`), so also check the script without the descriptor and
     # the assignments. Both are checked, so this can only add refusals.
@@ -1883,10 +1866,11 @@ def credential_output_reason(
                 return _REASON
         if node.type in {"command", "declaration_command"}:
             node_words = _split_words(node)
-            if node_words is None:
+            hoisted = _hoisted_words(redirects)
+            if node_words is None or hoisted is None:
                 # Not `[]`: an empty command would pass unchecked.
                 return _UNSPLITTABLE_REASON
-            raw_words = [*node_words, *_hoisted_words(redirects)]
+            raw_words = [*node_words, *hoisted]
             argv = node.children_by_field_name("argument") + hoisted_operands(redirects)
             if shell == "fish":
                 glued = source[node.end_byte : node.end_byte + 1] == b"("
@@ -1921,6 +1905,19 @@ def credential_output_reason(
                     return _REASON
             elif reason := _command_reason(words, depth, shell, feeds_code):
                 return reason
+            if extra := wrapper_secret_words(raw_words, words, _SHELLS):
+                runs, args = PurePosixPath(words[0]).name, words[1:]
+                # Without `extra`: `-$KEY` as argv[0] is not an option of the shell.
+                _, scripts, code = _shell_options(runs, args)
+                # A `-c` that lacks its script: one more word would become it.
+                bare = not scripts and _shell_options(runs, [*args, "x"])[1]
+                if bare or (_keeps_stdin(words) and code is not False):
+                    # `exec -a "$KEY" bash [--noprofile] <<< 'echo $0'`, or the
+                    # shell's error about the missing script, which names argv[0].
+                    return _POSITIONAL_REASON
+                args = [*args, *extra]
+                if reason := positional_secret_reason(runs, args, scripts, code):
+                    return reason
             # A find with several actions stays one `find` word; each action is
             # a command of its own, so `-exec echo "$API_KEY" \\; -exec true \\;`
             # still prints the value.
@@ -1942,58 +1939,25 @@ def credential_output_reason(
                 if reason := _herestring_reason(node, words, depth):
                     return reason
         if node.type == "redirected_statement":
-            body = node.child_by_field_name("body")
-            body_piped = piped or (body is not None and last_command_piped(body))
+            top = node.child_by_field_name("body")
+            body_piped = piped or (top is not None and last_command_piped(top))
             redirect_nodes = [
                 c for c in node.named_children if c.type.endswith("_redirect")
             ]
-            if body is not None:
-                body = _last_command(body)
-                redirected[(body.start_byte, body.end_byte, body.type)] = redirect_nodes
-            body_words = _split_words(body) if body else []
-            if body_words is None:
-                # Fail closed: a body that will not split cannot be told from
-                # a shell, so check the feed it reads as if it were one.
-                body_words = ["bash"]
-            raw_words = [*body_words, *_hoisted_words(redirect_nodes)]
-            words = _unwrap(raw_words)
-            if body_piped and (
-                reason := captured_redirect_reason(node, raw_words, body_piped)
-            ):
-                return reason
-            if words and PurePosixPath(words[0]).name in _SHELLS:
-                child_shell = PurePosixPath(words[0]).name
-                _, _, stdin_code = _shell_options(child_shell, words[1:])
-                if stdin_code:
-                    if reason := captured_redirect_reason(node, words, body_piped):
-                        return reason
-                    # A child shell only governs its own code. Reassigning the
-                    # enclosing `shell` would re-check earlier siblings under
-                    # the wrong shell: `zsh -c 'typeset TOKEN; bash <<EOF...'`
-                    # must still apply zsh's named-value printing rule.
-                    for redirect in node.named_children:
-                        for child in redirect.named_children:
-                            if child.type == "heredoc_body":
-                                if reason := credential_output_reason(
-                                    (child.text or b"").decode(),
-                                    depth + 1,
-                                    shell=child_shell,
-                                ):
-                                    return reason
-                    # Several here-strings feeding one shell: bash applies the
-                    # last, so an earlier operand the parser did surface is
-                    # overridden and must not decide on its own. Let the raw
-                    # recovery below judge the last operand instead.
-                    if len(_herestring_offsets(node)) > 1 and body is not None:
-                        herestring_overridden.add(
-                            (body.start_byte, body.end_byte, body.type)
-                        )
-                    # tree-sitter-bash drops the `<<<` operator when it follows
-                    # another redirect: `bash 2>&1 <<< env` parses as an ERROR
-                    # plus a plain file_redirect, so the here-string never
-                    # appears as a herestring_redirect node. Recover the operand
-                    # from the raw statement text instead.
-                    if reason := _herestring_raw_reason(node, depth, shell=child_shell):
-                        return reason
+            last = _last_command(top) if top is not None else None
+            if last is not None:
+                redirected[(last.start_byte, last.end_byte, last.type)] = redirect_nodes
+            # A group (`{ bash; } <<EOF`) hands its redirect to every command
+            # in it. A member with its own stdin redirect does not consume it.
+            for body in stdin_consumers(top) if top is not None else []:
+                if reason := compound_consumer_reason(
+                    node,
+                    body,
+                    redirect_nodes,
+                    body_piped,
+                    depth,
+                    herestring_overridden,
+                ):
+                    return reason
         pending.extend(_child_stdin(node, piped))
     return None

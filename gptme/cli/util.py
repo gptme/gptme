@@ -522,7 +522,8 @@ def providers_add():
     """Interactively add a custom OpenAI-compatible provider.
 
     Prompts for provider name, base URL, API key, and default model, then
-    writes the configuration to gptme.toml.
+    writes them to config.toml in your user config folder (~/.config/gptme), or
+    to config.local.toml there if you enter an API key.
 
     Example providers: Ollama (http://localhost:11434/v1), LM Studio
     (http://localhost:1234/v1), vLLM, or any OpenAI-compatible relay.
@@ -2207,7 +2208,9 @@ def models_test(model_name: str | None, as_json: bool):
             ],
             model_name,
             tools=None,
-            max_tokens=5,
+            # Thinking counts as output: a tight limit can use it all up
+            # before the answer, and a working model looks broken.
+            max_tokens=2048,
         )
         elapsed = time.monotonic() - start
 
@@ -2256,6 +2259,7 @@ def profile_group():
 def profile_list():
     """List available agent profiles."""
     from rich.console import Console
+    from rich.markup import escape
     from rich.table import Table
 
     from ..profiles import list_profiles as list_available_profiles
@@ -2280,7 +2284,9 @@ def profile_list():
             behavior_flags.append("confirm-writes")
         behavior_str = ", ".join(behavior_flags) if behavior_flags else "default"
 
-        table.add_row(name, prof.description, tools_str, behavior_str)
+        table.add_row(
+            escape(name), escape(prof.description), escape(tools_str), behavior_str
+        )
 
     console.print(table)
 
@@ -2290,6 +2296,7 @@ def profile_list():
 def profile_show(name: str):
     """Show details for a specific profile."""
     from rich.console import Console
+    from rich.markup import escape
     from rich.panel import Panel
 
     from ..profiles import get_profile
@@ -2298,7 +2305,7 @@ def profile_show(name: str):
     prof = get_profile(name)
 
     if not prof:
-        console.print(f"[red]Unknown profile: {name}[/red]")
+        console.print(f"[red]Unknown profile: {escape(name)}[/red]")
         console.print("Use 'gptme-util profile list' to see available profiles.")
         sys.exit(1)
 
@@ -2313,16 +2320,16 @@ def profile_show(name: str):
         behavior_flags.append("confirm-writes")
     behavior_str = ", ".join(behavior_flags) if behavior_flags else "none (default)"
 
-    content = f"""[cyan]Name:[/cyan] {prof.name}
-[cyan]Description:[/cyan] {prof.description}
-[cyan]Tools:[/cyan] {tools_str}
+    content = f"""[cyan]Name:[/cyan] {escape(prof.name)}
+[cyan]Description:[/cyan] {escape(prof.description)}
+[cyan]Tools:[/cyan] {escape(tools_str)}
 [cyan]Behavior:[/cyan] {behavior_str}
 """
 
     if prof.system_prompt:
-        content += f"\n[cyan]System Prompt:[/cyan]\n{prof.system_prompt}"
+        content += f"\n[cyan]System Prompt:[/cyan]\n{escape(prof.system_prompt)}"
 
-    console.print(Panel(content, title=f"Profile: {name}"))
+    console.print(Panel(content, title=f"Profile: {escape(name)}"))
 
     console.print(
         "\n[dim]Note: Tool restrictions are hard-enforced in subagent and CLI mode. "
@@ -2338,6 +2345,7 @@ def profile_validate():
     Checks that tool names specified in profiles match actual loaded tools.
     """
     from rich.console import Console
+    from rich.markup import escape
 
     from ..profiles import list_profiles as list_available_profiles
     from ..tools import get_available_tools
@@ -2352,16 +2360,18 @@ def profile_validate():
         if unknown:
             has_errors = True
             console.print(
-                f"[red]Profile '{name}': unknown tools: {', '.join(unknown)}[/red]"
+                f"[red]Profile '{escape(name)}': unknown tools: {escape(', '.join(unknown))}[/red]"
             )
         else:
             tools_desc = (
                 f"{len(prof.tools)} tools" if prof.tools is not None else "all tools"
             )
-            console.print(f"[green]Profile '{name}': OK ({tools_desc})[/green]")
+            console.print(f"[green]Profile '{escape(name)}': OK ({tools_desc})[/green]")
 
     if has_errors:
-        console.print(f"\n[dim]Available tools: {', '.join(sorted(available))}[/dim]")
+        console.print(
+            f"\n[dim]Available tools: {escape(', '.join(sorted(available)))}[/dim]"
+        )
         sys.exit(1)
     else:
         console.print("\n[green]All profiles valid.[/green]")

@@ -36,6 +36,19 @@ def _noop_execute(
     yield  # make it a generator
 
 
+@pytest.fixture(autouse=True)
+def isolated_hooks():
+    """MCP servers retain the registry; do not leak their approvals to later tests."""
+    from gptme.hooks import HookRegistry, get_registry, set_registry
+
+    previous = get_registry()
+    set_registry(HookRegistry())
+    try:
+        yield
+    finally:
+        set_registry(previous)
+
+
 @pytest.fixture
 def simple_tool() -> ToolSpec:
     """A minimal ToolSpec for use in schema tests."""

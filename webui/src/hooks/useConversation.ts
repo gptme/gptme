@@ -8,7 +8,7 @@ import { DEMO_AGENT, demoConversations, getDemoMessages } from '@/democonversati
 import { isDemoMode } from '@/utils/connectionConfig';
 import { serverRegistry$ } from '@/stores/servers';
 import { getClientForServer } from '@/stores/serverClients';
-import { use$, useObservable } from '@legendapp/state/react';
+import { use$ } from '@legendapp/state/react';
 import {
   conversations$,
   updateConversation,
@@ -42,7 +42,6 @@ import {
   setMaxTokens,
   setTemperature,
   setTopP,
-  prependLogPage,
   setGenerationRetry,
 } from '@/stores/conversations';
 import { playChime } from '@/utils/audio';
@@ -59,17 +58,22 @@ import {
 } from '@/utils/api';
 import {
   adoptOwnPrompt,
+  clearUnconfirmedStepFailure,
   CONFIRM_SAVE_DELAY_MS,
   isKnownSaved,
   isRejectedSend,
+  isStepAlreadyAnswered,
+  setPromptRetryState,
 } from '@/utils/unconfirmedSend';
 import { STEP_409_BACKOFF_MS, toastStepStartError } from '@/utils/stepErrorHandling';
+import { deletedElsewhere } from '@/utils/deletedElsewhere';
 import { positionalMutationBlockReason } from '@/utils/positionalMutationGuard';
 import * as hostAnalytics from '@/lib/hostAnalytics';
 import { markLastReplyInterrupted } from '@/lib/interruptedReply';
 import { reconcileExecutingTool, toAnnouncedTool, trackToolTurn } from '@/lib/toolSnapshots';
 import { makeRoomForStream, showOnScreen } from '@/utils/backgroundStreams';
 import { cancelUnattendedLoad, keepLoading } from '@/lib/unattendedLoads';
+import { useOlderMessages } from '@/hooks/useOlderMessages';
 
 export function useConversation(conversationId: string, serverId?: string) {
   const { getClient, isConnected$ } = useApi();
@@ -108,9 +112,11 @@ export function useConversation(conversationId: string, serverId?: string) {
   const generationChainRef = useRef<Promise<void> | null>(null);
   // Deferred step: set when post-persistence 409 retries exhaust; fired by onStepComplete.
   const pendingStepRef = useRef<(() => Promise<void>) | null>(null);
-  const loadingOlderMessagesRef = useRef(false);
-  const isLoadingOlderMessages$ = useObservable(false);
-  const isLoadingOlderMessages = use$(isLoadingOlderMessages$);
+  const { isLoadingOlderMessages, loadOlderMessages } = useOlderMessages(
+    conversationId,
+    api,
+    toast
+  );
   // Bumped by retryLoad() to re-run the load+connect effect after a failure.
   const [retryNonce, setRetryNonce] = useState(0);
 
@@ -492,6 +498,7 @@ export function useConversation(conversationId: string, serverId?: string) {
               } else {
                 streamingTimestamp = lastMessage$.timestamp.get();
               }
+              clearUnconfirmedStepFailure(conversationId);
             },
             onGenerationRetry: (info) =>
               stopRequestedRef.current || setGenerationRetry(conversationId, info),
@@ -499,7 +506,9 @@ export function useConversation(conversationId: string, serverId?: string) {
               setGenerationRetry(conversationId, null);
               const lastMessage$ = streamingMessage();
               if (lastMessage$?.role?.get() === 'assistant') {
+                const first = token && !lastMessage$.content.peek();
                 lastMessage$.content.set((prev) => prev + token);
+                if (first) clearUnconfirmedStepFailure(conversationId);
               } else {
                 console.warn(
                   '[useConversation] No assistant message to append token to. Last message role:',
@@ -530,6 +539,7 @@ export function useConversation(conversationId: string, serverId?: string) {
                 if ('isComplete' in lastMessage$.get()) {
                   lastMessage$.set({ ...lastMessage$.get(), isComplete: true } as StreamingMessage);
                 }
+                clearUnconfirmedStepFailure(conversationId);
               }
 
               // Fallback: clear generating state after 100ms to allow onToolPending to
@@ -643,6 +653,7 @@ export function useConversation(conversationId: string, serverId?: string) {
                   messageJustCompleted.current = false;
                 }
               }
+              if (sendId && adoptOwnPrompt(conversationId, message, sendId)) return;
               // A reconnect resync may already have restored this saved row,
               // possibly followed by later rows: match by identity across the log.
               // Timestamp-only identity is too coarse: two prompts or notices
@@ -659,7 +670,6 @@ export function useConversation(conversationId: string, serverId?: string) {
               ) {
                 return;
               }
-              if (sendId && adoptOwnPrompt(conversationId, message, sendId)) return;
               // Check if this message already exists (ignoring timestamp)
               const lastMessage$ = messages$?.[messages$.length - 1];
               // An id that isn't ours: the same words, but from another window.
@@ -671,6 +681,7 @@ export function useConversation(conversationId: string, serverId?: string) {
                 return;
               }
               addMessage(conversationId, message);
+              if (message.role === 'assistant') clearUnconfirmedStepFailure(conversationId);
             },
             onToolPending: (toolId, tooluse, auto_confirm) => {
               stopUnsettledRef.current = false;
@@ -815,6 +826,7 @@ export function useConversation(conversationId: string, serverId?: string) {
               } else {
                 markLastReplyInterrupted(conversation$?.data.log);
               }
+              clearUnconfirmedStepFailure(conversationId);
             },
             onError: (error) => {
               console.error('[useConversation] Error:', error);
@@ -912,14 +924,12 @@ export function useConversation(conversationId: string, serverId?: string) {
               });
             },
             onConfigChanged: (config, changedFields) => {
-              // Update the full chat config in the conversation state
               updateConversation(conversationId, { chatConfig: config });
-
-              // Check if the name was changed
               if (changedFields.includes('name') && config.chat.name) {
                 updateConversationName(conversationId, config.chat.name);
               }
             },
+            onConversationDeleted: () => toast(deletedElsewhere(conversationId)),
             onConnected: () => {
               // Check if this conversation needs initial step (was created from WelcomeView)
               // This fixes the race condition where step() was called before subscription.
@@ -973,6 +983,7 @@ export function useConversation(conversationId: string, serverId?: string) {
                     attempt: state.attempt,
                     maxAttempts: state.maxAttempts,
                     retryInMs: state.retryInMs,
+                    error: state.message,
                   });
                   break;
                 case 'disconnected':
@@ -1241,6 +1252,8 @@ export function useConversation(conversationId: string, serverId?: string) {
     sendSource: hostAnalytics.UserMessageSource = options?.sendSource ?? 'composer'
   ) => {
     const resumingSavedMessage = messageSent;
+    // Set when Retry itself is withheld: that failure is not a lost /step answer.
+    let retryWithheld = false;
     const checkRetryTurn = () => {
       showMainForLiveEvent(conversationId); // validate main's log, not a backup browsed during 409 backoff or a parked step
       // step() always uses current history, not the message selected for Retry.
@@ -1287,6 +1300,7 @@ export function useConversation(conversationId: string, serverId?: string) {
               refusalDiagnostics.includes(normalizeDiagnostic(message.content))
           );
       if (resumingSavedMessage && !onlyRefusalDiagnostics && !sameRefusedTurn) {
+        retryWithheld = true;
         throw new Error(
           'Conversation has moved on. Resend this prompt as a new message, or use Edit and regenerate to explicitly rerun the earlier turn.'
         );
@@ -1300,13 +1314,8 @@ export function useConversation(conversationId: string, serverId?: string) {
       temperature: options?.temperature,
       topP: options?.topP,
     };
-    const setRetryState = (persistence: 'saved' | 'rejected' | 'unknown') => {
-      const log = conversation$?.data.log;
-      const index = log?.get().findIndex((m) => m.timestamp === userMessage.timestamp);
-      if (log && index !== undefined && index >= 0) {
-        log[index]._retry.set({ ...log[index]._retry.get(), persistence, options: retryOptions });
-      }
-    };
+    const setRetryState = (p: 'saved' | 'rejected' | 'unknown', stepUnconfirmed?: true) =>
+      setPromptRetryState(conversationId, userMessage.timestamp, p, retryOptions, stepUnconfirmed);
     const takeStep = () =>
       stepForPrompt(
         userMessage.timestamp,
@@ -1428,6 +1437,11 @@ export function useConversation(conversationId: string, serverId?: string) {
         throw error;
       }
       if (!messageSent) setRetryState(rejected ? 'rejected' : 'unknown');
+      else if (!rejected) {
+        showMainForLiveEvent(conversationId); // mark main's prompt, not a backup browsed during the step
+        if (!retryWithheld && isStepAlreadyAnswered(conversationId, userMessage)) return;
+        setRetryState('saved', retryWithheld ? undefined : true);
+      }
       const { title, description } = getApiErrorPresentation(error, {
         fallbackTitle: 'Failed to send',
         fallbackDescription: 'Failed to send message',
@@ -1926,46 +1940,6 @@ export function useConversation(conversationId: string, serverId?: string) {
     updateConversation(conversationId, { loadError: null });
     setRetryNonce((n) => n + 1);
   }, [conversationId]);
-
-  const loadOlderMessages = async () => {
-    const conv$ = conversations$.get(conversationId);
-    if (!conv$) return;
-    const logOffset = conv$.logOffset.peek();
-    if (logOffset <= 0) return;
-    if (loadingOlderMessagesRef.current) return;
-    loadingOlderMessagesRef.current = true;
-    isLoadingOlderMessages$.set(true);
-    const revision = conv$.logRevision.peek();
-    try {
-      const data = await api.getConversation(conversationId, {
-        limit: 50,
-        before: logOffset,
-      });
-      // A reconnect resync or edit replaced the window while this page was in
-      // flight; the page no longer adjoins the displayed log.
-      if (conv$.logRevision.peek() !== revision || conv$.logOffset.peek() !== logOffset) return;
-      prependLogPage(
-        conversationId,
-        data.log,
-        data.has_more ? (data.before ?? 0) : 0,
-        data.has_more ?? false
-      );
-    } catch (error) {
-      console.warn('[useConversation] Failed to load older messages:', error);
-      const { title, description } = getApiErrorPresentation(error, {
-        fallbackTitle: 'Failed to load older messages',
-        fallbackDescription: 'Failed to load older messages',
-      });
-      toast({
-        variant: 'destructive',
-        title,
-        description,
-      });
-    } finally {
-      loadingOlderMessagesRef.current = false;
-      isLoadingOlderMessages$.set(false);
-    }
-  };
 
   return {
     conversation$,

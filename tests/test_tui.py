@@ -2743,6 +2743,28 @@ def test_finish_session_opens_web_without_reexec(tmp_path, monkeypatch):
     assert calls == ["end", ("web", "http://127.0.0.1:5700/chat/conv")]
 
 
+def test_end_session_prints_what_the_hooks_say(tmp_path, capsys, monkeypatch):
+    """The app keeps the log quiet, so a note such as "stopped job #1" needs printing."""
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    notes = [Message("system", "stopped [job] #1"), Message("system", "x", hide=True)]
+    monkeypatch.setattr("gptme.tui.app.trigger_hook", lambda *a, **k: notes)
+    monkeypatch.setattr("gptme.logmanager.manager.print_msg", lambda *a, **k: None)
+    app.end_session()
+    assert capsys.readouterr().out.strip() == "stopped [job] #1"
+    assert app.manager.log[-2].content == "stopped [job] #1"
+
+
+def test_empty_enter_after_a_notice_starts_no_turn(tmp_path):
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    app.manager.append(Message("user", "start the app"))
+    assert app._can_resume()
+    app.manager.append(Message("assistant", "It is running."))
+    app.manager.append(
+        Message("system", "stopped #1", metadata={"idle_notification": True})
+    )
+    assert not app._can_resume()
+
+
 def test_end_session_prints_cost_summary(tmp_path, capsys):
     """Exiting the TUI fires SESSION_END in the chat context (cost summary)."""
     from gptme.hooks import HookType, register_hook, unregister_hook
@@ -4907,3 +4929,40 @@ def test_waiting_tool_does_not_claim_to_run():
 
     running = _RunningTool.from_tool_use(ToolUse("save", ["a.py"], "print(1)"))
     assert running.render_waiting().plain.startswith("Waiting for your approval")
+
+
+@pytest.mark.parametrize(
+    ("typed", "paragraphs"),
+    [
+        ("- a\n- b\nthen this", ["a", "b", "then this"]),
+        ("1. a\n2) b\nthen\nthat", ["a", "b", "then\nthat"]),
+        ("- a\n  still a\nthen this", ["a\nstill a", "then this"]),
+        ("- a\n\nthen this", ["a", "then this"]),
+        ("plain\ntext - no list\nend", ["plain\ntext - no list\nend"]),
+    ],
+)
+def test_line_typed_after_a_list_is_its_own_paragraph(typed, paragraphs):
+    from gptme.tui.app import _user_parser
+
+    tokens = _user_parser().parse(typed)
+    assert [t.content for t in tokens if t.type == "inline"] == paragraphs
+    # Only the list's own lines are inside it.
+    end = max(
+        (i for i, t in enumerate(tokens) if t.type.endswith("list_close")), default=0
+    )
+    if "then" in typed:
+        assert "then" in tokens[end + 2].content
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "```yaml\n- a\nkey: b\n```\n~~~\n- a\n```\nb\n~~~",
+        # A fence that names a language opens a block, it does not close one.
+        "```\n```bash\n- a\nkey: b\n```",
+    ],
+)
+def test_code_that_looks_like_a_list_is_left_alone(code):
+    from gptme.tui.app import _end_lists
+
+    assert _end_lists(code) == code

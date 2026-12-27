@@ -173,3 +173,43 @@ def test_triggered_memory_keeps_a_description_repeated_past_the_cutoff(store):
     )
 
     assert "Stage paths." in text
+
+
+@pytest.mark.parametrize(
+    ("description", "query", "term"),
+    [
+        ("来月日本へ出張します", "日本", "日本"),
+        ("黒猫を飼っている", "猫", "猫"),
+        ("りんごが好きです", "りんご", "りんご"),
+        ("データベースの移行手順", "データベース", "データベース"),
+        ("用户喜欢简洁的回答", "简洁回答", "简洁"),
+        ("서울에서 회의가 있다", "서울", "서울"),
+    ],
+)
+def test_recall_finds_words_in_text_without_spaces(store, description, query, term):
+    store.save("note", description, "")
+    store.save("other", "東京都の天気です", "")
+    hits = json.loads(run("recall", query, "--format", "json").output)["hits"]
+    assert [hit["name"] for hit in hits] == ["note"]
+    assert term in hits[0]["matched_terms"]
+
+
+def test_recall_counts_one_long_word_once(store):
+    """A shared word plus shared grammar is weak: not injected into a prompt."""
+    store.save("weather", "東京都の天気です", "")
+    assert not recall(store, "東京都の会社です", backend="overlap").hits
+    assert recall(store, "東京都の天気は", backend="overlap").hits
+
+
+def test_recall_keeps_two_words_apart_that_share_a_character(store):
+    store.save("trip", "東京と京都に行った", "")
+    [hit] = recall(store, "東京と京都", backend="overlap").hits
+    assert hit.matched_terms == ["京都", "東京"]
+
+
+def test_recall_in_auto_mode_does_not_ask_tfidf_about_japanese(store, monkeypatch):
+    module = importlib.import_module("gptme.memory.recall")
+    monkeypatch.setattr(module, "_recall_tfidf", lambda *_: [])
+    store.save("trip", "来月日本へ出張します", "")
+    result = recall(store, "日本", single_term=True)
+    assert result.backend == "overlap" and len(result.hits) == 1

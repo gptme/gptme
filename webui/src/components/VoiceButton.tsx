@@ -90,8 +90,10 @@ export function VoiceButton({ conversationId, serverId, startConversation }: Pro
     enabled: isConnected,
     staleTime: 30_000,
     retry: false,
-    refetchInterval: (query) =>
-      query.state.data?.available ? AVAILABLE_REFETCH_MS : UNAVAILABLE_REFETCH_MS,
+    refetchInterval: (query) => {
+      if (client.signInEnded$?.get()) return false;
+      return query.state.data?.available ? AVAILABLE_REFETCH_MS : UNAVAILABLE_REFETCH_MS;
+    },
   });
 
   const providers: VoiceProviderStatus[] = (status?.providers ?? []).filter((p) => p.available);

@@ -1,6 +1,7 @@
 import atexit
 import logging
 import os
+import sys
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -63,6 +64,16 @@ def init(
             callers (e.g. the server) can still accept per-request models.
     """
     global _init_done
+    # Remember whether this session asks the user before running tools, so
+    # subagents it spawns can fail closed instead of auto-confirming (#6729).
+    # init() is the shared entry for the CLI chat() and the TUI, which calls
+    # init() and step() directly. Recorded on re-entry too, before the
+    # _init_done guard returns.
+    from .hooks.confirm import record_chat_confirmation_mode
+
+    record_chat_confirmation_mode(
+        interactive=interactive, no_confirm=no_confirm, server=server
+    )
     if _init_done:
         logger.warning("init() called twice, ignoring")
         # Always update tool_format even on re-entry, as it may differ
@@ -181,11 +192,23 @@ class NoProviderError(ValueError):
     """No model was requested and no provider is set up to pick one from."""
 
 
+def _can_read_answers() -> bool:
+    """Whether a question asked here can read what the user types.
+
+    After reading a piped prompt, the CLI replaces ``sys.stdin`` with
+    ``sys.stdout``: a terminal, but one that can only be written to.
+    """
+    stdin = sys.stdin
+    return stdin is not None and stdin.isatty() and stdin.readable()
+
+
 def init_model(
     model: str | None = None,
     interactive: bool = False,
 ):
     config = get_config()
+    # Without a readable terminal nobody can answer the setup or sign-in question.
+    interactive = interactive and _can_read_answers()
 
     # Save original input for provenance tracking before precedence resolution.
     _requested_model = model
@@ -214,7 +237,11 @@ def init_model(
 
     # ask user for API key
     if not model and interactive:
-        model, _ = ask_for_api_key()
+        try:
+            model, _ = ask_for_api_key()
+        except EOFError:
+            # Ctrl-D leaves setup: report it like any start without a provider.
+            console.print()
 
     # fail with actionable guidance
     if not model:

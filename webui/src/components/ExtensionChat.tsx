@@ -10,7 +10,7 @@
  */
 
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
-import { Plus, RefreshCw, Settings, X } from 'lucide-react';
+import { Plus, RefreshCw, Settings, ShieldAlert, X } from 'lucide-react';
 import ExtensionMarkdown from '@/components/ExtensionMarkdown';
 import { displayNameFromId } from '@/utils/conversationId';
 import type { PendingToolCall } from '@/utils/extensionStreamEvents';
@@ -61,6 +61,7 @@ type PendingTool = PendingToolCall & {
 
 type Action =
   | { type: 'DISCONNECTED'; reason: string }
+  | { type: 'SERVER_BACK' }
   | { type: 'ADD_MESSAGE'; msg: Message }
   | { type: 'LOAD_CONVERSATION'; convId: string; msgs: Message[] }
   | { type: 'RESET_CONVERSATION'; convId: string }
@@ -164,6 +165,8 @@ function reducer(state: State, action: Action): State {
   switch (action.type) {
     case 'DISCONNECTED':
       return { ...state, online: false, status: action.reason };
+    case 'SERVER_BACK':
+      return { ...state, online: true, status: '● Connected' };
     case 'ADD_MESSAGE':
       return { ...state, msgs: [...state.msgs, action.msg] };
     case 'LOAD_CONVERSATION':
@@ -492,6 +495,7 @@ export default function ExtensionChat() {
   const recoveringRef = useRef(false);
   // Mirrors `busy`, for callbacks that outlive a render.
   const busyRef = useRef(false);
+  const detachedRef = useRef(false);
   // Settings changed during a turn; connect again once it ends.
   const settingsChangedRef = useRef(false);
   // A reconnect is loading a newly saved server address. The open conversation
@@ -516,6 +520,8 @@ export default function ExtensionChat() {
   // Bumped by every connect, so an older one still waiting for the server gives up.
   const connectRunRef = useRef(0);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+  // The server stopped answering after the panel had connected.
+  const serverLostRef = useRef(false);
 
   const refreshHistory = useCallback(async () => {
     dispatch({ type: 'HISTORY_LOADING' });
@@ -787,6 +793,7 @@ export default function ExtensionChat() {
     const run = ++connectRunRef.current;
     const stale = () => run !== connectRunRef.current;
     clearTimeout(retryTimerRef.current);
+    serverLostRef.current = false;
     try {
       const pingResp = await sendToBg({ type: 'PING' });
       if (stale()) return;
@@ -904,12 +911,54 @@ export default function ExtensionChat() {
     };
   }, [connect, dropStream, markServerSwitch]);
 
+  // Once connected, keep asking whether the server still answers: an idle panel
+  // has no stream that would tell. Its return leaves the conversation alone, for a
+  // reload would drop a question that failed to send.
+  useEffect(() => {
+    if (!state.online && !serverLostRef.current) return;
+    let misses = 0;
+    let missesRun = connectRunRef.current;
+    let asking = false;
+    const timer = setInterval(async () => {
+      // A turn has its own recovery until that gives up, and `connect` its own retries.
+      if (asking) return;
+      const following = busyRef.current && !detachedRef.current;
+      if (document.hidden || (state.online ? following : !serverLostRef.current)) {
+        misses = 0;
+        return;
+      }
+      asking = true;
+      const run = connectRunRef.current;
+      // A send or a new connect since the last miss: start counting again.
+      if (run !== missesRun) misses = 0;
+      missesRun = run;
+      const ok = await sendToBg({ type: 'PING' }).then(
+        (resp) => Boolean(resp?.ok),
+        () => false
+      );
+      asking = false;
+      // The same while it was asking: this answer is about the past.
+      if (run !== connectRunRef.current || (busyRef.current && !detachedRef.current)) return;
+      misses = ok ? 0 : misses + 1;
+      if (ok && serverLostRef.current) {
+        serverLostRef.current = false;
+        dispatch({ type: 'SERVER_BACK' });
+      } else if (misses >= 2 && state.online) {
+        // Two in a row, so that one slow answer doesn't close the panel.
+        serverLostRef.current = true;
+        dispatch({ type: 'DISCONNECTED', reason: OFFLINE });
+      }
+    }, RETRY_MS);
+    return () => clearInterval(timer);
+  }, [state.online]);
+
   const loadConversation = useCallback(
     async (convId: string) => {
-      if (!state.online || state.stream.generating) return;
+      if (!state.online || state.stream.generating || serverSwitchRef.current) return;
       const sameConv = convId === state.convId;
       // Same id with a live port is a no-op; a dropped port must re-attach.
       if (sameConv && streamPortRef.current) return;
+      connectRunRef.current += 1;
       // Cancel only through our owning port, never another panel's stream.
       dropStream(sameConv ? undefined : state.convId);
 
@@ -940,7 +989,8 @@ export default function ExtensionChat() {
   // snapshot is the only thing allowed to release the composer; an idle snapshot
   // reloads the log through the recovering path.
   const reconnect = useCallback(() => {
-    if (!state.online) return;
+    if (!state.online || serverSwitchRef.current) return;
+    connectRunRef.current += 1;
     // Hide the button now: the attach round-trip is long enough for a second click,
     // which would close the port this one just opened.
     dispatch({ type: 'REATTACH_START' });
@@ -953,7 +1003,10 @@ export default function ExtensionChat() {
   }, [openStream, state.online, state.convId]);
 
   const newConversation = useCallback(async () => {
-    if (!state.online || state.stream.generating) return;
+    // The switch opens a conversation itself. Taking over its run would leave the
+    // panel locked: only the connect that owns the run lifts the lock.
+    if (!state.online || state.stream.generating || serverSwitchRef.current) return;
+    connectRunRef.current += 1;
     dropStream(state.convId);
 
     const convId = makeConvId();
@@ -983,9 +1036,10 @@ export default function ExtensionChat() {
     state.runningTools.length > 0;
   useEffect(() => {
     busyRef.current = busy;
+    detachedRef.current = state.detached;
     runningToolsRef.current = state.runningTools;
     convIdRef.current = state.convId;
-  }, [busy, state.convId, state.runningTools]);
+  }, [busy, state.convId, state.detached, state.runningTools]);
   useEffect(() => {
     if (busy || !settingsChangedRef.current) return;
     settingsChangedRef.current = false;
@@ -996,6 +1050,7 @@ export default function ExtensionChat() {
     async (tool: PendingTool, action: 'confirm' | 'skip') => {
       // The call belongs to a server the panel has left; the new one never saw it.
       if (!state.online || serverSwitchRef.current) return;
+      connectRunRef.current += 1;
       const convId = state.convId;
       // Before the request: the server's events can beat its response.
       dispatch({
@@ -1063,6 +1118,7 @@ export default function ExtensionChat() {
 
     pendingRef.current = true;
     busyRef.current = true;
+    detachedRef.current = false;
     // A reconnect still waiting for the server would replace this question with an
     // older log: this turn belongs to the conversation that is open now.
     connectRunRef.current += 1;
@@ -1123,7 +1179,9 @@ export default function ExtensionChat() {
           <select
             aria-label="Conversation history"
             value={selectedHistoryValue}
-            disabled={!state.online || state.stream.generating || state.historyLoading}
+            disabled={
+              !state.online || state.stream.generating || state.historyLoading || serverSwitch
+            }
             onChange={(e) => {
               if (e.target.value) void loadConversation(e.target.value);
             }}
@@ -1139,7 +1197,7 @@ export default function ExtensionChat() {
           {state.detached && busy && (
             <button
               onClick={reconnect}
-              disabled={!state.online}
+              disabled={!state.online || serverSwitch}
               className="h-7 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
               title="Re-attach to this conversation"
             >
@@ -1157,7 +1215,7 @@ export default function ExtensionChat() {
           </button>
           <button
             onClick={() => void newConversation()}
-            disabled={!state.online || state.stream.generating}
+            disabled={!state.online || state.stream.generating || serverSwitch}
             className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
             title="New conversation"
             aria-label="New conversation"
@@ -1252,6 +1310,14 @@ export default function ExtensionChat() {
           >
             <p className="break-all font-medium">Run {tool.title}?</p>
             {tool.header && <p className="whitespace-pre-wrap break-words">{tool.header}</p>}
+            {tool.warning && (
+              <p className="flex items-start gap-1.5 font-medium text-red-700 dark:text-red-300">
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+                <span className="min-w-0 whitespace-pre-wrap break-words">
+                  Warning: {tool.warning}
+                </span>
+              </p>
+            )}
             {tool.body && (
               <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-2 text-xs">
                 {tool.body}

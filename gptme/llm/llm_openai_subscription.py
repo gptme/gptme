@@ -17,7 +17,7 @@ For production or multi-user applications, use the OpenAI Platform API.
 
 Usage:
     1. First run: `gptme auth openai-subscription` to authenticate
-    2. Use model like: openai-subscription/gpt-5.2
+    2. Use model like: openai-subscription/gpt-6-astra
 
 Endpoint: https://chatgpt.com/backend-api/codex/responses
 
@@ -36,6 +36,7 @@ import logging
 import os
 import secrets
 import socket
+import sys
 import threading
 import time
 import webbrowser
@@ -55,6 +56,12 @@ from ..credentials import get_credentials_dir
 from ..message import Message, MessageMetadata
 from ..telemetry import record_llm_request
 from ..util.file_write import write_private_text
+from .oauth_signin import (
+    CANCEL_POLL_S,
+    CANCEL_READ_TIMEOUT_S,
+    DeferSave,
+    raise_if_cancelled,
+)
 from .openai_responses import (
     _extract_usage_token_counts,
     _messages_to_responses_input,
@@ -63,6 +70,11 @@ from .openai_responses import (
     clamp_responses_instructions,
 )
 from .responses_phase import ResponsesPhaseCapture
+from .responses_reasoning import (
+    ReasoningCapture,
+    with_reasoning,
+    without_reasoning,
+)
 from .retry_abort import backoff_wait, current_generation
 from .retry_policy import is_quota_exhausted, retry_delay_for_error
 
@@ -208,6 +220,12 @@ def _load_tokens() -> SubscriptionAuth | None:
 def _is_port_available(port: int) -> bool:
     """Check if a port is available."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        # As http.server.HTTPServer binds: a TIME_WAIT left by a closed callback
+        # connection is not a listener and must not block the next sign-in.
+        # Not on Windows, where SO_REUSEADDR also lets a bind pass over a live
+        # listener, which would make this check always succeed.
+        if sys.platform != "win32":
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             s.bind(("127.0.0.1", port))
             return True
@@ -335,6 +353,13 @@ def _read_pasted_callback(
             params = parse_qs(urlparse(line).query)
         except ValueError:  # e.g. an unmatched "[" in the host
             params = {}
+        if not {"state", "code", "error"} & params.keys():
+            print(
+                "   ✗ That is not a callback URL. Paste the whole address the browser "
+                f"ended on: {OAUTH_REDIRECT_URI}?code=...&state=...",
+                flush=True,
+            )
+            continue
         if params.get("state", [None])[0] != expected_state:
             print(
                 "   ✗ That URL does not belong to this login attempt (state mismatch). "
@@ -357,6 +382,8 @@ def oauth_authenticate(
     timeout: float = 300.0,
     on_url_ready: Callable[[str], object] | None = None,
     read_callback_url: Callable[[], str] | None = None,
+    cancel: threading.Event | None = None,
+    defer_save: DeferSave | None = None,
 ) -> SubscriptionAuth:
     """Perform OAuth authentication flow.
 
@@ -375,6 +402,9 @@ def oauth_authenticate(
             user can paste the redirected
             ``http://localhost:1455/auth/callback?...`` URL into the terminal
             if their browser cannot reach this host's callback server.
+        cancel: Optional event that ends the flow with ``SignInCancelled``.
+        defer_save: Optional callback that receives the function storing the
+            tokens, instead of the tokens being stored here.
     """
     if not _is_port_available(OAUTH_CALLBACK_PORT):
         raise ValueError(
@@ -419,6 +449,8 @@ def oauth_authenticate(
 
         def open_browser() -> None:
             time.sleep(0.5)
+            if cancel is not None and cancel.is_set():
+                return
             if not webbrowser.open(auth_url):
                 logger.warning(
                     "webbrowser.open() returned False for OpenAI OAuth; URL: %s",
@@ -464,10 +496,17 @@ def oauth_authenticate(
                 raise TimeoutError(
                     f"OpenAI authentication timed out after {timeout:.0f} seconds."
                 )
+            raise_if_cancelled(cancel)
             poll = max(0.05, min(30.0, remaining))
-            # Wake up often enough to notice a pasted callback URL.
-            server.timeout = min(poll, 0.5) if read_callback_url else poll
-            _OAuthCallbackHandler.timeout = poll
+            # Wake up often enough to notice a pasted callback URL or a cancel.
+            server.timeout = poll
+            if read_callback_url:
+                server.timeout = min(server.timeout, 0.5)
+            if cancel is not None:
+                server.timeout = min(server.timeout, CANCEL_POLL_S)
+            _OAuthCallbackHandler.timeout = (
+                poll if cancel is None else min(poll, CANCEL_READ_TIMEOUT_S)
+            )
             server.handle_request()
     finally:
         paste_stop.set()
@@ -483,21 +522,30 @@ def oauth_authenticate(
     if not _OAuthCallbackHandler.authorization_code:
         raise ValueError("No authorization code received")
 
+    raise_if_cancelled(cancel)
     print("   Exchanging authorization code for tokens...", flush=True)
     auth = _exchange_code_for_tokens(
         _OAuthCallbackHandler.authorization_code,
         redirect_uri=OAUTH_REDIRECT_URI,
         code_verifier=code_verifier,
+        defer_save=defer_save,
     )
 
-    print("✅ Authentication successful!", flush=True)
     return auth
 
 
 def _exchange_code_for_tokens(
-    code: str, *, redirect_uri: str, code_verifier: str
+    code: str,
+    *,
+    redirect_uri: str,
+    code_verifier: str,
+    defer_save: DeferSave | None = None,
 ) -> SubscriptionAuth:
-    """Exchange an authorization code for tokens and persist them."""
+    """Exchange an authorization code for tokens and persist them.
+
+    With ``defer_save`` the tokens are handed to it as a function to call
+    instead of being stored here.
+    """
     token_response = requests.post(
         OAUTH_TOKEN_URL,
         data={
@@ -529,7 +577,10 @@ def _exchange_code_for_tokens(
         account_id=_extract_account_id(access_token),
         expires_at=_get_token_expiry(access_token),
     )
-    _save_tokens(auth)
+    if defer_save is None:
+        _save_tokens(auth)
+    else:
+        defer_save(lambda: _save_tokens(auth))
     return auth
 
 
@@ -786,6 +837,7 @@ def _transform_to_codex_request(
         "input": input_items,
         "stream": stream,
         "store": False,
+        "include": ["reasoning.encrypted_content"],
         "reasoning": {
             "effort": reasoning_level,
         },
@@ -929,10 +981,16 @@ def stream(
     """
     auth = get_auth()
 
-    instructions, api_messages = _messages_to_responses_input(messages)
+    from .models import get_model  # fmt: skip
 
+    base_model, _ = _codex_model_and_effort(model)
+    instructions, api_messages = _messages_to_responses_input(
+        messages, get_model(f"openai-subscription/{base_model}")
+    )
+
+    reasoning_scope = f"{auth.account_id}:{base_model}"
     request_body = _transform_to_codex_request(
-        input_items=api_messages,
+        input_items=with_reasoning(api_messages, reasoning_scope),
         model=model,
         instructions=instructions,
         stream=True,
@@ -1027,6 +1085,14 @@ def stream(
                 response=resp,
             )
             resp.close()
+            items = request_body["input"]
+            if "invalid_encrypted_content" in error_text and any(
+                item.get("type") == "reasoning" for item in items
+            ):
+                # Replaying it is an optimization; don't end the session over it.
+                logger.warning("Backend refused earlier reasoning; retrying without it")
+                request_body["input"] = without_reasoning(items, reasoning_scope)
+                return _open_response()
             raise err
         return resp
 
@@ -1036,6 +1102,7 @@ def stream(
         generation = current_generation()
         attempts = 0
         yielded_any = False
+        reasoning = ReasoningCapture(reasoning_scope)
         response: requests.Response | None = None
         try:
             while True:
@@ -1061,6 +1128,7 @@ def stream(
                             yield data
                             return
                         yielded_any = True
+                        reasoning.feed(data)
                         yield data
                     # The shared parser stops at completed/done/incomplete;
                     # closing this generator there (or on a consumer tool break)
