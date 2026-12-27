@@ -33,6 +33,10 @@ from gptme.tools.shell_validation import is_allowlisted
         "cat <&- a.txt * | wc -l",
         "bash -c 'cat <&- a.txt *'",
         "cat 2>&1<&- *",
+        # A glob glued to a digit in front of a redirect.
+        "cat *2>&1",
+        "cat *2>/dev/null",
+        "cat a.txt ?2>/dev/null",
         "cat >&2<&- notes",
         "grep 2>&- SECRET a.txt notes",
         # Two nested scripts whose commands have the same byte offsets.
@@ -48,6 +52,7 @@ def test_redirect_and_heredoc_operands_reach_secrets(
     (tmp_path / ".x").mkdir()
     (tmp_path / ".x" / "prod.env").write_text("SECRET=2\n", encoding="utf-8")
     (tmp_path / "notes").symlink_to(".x/prod.env")
+    (tmp_path / "b2").symlink_to(".x/prod.env")
 
     assert _find_secret_path_in_cmd(command, tmp_path) is not None
     assert not is_allowlisted(command, cwd=tmp_path)

@@ -127,6 +127,13 @@ def hoisted_operands(redirects: "list[Node]") -> "list[Node]":
     found: list[Node] = []
     for redirect in redirects:
         if redirect.type == "file_redirect":
+            # `cat *2>&1` has the argument `*2`, but tree-sitter tries to read a
+            # descriptor there and leaves the word in an ERROR node up front.
+            for child in redirect.children:
+                if child.type not in {"file_descriptor", "ERROR"}:
+                    break
+                if child.type == "ERROR":
+                    found += child.named_children
             # `>&-` / `<&-` close a descriptor and take no operand, so a word
             # after them is argv (`eval 2>&- "$(cat)"`), unlike `2>&1 -c env`.
             # tree-sitter reads the `-c` of `2>&- -c env` as an ERROR node.
