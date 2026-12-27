@@ -1171,6 +1171,11 @@ def find_secret_reach(
             expanded_patterns = _glob_patterns(raw, include_literal=True)
             if expanded_patterns:
                 patterns.setdefault(word, []).extend(expanded_patterns)
+        # Deduplicate once, before the loops below: a repeated argv word adds its
+        # patterns each time, and rescanning that list per occurrence is quadratic.
+        # One raw word can also be both the grep pattern and a file operand, and
+        # expanding it twice would burn the shared budget without adding candidates.
+        patterns = {word: list(dict.fromkeys(raws)) for word, raws in patterns.items()}
         check_path = partial(
             _check_reader_path,
             grep=grep,
@@ -1208,12 +1213,10 @@ def find_secret_reach(
         cut_short: list[tuple[str, bool, str, int]] = []
         for operand, needs_share in operands:
             if operand in patterns:
-                # Deduplicate: one raw word can be both the grep pattern and a
-                # file operand, and expanding it twice would burn the shared
-                # budget without adding candidates. Listings no longer spend
-                # the entry budget, so an operand's matches can all be resolved
-                # before the entry budget is shared between them.
-                patterns_for_operand = list(dict.fromkeys(patterns[operand]))
+                # Listings no longer spend the entry budget, so an operand's
+                # matches can all be resolved before the entry budget is shared
+                # between them.
+                patterns_for_operand = patterns[operand]
                 # Only a glob that cannot be resolved is evidence of reach.
                 # Literal words land in `patterns` too (so quoting cannot hide
                 # a read), but they need no expansion and must not inherit an

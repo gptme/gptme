@@ -891,7 +891,8 @@ def _scan_for_secret_path(
             if len(words) == 1:
                 tokens[index] = words[0]
 
-    for operand, is_operand, after_option in _shell_words(tokens):
+    # A word is judged from this tuple alone, so check each distinct one once.
+    for operand, is_operand, after_option in dict.fromkeys(_shell_words(tokens)):
         token = operand.strip("'\"")
         # Option flags: check a value carried after '='
         # (`python script.py --aws_key=~/.aws/credentials`).
