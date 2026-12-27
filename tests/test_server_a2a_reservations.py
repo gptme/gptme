@@ -340,6 +340,7 @@ def test_repair_releases_stuck_reservation(tmp_path: Path) -> None:
 
 
 def test_repair_cli_releases_stuck_reservation(tmp_path: Path, monkeypatch) -> None:
+    pytest.importorskip("flask", reason="flask not installed; install -E server")
     from click.testing import CliRunner
 
     from gptme.server.cli import main
