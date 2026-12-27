@@ -6,7 +6,8 @@ Command Guards
 ``gptme.guards`` judges a shell command before it runs, for gptme and for other
 agent harnesses. The rules catch common mistakes. They are **not a sandbox**:
 a command hidden behind ``bash -c``, ``eval`` or an alias, or spelled differently
-to get around a rule, is out of scope.
+to get around a rule, is out of scope. Some rules look inside ``bash -c '...'``
+anyway; the table says so where it matters.
 
 Rules
 -----

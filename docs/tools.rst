@@ -313,8 +313,8 @@ Example profiles
 These are ad-hoc allowlists; for gptme's built-in agent profiles (``explorer``,
 ``researcher``, ``developer``, ``verifier``), see :doc:`profiles`.
 
-**Research agent** — no shell or file-editing tools, plus the MCP tools whose
-server says that they are read-only:
+**Research agent** — no built-in shell or file-editing tools, plus the MCP tools
+whose server says that they are read-only:
 
 .. code-block:: bash
 
