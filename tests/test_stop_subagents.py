@@ -163,11 +163,9 @@ def test_a_nested_subagent_that_runs_python_is_stopped(client, tmp_path, how):
     """The waiting cell in between needs the cwd lock, which the inner cell holds."""
     from gptme.server.session_models import SessionManager
 
-    started, finished = tmp_path / "started", tmp_path / "finished"
+    started = tmp_path / "started"
     work = (
-        "import pathlib, time\n"
-        f"pathlib.Path({str(started)!r}).touch()\ntime.sleep(8)\n"
-        f"pathlib.Path({str(finished)!r}).touch()"
+        f"import pathlib, time\npathlib.Path({str(started)!r}).touch()\ntime.sleep(20)"
     )
 
     def delegate(agent_id: str, cell: str) -> str:
@@ -208,12 +206,12 @@ def test_a_nested_subagent_that_runs_python_is_stopped(client, tmp_path, how):
     else:
         api._timeout_subagent("outer", 1, outer)
 
+    # Cells run on these threads, so they end this soon only if the cell was stopped.
     for sa in (inner, outer):
         assert sa.thread is not None
         assert _wait_for(lambda sa=sa: not sa.thread.is_alive(), 5), sa.agent_id
     assert inner.status().status == "cancelled"
     assert outer.status().status == ("timeout" if how == "timeout" else "cancelled")
-    assert not finished.exists(), "the inner cell ran to its end"
     # End the turn, which goes on by itself after a cancel or a timeout.
     client.post(f"{url}/interrupt", json=body)
     assert _wait_for(lambda: not session._executing_tools, 5)
