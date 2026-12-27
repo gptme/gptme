@@ -1115,7 +1115,7 @@ def _error_substitution_body(span: str) -> str | None:
 
 
 def _expanding_span_inner(span: str) -> str | None:
-    """Inner text of a ``"..."`` or ``${...}`` span, else ``None``.
+    """Inner text of a ``"..."``, ``${...}`` or ``$((...))`` span, else ``None``.
 
     Command substitutions still run in these; not in ``'...'`` or ``$'...'``.
     """
@@ -1124,6 +1124,9 @@ def _expanding_span_inner(span: str) -> str | None:
         return span[1:-1]
     if n >= 3 and span.startswith("${") and span.endswith("}"):
         return span[2:-1]
+    if n >= 5 and span.startswith("$((") and span.endswith("))"):
+        # Arithmetic evaluates the substitutions inside it: `$(( $(kill 2) ))`.
+        return span[3:-2]
     return None
 
 

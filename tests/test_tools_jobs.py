@@ -748,6 +748,13 @@ def test_brace_expanded_copy_keeps_the_kill_in_view(script, refused):
         (r'echo "\$({kill,2})"', False),
         ("echo '${x:-$({kill,2})}'", False),
         ("echo ${x:-'$({kill,2})'}", False),
+        # Arithmetic evaluates the substitutions inside it, in `"..."` and `${...}` too.
+        ('echo "$(( $(kill 2) ))"', True),
+        ("echo ${x:-$(( $(kill 2) ))}", True),
+        ('echo "$(( $({kill,2}) ))"', True),
+        ("echo ${x:-$(( $({kill,2}) ))}", True),
+        ('echo "$(( $(kill 3) ))"', False),
+        ("echo '$(( $(kill 2) ))'", False),
     ],
 )
 def test_brace_command_word_inside_substitution_is_self_kill(script, refused):
