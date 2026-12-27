@@ -352,6 +352,7 @@ def test_step_runs_a_model_saved_without_its_provider(
 ):
     """`gptme -m NAME` saves NAME as typed; the web chat must be able to go on."""
     from gptme.llm.models import get_recommended_model
+    from gptme.model_attestation import get_selection_trace
 
     sent = sent or f"{saved}/{get_recommended_model(saved)}"
     monkeypatch.chdir(tmp_path)
@@ -380,6 +381,10 @@ def test_step_runs_a_model_saved_without_its_provider(
     try:
         session_step.step(name, session, saved, tmp_path, step_seq=1)
         assert models == [sent]
+        trace = get_selection_trace()
+        assert trace and trace.selection
+        assert trace.selection.requested_model == saved
+        assert trace.selection.resolved_model == sent
         assert LogManager.load(name, lock=False).log.messages[-1].content == "Hello."
     finally:
         SessionManager.remove_session(session.id)

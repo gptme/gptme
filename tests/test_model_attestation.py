@@ -802,3 +802,10 @@ def test_runtime_selection_of_a_model_without_its_provider(source_kind):
     assert bare.selection and full.selection
     assert bare.selection.resolved_model == full.selection.resolved_model
     assert bare.selection.backend_provider == "anthropic"
+    # The record keeps what was typed, and says what it became.
+    assert bare.selection.requested_model == "claude-sonnet-5-5"
+    assert bare.selection.source.value == "claude-sonnet-5-5"
+    assert bare.selection.resolution_notes == [
+        "resolved 'claude-sonnet-5-5' to 'anthropic/claude-sonnet-5-5'"
+    ]
+    assert full.selection.resolution_notes == []
