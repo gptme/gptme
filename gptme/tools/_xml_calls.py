@@ -17,7 +17,9 @@ if TYPE_CHECKING:
 # Blocks at the top level of a message. What stands inside one belongs to it.
 _BLOCK = re.compile(
     r"<!--.*?-->|<!\[CDATA\[.*?\]\]>"
-    r"|<tool-use>(?P<tool_use>.*?)</tool-use>"
+    # A CDATA section may hold a closing tag, so it is skipped as a whole. Atomic,
+    # so that a block that never closes does not backtrack through every ]]>.
+    r"|<tool-use>(?P<tool_use>(?:(?><!\[CDATA\[.*?\]\]>)|(?!<!\[CDATA\[.*?\]\]>).)*?)</tool-use>"
     r"|(?P<function_calls><function_calls>.*?</function_calls>)",
     re.DOTALL,
 )

@@ -216,6 +216,10 @@ _PAGE = "<!DOCTYPE html>\n<h1>Tags</h1>\n<p>Use &lt;b&gt; &amp; &nbsp;</p>"
         ("echo '</shell>' done", "echo '</shell>' done"),
         ("<![CDATA[echo '<b>' &amp;]]>", "echo '<b>' &amp;"),
         ("<![CDATA[\necho '</shell>'\n]]>", "echo '</shell>'"),
+        (
+            "<![CDATA[echo '<tool-use><shell>x</shell></tool-use>']]>",
+            "echo '<tool-use><shell>x</shell></tool-use>'",
+        ),
     ],
 )
 def test_xml_call_content_is_kept_as_written(body, content):
