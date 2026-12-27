@@ -16,8 +16,8 @@ WORKFLOWS = ROOT / ".github/workflows"
 TAG_CONDITION = "(startsWith(github.ref, 'refs/tags/v') || inputs.tag != '')"
 
 
-def _jobs() -> dict:
-    return yaml.safe_load((WORKFLOWS / "build.yml").read_text())["jobs"]
+def _jobs(workflow: str = "build.yml") -> dict:
+    return yaml.safe_load((WORKFLOWS / workflow).read_text())["jobs"]
 
 
 def _step_index(steps: list[dict], needle: str) -> int:
@@ -102,3 +102,38 @@ def test_macos_server_is_signed_and_notarized_before_upload() -> None:
     assert keychain < build < lock < verify < retest < notarize < upload
     # Same asset name the build leg used to publish and the downloads page lists.
     assert "gptme-server-bin-${VERSION}-${OS_SUFFIX}.tar.gz" in steps[upload]["run"]
+
+
+def test_desktop_app_server_is_built_with_signed_libraries() -> None:
+    """The copy inside gptme.app needs the same signing as the standalone one.
+
+    The release job signs only the finished file, which left every packed
+    library ad hoc signed in the released apps up to v0.41.1.
+    """
+    job = _jobs("tauri.yml")["build-sidecar"]
+    # Releases only, and only the macOS leg may read the signing secrets.
+    assert TAG_CONDITION in " ".join(job["if"].split())
+    assert job["environment"] == (
+        "${{ matrix.os == 'macos-latest' && 'tauri-autoupdater-signing' || '' }}"
+    )
+    assert "matrix.os == 'macos-latest' &&" in job["env"]["HAS_APPLE_SIGNING"]
+
+    steps = job["steps"]
+    install = _step_index(steps, "Install dependencies")
+    keychain = _step_index(steps, "Import Apple Developer certificate (macOS)")
+    build = _step_index(steps, "make build-server-exe")
+    lock = _step_index(steps, "Lock signing keychain")
+    verify = _step_index(steps, "Verify library signatures (macOS)")
+    upload = _step_index(steps, "Upload sidecar artifact")
+    assert install < keychain < build < lock < verify < upload
+
+    for i in (keychain, verify):
+        assert steps[i]["if"] == "env.HAS_APPLE_SIGNING == 'true'"
+    assert 'gh release view "$TAG"' in steps[keychain]["run"]
+    assert steps[build]["env"]["GPTME_CODESIGN_IDENTITY"] == (
+        "${{ env.APPLE_SIGNING_IDENTITY }}"
+    )
+    assert (
+        "tauri/entitlements.plist" in steps[build]["env"]["GPTME_CODESIGN_ENTITLEMENTS"]
+    )
+    assert "always()" in steps[lock]["if"]
