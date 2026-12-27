@@ -994,6 +994,8 @@ def get_github_pr_content(url: str) -> str | None:
         ):
             try:
                 review_comments = json.loads(review_comments_result.stdout)
+                if not isinstance(review_comments, list):
+                    review_comments = []
 
                 # Get resolved thread IDs if available
                 resolved_thread_ids = set()
@@ -1035,23 +1037,24 @@ def get_github_pr_content(url: str) -> str | None:
                 unresolved_comments = [
                     comment
                     for comment in review_comments
-                    if comment.get("id") not in resolved_thread_ids
+                    if isinstance(comment, dict)
+                    and comment.get("id") not in resolved_thread_ids
                 ]
 
                 if unresolved_comments:
                     content += "\n\n## Review Comments (Unresolved)\n"
                     for comment in unresolved_comments:
                         user = (comment.get("user") or {}).get("login") or "unknown"
-                        original_body = comment.get("body", "")
+                        original_body = comment.get("body") or ""
                         body = _truncate_body(original_body)
-                        path = comment.get("path", "")
+                        path = comment.get("path") or ""
                         comment_id = comment.get("id")
                         # Get line numbers (prefer current, fallback to original)
                         line = comment.get("line") or comment.get("original_line")
                         start_line = comment.get("start_line") or comment.get(
                             "original_start_line"
                         )
-                        diff_hunk = comment.get("diff_hunk", "")
+                        diff_hunk = comment.get("diff_hunk") or ""
 
                         # Format line reference (handle multi-line comments)
                         if line and start_line and start_line != line:
@@ -1110,7 +1113,7 @@ def get_github_pr_content(url: str) -> str | None:
                                     in_suggestion = False
                                 elif in_suggestion:
                                     suggestion_lines.append(line)
-            except (json.JSONDecodeError, KeyError):
+            except (json.JSONDecodeError, KeyError, AttributeError, TypeError):
                 logger.debug("Failed to parse review comments JSON")
 
         # Add GitHub Actions status last (chronologically latest)
