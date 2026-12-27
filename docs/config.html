@@ -1242,6 +1242,7 @@ without a continuation.</p>
 <p class="rubric">Paths</p>
 <ul class="simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">GPTME_LOGS_HOME</span></code> - Override the default logs folder location</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">GPTME_RUN_KIND</span></code> - What new conversations are for: <code class="docutils literal notranslate"><span class="pre">eval</span></code>, <code class="docutils literal notranslate"><span class="pre">test</span></code> or <code class="docutils literal notranslate"><span class="pre">work</span></code>. Saved as <code class="docutils literal notranslate"><span class="pre">run_kind</span></code> in the conversation’s <code class="docutils literal notranslate"><span class="pre">config.toml</span></code>, so that tools reading the logs can leave evals and tests out. <code class="docutils literal notranslate"><span class="pre">gptme-eval</span></code> sets it to <code class="docutils literal notranslate"><span class="pre">eval</span></code>.</p></li>
 </ul>
 <p>All boolean flags accept “1”, “true” (case-insensitive) as truthy values.</p>
 <p>Variables that can be set in <code class="docutils literal notranslate"><span class="pre">[env]</span></code> also accept a <code class="docutils literal notranslate"><span class="pre">GPTME_</span></code> prefix in the
