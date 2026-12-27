@@ -36,8 +36,10 @@ def _server_error(message: str, status: int = 500) -> openai.InternalServerError
     [
         "llama-server process has terminated: signal: killed",
         "llama runner process has terminated: signal: killed",
-        "llama runner process has terminated: error loading model: "
-        "unable to allocate CUDA0 buffer",
+        (
+            "llama runner process has terminated: error loading model: "
+            "unable to allocate CUDA0 buffer"
+        ),
         "llama-server process has terminated: exit status 1: cudaMalloc failed",
         "llama-server reported out-of-memory during startup: ggml: ErrorOutOfDeviceMemory",
         "llama-server process no longer running: exit status 1 out of memory",
@@ -51,7 +53,9 @@ def test_out_of_memory_is_explained_and_not_replayed(message: str) -> None:
     error = _server_error(message)
     mark_llm_reply_origin(error)
     shown = describe_provider_failure(error)
-    assert message in shown
+    # _reason_in_body collapses whitespace and cuts at 400 chars, so a long
+    # original message is not a substring of what we show.
+    assert " ".join(message.split())[:60] in " ".join(shown.split())
     assert "not enough memory for this model" in shown
     assert _is_users_to_fix(error)  # not "Fatal error occurred"
     assert not recovery.is_transient_provider_error(error)
