@@ -4645,6 +4645,7 @@ class TestRecordUsageCacheTokens:
 def test_verbosity_request_config_by_model(monkeypatch, model_id, supports_verbosity):
     monkeypatch.setattr(llm_openai, "OPENAI_VERBOSITY", "low")
     model = get_model(model_id)
+    assert model.provider != "unknown"
 
     body = llm_openai.extra_body(model.provider, model)
     text = _make_responses_text_config(None, model) or {}
