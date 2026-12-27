@@ -1098,10 +1098,13 @@ def main(
     if ctx.get_parameter_source("context_budget") != ParameterSource.COMMANDLINE:
         context_budget = None
 
-    # Same for GPTME_MODEL: as a CLI override it would replace the model saved
-    # with a resumed conversation. The config layer reads it below that model.
+    # Same for GPTME_MODEL and GPTME_TOOL_FORMAT: as CLI overrides they would
+    # replace what is saved with a resumed conversation. The config layer reads
+    # them below the saved values.
     if ctx.get_parameter_source("model") != ParameterSource.COMMANDLINE:
         model = None
+    if ctx.get_parameter_source("tool_format") != ParameterSource.COMMANDLINE:
+        tool_format = None
 
     # Same rule for --agent-profile: only a profile passed on the command line
     # becomes the conversation's persisted identity. An ambient
@@ -1159,6 +1162,17 @@ def main(
         tool_allowlist_str = None
 
     _validate_custom_tool_paths(tool_allowlist_str)
+
+    # Tools from GPTME_TOOL_ALLOWLIST or a GPTME_AGENT_PROFILE profile limit this
+    # run. Only --tools and --agent-profile change a resumed conversation's own.
+    tools_param = (
+        "agent_profile"
+        if ctx.get_parameter_source("tool_allowlist") == ParameterSource.DEFAULT
+        else "tool_allowlist"
+    )
+    tools_for_this_run = (
+        ctx.get_parameter_source(tools_param) == ParameterSource.ENVIRONMENT
+    )
 
     if not show_version:
         try:
@@ -1543,6 +1557,7 @@ def main(
             discover_plugins=True,
             workspace_explicit=ctx.get_parameter_source("workspace")
             == ParameterSource.COMMANDLINE,
+            tools_for_this_run=tools_for_this_run,
         )
     except ValueError as e:
         raise click.UsageError(str(e)) from e

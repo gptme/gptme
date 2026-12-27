@@ -191,7 +191,10 @@ def test_resume_with_alias_of_saved_model_keeps_explicit_saved_format(tmp_path):
 
 
 def _run_cli(
-    tmp_path: Path, *args: str, extra_env: dict[str, str] | None = None
+    tmp_path: Path,
+    *args: str,
+    extra_env: dict[str, str] | None = None,
+    tools: str | None = "save,read",
 ) -> subprocess.CompletedProcess[str]:
     workspace = tmp_path / "ws"
     workspace.mkdir(exist_ok=True)
@@ -203,7 +206,8 @@ def _run_cli(
         "XDG_STATE_HOME": str(tmp_path / "state"),
         "GPTME_LOGS_HOME": str(tmp_path / "logs"),
     }
-    for k in ("MODEL", "GPTME_MODEL", "TOOL_FORMAT", "GPTME_TOOL_FORMAT"):
+    for k in ("MODEL", "TOOL_FORMAT", "TOOL_ALLOWLIST", "AGENT_PROFILE"):
+        env.pop(f"GPTME_{k}", None)
         env.pop(k, None)
     env.update(extra_env or {})
     return subprocess.run(
@@ -214,8 +218,7 @@ def _run_cli(
             "-n",
             "-w",
             str(workspace),
-            "--tools",
-            "save,read",
+            *(["--tools", tools] if tools else []),
             "--name",
             "resume-fmt",
             *args,
@@ -329,6 +332,72 @@ def test_cli_new_conversation_uses_env_model(tmp_path, var):
     res = _run_cli(tmp_path, "hi", extra_env={var: "mock/echo"})
     assert res.returncode == 0, res.stderr
     assert _saved(tmp_path / "logs" / "resume-fmt")["model"] == "mock/echo"
+
+
+@pytest.mark.parametrize("var", ["TOOL_FORMAT", "GPTME_TOOL_FORMAT"])
+def test_cli_env_tool_format_is_for_new_conversations(tmp_path, var):
+    logdir = tmp_path / "logs" / "resume-fmt"
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi", extra_env={var: "xml"})
+    assert first.returncode == 0, first.stderr
+    assert _saved(logdir)["tool_format"] == "xml"
+
+    second = _run_cli(tmp_path, "again", extra_env={var: "tool"})
+    assert second.returncode == 0, second.stderr
+    assert _saved(logdir)["tool_format"] == "xml"
+    # The model isn't told to use another format either.
+    assert _generations(_log_rows(tmp_path)) == []
+
+    # --tool-format still switches, whatever the variable says.
+    third = _run_cli(
+        tmp_path, "--tool-format", "tool", "more", extra_env={var: "markdown"}
+    )
+    assert third.returncode == 0, third.stderr
+    assert _saved(logdir)["tool_format"] == "tool"
+
+
+@pytest.mark.parametrize(
+    ("env", "flags"),
+    [
+        ({"GPTME_TOOL_ALLOWLIST": "read"}, ["--tools", "read"]),
+        ({"GPTME_AGENT_PROFILE": "explorer"}, ["--agent-profile", "explorer"]),
+    ],
+    ids=["allowlist", "profile"],
+)
+def test_cli_env_tools_limit_one_resume_only(tmp_path, env, flags):
+    call = "run:\n```shell\necho ran > ran.txt\n```"
+    ran = tmp_path / "ws" / "ran.txt"
+    logdir = tmp_path / "logs" / "resume-fmt"
+
+    def run(*args, **kwargs):
+        res = _run_cli(tmp_path, *args, **kwargs)
+        assert res.returncode == 0, res.stderr
+        return _saved(logdir).get("tools")
+
+    saved = run("-m", "mock/echo", "hi", tools=None)
+    # The variable limits this run: the echoed shell call isn't executed. The
+    # conversation's own tools stay.
+    assert run(call, extra_env=env, tools=None) == saved
+    assert not ran.exists()
+    assert run(call, tools=None) == saved
+    assert ran.exists()
+
+    # The flag still changes them for good.
+    changed = run(*flags, "more", tools=None)
+    assert "read" in changed
+    assert "shell" not in changed
+
+
+def test_cli_plain_tool_allowlist_is_still_saved_on_resume(tmp_path):
+    """TOOL_ALLOWLIST, unlike GPTME_TOOL_ALLOWLIST, fills in unset saved tools."""
+    logdir = tmp_path / "logs" / "resume-fmt"
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi", tools=None)
+    assert first.returncode == 0, first.stderr
+    assert _saved(logdir).get("tools") is None
+
+    env = {"TOOL_ALLOWLIST": "read"}
+    second = _run_cli(tmp_path, "again", extra_env=env, tools=None)
+    assert second.returncode == 0, second.stderr
+    assert _saved(logdir)["tools"] == ["read"]
 
 
 # --- replacement prompt arguments and resume-only recognition ---

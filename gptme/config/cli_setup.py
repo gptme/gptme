@@ -350,6 +350,9 @@ def setup_config_from_cli(
     # True when the workspace came from an explicit -w/--workspace flag, so a
     # resume honours it even when it equals the cwd (gptme/gptme#5182).
     workspace_explicit: bool = False,
+    # True when tool_allowlist came from the environment: it limits this run,
+    # but a resumed conversation keeps its saved tools.
+    tools_for_this_run: bool = False,
 ) -> Config:
     """
     Initialize and return a complete config from CLI arguments and workspace.
@@ -627,6 +630,12 @@ def setup_config_from_cli(
             stream=saved_run_modes[0],
             interactive=saved_run_modes[1],
             no_confirm=saved_run_modes[2],
+        )
+    if existing_chat_config is not None and tools_for_this_run:
+        persist_chat = replace(
+            persist_chat,
+            tools=existing_chat_config.tools,
+            implicit_watch=existing_chat_config.implicit_watch,
         )
     try:
         persist_chat.save()
