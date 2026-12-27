@@ -904,8 +904,11 @@ def test_brace_expanded_copy_keeps_the_kill_in_view(script, refused):
         ('x="$(((kill 2); true) )"', True),
         ("echo $((true); {kill,3})", False),
         ('echo "$((true); {echo,ok})"', False),
-        ("echo $((1 + (2 * 3)))", False),
-        ('x="$(((1 + 2) * 3))"', False),
+        # Real arithmetic: bash reports a syntax error and never runs the kill.
+        ('echo "$((kill 2))"', False),
+        ('x="$((kill 2))"', False),
+        # A quote in a heredoc body is text, not the start of a quoted span.
+        ("cat <<EOF\ndon't\nEOF\nx=\"$(((kill 2); true) )\" # it's", True),
         ("echo '$((true); {kill,2})'", False),
         # A `)` that bash does not read as the end of the substitution.
         ('echo "$(case x in x) kill 2;; esac)"', True),

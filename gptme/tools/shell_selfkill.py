@@ -1287,6 +1287,18 @@ def _error_substitution_bodies(text: str, in_double: bool = False) -> list[str]:
     return bodies
 
 
+def _without_heredoc_bodies(root: Node, src: bytes) -> bytes:
+    stack, out, end = [root], b"", 0
+    while stack:
+        node = stack.pop()
+        if node.type == "heredoc_body":
+            out += src[end : node.start_byte]
+            end = node.end_byte
+        else:
+            stack.extend(reversed(node.children))
+    return out + src[end:]
+
+
 def _find_self_kill_in(
     cmd: str,
     protected: _Protected,
@@ -1318,7 +1330,10 @@ def _find_self_kill_in(
     if root.has_error:
         # An ERROR node can end in the middle of a substitution
         # (`x="$((true); {kill,2})"`), so the spans are read from the whole text.
-        for body in _error_substitution_bodies(cmd):
+        # Not from heredoc bodies: a quote there is text (`don't`), and the walk
+        # below visits their substitutions.
+        text = _without_heredoc_bodies(root, src).decode(errors="surrogateescape")
+        for body in _error_substitution_bodies(text):
             if found := _find_self_kill_in(body, protected, depth, seen=seen):
                 return found
     stack = [root]
