@@ -31,9 +31,10 @@ A2A behind an authenticated proxy
 ---------------------------------
 
 The Agent2Agent card is at ``/.well-known/agent-card.json`` and JSON-RPC
-``SendMessage`` / ``GetTask`` at ``/api/a2a``. Local callers retain the normal
-server bearer authentication when peer-header trust is disabled. Peer headers
-do not authenticate a caller.
+``SendMessage`` / ``GetTask`` at ``/api/a2a``. That endpoint needs the same
+bearer authentication as the rest of the server API, with peer-header trust on
+or off. ``X-A2A-Peer-Grant-Id`` and ``X-A2A-Owner`` only say who the caller is;
+they do not replace the bearer token.
 
 The proxy must route peer traffic only to ``/api/a2a`` and
 ``/.well-known/*``. Never route a peer to ``/api/v2/*`` or any other server
