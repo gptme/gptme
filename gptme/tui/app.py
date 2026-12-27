@@ -2245,6 +2245,13 @@ class DialogScreen(ModalScreen[_DialogResult]):
     # more text follows at once: then it began a message ("yes but...").
     _ignored: events.Key | None = None
 
+    class Page(TextualMessage):
+        """PageDown or PageUp was pressed: 1 or -1."""
+
+        def __init__(self, direction: int) -> None:
+            super().__init__()
+            self.direction = direction
+
     class AnswerDue(TextualMessage):
         """The wait for more text is over; takes the way that keys take."""
 
@@ -2291,7 +2298,7 @@ class DialogScreen(ModalScreen[_DialogResult]):
     def _text(text: Text, id: str) -> VerticalScroll:
         """A text that scrolls when it is too long, and never has the focus."""
         return VerticalScroll(
-            Static(text, id=id), classes="dialog-text", can_focus=False
+            Static(text, id=id), classes=f"dialog-text {id}-text", can_focus=False
         )
 
     def _hint(self) -> str:
@@ -2570,7 +2577,7 @@ class DialogScreen(ModalScreen[_DialogResult]):
                 others = len(areas) - i - 1
                 share = left // (others + 1)
                 if isinstance(area, OptionList):
-                    share = max(share, left - 4 * others)
+                    share = max(share, left - 3 * others)
                 heights[area] = max(min(needs[area], share), 1)
                 left -= heights[area]
             changed = False
@@ -2587,8 +2594,18 @@ class DialogScreen(ModalScreen[_DialogResult]):
                 self.call_after_refresh(self._settle)
 
     def action_page(self, direction: int) -> None:
-        """Scroll through the parts of the dialog as if they were one."""
+        # behind the keys that are typed but not handled yet: a `y` before this
+        # one is taken back, so it has to be known
+        (self.focused or self).post_message(self.Page(direction))
+
+    def on_dialog_screen_page(self, message: Page) -> None:
+        message.stop()
         self._release_held()
+        # the app handles End and the like, after they were here
+        self.app.call_later(self._page, message.direction)
+
+    def _page(self, direction: int) -> None:
+        """Scroll through the parts of the dialog as if they were one."""
         for area in list(self.query(self.SCROLL_AREAS))[::direction]:
             if not area.scrollable_content_region.height:
                 continue  # out of view: a list crashes then
@@ -2600,7 +2617,10 @@ class DialogScreen(ModalScreen[_DialogResult]):
                     else:
                         area.action_page_up()
                     return
-            elif area.scroll_target_y != (area.max_scroll_y if direction > 0 else 0):
+                continue
+            # the target can be past the end after the part has grown
+            target = min(area.scroll_target_y, area.max_scroll_y)
+            if target != (area.max_scroll_y if direction > 0 else 0):
                 if direction > 0:
                     area.scroll_page_down()
                 else:
@@ -3741,7 +3761,7 @@ class GptmeApp(App):
     .dialog-text {
         height: auto;
     }
-    #confirm-header {
+    .confirm-header-text {
         margin-top: 1;
     }
     #confirm-preview {

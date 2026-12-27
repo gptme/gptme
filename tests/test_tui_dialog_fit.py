@@ -9,6 +9,7 @@ import pytest
 
 pytest.importorskip("textual")
 
+from textual import events
 from textual.widget import Widget
 from textual.widgets import OptionList
 
@@ -385,7 +386,7 @@ async def test_long_question_leaves_room_for_its_answers(
         await _until(pilot, lambda: answer.max_scroll_y == 0)  # all of them
         part = screen.query_one(text).parent
         assert isinstance(part, Widget)
-        assert part.region.height >= 4
+        assert part.region.height >= 3
         await _until(pilot, lambda: _edge(screen).endswith("more lines [pgdn]"))
         for _ in range(30):
             if part.scroll_offset.y == part.max_scroll_y:
@@ -397,9 +398,9 @@ async def test_long_question_leaves_room_for_its_answers(
         if isinstance(answer, OptionList):
             assert answer.highlighted == 0
             await pilot.press("pagedown")  # goes on in the list
-            assert answer.highlighted == 4
+            await _until(pilot, lambda: answer.highlighted == 4)
             await pilot.press("pageup")
-            assert answer.highlighted == 0
+            await _until(pilot, lambda: answer.highlighted == 0)
         await pilot.press("pageup")
         await _until(pilot, lambda: part.scroll_offset.y < part.max_scroll_y)
 
@@ -460,3 +461,83 @@ async def test_long_header_leaves_room_for_the_command(tmp_path):
         preview = screen.query_one("#confirm-preview")
         assert preview.has_focus
         assert preview.region.height >= 4
+
+
+def _press_at_once(app: GptmeApp, *keys: str) -> None:
+    """Press keys faster than a busy app handles them."""
+    for key in keys:
+        app.post_message(events.Key(key, key if len(key) == 1 else None))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("letter", ["y", "a", "n"])
+async def test_page_down_takes_back_a_letter_pressed_just_before(
+    tmp_path, monkeypatch, letter
+):
+    """However busy the app is: this letter would run the command."""
+    monkeypatch.setattr(DialogScreen, "ANSWER_DELAY", 0.5)
+    app = _app(tmp_path)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        screen = ConfirmScreen(None, _command(40))
+        preview = await _open(pilot, screen, "#confirm-preview")
+        _press_at_once(app, letter, "pagedown")
+        await _until(pilot, lambda: preview.scroll_offset.y > 0)
+        await asyncio.sleep(screen.ANSWER_DELAY + 0.2)
+        assert app.screen is screen
+        assert screen._held is None
+        assert not app.auto_confirm
+
+
+@pytest.mark.asyncio
+async def test_page_keys_keep_their_place_among_other_keys(tmp_path):
+    """Enter would pick another option than the one people see marked."""
+    app = _app(tmp_path)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        options = [f"option {i}" for i in range(30)]
+        request = ElicitationRequest(type="choice", prompt="Which?", options=options)
+        screen = ElicitScreen(request)
+        choice = await _open(pilot, screen, "#elicit-choice")
+        assert isinstance(choice, OptionList)
+        _press_at_once(app, "end", "pageup")
+        await _until(pilot, lambda: choice.highlighted not in (0, 29))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rows", [13, 16])
+async def test_low_window_shows_the_header_of_a_command(tmp_path, rows):
+    """Its only row was the empty one above it."""
+    screen = ConfirmScreen(None, _command(12))
+    screen.confirmation_header = "Destination: memory.md"
+    app = _app(tmp_path)
+    async with app.run_test(size=(80, rows)) as pilot:
+        await pilot.pause()
+        await app.push_screen(screen)
+        header = screen.query_one("#confirm-header")
+        part = header.parent
+        assert isinstance(part, Widget)
+        await _until(pilot, lambda: part.region.height > 0 and _edge(screen) != "")
+        assert header.region.y == part.region.y
+        dialog = screen.query_one("#confirm-dialog")
+        assert header.region.bottom <= dialog.content_region.bottom
+
+
+@pytest.mark.asyncio
+async def test_page_down_works_at_once_after_the_window_grew(tmp_path):
+    screen = ConfirmScreen(None, _command(60))
+    screen.confirmation_header = _command(12)
+    app = _app(tmp_path)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        await app.push_screen(screen)
+        await _until(pilot, lambda: _shown(screen))
+        header = screen.query_one("#confirm-header").parent
+        assert isinstance(header, Widget)
+        header.scroll_end(animate=False)
+        await _until(pilot, lambda: header.scroll_offset.y > 0)
+        await pilot.resize_terminal(80, 50)
+        await _until(pilot, lambda: header.max_scroll_y == 0)
+        await pilot.press("pagedown")
+        preview = screen.query_one("#confirm-preview")
+        await _until(pilot, lambda: preview.scroll_offset.y > 0)
