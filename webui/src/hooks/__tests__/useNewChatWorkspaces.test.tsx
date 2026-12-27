@@ -15,6 +15,12 @@ jest.mock('@/contexts/ApiContext', () => ({
   }),
 }));
 const mockConnected$ = observable(true);
+let mockChooseFolder: (() => Promise<string | null>) | undefined;
+jest.mock('@/hooks/useFolderDialog', () => ({ useFolderDialog: () => mockChooseFolder }));
+let mockDesktopLoading = false;
+jest.mock('@/hooks/useTauriServerStatus', () => ({
+  useTauriServerStatus: () => ({ isLoading: mockDesktopLoading }),
+}));
 jest.mock('@/hooks/useConversationsInfiniteQuery', () => ({
   conversationsCredentialsScope: () => 'anonymous',
 }));
@@ -68,6 +74,8 @@ describe('useNewChatWorkspaces', () => {
     return renderHook(() => useNewChatWorkspaces(isNewChat), { wrapper });
   };
   beforeEach(() => {
+    mockChooseFolder = undefined;
+    mockDesktopLoading = false;
     mockGetServerDirectory.mockReset();
     mockGetServerInfo.mockReset().mockResolvedValue({});
   });
@@ -77,6 +85,27 @@ describe('useNewChatWorkspaces', () => {
     const { result } = setup(true);
     await waitFor(() => expect(result.current.serverDirectory?.path).toBe('/home/me/proj'));
     expect(result.current.workspaces).toHaveLength(1);
+  });
+
+  it('offers the folder dialog instead in the desktop app, whose server starts inside the app', () => {
+    mockChooseFolder = jest.fn();
+    mockGetServerDirectory.mockResolvedValue('/tmp/.mount_gptme/usr');
+    const { result } = setup(true);
+    expect(result.current.chooseFolder).toBe(mockChooseFolder);
+    expect(result.current.serverDirectory).toBeUndefined();
+    expect(result.current.workspaces).toEqual([]);
+    expect(mockGetServerDirectory).not.toHaveBeenCalled();
+  });
+
+  it('waits for the desktop app to say which server is its own before asking', async () => {
+    mockDesktopLoading = true;
+    mockGetServerDirectory.mockResolvedValue('/home/me/proj');
+    const { result, rerender } = setup(true);
+    expect(result.current.serverDirectory).toBeUndefined();
+    expect(mockGetServerDirectory).not.toHaveBeenCalled();
+    mockDesktopLoading = false;
+    rerender();
+    await waitFor(() => expect(result.current.serverDirectory?.path).toBe('/home/me/proj'));
   });
 
   it('names the default workspace of the server beside its start folder', async () => {

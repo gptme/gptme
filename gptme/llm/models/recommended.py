@@ -43,6 +43,7 @@ RECOMMENDED_MODELS: dict[str, str] = {
     "opencode-go": "deepseek-v4.1-flash",
     "groq": "openai/gpt-oss-120b",
     "moonshot": "kimi-k3.1-pro",
+    "requesty": "anthropic/claude-haiku-5-5",
 }
 
 # Cheaper/faster model per provider used for summaries, titles, and other

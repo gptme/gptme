@@ -3933,6 +3933,8 @@ def _normalize_config_for_comparison(config_dict: dict) -> dict:
     if "chat" in result:
         result["chat"] = dict(result["chat"])
         result["chat"].pop("approval_policy", None)
+        # run_kind is what this suite declares for its conversations
+        result["chat"].pop("run_kind", None)
     return result
 
 
@@ -3988,6 +3990,7 @@ def test_v2_chat_config_saved_on_conversation_create(client: FlaskClient):
     assert config_path.is_file()
 
     config = ChatConfig.from_logdir(logfile.parent)
+    assert config.run_kind == "test"  # from GPTME_RUN_KIND
     print("old config", input_config.to_dict())
     print("-" * 80)
     print("new config", config.to_dict())
@@ -4160,6 +4163,37 @@ def test_v2_chat_config_patch_preserves_webui_html_hint(
     assert sum(hint in m for m in after_system_msgs) == 1
     assert [m["role"] for m in after["log"]] == [m["role"] for m in before["log"]]
     assert after["log"][-1]["content"] == "Rename/config patch sweep"
+
+
+def test_v2_chat_config_patch_renews_webui_hint_with_earlier_wording(
+    client: FlaskClient, monkeypatch: pytest.MonkeyPatch
+):
+    """A conversation from before the hint was reworded keeps one, in new words."""
+    from gptme.server import api_v2
+
+    monkeypatch.setenv("GPTME_SERVE_HTML_HINT", "true")
+    monkeypatch.setenv("GPTME_CHAT_HISTORY", "false")
+
+    earlier = (
+        "Output format: you are in a web interface. "
+        "For interactive content (dashboards, tables, diagrams), "
+        "use ```html blocks — they render live in a sandboxed preview panel."
+    )
+    url = f"/api/v2/conversations/test-server-v2-old-hint-{random.randint(0, 1000000)}"
+    with monkeypatch.context() as m:
+        m.setattr(api_v2, "_WEBUI_HTML_HINT", earlier)
+        created = client.put(
+            url, json={"messages": [{"role": "user", "content": "Compare two offers"}]}
+        )
+    assert created.status_code == 200
+
+    config = client.get(f"{url}/config").get_json()
+    config["chat"]["name"] = "renamed"
+    assert client.patch(f"{url}/config", json=config).status_code == 200
+
+    log = client.get(url).get_json()["log"]
+    hints = [m["content"] for m in log if "you are in a web interface" in m["content"]]
+    assert hints == [api_v2._WEBUI_HTML_HINT]
 
 
 def test_v2_chat_config_update_missing_conversation_returns_404(client: FlaskClient):

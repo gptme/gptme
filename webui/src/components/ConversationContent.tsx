@@ -9,7 +9,7 @@ import { MergedUserMessage } from './MergedUserMessage';
 import { mergeUserRuns } from '@/utils/messageUtils';
 import { deriveTurnTicks, turnPreview, type TurnTick } from '@/utils/turnMinimap';
 import { ConversationMinimap } from './ConversationMinimap';
-import { ChatInput, type ChatOptions } from './ChatInput';
+import { ChatInput, type ChatOptions, type PickedModel } from './ChatInput';
 import { CollapsedStepGroup } from './CollapsedStepGroup';
 import { TurnFileChangesRow } from './TurnFileChangesRow';
 import { isCommandMessage, turnBefore, useTurnFileChanges } from '@/hooks/useTurnFileChanges';
@@ -115,6 +115,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // Store the previous conversation ID to detect changes
   const prevConversationIdRef = useRef<string | null>(null);
   const paneRef = useRef<HTMLElement | null>(null);
+  const pickedModelRef = useRef<PickedModel | undefined>(undefined);
   const paneOwnerRef = useRef<symbol>(Symbol('conversation-pane'));
 
   const { api, connectionConfig, connect, getClient } = useApi();
@@ -1229,7 +1230,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // step and row measurement, so new functions would re-render every row.
   const messageActions = useStableActions(
     {
-      onRetry: retryMessage,
+      onRetry: (message: Message) => retryMessage(message, pickedModelRef.current),
       onEdit: editMessage,
       onDelete: deleteMessage,
       onRerun: rerunFromMessage,
@@ -1848,8 +1849,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
               {connectionStatus === 'reconnecting' ? (
                 <div className="flex items-center gap-2 text-muted-foreground">
                   <RefreshCw className="h-4 w-4 shrink-0 animate-spin text-amber-500" />
-                  <span className="truncate">
-                    Reconnecting event stream
+                  <span className={connectionError ? 'min-w-0 break-words' : 'truncate'}>
+                    {connectionError ? `${connectionError} ` : ''}Reconnecting event stream
                     {reconnectAttempt && reconnectMaxAttempts
                       ? ` (${reconnectAttempt}/${reconnectMaxAttempts})`
                       : ''}
@@ -1859,7 +1860,9 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
               ) : (
                 <div className="flex items-center gap-2 text-muted-foreground">
                   <WifiOff className="h-4 w-4 shrink-0 text-destructive" />
-                  <span className="truncate">{connectionError || 'Event stream disconnected'}</span>
+                  <span className="min-w-0 break-words">
+                    {connectionError || 'Event stream disconnected'}
+                  </span>
                 </div>
               )}
             </div>
@@ -1879,6 +1882,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
             </div>
           )}
           <ChatInput
+            pickedModelRef={pickedModelRef}
             conversationId={conversationId}
             serverId={serverId}
             onSend={handleSendMessage}

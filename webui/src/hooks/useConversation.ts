@@ -3,12 +3,12 @@ import { useApi } from '@/contexts/ApiContext';
 import { useToast } from '@/components/ui/use-toast';
 import type { Message, StreamingMessage } from '@/types/conversation';
 import { conversationTurnActions, ownDeliveredSteer } from '@/utils/conversationTurnActions';
-import type { ChatOptions } from '@/components/ChatInput';
+import type { ChatOptions, PickedModel } from '@/components/ChatInput';
 import { DEMO_AGENT, demoConversations, getDemoMessages } from '@/democonversations';
 import { isDemoMode } from '@/utils/connectionConfig';
 import { serverRegistry$ } from '@/stores/servers';
 import { getClientForServer } from '@/stores/serverClients';
-import { use$, useObservable } from '@legendapp/state/react';
+import { use$ } from '@legendapp/state/react';
 import {
   conversations$,
   updateConversation,
@@ -42,7 +42,6 @@ import {
   setMaxTokens,
   setTemperature,
   setTopP,
-  prependLogPage,
   setGenerationRetry,
 } from '@/stores/conversations';
 import { playChime } from '@/utils/audio';
@@ -74,6 +73,7 @@ import { markLastReplyInterrupted } from '@/lib/interruptedReply';
 import { reconcileExecutingTool, toAnnouncedTool, trackToolTurn } from '@/lib/toolSnapshots';
 import { makeRoomForStream, showOnScreen } from '@/utils/backgroundStreams';
 import { cancelUnattendedLoad, keepLoading } from '@/lib/unattendedLoads';
+import { useOlderMessages } from '@/hooks/useOlderMessages';
 
 export function useConversation(conversationId: string, serverId?: string) {
   const { getClient, isConnected$ } = useApi();
@@ -112,9 +112,11 @@ export function useConversation(conversationId: string, serverId?: string) {
   const generationChainRef = useRef<Promise<void> | null>(null);
   // Deferred step: set when post-persistence 409 retries exhaust; fired by onStepComplete.
   const pendingStepRef = useRef<(() => Promise<void>) | null>(null);
-  const loadingOlderMessagesRef = useRef(false);
-  const isLoadingOlderMessages$ = useObservable(false);
-  const isLoadingOlderMessages = use$(isLoadingOlderMessages$);
+  const { isLoadingOlderMessages, loadOlderMessages } = useOlderMessages(
+    conversationId,
+    api,
+    toast
+  );
   // Bumped by retryLoad() to re-run the load+connect effect after a failure.
   const [retryNonce, setRetryNonce] = useState(0);
 
@@ -185,6 +187,19 @@ export function useConversation(conversationId: string, serverId?: string) {
             });
           }
           setMessageStatus(conversationId, timestamp, 'failed', description);
+        } else if (timestamp && ApiClientError.isApiError(error)) {
+          // Any other error the server answered with, such as a model the provider
+          // refuses: remember its words, so Retry knows the saved row as this failure.
+          showMainForLiveEvent(conversationId);
+          const log$ = conversation$?.data.log;
+          const index = log$?.peek().findIndex((message) => message.timestamp === timestamp) ?? -1;
+          const retry = index >= 0 ? log$?.[index]._retry.peek() : undefined;
+          if (retry) {
+            log$![index]._retry.set({
+              ...retry,
+              diagnostics: [...new Set([...(retry.diagnostics ?? []), `Error: ${raw}`])],
+            });
+          }
         }
         if (conversation$?.generationPrompt.peek() === timestamp) {
           conversation$?.generationPrompt.set(
@@ -635,14 +650,19 @@ export function useConversation(conversationId: string, serverId?: string) {
                 });
               }
             },
-            onMessageAdded: (message, sendId) => {
+            onMessageAdded: (incoming, sendId) => {
               showMainForLiveEvent(conversationId);
+              // Keep event-only IDs in the log. Otherwise a different window's
+              // message can confirm a lost steer just by having the same text.
+              const message =
+                sendId && !incoming.metadata?.client_id
+                  ? { ...incoming, metadata: { ...incoming.metadata, client_id: sendId } }
+                  : incoming;
+              const clientId = message.metadata?.client_id;
               if (message.role === 'user') {
-                const wasSteered = conversation$?.pendingSteers
-                  .peek()
-                  ?.some((item) => item.trim() === message.content.trim());
-                removePendingSteer(conversationId, message.content);
-                if (wasSteered) ownDeliveredSteer(conversationId, message);
+                if (removePendingSteer(conversationId, message.content, clientId)) {
+                  ownDeliveredSteer(conversationId, message);
+                }
                 // A steer after the final reply: another step follows, so the
                 // turn-finished fallback must not run.
                 if (messageJustCompleted.current && generationCompleteTimerRef.current !== null) {
@@ -670,9 +690,9 @@ export function useConversation(conversationId: string, serverId?: string) {
               }
               // Check if this message already exists (ignoring timestamp)
               const lastMessage$ = messages$?.[messages$.length - 1];
-              // An id that isn't ours: the same words, but from another window.
+              // Only fall back to the last row's text when there's no ID.
               if (
-                !sendId &&
+                !clientId &&
                 lastMessage$?.role.get() === message.role &&
                 lastMessage$?.content.get() === message.content
               ) {
@@ -981,6 +1001,7 @@ export function useConversation(conversationId: string, serverId?: string) {
                     attempt: state.attempt,
                     maxAttempts: state.maxAttempts,
                     retryInMs: state.retryInMs,
+                    error: state.message,
                   });
                   break;
                 case 'disconnected':
@@ -1264,15 +1285,11 @@ export function useConversation(conversationId: string, serverId?: string) {
       // so compare normalized text instead of raw strings.
       const normalizeDiagnostic = (text: string) => text.trim().replace(/^Error:\s*/i, '');
       const refusalDiagnostics = (userMessage._retry?.diagnostics ?? []).map(normalizeDiagnostic);
-      const onlyRefusalDiagnostics =
-        index >= 0 &&
-        log
-          .slice(index + 1)
-          .every(
-            (message) =>
-              message.role === 'system' &&
-              refusalDiagnostics.includes(normalizeDiagnostic(message.content))
-          );
+      // Neither this refusal nor gptme's hidden notes (token budget, other agents).
+      const isNoNewerTurn = (message: Message) =>
+        message.role === 'system' &&
+        (message.hide || refusalDiagnostics.includes(normalizeDiagnostic(message.content)));
+      const onlyRefusalDiagnostics = index >= 0 && log.slice(index + 1).every(isNoNewerTurn);
       const continuation = userMessage._retry?.continuation;
       const trailing = log.slice(index + 1);
       const sameRefusedTurn =
@@ -1289,13 +1306,7 @@ export function useConversation(conversationId: string, serverId?: string) {
             (current.timestamp === saved.timestamp || sameLogMessage(current, saved))
           );
         }) &&
-        trailing
-          .slice(continuation.length)
-          .every(
-            (message) =>
-              message.role === 'system' &&
-              refusalDiagnostics.includes(normalizeDiagnostic(message.content))
-          );
+        trailing.slice(continuation.length).every(isNoNewerTurn);
       if (resumingSavedMessage && !onlyRefusalDiagnostics && !sameRefusedTurn) {
         retryWithheld = true;
         throw new Error(
@@ -1670,7 +1681,7 @@ export function useConversation(conversationId: string, serverId?: string) {
     }
   };
 
-  const retryMessage = async (failedMessage: Message) => {
+  const retryMessage = async (failedMessage: Message, picked?: PickedModel) => {
     if (!conversation$) return;
     if (api.retryConversationCreation(conversationId, failedMessage)) {
       stopRequestedRef.current = false; // An earlier Stop doesn't apply to this attempt.
@@ -1701,10 +1712,23 @@ export function useConversation(conversationId: string, serverId?: string) {
         return;
       // Snapshot the refusal diagnostic before clearing the observable error.
       const retryMessage = { ...current };
+      // "Choose another model", then Retry: ask the model picked since, not the refused one.
+      const options = { ...current._retry.options };
+      const chat = conversation$?.chatConfig.peek()?.chat;
+      // Sent without a model of its own, the step follows the chat's settings anyway.
+      if (options.model && chat?.model && chat.model !== options.model) {
+        options.model = chat.model; // changed in the chat's settings
+        options.reasoningEffort = chat.reasoning_effort ?? undefined;
+      }
+      if (picked?.model) {
+        options.model = picked.model;
+        // Not known yet: keep the effort the prompt was sent with.
+        if (picked.reasoningEffort !== undefined) options.reasoningEffort = picked.reasoningEffort;
+      }
       setMessageStatus(conversationId, failedMessage.timestamp!, 'pending', '');
       await sendOrResumeMessage(
         retryMessage,
-        current._retry.options,
+        options,
         epoch,
         current._retry.persistence === 'saved',
         false,
@@ -1937,46 +1961,6 @@ export function useConversation(conversationId: string, serverId?: string) {
     updateConversation(conversationId, { loadError: null });
     setRetryNonce((n) => n + 1);
   }, [conversationId]);
-
-  const loadOlderMessages = async () => {
-    const conv$ = conversations$.get(conversationId);
-    if (!conv$) return;
-    const logOffset = conv$.logOffset.peek();
-    if (logOffset <= 0) return;
-    if (loadingOlderMessagesRef.current) return;
-    loadingOlderMessagesRef.current = true;
-    isLoadingOlderMessages$.set(true);
-    const revision = conv$.logRevision.peek();
-    try {
-      const data = await api.getConversation(conversationId, {
-        limit: 50,
-        before: logOffset,
-      });
-      // A reconnect resync or edit replaced the window while this page was in
-      // flight; the page no longer adjoins the displayed log.
-      if (conv$.logRevision.peek() !== revision || conv$.logOffset.peek() !== logOffset) return;
-      prependLogPage(
-        conversationId,
-        data.log,
-        data.has_more ? (data.before ?? 0) : 0,
-        data.has_more ?? false
-      );
-    } catch (error) {
-      console.warn('[useConversation] Failed to load older messages:', error);
-      const { title, description } = getApiErrorPresentation(error, {
-        fallbackTitle: 'Failed to load older messages',
-        fallbackDescription: 'Failed to load older messages',
-      });
-      toast({
-        variant: 'destructive',
-        title,
-        description,
-      });
-    } finally {
-      loadingOlderMessagesRef.current = false;
-      isLoadingOlderMessages$.set(false);
-    }
-  };
 
   return {
     conversation$,

@@ -790,6 +790,63 @@ More analysis at the end."""
     assert "fixed_code = True" in result
 
 
+def test_pr_content_includes_actions_status(monkeypatch):
+    """The ``GitHub Actions Status`` section is built from the head commit's check runs."""
+    import json
+
+    from gptme.util import gh
+
+    def mock_run(cmd, **kwargs):
+        class MockResult:
+            returncode = 0
+            stdout = ""
+
+        if "check-runs" in str(cmd):
+            MockResult.stdout = json.dumps(
+                {
+                    "total_count": 2,
+                    "check_runs": [
+                        {
+                            "id": 1,
+                            "name": "lint",
+                            "status": "completed",
+                            "conclusion": "success",
+                        },
+                        {
+                            "id": 2,
+                            "name": "unit",
+                            "status": "completed",
+                            "conclusion": "failure",
+                        },
+                    ],
+                }
+            )
+        elif "api" in cmd and "graphql" in cmd:
+            MockResult.stdout = json.dumps(
+                {
+                    "data": {
+                        "repository": {"pullRequest": {"reviewThreads": {"nodes": []}}}
+                    }
+                }
+            )
+        elif "api" in cmd and "/comments" in str(cmd):
+            MockResult.stdout = "[]"
+        elif "api" in cmd:
+            MockResult.stdout = json.dumps({"head": {"sha": "abc123"}})
+        else:
+            MockResult.stdout = "PR Title\nPR Body"
+
+        return MockResult()
+
+    monkeypatch.setattr("subprocess.run", mock_run)
+
+    result = gh.get_github_pr_content("https://github.com/test/repo/pull/1")
+    assert result is not None
+    assert "## GitHub Actions Status" in result
+    assert "unit" in result
+    assert "lint" in result
+
+
 # --- get_github_pr_diff ---
 
 

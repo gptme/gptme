@@ -575,6 +575,26 @@ def test_resume_without_workspace_flag_keeps_saved_workspace(tmp_path):
     assert cfg.chat.workspace.resolve() == ws_a.resolve()
 
 
+@pytest.mark.parametrize("explicit", [False, True])
+def test_resume_loads_project_config_of_its_workspace(tmp_path, explicit):
+    ws_a = tmp_path / "a"
+    ws_b = tmp_path / "b"
+    for ws in (ws_a, ws_b):
+        ws.mkdir()
+        (ws / "gptme.toml").write_text(f'[env]\nMARKER = "{ws.name}"\n')
+    logdir = tmp_path / "logs" / "conv"
+
+    os.chdir(ws_a)
+    setup_config_from_cli(workspace=ws_a, logdir=logdir, model="openai/gpt-4o")
+
+    # cd b && gptme --resume --name conv [-w .]
+    os.chdir(ws_b)
+    cfg = setup_config_from_cli(
+        workspace=Path.cwd(), logdir=logdir, workspace_explicit=explicit
+    )
+    assert cfg.get_env("MARKER") == ("b" if explicit else "a")
+
+
 def test_autodetected_provider_gets_its_default_tool_format(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
     ws = tmp_path / "ws"

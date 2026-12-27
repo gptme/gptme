@@ -1006,8 +1006,13 @@ def remove_conversation_dir(conv_dir: Path) -> None:
     """Remove a conversation directory; a symlinked one loses only the link.
 
     ``shutil.rmtree`` refuses symlinks, and the link target may be shared
-    storage that is not ours to delete.
+    storage that is not ours to delete. Older forks that link into the
+    conversation's workspace get their own copy first.
     """
+    # Listing conversations must not load gptme.message, which .fork needs.
+    from .fork import detach_linked_forks
+
+    detach_linked_forks(conv_dir)
     if conv_dir.is_symlink():
         conv_dir.unlink()
     else:

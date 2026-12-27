@@ -127,6 +127,13 @@ def hoisted_operands(redirects: "list[Node]") -> "list[Node]":
     found: list[Node] = []
     for redirect in redirects:
         if redirect.type == "file_redirect":
+            # `cat *2>&1` has the argument `*2`, but tree-sitter tries to read a
+            # descriptor there and leaves the word in an ERROR node up front.
+            for child in redirect.children:
+                if child.type not in {"file_descriptor", "ERROR"}:
+                    break
+                if child.type == "ERROR":
+                    found += child.named_children
             # `>&-` / `<&-` close a descriptor and take no operand, so a word
             # after them is argv (`eval 2>&- "$(cat)"`), unlike `2>&1 -c env`.
             # tree-sitter reads the `-c` of `2>&- -c env` as an ERROR node.
@@ -151,7 +158,12 @@ def _redirect_target(redirect: "Node", operator: str) -> int:
     )
     digits = (descriptor.text or b"") if descriptor is not None else b""
     if digits.isdigit():
-        return int(digits)
+        number = digits.lstrip(b"0")
+        if len(number) <= 10:
+            return int(number or b"0")
+        # Too long for bash to read as a descriptor, and int() refuses over
+        # 4,300 digits. It rewrites none of 0, 1 and 2.
+        return -1 - redirect.start_byte
     if descriptor is None and _names_new_descriptor(redirect):
         # `{fd}<file` opens a fresh descriptor (>= 10) and leaves 0, 1 and 2
         # alone. Keyed by position so two of them never share a table slot.
@@ -385,6 +397,7 @@ def compound_consumer_reason(
     """Refuse if ``body`` would run ``statement``'s heredoc/here-string as code."""
     from ._credential_output import (
         _SHELLS,
+        _UNSPLITTABLE_REASON,
         _herestring_raw_reason,
         _shell_options,
         _unwrap,
@@ -397,17 +410,15 @@ def compound_consumer_reason(
         if body.type == "redirected_statement"
         else body
     )
-    body_words = (
-        _split_words(command, decode_ansi_c=True) if command is not None else []
-    )
+    body_words = _split_words(command) if command is not None else []
     if body_words is None:
         # Fail closed: a body that will not split cannot be told from a shell.
         body_words = ["bash"]
-    raw_words = [
-        *body_words,
-        *_hoisted_words(_command_redirects(body)),
-        *_hoisted_words(outer_redirects),
-    ]
+    own_hoisted = _hoisted_words(_command_redirects(body))
+    outer_hoisted = _hoisted_words(outer_redirects)
+    if own_hoisted is None or outer_hoisted is None:
+        return _UNSPLITTABLE_REASON
+    raw_words = [*body_words, *own_hoisted, *outer_hoisted]
     words = _unwrap(raw_words)
     reads_outer = consumes_outer_stdin(statement, body, outer_redirects)
     if (

@@ -1058,7 +1058,7 @@ def _read_github_repo(url: str) -> str:
         if data.get("licenseInfo"):
             lines.append(f"**License**: {data['licenseInfo'].get('name', 'N/A')}")
 
-        topics = [t["name"] for t in data.get("repositoryTopics", [])]
+        topics = [t["name"] for t in (data.get("repositoryTopics") or [])]
         if topics:
             lines.append(f"**Topics**: {', '.join(topics)}")
 

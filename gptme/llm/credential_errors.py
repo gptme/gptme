@@ -9,7 +9,11 @@ import re
 import traceback
 from typing import TYPE_CHECKING
 
-from .recovery import _reason_in_body, describe_connection_failure
+from .recovery import (
+    _reason_in_body,
+    describe_connection_failure,
+    is_out_of_memory_error,
+)
 
 if TYPE_CHECKING:
     from ..config import Config
@@ -337,6 +341,18 @@ def describe_missing_model(error: BaseException) -> str | None:
     return advice
 
 
+def describe_out_of_memory(error: BaseException) -> str | None:
+    """Say what helps when a local model doesn't fit into memory."""
+    if not is_out_of_memory_error(error):
+        return None
+    return (
+        f"{_describe_serialized_body(error) or error}\n"
+        "Most likely there is not enough memory for this model. Use a smaller one or "
+        "close other programs. A smaller context window saves memory too, but gptme's "
+        "own instructions need about 11000 tokens of it."
+    )
+
+
 def describe_provider_failure(error: BaseException) -> str:
     """The text to show a user for a failed LLM request."""
     return (
@@ -344,6 +360,7 @@ def describe_provider_failure(error: BaseException) -> str:
         or describe_unsendable_request(error)
         or describe_rejected_credentials(error)
         or describe_missing_model(error)
+        or describe_out_of_memory(error)
         or _describe_serialized_body(error)
         or str(error)
     )

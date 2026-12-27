@@ -24,6 +24,7 @@ from urllib.request import getproxies, proxy_bypass
 
 import httpx
 
+from .constants import OLLAMA_DEFAULT_BASE_URL
 from .retry_abort import backoff_wait, current_generation
 from .retry_policy import (
     _retry_after_seconds,
@@ -438,10 +439,36 @@ _DETERMINISTIC_LOCAL_PROTOCOL_HINTS = ("illegal header name", "illegal header va
 _TRANSPORT_MODULE_ROOTS = frozenset({"httpx", "httpx2", "h11"})
 
 
+# Ollama's words when a model doesn't fit into memory, sent as a 500. Older versions
+# say "llama runner", newer ones "llama-server"; "signal: killed" is Linux ending the
+# process that took the last of the memory.
+_OUT_OF_MEMORY_RE = re.compile(
+    r"llama[ -](?:runner|server) (?:process |reported ).*"
+    r"(?:signal: killed|out[ -]?of[ -]?(?:device[ -]?)?memory"
+    r"|(?:not enough|insufficient) memory|(?:unable|failed) to allocate"
+    r"|allocation failed|malloc failed|failed to reserve graph)"
+    r"|model requires more system memory",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def is_out_of_memory_error(error: BaseException) -> bool:
+    """True if the user's own model server could not fit the model into memory."""
+    return getattr(error, "status_code", None) == 500 and bool(
+        # The text can be just the code, the reason in the body is cut when long.
+        _OUT_OF_MEMORY_RE.search(
+            f"{error} {_reason_in_body(getattr(error, 'body', None))}"
+        )
+    )
+
+
 def is_deterministic_request_error(error: BaseException) -> bool:
     """True if *error* or a cause is a failure that every retry would repeat: a
     malformed URL or header (bad scheme, bad base URL, API key containing a
-    newline), a certificate that does not verify, or a proxy that wants a login."""
+    newline), a certificate that does not verify, a proxy that wants a login, or
+    a model that doesn't fit into the memory of the user's own server."""
+    if is_out_of_memory_error(error):
+        return True
     seen: set[int] = set()
     err: BaseException | None = error
     while err is not None and id(err) not in seen:
@@ -455,6 +482,9 @@ def is_deterministic_request_error(error: BaseException) -> bool:
                 err
             ):
                 return True
+            if cls.__name__ == "ConnectError" and _at_default_local_address(error):
+                # A missing setting, or Ollama isn't started: say so at once.
+                return True
             if cls.__name__ == "ProxyError" and str(err).startswith("407"):
                 return True
             if cls.__name__ == "LocalProtocolError" and any(
@@ -463,6 +493,27 @@ def is_deterministic_request_error(error: BaseException) -> bool:
                 return True
         err = err.__cause__ or err.__context__
     return False
+
+
+def _at_default_local_address(error: BaseException) -> bool:
+    """True if a request went to Ollama's address only because none was set."""
+    from ..config import get_config
+    from .provider_plugins import discover_provider_plugins
+
+    try:
+        url = str(error.request.url)  # type: ignore[attr-defined]
+    except (AttributeError, RuntimeError):  # httpx raises when it has no request
+        return False
+    if not url.startswith(OLLAMA_DEFAULT_BASE_URL):
+        return False
+    config = get_config()
+    named = [p.base_url for p in config.user.providers]
+    named += [p.base_url for p in discover_provider_plugins()]
+    return not (
+        config.get_env("OPENAI_API_BASE")
+        or config.get_env("OPENAI_BASE_URL")
+        or any((u or "").startswith(OLLAMA_DEFAULT_BASE_URL) for u in named)
+    )
 
 
 def _netloc(host: str, port: int | None) -> str:
@@ -541,7 +592,12 @@ def describe_connection_failure(error: BaseException) -> str | None:
         text += f" through the proxy {proxy}"
     if reason:
         text += f" ({reason})"
-    if hint := _connection_hint(reason, host, proxy):
+    if not proxy and _at_default_local_address(error):
+        text += (
+            ". Is Ollama running? For another server, set OPENAI_BASE_URL to its "
+            "address, as in http://127.0.0.1:1234/v1"
+        )
+    elif hint := _connection_hint(reason, host, proxy):
         text += f". {hint}"
     return text
 

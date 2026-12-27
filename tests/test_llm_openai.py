@@ -27,7 +27,10 @@ from gptme.llm.llm_openai import (
     _should_use_responses_api,
 )
 from gptme.llm.models import get_default_model, get_model, set_default_model
-from gptme.llm.openai_responses import _tool_spec_to_responses_tool
+from gptme.llm.openai_responses import (
+    ResponsesStreamError,
+    _tool_spec_to_responses_tool,
+)
 from gptme.message import Message
 from gptme.tools import ToolSpec, clear_tools, get_tool, init_tools
 from gptme.tools.base import MAX_TOOL_DESCRIPTION_LENGTH
@@ -851,7 +854,10 @@ def test_message_conversion_tool_response_with_image_no_vision():
         assert messages_dicts[2]["role"] == "tool"
         # The model must learn that the picture did not arrive.
         assert "doesn't support viewing" in str(messages_dicts[2]["content"])
-        assert str(image_path) in str(messages_dicts[2]["content"])
+        content = messages_dicts[2]["content"]
+        assert isinstance(content, list)
+        text = "".join(part["text"] for part in content if isinstance(part, dict))
+        assert str(image_path) in text
     finally:
         image_path.unlink(missing_ok=True)
 
@@ -1155,6 +1161,42 @@ def test_chat_uses_responses_api_for_gpt5_by_default(monkeypatch):
     assert kwargs["store"] is False
     assert kwargs["timeout"] == pytest.approx(30.0, abs=0.1)
     mock_client.chat.completions.create.assert_not_called()
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_chat_rejects_failed_responses_and_counts_usage(
+    monkeypatch: pytest.MonkeyPatch, partial: bool
+) -> None:
+    from openai.types.responses import Response
+
+    message = {
+        "type": "message",
+        "content": [{"type": "output_text", "text": "private partial answer"}],
+    }
+    response = Response.model_construct(
+        status="failed",
+        instructions="private instructions",
+        error={"code": "invalid_prompt", "message": "Invalid input"},
+        output=[message] if partial else [],
+        usage={"input_tokens": 10, "output_tokens": 2, "total_tokens": 12},
+    )
+    create = Mock(return_value=response)
+    client = SimpleNamespace(responses=SimpleNamespace(create=create))
+    monkeypatch.setattr(llm_openai, "get_client", lambda provider: client)
+    monkeypatch.setattr(llm_openai, "_is_proxy", lambda client: False)
+    record = Mock()
+    monkeypatch.setattr(llm_openai, "record_llm_request", record)
+
+    with pytest.raises(
+        ResponsesStreamError, match="invalid_prompt.*Invalid input"
+    ) as exc:
+        llm_openai.chat([Message(role="user", content="Hello")], "openai/gpt-5", None)
+
+    assert "private" not in str(exc.value)
+    create.assert_called_once()
+    record.assert_called_once()
+    assert record.call_args.kwargs["success"] is False
+    assert record.call_args.kwargs["total_tokens"] == 12
 
 
 def test_chat_does_not_send_after_subagent_deadline_expires(monkeypatch) -> None:
@@ -4628,6 +4670,34 @@ class TestRecordUsageCacheTokens:
         assert "cache_creation_tokens" not in metadata["usage"]
 
 
+@pytest.mark.parametrize(
+    ("model_id", "supports_verbosity"),
+    [
+        ("azure/gpt-35-turbo", False),
+        ("azure/gpt-35-turbo-16k", False),
+        ("azure/gpt-35-turbo-instruct", False),
+        ("local/gpt-35-turbo", False),
+        ("openai/gpt-4o", False),
+        ("openai/gpt-5", True),
+        ("openai/gpt-6-sol", True),
+        ("openai/gpt-6.1-sol", True),
+        ("openai/gpt-10", True),
+    ],
+)
+def test_verbosity_request_config_by_model(monkeypatch, model_id, supports_verbosity):
+    monkeypatch.setattr(llm_openai, "OPENAI_VERBOSITY", "low")
+    model = get_model(model_id)
+    assert model.provider != "unknown"
+
+    body = llm_openai.extra_body(model.provider, model)
+    text = _make_responses_text_config(None, model) or {}
+
+    for config in (body, text):
+        assert ("verbosity" in config) is supports_verbosity
+        if supports_verbosity:
+            assert config["verbosity"] == "low"
+
+
 class TestMaybeApplyVerbosity:
     """Tests for OPENAI_VERBOSITY request-body handling on GPT-5+ models."""
 
@@ -7266,3 +7336,31 @@ class TestReasoningOutsideOutputCount:
             _record_usage(self._usage(13, 11, 158), "groq/some-model")
 
         assert "does not match sum of parts" not in caplog.text
+
+
+@pytest.mark.parametrize("model", ["qwen@q4_k_m", "@cf/meta/llama"])
+@pytest.mark.parametrize("kind", ["stream", "chat"])
+def test_model_id_with_at_sign_is_sent_whole(kind, model):
+    """``@`` is only an OpenRouter suffix; other providers use it in model ids."""
+    from unittest import mock
+
+    from gptme.llm import llm_openai as o
+    from gptme.message import Message
+
+    sent = {}
+
+    def create(**kw):
+        sent.update(kw)
+        raise SystemExit
+
+    client = mock.MagicMock()
+    client.base_url = "http://127.0.0.1:1/v1"
+    client.chat.completions.create = create
+    client.chat.completions.with_raw_response.create = create
+    client.with_options.return_value = client
+    patched = mock.patch.object(o, "get_client", return_value=client)
+    with patched, pytest.raises(SystemExit):
+        result = getattr(o, kind)([Message("user", "hi")], f"local/{model}", None)
+        if kind == "stream":
+            list(result)
+    assert sent["model"] == model

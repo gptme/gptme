@@ -57,6 +57,7 @@ from ..message import (
     Message,
     _migrate_metadata,
     attachment_hash_key,
+    is_other_run_msg,
     len_tokens,
     print_msg,
 )
@@ -3401,6 +3402,8 @@ def _hoist_resume_msgs(msgs: list[Message]) -> list[Message]:
     /tools switch carried the profile into the replacement prompt) is dropped —
     sending both copies would duplicate the instructions in model context.
     """
+    # A message written for another process's run stays on disk but is not sent.
+    msgs = [m for m in msgs if not (m.metadata and is_other_run_msg(m))]
     latest: dict[str, Message] = {}
     for msg in msgs:
         key = msg.metadata.get("resume_key") if msg.metadata else None

@@ -24,6 +24,9 @@ def test_file_to_display_path(tmp_path, monkeypatch):
 
     # Should show absolute path when outside workspace
     monkeypatch.chdir(tmp_path)
+    # A temp folder inside the home folder would be shown as ~/... instead
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     assert file_to_display_path(file, workspace) == file.absolute()
 
 
@@ -372,21 +375,15 @@ def test_parse_prompt_files(tmp_path, monkeypatch):
 
 def test_parse_prompt_files_home_expansion(tmp_path, monkeypatch):
     """Test _parse_prompt_files with home directory expansion."""
-    import pathlib
-
     from gptme.util.context import _parse_prompt_files
 
     # Test home directory expansion
     home_file = tmp_path / "home_test.txt"
     home_file.write_text("content")
 
-    # Mock expanduser to return our test file
-    def mock_expanduser(self):
-        if str(self).startswith("~/"):
-            return tmp_path / str(self)[2:]
-        return self
-
-    monkeypatch.setattr(pathlib.Path, "expanduser", mock_expanduser)
+    # Point the home directory at tmp_path (USERPROFILE is used on Windows)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
 
     result = _parse_prompt_files("~/home_test.txt")
     assert result == tmp_path / "home_test.txt"
@@ -602,6 +599,7 @@ def test_read_text_capped_survives_path_removed_after_read(tmp_path, monkeypatch
 
 def test_binary_file_metadata(tmp_path):
     """Test that binary files return metadata instead of None."""
+
     from gptme.util.context import _binary_file_metadata, _human_readable_size
 
     # Create a binary file
@@ -618,7 +616,11 @@ def test_binary_file_metadata(tmp_path):
     zip_file.write_bytes(b"PK\x03\x04" + b"\x00" * 100)
     result = _binary_file_metadata(zip_file, str(zip_file))
     assert result is not None
-    assert "application/zip" in result
+    # Windows registers .zip as application/x-zip-compressed
+    assert any(
+        f"Type: {t}" in result
+        for t in ("application/zip", "application/x-zip-compressed")
+    )
 
     # Test non-existent file returns None
     missing = tmp_path / "missing.bin"
@@ -656,7 +658,7 @@ def test_resource_to_codeblock_skips_unreadable_fallback_word(tmp_path, monkeypa
     monkeypatch.chdir(tmp_path)
 
     def exists(path: Path) -> bool:
-        if str(path) == inaccessible:
+        if path == tmp_path / inaccessible:  # keeps the drive on Windows
             raise PermissionError
         return False
 
@@ -827,10 +829,15 @@ def test_dir_to_listing_bounds_directory_heavy_walk(tmp_path):
     tree = tmp_path / "dirs"
     tree.mkdir()
     cursor = tree
-    for i in range(80):
-        cursor = cursor / f"d{i:02d}"
+    # Keep nesting under Windows's 260-char MAX_PATH while still exceeding
+    # max_visited=12 along the chain to deep.txt, and add sibling dirs so an
+    # unbounded walk would still exceed 40 scandir calls.
+    for _ in range(15):
+        cursor = cursor / "d"
         cursor.mkdir()
     (cursor / "deep.txt").write_text("late")
+    for i in range(65):
+        (tree / f"b{i:02d}").mkdir()
     (tree / "early.txt").write_text("early")
 
     scandir_calls: list[str] = []
@@ -902,8 +909,9 @@ def test_dir_to_listing_bounds_excluded_entries(tmp_path):
     tree = tmp_path / "mixed"
     tree.mkdir()
     cursor = tree
-    for i in range(30):
-        cursor = cursor / f"dir_{i:02d}"
+    # Keep nesting under Windows's 260-char MAX_PATH while exceeding max_visited=10.
+    for _ in range(15):
+        cursor = cursor / "d"
         cursor.mkdir()
     (cursor / "late.txt").write_text("late")
     (tree / "only.txt").write_text("one")
@@ -1481,3 +1489,38 @@ def test_codeblock_stripper_treats_tab_indented_fence_as_content():
     content = "```\n\t```\n@src/private.py\n```\n@src/outer.py\n"
     refs = _iter_discovered_paths(content, auto_include=False)
     assert [ref.path for ref in refs] == ["src/outer.py"]
+
+
+@pytest.mark.parametrize(
+    "fence", ["```", "~~~", "~~~~"], ids=["backtick", "tilde", "long-tilde"]
+)
+def test_include_paths_ignores_path_in_fenced_block(tmp_path, monkeypatch, fence):
+    from gptme.message import Message
+    from gptme.util.context import include_paths
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("GPTME_DISABLE_PATH_INCLUDE", raising=False)
+    (tmp_path / "notes.txt").write_text("FILE-BODY")
+
+    msg = Message("user", f"look:\n{fence}\n@notes.txt\n{fence}\n")
+
+    assert "FILE-BODY" not in include_paths(msg, tmp_path).content
+
+
+@pytest.mark.parametrize("ext", ["json", "yaml", "toml", "sql"])
+def test_application_mime_text_files_respect_budget(tmp_path, monkeypatch, ext):
+    from gptme.util.context import (
+        INCLUDE_PATHS_MAX_CONTENT,
+        embed_attached_file_content,
+        include_paths,
+    )
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("GPTME_DISABLE_PATH_INCLUDE", raising=False)
+    for i in range(10):
+        (tmp_path / f"d{i}.{ext}").write_text("x" * 80_000)
+    msg = Message("user", " ".join(f"@d{i}.{ext}" for i in range(10)))
+
+    sent = embed_attached_file_content(include_paths(msg, tmp_path), tmp_path)
+
+    assert len(sent.content) <= INCLUDE_PATHS_MAX_CONTENT

@@ -161,7 +161,9 @@ def _install_click_completions(shell: str) -> None:
     updates: dict[Path, str] = {}
     for name, script in scripts.items():
         if script is None:
-            console.print(f"[red]❌ Unsupported completion shell: {shell}[/red]")
+            console.print(
+                f"[red]❌ Unsupported completion shell: {escape(shell)}[/red]"
+            )
             return
         destination = destination_for(name)
         if (
@@ -233,15 +235,17 @@ def _show_user_config_status():
     try:
         model = get_default_model()
         if model:
-            model_table.add_row("Default model", f"[bold]{model.full}[/bold]")
-            model_table.add_row("Provider", model.provider)
+            model_table.add_row("Default model", f"[bold]{escape(model.full)}[/bold]")
+            model_table.add_row("Provider", escape(model.provider))
             model_table.add_row("Context", f"{model.context:,} tokens")
             model_table.add_row("Streaming", "✅" if model.supports_streaming else "❌")
             model_table.add_row("Vision", "✅" if model.supports_vision else "❌")
         else:
             model_table.add_row("Status", "[red]❌ No default model configured[/red]")
     except Exception as e:
-        model_table.add_row("Status", f"[red]❌ Error getting default model: {e}[/red]")
+        model_table.add_row(
+            "Status", f"[red]❌ Error getting default model: {escape(str(e))}[/red]"
+        )
 
     console.print(model_table)
     console.print()
@@ -280,7 +284,7 @@ def _show_user_config_status():
             try:
                 provider, api_key = ask_for_api_key()
                 console.print(
-                    f"[green]✅ Successfully configured {provider} API key![/green]"
+                    f"[green]✅ Successfully configured {escape(provider)} API key![/green]"
                 )
                 console.print(
                     "   [yellow]You may need to restart gptme for changes to take effect.[/yellow]"
@@ -288,7 +292,9 @@ def _show_user_config_status():
             except KeyboardInterrupt:
                 console.print("\n[red]❌ API key setup cancelled.[/red]")
             except Exception as e:
-                console.print(f"[red]❌ Error setting up API key: {e}[/red]")
+                console.print(
+                    f"[red]❌ Error setting up API key: {escape(str(e))}[/red]"
+                )
 
     console.print()
 
@@ -360,7 +366,7 @@ files = ["README.md"]
 """
 
         gptme_toml.write_text(config_content, encoding="utf-8")
-        console.print(f"[green]✅ Created {gptme_toml}[/green]")
+        console.print(f"[green]✅ Created {escape(str(gptme_toml))}[/green]")
         console.print(
             "   [dim]Edit this file to customize your project's gptme configuration[/dim]"
         )
@@ -475,7 +481,7 @@ def _configure_extra_features(features: dict[str, str]):
     if changes_made:
         console.print(
             Panel.fit(
-                f"[green]✅ Configuration saved to[/green] [dim]{config_path}[/dim]\n"
+                f"[green]✅ Configuration saved to[/green] [dim]{escape(str(config_path))}[/dim]\n"
                 "[yellow]Changes will take effect for new gptme sessions[/yellow]",
                 border_style="green",
             )
@@ -621,7 +627,7 @@ def _prompt_api_key() -> tuple[str, str, str]:  # pragma: no cover
     is_valid, error_msg = validate_api_key(api_key, provider)
 
     if not is_valid:
-        console.print(f"[red]❌ API key validation failed: {error_msg}[/red]")
+        console.print(f"[red]❌ API key validation failed: {escape(error_msg)}[/red]")
         doc_url = PROVIDER_DOCS.get(provider, "")
         if doc_url:
             console.print(f"[dim]Get a valid key at: {doc_url}[/dim]")
@@ -629,7 +635,7 @@ def _prompt_api_key() -> tuple[str, str, str]:  # pragma: no cover
         return _prompt_api_key()
 
     if error_msg:
-        console.print(f"[yellow]⚠️  {error_msg}[/yellow]")
+        console.print(f"[yellow]⚠️  {escape(error_msg)}[/yellow]")
     else:
         console.print(f"[green]✓ {provider} API key validated successfully![/green]")
     return api_key, provider, env_var
@@ -696,8 +702,8 @@ def _setup_custom_provider(
     shown_path = str(local_path) if local else config_path
     console.print(
         Panel.fit(
-            f"[green]✅ Custom provider '{name}' saved![/green]\n"
-            f"[dim]Config written to {shown_path}[/dim]",
+            f"[green]✅ Custom provider '{escape(name)}' saved![/green]\n"
+            f"[dim]Config written to {escape(str(shown_path))}[/dim]",
             border_style="green",
         )
     )
@@ -800,7 +806,7 @@ def _setup_openrouter_oauth() -> tuple[str, str]:  # pragma: no cover
     try:
         api_key = oauth_get_api_key()
     except RuntimeError as exc:
-        console.print(f"[red]❌ OpenRouter OAuth failed: {exc}[/red]")
+        console.print(f"[red]❌ OpenRouter OAuth failed: {escape(str(exc))}[/red]")
         raise
 
     set_config_value("env.OPENROUTER_API_KEY", api_key, local=True)
@@ -859,8 +865,8 @@ def ask_for_api_key(require_default_model: bool = False):  # pragma: no cover
 
     console.print(
         Panel.fit(
-            f"[green]✅ Successfully set up {provider} API key![/green]\n"
-            f"[dim]API key saved to config at {local_config_path}[/dim]",
+            f"[green]✅ Successfully set up {escape(provider)} API key![/green]\n"
+            f"[dim]API key saved to config at {escape(str(local_config_path))}[/dim]",
             border_style="green",
         )
     )

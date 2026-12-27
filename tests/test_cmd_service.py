@@ -1666,3 +1666,21 @@ def test_force_preserves_work_dir_with_percent(tmp_path: Path) -> None:
     service_text = (out_dir / "testagent.service").read_text()
     assert f"WorkingDirectory={escaped}" in service_text
     assert "%%%%" not in service_text
+
+
+def test_force_preserves_every_on_calendar(tmp_path: Path) -> None:
+    """systemd runs at each OnCalendar= line, so --force must keep them all."""
+    args = ["init", "--name", "testagent", "--platform", "linux"]
+    args += ["--work-dir", str(tmp_path / "mine"), "--output-dir", str(tmp_path)]
+    runner = CliRunner()
+    assert runner.invoke(cli, args).exit_code == 0
+    timer_path = tmp_path / "testagent.timer"
+    edited = timer_path.read_text().replace(
+        "OnCalendar=*-*-* 00:00:00",
+        "OnCalendar=*-*-* 09:00:00\nOnCalendar=*-*-* 17:00:00",
+    )
+    timer_path.write_text(edited)
+
+    result = runner.invoke(cli, [*args, "--force"])
+    assert result.exit_code == 0, result.output
+    assert timer_path.read_text() == edited

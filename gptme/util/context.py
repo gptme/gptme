@@ -990,7 +990,19 @@ def _include_paths(
                 raise
             if over_budget:
                 mime, _ = mimetypes.guess_type(str(f))
-                if not mime or mime.startswith("text/"):
+                is_text = not mime or mime.startswith("text/")
+                if not is_text:
+                    # application/json, application/toml, ... are text too: read
+                    # them like the under-budget path does.
+                    try:
+                        read_text_prefix(f, CONTENT_SIZE_WARN_THRESHOLD)
+                        is_text = True
+                    except UnicodeDecodeError:
+                        pass
+                    except OSError:
+                        logger.warning("Skipping unreadable file: %s", word)
+                        continue
+                if is_text:
                     skip(word)
                     continue  # text file: skip binary handling too
                 # Binary/image file: fall through so it still gets attached via msg.files
@@ -1220,8 +1232,8 @@ def _iter_discovered_paths(
     # block content, not a fence — matching it as a closer would end the block
     # early and expose the ``@path`` lines that follow it.
     re_codeblock = (
-        r"(?m)^ {0,3}(`{3,})[^\n]*\n"
-        r"(?:[^\n]*\n)*? {0,3}\1`*[ \t]*\r?$"
+        r"(?m)^ {0,3}((`|~)\2{2,})[^\n]*\n"
+        r"(?:[^\n]*\n)*? {0,3}\1\2*[ \t]*\r?$"
     )
     assert re.match(re_codeblock, md_codeblock("test", "test")), (
         "Code block regex should match the md_codeblock format"
@@ -1540,7 +1552,7 @@ def _fallback_dir_listing(
                     rel = Path(entry.path).relative_to(path)
                 except ValueError:
                     continue
-                entries.append(str(rel))
+                entries.append(rel.as_posix())  # same separators as git
                 if len(entries) >= max_entries:
                     truncated = True
                     return True

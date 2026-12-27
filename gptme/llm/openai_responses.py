@@ -73,7 +73,7 @@ def clamp_responses_instructions(
 
 
 class ResponsesStreamError(httpx.RemoteProtocolError):
-    """Explicit failure reported inside an HTTP-200 Responses stream."""
+    """Explicit generation failure in a Responses API result or stream."""
 
     def __init__(self, event_type: str, code: str, message: str):
         self.event_type = event_type
@@ -81,6 +81,13 @@ class ResponsesStreamError(httpx.RemoteProtocolError):
         self.message = message
         self.body = {"code": code, "message": message}
         super().__init__(f"Responses stream {event_type}: {code}: {message}")
+
+    @classmethod
+    def from_error(cls, event_type: str, error: Any) -> ResponsesStreamError:
+        """Keep the provider code for retries without exposing the full response."""
+        code = _obj_get(error, "code") or "unknown_error"
+        message = _obj_get(error, "message") or "Generation failed"
+        return cls(event_type, code, message)
 
 
 class ContentPart(TypedDict):
@@ -731,33 +738,48 @@ def _stream_responses_events(
     event_types: dict[str, int] = {}
     terminal: dict[str, Any] = {}
     calls = _ResponseFunctionCalls()
+    message_emitted = False
+    emitted_ws = ""
+    reasoning: list[str] = []
 
     def _counted(events: Iterable[Any]) -> Generator[Any, None, None]:
+        nonlocal message_emitted, emitted_ws
         for event in events:
             event_type = str(_obj_get(event, "type", "") or "?")
             event_types[event_type] = event_types.get(event_type, 0) + 1
+            # The renderer wraps reasoning in <think> tags. Neither those nor
+            # reasoning deltas mean the answer itself has been streamed.
+            if not message_emitted:
+                delta = _obj_get(event, "delta", "") or ""
+                if event_type in (
+                    "response.output_text.delta",
+                    "response.refusal.delta",
+                ):
+                    if delta.strip():
+                        message_emitted = True
+                        reasoning.clear()
+                    else:
+                        emitted_ws += delta
+                elif (
+                    event_type
+                    in ("response.reasoning_text.delta", "response.reasoning.delta")
+                    and delta
+                ):
+                    reasoning.append(delta)
             yield event
 
-    emitted = False
-    emitted_ws = ""
-    for chunk in _stream_responses_event_chunks(
+    yield from _stream_responses_event_chunks(
         _counted(event_iter),
         usage_callback=usage_callback,
         model_callback=model_callback,
         incomplete_callback=incomplete_callback,
         terminal=terminal,
         calls=calls,
-    ):
-        # A whitespace-only chunk is not the answer: some backends stream a
-        # newline and carry the real text only in the terminal response, so the
-        # fallback below must still apply.
-        if chunk.strip():
-            emitted = True
-        else:
-            emitted_ws += chunk
-        yield chunk
+    )
 
     response_obj = terminal.get("response")
+    # Some streams echo the reasoning verbatim as a terminal message.
+    streamed_reasoning = "".join(reasoning)
     strip_prefix = emitted_ws
     ordered_output: list[str | _ResponseFunctionCall] = []
     for index, item in enumerate(_obj_get(response_obj, "output", None) or []):
@@ -766,7 +788,7 @@ def _stream_responses_events(
             call.snapshot(item)
             if not any(previous is call for previous in ordered_output):
                 ordered_output.append(call)
-        elif not emitted and _obj_get(item, "type") == "message":
+        elif not message_emitted and _obj_get(item, "type") == "message":
             for chunk in _completed_output_chunks({"output": [item]}):
                 # The streamed whitespace is already in the output. If the
                 # terminal text repeats it, yielding both would add it twice
@@ -776,7 +798,7 @@ def _stream_responses_events(
                 if strip_prefix:
                     chunk = chunk.removeprefix(strip_prefix)
                     strip_prefix = ""
-                if chunk:
+                if chunk and chunk != streamed_reasoning:
                     ordered_output.append(chunk)
     # Terminal order is authoritative; retain calls from delta-only providers.
     ordered_output.extend(
@@ -797,7 +819,7 @@ def _stream_responses_events(
         )
         yield from _keep_calls_outside_fences(recovered)
         return
-    if event_types and not emitted:
+    if event_types and not message_emitted and not streamed_reasoning:
         logger.warning(
             "Responses stream produced no content: events=%s output_items=%s",
             event_types,
@@ -847,15 +869,11 @@ def _stream_responses_event_chunks(
 
         if event_type in ("error", "response.failed"):
             # HTTP 200 only establishes the stream, not successful generation.
-            # Preserve the provider code without dumping the response (instructions,
-            # input and output may contain private context).
             if event_type == "response.failed":
                 error = _obj_get(_obj_get(event, "response", None), "error", None)
             else:
                 error = _obj_get(event, "error", None) or event
-            code = _obj_get(error, "code", None) or "unknown_error"
-            message = _obj_get(error, "message", None) or "Generation failed"
-            raise ResponsesStreamError(event_type, code, message)
+            raise ResponsesStreamError.from_error(event_type, error)
 
         elif event_type in (
             "response.reasoning_text.delta",

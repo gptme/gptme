@@ -178,6 +178,8 @@ def pytest_configure(config):
     os.environ["GPTME_CHECK"] = "false"
     # Disable chat history context during tests for predictable prompts
     os.environ["GPTME_CHAT_HISTORY"] = "false"
+    # Conversations the suite starts (also in subprocesses) are not work
+    os.environ["GPTME_RUN_KIND"] = "test"
 
 
 def pytest_exception_interact(node, call, report):

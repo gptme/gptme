@@ -5,6 +5,7 @@ import re
 import shutil
 import sys
 import textwrap
+import uuid
 from collections.abc import Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -287,7 +288,7 @@ class MessageMetadata(TypedDict, total=False):
     # correction that a step appended for that or for an unbacked claim
     # (gptme.util.unrun_results).
     invented_result_removed: bool
-    unrun_correction: Literal["invented", "claim"]
+    unrun_correction: Literal["invented", "claim", "picture"]
     # The subprovider that actually served the request, in @provider suffix form
     # (e.g. "openrouter/deepseek/deepseek-v4-flash-0731@together"). Only set when
     # it differs from `model`, i.e. when OpenRouter auto-routed to a provider
@@ -439,11 +440,29 @@ class MessageMetadata(TypedDict, total=False):
     # profile) so repeated resumes replace the same message instead of
     # stacking duplicates or matching by content substring.
     resume_key: str
+    # Marks a resume-only message as belonging to one process's run (see
+    # ``RUN_SCOPE``). It is saved with the log but provider-visible only while
+    # that process runs, so a one-run setting leaves nothing behind.
+    run_scope: str
     # Signed Anthropic native-compaction block (compact-2026-09-04 beta),
     # round-tripped verbatim as the first content block of later requests.
     anthropic_compaction_block: dict[str, object]
     # Responses-only replay data. Consumers validate current content before use.
     responses_output: ResponsesOutput
+
+
+# Identifies this process. A resume message tagged with it (``run_scope``
+# metadata) is for this run only: a later process reads it as left over.
+RUN_SCOPE = uuid.uuid4().hex
+
+
+def is_other_run_msg(msg: "Message") -> bool:
+    """Whether ``msg`` was written for a run of another process.
+
+    Such a resume message stays in the log, but nothing may apply it again.
+    """
+    scope = msg.metadata.get("run_scope") if msg.metadata else None
+    return scope is not None and scope != RUN_SCOPE
 
 
 _TOKEN_KEYS = (

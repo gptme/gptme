@@ -57,6 +57,7 @@ from ..tools import ToolUse, get_native_tools, stamp_tool_result_timing
 from ..tools._url_safety import set_session_allow_hosts
 from ..tools.autocompact.recovery import overflow_advice, recover_reply
 from ..tools.base import toolcall_re, unanswered_call_ids
+from ..tools.shell_job_marker import forget_lost_job, has_marks, lost_jobs
 from ..util.context_measurement import anchor_context_usage, input_log_digest
 from ..util.cost_tracker import CostTracker, session_id_for_logdir
 from ..util.reduce import ContextLimitError
@@ -932,12 +933,44 @@ def _repair_dangling_calls(conversation_id: str, branch: str) -> bool:
     return True
 
 
+def _report_lost_jobs(conversation_id: str) -> None:
+    """Say which background jobs had no report yet when their server ended.
+
+    Their calls are answered ("reported automatically when it finishes"), so the
+    log looks fine while the user waits for a report that cannot come.
+    """
+    for path, job in lost_jobs(get_logs_dir() / conversation_id):
+        try:
+            manager = LogManager.load(conversation_id, branch=job["branch"], lock=False)
+        except FileNotFoundError:
+            # The branch is gone, and with it the call that started the job.
+            forget_lost_job(path)
+            continue
+        # The web UI keeps a message that starts like this visible (stepGrouping.ts).
+        note = manager.append(
+            Message(
+                "system",
+                "The gptme server restarted before it could report background shell "
+                f"job #{job['id']}: `{job['command']}`\n\n"
+                "Its result will not be reported.",
+            )
+        )
+        forget_lost_job(path)
+        SessionManager.add_event(
+            conversation_id,
+            {
+                "type": "message_added",
+                "message": msg2dict(note, manager.workspace, manager.logdir),
+            },
+        )
+
+
 # Conversations looked at by close_calls_of_ended_process in this process.
 _opened_conversations: set[str] = set()
 
 
 def close_calls_of_ended_process(conversation_id: str) -> None:
-    """Say in an opened conversation that a restart ended its running command.
+    """Say in an opened conversation that a restart ended its running commands.
 
     :func:`_repair_dangling_calls` closes such a call when the next message is
     sent. Until then the conversation ends on a command that seems to run, and
@@ -947,8 +980,10 @@ def close_calls_of_ended_process(conversation_id: str) -> None:
     opening an old conversation must not rewrite its history. Caller holds
     ``conversation_lock`` and has restored the approvals that still wait.
     """
+    first_time = conversation_id not in _opened_conversations
     if (
-        conversation_id in _opened_conversations
+        # Another server's job can be lost later, when that server ends.
+        not (first_time or has_marks(get_logs_dir() / conversation_id))
         or SessionManager._conversation_busy(
             conversation_id,
             SessionManager.get_sessions_for_conversation(conversation_id),
@@ -959,16 +994,20 @@ def close_calls_of_ended_process(conversation_id: str) -> None:
         return
     try:
         with hold_conversation(get_logs_dir() / conversation_id):
-            messages = LogManager.load(
-                conversation_id, branch="main", lock=False
-            ).log.messages
-            reply = next((m for m in reversed(messages) if m.role == "assistant"), None)
-            if (
-                reply is not None
-                and reply.timestamp.astimezone() < _PROCESS_STARTED
-                and unanswered_call_ids(messages)
-            ):
-                _repair_dangling_calls(conversation_id, "main")
+            if first_time:
+                messages = LogManager.load(
+                    conversation_id, branch="main", lock=False
+                ).log.messages
+                reply = next(
+                    (m for m in reversed(messages) if m.role == "assistant"), None
+                )
+                if (
+                    reply is not None
+                    and reply.timestamp.astimezone() < _PROCESS_STARTED
+                    and unanswered_call_ids(messages)
+                ):
+                    _repair_dangling_calls(conversation_id, "main")
+            _report_lost_jobs(conversation_id)
             _opened_conversations.add(conversation_id)
     except Exception:
         # The next connection tries again. The event stream must open regardless.
@@ -2352,6 +2391,10 @@ def step(
     model_meta = get_model(model)
     set_default_model(model_meta)
     record_runtime_selection(model, "api_request")
+    if "/" not in model:
+        # `gptme -m claude-sonnet-5-5` or `-m openai-subscription` is saved in the
+        # chat as typed, but everything below needs to know the provider.
+        model = model_meta.full
 
     # Trigger SESSION_START hook for new conversations
     assistant_messages = [m for m in manager.log.messages if m.role == "assistant"]
