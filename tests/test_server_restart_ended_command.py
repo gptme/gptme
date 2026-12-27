@@ -250,3 +250,16 @@ def test_the_job_of_another_running_server_is_not_lost(client, job):
     _open(client, conversation_id)
     [note] = _notes(conversation_id)
     assert "job #7 was running: `make`" in note
+
+
+def test_a_fork_does_not_lose_the_job_of_its_original(client, job):
+    """`/fork` copies the folder with the mark; the job still belongs to the original."""
+    fork = f"{job.conversation_id}-fork"
+    LogManager.load(job.conversation_id, lock=False).fork(fork)
+    assert list(LogManager.load(fork, lock=False).logdir.rglob("running-job-*.json"))
+    _open(client, fork)
+    assert _notes(fork) == []
+
+    _new_process(job.conversation_id)
+    _open(client, job.conversation_id)
+    assert len(_notes(job.conversation_id)) == 1

@@ -38,7 +38,14 @@ def mark_running(logdir: Path | None, job_id: int, command: str, branch: str) ->
         command = command[:_MAX_COMMAND] + " …"
     from ..logmanager import LogManager
 
-    data = json.dumps({"id": job_id, "command": command, "branch": branch}).encode()
+    data = json.dumps(
+        {
+            "id": job_id,
+            "command": command,
+            "branch": branch,
+            "conversation": logdir.name,
+        }
+    ).encode()
     try:
         mark = open_private_output_file(logdir, _OUTPUT_TYPE, f"{_PREFIX}{job_id}.json")
         try:
@@ -90,6 +97,8 @@ def lost_jobs(logdir: Path) -> list[tuple[Path, dict]]:
                     continue  # its server, this one or another, still runs
                 LogManager._platform_unlock(file)
                 job = json.loads(file.read())
+            if job["conversation"] != logdir.name:
+                continue  # copied by /fork; the job belongs to the original
             jobs.append(
                 (
                     path,
