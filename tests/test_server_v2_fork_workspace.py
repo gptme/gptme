@@ -184,6 +184,10 @@ def test_fork_skips_unreadable_files(client):
     assert [p.name for p in copy.iterdir()] == ["readable"]
 
 
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="root ignores read-only folders",
+)
 def test_fork_of_a_read_only_folder_can_be_relinked_and_deleted(client):
     _create(client)
     workspace = get_logs_dir() / _SRC / "workspace"
