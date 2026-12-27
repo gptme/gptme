@@ -629,19 +629,17 @@ def _setup_venv_paths(env_only: bool = False) -> None:
         logger.warning("Found venv at %s but couldn't locate site-packages", venv_path)
         return
 
-    resolved = sp.resolve()
-    original = [p for p in sys.path if Path(p).resolve() != resolved]
-    if len(original) != len(sys.path):
-        # An inherited path may already precede gptme. Don't rerun .pth hooks.
-        sys.path[:] = [*original, str(resolved)]
+    sp_resolved = str(sp.resolve())
+    if sp_resolved in [str(Path(p).resolve()) for p in sys.path]:
         return
 
-    # Executable .pth files can prepend paths. Keep editable installs, but
-    # restore the original search order ahead of all project additions.
-    site.addsitedir(str(resolved))
-    additions = dict.fromkeys(p for p in sys.path if p not in original)
-    sys.path[:] = [*original, *additions]
-    logger.info("Added user venv site-packages to sys.path: %s", resolved)
+    # A .pth file can prepend to sys.path (virtualenvwrapper's add2virtualenv
+    # writes one). Put gptme's own paths back in front, so its deps always take
+    # precedence (including lazy-imported modules loaded on-demand).
+    original = sys.path.copy()
+    site.addsitedir(sp_resolved)
+    sys.path[:] = original + [p for p in sys.path if p not in original]
+    logger.info("Added user venv site-packages to sys.path: %s", sp_resolved)
 
 
 def _load_ipython() -> None:
