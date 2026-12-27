@@ -123,3 +123,23 @@ def test_promotion_with_timeout_disabled_does_not_warn_of_a_deadline(
         assert "hard timeout" not in content
         assert "left" not in content
         assert "background: true" not in content
+
+
+def test_deadline_is_cleared_between_statements_and_spared_by_recovery(
+    tmp_path: Path,
+) -> None:
+    """A finished statement leaves no deadline; recovery setup never replaces one."""
+    shell = ShellSession(cwd=str(tmp_path))
+    try:
+        shell._run_pipe("true", timeout=30)
+        assert shell._command_deadline is None
+
+        shell._command_deadline = 12345.0
+        shell._restarting = True
+        try:
+            shell._run_pipe("true", timeout=None)
+        finally:
+            shell._restarting = False
+        assert shell._command_deadline == 12345.0
+    finally:
+        shell.close()

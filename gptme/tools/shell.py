@@ -1744,11 +1744,14 @@ class ShellSession:
             segments.append((stdout, stderr))
         return_code: int | None = None
         start_time = time.time() if timeout else None
-        self._command_deadline = (
-            start_time + timeout
-            if start_time is not None and timeout is not None
-            else None
-        )
+        # Recovery setup runs without a timeout and must not replace the
+        # deadline of the user's statement.
+        if not self._restarting:
+            self._command_deadline = (
+                start_time + timeout
+                if start_time is not None and timeout is not None
+                else None
+            )
         max_output_bytes = _get_max_output_bytes()
 
         # Each pipe keeps incomplete UTF-8 sequences across reads. Reset for
@@ -1781,6 +1784,10 @@ class ShellSession:
             max_output_bytes,
             protected_pids=protected_pids,
         )
+        # Between statements no command is timing: a promotion landing there
+        # reports the full budget of the next one, not this one's spent deadline.
+        if not self._restarting:
+            self._command_deadline = None
         # The Windows reader has joined its producer threads before returning.
         # Flush a genuinely incomplete final sequence using the same replacement
         # policy as invalid bytes, even when a dead shell changed its pipe fds.
