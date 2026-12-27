@@ -542,7 +542,7 @@ _PICTURE_WORD = re.compile(
 
 
 def _unseen_picture_problem(
-    messages: Sequence[Message], answer: str, claims_file: bool
+    messages: Sequence[Message], turn_at: int, answer: str, claims_file: bool
 ) -> str | None:
     """Why an answer that rests on a picture the model never got is unbacked, or None.
 
@@ -558,19 +558,24 @@ def _unseen_picture_problem(
     model = get_default_model()
     if model is None or model.supports_vision:
         return None
+    request = messages[turn_at] if turn_at < len(messages) else None
     names: list[str] = []
-    for msg in messages:
+    for at, msg in enumerate(messages):
         for file in msg.files:
             name = Path(str(file)).name
-            if _PICTURE.search(name) and name not in names:
+            # Pictures of the current request, or of an earlier one that it names.
+            if (
+                _PICTURE.search(name)
+                and name not in names
+                and (at >= turn_at or (request is not None and name in request.content))
+            ):
                 names.append(name)
     if not names:
         return None
     named = [name for name in names if name in answer]
     # Asked about: named in the request, or attached to it (an upload has no name in the text).
-    first = messages[0] if messages else None
-    attached = {Path(str(f)).name for f in first.files} if first else set()
-    asked = [n for n in names if first and (n in first.content or n in attached)]
+    attached = {Path(str(f)).name for f in request.files} if request else set()
+    asked = [n for n in names if request and (n in request.content or n in attached)]
     # A written file counts only when the answer also speaks of a picture: "Saved the
     # fix to foo.py" beside a picture of a traceback is not a claim about the picture.
     if not named and not (claims_file and asked and _PICTURE_WORD.search(answer)):
@@ -584,7 +589,7 @@ def _unseen_picture_problem(
     )
 
 
-def _correction(kind: Literal["invented", "claim"], text: str) -> Message:
+def _correction(kind: Literal["invented", "claim", "picture"], text: str) -> Message:
     from ..message import Message
 
     return Message(
@@ -718,8 +723,11 @@ def correction_after_step(
     # Last: it shares the one claim correction and also fires on honest answers,
     # so it must not take the place of a check that names a specific line.
     # Pictures that went to the model since the user last spoke.
-    if problem := _unseen_picture_problem(
-        messages[turn_at:reply_at], answer, bool(paths)
+    # Its own kind: a false alarm must not use up the budget of the claim checks.
+    if "picture" not in sent and (
+        problem := _unseen_picture_problem(
+            messages[:reply_at], turn_at, answer, bool(paths)
+        )
     ):
-        return _correction("claim", problem)
+        return _correction("picture", problem)
     return None
