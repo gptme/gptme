@@ -564,7 +564,10 @@ def _unseen_picture_problem(
     if not names:
         return None
     named = [name for name in names if name in answer]
-    asked = [name for name in names if name in messages[0].content] if messages else []
+    # Asked about: named in the request, or attached to it (an upload has no name in the text).
+    first = messages[0] if messages else None
+    attached = {Path(str(f)).name for f in first.files} if first else set()
+    asked = [n for n in names if first and (n in first.content or n in attached)]
     if not named and not (claims_file and asked):
         return None
     return (
@@ -703,13 +706,15 @@ def correction_after_step(
     paths = [m.group("path") for m in _claims(_FILE_WRITTEN, answer)]
     if paths and (problem := _file_claim_problem(paths, evidence, workspace)):
         return _correction("claim", problem)
+    shown = remove_reasoning(reply.content, drop_unclosed=True)
+    # Without a single tool result, an "output" is an explanation, not a report.
+    if results and (problem := _shown_output_problem(shown, evidence)):
+        return _correction("claim", problem)
+    # Last: it shares the one claim correction and also fires on honest answers,
+    # so it must not take the place of a check that names a specific line.
     # Pictures that went to the model since the user last spoke.
     if problem := _unseen_picture_problem(
         messages[turn_at:reply_at], answer, bool(paths)
     ):
-        return _correction("claim", problem)
-    shown = remove_reasoning(reply.content, drop_unclosed=True)
-    # Without a single tool result, an "output" is an explanation, not a report.
-    if results and (problem := _shown_output_problem(shown, evidence)):
         return _correction("claim", problem)
     return None

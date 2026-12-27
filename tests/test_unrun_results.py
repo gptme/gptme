@@ -367,6 +367,29 @@ def test_an_honest_answer_is_questioned_once_and_then_left_alone(text_only, tmp_
     assert correction_after_step(messages, tmp_path) is None
 
 
+def test_a_picture_attached_to_the_request_counts_as_asked_about(text_only, tmp_path):
+    (tmp_path / "table.csv").write_text("a,b\n")
+    upload = Message(
+        "user", "Put the table into table.csv", files=[Path("/w/scan.png")]
+    )
+    messages = [
+        upload,
+        Message("assistant", "Done: I wrote `table.csv` from the picture."),
+    ]
+    note = correction_after_step(messages, tmp_path)
+    assert note is not None and "never saw `scan.png`" in note.content
+
+
+def test_the_picture_check_does_not_replace_the_shown_output_check(text_only, tmp_path):
+    reply = "From `scan.png`: the output is:\n```stdout\n42 rows\n```"
+    messages = about_the_picture(reply)
+    messages.insert(
+        2, Message("system", "Ran command: `ls`\n\n```stdout\n3 files\n```")
+    )
+    note = correction_after_step(messages, tmp_path)
+    assert note is not None and "42 rows" in note.content
+
+
 def test_a_file_claim_unrelated_to_the_picture_is_left_alone(text_only, tmp_path):
     (tmp_path / "foo.py").write_text("x")
     messages = [Message("user", "Fix foo.py"), seen_picture("error.png")]
