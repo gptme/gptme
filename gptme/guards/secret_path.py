@@ -691,6 +691,9 @@ def _substitution_read_secret(
 # sits behind a `key=` and/or a `@`/`<` that makes the program read the file.
 _FILE_MARKERS = "@<"
 _FILE_KEYS = frozenset({"if", "of"})  # dd's file operands
+# `name@file` as curl's `--data-urlencode` reads it. The file must be path-shaped
+# or a dotfile, so `user@host` and `a@b.com` are not read as files.
+_NAMED_FILE = re.compile(r"[\w.-]+@((?:[/~.$][^@]*))", re.ASCII)
 
 
 def _decorated_files(word: str) -> Iterator[str]:
@@ -715,6 +718,9 @@ def _decorated_files(word: str) -> Iterator[str]:
             if item[:1] and item[0] in _FILE_MARKERS:
                 rest = item[1:].strip("'\"")
                 options.extend((rest, rest.split(";", 1)[0]))
+            elif named := _NAMED_FILE.fullmatch(item):
+                # `curl --data-urlencode name@file`: the marker sits mid-word.
+                options.append(named.group(1))
             for option in options:
                 if option and option not in seen:
                     seen.add(option)
