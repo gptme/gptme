@@ -66,18 +66,17 @@ Use the direct OpenAI Platform provider with ``openai/<model>``:
 
 .. code-block:: sh
 
-    gptme "hello" -m openai/gpt-4o
-    gptme "hello" -m openai/gpt-5
+    gptme "hello" -m openai/gpt-6-luna
     gptme "fix this bug" -m openai/gpt-5.5
 
-GPT-5-class ``openai/*`` models (``gpt-5``, ``gpt-5.5``, ``gpt-5-mini``, and
-``gpt-5-nano``) and o-series models automatically use the OpenAI Responses API.
-gptme routes these models through ``/v1/responses`` by default:
+GPT-5-class ``openai/*`` models (such as ``gpt-5.5`` and ``gpt-5.4-mini``) and
+o-series models automatically use the OpenAI Responses API. gptme routes these
+models through ``/v1/responses`` by default:
 
 .. code-block:: sh
 
     export OPENAI_API_KEY="your-api-key"
-    gptme "solve this problem" -m openai/gpt-5
+    gptme "solve this problem" -m openai/gpt-5.5
 
 Non-GPT-5 models, proxy providers such as OpenRouter, and other
 OpenAI-compatible backends continue using the chat-completions path.
@@ -88,7 +87,7 @@ To force the legacy chat-completions path for debugging or comparison, set
 .. code-block:: sh
 
     export GPTME_OPENAI_RESPONSES_API=0
-    gptme "solve this problem" -m openai/gpt-5
+    gptme "solve this problem" -m openai/gpt-5.5
 
 In addition to ``0``, the flag also accepts ``false``, ``no``, and ``off`` as
 falsy values.
@@ -300,7 +299,7 @@ Note that pricing for models varies widely when accounting for caching, making s
 Requesty
 ~~~~~~~~
 
-`Requesty <https://requesty.ai/>`__ is an OpenAI-compatible LLM gateway that routes to many models through a single API key, using the same ``provider/model`` naming as OpenRouter (e.g. ``requesty/openai/gpt-4o-mini``, ``requesty/anthropic/claude-sonnet-4-5``). It is reached through the standard OpenAI-compatible client path.
+`Requesty <https://requesty.ai/>`__ is an OpenAI-compatible LLM gateway that routes to many models through a single API key, using the same ``provider/model`` naming as OpenRouter (e.g. ``requesty/anthropic/claude-haiku-5-5``). It is reached through the standard OpenAI-compatible client path.
 
 **Configuration:**
 
@@ -437,19 +436,16 @@ You can also append reasoning levels: ``:low``, ``:medium``, ``:high``, or ``:xh
 
 **Available Models:**
 
-- ``gpt-6-astra`` - Current flagship (released 2026-09-03). Rolling out to Codex on Plus/Pro; if the endpoint reports that the model needs a newer client, re-authenticate with ``gptme-auth openai-subscription`` to refresh the token
-- ``gpt-6.1-sol`` - Current workhorse: near-Astra performance at a lower cost; preferred over ``gpt-5.6-sol``
-- ``gpt-5.6-sol`` / ``gpt-5.6-terra`` / ``gpt-5.6-luna`` - GPT-5.6 family (flagship / balanced / fast)
-- ``gpt-5.5-pro`` - Previous flagship with maximum reasoning compute (Responses API only)
-- ``gpt-5.4`` - Previous flagship with reasoning capabilities
-- ``gpt-5.3-codex`` - Previous code-optimized variant
-- ``gpt-5.3-codex-spark`` - Faster variant of gpt-5.3-codex
-- ``gpt-5.2`` - Previous generation GPT model
-- ``gpt-5.2-codex`` - Previous code-optimized variant
-- ``gpt-5.1-codex-max`` - Maximum capability variant
-- ``gpt-5.1-codex`` - Code-optimized
-- ``gpt-5.1-codex-mini`` - Smaller code-optimized variant
-- ``gpt-5.1`` - Previous generation
+Which of these answer depends on your ChatGPT plan. OpenAI keeps the `current list <https://learn.chatgpt.com/docs/models>`_.
+
+- ``gpt-6-astra`` - The default. If the endpoint reports that the model needs a newer client, re-authenticate with ``gptme-auth openai-subscription`` to refresh the token
+- ``gpt-6.3-astra`` / ``gpt-6.2-astra`` - Newer Astra models
+- ``gpt-6.2-sol`` / ``gpt-6.1-sol`` / ``gpt-6-sol`` - For everyday work
+- ``gpt-6.1-terra`` - Fast and efficient
+- ``gpt-6-luna`` - The smallest one; OpenAI names it for the Free and Go plans
+- ``gpt-5.6-sol`` / ``gpt-5.6-terra`` / ``gpt-5.6-luna`` - Previous generation
+
+OpenAI no longer accepts GPT-5.5 and older with a ChatGPT login. Most of them still work with an API key, for example ``openai/gpt-5.5``.
 
 .. note::
 

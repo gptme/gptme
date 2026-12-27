@@ -434,13 +434,15 @@ def device_flow_authenticate(
 
     try:
         data = resp.json()
+        if not isinstance(data, dict):
+            raise TypeError(f"expected JSON object, got {type(data).__name__}")
         device_code = data["device_code"]
         user_code = data["user_code"]
         verification_uri = data["verification_uri"]
         verification_uri_complete = data.get("verification_uri_complete") or ""
         interval = data.get("interval", 5)
         expires_in = data.get("expires_in", 900)
-    except (json.JSONDecodeError, KeyError) as e:
+    except (json.JSONDecodeError, KeyError, TypeError) as e:
         raise RuntimeError(f"Invalid device authorization response: {e}") from e
 
     # Step 2: Display code to user. Prefer the RFC 8628 complete URI when the
@@ -472,8 +474,12 @@ def device_flow_authenticate(
         if poll_resp.status_code == 200:
             try:
                 token_data = poll_resp.json()
+                if not isinstance(token_data, dict):
+                    raise TypeError(
+                        f"expected JSON object, got {type(token_data).__name__}"
+                    )
                 access_token = token_data["access_token"]
-            except (json.JSONDecodeError, KeyError) as e:
+            except (json.JSONDecodeError, KeyError, TypeError) as e:
                 raise RuntimeError(f"Invalid token response: {e}") from e
 
             # Save token; keyed by service URL.
@@ -495,7 +501,12 @@ def device_flow_authenticate(
 
         # Other errors
         try:
-            error = poll_resp.json().get("error", "unknown")
+            error_data = poll_resp.json()
+            error = (
+                error_data.get("error", "unknown")
+                if isinstance(error_data, dict)
+                else f"HTTP {poll_resp.status_code}"
+            )
         except (json.JSONDecodeError, KeyError):
             error = f"HTTP {poll_resp.status_code}"
 

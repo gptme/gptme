@@ -346,6 +346,91 @@ def test_a_system_notice_is_not_a_tool_result():
     assert correction_after_step(chat(shown, ran("python a.py", "ok"))) is not None
 
 
+def board(front, side, back):
+    return f'{{\n  "front": {front},\n  "side": {side},\n  "back": {back}\n}}'
+
+
+@pytest.mark.parametrize(
+    ("shown", "corrected"),
+    [
+        # gptme/gptme#6520: one of the shown boards was never printed.
+        ([board(50, 70, 100), board(0, 0, 100), board(50, 55, 85)], True),
+        # Real values, put together wrongly.
+        ([board(50, 70, 100), board(0, 70, 85)], True),
+        # A `side` that only exists under another key (`back: 100`).
+        ([board(0, 100, 85)], True),
+        # Real boards in another order, some left out.
+        ([board(0, 0, 85), board(50, 70, 100)], False),
+        # A selection of fields.
+        (['{\n  "front": 50,\n  "back": 100\n}', board(0, 0, 100)], False),
+    ],
+)
+def test_a_shown_object_must_have_been_returned(shown, corrected):
+    boards = [board(50, 70, 100), board(0, 0, 100), board(0, 0, 85)]
+    reply = "# Result\n\n```json\n" + "\n".join(shown) + "\n```"
+    note = correction_after_step(chat(reply, ran("python desk.py", "\n".join(boards))))
+    assert (note is not None) is corrected
+
+
+@pytest.mark.parametrize(
+    ("real", "shown"),
+    [
+        ('"abcdef123"', '"abc..."'),
+        ("0.3333333", "0.33"),
+        ("3.7", "4"),
+        ("1.0", "1"),
+        ('"3"', "3"),
+    ],
+)
+def test_a_shortened_or_reformatted_value_is_not_an_invented_object(real, shown):
+    row = '{\n  "id": 7,\n  "value": %s,\n  "ok": true\n}'
+    reply = "The output:\n\n```json\n" + row % shown + "\n```"
+    history = ran("python a.py", row % real)
+    assert correction_after_step(chat(reply, history)) is None
+
+
+def test_a_value_printed_as_text_is_not_an_invented_object():
+    # The last board was printed as `front=50 side=55 back=85`, not as JSON, so only
+    # its `side` value is missing from the earlier objects. A correction here would
+    # tell the model that no tool returned values one did.
+    boards = [board(50, 70, 100), board(0, 0, 85)]
+    reply = "# Result\n\n```json\n" + board(50, 55, 85) + "\n```"
+    history = [
+        ran("python desk.py", "\n".join(boards)),
+        ran("python desk.py --step 4", "front=50 side=55 back=85"),
+    ]
+    assert correction_after_step(chat(reply, *history)) is None
+
+
+def test_a_boolean_printed_by_python_is_not_an_invented_object():
+    # A Python tool prints `ok=True`, not JSON `true`. Only the boolean differs from
+    # the real objects, and the output names it, so no correction is due.
+    row = '{\n  "id": 7,\n  "name": "a",\n  "level": 3,\n  "ok": %s\n}'
+    reply = "The output:\n\n```json\n" + row % "true" + "\n```"
+    history = [
+        ran("python a.py", row % "false"),
+        ran("python a.py --retry", "ok=True"),
+    ]
+    assert correction_after_step(chat(reply, *history)) is None
+
+
+def test_a_long_invented_object_is_cut_between_entries():
+    keys = [f"k{i}" for i in range(20)]
+
+    def row(first):
+        entries = [f'  "{k}": {first if k == "k0" else 7}' for k in keys]
+        return "{\n" + ",\n".join(entries) + "\n}"
+
+    # Only `k0` differs, so the line check stays quiet and the object check speaks.
+    reply = "# Result\n\n```json\n" + row(8) + "\n```"
+    note = correction_after_step(chat(reply, ran("python a.py", row(7))))
+    assert note is not None
+    shown = note.content.split("`")[1]
+    assert (
+        shown.endswith(", ...}") and shown.startswith('{"k0": 8') and len(shown) < 140
+    )
+
+
 def test_removed_result_is_reported_twice_at_most():
     messages = chat(REMOVED_MARKER, invented_result_removed=True)
     for _ in range(2):
@@ -490,3 +575,25 @@ def test_a_tool_that_prints_the_correction_does_not_block_complete(before):
     ]
     with pytest.raises(SessionCompleteException):
         list(complete_hook(done))
+
+
+@pytest.mark.parametrize(
+    ("code", "end", "corrected"),
+    [
+        (2, "\n\n```complete\n```", True),
+        (0, "\n\n```complete\n```", False),
+        (2, "", False),
+    ],
+)
+def test_complete_beside_a_call_that_failed_gets_one_more_step(code, end, corrected):
+    # From a run with gemini-3-flash-preview: `src/` did not exist.
+    reply = f"```shell\ngrep -r TODO src/\n```\nThere are 3 TODO comments.{end}"
+    result = ran("grep -r TODO src/", "grep: src/: No such file", code=code)
+    messages = [*chat(reply), result]
+    note = correction_after_step(messages)
+    assert (note is not None) is corrected
+    if note is not None:
+        assert "`grep -r TODO src/` failed" in note.content
+        assert (
+            correction_after_step([*messages, note, *chat(reply)[2:], result]) is None
+        )

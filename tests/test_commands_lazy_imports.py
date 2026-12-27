@@ -76,7 +76,7 @@ def test_commands_account_lazy_helpers() -> None:
             {"openai": "openai/gpt-5"},
             clear=False,
         ),
-        patch("gptme.config.set_config_value") as mock_set,
+        patch("gptme.config.save_default_model") as mock_save,
     ):
         _set_default_model("openai")
-    mock_set.assert_called_once_with("env.MODEL", "openai/gpt-5")
+    mock_save.assert_called_once_with("openai/gpt-5")

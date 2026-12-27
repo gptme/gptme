@@ -1,4 +1,5 @@
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -685,3 +686,34 @@ def test_execute_patch_drops_cr_from_closing_marker(
 
     assert any("successfully" in msg.content for msg in messages)
     assert target.read_bytes() == b"new" + ending + b"untouched" + ending
+
+
+def test_execute_patch_single_line_typo_shows_closest_lines(tmp_path: Path) -> None:
+    target = tmp_path / "target.py"
+    target.write_text(
+        "def alpha():\n    return 1\n\ndef compute_total(items):\n    return sum(items)\n",
+        encoding="utf-8",
+    )
+    patch = (
+        "<<<<<<< ORIGINAL\n"
+        "def compute_totals(items):\n"
+        "=======\n"
+        "def compute_total(items, tax=0):\n"
+        ">>>>>>> UPDATED\n"
+    )
+
+    messages = list(execute_patch(patch, [str(target)], None))
+    assert any("The closest match is lines" in msg.content for msg in messages)
+    assert any("def compute_total(items):" in msg.content for msg in messages)
+
+
+@pytest.mark.parametrize(("lines", "wanted", "width"), [(30_000, 40, 1), (500, 40, 60)])
+def test_similar_line_search_does_not_make_a_failed_patch_wait(lines, wanted, width):
+    from gptme.tools.patch import _closest_lines
+
+    pad = "x" * width
+    content = "\n".join(f"value_{i} = compute({i}, {pad})" for i in range(lines))
+    original = "\n".join(f"valve_{i} := compute[{i}, {pad}]" for i in range(wanted))
+    start = time.monotonic()
+    assert _closest_lines(content, original) == ""
+    assert time.monotonic() - start < 5

@@ -575,6 +575,28 @@ describe('ChatMessage', () => {
     expect(screen.getByText('Hello!')).toBeInTheDocument();
   });
 
+  it('shows a user message as typed, also after an edit, and the answer as Markdown', () => {
+    const typed = 'print(42*2, x*3)\n# __init__';
+    const user$ = observable<Message>({ role: 'user', content: typed });
+    const user = renderWithProviders(
+      <ChatMessage message$={user$} conversationId={testConversationId} />
+    );
+    const shown = () => user.container.querySelector('.prose');
+    expect(shown()?.textContent).toBe(typed);
+    expect(shown()?.querySelector('em, i, strong, b, h1')).toBeNull();
+    act(() => user$.content.set('now *this*'));
+    expect(shown()?.textContent).toBe('now *this*');
+    user.unmount();
+
+    const answer = renderWithProviders(
+      <ChatMessage
+        message$={observable<Message>({ role: 'assistant', content: 'now *this*' })}
+        conversationId={testConversationId}
+      />
+    );
+    expect(answer.container.querySelector('.prose')?.textContent).toBe('now this');
+  });
+
   it('keeps the reported intraword underscore literal in completed and reloaded messages', () => {
     const content =
       'what can you read in it about the related concepts/issues? weird, isee goldfish.search_memory etc (10+ more) in the “Functions” right-side panel in gptme-webui';

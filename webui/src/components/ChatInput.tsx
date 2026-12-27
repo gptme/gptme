@@ -10,6 +10,7 @@ import {
   useId,
   useCallback,
   useImperativeHandle,
+  useLayoutEffect,
   type Ref,
   type FC,
   type Dispatch,
@@ -23,6 +24,7 @@ import { serverRegistry$ } from '@/stores/servers';
 import { getClientForServer } from '@/stores/serverClients';
 import { AgentAvatar, AgentBadge, type AgentAvatarClientResolver } from '@/components/AgentAvatar';
 import { composerDraftKey } from '@/utils/composerDraft';
+import { unconfirmedSteerId } from '@/utils/conversationTurnActions';
 import { isDefaultLocalServerUrl } from '@/utils/localServer';
 import { useComposerDraft } from '@/hooks/useComposerDraft';
 import { useMessageQueue, type QueuedMessage } from '@/hooks/useMessageQueue';
@@ -47,7 +49,7 @@ import { isTurnRunning } from '@/utils/turnState';
 import { selectedAgent$, rightSidebarVisible$, rightSidebarActiveTab$ } from '@/stores/sidebar';
 import { useNewChatWorkspaces } from '@/hooks/useNewChatWorkspaces';
 import { useWorkspaceSelection } from '@/hooks/useWorkspaceSelection';
-import { WorkspaceSelector } from '@/components/WorkspaceSelector';
+import { ServerDefaultWorkspaceSelector } from '@/components/WorkspaceSelector';
 import type { WorkspaceProject, Agent } from '@/utils/workspaceUtils';
 import { useModels } from '@/hooks/useModels';
 import { useToast } from '@/components/ui/use-toast';
@@ -109,7 +111,7 @@ interface Props {
    * Add a message to the turn in progress (delivered at its next tool boundary).
    * Resolves false when the server cannot steer it; the caller then queues it.
    */
-  onSteer?: (message: string) => Promise<boolean>;
+  onSteer?: (message: string, queuedId?: string) => Promise<boolean>;
   isReadOnly?: boolean;
   defaultModel?: string;
   autoFocus$: Observable<boolean>;
@@ -236,7 +238,7 @@ const ChatOptionsPanel: FC<ChatOptionsProps> = ({
     )}
 
     {showWorkspaceSelector && (
-      <WorkspaceSelector
+      <ServerDefaultWorkspaceSelector
         selectedWorkspace={selectedWorkspace}
         onWorkspaceChange={setSelectedWorkspace}
         workspaces={availableWorkspaces}
@@ -829,9 +831,9 @@ export const ChatInput: FC<Props> = ({
           ? 'Connect to gptme to send messages'
           : "What's on your mind...";
 
-  // Don't disable input while waiting for session - let users type
-  // Session will be established by the time they finish typing
-  const isDisabled = isReadOnly || !isConnected || isUploading;
+  // A reconnect (every token refresh is one) must not swallow typing: only sending waits for it.
+  const isTypingDisabled = isReadOnly || isUploading;
+  const isDisabled = isTypingDisabled || !isConnected;
 
   // The host knows the server would refuse the next message. Typing, files and
   // the model menu stay usable; only what starts or steers a turn waits.
@@ -857,6 +859,27 @@ export const ChatInput: FC<Props> = ({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoFocus, isReadOnly, isConnected]);
+
+  // A disabled field loses the focus, and so does one that is replaced (WelcomeView
+  // does that when the account becomes known). Without this, whoever types in the first
+  // second of a new chat types the rest into nothing.
+  const focusLost = useRef(false);
+  useLayoutEffect(() => {
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    if (isDisabled) {
+      focusLost.current = document.activeElement === textarea;
+    } else if (focusLost.current) {
+      focusLost.current = false;
+      if (!document.activeElement || document.activeElement === document.body) textarea.focus();
+    }
+  }, [isDisabled]);
+  useLayoutEffect(() => {
+    const textarea = textareaRef.current;
+    return () => {
+      if (textarea && document.activeElement === textarea) autoFocus$.set(true);
+    };
+  }, [autoFocus$]);
 
   // Track previous busy state to detect when the whole step (generation +
   // tool execution/confirmation) completes.
@@ -941,6 +964,15 @@ export const ChatInput: FC<Props> = ({
       };
       const send = async () => {
         try {
+          if (nextMessage.retrySteerId) {
+            if (!onSteer) throw new Error('Cannot confirm the queued steer');
+            if (await onSteer(nextMessage.text, nextMessage.retrySteerId)) {
+              // Confirmation starts no turn, so nothing else will wake the next item.
+              if (currentDraftKey.current === storageKey) wasBusy.current = true;
+              settle((prev) => prev.filter((item) => item.id !== nextMessage.id));
+              return;
+            }
+          }
           let persisted: PersistenceOutcome | undefined;
           await onSend(nextMessage.text, {
             ...nextMessage.options,
@@ -999,6 +1031,7 @@ export const ChatInput: FC<Props> = ({
     isBusy,
     messageQueue,
     onSend,
+    onSteer,
     toast,
     setMessageQueue,
     editingQueuedMessage,
@@ -1063,6 +1096,7 @@ export const ChatInput: FC<Props> = ({
     sendSource: UserMessageSource = 'composer',
     delivery: 'steer' | 'queue' = 'steer'
   ) => {
+    if (!isConnected) return; // the text stays in the box
     // In edit mode, save instead of send
     if (editMode) {
       if (message.trim() || attachedFiles.length > 0) {
@@ -1100,32 +1134,32 @@ export const ChatInput: FC<Props> = ({
     const uploadedPaths =
       attachedFiles.length > 0 ? attachedFiles.filter((f) => f.path).map((f) => f.path) : undefined;
 
+    const plainText =
+      attachedFiles.length === 0 && message.trim() && !message.trimStart().startsWith('/');
+    const retrySteerId =
+      onSteer && storageKey && plainText ? unconfirmedSteerId(storageKey, message) : undefined;
+    if (
+      onSteer &&
+      plainText &&
+      ((delivery === 'steer' && canSteer && !steerBlocked) || (!isBusy && retrySteerId))
+    ) {
+      await submitSteer(
+        message,
+        {
+          model: hasExplicitModelSelection ? effectiveModel : undefined,
+          reasoningEffort,
+          stream: streamingEnabled,
+          workspace: selectedWorkspace || undefined,
+          maxTokens,
+          temperature,
+          topP,
+        },
+        onSteer
+      );
+      return;
+    }
+
     if (isBusy) {
-      // Plain text mid-turn steers the running turn. Attachments, commands and
-      // an explicit Alt+Enter wait in the queue until the turn is done.
-      if (
-        delivery === 'steer' &&
-        canSteer &&
-        !steerBlocked &&
-        message.trim() &&
-        !message.trimStart().startsWith('/') &&
-        attachedFiles.length === 0
-      ) {
-        await submitSteer(
-          message,
-          {
-            model: hasExplicitModelSelection ? effectiveModel : undefined,
-            reasoningEffort,
-            stream: streamingEnabled,
-            workspace: selectedWorkspace || undefined,
-            maxTokens,
-            temperature,
-            topP,
-          },
-          onSteer!
-        );
-        return;
-      }
       // If there's a message, queue it instead of interrupting
       if (message.trim() || attachedFiles.length > 0) {
         console.log('[ChatInput] Queueing message for after generation completes', {
@@ -1137,6 +1171,11 @@ export const ChatInput: FC<Props> = ({
             ...prev,
             {
               text: message,
+              // Only the first queued copy retries the original send.
+              retrySteerId:
+                retrySteerId && !prev.some((item) => item.retrySteerId === retrySteerId)
+                  ? retrySteerId
+                  : undefined,
               options: {
                 model: hasExplicitModelSelection ? effectiveModel : undefined,
                 reasoningEffort,
@@ -1374,7 +1413,7 @@ export const ChatInput: FC<Props> = ({
   // Auto-resize is handled by PromptTextarea itself; this only updates
   // message state and the file autocomplete popup.
   const handleTextareaValueChange = (newValue: string, cursorPos: number) => {
-    if (isDisabled) return;
+    if (isTypingDisabled) return;
     setMessage(newValue);
     fileAutocomplete.handleInputChange(newValue, cursorPos);
   };
@@ -1426,9 +1465,9 @@ export const ChatInput: FC<Props> = ({
         {/* Steering messages the server accepted but has not added to the turn yet */}
         {pendingSteers.length > 0 && (
           <div className="flex flex-wrap items-center gap-1" data-testid="pending-steers">
-            {pendingSteers.map((text, index) => (
+            {pendingSteers.map(({ clientId, content: text }) => (
               <Badge
-                key={`${index}:${text}`}
+                key={clientId}
                 variant="outline"
                 className="flex items-center gap-1.5 border-amber-500 bg-amber-50 dark:bg-amber-950"
                 title={text}
@@ -1489,7 +1528,11 @@ export const ChatInput: FC<Props> = ({
                 }}
                 onEdit={(text) => {
                   const saved = setMessageQueue((prev) =>
-                    prev.map((item) => (item.id === msg.id ? { ...item, text } : item))
+                    prev.map((item) =>
+                      item.id === msg.id && item.text !== text
+                        ? { ...item, text, retrySteerId: undefined }
+                        : item
+                    )
                   );
                   if (!saved)
                     toast({
@@ -1582,7 +1625,7 @@ export const ChatInput: FC<Props> = ({
                       ? 'max-h-[min(42vh,300px)] min-h-[60px] resize-none overflow-y-auto pb-12 coarse:pb-14 sm:pb-8 coarse:sm:pb-14'
                       : 'max-h-[min(42vh,400px)] min-h-[60px] resize-none overflow-y-auto rounded-[1.2rem] pb-9 coarse:min-h-[84px] coarse:pb-12'
                   }
-                  disabled={isDisabled}
+                  disabled={isTypingDisabled}
                   autoFocus={editMode}
                 />
 
@@ -1774,6 +1817,8 @@ export const ChatInput: FC<Props> = ({
                           workspace={selectedWorkspace}
                           isExplicit={workspaceExplicitlySelected}
                           serverDirectory={newChatWorkspaces.serverDirectory}
+                          serverDefault={newChatWorkspaces.serverDefault}
+                          chooseFolder={newChatWorkspaces.chooseFolder}
                           isDisabled={isDisabled}
                           onChange={handleWorkspaceChange}
                         />

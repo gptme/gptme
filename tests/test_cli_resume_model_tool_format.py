@@ -5,6 +5,7 @@ when ``-m`` switched to a model with a different default, and it kept the
 persisted system prompt written for the old model/format.
 """
 
+import contextlib
 import json
 import os
 import subprocess
@@ -14,7 +15,7 @@ from pathlib import Path
 import pytest
 import tomllib
 
-from gptme.config import ChatConfig, setup_config_from_cli
+from gptme.config import ChatConfig, get_config, reload_config, setup_config_from_cli
 
 ANTHROPIC = "anthropic/claude-sonnet-4-20250514"  # default_tool_format None -> markdown
 OPENAI = "openai/gpt-4o"  # default_tool_format "tool"
@@ -189,7 +190,12 @@ def test_resume_with_alias_of_saved_model_keeps_explicit_saved_format(tmp_path):
 # --- replacement system prompt on resume (end to end through the CLI) ---
 
 
-def _run_cli(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def _run_cli(
+    tmp_path: Path,
+    *args: str,
+    extra_env: dict[str, str] | None = None,
+    tools: str | None = "save,read",
+) -> subprocess.CompletedProcess[str]:
     workspace = tmp_path / "ws"
     workspace.mkdir(exist_ok=True)
     env = {
@@ -200,8 +206,10 @@ def _run_cli(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
         "XDG_STATE_HOME": str(tmp_path / "state"),
         "GPTME_LOGS_HOME": str(tmp_path / "logs"),
     }
-    for k in ("MODEL", "GPTME_MODEL", "TOOL_FORMAT", "GPTME_TOOL_FORMAT"):
+    for k in ("MODEL", "TOOL_FORMAT", "TOOL_ALLOWLIST", "AGENT_PROFILE"):
+        env.pop(f"GPTME_{k}", None)
         env.pop(k, None)
+    env.update(extra_env or {})
     return subprocess.run(
         [
             sys.executable,
@@ -210,8 +218,7 @@ def _run_cli(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
             "-n",
             "-w",
             str(workspace),
-            "--tools",
-            "save,read",
+            *(["--tools", tools] if tools else []),
             "--name",
             "resume-fmt",
             *args,
@@ -299,6 +306,123 @@ def test_cli_resume_with_unchanged_model_keeps_prompt(tmp_path):
         ]
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize("var", ["MODEL", "GPTME_MODEL"])
+def test_cli_resume_keeps_saved_model_over_env_model(tmp_path, var):
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi")
+    assert first.returncode == 0, first.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+
+    second = _run_cli(tmp_path, "again", extra_env={var: "mock/static"})
+    assert second.returncode == 0, second.stderr
+    assert _saved(logdir)["model"] == "mock/echo"
+    assert _generations(_log_rows(tmp_path)) == []
+
+    # -m still switches, whatever the variable says.
+    third = _run_cli(
+        tmp_path, "-m", "mock/static", "once more", extra_env={var: "mock/echo"}
+    )
+    assert third.returncode == 0, third.stderr
+    assert _saved(logdir)["model"] == "mock/static"
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("var", ["MODEL", "GPTME_MODEL"])
+def test_cli_new_conversation_uses_env_model(tmp_path, var):
+    res = _run_cli(tmp_path, "hi", extra_env={var: "mock/echo"})
+    assert res.returncode == 0, res.stderr
+    assert _saved(tmp_path / "logs" / "resume-fmt")["model"] == "mock/echo"
+
+
+@pytest.mark.parametrize("var", ["TOOL_FORMAT", "GPTME_TOOL_FORMAT"])
+def test_cli_env_tool_format_is_for_new_conversations(tmp_path, var):
+    logdir = tmp_path / "logs" / "resume-fmt"
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi", extra_env={var: "xml"})
+    assert first.returncode == 0, first.stderr
+    assert _saved(logdir)["tool_format"] == "xml"
+
+    second = _run_cli(tmp_path, "again", extra_env={var: "tool"})
+    assert second.returncode == 0, second.stderr
+    assert _saved(logdir)["tool_format"] == "xml"
+    # The model isn't told to use another format either.
+    assert _generations(_log_rows(tmp_path)) == []
+
+    # --tool-format still switches, whatever the variable says.
+    third = _run_cli(
+        tmp_path, "--tool-format", "tool", "more", extra_env={var: "markdown"}
+    )
+    assert third.returncode == 0, third.stderr
+    assert _saved(logdir)["tool_format"] == "tool"
+
+
+@pytest.mark.parametrize(
+    ("env", "flags"),
+    [
+        ({"GPTME_TOOL_ALLOWLIST": "read"}, ["--tools", "read"]),
+        ({"GPTME_AGENT_PROFILE": "explorer"}, ["--agent-profile", "explorer"]),
+    ],
+    ids=["allowlist", "profile"],
+)
+def test_cli_env_tools_limit_one_resume_only(tmp_path, env, flags):
+    call = "run:\n```shell\necho ran > ran.txt\n```"
+    ran = tmp_path / "ws" / "ran.txt"
+    logdir = tmp_path / "logs" / "resume-fmt"
+
+    def run(*args, **kwargs):
+        res = _run_cli(tmp_path, *args, **kwargs)
+        assert res.returncode == 0, res.stderr
+        return _saved(logdir).get("tools")
+
+    saved = run("-m", "mock/echo", "hi", tools=None)
+    # The variable limits this run: the echoed shell call isn't executed. The
+    # conversation's own tools stay.
+    assert run(call, extra_env=env, tools=None) == saved
+    assert not ran.exists()
+    assert run(call, tools=None) == saved
+    assert ran.exists()
+
+    # The flag still changes them for good.
+    changed = run(*flags, "more", tools=None)
+    assert "read" in changed
+    assert "shell" not in changed
+
+
+def test_cli_env_profile_prompt_is_for_one_resume_only(tmp_path):
+    """The profile's instructions from GPTME_AGENT_PROFILE are saved with the
+    run's scope, so a later run does not send them; --agent-profile is for good."""
+
+    def profile_rows():
+        return [
+            r
+            for r in _log_rows(tmp_path)
+            if str(r.get("content", "")).startswith("# Agent Profile: explorer")
+        ]
+
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi")
+    assert first.returncode == 0, first.stderr
+    second = _run_cli(tmp_path, "two", extra_env={"GPTME_AGENT_PROFILE": "explorer"})
+    assert second.returncode == 0, second.stderr
+    (row,) = profile_rows()
+    assert row["metadata"]["run_scope"]
+
+    third = _run_cli(tmp_path, "three", "--agent-profile", "explorer")
+    assert third.returncode == 0, third.stderr
+    assert "run_scope" not in profile_rows()[-1]["metadata"]
+
+
+def test_cli_plain_tool_allowlist_is_still_saved_on_resume(tmp_path):
+    """TOOL_ALLOWLIST, unlike GPTME_TOOL_ALLOWLIST, fills in unset saved tools."""
+    logdir = tmp_path / "logs" / "resume-fmt"
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi", tools=None)
+    assert first.returncode == 0, first.stderr
+    assert _saved(logdir).get("tools") is None
+
+    env = {"TOOL_ALLOWLIST": "read"}
+    second = _run_cli(tmp_path, "again", extra_env=env, tools=None)
+    assert second.returncode == 0, second.stderr
+    assert _saved(logdir)["tools"] == ["read"]
+
+
 # --- replacement prompt arguments and resume-only recognition ---
 
 
@@ -316,7 +440,10 @@ def _stamped_log(model: str, tool_format: str):
     ]
 
 
-def test_replacement_uses_this_runs_prompt_choices_and_mode(tmp_path, monkeypatch):
+@pytest.mark.parametrize("reload_during_init", [False, True])
+def test_replacement_uses_this_runs_prompt_choices_and_mode(
+    tmp_path, monkeypatch, reload_during_init
+):
     import gptme.commands.llm as llm_module
     from gptme.commands.resume_prompt import (
         ResumePromptArgs,
@@ -334,12 +461,14 @@ def test_replacement_uses_this_runs_prompt_choices_and_mode(tmp_path, monkeypatc
     cfg._cli_resume_prompt = ResumePromptArgs(
         "custom-system", *context_selection(("a.md,b.md",), False)
     )
+    if reload_during_init:
+        reload_config()
+        assert get_config()._cli_resume_model_changed is True
 
     seen: dict = {}
 
     def fake_replacement(chat_config, **kwargs):
         seen["interactive"] = chat_config.interactive
-        seen["system_prompt"] = chat_config.system_prompt
         seen.update(kwargs)
         return []
 
@@ -357,6 +486,39 @@ def test_replacement_uses_this_runs_prompt_choices_and_mode(tmp_path, monkeypatc
     assert seen["context_mode"] == "selective"
     assert seen["context_include"] == ["a.md", "b.md"]
     assert seen["tool_format"] == "tool"
+
+
+def test_tui_resume_writes_prompt_to_reloaded_config(tmp_path, monkeypatch):
+    pytest.importorskip("textual")
+    from click.testing import CliRunner
+
+    from gptme.commands.resume_prompt import ResumePromptArgs
+    from gptme.tui import main as tui
+    from gptme.tui.app import GptmeApp
+
+    ws, logdir = _start(tmp_path, ANTHROPIC)
+    (logdir / "conversation.jsonl").write_text('{"role":"user","content":"hello"}\n')
+    monkeypatch.setattr(tui, "get_logs_dir", lambda: logdir.parent)
+    monkeypatch.setattr(tui, "init", lambda *args, **kwargs: reload_config())
+    monkeypatch.setattr(tui, "set_output_format", lambda *args: None)
+    monkeypatch.setattr(tui, "init_logging", lambda *args: None)
+    monkeypatch.setattr(GptmeApp, "run", lambda self: None)
+    # Skip session-end cleanup: it installs process-wide SIGINT handlers and a
+    # shutdown hook that would leak into the rest of the pytest run.
+    monkeypatch.setattr(tui, "_quiet_sigint_during_shutdown", contextlib.nullcontext)
+    monkeypatch.setattr(tui, "_finish_session", lambda *args: None)
+    used = []
+    monkeypatch.setattr(
+        tui,
+        "append_cli_resume_prompt",
+        lambda *a, **kw: used.append(get_config()._cli_resume_prompt),
+    )
+
+    result = CliRunner().invoke(
+        tui.main, ["--name", logdir.name, "--workspace", str(ws), "-m", OPENAI]
+    )
+    assert result.exit_code == 0, result.exception
+    assert used == [ResumePromptArgs()]
 
 
 def test_context_selection_matches_cli_flags():
@@ -437,39 +599,149 @@ def _replacement_text(tmp_path: Path) -> str:
     )
 
 
-def test_cli_resume_replacement_keeps_saved_system_prompt_without_system_flag(
-    tmp_path,
-):
-    # `gptme --name X -m other/model` passes no --system, so the conversation's
-    # own saved system prompt (e.g. set via the server) must survive the switch.
-    saved, default = tmp_path / "saved", tmp_path / "default"
-    for root in (saved, default):
-        root.mkdir()
-        first = _run_cli(root, "-m", "mock/echo", "hi")
-        assert first.returncode == 0, first.stderr
-    config_path = saved / "logs" / "resume-fmt" / "config.toml"
+@pytest.mark.slow
+def test_model_switch_keeps_the_base_prompt_next_to_the_servers_added_one(tmp_path):
+    # The server adds the conversation's system_prompt to the gptme prompt as an
+    # unpinned message. A model switch must keep both, and send the text once.
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi")
+    assert first.returncode == 0, first.stderr
+    conversation = tmp_path / "logs" / "resume-fmt"
+    config_path = conversation / "config.toml"
     config_path.write_text(
-        config_path.read_text().replace("[chat]", '[chat]\nsystem_prompt = "short"', 1)
+        config_path.read_text().replace(
+            "[chat]", '[chat]\nsystem_prompt = "Always answer in French."', 1
+        )
     )
-    for root in (saved, default):
-        second = _run_cli(root, "-m", "mock/static", "hi again")
-        assert second.returncode == 0, second.stderr
+    log = conversation / "conversation.jsonl"
+    rows = _log_rows(tmp_path)
+    at = next(i for i, row in enumerate(rows) if row["role"] == "user")
+    added = {"role": "system", "content": "Always answer in French."}
+    rows.insert(at, {**added, "timestamp": rows[at]["timestamp"]})
+    log.write_text("".join(json.dumps(row) + "\n" for row in rows))
 
-    saved_text = _replacement_text(saved)
-    default_text = _replacement_text(default)
-    # "short" is the compact preset, not a literal body. After the default
-    # prompt was trimmed, compact is no longer under half of full, so the
-    # ratio is not a proxy for "the saved preset survived".
-    assert "You help users with programming tasks by reading code" in saved_text
-    assert (
-        "You are designed to help users with programming tasks, such as writing code"
-        in default_text
+    for switch in (
+        ["-m", "mock/static"],
+        ["/tools load shell", "-"],
+        ["/model mock/echo", "-"],
+    ):
+        switched = _run_cli(tmp_path, *switch, "again")
+        assert switched.returncode == 0, switched.stderr
+        context = _provider_context(tmp_path)
+        assert "You are gptme" in context
+        assert context.count("Always answer in French.") == 1
+        # Check the stored log too, not only the active provider generation.
+        assert (
+            sum(
+                row["role"] == "system" and row["content"] == added["content"]
+                for row in _log_rows(tmp_path)
+            )
+            == 1
+        )
+        if switch[0] == "/tools load shell":
+            assert "shell" in _saved(conversation)["tools"]
+        elif switch[0] == "/model mock/echo":
+            assert _saved(conversation)["model"] == "mock/echo"
+
+
+@pytest.mark.slow
+def test_model_switch_keeps_explicit_system_equal_to_server_text(tmp_path):
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi")
+    assert first.returncode == 0, first.stderr
+    config = tmp_path / "logs" / "resume-fmt" / "config.toml"
+    config.write_text(
+        config.read_text().replace(
+            "[chat]", '[chat]\nsystem_prompt = "Always answer in French."', 1
+        )
     )
-    assert (
-        "You are designed to help users with programming tasks, such as writing code"
-        not in saved_text
+    explicit = _run_cli(
+        tmp_path, "-m", "mock/static", "--system", "Always answer in French.", "again"
     )
-    assert len(saved_text) < len(default_text)
+    assert explicit.returncode == 0, explicit.stderr
+    assert "You are gptme" not in _provider_context(tmp_path)
+    assert _provider_context(tmp_path).count("Always answer in French.") == 1
+
+    switched = _run_cli(tmp_path, "/model mock/echo", "-", "more")
+    assert switched.returncode == 0, switched.stderr
+    # The equal text is still an explicit CLI replacement, not a legacy server
+    # prompt incorrectly stamped as --system by an older replacement function.
+    assert "You are gptme" not in _provider_context(tmp_path)
+    assert _provider_context(tmp_path).count("Always answer in French.") == 1
+
+
+@pytest.mark.parametrize("source", [None, "cli"])
+def test_saved_prompt_args_distinguishes_legacy_server_text(source):
+    from gptme.commands.resume_prompt import ResumePromptArgs, saved_prompt_args
+    from gptme.message import Message
+
+    text = "Always answer in French."
+    args = {
+        "system_prompt": text,
+        "context_mode": "selective",
+        "context_include": [],
+    }
+    if source:
+        args["source"] = source
+    message = Message("system", text, metadata={"prompt_args": args})
+    assert saved_prompt_args([message], chat_system_prompt=text) == ResumePromptArgs(
+        text if source else None, "selective", []
+    )
+
+
+@pytest.mark.parametrize(
+    ("stamped_model", "warns"), [(OPENAI, True), (ANTHROPIC, False)]
+)
+def test_full_noexamples_warns_only_when_the_prompt_is_kept(
+    tmp_path, monkeypatch, caplog, stamped_model, warns
+):
+    import gptme.commands.llm as llm_module
+    from gptme.commands.resume_prompt import (
+        ResumePromptArgs,
+        append_cli_resume_prompt,
+    )
+
+    ws, logdir = _start(tmp_path, ANTHROPIC)
+    cfg = setup_config_from_cli(workspace=ws, logdir=logdir, model=OPENAI)
+    cfg._cli_resume_prompt = ResumePromptArgs("full-noexamples")
+    calls = []
+
+    def replacement_prompt(*args, **kwargs):
+        calls.append(kwargs)
+        return []
+
+    monkeypatch.setattr(llm_module, "_replacement_prompt", replacement_prompt)
+
+    class Manager:
+        log = _stamped_log(stamped_model, "tool")
+
+    append_cli_resume_prompt(Manager(), model=OPENAI, tool_format="tool")
+    assert ("full-noexamples has no effect" in caplog.text) is warns
+    assert len(calls) == (0 if warns else 1)
+    if not warns:
+        assert calls[0]["system_prompt"] == "full-noexamples"
+    # A nested chat() in this process must not apply it again.
+    assert get_config()._cli_resume_prompt is None
+
+
+def test_full_noexamples_from_gptme_toml_warns_when_the_prompt_is_kept(
+    tmp_path, caplog
+):
+    from gptme.commands.resume_prompt import (
+        ResumePromptArgs,
+        append_cli_resume_prompt,
+    )
+    from gptme.config import ProjectConfig
+
+    ws, logdir = _start(tmp_path, ANTHROPIC)
+    cfg = setup_config_from_cli(workspace=ws, logdir=logdir, model=OPENAI)
+    # main() sets GPTME_NO_EXAMPLES for this too, though no --system was given.
+    cfg.project = ProjectConfig(system="full-noexamples")
+    cfg._cli_resume_prompt = ResumePromptArgs()
+
+    class Manager:
+        log = _stamped_log(ANTHROPIC, "tool")
+
+    append_cli_resume_prompt(Manager(), model=ANTHROPIC, tool_format="tool")
+    assert "full-noexamples has no effect" in caplog.text
 
 
 def test_cli_resume_without_model_flag_catches_up_after_failed_startup(tmp_path):
@@ -492,6 +764,15 @@ def test_cli_resume_without_model_flag_catches_up_after_failed_startup(tmp_path)
     assert len(_generations(_log_rows(tmp_path))) == 1
 
 
+def _newest_prompt_is_marked_no_workspace(tmp_path: Path) -> bool:
+    prompts = [
+        row["metadata"]
+        for row in _log_rows(tmp_path)
+        if (row.get("metadata") or {}).get("prompt_tool_format")
+    ]
+    return prompts[-1].get("no_workspace", False)
+
+
 def _provider_context(tmp_path: Path) -> str:
     """What the model sees: the log with superseded prompt generations dropped."""
     from gptme.logmanager import Log, prepare_messages
@@ -512,6 +793,7 @@ def test_model_switch_keeps_explicit_prompt_choices(tmp_path, switch):
     second = _run_cli(tmp_path, *switch, "again")
     assert second.returncode == 0, second.stderr
     assert len(_generations(_log_rows(tmp_path))) == 1
+    assert _newest_prompt_is_marked_no_workspace(tmp_path)
     context = _provider_context(tmp_path)
     assert "CUSTOM-MARKER" in context
     assert "WORKSPACE-MARKER" not in context
@@ -534,8 +816,9 @@ def test_prompt_stamped_without_a_model_is_not_stale():
     assert _prompt_is_stale(log, ANTHROPIC, "tool", fallback=False)
 
 
+@pytest.mark.parametrize("reload_during_init", [False, True])
 def test_unstamped_log_keeps_its_prompt_unless_the_format_changed(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, reload_during_init
 ):
     import gptme.commands.llm as llm_module
     from gptme.commands.resume_prompt import (
@@ -563,6 +846,8 @@ def test_unstamped_log_keeps_its_prompt_unless_the_format_changed(
         cfg = setup_config_from_cli(workspace=ws, logdir=logdir, model=new_model)
         assert cfg.chat is not None and cfg.chat.tool_format == tool_format
         cfg._cli_resume_prompt = ResumePromptArgs()
+        if reload_during_init:
+            reload_config()
         append_cli_resume_prompt(Manager(), model=new_model, tool_format=tool_format)
         assert calls == expected
         (logdir / "config.toml").unlink()

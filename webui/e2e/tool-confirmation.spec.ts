@@ -263,7 +263,11 @@ test.describe('Tool Confirmation Flow (InlineToolConfirmation)', () => {
     });
 
     // Code preview should contain the command.
-    await expect(page.getByText(PENDING_TOOLUSE.content, { exact: false })).toBeVisible({
+    await expect(
+      page
+        .getByTestId('message-scroll-viewport')
+        .getByText(PENDING_TOOLUSE.content, { exact: false })
+    ).toBeVisible({
       timeout: TOOL_CONFIRM_TIMEOUT,
     });
 
@@ -271,6 +275,43 @@ test.describe('Tool Confirmation Flow (InlineToolConfirmation)', () => {
     await expect(page.getByRole('button', { name: /execute/i })).toBeVisible();
     await expect(page.getByRole('button', { name: /skip/i })).toBeVisible();
   });
+
+  // Answering removes the card. A keyboard user goes on from the message field; after a
+  // tap or click the focus must not go there, since that opens a phone's keyboard.
+  for (const by of ['keyboard', 'mouse'] as const) {
+    test(`focus after Execute by ${by}`, async ({ page }) => {
+      await setupMocks(page, CONV_ID);
+      await page.route(`**/api/v2/conversations/${CONV_ID}/tool/confirm`, (route) =>
+        route.fulfill({
+          json: { status: 'ok' },
+          headers: {
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+          },
+        })
+      );
+      await page.goto(`/chat/${CONV_ID}`);
+      const execute = page.getByRole('button', { name: 'Execute', exact: true });
+      const composer = page.getByTestId('chat-input');
+      await expect(execute).toBeVisible({ timeout: TOOL_CONFIRM_TIMEOUT });
+      await expect(page.getByTestId('chat-announcer')).toContainText('Run shell?');
+      await expect(composer).toBeFocused();
+      if (by === 'keyboard') {
+        for (let i = 0; i < 5 && !(await execute.evaluate((e) => e.matches(':focus'))); i++) {
+          await page.keyboard.press('Shift+Tab');
+        }
+        await expect(execute).toBeFocused();
+        await page.keyboard.press('Enter');
+        await expect(execute).toBeDisabled();
+        await expect(composer).toBeFocused();
+        await expect(composer).toHaveValue('');
+      } else {
+        await execute.click();
+        await expect(execute).toBeDisabled();
+        await expect(composer).not.toBeFocused();
+      }
+    });
+  }
 
   /**
    * 1.2 — Execute button POSTs action=confirm
@@ -486,7 +527,9 @@ test('Enter in the empty composer approves the tool instead of stopping the turn
     return route.fulfill({ json: { status: 'ok' }, headers: cors });
   });
   await page.goto(`/chat/${CONV_ID}`);
-  await expect(page.getByText('Press Enter to execute')).toBeVisible({
+  await expect(
+    page.getByTestId('message-scroll-viewport').getByText('Press Enter to execute')
+  ).toBeVisible({
     timeout: TOOL_CONFIRM_TIMEOUT,
   });
 

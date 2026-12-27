@@ -5,6 +5,7 @@ import plistlib
 import re
 import shlex
 import subprocess
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -303,6 +304,9 @@ class TestSystemdManager:
         timer_content = timer_path.read_text()
         assert "OnCalendar=*:00/30" in timer_content
         assert "Persistent=true" in timer_content
+        # Would start a run with the timer (install, start, every boot), and
+        # stop the timer whenever somebody stops a run
+        assert "Requires=" not in timer_content
 
     def test_install_puts_gptme_on_path(self, manager, tmp_path, monkeypatch):
         """A server's user manager has no ~/.local/bin on its PATH."""
@@ -465,6 +469,24 @@ class TestSystemdManager:
         # Without --no-block, systemctl waits for the whole run and times out.
         assert ("start", "--no-block", "gptme-agent-test.service") in calls
 
+    def test_launcher(self, manager):
+        """The output of systemctl show, with a script from a drop-in."""
+        shown = MagicMock(
+            returncode=0,
+            stdout="ExecStart={ path=/home/ann/ada/run cc.sh ; argv[]=/home/ann/ada/run"
+            " cc.sh ; ignore_errors=no ; pid=0 ; code=(null) ; status=0/0 }\n"
+            "WorkingDirectory=/home/ann/ada\n",
+        )
+        with patch.object(manager, "_run_systemctl", return_value=shown):
+            assert manager.launcher("ada") == (
+                Path("/home/ann/ada"),
+                Path("/home/ann/ada/run cc.sh"),
+            )
+
+        unknown = MagicMock(returncode=0, stdout="WorkingDirectory=\n")
+        with patch.object(manager, "_run_systemctl", return_value=unknown):
+            assert manager.launcher("nobody") is None
+
     @pytest.mark.parametrize(
         ("state", "running"),
         [("activating", True), ("active", True), ("inactive", False)],
@@ -477,6 +499,30 @@ class TestSystemdManager:
 
         assert status is not None
         assert status.running is running
+
+    @pytest.mark.parametrize(
+        ("service_end", "expected"),
+        [("Sat 15:42", "Sat 15:42"), ("", "Fri 06:00")],
+        ids=["run by hand", "after a reboot"],
+    )
+    def test_status_last_run(self, manager, service_end, expected):
+        known = {
+            "service": {"ExecMainExitTimestamp": service_end},
+            "timer": {"LastTriggerUSec": "Fri 06:00"},
+        }
+
+        def show(command, unit, *args):
+            """Like systemctl: says nothing about a property it doesn't know."""
+            asked = args[0].removeprefix("--property=").split(",") if args else []
+            props = known[unit.rsplit(".", 1)[1]]
+            lines = [f"{key}={props[key]}" for key in asked if key in props]
+            return MagicMock(returncode=0, stdout="\n".join(lines))
+
+        with patch.object(manager, "_run_systemctl", side_effect=show):
+            status = manager.status("test")
+
+        assert status is not None
+        assert status.last_run == expected
 
     def test_uninstall_removes_files(self, manager, tmp_path):
         """Test that uninstall removes service and timer files."""
@@ -684,6 +730,16 @@ class TestLaunchdManager:
             result = manager.run("nonexistent")
 
         assert result is False
+
+    def test_launcher(self, manager, tmp_path):
+        with patch.object(
+            manager, "_run_launchctl", return_value=MagicMock(returncode=0)
+        ):
+            manager.install("ada", tmp_path)
+
+        script = tmp_path / "scripts/runs/autonomous/autonomous-run.sh"
+        assert manager.launcher("ada") == (tmp_path.resolve(), script.resolve())
+        assert manager.launcher("nobody") is None
 
     def test_uninstall_removes_plist(self, manager, tmp_path):
         """Test that uninstall removes the plist file."""
@@ -1030,6 +1086,107 @@ class TestCLI:
         )
         assert result.exit_code == 1
         assert "No autonomous run script found" in result.output
+
+
+class TestRunCommand:
+    """`gptme-agent run` tells what became of the run."""
+
+    @pytest.fixture
+    def invoke(self, tmp_path, monkeypatch):
+        """Run the command against an agent whose launcher does `on_start`."""
+        monkeypatch.setattr("gptme.agent.cli.RUN_WATCH_SECONDS", 0.8)
+        request = tmp_path / "state" / "run-requested"
+
+        def _invoke(
+            on_start, *, running=(False,), exit_code=None, started=True, start_seconds=1
+        ):
+            states = list(running)
+
+            def status(name):
+                now = states.pop(0) if len(states) > 1 else states[0]
+                if now is None:
+                    return None
+                return ServiceStatus(
+                    name=name, running=now, enabled=True, exit_code=exit_code
+                )
+
+            def run(name):
+                on_start(request)
+                return started
+
+            manager = MagicMock(start_seconds=start_seconds)
+            manager.status.side_effect = status
+            manager.run.side_effect = run
+            manager.launcher.return_value = (tmp_path, tmp_path / "launcher.sh")
+            manager.logs.return_value = "the last log line\n"
+            with patch("gptme.agent.cli.get_service_manager", return_value=manager):
+                result = CliRunner().invoke(main, ["run", "ada"])
+            assert not request.exists(), "a later scheduled run would take it"
+            return result, manager
+
+        return _invoke
+
+    def test_running(self, invoke):
+        result, _ = invoke(lambda request: request.unlink(), running=(False, True))
+        assert result.exit_code == 0
+        assert "is running" in result.output
+        assert "--follow" in result.output
+        assert "FORCE_SESSION" not in result.output
+
+    def test_older_launcher_still_deciding(self, invoke):
+        """Its checks can take longer than we watch, and then skip the run."""
+        result, _ = invoke(lambda request: None, running=(False, True))
+        assert result.exit_code == 0
+        assert "can still end early" in result.output
+        assert "FORCE_SESSION=1" in result.output
+
+    def test_starts_late(self, invoke):
+        """launchd delays a second start: that is no run that ended."""
+        result, _ = invoke(
+            lambda request: None,
+            running=(False, False, False, True),
+            exit_code=1,
+            start_seconds=5,
+        )
+        assert result.exit_code == 0
+        assert "is running" in result.output
+
+    def test_no_answer(self, invoke):
+        result, _ = invoke(lambda request: request.unlink(), running=(False, None))
+        assert result.exit_code == 0
+        assert "Run triggered" in result.output
+        assert "is running" not in result.output
+
+    def test_older_launcher_skips(self, invoke, tmp_path):
+        """It ignores the request, finds nothing new and ends without an error."""
+        result, _ = invoke(lambda request: None)
+        assert result.exit_code == 0
+        assert "already over" in result.output
+        assert "the last log line" in result.output
+        assert f"FORCE_SESSION=1 {tmp_path}/launcher.sh" in result.output
+
+    def test_ends_at_once_though_requested(self, invoke):
+        """FORCE_SESSION would change nothing here, so don't suggest it."""
+        result, _ = invoke(lambda request: request.unlink())
+        assert "the last log line" in result.output
+        assert "FORCE_SESSION" not in result.output
+
+    def test_fails_at_once(self, invoke):
+        result, _ = invoke(lambda request: request.unlink(), exit_code=203)
+        assert result.exit_code == 1
+        assert "exit code 203" in result.output
+        assert "the last log line" in result.output
+
+    def test_service_does_not_start(self, invoke):
+        result, _ = invoke(lambda request: None, started=False)
+        assert result.exit_code == 1
+        assert "Failed to trigger run" in result.output
+
+    def test_already_running(self, invoke):
+        result, manager = invoke(lambda request: None, running=(True,))
+        assert result.exit_code == 0
+        assert "already running" in result.output
+        manager.run.assert_not_called()
 
 
 class TestWorkspaceDetection:

@@ -326,13 +326,26 @@ def _default_effectiveness_state_file() -> str:
     )
 
 
+def _parse_arm_count(arm_data: Mapping[str, Any], key: str, default: float) -> float:
+    """Parse a finite, non-negative arm parameter or verdict counter."""
+    if key not in arm_data:
+        return default
+    raw = arm_data[key]
+    if isinstance(raw, bool):
+        raise ValueError(f"{key} must be a number, got bool")
+    val = float(raw)
+    if not math.isfinite(val) or val < 0:
+        raise ValueError(f"{key} must be finite and non-negative, got {raw!r}")
+    return val
+
+
 def _score_from_ts_arm(arm_data: dict[str, Any]) -> float | None:
     """Return posterior mean for a Thompson-sampling arm, if present."""
     if "alpha" not in arm_data and "beta" not in arm_data:
         return None
 
-    alpha = float(arm_data.get("alpha", 1.0))
-    beta = float(arm_data.get("beta", 1.0))
+    alpha = _parse_arm_count(arm_data, "alpha", 1.0)
+    beta = _parse_arm_count(arm_data, "beta", 1.0)
     total = alpha + beta
     return alpha / total if total > 0 else 0.5
 
@@ -357,10 +370,10 @@ def _score_from_judge_arm(arm_data: dict[str, Any]) -> float | None:
     if not any(key in arm_data for key in verdict_keys):
         return None
 
-    helpful = float(arm_data.get("helpful", 0.0))
-    harmful = float(arm_data.get("harmful", 0.0))
-    false_positive = float(arm_data.get("false_positive", 0.0))
-    noop = float(arm_data.get("noop", 0.0))
+    helpful = _parse_arm_count(arm_data, "helpful", 0.0)
+    harmful = _parse_arm_count(arm_data, "harmful", 0.0)
+    false_positive = _parse_arm_count(arm_data, "false_positive", 0.0)
+    noop = _parse_arm_count(arm_data, "noop", 0.0)
     total = helpful + harmful + false_positive + noop
     # Add-1 smoothing: treat as Beta(1,1) prior — same implicit prior as TS arm.
     return (helpful + 1.0) / (total + 2.0)
@@ -386,7 +399,11 @@ def _load_effectiveness_scores(state_file: str) -> dict[str, float]:
 
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return {}
         arms = data.get("arms", {})
+        if not isinstance(arms, dict):
+            return {}
         posteriors: dict[str, float] = {}
         for arm_name, arm_data in arms.items():
             try:
@@ -407,7 +424,7 @@ def _load_effectiveness_scores(state_file: str) -> dict[str, float]:
                     continue
 
                 posteriors[arm_name] = sum(component_scores) / len(component_scores)
-            except (AttributeError, TypeError, ValueError) as e:
+            except (AttributeError, TypeError, ValueError, OverflowError) as e:
                 logger.warning(f"Skipping malformed arm '{arm_name}': {e}")
         logger.info(f"Loaded {len(posteriors)} lesson effectiveness scores from {path}")
         return posteriors

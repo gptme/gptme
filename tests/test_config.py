@@ -3166,6 +3166,42 @@ EXISTING = "1"
     assert config.chat.env["PRUNE_TOOL_OUTPUT"] == "1"
 
 
+@pytest.mark.parametrize(
+    ("env_var", "env_val", "flag", "expected"),
+    [
+        ("PRUNE_TOOL_OUTPUT", "1", False, False),
+        ("PRUNE_TOOL_OUTPUT", "0", True, True),
+        ("GPTME_PRUNE_TOOL_OUTPUT", "1", False, False),
+        ("GPTME_PRUNE_TOOL_OUTPUT", "0", True, True),
+    ],
+)
+def test_setup_config_from_cli_prune_tool_output_overrides_env(
+    tmp_path, monkeypatch, env_var, env_val, flag, expected
+):
+    monkeypatch.delenv("PRUNE_TOOL_OUTPUT", raising=False)
+    monkeypatch.delenv("GPTME_PRUNE_TOOL_OUTPUT", raising=False)
+    monkeypatch.setenv(env_var, env_val)
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    logdir = tmp_path / "logs"
+    logdir.mkdir()
+
+    config = setup_config_from_cli(
+        workspace=workspace,
+        logdir=logdir,
+        model=None,
+        tool_allowlist=None,
+        tool_format=None,
+        prune_tool_output=flag,
+        stream=True,
+        interactive=False,
+        agent_path=None,
+    )
+
+    assert config.get_env_bool("PRUNE_TOOL_OUTPUT") is expected
+
+
 def test_tool_exclusion_config(tmp_path):
     """Test that '-' prefixed tool_allowlist excludes tools from defaults."""
     from gptme.config import setup_config_from_cli
@@ -4871,6 +4907,55 @@ def test_chat_config_default_implicit_watch_is_not_saved(tmp_path):
 
     ChatConfig(_logdir=logdir, implicit_watch=True).save()
     assert ChatConfig.from_logdir(logdir).implicit_watch is True
+
+
+def test_run_kind_is_recorded_when_the_conversation_starts(
+    tmp_path, monkeypatch, caplog
+):
+    from gptme.config import ChatConfig
+
+    def saved(logdir):
+        return ChatConfig.from_logdir(logdir).run_kind
+
+    monkeypatch.setenv("GPTME_RUN_KIND", "eval")
+    ChatConfig(_logdir=tmp_path / "eval").save()
+    assert saved(tmp_path / "eval") == "eval"
+
+    # A later run in the same conversation doesn't change what it was started for.
+    monkeypatch.setenv("GPTME_RUN_KIND", "test")
+    ChatConfig.load_or_create(tmp_path / "eval").save()
+    assert saved(tmp_path / "eval") == "eval"
+
+    # Nothing is claimed for a run whose starter said nothing, now or later.
+    monkeypatch.delenv("GPTME_RUN_KIND")
+    ChatConfig(_logdir=tmp_path / "plain").save()
+    assert "run_kind" not in (tmp_path / "plain" / "config.toml").read_text()
+    monkeypatch.setenv("GPTME_RUN_KIND", "test")
+    ChatConfig.load_or_create(tmp_path / "plain").save()
+    assert saved(tmp_path / "plain") is None
+
+    # An older conversation without a config wasn't started by whoever opens it.
+    (tmp_path / "old").mkdir()
+    (tmp_path / "old" / "conversation.jsonl").touch()
+    ChatConfig.load_or_create(tmp_path / "old").save()
+    assert saved(tmp_path / "old") is None
+
+    monkeypatch.setenv("GPTME_RUN_KIND", "nope")
+    ChatConfig(_logdir=tmp_path / "typo").save()
+    assert saved(tmp_path / "typo") is None
+    assert "GPTME_RUN_KIND='nope'" in caplog.text
+
+
+def test_unknown_saved_run_kind_leaves_the_conversation_usable(tmp_path):
+    """For example one that a newer gptme added."""
+    from gptme.config import ChatConfig
+
+    path = tmp_path / "config.toml"
+    path.write_text('[chat]\nmodel = "a/b"\nrun_kind = "demo"\n')
+    config = ChatConfig.from_logdir(tmp_path)
+    assert (config.run_kind, config.model) == (None, "a/b")
+    config.save()
+    assert 'run_kind = "demo"' in path.read_text()
 
 
 @pytest.mark.parametrize("extra", ['type = "stdio"', "args = 1"])

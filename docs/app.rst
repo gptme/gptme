@@ -26,6 +26,8 @@ How it connects
   localhost, or reuses a ``gptme-server`` that is already running, and opens the
   web UI in a native window. You don't need Python installed. The server is
   protected by a bearer token shared only with the app window.
+  A new chat works in a new, empty folder. To let it work with files you have,
+  click **New folder** below the message and then **Choose a folder…**.
 - **Android:** the app can't run a local ``gptme-server``. In its setup wizard,
   sign in to :doc:`gptme.ai <cloud>`, or connect to your own ``gptme-server`` by
   entering its URL and auth token. The server needs an ``https`` address with a

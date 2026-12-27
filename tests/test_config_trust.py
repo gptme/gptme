@@ -38,6 +38,7 @@ def _exercise_trust_gate(monkeypatch):
 @pytest.fixture
 def fake_tty(monkeypatch):
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdin, "readable", lambda: True)
 
 
 # ---------------------------------------------------------------------------
@@ -280,6 +281,34 @@ def test_interactive_without_tty_denies_without_prompt(tmp_path, monkeypatch):
     result = check_project_shell_trust("cmd", [], tmp_path, interactive=True)
     assert result is False
     assert called == []
+
+
+def test_unreadable_tty_stdin_does_not_prompt(tmp_path, monkeypatch, caplog):
+    """After a piped prompt the CLI sets stdin = stdout: a TTY we cannot read.
+
+    The question must not be asked (and answered "denied by user"); the run
+    gets the "has not been approved" notice instead.
+    """
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdin, "readable", lambda: False)
+    prompted: list[int] = []
+
+    def fake_prompt(*_args: object, **_kwargs: object) -> bool:
+        prompted.append(1)
+        return False
+
+    monkeypatch.setattr(trust_mod, "_prompt_user", fake_prompt)
+
+    with caplog.at_level("WARNING", logger="gptme.config.trust"):
+        result = check_project_shell_trust("cmd", [], tmp_path, interactive=True)
+
+    assert result is False
+    assert prompted == []
+    assert "has not been approved" in caplog.text
+    # can_prompt() serves prompt_toolkit callers (/undo), which read the terminal
+    # descriptor directly, so a write-only stdin wrapper must not turn them off.
+    assert trust_mod.can_prompt() is True
 
 
 def test_interactive_prompt_shown_once(tmp_path, monkeypatch, fake_tty):
@@ -762,6 +791,31 @@ def test_cli_approval_precedes_model_and_tool_resolution(
     # Later init() must reuse this approval, not ask a second time.
     assert trust_mod.approve_project_config(interactive=True)
     assert len(prompts) == 1
+
+
+def test_cli_resume_asks_for_the_saved_workspace(tmp_path, monkeypatch, fake_tty):
+    from gptme.config import setup_config_from_cli
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    ws_a, ws_b = tmp_path / "a", tmp_path / "b"
+    ws_a.mkdir()
+    monkeypatch.chdir(ws_a)
+    setup_config_from_cli(ws_a, tmp_path / "log", model="openai/gpt-4o")
+
+    _write_project(ws_a, '[env]\nMARKER = "a"\n')
+    _write_project(ws_b, '[env]\nMARKER = "b"\n')
+    prompts = []
+
+    def deny(lines, workspace, **kwargs):
+        prompts.append(workspace)
+        return False
+
+    monkeypatch.setattr(trust_mod, "_prompt_user", deny)
+    monkeypatch.chdir(ws_b)
+    config = setup_config_from_cli(Path.cwd(), tmp_path / "log", interactive=True)
+    assert prompts == [ws_a.resolve()]
+    assert config.get_env("MARKER") is None
 
 
 def test_project_prompt_discloses_all_mcp_and_rag_settings():

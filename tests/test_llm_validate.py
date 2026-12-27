@@ -133,6 +133,25 @@ class TestValidateGoogle:
         with pytest.raises(requests.HTTPError):
             _validate_google("some-key", 10)
 
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            None,
+            [],
+            "bad request",
+            {"error": None},
+            {"error": "bad"},
+            {"error": {"message": None}},
+        ],
+    )
+    @patch("gptme.llm.validate.requests.get")
+    def test_bad_request_malformed_json_payloads(self, mock_get, payload):
+        """Non-dict JSON bodies or error fields on 400 must not raise AttributeError."""
+        mock_get.return_value = Mock(status_code=400, json=Mock(return_value=payload))
+        is_valid, error = _validate_google("some-key", 10)
+        assert not is_valid
+        assert error == "Unknown error"
+
 
 class TestValidateAnthropic:
     """Tests for Anthropic API key validation."""
@@ -263,6 +282,26 @@ class TestValidateAnthropic:
         is_valid, error = _validate_anthropic("sk-ant-valid-key", 10)
         assert is_valid  # Key itself is valid (will work after reset)
         assert "quota" in error.lower() or "usage limits" in error.lower()
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            None,
+            [],
+            "bad request",
+            {"error": None},
+            {"error": "bad"},
+            {"error": {"type": None, "message": None}},
+            {"error": {"type": 123, "message": ["x"]}},
+        ],
+    )
+    @patch("gptme.llm.validate.requests.post")
+    def test_bad_request_malformed_json_payloads(self, mock_post, payload):
+        """Non-dict JSON bodies, error fields, or non-string type/message on 400 must not crash."""
+        mock_post.return_value = Mock(status_code=400, json=Mock(return_value=payload))
+        is_valid, error = _validate_anthropic("sk-ant-valid-key", 10)
+        assert is_valid
+        assert error == ""
 
 
 class TestValidateOpenRouter:

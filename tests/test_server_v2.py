@@ -1,3 +1,4 @@
+import importlib
 import io
 import json
 import os
@@ -3932,6 +3933,8 @@ def _normalize_config_for_comparison(config_dict: dict) -> dict:
     if "chat" in result:
         result["chat"] = dict(result["chat"])
         result["chat"].pop("approval_policy", None)
+        # run_kind is what this suite declares for its conversations
+        result["chat"].pop("run_kind", None)
     return result
 
 
@@ -3987,6 +3990,7 @@ def test_v2_chat_config_saved_on_conversation_create(client: FlaskClient):
     assert config_path.is_file()
 
     config = ChatConfig.from_logdir(logfile.parent)
+    assert config.run_kind == "test"  # from GPTME_RUN_KIND
     print("old config", input_config.to_dict())
     print("-" * 80)
     print("new config", config.to_dict())
@@ -4161,6 +4165,37 @@ def test_v2_chat_config_patch_preserves_webui_html_hint(
     assert after["log"][-1]["content"] == "Rename/config patch sweep"
 
 
+def test_v2_chat_config_patch_renews_webui_hint_with_earlier_wording(
+    client: FlaskClient, monkeypatch: pytest.MonkeyPatch
+):
+    """A conversation from before the hint was reworded keeps one, in new words."""
+    from gptme.server import api_v2
+
+    monkeypatch.setenv("GPTME_SERVE_HTML_HINT", "true")
+    monkeypatch.setenv("GPTME_CHAT_HISTORY", "false")
+
+    earlier = (
+        "Output format: you are in a web interface. "
+        "For interactive content (dashboards, tables, diagrams), "
+        "use ```html blocks — they render live in a sandboxed preview panel."
+    )
+    url = f"/api/v2/conversations/test-server-v2-old-hint-{random.randint(0, 1000000)}"
+    with monkeypatch.context() as m:
+        m.setattr(api_v2, "_WEBUI_HTML_HINT", earlier)
+        created = client.put(
+            url, json={"messages": [{"role": "user", "content": "Compare two offers"}]}
+        )
+    assert created.status_code == 200
+
+    config = client.get(f"{url}/config").get_json()
+    config["chat"]["name"] = "renamed"
+    assert client.patch(f"{url}/config", json=config).status_code == 200
+
+    log = client.get(url).get_json()["log"]
+    hints = [m["content"] for m in log if "you are in a web interface" in m["content"]]
+    assert hints == [api_v2._WEBUI_HTML_HINT]
+
+
 def test_v2_chat_config_update_missing_conversation_returns_404(client: FlaskClient):
     """Test that updating config for a missing conversation returns a 404.
 
@@ -4316,11 +4351,28 @@ def test_v2_chat_config_patch_validates_tools_before_init(
     assert expected_error in data["error"]
 
 
-@pytest.mark.parametrize(
-    "saved_tool", ["definitely-not-a-tool", "missing-dir/missing_tool.py"]
-)
+def test_v2_chat_config_patch_with_a_deleted_tool_file_keeps_the_saved_list(
+    client: FlaskClient,
+):
+    """A tool file that is gone is skipped, as on resume, and comes back with it."""
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    logdir = get_logs_dir() / conversation_id
+    chat_config = ChatConfig.load_or_create(logdir)
+    chat_config.tools = ["shell", "missing-dir/missing_tool.py"]
+    chat_config.save()
+
+    url = f"/api/v2/conversations/{conversation_id}/config"
+    response = client.patch(url, json={"chat": {"name": "renamed"}})
+    assert response.status_code == 200
+    saved = ChatConfig.from_logdir(logdir)
+    assert saved.name == "renamed"
+    assert saved.tools == ["shell", "missing-dir/missing_tool.py"]
+
+
 def test_v2_chat_config_patch_saved_unknown_tool_is_400_and_repairable(
-    client: FlaskClient, saved_tool: str
+    client: FlaskClient,
 ):
     """A saved tool that cannot load refuses an unrelated PATCH with 400 (was
     500) and saves nothing; a valid `tools` patch repairs the conversation."""
@@ -4329,7 +4381,7 @@ def test_v2_chat_config_patch_saved_unknown_tool_is_400_and_repairable(
     conversation_id = create_conversation(client)["conversation_id"]
     logdir = get_logs_dir() / conversation_id
     chat_config = ChatConfig.load_or_create(logdir)
-    chat_config.tools = [saved_tool]
+    chat_config.tools = ["definitely-not-a-tool"]
     chat_config.save()
 
     url = f"/api/v2/conversations/{conversation_id}/config"
@@ -9183,6 +9235,104 @@ def test_v2_message_sent_again_is_saved_once(client: FlaskClient, content: str):
     assert post("b") == ["b"]  # the same words, but another message
 
 
+def test_v2_saved_message_shows_which_window_sent_it(client: FlaskClient):
+    """Two windows send the same words; only the id tells their messages apart."""
+    url = f"/api/v2/conversations/{create_conversation(client)['conversation_id']}"
+    for client_id in ("a", "b", None):
+        body = {"role": "user", "content": "yes", "client_id": client_id}
+        assert client.post(url, json=body).status_code == 200
+    log = client.get(url).get_json()["log"]
+    assert [
+        m.get("metadata", {}).get("client_id") for m in log if m["content"] == "yes"
+    ] == ["a", "b", None]
+
+
+@pytest.mark.parametrize(("content", "status"), [("hello", 200), ("/tokens", 409)])
+def test_v2_message_sent_again_after_a_restart_is_saved_once(
+    client: FlaskClient, monkeypatch, content: str, status: int
+):
+    """The answer got lost because the server went away, and its memory with it."""
+    url = f"/api/v2/conversations/{create_conversation(client)['conversation_id']}"
+    body = {"role": "user", "content": content, "client_id": "lost-answer"}
+    # A command that leaves its row in the log; most remove it.
+    monkeypatch.setattr("gptme.server.api_v2.handle_cmd", lambda *a, **kw: iter(()))
+    assert client.post(url, json=body).status_code == 200
+    monkeypatch.setattr("gptme.server.api_v2._saved_client_ids", {})
+
+    assert client.post(url, json=body).status_code == status
+    log = client.get(url).get_json()["log"]
+    assert len([m for m in log if m["content"] == content]) == 1
+
+    # The model may be answering it already, started from another window.
+    monkeypatch.setattr(
+        "gptme.server.api_v2_sessions.SessionManager.conversation_generating",
+        lambda *a: True,
+    )
+    assert client.post(url, json=body).status_code == status
+    body["client_id"] = "another"
+    assert client.post(url, json=body).status_code == 409
+
+
+def test_v2_command_sent_again_gets_the_same_answer(client: FlaskClient):
+    """Without ``awaiting_reply`` the client asks the model for a reply to it."""
+    conv_id = create_conversation(client)["conversation_id"]
+    body = {"role": "user", "content": "/tokens", "client_id": "lost-answer"}
+    first, again = (
+        client.post(f"/api/v2/conversations/{conv_id}", json=body).get_json()
+        for _ in range(2)
+    )
+    assert first["awaiting_reply"] is False
+    assert again == first
+
+
+def test_v2_command_sent_again_while_it_runs_is_not_answered_yet(
+    client: FlaskClient, monkeypatch
+):
+    """An answer without ``awaiting_reply`` would start a paid step."""
+    conv_id = create_conversation(client)["conversation_id"]
+    body = {"role": "user", "content": "/tokens", "client_id": "slow-command"}
+    ran, during = [], []
+
+    def slow_command(*args, **kwargs):
+        ran.append(1)
+        other = client.application.test_client()
+        during.append(other.post(f"/api/v2/conversations/{conv_id}", json=body))
+        yield from ()
+
+    monkeypatch.setattr("gptme.server.api_v2.handle_cmd", slow_command)
+    first = client.post(f"/api/v2/conversations/{conv_id}", json=body)
+    again = client.post(f"/api/v2/conversations/{conv_id}", json=body)
+
+    assert [r.status_code for r in during] == [409]
+    assert "still running" in during[0].get_json()["error"]
+    assert (first.status_code, again.status_code) == (200, 200)
+    assert "awaiting_reply" in first.get_json()
+    assert again.get_json() == first.get_json()
+    assert ran == [1]
+
+
+def test_v2_command_that_broke_is_not_answered_ok_on_retry(
+    client: FlaskClient, monkeypatch
+):
+    """It may have run, so a Retry must neither run it again nor start a step."""
+    conv_id = create_conversation(client)["conversation_id"]
+    body = {"role": "user", "content": "/tokens", "client_id": "broken-command"}
+
+    def broken(*args, **kwargs):
+        raise OSError("No space left on device")
+
+    monkeypatch.setitem(client.application.config, "PROPAGATE_EXCEPTIONS", False)
+    # Not as a string: ``gptme.chat`` is the function once a test has used it.
+    chat_module = importlib.import_module("gptme.chat")
+    monkeypatch.setattr(chat_module, "_should_prompt_for_input", broken)
+    first = client.post(f"/api/v2/conversations/{conv_id}", json=body)
+    again = client.post(f"/api/v2/conversations/{conv_id}", json=body)
+
+    assert first.status_code == 500
+    assert again.status_code == 409
+    assert "failed on the server" in again.get_json()["error"]
+
+
 def test_v2_message_sent_again_after_it_was_deleted_is_saved_again(
     client: FlaskClient,
 ):
@@ -9205,6 +9355,33 @@ def test_v2_message_sent_again_after_it_was_deleted_is_saved_again(
 
     assert client.post(f"/api/v2/conversations/{conv_id}", json=body).status_code == 200
     assert count() == 1
+
+
+@pytest.mark.parametrize("kind", ["view", "archive"])
+def test_v2_message_sent_again_after_compaction_is_saved_once(
+    client: FlaskClient, kind: str
+):
+    """Compaction hides the message from the model, not from the history."""
+    from gptme.logmanager import LogManager
+
+    conv_id = create_conversation(client)["conversation_id"]
+    url = f"/api/v2/conversations/{conv_id}"
+    body = {"role": "user", "content": "hello", "client_id": "lost-answer"}
+    assert client.post(url, json=body).status_code == 200
+
+    log = LogManager.load(conv_id, lock=False)
+    shorter = [m for m in log.log.messages if m.content != "hello"]
+    if kind == "view":
+        log.create_view("compacted-001", shorter)
+        log.switch_view("compacted-001")
+    else:
+        log.preserve_lossless_log()
+        log.log = shorter
+        log.write()
+
+    assert client.post(url, json=body).status_code == 200
+    full = LogManager.load(conv_id, lock=False).full_log.messages
+    assert len([m for m in full if m.content == "hello"]) == 1
 
 
 @pytest.mark.parametrize("content", ["hello", "/help"])

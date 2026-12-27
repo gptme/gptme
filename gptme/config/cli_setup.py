@@ -7,6 +7,7 @@ resolving precedence between CLI args, saved configs, env vars, and defaults.
 import errno
 import logging
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -240,10 +241,14 @@ def _resolve_relative_allowlist(
             if interactive
             else []
         )
+        # Non-interactive runs append ``complete`` after resolving, so it is
+        # excludable there even though it is no default tool.
         non_default = [
             t
             for t in names
-            if t not in default_tools + interactive_tools and t not in TOOL_PRESETS
+            if t not in default_tools + interactive_tools
+            and t not in TOOL_PRESETS
+            and not (t == "complete" and not interactive)
         ]
         # Unknown exclusions warn like --tools does. Validating them here
         # would force a plugin-discovery pass during config setup, which
@@ -273,6 +278,13 @@ def _resolve_relative_allowlist(
 def _add_noninteractive_complete(tools: list[str]) -> list[str]:
     """Append ``complete`` if missing, without mutating ``tools``."""
     return tools if "complete" in tools else [*tools, "complete"]
+
+
+def _excludes_complete(spec: str | None) -> bool:
+    """Whether a ``-...`` spec names ``complete``, so no mode may add it back."""
+    if not spec or not spec.startswith("-"):
+        return False
+    return "complete" in {tool.strip() for tool in spec[1:].split(",")}
 
 
 def tools_from_setting(
@@ -312,7 +324,7 @@ def tools_from_setting(
         expand_tool_allowlist_presets(names)  # rejects a preset mixed with tools
     except ValueError as e:
         raise ToolSettingError(f"Invalid TOOL_ALLOWLIST {value!r}: {e}") from e
-    if has_mode and interactive is False:
+    if has_mode and interactive is False and not _excludes_complete(spec):
         names = _add_noninteractive_complete(names)
     return names
 
@@ -338,6 +350,9 @@ def setup_config_from_cli(
     # True when the workspace came from an explicit -w/--workspace flag, so a
     # resume honours it even when it equals the cwd (gptme/gptme#5182).
     workspace_explicit: bool = False,
+    # True when tool_allowlist came from the environment: it limits this run,
+    # but a resumed conversation keeps its saved tools.
+    tools_for_this_run: bool = False,
 ) -> Config:
     """
     Initialize and return a complete config from CLI arguments and workspace.
@@ -351,6 +366,18 @@ def setup_config_from_cli(
     if context_budget is not None:
         context_budget = parse_context_budget(context_budget, "--context-budget")
 
+    # Check if we're resuming an existing conversation. Plugin factories need
+    # its environment before they compute tool availability during discovery.
+    existing_chat_config = None
+    if logdir.exists() and (logdir / "config.toml").exists():
+        existing_chat_config = ChatConfig.from_logdir(logdir)
+        # A workspace equal to the cwd is only the default, and the resume keeps
+        # the saved one (see ChatConfig.load_or_create). Load its gptme.toml.
+        if not workspace_explicit:
+            with suppress(FileNotFoundError):
+                if workspace == Path.cwd():
+                    workspace = existing_chat_config.workspace
+
     # Load base config from workspace
     set_config_from_workspace(workspace)
     config = get_config()
@@ -360,13 +387,9 @@ def setup_config_from_cli(
 
     approve_project_config(interactive, workspace=workspace)
 
-    # Check if we're resuming an existing conversation. Plugin factories need
-    # its environment before they compute tool availability during discovery.
-    existing_chat_config = None
-    if logdir.exists() and (logdir / "config.toml").exists():
-        existing_chat_config = ChatConfig.from_logdir(logdir)
-    if discover_plugins:
-        config.chat = existing_chat_config
+    if discover_plugins and existing_chat_config:
+        # With an explicit -w, the saved workspace is not the one in use.
+        config.chat = replace(existing_chat_config, workspace=workspace.absolute())
 
     # The plain CLI initializes tools before init(), and validates additive
     # allowlists below. Discover plugins after trust approval but before either
@@ -573,9 +596,14 @@ def setup_config_from_cli(
     )
 
     if prune_tool_output is not None:
+        prune_value = "1" if prune_tool_output else "0"
         config.chat.env = {
             **config.chat.env,
-            "PRUNE_TOOL_OUTPUT": "1" if prune_tool_output else "0",
+            "PRUNE_TOOL_OUTPUT": prune_value,
+        }
+        config.env_overrides = {
+            **config.env_overrides,
+            "PRUNE_TOOL_OUTPUT": prune_value,
         }
 
     # Set tools if not already set or if a CLI override was provided
@@ -604,6 +632,12 @@ def setup_config_from_cli(
             interactive=saved_run_modes[1],
             no_confirm=saved_run_modes[2],
         )
+    if existing_chat_config is not None and tools_for_this_run:
+        persist_chat = replace(
+            persist_chat,
+            tools=existing_chat_config.tools,
+            implicit_watch=existing_chat_config.implicit_watch,
+        )
     try:
         persist_chat.save()
     except OSError as e:
@@ -622,7 +656,9 @@ def setup_config_from_cli(
     # incorrectly disable ACP delegation). Only an explicit boundary is extended.
     if not interactive and not tool_preset_selected and config.chat.tools is not None:
         # Copy rather than mutate saved lists; preserve hint/glob filters.
-        tools = _add_noninteractive_complete(list(config.chat.tools))
+        tools = list(config.chat.tools)
+        if not _excludes_complete(allowlist_spec):
+            tools = _add_noninteractive_complete(tools)
         # Only remove a default we actually recorded adding. Saved lists with
         # no provenance predate this feature and remain explicit boundaries.
         if config.chat.implicit_watch:

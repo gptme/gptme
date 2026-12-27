@@ -3,7 +3,7 @@ import type { WorkspaceRoot } from '@/stores/workspaceExplorer';
 import { useApi } from '@/contexts/ApiContext';
 import { useMemo } from 'react';
 
-function saveBlob(blob: Blob, name: string) {
+export function saveBlob(blob: Blob, name: string) {
   const blobUrl = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = blobUrl;
@@ -36,7 +36,7 @@ export function useWorkspaceApi(serverId?: string) {
       });
 
       if (!response.ok) {
-        const error = await response.json();
+        const error = await response.json().catch(() => ({}));
         throw new Error(error.error || 'Failed to list workspace');
       }
 
@@ -64,7 +64,7 @@ export function useWorkspaceApi(serverId?: string) {
       });
 
       if (!response.ok) {
-        const error = await response.json();
+        const error = await response.json().catch(() => ({}));
         throw new Error(error.error || 'Failed to preview file');
       }
 
@@ -128,7 +128,7 @@ export function useWorkspaceApi(serverId?: string) {
       });
 
       if (!response.ok) {
-        const error = await response.json();
+        const error = await response.json().catch(() => ({}));
         throw new Error(error.error || 'Failed to download file');
       }
 

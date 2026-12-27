@@ -107,6 +107,10 @@ if __name__ == "__main__":
 
 # Above this size the hint names the line numbers only.
 _MAX_HINT_CHARS = 2000
+# Bounds for looking for similar lines when none is the same.
+# The cost of a comparison grows with the length of both lines.
+_MAX_FUZZY_COST = 10_000_000
+_MAX_FUZZY_LINE = 300
 
 
 def _closest_lines(content: str, original: str) -> str:
@@ -122,7 +126,24 @@ def _closest_lines(content: str, original: str) -> str:
     wanted = {line.strip() for line in original_lines if any(map(str.isalnum, line))}
     hits = [i for i, line in enumerate(lines) if line.strip() in wanted]
     if not hits:
-        return ""
+        # Fall back to fuzzy line matching so even a 1-line patch with a typo
+        # gets the closest lines instead of no hint at all.
+        # A hint is not worth a wait: nothing for big inputs, no overlong lines.
+        if len(content) * sum(map(len, wanted)) > _MAX_FUZZY_COST:
+            return ""
+        ratios: dict[int, float] = {}
+        for w in wanted:
+            matcher = difflib.SequenceMatcher(None, "", w[:_MAX_FUZZY_LINE])
+            for i, line in enumerate(lines):
+                if not line.strip() or len(line) > _MAX_FUZZY_LINE:
+                    continue
+                matcher.set_seq1(line.strip())
+                if matcher.real_quick_ratio() >= 0.6 and matcher.quick_ratio() >= 0.6:
+                    ratios[i] = max(ratios.get(i, 0.0), matcher.ratio())
+        threshold = max(0.6, max(ratios.values(), default=0.0) - 0.1)
+        hits = sorted(i for i, ratio in ratios.items() if ratio >= threshold)
+        if not hits:
+            return ""
 
     # The stretch, a little longer than the original, with the most known lines.
     size = len(original_lines) + 4

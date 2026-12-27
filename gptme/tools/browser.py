@@ -1058,7 +1058,7 @@ def _read_github_repo(url: str) -> str:
         if data.get("licenseInfo"):
             lines.append(f"**License**: {data['licenseInfo'].get('name', 'N/A')}")
 
-        topics = [t["name"] for t in data.get("repositoryTopics", [])]
+        topics = [t["name"] for t in (data.get("repositoryTopics") or [])]
         if topics:
             lines.append(f"**Topics**: {', '.join(topics)}")
 
@@ -1613,6 +1613,10 @@ services with APIs, prefer shell or Python over scraping.""",
         ]
     ],
     available=has_browser_tool,
+    available_hint=(
+        "install the browser extra: pipx install --force 'gptme[browser]' "
+        "or uv tool install 'gptme[browser]'"
+    ),
     init=init,
     hints=frozenset({"web", "destructive"}),
 )

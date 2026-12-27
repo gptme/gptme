@@ -178,6 +178,8 @@ def pytest_configure(config):
     os.environ["GPTME_CHECK"] = "false"
     # Disable chat history context during tests for predictable prompts
     os.environ["GPTME_CHAT_HISTORY"] = "false"
+    # Conversations the suite starts (also in subprocesses) are not work
+    os.environ["GPTME_RUN_KIND"] = "test"
 
 
 def pytest_exception_interact(node, call, report):
@@ -403,6 +405,18 @@ def restore_root_log_handlers() -> Iterator[None]:
     for handler in before:
         if handler not in root.handlers:
             root.addHandler(handler)
+
+
+@pytest.fixture(autouse=True)
+def letters_answer_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Don't wait in TUI dialogs for a letter to turn out to be a message.
+
+    ``test_tui_dialog_first_letter.py`` tests that wait. This doesn't import the
+    TUI for tests without one: a test that imports it itself and presses letters
+    in a dialog has to set the delay there.
+    """
+    if tui := sys.modules.get("gptme.tui.app"):
+        monkeypatch.setattr(tui.DialogScreen, "ANSWER_DELAY", 0)
 
 
 @pytest.fixture(autouse=True)

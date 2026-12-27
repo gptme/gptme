@@ -43,6 +43,7 @@ import {
 } from '@/stores/sidebar';
 import type { Message } from '@/types/conversation';
 
+import { ChatAnnouncer } from './ChatAnnouncer';
 import { InlineToolConfirmation } from './InlineToolConfirmation';
 import { InlineElicitation } from './InlineElicitation';
 import { MessageSearchBar } from './MessageSearchBar';
@@ -1262,9 +1263,10 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   const disconnectedDesc = (() => {
     if (!lastConnectionResult || lastConnectionResult.ok) return null;
     const { reason, url, blocker, message } = lastConnectionResult;
-    if (blocker === 'insecure_content') return message;
+    // Both carry a message that names what the probe could and could not tell.
+    if (blocker === 'insecure_content' || blocker === 'cross_origin') return message;
     if (reason === 'cors') {
-      return blocker !== 'cross_origin' && isLikelyChromeCorsPna(url)
+      return isLikelyChromeCorsPna(url)
         ? 'Chrome blocked this connection (Local Network Access). Allow the permission prompt, then retry.'
         : `The server rejected cross-origin requests from this page. Restart it with --cors-origin='${window.location.origin}' to allow this page.`;
     }
@@ -1840,8 +1842,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
               {connectionStatus === 'reconnecting' ? (
                 <div className="flex items-center gap-2 text-muted-foreground">
                   <RefreshCw className="h-4 w-4 shrink-0 animate-spin text-amber-500" />
-                  <span className="truncate">
-                    Reconnecting event stream
+                  <span className={connectionError ? 'min-w-0 break-words' : 'truncate'}>
+                    {connectionError ? `${connectionError} ` : ''}Reconnecting event stream
                     {reconnectAttempt && reconnectMaxAttempts
                       ? ` (${reconnectAttempt}/${reconnectMaxAttempts})`
                       : ''}
@@ -1851,7 +1853,9 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
               ) : (
                 <div className="flex items-center gap-2 text-muted-foreground">
                   <WifiOff className="h-4 w-4 shrink-0 text-destructive" />
-                  <span className="truncate">{connectionError || 'Event stream disconnected'}</span>
+                  <span className="min-w-0 break-words">
+                    {connectionError || 'Event stream disconnected'}
+                  </span>
                 </div>
               )}
             </div>
@@ -1882,6 +1886,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
           />
         </div>
       </div>
+      <ChatAnnouncer conversation$={conversation$} isActivePane={isActivePane} />
     </main>
   );
 };

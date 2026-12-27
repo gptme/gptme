@@ -1314,6 +1314,8 @@ class TestFileToolSecretPaths:
 
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", value)
         monkeypatch.setenv("CODEX_HOME", "")
+        monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+        monkeypatch.delenv("XDG_DATA_HOME", raising=False)
         assert _agent_credential_files() == []
 
     @pytest.mark.parametrize("var", ["CLAUDE_CONFIG_DIR", "CODEX_HOME"])
@@ -1472,6 +1474,8 @@ class TestFileToolSecretPaths:
 
         monkeypatch.setenv("CODEX_HOME", "~/alt-codex")
         monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+        monkeypatch.delenv("XDG_DATA_HOME", raising=False)
         expected = Path.home() / "alt-codex" / "auth.json"
         files = _agent_credential_files()
         assert files[0] == str(expected)

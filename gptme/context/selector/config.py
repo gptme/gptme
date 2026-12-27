@@ -14,12 +14,14 @@ class ContextSelectorConfig:
 
     enabled: bool = True
     strategy: Literal["rule", "llm", "hybrid"] = "hybrid"
-    llm_model: str = "openai/gpt-4o-mini"
+    llm_model: str = "openai/gpt-6-luna"
     max_candidates: int = 20  # Pre-filter size for hybrid
     max_selected: int = 5  # Final selection size
     cost_limit_daily: float = 0.30  # Daily cost limit in USD ($9/month)
     max_tokens: int | None = (
-        256  # Output cap for the selection call; advisory responses are short
+        # Output cap for the selection call. The answer is short, but a reasoning
+        # model's thinking counts too: with too little room it returns nothing.
+        2048
     )
 
     # Strict API request bounds are opt-in and must be configured together.

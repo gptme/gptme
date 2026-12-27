@@ -29,7 +29,12 @@ from .project import (
     _get_project_config_cached,
     get_project_config,
 )
-from .user import load_user_config
+from .user import (
+    USER_CONFIG_SOURCE_LOCAL,
+    get_default_model_source,
+    load_user_config,
+    set_config_value,
+)
 
 if TYPE_CHECKING:
     from ..commands.resume_prompt import ResumePromptArgs
@@ -324,6 +329,12 @@ def reload_config() -> Config:
     # in the files being reloaded, so carry them over as well.
     chat = config.chat if config is not None else None
     env_overrides = dict(config.env_overrides) if config is not None else {}
+    # init() can reload after API key entry, before the replacement prompt is built.
+    resume_model_changed = (
+        config._cli_resume_model_changed if config is not None else None
+    )
+    saved_format = config._cli_resume_saved_format if config is not None else None
+    resume_prompt = config._cli_resume_prompt if config is not None else None
     if config is None:
         config = Config()
         _config_var.set(config)
@@ -336,6 +347,9 @@ def reload_config() -> Config:
     config._model_source = model_source
     config.chat = chat
     config.env_overrides = env_overrides
+    config._cli_resume_model_changed = resume_model_changed
+    config._cli_resume_saved_format = saved_format
+    config._cli_resume_prompt = resume_prompt
 
     # Clear tools cache so MCP tools are recreated with new config
     from gptme.tools import clear_tools  # fmt: skip
@@ -411,3 +425,14 @@ def resolve_model_source(
     if env_model:
         return env_model, "MODEL"
     return None
+
+
+def save_default_model(model: str, reload: bool = True) -> None:
+    """Make ``model`` the user's default, so that the next start uses it.
+
+    Writes ``[models].default``, which outranks ``[env].MODEL``, and writes it to
+    ``config.local.toml`` when that file sets the default: it overrides
+    ``config.toml``, so a write there would change nothing.
+    """
+    local = get_default_model_source() == USER_CONFIG_SOURCE_LOCAL
+    set_config_value("models.default", model, reload=reload, local=local)
