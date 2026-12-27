@@ -60,7 +60,24 @@ def stop_subagents_of(parent: Subagent, reason: str) -> None:
     lock on the process's working directory.
     """
     with _subagents_lock:
-        runs = [sa for sa in _subagents if sa.parent_logdir == parent.logdir]
+        current = next(
+            (sa for sa in reversed(_subagents) if sa.logdir == parent.logdir), None
+        )
+        if current is not parent:
+            return  # A continuation now owns this conversation and its children.
+        # Snapshot the whole tree before cancellation. Finished intermediate
+        # runs may have left children running; _cancel_all skips those runs,
+        # so relying on their cancellation to recurse would strand the leaves.
+        pending = [parent.logdir]
+        visited = set(pending)
+        runs = []
+        while pending:
+            logdir = pending.pop()
+            for sa in reversed(_subagents):
+                if sa.parent_logdir == logdir and sa.logdir not in visited:
+                    visited.add(sa.logdir)
+                    pending.append(sa.logdir)
+                    runs.append(sa)
     _cancel_all(runs, reason, wait=True)
 
 

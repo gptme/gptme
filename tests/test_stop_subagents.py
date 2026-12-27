@@ -160,7 +160,7 @@ def test_server_stop_stops_the_subagent(client, tmp_path):
 
 @pytest.mark.slow
 @pytest.mark.parametrize("how", ["stop", "cancel", "timeout"])
-@pytest.mark.parametrize("continued", [False, True])
+@pytest.mark.parametrize("continued", [False, True, "through-finished-middle"])
 def test_a_nested_subagent_that_runs_python_is_stopped(
     client, tmp_path, how, continued
 ):
@@ -193,6 +193,15 @@ def test_a_nested_subagent_that_runs_python_is_stopped(
             "from gptme.tools.subagent import subagent\n"
             f"subagent('inner', {inner_prompt!r}, model='mock/echo')"
         )
+        if continued == "through-finished-middle":
+            middle_prompt = (
+                f"run\n\n```ipython\n{first}\n```\n\n```complete\nStarted inner\n```"
+            )
+            first = (
+                "from gptme.tools.subagent import subagent, subagent_wait\n"
+                f"subagent('middle', {middle_prompt!r}, model='mock/echo')\n"
+                "subagent_wait('middle', timeout=30)"
+            )
         first_prompt = (
             f"run\n\n```ipython\n{first}\n```\n\n```complete\nStarted inner\n```"
         )
@@ -235,7 +244,13 @@ def test_a_nested_subagent_that_runs_python_is_stopped(
     outer, inner = _run("outer"), _run("inner")
     if continued:
         assert inner.started_at < outer.started_at
-        assert inner.parent_logdir == outer.logdir
+        if continued == "through-finished-middle":
+            middle = _run("middle")
+            assert not middle.is_running()
+            assert middle.parent_logdir == outer.logdir
+            assert inner.parent_logdir == middle.logdir
+        else:
+            assert inner.parent_logdir == outer.logdir
 
     try:
         if how == "stop":
@@ -259,6 +274,57 @@ def test_a_nested_subagent_that_runs_python_is_stopped(
         # End the turn, which goes on by itself after a cancel or a timeout.
         client.post(f"{url}/interrupt", json=body)
         assert _wait_for(lambda: not session._executing_tools, 5)
+
+
+@pytest.mark.slow
+def test_cancel_does_not_stop_a_new_continuations_children(tmp_path, monkeypatch):
+    """A continuation can start after stop_worker_tool ends the old worker."""
+    from gptme.tools.subagent.stop import stop_subagents_of
+
+    started = tmp_path / "resumed-child-started"
+    original_started = tmp_path / "original-started"
+    original_prompt = (
+        f"run\n\n```shell\ntouch {shlex.quote(str(original_started))}; sleep 30\n```"
+    )
+    api.subagent("outer", original_prompt, model="mock/echo")
+    outer = _run("outer")
+    assert _wait_for(original_started.exists)
+    original_stop = api.stop_worker_tool
+    resumed = []
+
+    def stop_and_continue(thread):
+        original_stop(thread)
+        thread.join(5)
+        assert not thread.is_alive()
+        prompt = f"run\n\n```shell\ntouch {shlex.quote(str(started))}; sleep 30\n```"
+        code = (
+            "from gptme.tools.subagent import subagent, subagent_wait\n"
+            f"subagent('resumed-child', {prompt!r}, model='mock/echo')\n"
+            "subagent_wait('resumed-child', timeout=40)"
+        )
+        api.subagent_continue(
+            "outer", f"run\n\n```ipython\n{code}\n```", allow_cancelled=True
+        )
+        resumed.append(_run("outer"))
+        assert _wait_for(started.exists)
+
+    monkeypatch.setattr(api, "stop_worker_tool", stop_and_continue)
+    try:
+        api._cancel_run(outer)
+        child = _run("resumed-child")
+        assert resumed[0] is not outer
+        assert child.is_running()
+        assert child.status().status == "running"
+    finally:
+        monkeypatch.setattr(api, "stop_worker_tool", original_stop)
+        if resumed:
+            stop_subagents_of(resumed[0], "Test cleanup")
+            api._cancel_run(resumed[0])
+            for run in (resumed[0], _run("resumed-child")):
+                assert run.thread is not None
+                run.thread.join(5)
+                assert not run.thread.is_alive()
+        api._cancel_run(outer)
 
 
 def test_a_wait_that_is_interrupted_leaves_the_subagent_running(tmp_path):
