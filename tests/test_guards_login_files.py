@@ -1,0 +1,91 @@
+"""Reading one of gptme's own login files with the shell tool needs a confirmation.
+
+The paths come from the code that writes the files. A new place where gptme
+stores a login belongs in ``login_files``.
+"""
+
+import os
+from pathlib import Path
+
+import pytest
+
+from gptme.tools.shell_validation import is_allowlisted
+
+
+@pytest.fixture(params=["default", "xdg", "linked-xdg"])
+def login_files(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> list[Path]:
+    from gptme import credentials
+    from gptme.llm import (
+        llm_gptme,
+        llm_grok_subscription,
+        llm_openai_subscription,
+    )
+    from gptme.server import token_file
+
+    if os.name == "nt":
+        pytest.skip("POSIX paths")
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(home)
+    for var, name in (("XDG_CONFIG_HOME", "conf"), ("XDG_DATA_HOME", "data")):
+        if request.param == "default":
+            monkeypatch.delenv(var, raising=False)
+            continue
+        folder = tmp_path / name
+        if request.param == "linked-xdg":
+            (tmp_path / f"real-{name}").mkdir()
+            folder.symlink_to(tmp_path / f"real-{name}")
+        monkeypatch.setenv(var, str(folder))
+    # Read once at import, so point it at this home.
+    monkeypatch.setattr(
+        llm_gptme, "_TOKEN_DIR", credentials.get_credentials_dir() / "auth"
+    )
+    files = [
+        credentials.get_credentials_dir() / "config.toml",
+        credentials.get_credentials_dir() / "config.local.toml",
+        credentials.get_credentials_dir() / "config.runtime.toml",
+        credentials._get_credentials_path(),
+        llm_gptme._get_token_path(),
+        llm_grok_subscription._get_token_storage_path(),
+        llm_openai_subscription._get_token_storage_path(),
+        token_file.get_token_file(),
+    ]
+    try:
+        from gptme.mcp.oauth import token_storage_path
+    except ImportError:
+        pass  # needs the optional ``mcp`` extra
+    else:
+        files.append(token_storage_path("server", "https://example.com/mcp"))
+    for file in files:
+        assert file.is_relative_to(tmp_path), file
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("synthetic\n")
+    return files
+
+
+def test_reading_a_login_file_asks(login_files: list[Path]) -> None:
+    ran = [
+        command
+        for file in login_files
+        for command in (
+            f"cat '{file}'",
+            f"cat '{file.resolve()}'",
+            f"head -n1 '{file}'",
+            f"grep -r . '{file.parent}'",
+            f"cd '{file.parent}' && cat {file.name}",
+        )
+        if is_allowlisted(command)
+    ]
+    assert ran == []
+
+
+def test_other_gptme_files_do_not_ask(login_files: list[Path]) -> None:
+    from gptme.dirs import get_data_dir
+
+    data = get_data_dir()
+    (data / "notes.md").write_text("notes\n")
+    for command in (f"ls '{login_files[0].parent}'", f"cat '{data}/notes.md'"):
+        assert is_allowlisted(command), command

@@ -62,7 +62,12 @@ from ..guards.denylist import (
 from ..guards.denylist import (
     is_denylisted as is_denylisted,
 )
-from ..guards.secret_path import _SECRET_HOME_DIRS
+from ..guards.secret_path import (
+    _SECRET_HOME_DIRS,
+    GPTME_LOGIN_DIRS,
+    GPTME_LOGIN_FILES,
+    _agent_credential_files,
+)
 from ..util.context import md_codeblock
 from .shell_flags import (
     PERMITTED_FLAGS,
@@ -103,11 +108,10 @@ _SENSITIVE_PATH_PREFIXES = (
 )
 
 # Home-relative credential files and directories, from the secret-path guard.
-# Listing ~/.config/gptme itself is fine here: only its config files and the
-# credentials directory are secret.
+# Listing ~/.config/gptme itself is fine here: only the logins in it are secret.
 _SENSITIVE_HOME_DIRS = (
     *(d for d in _SECRET_HOME_DIRS if d != "~/.config/gptme"),
-    "~/.config/gptme/credentials",
+    *(f"~/.config/gptme/{name}" for name in (*GPTME_LOGIN_FILES, *GPTME_LOGIN_DIRS)),
 )
 
 # Commands that are safe to auto-approve without user confirmation
@@ -391,8 +395,10 @@ def _is_recursive_reader(name: str, args: list[str]) -> bool:
 def _sensitive_locations() -> list[str]:
     """Absolute spellings of every sensitive location, for containment checks."""
     home = os.path.expanduser("~")
-    return [home + entry[1:] for entry in _SENSITIVE_HOME_DIRS] + [
-        prefix.rstrip("/") for prefix in _SENSITIVE_PATH_PREFIXES
+    return [
+        *(home + entry[1:] for entry in _SENSITIVE_HOME_DIRS),
+        *(prefix.rstrip("/") for prefix in _SENSITIVE_PATH_PREFIXES),
+        *_agent_credential_files(),
     ]
 
 
@@ -766,7 +772,11 @@ def _token_is_sensitive(
     # literal spellings for case variants and paths that do not exist yet.
     locations = {
         spelling.rstrip("/").casefold()
-        for location in (*_SENSITIVE_PATH_PREFIXES, *_SENSITIVE_HOME_DIRS)
+        for location in (
+            *_SENSITIVE_PATH_PREFIXES,
+            *_SENSITIVE_HOME_DIRS,
+            *_agent_credential_files(),
+        )
         for spelling in (location, _resolve_symlinks(location, home))
     }
     # Keep the lexical absolute spelling too, including expansion of ~/$HOME:
