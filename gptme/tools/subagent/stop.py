@@ -104,7 +104,9 @@ def _cancel_all(
 
     ``still_wanted`` is asked again just before each cancel: a continuation can
     take over the conversation after the runs were collected, and then they are
-    its children.
+    its children. A continuation that publishes after that check is ordered
+    after this Stop; the Stop already applied to the run, as it would have had
+    the continuation come a moment later.
     """
     from .api import _cancel_run  # api imports the hooks that load with the tool
 
