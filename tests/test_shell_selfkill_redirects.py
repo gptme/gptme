@@ -5,6 +5,11 @@ import pytest
 from gptme.tools.shell_selfkill import find_self_kill
 
 
+@pytest.fixture(autouse=True)
+def fixed_protected_pids(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("gptme.tools.shell_selfkill.protected_pids", lambda: {1, 2})
+
+
 @pytest.mark.parametrize(
     "redirect", ["2>/dev/null", "2>&1", "<&-", "2>&-", "2>&1<&-", ">log"]
 )

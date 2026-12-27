@@ -41,15 +41,19 @@ def _redirect_start(source: bytes, operator: int) -> int:
     The digits must be a word of their own: `a\\ 2<&-` has the argument `a 2`,
     and the `2` of `>&2<&-` is the target of the redirect before it.
     """
-    # No real descriptor is longer than this; it keeps many redirects linear.
-    before = (b"\n" + source[max(0, operator - 256) : operator])[-256:]
+    # Bash variable names have no length limit. Keep the preceding text,
+    # including its separator, rather than truncating a long descriptor name.
+    before = b"\n" + source[:operator]
     match = _GLUED_DESCRIPTOR.search(before)
     if match is None:
         return operator
     if _OPEN_OPERATOR.search(before, 0, match.start("fd")):
         return operator
     digits = match["fd"].replace(b"\\\n", b"")
-    if digits.isdigit() and int(digits) >= 2**31:
+    number = digits.lstrip(b"0")
+    if digits.isdigit() and (
+        len(number) > 10 or (len(number) == 10 and number > b"2147483647")
+    ):
         return operator  # too large for a descriptor, so bash reads a word
     start = operator - len(match["fd"])
     separator = start - 1

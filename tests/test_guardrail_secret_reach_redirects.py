@@ -112,6 +112,7 @@ def test_closed_descriptors_do_not_refuse_plain_files(
         ("cat $(ls)2<&- b", "cat $(ls)2    b"),
         ("cat {9}<&- b", "cat {9}    b"),
         ("cat 2147483648<&- b", "cat 2147483648    b"),
+        ("printf " + "9" * 5000 + "<&- b", "printf " + "9" * 5000 + "    b"),
         ("cat {a[1]}<&- b", "cat           b"),
         ("cat 'a 2'<&- b", "cat 'a 2'    b"),
         ("cat a\\\n2<&- b", "cat a\\\n2    b"),
@@ -126,6 +127,16 @@ def test_closed_descriptors_do_not_refuse_plain_files(
 )
 def test_without_closes_blanks_only_the_redirect(command: str, blanked: str) -> None:
     assert without_closes(command.encode()).decode() == blanked
+
+
+@pytest.mark.parametrize("length", [253, 254, 255, 256, 300, 1024])
+@pytest.mark.parametrize("suffix", ["", "[1]"])
+def test_long_descriptor_names_are_blanked(length: int, suffix: str) -> None:
+    descriptor = "{" + "a" * length + suffix + "}"
+    command = f"printf {descriptor}<&- ready"
+    assert without_closes(command.encode()) == (
+        b"printf " + b" " * (len(descriptor) + 3) + b" ready"
+    )
 
 
 @pytest.mark.parametrize(
