@@ -2,15 +2,17 @@
 
 import json
 import logging
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import patch
 
 import pytest
 import requests
 
+from gptme.llm import llm_openai, responses_reasoning
 from gptme.llm import llm_openai_subscription as subscription
-from gptme.llm import responses_reasoning
 from gptme.llm.llm_openai_subscription import SubscriptionAuth
+from gptme.llm.models import ModelMeta
 from gptme.message import Message
 from gptme.tools import get_tool, init_tools
 
@@ -201,3 +203,212 @@ def test_memory_is_bounded(monkeypatch):
         "call_3",
         "call_4",
     ]
+
+
+# --- Plain OpenAI API route (llm_openai.py) ---
+
+
+class FakeBadRequestError(Exception):
+    def __init__(self, message: str, body: dict[str, Any] | None = None):
+        super().__init__(message)
+        self.status_code = 400
+        self.body = body
+
+
+def _openai_model_meta(
+    model: str = "gpt-5.4",
+    *,
+    supports_reasoning: bool = True,
+    supports_responses_api: bool = True,
+) -> ModelMeta:
+    return ModelMeta(
+        provider="openai",
+        model=model,
+        context=128000,
+        supports_reasoning=supports_reasoning,
+        supports_responses_api=supports_responses_api,
+    )
+
+
+def _fake_openai_client(
+    responses_iter,
+    *,
+    base_url: str = llm_openai.OPENAI_DEFAULT_BASE_URL,
+):
+    sent: list[dict[str, Any]] = []
+
+    def create(**kwargs: Any):
+        sent.append(json.loads(json.dumps(kwargs)))
+        nxt = next(responses_iter)
+        if isinstance(nxt, Exception):
+            raise nxt
+        return nxt
+
+    class _FakeClient:
+        def __init__(self) -> None:
+            self.base_url = base_url
+            self.responses = SimpleNamespace(create=create)
+
+    return _FakeClient(), sent
+
+
+def test_openai_stream_replays_encrypted_reasoning_and_retries(caplog):
+    # SDK-style attribute objects (not just dicts) in the stream.
+    sdk_reasoning = SimpleNamespace(
+        type="response.output_item.done",
+        item=SimpleNamespace(
+            type="reasoning",
+            summary=[SimpleNamespace(type="summary_text", text="Thinking.")],
+            encrypted_content="ENC_1",
+        ),
+    )
+    first_stream = [sdk_reasoning, *call("call_1"), *END]
+    second_stream = END
+    bad_req = FakeBadRequestError(
+        "invalid_encrypted_content",
+        body={"error": {"code": "invalid_encrypted_content"}},
+    )
+    client, sent = _fake_openai_client(iter([first_stream, bad_req, second_stream]))
+    meta = _openai_model_meta()
+
+    save_tool = get_tool("save")
+    assert save_tool is not None
+    with (
+        patch.object(llm_openai, "get_client", return_value=client),
+        patch("gptme.llm.get_model", return_value=meta),
+        patch("gptme.llm.get_provider_from_model", return_value="openai"),
+    ):
+        reply = "".join(
+            llm_openai._stream_responses(
+                [Message("user", "Save a file.")],
+                "openai/gpt-5.4",
+                tools=[save_tool],
+                model_meta=meta,
+            )
+        )
+        assert sent[0]["include"] == ["reasoning.encrypted_content"]
+
+        with caplog.at_level(logging.WARNING):
+            "".join(
+                llm_openai._stream_responses(
+                    after(reply, "call_1"),
+                    "openai/gpt-5.4",
+                    tools=[save_tool],
+                    model_meta=meta,
+                )
+            )
+
+    assert kinds(sent[1]["input"]) == [
+        "user",
+        "ENC_1",
+        "function_call",
+        "function_call_output",
+    ]
+    assert "ENC_1" not in kinds(sent[2]["input"])
+    assert "retrying without it" in caplog.text
+
+
+def test_openai_non_stream_replays_encrypted_reasoning_and_retries(caplog):
+    first_resp = SimpleNamespace(
+        status="completed",
+        incomplete_details=None,
+        usage=None,
+        output=[
+            SimpleNamespace(
+                type="reasoning",
+                summary=[SimpleNamespace(type="summary_text", text="Plan.")],
+                encrypted_content="ENC_NS",
+            ),
+            SimpleNamespace(
+                type="function_call",
+                id="fc_1",
+                call_id="call_ns",
+                name="save",
+                arguments=json.dumps({"path": "a.txt", "content": "a"}),
+            ),
+        ],
+    )
+    second_resp = SimpleNamespace(
+        status="completed",
+        incomplete_details=None,
+        usage=None,
+        output=[
+            SimpleNamespace(
+                type="message",
+                content=[SimpleNamespace(type="output_text", text="Done.")],
+            )
+        ],
+    )
+    bad_req = FakeBadRequestError(
+        "invalid_encrypted_content",
+        body={"error": {"code": "invalid_encrypted_content"}},
+    )
+    client, sent = _fake_openai_client(iter([first_resp, bad_req, second_resp]))
+    meta = _openai_model_meta()
+
+    with (
+        patch.object(llm_openai, "get_client", return_value=client),
+        patch("gptme.llm.get_model", return_value=meta),
+        patch("gptme.llm.get_provider_from_model", return_value="openai"),
+    ):
+        reply, _ = llm_openai.chat(
+            [Message("user", "Save a file.")],
+            "openai/gpt-5.4",
+            tools=[get_tool("save")],
+        )
+        assert sent[0]["include"] == ["reasoning.encrypted_content"]
+
+        with caplog.at_level(logging.WARNING):
+            reply2, _ = llm_openai.chat(
+                after(reply, "call_ns"),
+                "openai/gpt-5.4",
+                tools=[get_tool("save")],
+            )
+
+    assert reply2 == "Done."
+    assert kinds(sent[1]["input"]) == [
+        "user",
+        "assistant",
+        "ENC_NS",
+        "function_call",
+        "function_call_output",
+    ]
+    assert sent[1]["input"][2]["summary"] == [{"type": "summary_text", "text": "Plan."}]
+    assert "ENC_NS" not in kinds(sent[2]["input"])
+    assert "retrying without it" in caplog.text
+
+
+def test_openai_compatible_base_url_omits_include():
+    client, sent = _fake_openai_client(
+        iter([END]),
+        base_url="https://my-azure.openai.azure.com/openai/v1",
+    )
+    meta = _openai_model_meta()
+
+    save_tool = get_tool("save")
+    assert save_tool is not None
+    with (
+        patch.object(llm_openai, "get_client", return_value=client),
+        patch("gptme.llm.get_model", return_value=meta),
+        patch("gptme.llm.get_provider_from_model", return_value="openai"),
+    ):
+        "".join(
+            llm_openai._stream_responses(
+                [Message("user", "Hi")],
+                "openai/gpt-5.4",
+                tools=[save_tool],
+                model_meta=meta,
+            )
+        )
+
+    assert "include" not in sent[0]
+
+
+def test_openai_reasoning_scope_separates_provider_base_url_and_model():
+    c1 = cast(Any, SimpleNamespace(base_url="https://api.openai.com/v1"))
+    c2 = cast(Any, SimpleNamespace(base_url="https://other.example.com/v1"))
+    s1 = llm_openai._responses_reasoning_scope("openai", c1, "gpt-5.4")
+    s2 = llm_openai._responses_reasoning_scope("openai", c2, "gpt-5.4")
+    s3 = llm_openai._responses_reasoning_scope("azure", c1, "gpt-5.4")
+    s4 = llm_openai._responses_reasoning_scope("openai", c1, "gpt-5.3")
+    assert len({s1, s2, s3, s4}) == 4

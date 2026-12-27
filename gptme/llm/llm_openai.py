@@ -79,6 +79,7 @@ from .request_limits import (
     strict_request_bounds_active,
 )
 from .responses_phase import ResponsesPhaseCapture, replay_responses_output
+from .responses_reasoning import ReasoningCapture, with_reasoning, without_reasoning
 from .retry_abort import backoff_wait, current_generation
 from .retry_policy import (
     DEFAULT_BASE_DELAY,
@@ -568,6 +569,63 @@ def _should_use_responses_api(
         and not _is_proxy(client)
         and _responses_api_enabled()
     )
+
+
+def _supports_encrypted_reasoning(
+    provider: Provider, model_meta: ModelMeta, client: OpenAI
+) -> bool:
+    """Return True when the endpoint supports ``include: ["reasoning.encrypted_content"]``."""
+    if provider != "openai" or not model_meta.supports_reasoning:
+        return False
+    raw_base_url = getattr(client, "base_url", None)
+    if raw_base_url is None:
+        return True
+    return str(raw_base_url).rstrip("/") == OPENAI_DEFAULT_BASE_URL.rstrip("/")
+
+
+def _responses_reasoning_scope(
+    provider: Provider, client: OpenAI, request_model: str
+) -> str:
+    base_url = str(getattr(client, "base_url", "") or "").rstrip("/")
+    return f"{provider}:{base_url}:{request_model}"
+
+
+def _is_invalid_encrypted_content_error(exc: Exception) -> bool:
+    if getattr(exc, "status_code", None) != 400:
+        return False
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict):
+        err = body.get("error")
+        if isinstance(err, dict) and err.get("code") == "invalid_encrypted_content":
+            return True
+        if body.get("code") == "invalid_encrypted_content":
+            return True
+    return "invalid_encrypted_content" in str(exc)
+
+
+def _create_responses_with_reasoning_retry(
+    caller: Any,
+    kwargs: dict[str, Any],
+    timeout_kwargs: dict[str, Any],
+    reasoning_scope: str | None,
+) -> Any:
+    try:
+        return caller.responses.create(**kwargs, **timeout_kwargs)
+    except Exception as exc:
+        items = kwargs.get("input")
+        if (
+            reasoning_scope is not None
+            and isinstance(items, list)
+            and _is_invalid_encrypted_content_error(exc)
+            and any(
+                isinstance(item, dict) and item.get("type") == "reasoning"
+                for item in items
+            )
+        ):
+            logger.warning("Backend refused earlier reasoning; retrying without it")
+            kwargs["input"] = without_reasoning(items, reasoning_scope)
+            return caller.responses.create(**kwargs, **timeout_kwargs)
+        raise
 
 
 _VALID_VERBOSITY = {"low", "medium", "high"}
@@ -1650,12 +1708,21 @@ def chat(
             _prepare_messages_for_responses_api(messages, model, tools)
         )
         text_config = _make_responses_text_config(output_schema, model_meta)
+        request_model = _request_model(provider, model_meta, api_model)
+        reasoning_scope: str | None = None
+        if _supports_encrypted_reasoning(provider, model_meta, client):
+            reasoning_scope = _responses_reasoning_scope(
+                provider, client, request_model
+            )
+            input_items = with_reasoning(input_items, reasoning_scope)
 
         response_kwargs: dict[str, Any] = {
-            "model": _request_model(provider, model_meta, api_model),
+            "model": request_model,
             "input": input_items,
             "store": False,
         }
+        if reasoning_scope is not None:
+            response_kwargs["include"] = ["reasoning.encrypted_content"]
         if instructions is not None:
             response_kwargs["instructions"] = instructions
         if responses_tools is not None:
@@ -1680,8 +1747,11 @@ def chat(
             reserve_request(send_client, str(provider), response_kwargs)
             reserve_recovery_request()
             with _cancellable_caller(send_client, client) as caller:
-                response = caller.responses.create(
-                    **response_kwargs, **_subagent_timeout_kwargs(send_client)
+                response = _create_responses_with_reasoning_retry(
+                    caller,
+                    response_kwargs,
+                    _subagent_timeout_kwargs(send_client),
+                    reasoning_scope,
                 )
         # Match the streaming path: an incomplete response (e.g. it hit the
         # output token limit) still counts usage but is not a success.
@@ -1706,6 +1776,9 @@ def chat(
 
         output_chunks: list[tuple[str, bool]] = []
         phases = ResponsesPhaseCapture()
+        reasoning_capture = (
+            ReasoningCapture(reasoning_scope) if reasoning_scope is not None else None
+        )
         preserve_items = any(
             _obj_get(item, "type") == "message"
             and isinstance(_obj_get(item, "phase"), str)
@@ -1713,6 +1786,8 @@ def chat(
         )
         for index, item in enumerate(response.output):
             phases.output_item(index, item)
+            if reasoning_capture is not None:
+                reasoning_capture.output_item(item)
             item_type = _obj_get(item, "type")
             if item_type == "reasoning":
                 if reasoning_text := _extract_responses_reasoning(item):
@@ -2308,13 +2383,20 @@ def _stream_responses(
         messages, model, tools
     )
     text_config = _make_responses_text_config(output_schema, model_meta)
+    request_model = _request_model(provider, model_meta, api_model)
+    reasoning_scope: str | None = None
+    if _supports_encrypted_reasoning(provider, model_meta, client):
+        reasoning_scope = _responses_reasoning_scope(provider, client, request_model)
+        input_items = with_reasoning(input_items, reasoning_scope)
 
     kwargs: dict[str, Any] = {
-        "model": _request_model(provider, model_meta, api_model),
+        "model": request_model,
         "input": input_items,
         "store": False,
         "stream": True,
     }
+    if reasoning_scope is not None:
+        kwargs["include"] = ["reasoning.encrypted_content"]
     if instructions is not None:
         kwargs["instructions"] = instructions
     if responses_tools is not None:
@@ -2362,17 +2444,26 @@ def _stream_responses(
     from .recovery import reserve_recovery_request  # fmt: skip
 
     phases = ResponsesPhaseCapture()
+    reasoning_capture = (
+        ReasoningCapture(reasoning_scope) if reasoning_scope is not None else None
+    )
     output: list[str] = []
     with bounded_client(client, str(provider)) as send_client:
         reserve_recovery_request()
-        stream = send_client.responses.create(
-            **kwargs, **_subagent_timeout_kwargs(send_client)
+        stream = _create_responses_with_reasoning_retry(
+            send_client,
+            kwargs,
+            _subagent_timeout_kwargs(send_client),
+            reasoning_scope,
         )
         try:
+            event_iter: Iterable[Any] = _guarded_stream_iter(
+                stream, model=model, provider=provider
+            )
+            if reasoning_capture is not None:
+                event_iter = reasoning_capture.events(event_iter)
             for chunk in _stream_responses_events(
-                phases.events(
-                    _guarded_stream_iter(stream, model=model, provider=provider)
-                ),
+                phases.events(event_iter),
                 usage_callback=_capture_usage,
                 model_callback=_capture_model,
                 incomplete_callback=_capture_incomplete,
