@@ -181,6 +181,7 @@ def test_denied_calls_are_not_reported_as_run(native, tool, monkeypatch, tmp_pat
         attempted = calls("python viewer.py", "python check_viewer.py")
         results = list(execute_msg(attempted))
         assert len(results) == 2
+        assert results[0].metadata is not None
         assert results[0].metadata["tool_status"] == "denied"
         assert executed == ["python check_viewer.py"]
         # A later message reuses call index zero: it must not inherit the denial.
