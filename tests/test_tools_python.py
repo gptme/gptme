@@ -806,11 +806,17 @@ def test_teeio_write_reports_full_length_when_truncating():
         "from time import sleep\nsleep(30)",
         "import subprocess\nsubprocess.run(['sleep', '30'])",
         "while True: pass",
+        # the first interrupt is swallowed by the cell's own handler ...
+        "import time\ntry:\n    time.sleep(30)\nexcept:\n    pass\ntime.sleep(30)",
+        # ... or by Python, which discards exceptions raised in weakref callbacks
+        "import time, weakref\nclass K: pass\nk = K()\n"
+        "ref = weakref.ref(k, lambda _: time.sleep(30))\ndel k\ntime.sleep(30)",
     ],
 )
 def test_execute_python_times_out(code, tmp_path):
     """GPTME_IPYTHON_TIMEOUT interrupts a blocked cell, including one waiting
-    in time.sleep or on a subprocess (which is killed)."""
+    in time.sleep or on a subprocess (which is killed), and one that loses the
+    first interrupt."""
     import subprocess
 
     # A fresh interpreter is required: pausing coverage after IPython has run
@@ -819,8 +825,10 @@ def test_execute_python_times_out(code, tmp_path):
     script = """
 import sys
 import time
+from gptme.tools import python
 from gptme.tools.python import execute_python
 
+python._TIMEOUT_RETRY_S = 0.5
 start = time.monotonic()
 msgs = list(execute_python(sys.argv[1], [], None))
 assert time.monotonic() - start < 5

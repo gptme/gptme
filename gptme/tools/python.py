@@ -329,12 +329,20 @@ def _get_timeout() -> float | None:
     return timeout if timeout > 0 else None
 
 
+# How long a timed-out cell gets to clean up before it is interrupted again.
+_TIMEOUT_RETRY_S = 5.0
+
+
 @contextmanager
 def _cell_timeout(timeout: float | None) -> Generator[Callable[[], bool], None, None]:
     """Interrupt the running cell after ``timeout`` seconds.
 
     Raises CellTimeout in this thread and kills the processes the cell
     started (unblocking e.g. ``subprocess.run``). Yields whether it fired.
+
+    Repeats until the cell ends, since one interrupt can get lost: in the cell's
+    own ``except:``, or in a weakref callback or ``__del__``, where Python
+    discards exceptions.
     """
     fired = threading.Event()
     if timeout is None:
@@ -343,15 +351,18 @@ def _cell_timeout(timeout: float | None) -> Generator[Callable[[], bool], None, 
     thread_id = threading.get_ident()
     started = start_tracking()  # only this cell's processes, not other threads'
     lock = threading.Lock()
-    running = True
+    ended = threading.Event()
 
     def fire() -> None:
-        with lock:
-            if not running:
+        while True:
+            with lock:
+                if ended.is_set():
+                    return
+                fired.set()
+                raise_in_thread(thread_id, CellTimeout)
+            kill_processes(set(started))
+            if ended.wait(_TIMEOUT_RETRY_S):
                 return
-            fired.set()
-            raise_in_thread(thread_id, CellTimeout)
-        kill_processes(set(started))
 
     timer = threading.Timer(timeout, fire)
     timer.daemon = True
@@ -362,7 +373,7 @@ def _cell_timeout(timeout: float | None) -> Generator[Callable[[], bool], None, 
         pass  # landed outside the cell's code (IPython catches it inside)
     finally:
         with lock:
-            running = False
+            ended.set()
             timer.cancel()
             clear_pending(thread_id)
         stop_tracking(started)
