@@ -170,7 +170,13 @@ def detach_linked_forks(source_logdir: Path) -> None:
         # os.path.islink is False, not an error, for a folder we can't read.
         if logdir == source_logdir or not os.path.islink(link):
             continue
-        shared = resolve_path(link)
+        try:
+            shared = resolve_path(link)
+        except OSError as exc:
+            # A link that loops leads to no files. Anything else may hide some.
+            if exc.errno != errno.ELOOP:
+                raise
+            continue
         # If it links to the log folder itself, the source's records are copied too:
         # the user's files are among them, and deleting is final.
         if shared.is_relative_to(root) and shared.is_dir():

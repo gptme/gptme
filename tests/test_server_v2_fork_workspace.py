@@ -399,3 +399,13 @@ def test_old_fork_of_a_workspace_that_is_the_log_folder_keeps_its_files(client):
     assert delete_conversation(_SRC)
     assert (fork / "workspace" / "report.txt").read_text() == "work"
     assert (fork / "conversation.jsonl").read_bytes() == before
+
+
+def test_a_looping_workspace_link_elsewhere_does_not_block_deleting(client):
+    _create(client)
+    other = get_logs_dir() / "unrelated"
+    other.mkdir()
+    (other / "workspace").symlink_to("workspace")
+    assert client.delete(f"/api/v2/conversations/{_SRC}").status_code == 200
+    assert not (get_logs_dir() / _SRC).exists()
+    assert (other / "workspace").is_symlink()
