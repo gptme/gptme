@@ -181,5 +181,13 @@ def lost_jobs(logdir: Path) -> list[tuple[Path, dict]]:
 
 def forget_lost_job(path: Path) -> None:
     """It has been reported. If its file stays, this process does not report it again."""
-    if not _remove(path):
-        _reported.add(path)
+    if _remove(path):
+        return
+    _reported.add(path)
+    # Emptied, as _discard does, so that no later process reports it again.
+    try:
+        if not path.is_symlink():
+            with path.open("r+b", buffering=0) as file:
+                file.truncate(0)
+    except OSError:
+        logger.warning("Could not empty %s", path, exc_info=True)

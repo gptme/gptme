@@ -343,6 +343,11 @@ def test_a_mark_that_cannot_be_removed_is_reported_once(client, job, monkeypatch
         for _ in range(3):
             _open(client, job.conversation_id)
         assert len(_notes(job.conversation_id)) == 1
+        # Another restart: this process's memory of it is gone, the file says it.
+        shell_job_marker._reported.clear()
+        _new_process(job.conversation_id)
+        _open(client, job.conversation_id)
+        assert len(_notes(job.conversation_id)) == 1
     finally:
         shell_job_marker._reported.clear()
 
