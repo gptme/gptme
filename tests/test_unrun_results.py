@@ -614,6 +614,25 @@ def test_a_value_printed_as_text_is_not_an_invented_object():
     assert correction_after_step(chat(reply, *history)) is None
 
 
+def test_a_number_before_a_full_stop_is_not_an_invented_object():
+    # The output says `side set to 55.`: the period ends the sentence, so 55 was
+    # printed. `55.3` is a different number and still does not count.
+    boards = [board(50, 70, 100), board(0, 0, 85)]
+    reply = "# Result\n\n```json\n" + board(50, 55, 85) + "\n```"
+    sentence = ran("python desk.py --step 4", "front is 50, side set to 55.")
+    assert (
+        correction_after_step(
+            chat(reply, ran("python desk.py", "\n".join(boards)), sentence)
+        )
+        is None
+    )
+    decimal = ran("python desk.py --step 4", "side set to 55.3")
+    note = correction_after_step(
+        chat(reply, ran("python desk.py", "\n".join(boards)), decimal)
+    )
+    assert note is not None
+
+
 def test_a_boolean_printed_by_python_is_not_an_invented_object():
     # A Python tool prints `ok=True`, not JSON `true`. Only the boolean differs from
     # the real objects, and the output names it, so no correction is due.
