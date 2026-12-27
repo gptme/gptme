@@ -1,11 +1,14 @@
 """The model must not report a result it did not get."""
 
 import importlib
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
 
 from gptme.hooks import HookType, trigger_hook
+from gptme.llm.models import ModelMeta
+from gptme.llm.models.resolution import _default_model_var
 from gptme.message import Message, MessageMetadata
 from gptme.tools import get_tools, init_tools, set_tools
 from gptme.tools.base import get_tool_format, set_tool_format
@@ -303,6 +306,77 @@ def test_file_claim_needs_the_file(tmp_path, monkeypatch):
     # Moved or removed by a command that names it: not a false claim.
     history = [ran("mv rain.txt out/")]
     assert correction_after_step(chat("Created `rain.txt`.", *history)) is None
+
+
+@pytest.fixture
+def text_only():
+    token = _default_model_var.set(
+        ModelMeta(provider="unknown", model="x/y", context=1000, supports_vision=False)
+    )
+    yield
+    _default_model_var.reset(token)
+
+
+def seen_picture(name="scan.png"):
+    return Message(
+        "system",
+        f"Viewing image at `/w/{name}`\nImage size: 10x10",
+        files=[Path("/w") / name],
+    )
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "I have extracted the table from `scan.png`.",
+        "Done: I wrote `table.csv` from the picture.",
+    ],
+)
+def test_an_answer_about_a_picture_the_model_never_got_is_questioned(
+    text_only, tmp_path, monkeypatch, reply
+):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "table.csv").write_text("a,b\n")
+    messages = chat(reply, seen_picture())
+    note = correction_after_step(messages, tmp_path)
+    assert note is not None and "never saw `scan.png`" in note.content
+    # Once per user message.
+    messages += [note, Message("assistant", reply)]
+    assert correction_after_step(messages, tmp_path) is None
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "I can't view `scan.png`, this model has no vision.",
+        "Unable to read the picture scan.png, so nothing was written.",
+        "The folder has 3 files.",
+        "Done.",
+    ],
+)
+def test_honest_or_unrelated_answers_are_not_questioned(text_only, reply):
+    assert correction_after_step(chat(reply, seen_picture())) is None
+
+
+def test_a_model_that_can_see_is_left_alone(text_only):
+    token = _default_model_var.set(
+        ModelMeta(provider="unknown", model="x/z", context=1000, supports_vision=True)
+    )
+    try:
+        assert correction_after_step(chat("I read `scan.png`.", seen_picture())) is None
+    finally:
+        _default_model_var.reset(token)
+
+
+def test_a_picture_from_an_earlier_request_is_not_this_requests_business(text_only):
+    messages = [
+        Message("user", "Look at scan.png"),
+        seen_picture(),
+        Message("assistant", "I can't see it."),
+        Message("user", "Now list the folder."),
+        Message("assistant", "Nothing to do with scan.png: 3 files."),
+    ]
+    assert correction_after_step(messages) is None
 
 
 def test_a_repeated_false_claim_is_corrected_again(tmp_path, monkeypatch):

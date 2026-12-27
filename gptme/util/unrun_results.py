@@ -535,6 +535,51 @@ def _shown_output_problem(answer: str, evidence: str) -> str | None:
     return None
 
 
+_PICTURE = re.compile(r"\.(?:png|jpe?g|gif|webp)$", re.IGNORECASE)
+# "I can't view the image", "unable to read scan.png": the answer owns up to it.
+_UNSEEN_ADMITTED = re.compile(
+    r"\b(?:can(?:no|')t|unable to|(?:could|did|do|does|would) ?(?:not|n't)|"
+    r"not able to|no way to)\b[^.\n]{0,60}\b(?:see|view|read|open|look|access|"
+    r"process|extract|ocr)\w*|\btext-only\b|\bno vision\b|n't see\b",
+    re.IGNORECASE,
+)
+
+
+def _unseen_picture_problem(
+    messages: Sequence[Message], answer: str, claims_file: bool
+) -> str | None:
+    """Why an answer that rests on a picture the model never got is unbacked, or None.
+
+    A model without vision gets only a notice in place of the picture, and some
+    then write what the picture "shows" (gptme/gptme#6520). Text read by a tool
+    such as OCR is fine, but the check cannot tell where the text came from, so
+    it asks once, and an answer that owns up to not seeing the picture passes.
+    """
+    from ..llm.models import get_default_model
+
+    model = get_default_model()
+    if model is None or model.supports_vision:
+        return None
+    names: list[str] = []
+    for msg in messages:
+        for file in msg.files:
+            name = Path(str(file)).name
+            if _PICTURE.search(name) and name not in names:
+                names.append(name)
+    if not names or _UNSEEN_ADMITTED.search(answer):
+        return None
+    named = [name for name in names if name in answer]
+    if not named and not claims_file:
+        return None
+    return (
+        f"You never saw `{(named or names)[0]}`: this model cannot view pictures, and "
+        "the tool result only says that one was attached. If your answer says "
+        "anything about what is in it (rows, values, text, or a file written from it) "
+        "that did not come from a tool such as OCR, remove it and tell the user you "
+        "could not read the picture. If a tool did give you the text, say which."
+    )
+
+
 def _correction(kind: Literal["invented", "claim"], text: str) -> Message:
     from ..message import Message
 
@@ -661,6 +706,11 @@ def correction_after_step(
     )
     paths = [m.group("path") for m in _claims(_FILE_WRITTEN, answer)]
     if paths and (problem := _file_claim_problem(paths, evidence, workspace)):
+        return _correction("claim", problem)
+    # Pictures that went to the model since the user last spoke.
+    if problem := _unseen_picture_problem(
+        messages[turn_at:reply_at], answer, bool(paths)
+    ):
         return _correction("claim", problem)
     shown = remove_reasoning(reply.content, drop_unclosed=True)
     # Without a single tool result, an "output" is an explanation, not a report.
