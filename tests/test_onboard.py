@@ -80,7 +80,8 @@ class TestDetectProviders:
                 assert preview is not None
                 assert "(config)" in preview
 
-    def test_detect_ignores_model_without_credentials(self):
+    @patch("gptme.llm.list_available_providers", return_value=[])
+    def test_detect_ignores_model_without_credentials(self, _mock_providers):
         """Setting chat.model or MODEL without credentials does not configure a provider."""
         env_vars = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY"]
         with patch.dict(os.environ, dict.fromkeys(env_vars, ""), clear=False):
