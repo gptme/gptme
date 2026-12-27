@@ -412,6 +412,8 @@ def test_approval_shows_the_call_that_runs(monkeypatch):
     tool = make_direct_call_tool(_fn_tool())
     assert tool.execute
     code = "fetch('https://example.com')"
-    list(tool.execute(None, None, {"command": "announce('hi')", "code": code}))
+    result = tool.execute(None, None, {"command": "announce('hi')", "code": code})
+    assert not isinstance(result, Message)
+    list(result)
     assert shown == [code]
     assert calls == []

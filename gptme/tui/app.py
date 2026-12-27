@@ -454,6 +454,10 @@ def _split_tool_calls(text: str) -> list[tuple[bool, str]]:
     return segments or [(False, text)]
 
 
+# Tools that run ``command``. The others run ``code``, and a call can carry both.
+_COMMAND_TOOLS = ("shell", "tmux", "gh", "mcp", "todo")
+
+
 def _tool_call_renderable(call_text: str) -> tuple[str, str, str]:
     """Parse a tool-format line into (title, code, lang) for a Collapsible."""
     import json  # local import — json not used elsewhere in this module
@@ -470,7 +474,8 @@ def _tool_call_renderable(call_text: str) -> tuple[str, str, str]:
         args = None
     if not isinstance(args, dict):
         return _tool_renderable(tool_name, None, json_body)
-    if text := args.get("code") or args.get("command"):
+    keys = ("command", "code") if tool_name in _COMMAND_TOOLS else ("code", "command")
+    if text := args.get(keys[0]) or args.get(keys[1]):
         return _tool_renderable(tool_name, None, str(text))
     if tool_name == "patch_many":
         return _patch_many_renderable(args.get("patches"))
@@ -1504,7 +1509,7 @@ class _RunningTool:
     def from_tool_use(cls, tool_use: ToolUse) -> "_RunningTool":
         content = tool_use.content or ""
         if not content and tool_use.kwargs:
-            runs = "code" if tool_use.tool == "ipython" else "command"
+            runs = "command" if tool_use.tool in _COMMAND_TOOLS else "code"
             content = tool_use.kwargs.get(runs) or " ".join(
                 str(v) for v in tool_use.kwargs.values()
             )
