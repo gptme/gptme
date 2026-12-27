@@ -4109,6 +4109,11 @@ def execute_shell_impl(
                 # the job keeps the RAM-only callback path.
                 adopted = adopt_foreground_capture(job, shell.capture_segments())
                 _replace_promoted_shell(shell)
+                # Read the deadline before anything else can end the command:
+                # the reader clears it on exit, and a command that already
+                # finished has no time left to report.
+                promoted_deadline = shell._command_deadline
+                command_done = finished.is_set()
 
                 def publish() -> None:
                     worker.join()
@@ -4140,9 +4145,11 @@ def execute_shell_impl(
                 partial = format_job_output(job, partial_stdout, partial_stderr)
                 tail = f"\n\nOutput so far:\n\n{partial}" if partial else ""
                 timeout_note = ""
-                if timeout is not None:
+                if timeout is not None and not (
+                    promoted_deadline is None and command_done
+                ):
                     now = time.time()
-                    remaining = max(0, (shell._command_deadline or now + timeout) - now)
+                    remaining = max(0, (promoted_deadline or now + timeout) - now)
                     timeout_note = (
                         f"The current command has about {remaining:.1f}s left before "
                         f"its hard timeout (GPTME_SHELL_TIMEOUT={timeout:g}s per command). "

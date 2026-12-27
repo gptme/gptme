@@ -143,3 +143,27 @@ def test_deadline_is_cleared_between_statements_and_spared_by_recovery(
         assert shell._command_deadline == 12345.0
     finally:
         shell.close()
+
+
+def test_promotion_of_a_command_that_finishes_meanwhile_reports_no_time_left(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Promotion setup can outlast the command: no deadline is left to report."""
+    monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "0.05")
+    monkeypatch.delenv("GPTME_SHELL_TIMEOUT", raising=False)
+    shell = ShellSession(cwd=str(tmp_path))
+    set_shell(shell)
+    replace_shell = shell_module._replace_promoted_shell
+
+    def slow_replace(shell: ShellSession) -> None:
+        replace_shell(shell)
+        time.sleep(1.5)  # the 0.3s command ends while promotion is still setting up
+
+    monkeypatch.setattr(shell_module, "_replace_promoted_shell", slow_replace)
+    (message,) = execute_shell_impl("sleep 0.3", logdir=None, timeout=_get_timeout())
+
+    for content in (message.content, message.terminal_display_content):
+        assert content is not None
+        assert "Promoted to background shell job" in content
+        assert "left" not in content
+        assert "hard timeout" not in content
