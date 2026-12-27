@@ -2,6 +2,7 @@
 
 import re
 import sys
+import threading
 import time
 from collections.abc import Generator
 from pathlib import Path
@@ -82,11 +83,21 @@ def test_promotion_deadline_uses_the_enforced_timeout_clock(
     clock = Mock(wraps=time)
     clock.time.side_effect = lambda: wall_time[0]
     monkeypatch.setattr(shell_module, "time", clock)
-    set_shell(ShellSession(cwd=str(tmp_path)))
+    shell = ShellSession(cwd=str(tmp_path))
+    set_shell(shell)
+    reader_started = threading.Event()
+    read_output = shell._read_output_unix
+
+    def observe_reader(*args: Any, **kwargs: Any) -> tuple[int | None, str, str]:
+        reader_started.set()
+        return read_output(*args, **kwargs)
+
+    monkeypatch.setattr(shell, "_read_output_unix", observe_reader)
     replace_shell = shell_module._replace_promoted_shell
 
     def step_clock(shell: ShellSession) -> None:
         replace_shell(shell)
+        assert reader_started.wait(5), "the command's timeout timer never started"
         wall_time[0] += clock_step
 
     monkeypatch.setattr(shell_module, "_replace_promoted_shell", step_clock)
