@@ -773,6 +773,8 @@ tokens. With less than 24 GB of VRAM, Ollama gives a model 4,096 and cuts off th
 rest without an error, so the model answers without having read the instructions.
 If Ollama already runs as an app or a service, set the window
 <a class="reference external" href="https://docs.ollama.com/context-length">there</a>.</p>
+<p>The window needs memory too: at 32768 tokens about 4 GB, on top of the 5 GB for
+<code class="docutils literal notranslate"><span class="pre">llama3.1:8b</span></code> itself.</p>
 </div>
 <p>Very small models such as <code class="docutils literal notranslate"><span class="pre">llama3.2:1b</span></code> run on almost any machine, but they can’t
 handle gptme’s tools: use one to check the connection, not to work with.</p>

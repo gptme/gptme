@@ -305,6 +305,9 @@ To run gptme without an API key, use a local model via `Ollama <https://ollama.c
    If Ollama already runs as an app or a service, set the window
    `there <https://docs.ollama.com/context-length>`_.
 
+   The window needs memory too: at 32768 tokens about 4 GB, on top of the 5 GB for
+   ``llama3.1:8b`` itself.
+
 Very small models such as ``llama3.2:1b`` run on almost any machine, but they can't
 handle gptme's tools: use one to check the connection, not to work with.
 
@@ -5204,6 +5207,9 @@ Then: ``gptme 'hello' -m ollama/llama3.2:3b``
 | about 11,000 tokens")     | instructions                     |                                          |
 +---------------------------+----------------------------------+------------------------------------------+
 | "does not support tools"  | Model has no native tool calls   | ``gptme --tool-format markdown``         |
++---------------------------+----------------------------------+------------------------------------------+
+| "process has terminated:  | Not enough memory for the model  | A smaller model, or a window of 16384    |
+| signal: killed"           | and its context window           | instead of 32768                         |
 +---------------------------+----------------------------------+------------------------------------------+
 | Tool use fails or loops   | Window too small (see above), or | Use 7B+ (e.g. ``llama3.1:8b``, Mistral)  |
 |                           | model too small for tool format  |                                          |
@@ -23549,7 +23555,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 401,039 source lines · 621,854 test lines · generated 2026-12-27T20:32:03+00:00
+Profile: **monorepo** · 401,083 source lines · 621,951 test lines · generated 2026-12-27T20:37:33+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23602,18 +23608,18 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 151,959 | 12,069 | 7% | 2026-12-27 |
+| Core | 151,960 | 12,069 | 7% | 2026-12-27 |
 | Tools | 70,749 | 0 | 0% | 2026-12-27 |
 | Web UI | 68,940 | 79,310 | 54% | 2026-12-27 |
 | Server | 34,114 | 0 | 0% | 2026-12-27 |
 | Eval | 33,496 | 153 | 0% | 2026-12-27 |
-| LLM | 20,859 | 0 | 0% | 2026-12-27 |
+| LLM | 20,902 | 0 | 0% | 2026-12-27 |
 | scripts | 12,649 | 0 | 0% | 2026-12-27 |
 | Desktop | 4,017 | 267 | 6% | 2026-12-27 |
 | site | 3,437 | 353 | 9% | 2026-12-26 |
 | docs | 731 | 0 | 0% | 2026-12-27 |
 | .github | 88 | 0 | 0% | 2026-12-27 |
-| Tests | 0 | 529,702 | 100% | 2026-12-27 |
+| Tests | 0 | 529,799 | 100% | 2026-12-27 |
 
 # Trend (weekly git samples)
 
@@ -23626,7 +23632,7 @@ Counts exclude prose and configuration files.
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
-| 2026-W52 | 91a2c5feef | 401,039 | 621,854 | `gptme/server/api_v2.py` (6,983) |
+| 2026-W52 | e9b9e8a934 | 401,083 | 621,951 | `gptme/server/api_v2.py` (6,983) |
 
 
    :parser: myst_parser.parsers.docutils_

@@ -716,7 +716,14 @@ instructions</p></td>
 <td><p>Model has no native tool calls</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">gptme</span> <span class="pre">--tool-format</span> <span class="pre">markdown</span></code></p></td>
 </tr>
-<tr class="row-even"><td><p>Tool use fails or loops</p></td>
+<tr class="row-even"><td><p>“process has terminated:
+signal: killed”</p></td>
+<td><p>Not enough memory for the model
+and its context window</p></td>
+<td><p>A smaller model, or a window of 16384
+instead of 32768</p></td>
+</tr>
+<tr class="row-odd"><td><p>Tool use fails or loops</p></td>
 <td><p>Window too small (see above), or
 model too small for tool format</p></td>
 <td><p>Use 7B+ (e.g. <code class="docutils literal notranslate"><span class="pre">llama3.1:8b</span></code>, Mistral)</p></td>
