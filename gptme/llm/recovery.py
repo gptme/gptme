@@ -438,10 +438,50 @@ _DETERMINISTIC_LOCAL_PROTOCOL_HINTS = ("illegal header name", "illegal header va
 _TRANSPORT_MODULE_ROOTS = frozenset({"httpx", "httpx2", "h11"})
 
 
+# Ollama's words when a model doesn't fit into memory, sent as a 500. Older versions
+# say "llama runner", newer ones "llama-server"; "signal: killed" is Linux ending the
+# process that took the last of the memory.
+_OUT_OF_MEMORY_RE = re.compile(
+    r"llama[ -](?:runner|server) process has terminated:.*"
+    r"(?:signal: killed|out of (?:device )?memory|(?:not enough|insufficient) memory"
+    r"|(?:unable|failed) to allocate|allocation failed|malloc failed"
+    r"|failed to reserve graph)"
+    r"|model requires more system memory",
+    re.IGNORECASE | re.DOTALL,
+)
+_OUT_OF_MEMORY_ADVICE = (
+    "Most likely there is not enough memory for this model. Use a smaller one or "
+    "close other programs. A smaller context window saves memory too, but gptme's "
+    "own instructions need about 11000 tokens of it"
+)
+
+
+def is_out_of_memory_error(error: BaseException) -> bool:
+    """True if the user's own model server could not fit the model into memory."""
+    if getattr(error, "status_code", None) != 500:
+        return False
+    text = _reason_in_body(getattr(error, "body", None)) or str(error)
+    return bool(_OUT_OF_MEMORY_RE.search(text))
+
+
+def explain_out_of_memory(error: BaseException) -> None:
+    """Add what helps to the error's text, which every front end shows."""
+    text = str(error)
+    if not is_out_of_memory_error(error) or _OUT_OF_MEMORY_ADVICE in text:
+        return
+    text = f"{text}. {_OUT_OF_MEMORY_ADVICE}"
+    error.args = (text, *error.args[1:])
+    if hasattr(error, "message"):
+        error.message = text
+
+
 def is_deterministic_request_error(error: BaseException) -> bool:
     """True if *error* or a cause is a failure that every retry would repeat: a
     malformed URL or header (bad scheme, bad base URL, API key containing a
-    newline), a certificate that does not verify, or a proxy that wants a login."""
+    newline), a certificate that does not verify, a proxy that wants a login, or
+    a model that doesn't fit into the memory of the user's own server."""
+    if is_out_of_memory_error(error):
+        return True
     seen: set[int] = set()
     err: BaseException | None = error
     while err is not None and id(err) not in seen:

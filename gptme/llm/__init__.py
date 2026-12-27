@@ -443,9 +443,10 @@ def mark_llm_reply_origin(
     as a recoverable LLM outage. ``output_emitted`` distinguishes atomic
     request failures from streaming failures that already reached a consumer.
     """
-    from .recovery import restore_provider_reason  # fmt: skip
+    from .recovery import explain_out_of_memory, restore_provider_reason  # fmt: skip
 
     restore_provider_reason(exc)
+    explain_out_of_memory(exc)
     setattr(exc, _LLM_REPLY_ORIGIN_ATTR, True)
     setattr(exc, _LLM_REPLY_OUTPUT_EMITTED_ATTR, output_emitted)
     setattr(
