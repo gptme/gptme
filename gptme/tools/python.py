@@ -52,6 +52,7 @@ from ..message import Message
 from ..util.context import md_codeblock
 from ..util.interrupt import (
     CliTermination,
+    UserInterrupt,
     clear_pending,
     interruptible_sleep,
     kill_processes,
@@ -1333,6 +1334,15 @@ def execute_python(
         for error in (result.error_before_exec, result.error_in_exec):
             if isinstance(error, CliTermination):
                 raise error
+    # It catches the user's stop too. Pass that on, or the turn would go on with
+    # the stopped cell as an ordinary error.
+    stopped = result is not None and isinstance(result.error_in_exec, UserInterrupt)
+    if stopped:
+        if partial := strip_terminal_controls(
+            _format_cell_output(captured_stdout, captured_stderr)
+        ):
+            yield Message("system", f"Stopped before it finished.\n\n{partial}")
+        raise KeyboardInterrupt
     if timed_out_fired:
         # Strip here too: this branch returns before the shared strip below, and
         # a cell that printed fetched text can carry escape sequences.

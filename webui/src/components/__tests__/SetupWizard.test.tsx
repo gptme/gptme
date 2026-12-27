@@ -2009,6 +2009,140 @@ describe('SetupWizard', () => {
     }
   });
 
+  it.each([
+    { name: 'finishes when the restarted server finds the provider', found: true },
+    { name: 'says so when it still finds none', found: false },
+  ])('"I configured a provider" restarts the server and $name', async ({ found }) => {
+    let restarted = false;
+    mockFetch.mockImplementation(async (url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () =>
+        url.endsWith('/api/v2/models')
+          ? { models: [], recommended: [] }
+          : { provider_configured: found && restarted },
+    }));
+    mockInvokeTauri.mockImplementation(async (command: string) => {
+      if (command === 'start_server') restarted = true;
+    });
+    await reachProviderStep();
+    fireEvent.click(screen.getByRole('button', { name: /i configured a provider/i }));
+
+    if (found) {
+      expect(await screen.findByRole('heading', { name: /you're all set/i })).toBeInTheDocument();
+    } else {
+      expect(await screen.findByRole('alert')).toHaveTextContent(/still finds no provider/i);
+      expect(screen.getByRole('button', { name: /i configured a provider/i })).toBeEnabled();
+    }
+    expect(mockInvokeTauri).toHaveBeenCalledWith('stop_server');
+    expect(restarted).toBe(true);
+  });
+
+  it('does not claim a restart when the running server was not started by the app', async () => {
+    mockFetch.mockImplementation(async (url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () =>
+        url.endsWith('/api/v2/models')
+          ? { models: [], recommended: [] }
+          : { provider_configured: false },
+    }));
+    mockInvokeTauri.mockImplementation(async (command: string) => {
+      if (command === 'stop_server') throw new Error('No server process running');
+    });
+    await reachProviderStep();
+    fireEvent.click(screen.getByRole('button', { name: /i configured a provider/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/quit gptme, start it again/i);
+    expect(screen.queryByText(/restarted the server/i)).not.toBeInTheDocument();
+  });
+
+  it('blocks saving a key while the provider check restarts the server', async () => {
+    mockFetch.mockImplementation(async (url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () =>
+        url.endsWith('/api/v2/models')
+          ? { models: [], recommended: [] }
+          : { provider_configured: false },
+    }));
+    let finishStop = () => {};
+    mockInvokeTauri.mockImplementation((command: string) =>
+      command === 'stop_server'
+        ? new Promise<void>((resolve) => (finishStop = resolve))
+        : Promise.resolve()
+    );
+    await reachProviderStep();
+    fireEvent.change(screen.getByLabelText(/^api key$/i), { target: { value: 'sk-test' } });
+    const save = screen.getByRole('button', { name: /save and restart server/i });
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: /i configured a provider/i }));
+
+    await waitFor(() => expect(mockInvokeTauri).toHaveBeenCalledWith('stop_server'));
+    expect(save).toBeDisabled();
+    expect(screen.getByRole('button', { name: /use gptme.ai instead/i })).toBeDisabled();
+    await act(async () => finishStop());
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(save).toBeEnabled();
+  });
+
+  it('says why nothing happens on a server the app does not manage', async () => {
+    mockFetch.mockImplementation(async (url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () =>
+        url.endsWith('/api/v2/models')
+          ? { models: [], recommended: [] }
+          : { provider_configured: false },
+    }));
+    isConnected$.set(true);
+    setupWizard$.step.set('provider');
+    setupWizard$.open.set(true);
+    const { rerender } = render(
+      <SettingsProvider>
+        <SetupWizard />
+      </SettingsProvider>
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /i configured a provider/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/restart it and try again/i);
+    expect(mockInvokeTauri).not.toHaveBeenCalled();
+
+    // Opened again later, the old answer is gone.
+    fireEvent.click(screen.getByRole('button', { name: /skip for now/i }));
+    act(() => {
+      setupWizard$.step.set('provider');
+      setupWizard$.open.set(true);
+    });
+    rerender(
+      <SettingsProvider>
+        <SetupWizard />
+      </SettingsProvider>
+    );
+    await screen.findByRole('button', { name: /i configured a provider/i });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('does not restart the server while a subscription sign-in is waiting', async () => {
+    mockFetch.mockImplementation(async (url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () => {
+        if (url.endsWith('/api/v2/models')) return { models: [], recommended: [] };
+        if (url.includes('/subscription-connect')) return { task_id: 't1', status: 'pending' };
+        return { provider_configured: false };
+      },
+    }));
+    await reachProviderStep();
+    fireEvent.click(screen.getByRole('button', { name: /connect with subscription/i }));
+    expect(await screen.findByText(/waiting for sign-in/i)).toBeInTheDocument();
+    mockInvokeTauri.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: /i configured a provider/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/finish the sign-in first/i);
+    expect(mockInvokeTauri).not.toHaveBeenCalledWith('stop_server');
+  });
+
   it('surfaces API key save errors without advancing', async () => {
     mockIsTauriEnvironment.mockReturnValue(true);
     mockUseTauriServerStatus.mockReturnValue({

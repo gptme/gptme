@@ -3,6 +3,7 @@ import type { FC, ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { folderName } from '@/utils/workspaceUtils';
 
 export const SubmitButton: FC<{
   isBusy: boolean;
@@ -61,7 +62,7 @@ export const WorkspaceBadge: FC<{ workspace: string; onRemove: () => void }> = (
   onRemove,
 }) => {
   // Show a shortened version of the workspace path for better UX
-  const displayName = workspace === '.' ? 'Current' : workspace.split('/').pop() || workspace;
+  const displayName = workspace === '.' ? 'Current' : folderName(workspace);
 
   return (
     <Badge variant="secondary" className="flex items-center gap-1.5 pr-1">

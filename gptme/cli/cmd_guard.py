@@ -23,6 +23,7 @@ def check(args: tuple[str, ...]):
     """Answer a harness PreToolUse hook (JSON on stdin); see --format claude|codex|agy.
 
     With --rewrite, Claude Code gets a corrected command for a masked check.
+    With --only RULE[,RULE], just those rules run.
 
     Arguments go to the same parser as the fast path in ``util_entry``, which
     fails open with exit 1 on a bad ``--format``: click's own usage errors exit 2,

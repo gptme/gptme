@@ -998,6 +998,180 @@ describe('first use', () => {
     expect(screen.getByText('● Connected')).toBeInTheDocument();
   });
 
+  it('says so when the server stops, and keeps an unsent question when it returns', async () => {
+    render(<ExtensionChat />);
+    expect(await screen.findByText('● Connected')).toBeInTheDocument();
+    await send('hello');
+    await worker({ type: 'ERROR', error: 'Failed to fetch' });
+    await worker({ type: 'ERROR', error: 'Failed to fetch' });
+    expect(screen.getByRole('textbox')).toBeEnabled();
+
+    // One missed answer is not a stopped server.
+    answers.PING = { ok: false };
+    await act(async () => jest.advanceTimersByTimeAsync(3000));
+    expect(screen.getByText('● Connected')).toBeInTheDocument();
+    await act(async () => jest.advanceTimersByTimeAsync(3000));
+    expect(screen.getByText(/Server offline — run `gptme-server`/)).toBeInTheDocument();
+
+    delete answers.PING;
+    await act(async () => jest.advanceTimersByTimeAsync(3000));
+    expect(screen.getByText('● Connected')).toBeInTheDocument();
+    expect(screen.getByText('hello')).toBeInTheDocument();
+  });
+
+  it.each([undefined, null])(
+    'keeps polling after a missing worker response (%s)',
+    async (missing) => {
+      render(<ExtensionChat />);
+      await screen.findByText('● Connected');
+      const originalSend = chrome.runtime.sendMessage;
+      Object.assign(chrome.runtime, {
+        sendMessage: async (msg: Record<string, unknown>) =>
+          msg.type === 'PING' ? missing : originalSend(msg),
+      });
+
+      await act(async () => jest.advanceTimersByTimeAsync(3000));
+      expect(screen.getByText('● Connected')).toBeInTheDocument();
+      await act(async () => jest.advanceTimersByTimeAsync(3000));
+      expect(screen.getByText(/Server offline/)).toBeInTheDocument();
+
+      Object.assign(chrome.runtime, { sendMessage: originalSend });
+      await act(async () => jest.advanceTimersByTimeAsync(3000));
+      expect(screen.getByText('● Connected')).toBeInTheDocument();
+    }
+  );
+
+  it.each([0, 3000])('does not add up missed answers around a turn of %d ms', async (length) => {
+    render(<ExtensionChat />);
+    expect(await screen.findByText('● Connected')).toBeInTheDocument();
+    answers.PING = { ok: false };
+    await act(async () => jest.advanceTimersByTimeAsync(3000));
+    await send('hello');
+    await act(async () => jest.advanceTimersByTimeAsync(length));
+    await worker({ type: 'REPLY', content: 'hi' });
+    await worker({ type: 'STEP_COMPLETE' });
+
+    await act(async () => jest.advanceTimersByTimeAsync(3000));
+    expect(screen.getByText('● Connected')).toBeInTheDocument();
+    await act(async () => jest.advanceTimersByTimeAsync(3000));
+    expect(screen.getByText(/Server offline/)).toBeInTheDocument();
+  });
+
+  it('says so when the server stops under an answer it no longer follows', async () => {
+    render(<ExtensionChat />);
+    expect(await screen.findByText('● Connected')).toBeInTheDocument();
+    await send('hello');
+    await worker({ type: 'GENERATING' });
+    await worker({ type: 'TOKEN', token: 'Par' });
+    await act(async () => fromDisconnect());
+    await worker({ type: 'SNAPSHOT', pendingTools: [], runningTools: [], generating: true });
+    await act(async () => fromDisconnect());
+
+    answers.PING = { ok: false };
+    await act(async () => jest.advanceTimersByTimeAsync(6000));
+    expect(screen.getByText(/Server offline/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reconnect' })).toBeDisabled();
+
+    delete answers.PING;
+    await act(async () => jest.advanceTimersByTimeAsync(3000));
+    expect(screen.getByRole('button', { name: 'Reconnect' })).toBeEnabled();
+  });
+
+  it('discards a failed poll from before a successful reattach', async () => {
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    await send('hello');
+    await worker({ type: 'GENERATING' });
+    await worker({ type: 'TOKEN', token: 'Par' });
+    await act(async () => fromDisconnect());
+    await worker({ type: 'SNAPSHOT', pendingTools: [], runningTools: [], generating: true });
+    await act(async () => fromDisconnect());
+
+    answers.PING = { ok: false };
+    await act(async () => jest.advanceTimersByTimeAsync(3000));
+    let answer!: (value: unknown) => void;
+    const originalSend = chrome.runtime.sendMessage;
+    Object.assign(chrome.runtime, {
+      sendMessage: (msg: Record<string, unknown>) =>
+        msg.type === 'PING' ? new Promise((resolve) => (answer = resolve)) : originalSend(msg),
+    });
+    await act(async () => jest.advanceTimersByTimeAsync(3000));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Reconnect' })));
+    await worker({ type: 'SNAPSHOT', pendingTools: [], runningTools: [], generating: true });
+    await worker({ type: 'TOKEN', token: 'tial' });
+    await act(async () => answer({ ok: false }));
+    expect(screen.getByText('● Connected')).toBeInTheDocument();
+    await worker({ type: 'REPLY', content: 'Finished' });
+    await worker({ type: 'STEP_COMPLETE' });
+    expect(screen.getByRole('textbox')).toBeEnabled();
+  });
+
+  it.each(['Run', 'Skip'])('discards a failed poll from before a %s reattach', async (button) => {
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    await send('write it');
+    const tool = { toolId: 't1', title: 'save a.txt', body: 'the body' };
+    await worker({ type: 'TOOL_PENDING', tool });
+    await worker({ type: 'STEP_COMPLETE' });
+    await act(async () => fromDisconnect());
+    await worker({ type: 'SNAPSHOT', pendingTools: [tool], runningTools: [], generating: false });
+    await act(async () => fromDisconnect());
+
+    answers.PING = { ok: false };
+    await act(async () => jest.advanceTimersByTimeAsync(3000));
+    let answer!: (value: unknown) => void;
+    const originalSend = chrome.runtime.sendMessage;
+    Object.assign(chrome.runtime, {
+      sendMessage: (msg: Record<string, unknown>) =>
+        msg.type === 'PING' ? new Promise((resolve) => (answer = resolve)) : originalSend(msg),
+    });
+    await act(async () => jest.advanceTimersByTimeAsync(3000));
+    portPosted.length = 0;
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: button })));
+    expect(sent.at(-1)).toMatchObject({
+      type: 'CONFIRM_TOOL',
+      toolId: 't1',
+      action: button === 'Run' ? 'confirm' : 'skip',
+    });
+    expect(portPosted).toContainEqual(expect.objectContaining({ type: 'ATTACH' }));
+    await worker({ type: 'SNAPSHOT', pendingTools: [], runningTools: [], generating: false });
+    await act(async () => answer({ ok: false }));
+    expect(screen.getByText('● Connected')).toBeInTheDocument();
+    expect(screen.getByRole('textbox')).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'New conversation' })).toBeEnabled();
+  });
+
+  it.each(['new', 'load'])(
+    'discards a failed poll from before successful %s navigation',
+    async (kind) => {
+      answers.LIST_CONVS = { ok: true, conversations: [{ id: 'other', name: 'other chat' }] };
+      answers.LOAD_CONV = { ok: true, conversation: { id: 'other', log: [] } };
+      render(<ExtensionChat />);
+      await screen.findByText('● Connected');
+      answers.PING = { ok: false };
+      await act(async () => jest.advanceTimersByTimeAsync(3000));
+      let answer!: (value: unknown) => void;
+      const originalSend = chrome.runtime.sendMessage;
+      Object.assign(chrome.runtime, {
+        sendMessage: (msg: Record<string, unknown>) =>
+          msg.type === 'PING' ? new Promise((resolve) => (answer = resolve)) : originalSend(msg),
+      });
+      await act(async () => jest.advanceTimersByTimeAsync(3000));
+      await act(async () => {
+        if (kind === 'new')
+          fireEvent.click(screen.getByRole('button', { name: 'New conversation' }));
+        else fireEvent.change(screen.getByRole('combobox'), { target: { value: 'other' } });
+      });
+      expect(sent).toContainEqual(
+        expect.objectContaining({ type: kind === 'new' ? 'CREATE_CONV' : 'LOAD_CONV' })
+      );
+      await act(async () => answer({ ok: false }));
+      expect(screen.getByText('● Connected')).toBeInTheDocument();
+      expect(screen.getByRole('textbox')).toBeEnabled();
+      expect(screen.getByRole('button', { name: 'New conversation' })).toBeEnabled();
+    }
+  );
+
   it('keeps trying when the server fails to start a conversation', async () => {
     answers.CREATE_CONV = { ok: false, error: 'Failed to fetch' };
     render(<ExtensionChat />);
@@ -1293,6 +1467,64 @@ describe('first use', () => {
     await send('are you there?');
     expect(portPosted.filter((m) => m.type === 'SEND_AND_STEP')).toHaveLength(1);
   });
+
+  it.each(['new', 'load', 'reconnect'])(
+    'does not stay locked after a %s click while it switches to another server',
+    async (kind) => {
+      answers.LIST_CONVS = { ok: true, conversations: [{ id: 'other', name: 'other chat' }] };
+      let answerPing: ((resp: unknown) => void) | undefined;
+      let holdPing = false;
+      Object.assign(chrome.runtime, {
+        sendMessage: (msg: Record<string, unknown>) => {
+          sent.push(msg);
+          if (msg.type === 'PING' && holdPing)
+            return new Promise((resolve) => (answerPing = resolve));
+          return Promise.resolve(answers[String(msg.type)] ?? { ok: true });
+        },
+      });
+      render(<ExtensionChat />);
+      await screen.findByText('● Connected');
+      if (kind === 'reconnect') {
+        // An answer whose stream dropped twice: the panel offers Reconnect.
+        await send('hello');
+        await worker({ type: 'GENERATING' });
+        await act(async () => fromDisconnect());
+        await worker({ type: 'SNAPSHOT', pendingTools: [], runningTools: [], generating: true });
+        await act(async () => fromDisconnect());
+      }
+      const control =
+        kind === 'load'
+          ? screen.getByRole('combobox')
+          : screen.getByRole('button', {
+              name: kind === 'new' ? 'New conversation' : 'Reconnect',
+            });
+      expect(control).toBeEnabled();
+
+      holdPing = true;
+      await act(async () => {
+        onSettings({ serverUrl: { oldValue: 'http://one:5700', newValue: 'http://other:5700' } });
+        jest.advanceTimersByTime(200);
+      });
+      sent.length = 0;
+      portPosted.length = 0;
+      expect(control).toBeDisabled();
+      await act(async () => {
+        if (kind === 'load') fireEvent.change(control, { target: { value: 'other' } });
+        else fireEvent.click(control);
+      });
+      // Nothing about the old conversation goes to a server that has not answered yet.
+      expect(sent).toHaveLength(0);
+      expect(portPosted).toHaveLength(0);
+
+      await act(async () => {
+        holdPing = false;
+        answerPing?.({ ok: true });
+      });
+      expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
+      await send('are you there?');
+      expect(portPosted.filter((m) => m.type === 'SEND_AND_STEP')).toHaveLength(1);
+    }
+  );
 
   it('lets a question go out on the new server after one was still waiting on the old', async () => {
     render(<ExtensionChat />);

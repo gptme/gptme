@@ -20,6 +20,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from base64 import b64encode
+from collections import deque
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait as futures_wait
@@ -40,6 +41,7 @@ from gptme.config import (
     Config,
     get_config,
     load_user_config,
+    save_default_model,
     set_config,
     set_config_value,
 )
@@ -102,6 +104,10 @@ from ..logmanager import (
 )
 from ..logmanager import conversations as conversations_module
 from ..logmanager.fork import copy_messages_for_fork as _copy_messages_for_fork
+from ..logmanager.fork import (
+    copy_workspace_for_fork,
+    point_messages_at_workspace_copy,
+)
 from ..logmanager.manager import UnreadableConversationError
 from ..logmanager.metadata import (
     MetadataUnreadableError,
@@ -113,9 +119,12 @@ from ..message import Message
 from ..prompt_queue import (
     PromptQueueError,
     append_steer_prompts,
+    client_id_in_transcript,
+    client_id_is_queued,
     discard_stranded_steers,
     drain_prompt_queue,
     queue_prompt,
+    withdraw_queued_client_id,
 )
 from ..tools import clear_tools, get_toolchain, get_tools, init_tools
 from ..tools.base import ToolFormat
@@ -540,10 +549,14 @@ def _append_conversation_system_prompt(
         messages.append(Message("system", system_prompt))
 
 
+# Finds the hint in conversations created with an earlier wording, too.
+_WEBUI_HTML_HINT_START = "Output format: you are in a web interface."
 _WEBUI_HTML_HINT = (
-    "Output format: you are in a web interface. "
-    "For interactive content (dashboards, tables, diagrams), "
-    "use ```html blocks — they render live in a sandboxed preview panel."
+    f"{_WEBUI_HTML_HINT_START} It renders Markdown: write text, tables, plans "
+    "and comparisons in Markdown, not HTML. A ```html block shows its source "
+    "code first, with the live page behind a Preview tab, so use one only for "
+    "something interactive or drawn that Markdown cannot show, and never to "
+    "repeat a file you saved."
 )
 
 
@@ -735,7 +748,7 @@ def _persist_default_model(model: str) -> bool:
 
     Returns True if a restart is still required to guarantee the change takes effect.
     """
-    set_config_value("models.default", model, reload=False)
+    save_default_model(model, reload=False)
     return not _apply_default_model(model)
 
 
@@ -3322,6 +3335,19 @@ def _answer_if_still_saved(
     return None
 
 
+def _answer_from_log(log: LogManager, client_id: str) -> dict | None:
+    """The same from the ids in the log, once a restart or 1000 newer ids took ours."""
+    for m in log.full_log.messages:
+        if (m.metadata or {}).get("client_id") == client_id:
+            if m.role == "user" and is_message_command(m.content):
+                # Whether it ran to its end, and what it answered, is gone.
+                return {
+                    "error": "The server no longer knows how this command ended. To run it again, send it again as a new message."
+                }
+            return {"status": "ok"}
+    return None
+
+
 @v2_api.route("/api/v2/conversations/<string:conversation_id>", methods=["POST"])
 @require_auth
 @api_doc(
@@ -3427,6 +3453,14 @@ def api_conversation_post(conversation_id: str):
             or SessionManager.conversation_executing_current_tools(conversation_id)
             or SessionManager.command_is_active(conversation_id)
         ):
+            # What is generated may be the reply to this very message.
+            with contextlib.suppress(Exception):
+                if client_id and (
+                    answer := _answer_from_log(
+                        LogManager.load(logdir, branch=branch, lock=False), client_id
+                    )
+                ):
+                    return flask.jsonify(answer), 409 if "error" in answer else 200
             return (
                 flask.jsonify(
                     {"error": "Cannot add message while generation is in progress"}
@@ -3445,6 +3479,9 @@ def api_conversation_post(conversation_id: str):
             # The transcript has bytes but no readable rows. Appending would
             # replace it, so refuse and leave it untouched.
             return flask.jsonify({"error": str(exc)}), 409
+
+        if client_id and (answer := _answer_from_log(log, client_id)):
+            return flask.jsonify(answer), 409 if "error" in answer else 200
 
         # A reused request thread still holds the tools of the conversation it
         # served last; init_tools only appends, so start from an empty list.
@@ -3473,6 +3510,8 @@ def api_conversation_post(conversation_id: str):
             req_json["role"],
             req_json["content"],
             files=file_paths,
+            # Tells the sender's message from the same words sent by another window.
+            metadata={"client_id": client_id} if client_id else None,
         )
 
         # Check if the message is a slash command (e.g. /help, /model, /tools)
@@ -3980,6 +4019,10 @@ def api_conversation_delete_message(conversation_id: str, index: int):
         return flask.jsonify(log_dict)
 
 
+# The (conversation, `client_id`) of the last steering messages queued.
+_accepted_steers: deque[tuple[str, str | None]] = deque(maxlen=1000)
+
+
 @v2_api.route("/api/v2/conversations/<string:conversation_id>/steer", methods=["POST"])
 @require_auth
 @api_doc(
@@ -4011,6 +4054,14 @@ def api_conversation_steer(conversation_id: str):
         return flask.jsonify({"error": "content must be a non-empty string"}), 400
     if is_message_command(content):
         return flask.jsonify({"error": "Commands cannot steer a running turn"}), 400
+    client_id = req_json.get("client_id")
+    # A blank id would not survive the queue-to-transcript conversion.
+    if (
+        not isinstance(client_id, str)
+        or not 0 < len(client_id) <= 100
+        or not client_id.strip()
+    ):
+        client_id = None
 
     logdir = get_logs_dir() / conversation_id
     with SessionManager.conversation_lock(conversation_id):
@@ -4035,12 +4086,33 @@ def api_conversation_steer(conversation_id: str):
             # ACP sessions run their own loop, which never reads the queue.
             if not session.use_acp
         )
+        # The client sends an id again when it never got the answer. The queue and
+        # the log remember across a restart; the cache covers the time between.
+        steer_key = (conversation_id, client_id)
         if not busy:
+            # No turn will read a steer that still waits (the server restarted).
+            # Take it back: on 409 the client sends it as a normal message.
+            if client_id is not None and withdraw_queued_client_id(logdir, client_id):
+                if steer_key in _accepted_steers:
+                    _accepted_steers.remove(steer_key)
+            elif client_id is not None and (
+                steer_key in _accepted_steers
+                or client_id_in_transcript(logdir, client_id)
+            ):
+                return flask.jsonify({"status": "ok"})
             return flask.jsonify({"error": "No turn that can be steered"}), 409
+        if client_id is not None and (
+            steer_key in _accepted_steers
+            or client_id_is_queued(logdir, client_id)
+            or client_id_in_transcript(logdir, client_id)
+        ):
+            return flask.jsonify({"status": "ok"})
         try:
-            queue_prompt(logdir, content, steer=True)
+            queue_prompt(logdir, content, steer=True, client_id=client_id)
         except PromptQueueError as error:
             return flask.jsonify({"error": str(error)}), 400
+        if client_id is not None:
+            _accepted_steers.append(steer_key)
     return flask.jsonify({"status": "ok"})
 
 
@@ -4140,13 +4212,23 @@ def api_conversation_fork(conversation_id: str):
         try:  # A failure after creation must not leave a listed, config-less fork.
             msgs = source_messages[: after_message + 1]
             forked = _copy_messages_for_fork(msgs, manager.logdir, new_logdir)
+            workspace = copy_workspace_for_fork(
+                source_config.workspace, manager.logdir, new_logdir
+            )
+            forked = point_messages_at_workspace_copy(
+                forked, source_config.workspace, workspace
+            )
             LogManager.load(
                 logdir=new_logdir, initial_msgs=forked, create=True, lock=False
             ).write()
             # A fork is a new conversation: it asks again until granted there.
             fork_name = f"Fork of {manager.name} @ msg {after_message + 1}"
             replace(
-                source_config, _logdir=new_logdir, name=fork_name, approval_policy=None
+                source_config,
+                _logdir=new_logdir,
+                name=fork_name,
+                approval_policy=None,
+                workspace=workspace,
             ).save()
         except BaseException:
             shutil.rmtree(new_logdir, ignore_errors=True)
@@ -5041,7 +5123,8 @@ def api_conversation_config_patch(conversation_id: str):
                 )
             ]
             had_webui_html_hint = any(
-                _WEBUI_HTML_HINT in m.content for m in existing_system_msgs
+                m.content.startswith(_WEBUI_HTML_HINT_START)
+                for m in existing_system_msgs
             )
 
             selected_checkout_paths = tuple(
@@ -5647,7 +5730,7 @@ def _persist_subscription_default_model(provider: str, app: flask.Flask) -> str 
             exc_info=True,
         )
         try:
-            set_config_value("models.default", model, reload=False)
+            save_default_model(model, reload=False)
             os.environ["MODEL"] = model
         except Exception:
             logger.warning(

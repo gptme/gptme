@@ -138,16 +138,51 @@ _SECRET_ABS_PREFIXES: tuple[str, ...] = (
     "/boot/",
     "/etc/ssh/",
 )
-# Machine-wide statistics in /proc: read-only files without per-process data.
-# Exact paths, so ``/proc/self/environ`` and ``/proc/*`` stay refused.
-_PUBLIC_PROC_FILES = frozenset(
-    f"/proc/{name}"
-    for name in (
-        "cpuinfo", "diskstats", "filesystems", "loadavg", "meminfo", "stat",
-        "swaps", "uptime", "version", "vmstat",
-        "pressure/cpu", "pressure/io", "pressure/memory",
-    )
-)  # fmt: skip
+# Statistics under /proc and /sys: counters, limits and a program's name or file.
+# Whole paths, so ``/proc/1/environ``, ``cmdline``, ``fd``, ``root``, globs and
+# ``..`` stay refused. The process is often a shell variable (``/proc/$pid/io``),
+# which the reader-reach scan drops if it is unset.
+#
+# Nothing here can change anything when written, because the guard cannot tell
+# a write (``tee``, ``cp``, ``sed -i``, ``ln -s`` then ``>``) from a read. So
+# ``oom_score_adj`` and ``comm`` (the process name) are out, and so are the
+# counters a write resets (``memory.peak``, ``memory.max_usage_in_bytes``). In a
+# control group only files known to be read-only are let through
+# (:data:`_CGROUP_READ_ONLY_FILE`). A directory is not let through either: after ``cd /sys/fs/cgroup`` a bare ``echo 1 > cgroup.kill``
+# names no path the guard could check.
+_STATISTICS_FILE = re.compile(
+    r"/proc/(?:cpuinfo|diskstats|filesystems|loadavg|meminfo|swaps|uptime|version"
+    r"|vmstat|pressure/(?:cpu|io|memory))"
+    r"|/proc/(?:(?:\d+|self|\$\w+|\$\{\w+\})/)?"
+    r"(?:cgroup|exe|io|limits|oom_score|schedstat|stat|statm|status)"
+    r"|/sys/fs/cgroup(?:/(?!\.\.?(?:/|\Z))[\w.@:,\\-]+)+",
+    re.ASCII,
+)
+_CGROUP_READ_ONLY_FILE = re.compile(
+    r"cgroup\.(?:controllers|events|stat)"
+    r"|cpu\.stat|cpuacct\.(?:stat|usage_all)|io\.stat"
+    r"|memory\.(?:current|events|events\.local|stat|numa_stat|swap\.current"
+    r"|swap\.events|usage_in_bytes)"
+    r"|pids\.(?:current|events|peak)"
+    r"|blkio\.(?:throttle\.io_service_bytes|throttle\.io_serviced|io_service_bytes"
+    r"|io_serviced)",
+    re.ASCII,
+)
+
+
+def _is_statistics_file(expanded: str) -> bool:
+    """True for a path :data:`_STATISTICS_FILE` names that cannot be written to control.
+
+    A file of a control group is named ``<controller>.<name>``: ``cgroup.kill``,
+    ``cgroup.procs`` and ``memory.max`` kill, move or limit processes when written.
+    """
+    if not _STATISTICS_FILE.fullmatch(expanded):
+        return False
+    if not expanded.startswith("/sys/fs/cgroup"):
+        return True
+    name = expanded.rstrip("/").rpartition("/")[2]
+    return bool(_CGROUP_READ_ONLY_FILE.fullmatch(name))
+
 
 # File extension patterns that typically contain secrets.
 _SECRET_EXTENSIONS: tuple[str, ...] = (
@@ -271,8 +306,6 @@ def _is_secret_path(
 
 
 def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
-    if expanded in _PUBLIC_PROC_FILES:
-        return False
     for secret_dir in _SECRET_HOME_DIRS:
         if _path_has_prefix(expanded, _normalize_path_token(secret_dir)):
             return True
@@ -283,6 +316,8 @@ def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
     for prefix in _SECRET_ABS_PREFIXES:
         normalized = _normalize_path_token(prefix)
         if not _path_has_prefix(expanded, normalized):
+            continue
+        if _is_statistics_file(expanded):
             continue
         # ``exempt_under`` is the workspace the tool operates in. Only the
         # user's own home directory is exempt: a container running as root has
@@ -652,6 +687,75 @@ def _substitution_read_secret(
     return None
 
 
+# `dd if=.env`, `curl -d @.env`, `curl -F f=@.env`, `-F 'f=<.env'`: the file name
+# sits behind a `key=` and/or a `@`/`<` that makes the program read the file.
+_FILE_MARKERS = "@<"
+_FILE_KEYS = frozenset({"if", "of"})  # dd's file operands
+# `name@file` as curl's `--data-urlencode` reads it, with any name (`q[]@.env`)
+# except one with a space, which is prose far more often. The file must be
+# path-shaped or a dotfile, so `user@host` and `a@b.com` are not read as files.
+_NAMED_FILE = re.compile(r"[^\s=@]+@([/~.$][^@]*)")
+
+
+def _decorated_files(word: str) -> Iterator[str]:
+    """Yield the file names ``word`` can carry behind ``key=``, ``@`` or ``<``.
+
+    Not ``word`` itself. A `;type=...` suffix (curl's form options) is cut off
+    from names behind a marker, and both readings are yielded.
+    """
+    seen = {word}
+    pending = [word]
+    for _ in range(3):
+        nxt: list[str] = []
+        for item in pending:
+            options = []
+            if "=" in item:
+                key, value = item.split("=", 1)
+                # Only `dd if=`/`of=` reads a bare `key=file`. Elsewhere a `=`
+                # is prose, a sed delimiter or a URL query (`?path=/proc/..`),
+                # so a path after it is read only behind a `@`/`<` marker.
+                if key in _FILE_KEYS or (value and value[0] in _FILE_MARKERS):
+                    options.append(value)
+            if item[:1] and item[0] in _FILE_MARKERS:
+                rest = item[1:].strip("'\"")
+                options.extend((rest, rest.split(";", 1)[0]))
+            elif named := _NAMED_FILE.fullmatch(item):
+                # `curl --data-urlencode name@file`: the marker sits mid-word.
+                options.append(named.group(1))
+            for option in options:
+                if option and option not in seen:
+                    seen.add(option)
+                    nxt.append(option)
+                    yield option
+        pending = nxt
+
+
+def _path_shaped(value: str) -> bool:
+    return (
+        "/" in value
+        or "~" in value
+        or "$HOME" in value
+        or "${HOME}" in value
+        or value.startswith(".")
+    )
+
+
+def _decorated_secret(
+    word: str, workspace: Path | None, exempt: Path | None
+) -> str | None:
+    """The file name behind a ``key=``/``@``/``<`` in ``word`` if it is a secret."""
+    for value in _decorated_files(word):
+        if _links_to_secret(value, workspace) or (
+            _path_shaped(value) and _is_secret_path(value, workspace, exempt)
+        ):
+            return value
+    # `name@notes`: without a path shape only a link shows what it reads.
+    name, marker, file = word.partition("@")
+    if name and marker and "=" not in name and _links_to_secret(file, workspace):
+        return file
+    return None
+
+
 _SHORT_CLUSTER = re.compile(r"-[A-Za-z0-9]+(-.+)\Z", re.DOTALL)
 # Option letters whose attached value is a pattern, delimiter or replace
 # string, not a file: grep/sed -e, xargs -d/-I. Not -i (`ssh -i~/.ssh/key`) and
@@ -681,14 +785,19 @@ def _attached_short_values(word: str) -> Iterator[str]:
         letter = word[i - 1]
         if not _OPTION_LETTER.match(letter):
             break
-        if letter in _SHORT_NON_PATH_OPTIONS:
+        # `curl -d@file` is an exempt letter, but `@` and `<` mark a file read.
+        # Behind an `-e` they belong to a script (`sed -es@/root/@x@`).
+        if word[i] in _FILE_MARKERS:
+            if "e" in word[1:i]:
+                continue
+        elif letter in _SHORT_NON_PATH_OPTIONS:
             continue
         # `/`, `~` and `$` start a path anywhere. A `.` is also a file
         # extension, so it only counts after a short cluster (`-0rta.env`),
         # unless it is unmistakably a path (`./x`) or an env file (`.env*`),
         # which a longer cluster must not hide (`xargs -0prta.env`).
         first = word[i]
-        if first in "/~$" or (
+        if first in "/~$" + _FILE_MARKERS or (
             first == "."
             and (
                 i <= 5 or word.startswith("./", i) or word[i : i + 4].lower() == ".env"
@@ -778,6 +887,10 @@ def _scan_for_secret_path(
                 linked = operand.split("=", 1)[1]
                 if _links_to_secret(linked, workspace):
                     return linked
+                if decorated := _decorated_secret(
+                    operand.split("=", 1)[1], workspace, exempt
+                ):
+                    return decorated
             # A short option can carry a dash-named value without a separator
             # (`ssh -F-notes`, `xargs -a-notes`), including after other
             # switches in a cluster (`xargs -ra-notes`, `tar -xf-notes`).
@@ -794,8 +907,10 @@ def _scan_for_secret_path(
             # spaced one (`xargs -a.env`, `grep -f.env`, gptme#5954).
             if not is_operand and token.startswith("-") and not token.startswith("--"):
                 for value in _attached_short_values(token):
-                    if _is_secret_path(value, workspace, exempt) or _links_to_secret(
-                        value, workspace
+                    if (
+                        _is_secret_path(value, workspace, exempt)
+                        or _links_to_secret(value, workspace)
+                        or _decorated_secret(value, workspace, exempt)
                     ):
                         return value
             # After `--` or a redirect, a leading dash is part of a file name.
@@ -810,6 +925,8 @@ def _scan_for_secret_path(
         # before the path-shape heuristic below.
         if _links_to_secret(operand, workspace):
             return operand
+        if decorated := _decorated_secret(operand, workspace, exempt):
+            return decorated
         # Skip command names (heuristic: no path separators and no home marker)
         if (
             "/" not in token

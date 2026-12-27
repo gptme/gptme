@@ -134,6 +134,11 @@ function withAuthHeaders(
   return authHeader ? { ...headers, Authorization: authHeader } : headers;
 }
 
+// The provider step is longer than a small window, and this message is at its end.
+// Kept outside the component, so that it runs once per message and not per render.
+const scrollIntoViewOnMount = (element: HTMLElement | null) =>
+  element?.scrollIntoView?.({ block: 'nearest' });
+
 export function SetupWizard() {
   const { settings, updateSettings } = useSettings();
   const { api, isConnected$, isExchangingAuthCode, connect, connectionConfig } = useApi();
@@ -215,6 +220,8 @@ export function SetupWizard() {
   const [apiKey, setApiKey] = useState('');
   const [apiKeyModel, setApiKeyModel] = useState('');
   const [apiKeySaving, setApiKeySaving] = useState(false);
+  const [providerChecking, setProviderChecking] = useState(false);
+  const [providerCheckError, setProviderCheckError] = useState<string | null>(null);
   const [apiKeyError, setApiKeyError] = useState<string | null>(null);
   const [availableModels, setAvailableModels] = useState<SetupModelInfo[]>([]);
   const [recommendedModels, setRecommendedModels] = useState<string[]>([]);
@@ -335,24 +342,18 @@ export function SetupWizard() {
   }, [canEnterApiKey, providerModels, recommendedModels, step]);
 
   // Fetch /api/v2, check provider_configured, then advance to 'provider' or 'complete'.
-  const checkProviderAndAdvance = useCallback(
-    async ({ assumeConfiguredOnError = true }: { assumeConfiguredOnError?: boolean } = {}) => {
-      try {
-        if (!(await checkProviderConfigured())) {
-          setStep('provider');
-          return;
-        }
-      } catch (error) {
-        if (!assumeConfiguredOnError) {
-          throw error;
-        }
-        // On error, don't block the user — assume provider is configured.
+  const checkProviderAndAdvance = useCallback(async () => {
+    try {
+      if (!(await checkProviderConfigured())) {
+        setStep('provider');
+        return;
       }
-      completeSetup();
-      setStep('complete');
-    },
-    [checkProviderConfigured, completeSetup]
-  );
+    } catch {
+      // On error, don't block the user — assume provider is configured.
+    }
+    completeSetup();
+    setStep('complete');
+  }, [checkProviderConfigured, completeSetup]);
 
   const startServerWithRetry = useCallback(async () => {
     let lastError: unknown;
@@ -378,27 +379,28 @@ export function SetupWizard() {
     throw new Error(formatUnknownError(lastError, 'Failed to start gptme-server'));
   }, []);
 
-  const waitForRestartedServer = useCallback(async () => {
-    for (let attempt = 0; attempt < SERVER_READY_RETRY_COUNT; attempt += 1) {
-      try {
-        if (await checkProviderConfigured()) {
-          completeSetup();
-          setStep('complete');
-          return;
-        }
+  const waitForRestartedServer = useCallback(
+    async (timeoutMessage: string): Promise<boolean> => {
+      for (let attempt = 0; attempt < SERVER_READY_RETRY_COUNT; attempt += 1) {
+        try {
+          if (await checkProviderConfigured()) {
+            completeSetup();
+            setStep('complete');
+            return true;
+          }
 
-        setStep('provider');
-        return;
-      } catch {
-        if (attempt === SERVER_READY_RETRY_COUNT - 1) {
-          throw new Error(
-            'Saved the API key, but the server did not come back in time. Retry in a few seconds.'
-          );
+          setStep('provider');
+          return false;
+        } catch {
+          if (attempt < SERVER_READY_RETRY_COUNT - 1) {
+            await sleep(SERVER_READY_RETRY_DELAY_MS);
+          }
         }
-        await sleep(SERVER_READY_RETRY_DELAY_MS);
       }
-    }
-  }, [checkProviderConfigured, completeSetup]);
+      throw new Error(timeoutMessage);
+    },
+    [checkProviderConfigured, completeSetup]
+  );
 
   useEffect(() => {
     if (!isConnected) {
@@ -461,6 +463,7 @@ export function SetupWizard() {
     setConnectError(null);
     setCloudLoginStarted(false);
     setApiKeyError(null);
+    setProviderCheckError(null);
     lastAutoAdvanceBaseUrlRef.current = null;
     setStep(externalStep);
     setIsOpen(true);
@@ -602,6 +605,21 @@ export function SetupWizard() {
     }
   };
 
+  // Returns false when the app had no server of its own to stop: start_server
+  // may then have reused one that was already running, with its old config.
+  const restartServer = async (): Promise<boolean> => {
+    let stopped = true;
+    try {
+      await invokeTauri('stop_server');
+    } catch {
+      // No running server is fine; start_server will still launch one.
+      stopped = false;
+    }
+    await startServerWithRetry();
+    lastAutoAdvanceBaseUrlRef.current = null;
+    return stopped;
+  };
+
   // Save the user's API key through the server surface. The desktop app then
   // restarts its managed sidecar; any other server applies the key by itself.
   const handleSaveApiKey = async () => {
@@ -616,6 +634,7 @@ export function SetupWizard() {
     }
     setApiKeySaving(true);
     setApiKeyError(null);
+    setProviderCheckError(null);
     try {
       const { warning, restart_required } = await saveApiKeyToServer(
         apiKeyProvider,
@@ -651,15 +670,11 @@ export function SetupWizard() {
         }
         return;
       }
-      try {
-        await invokeTauri('stop_server');
-      } catch {
-        // No running server is fine; start_server will still launch one.
-      }
-      await startServerWithRetry();
+      await restartServer();
       setApiKey('');
-      lastAutoAdvanceBaseUrlRef.current = null;
-      await waitForRestartedServer();
+      await waitForRestartedServer(
+        'Saved the API key, but the server did not come back in time. Retry in a few seconds.'
+      );
     } catch (err) {
       setApiKeyError(formatUnknownError(err, 'Failed to save API key'));
     } finally {
@@ -669,15 +684,42 @@ export function SetupWizard() {
 
   const handleManualProviderCheck = async () => {
     setApiKeyError(null);
+    setProviderCheckError(null);
+    setProviderChecking(true);
     try {
-      await checkProviderAndAdvance({ assumeConfiguredOnError: false });
+      if (await checkProviderConfigured()) {
+        completeSetup();
+        setStep('complete');
+        return;
+      }
+      // The server reads its config when it starts, so an edited file only counts
+      // after a restart. A restart would end a sign-in that is still waiting.
+      let restarted = false;
+      if (canManageApiKeyInApp && !subscriptionConnecting) {
+        restarted = await restartServer();
+        const configured = await waitForRestartedServer(
+          'The server did not come back in time. Try again in a few seconds.'
+        );
+        if (configured) return;
+      }
+      setProviderCheckError(
+        restarted
+          ? 'Restarted the server, but it still finds no provider. Check your gptme config file.'
+          : subscriptionConnecting
+            ? 'The server still finds no provider. If you changed its config, finish the sign-in first or wait for it to end, then check again.'
+            : canManageApiKeyInApp
+              ? 'The server still finds no provider. If you changed its config, quit gptme, start it again and try once more.'
+              : 'The server still finds no provider. If you changed its config, restart it and try again.'
+      );
     } catch (err) {
-      setApiKeyError(
+      setProviderCheckError(
         formatUnknownError(
           err,
           'Could not verify provider configuration. Try again in a few seconds.'
         )
       );
+    } finally {
+      setProviderChecking(false);
     }
   };
 
@@ -780,6 +822,7 @@ export function SetupWizard() {
   const handleSubscriptionConnect = async () => {
     setSubscriptionConnecting(true);
     setSubscriptionError(null);
+    setProviderCheckError(null);
     setSubscriptionTaskId(null);
     setSubscriptionOauthUrl(null);
     stopSubscriptionPoll();
@@ -1432,7 +1475,12 @@ export function SetupWizard() {
                         value={apiKey}
                         onChange={(e) => setApiKey(e.target.value)}
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter' && !apiKeySaving && apiKey.trim().length > 0) {
+                          if (
+                            e.key === 'Enter' &&
+                            !apiKeySaving &&
+                            !providerChecking &&
+                            apiKey.trim().length > 0
+                          ) {
                             e.preventDefault();
                             void handleSaveApiKey();
                           }
@@ -1453,7 +1501,7 @@ export function SetupWizard() {
                     )}
                     <Button
                       onClick={() => void handleSaveApiKey()}
-                      disabled={apiKeySaving || apiKey.trim().length === 0}
+                      disabled={apiKeySaving || providerChecking || apiKey.trim().length === 0}
                     >
                       {apiKeySaving
                         ? 'Saving…'
@@ -1561,7 +1609,7 @@ export function SetupWizard() {
                   )}
                   <Button
                     onClick={() => void handleSubscriptionConnect()}
-                    disabled={subscriptionConnecting}
+                    disabled={subscriptionConnecting || providerChecking}
                     className="gap-2"
                     data-testid="setup-wizard-subscription-connect"
                   >
@@ -1589,12 +1637,29 @@ export function SetupWizard() {
                 </div>
               </div>
             )}
+            {providerCheckError && (
+              <div
+                ref={scrollIntoViewOnMount}
+                role="alert"
+                className="rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive dark:text-red-400"
+              >
+                {providerCheckError}
+              </div>
+            )}
             <DialogFooter className="flex-wrap gap-2 sm:gap-x-0">
-              <Button variant="outline" onClick={() => setStep('cloud')}>
+              <Button
+                variant="outline"
+                onClick={() => setStep('cloud')}
+                disabled={providerChecking}
+              >
                 Use gptme.ai instead
               </Button>
-              <Button variant="outline" onClick={() => void handleManualProviderCheck()}>
-                I configured a provider
+              <Button
+                variant="outline"
+                onClick={() => void handleManualProviderCheck()}
+                disabled={apiKeySaving || providerChecking}
+              >
+                {providerChecking ? 'Checking…' : 'I configured a provider'}
               </Button>
               <Button variant="ghost" onClick={closeWizard}>
                 Skip for now

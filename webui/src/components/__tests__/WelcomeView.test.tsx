@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { observable } from '@legendapp/state';
 import { SettingsProvider } from '@/contexts/SettingsContext';
 import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
@@ -8,6 +8,7 @@ import { setupWizard$ } from '@/stores/setupWizard';
 import { settingsModal$ } from '@/stores/settingsModal';
 import { serverRegistry$ } from '@/stores/servers';
 import { setLocation } from '@/test-utils/location';
+import { useWorkspaceSelection } from '@/hooks/useWorkspaceSelection';
 
 const mockNavigate = jest.fn();
 const mockInvalidateQueries = jest.fn();
@@ -17,6 +18,8 @@ const mockRestartAutoConnect = jest.fn();
 const mockCreateConversation = jest.fn();
 const mockCreateVoiceConversation = jest.fn();
 const mockWaitForConversationCreation = jest.fn();
+const mockGetChatConfig = jest.fn();
+let mockChosenFolder = '';
 const mockSendFailure = jest.fn();
 const mockFilesUploaded = jest.fn();
 const mockFetch = jest.fn();
@@ -88,6 +91,7 @@ jest.mock('@/contexts/ApiContext', () => {
         createConversationWithPlaceholder: mockCreateConversation,
         createConversation: mockCreateVoiceConversation,
         waitForConversationCreation: mockWaitForConversationCreation,
+        getChatConfig: mockGetChatConfig,
         authHeader: null,
         lastConnectionResult$,
         compatibilityWarning$,
@@ -156,6 +160,12 @@ jest.mock('../ChatInput', () => ({
       <button onClick={() => void onStartVoice({ workspace: '/home/me/proj' })}>
         Voice in the project
       </button>
+      <button onClick={() => void onStartVoice({ workspace: mockChosenFolder })}>
+        Voice in the chosen folder
+      </button>
+      <button onClick={() => void onSend('hello', { workspace: mockChosenFolder })}>
+        Send in the chosen folder
+      </button>
       <button onClick={() => void onSend('text draft', {}).catch(mockSendFailure)}>
         Send text fixture
       </button>
@@ -203,6 +213,7 @@ describe('WelcomeView', () => {
     mockRestartAutoConnect.mockReset().mockResolvedValue(undefined);
     mockCreateConversation.mockReset();
     mockWaitForConversationCreation.mockReset().mockResolvedValue(undefined);
+    mockGetChatConfig.mockReset();
     mockSendFailure.mockReset();
     mockFilesUploaded.mockReset();
     mockNavigate.mockClear();
@@ -316,6 +327,74 @@ describe('WelcomeView', () => {
       fireEvent.click(screen.getByRole('button', { name: button }));
     });
     expect(mockCreateVoiceConversation.mock.calls[0][2].chat.workspace).toBe(workspace);
+  });
+
+  describe('the folder that filters the chat list', () => {
+    const resolved = '/home/me/Documents/bills';
+    // As the server answers: `chat.workspace` is shortened, the list has `workspace_path`.
+    const config = { chat: { workspace: '~/Documents/bills' }, workspace_path: resolved };
+
+    const start = async (folder: string, button = 'Send in the chosen folder') => {
+      mockChosenFolder = folder;
+      mockCreateConversation.mockResolvedValue('in-folder');
+      mockCreateVoiceConversation.mockReset().mockResolvedValue({});
+      const { result } = renderHook(() => useWorkspaceSelection());
+      act(() => result.current.setWorkspace(folder));
+      render(
+        <SettingsProvider>
+          <WelcomeView />
+        </SettingsProvider>
+      );
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: button }));
+      });
+      return result;
+    };
+
+    it.each([
+      ['typed with ~', '~/Documents/bills', 'Send in the chosen folder'],
+      ['chosen through a symlink', '/home/me/link', 'Send in the chosen folder'],
+      ['typed with ~, for a voice chat', '~/Documents/bills', 'Voice in the chosen folder'],
+    ])("becomes the server's path when it was %s", async (_, folder, button) => {
+      mockGetChatConfig.mockResolvedValue(config);
+      const selection = await start(folder, button);
+      expect(selection.current.workspace).toBe(resolved);
+    });
+
+    it('stays when another one was chosen before the server answered', async () => {
+      let answer!: (value: typeof config) => void;
+      mockGetChatConfig.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+      const selection = await start('~/Documents/bills');
+      act(() => selection.current.setWorkspace('/home/me/other'));
+      await act(async () => answer(config));
+      expect(selection.current.workspace).toBe('/home/me/other');
+    });
+
+    it('waits for the refreshed list, which still has the new chat under the typed path', async () => {
+      let refreshed!: () => void;
+      mockInvalidateQueries.mockReturnValueOnce(new Promise<void>((done) => (refreshed = done)));
+      mockGetChatConfig.mockResolvedValue(config);
+      const selection = await start('~/Documents/bills');
+      expect(selection.current.workspace).toBe('~/Documents/bills');
+      await act(async () => refreshed());
+      expect(selection.current.workspace).toBe(resolved);
+    });
+
+    it('stays @log, which gives every chat a folder of its own', async () => {
+      mockGetChatConfig.mockResolvedValue({
+        ...config,
+        workspace_path: '/logs/in-folder/workspace',
+      });
+      const selection = await start('@log');
+      expect(selection.current.workspace).toBe('@log');
+    });
+
+    it('stays when the server does not say its path', async () => {
+      mockGetChatConfig.mockRejectedValue(new Error('offline'));
+      const selection = await start('~/Documents/bills');
+      expect(selection.current.workspace).toBe('~/Documents/bills');
+      expect(mockInvalidateQueries).toHaveBeenCalled();
+    });
   });
 
   it('propagates attachment failure without navigating and forwards the upload handoff', async () => {
