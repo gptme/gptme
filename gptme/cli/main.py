@@ -1677,11 +1677,6 @@ def main(
 
     if is_existing_conversation:
         logger.debug("Existing conversation found, skipping initial prompt generation")
-        if prompt_system == "full-noexamples":
-            logger.warning(
-                "--system full-noexamples has no effect when resuming an existing conversation; "
-                "the persisted system prompt is kept unchanged"
-            )
         initial_msgs = []
         # With -m, chat() appends a replacement prompt for the new model and tool
         # format, from this run's prompt choices or else the recorded ones.

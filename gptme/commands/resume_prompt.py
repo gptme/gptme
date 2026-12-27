@@ -5,7 +5,8 @@ format the conversation was created with. ``-m <other-model>`` switches both,
 so the frontend appends a fresh prompt generation, as ``/model`` does.
 """
 
-from dataclasses import asdict, dataclass, replace
+import logging
+from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -13,6 +14,8 @@ if TYPE_CHECKING:
 
     from ..message import Message, MessageMetadata
     from ..prompts import ContextMode
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -116,6 +119,8 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
     args, changed = config._cli_resume_prompt, config._cli_resume_model_changed
     if args is None or config.chat is None:
         return
+    # Used once: a nested chat() in this process must not see it.
+    config._cli_resume_prompt = None
     # A log from before the stamps may hold a custom --system nobody recorded.
     # Replace its prompt only when the tool format changed and it has to go.
     saved_format = config._cli_resume_saved_format
@@ -124,17 +129,20 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
     # persisted, so the stamp check still catches the stale prompt on a retry.
     full_model = _full_model_name(model or config.chat.model)
     if not _prompt_is_stale(manager.log, full_model, tool_format, fallback=fallback):
+        if args.system_prompt == "full-noexamples":
+            logger.warning(
+                "--system full-noexamples has no effect when resuming an existing "
+                "conversation; the persisted system prompt is kept unchanged"
+            )
         return
     # The live chat config carries this run's modes; the saved one is the
     # conversation's original, so a headless run would get an interactive prompt.
-    chat_config = replace(
-        config.chat, system_prompt=args.system_prompt or config.chat.system_prompt
-    )
     for msg in _replacement_prompt(
-        chat_config,
+        config.chat,
         model=full_model,
         tool_format=tool_format,  # type: ignore[arg-type]
         previous_messages=manager.log,
+        system_prompt=args.system_prompt,
         context_mode=args.context_mode,
         context_include=args.context_include,
     ):
