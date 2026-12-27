@@ -915,12 +915,21 @@ are mapped to gptme hints:</p>
 </div>
 <p>Once connected, <code class="docutils literal notranslate"><span class="pre">gptme</span> <span class="pre">--tools</span> <span class="pre">&quot;hint:read-only&quot;</span></code> will include <code class="docutils literal notranslate"><span class="pre">read_file</span></code>
 while excluding any MCP tools without the <code class="docutils literal notranslate"><span class="pre">read-only</span></code> annotation.</p>
+<div class="admonition warning">
+<p class="admonition-title">Warning</p>
+<p>The annotation is the server’s own claim, and gptme does not check it. A tool
+that calls itself read-only can still write files or run commands. Use
+<code class="docutils literal notranslate"><span class="pre">hint:</span></code> patterns only with servers you trust, and name the tools exactly
+otherwise. gptme never skips a confirmation because of an MCP annotation, but
+<code class="docutils literal notranslate"><span class="pre">--no-confirm</span></code> skips it for every tool.</p>
+</div>
 </section>
 <section id="example-profiles">
 <h3>Example profiles<a class="headerlink" href="#example-profiles" title="Link to this heading">#</a></h3>
 <p>These are ad-hoc allowlists; for gptme’s built-in agent profiles (<code class="docutils literal notranslate"><span class="pre">explorer</span></code>,
 <code class="docutils literal notranslate"><span class="pre">researcher</span></code>, <code class="docutils literal notranslate"><span class="pre">developer</span></code>, <code class="docutils literal notranslate"><span class="pre">verifier</span></code>), see <a class="reference internal" href="profiles.html"><span class="doc">Agent Profiles</span></a>.</p>
-<p><strong>Read-only research agent</strong> — cannot write files or run commands:</p>
+<p><strong>Research agent</strong> — no built-in shell or file-editing tools, plus the MCP tools
+whose server says that they are read-only:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>gptme<span class="w"> </span>--tools<span class="w"> </span><span class="s2">"browser,rag,chats,hint:read-only"</span><span class="w"> </span><span class="s2">"research X"</span>
 </pre></div>
 </div>
@@ -928,7 +937,8 @@ while excluding any MCP tools without the <code class="docutils literal notransl
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>gptme<span class="w"> </span>--tools<span class="w"> </span><span class="s2">"read,save,patch,morph,ipython"</span><span class="w"> </span><span class="s2">"refactor this module"</span>
 </pre></div>
 </div>
-<p><strong>Safe MCP integration</strong> — built-in defaults plus only read-only MCP tools:</p>
+<p><strong>Limited MCP integration</strong> — built-in defaults plus only the MCP tools whose
+server says that they are read-only:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>gptme<span class="w"> </span>--tools<span class="w"> </span><span class="s2">"+hint:read-only"</span><span class="w"> </span><span class="s2">"help me explore this codebase"</span>
 </pre></div>
 </div>

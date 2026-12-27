@@ -639,9 +639,12 @@
 <p><code class="docutils literal notranslate"><span class="pre">gptme.guards</span></code> judges a shell command before it runs, for gptme and for other
 agent harnesses. The rules catch common mistakes. They are <strong>not a sandbox</strong>:
 a command hidden behind <code class="docutils literal notranslate"><span class="pre">bash</span> <span class="pre">-c</span></code>, <code class="docutils literal notranslate"><span class="pre">eval</span></code> or an alias, or spelled differently
-to get around a rule, is out of scope.</p>
+to get around a rule, is out of scope. Some rules look inside <code class="docutils literal notranslate"><span class="pre">bash</span> <span class="pre">-c</span> <span class="pre">'...'</span></code>
+anyway; the table says so where it matters.</p>
 <section id="rules">
 <h2>Rules<a class="headerlink" href="#rules" title="Link to this heading">#</a></h2>
+<p>The table says which commands a rule matches. Inside gptme a match only gives a
+warning, unless you set <code class="docutils literal notranslate"><span class="pre">GPTME_GUARDRAILS=enforce</span></code> (see <a class="reference internal" href="#inside-gptme">Inside gptme</a>).</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <colgroup>
 <col style="width: 28.0%" />
@@ -664,8 +667,10 @@ program).</p></td>
 <tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">secret-path</span></code></p></td>
 <td><p>Shell commands that read secret locations: <code class="docutils literal notranslate"><span class="pre">~/.ssh</span></code>, <code class="docutils literal notranslate"><span class="pre">~/.aws</span></code>,
 <code class="docutils literal notranslate"><span class="pre">~/.gnupg</span></code>, <code class="docutils literal notranslate"><span class="pre">~/.kube</span></code>, <code class="docutils literal notranslate"><span class="pre">~/.config/gh</span></code>, <code class="docutils literal notranslate"><span class="pre">~/.config/gptme</span></code>,
-<code class="docutils literal notranslate"><span class="pre">/etc/shadow</span></code> and similar, plus <code class="docutils literal notranslate"><span class="pre">.pem</span></code>/<code class="docutils literal notranslate"><span class="pre">.key</span></code>-style files and globs
-that expand to them.</p></td>
+<code class="docutils literal notranslate"><span class="pre">/etc/shadow</span></code> and similar, plus <code class="docutils literal notranslate"><span class="pre">.env</span></code> files, <code class="docutils literal notranslate"><span class="pre">config.local.toml</span></code>,
+<code class="docutils literal notranslate"><span class="pre">.pem</span></code>/<code class="docutils literal notranslate"><span class="pre">.key</span></code>-style files and globs that expand to them, also inside
+<code class="docutils literal notranslate"><span class="pre">bash</span> <span class="pre">-c</span> <span class="pre">'...'</span></code>. A recursive search is denied only if it would print a
+value from such a file.</p></td>
 </tr>
 <tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">credential-output</span></code></p></td>
 <td><p>Commands that print credentials: shell xtrace (<code class="docutils literal notranslate"><span class="pre">bash</span> <span class="pre">-x</span></code>, <code class="docutils literal notranslate"><span class="pre">set</span> <span class="pre">-x</span></code>),
@@ -677,14 +682,6 @@ Literal <code class="docutils literal notranslate"><span class="pre">printenv</s
 <td><p><code class="docutils literal notranslate"><span class="pre">tmux</span> <span class="pre">kill-server</span></code> without <code class="docutils literal notranslate"><span class="pre">-L</span></code>/<code class="docutils literal notranslate"><span class="pre">-S</span></code> (or with one that still reaches
 your server), and <code class="docutils literal notranslate"><span class="pre">pkill</span></code>/<code class="docutils literal notranslate"><span class="pre">killall</span></code> of tmux. <code class="docutils literal notranslate"><span class="pre">TMUX_TMPDIR</span></code> does not
 help, because <code class="docutils literal notranslate"><span class="pre">$TMUX</span></code> takes precedence over it.</p></td>
-</tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">shell-denylist</span></code>, <code class="docutils literal notranslate"><span class="pre">credential-output</span></code></p></td>
-<td><p>Destructive commands, and commands that print tokens or the environment.</p></td>
-</tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">secret-path</span></code></p></td>
-<td><p>Reads of keys, <code class="docutils literal notranslate"><span class="pre">.env</span></code> files, <code class="docutils literal notranslate"><span class="pre">config.local.toml</span></code> and credential
-directories, also inside <code class="docutils literal notranslate"><span class="pre">bash</span> <span class="pre">-c</span> <span class="pre">'...'</span></code>. A recursive search is denied
-only if it would print a value from such a file.</p></td>
 </tr>
 <tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">verify-pipe</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">pytest</span> <span class="pre">|</span> <span class="pre">tail</span> <span class="pre">-1</span> <span class="pre">&amp;&amp;</span> <span class="pre">git</span> <span class="pre">commit</span></code>: the pipe hides a failed check from the
