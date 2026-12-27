@@ -1,5 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { useState } from 'react';
+import { serverRegistry$ } from '@/stores/servers';
 import { useSteerSubmission } from '@/hooks/useSteerSubmission';
 import {
   conversations$,
@@ -27,7 +28,7 @@ function arrive(content: string) {
 
 describe('a steer whose answer was lost', () => {
   const steerConversation = jest.fn();
-  let steer: (message: string) => Promise<boolean>;
+  let steer: ReturnType<typeof conversationTurnActions>['steerMessage'];
 
   beforeEach(() => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
@@ -35,7 +36,7 @@ describe('a steer whose answer was lost', () => {
     chat = `steer-chat-${++chats}`;
     initConversation(chat);
     steer = conversationTurnActions(
-      { steerConversation } as unknown as IApiClient,
+      { baseUrl: 'https://one.test', steerConversation } as unknown as IApiClient,
       chat
     ).steerMessage;
   });
@@ -76,7 +77,7 @@ describe('a steer whose answer was lost', () => {
       setGenerating(chat, running);
       await expect(steer('be brief')).resolves.toBe(true);
       expect(conversations$.get(chat)!.pendingSteers.peek() ?? []).toEqual(
-        running ? ['be brief'] : []
+        running ? [{ clientId: ids()[0], content: 'be brief' }] : []
       );
     }
   );
@@ -139,6 +140,52 @@ describe('a steer whose answer was lost', () => {
     expect(ids()[2]).toBe(ids()[0]);
     expect(ids()[3]).toBe(ids()[1]);
     expect(ids()[0]).not.toBe(ids()[1]);
+  });
+
+  it.each([
+    { id: 'two', baseUrl: 'https://two.test', authToken: null, late: false },
+    { id: 'one', baseUrl: 'https://one.test', authToken: 'other-account', late: false },
+    { id: 'one', baseUrl: 'https://one.test', authToken: 'other-account', late: true },
+  ])('isolates a lost steer ($baseUrl, late failure: $late)', async (other) => {
+    const servers = serverRegistry$.servers.peek();
+    const first = { ...servers[0], id: 'one', baseUrl: 'https://one.test', useAuthToken: false };
+    const { id, baseUrl, authToken } = other;
+    const second = { ...first, id, baseUrl, authToken, useAuthToken: !!authToken };
+    const switchTo = (server: typeof first) => {
+      serverRegistry$.servers.set([server]);
+      if (conversations$.get(chat)!.serverId.peek() !== server.id) initConversation(chat);
+      conversations$.get(chat)!.serverId.set(server.id);
+    };
+    try {
+      switchTo(first);
+      let fail!: () => void;
+      steerConversation
+        .mockReturnValueOnce(new Promise<void>((_, reject) => (fail = () => reject(lost))))
+        .mockResolvedValue(undefined);
+      const original = steer('be brief');
+      if (!other.late) {
+        fail();
+        await expect(original).rejects.toThrow();
+      }
+      switchTo(second);
+      const authHeader = authToken ? `Bearer ${authToken}` : null;
+      await conversationTurnActions(
+        { baseUrl, authHeader, steerConversation } as unknown as IApiClient,
+        chat
+      ).steerMessage('be brief');
+      await act(async () => arrive('be brief'));
+      switchTo(first);
+      await act(async () => arrive('another task'));
+      if (other.late) {
+        fail();
+        await expect(original).rejects.toThrow();
+      }
+      await steer('be brief');
+      expect(ids()[1]).not.toBe(ids()[0]);
+      expect(ids()[2]).toBe(ids()[0]);
+    } finally {
+      serverRegistry$.servers.set(servers);
+    }
   });
 
   it('forgets the id when the server says it has not queued it', async () => {
@@ -250,6 +297,62 @@ describe('a steer whose answer was lost', () => {
     // The new message is still unconfirmed, so sending it again keeps its id.
     await expect(steer('be brief')).resolves.toBe(true);
     expect(ids()[3]).toBe(ids()[2]);
+  });
+
+  it('matches a lost steer by ID when another sender uses the same text', async () => {
+    steerConversation.mockRejectedValueOnce(lost);
+    const { result } = renderComposer();
+    await act(() => result.current.submitSteer('be brief', options, steer));
+    const log = conversations$.get(chat)!.data.log;
+    const saved = (id: string) => {
+      log.push({ role: 'user', content: 'be brief', metadata: { client_id: id } });
+    };
+    await act(async () => saved('someone-else'));
+    expect(result.current.text).toBe('be brief');
+    await act(async () => saved(ids()[0]));
+    expect(result.current.text).toBe('');
+  });
+
+  it('keeps a lost steer when a log reset restores an older copy', async () => {
+    steerConversation.mockRejectedValueOnce(lost).mockResolvedValue(undefined);
+    arrive('be brief');
+    const { result } = renderComposer();
+    await act(() => result.current.submitSteer('be brief', options, steer));
+    initConversation(chat);
+    await act(async () => arrive('be brief'));
+    expect(result.current.text).toBe('be brief');
+    await act(async () => {
+      await steer('be brief');
+    });
+    expect(ids()[1]).toBe(ids()[0]);
+  });
+
+  it('does not attach a failed queued confirmation to a new draft', async () => {
+    steerConversation
+      .mockRejectedValueOnce(lost)
+      .mockRejectedValueOnce(lost)
+      .mockResolvedValue(undefined);
+    await expect(steer('be brief')).rejects.toThrow();
+    await act(async () => arrive('be brief'));
+    await expect(steer('be brief', ids()[0])).rejects.toThrow('Failed to fetch');
+    await steer('be brief');
+    expect(ids()[1]).toBe(ids()[0]);
+    expect(ids()[2]).not.toBe(ids()[0]);
+  });
+
+  it('resolves a queued ID without taking over a newer steer with the same text', async () => {
+    steerConversation
+      .mockRejectedValueOnce(lost)
+      .mockRejectedValueOnce(lost)
+      .mockResolvedValue(undefined);
+    await expect(steer('be brief')).rejects.toThrow();
+    await act(async () => arrive('be brief'));
+    await expect(steer('be brief')).rejects.toThrow();
+    await expect(steer('be brief', ids()[0])).resolves.toBe(true);
+    expect(conversations$.get(chat)!.pendingSteers.peek() ?? []).toEqual([]);
+    await steer('be brief');
+    expect(ids()[0]).not.toBe(ids()[1]);
+    expect(ids().slice(2)).toEqual(ids().slice(0, 2));
   });
 
   it('stops waiting for a message that never got to the server', async () => {

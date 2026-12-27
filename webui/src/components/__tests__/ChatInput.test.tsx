@@ -685,7 +685,7 @@ describe('ChatInput', () => {
         if (delivered) steerConversation.mockResolvedValueOnce(undefined);
         else steerConversation.mockRejectedValueOnce(new ApiClientError('no turn', 409));
         const { steerMessage } = conversationTurnActions(
-          { steerConversation } as unknown as IApiClient,
+          { baseUrl: mockBaseUrl, steerConversation } as unknown as IApiClient,
           'conv-a'
         );
         const onSend = renderBusy(jest.fn(steerMessage));
@@ -712,6 +712,105 @@ describe('ChatInput', () => {
         expect(steerConversation).toHaveBeenCalledTimes(2);
       }
     );
+
+    const queueLostSteer = async (altKey: boolean) => {
+      const steerConversation = jest.fn().mockRejectedValueOnce(new TypeError('lost response'));
+      const { steerMessage } = conversationTurnActions(
+        { baseUrl: mockBaseUrl, steerConversation } as unknown as IApiClient,
+        'conv-a'
+      );
+      const onSend = renderBusy(jest.fn(steerMessage));
+      const input = screen.getByRole('textbox');
+      fireEvent.change(input, { target: { value: 'use tabs' } });
+      await act(async () => {
+        fireEvent.keyDown(input, { key: 'Enter' });
+      });
+      if (!altKey) {
+        act(() => mockConversation$.pendingTool.set({ id: 'tool-1', tooluse: { tool: 'shell' } }));
+      }
+      fireEvent.keyDown(input, { key: 'Enter', altKey });
+      expect(screen.getByText('Queued: use tabs')).toBeInTheDocument();
+      expect(steerConversation).toHaveBeenCalledTimes(1);
+      expect(onSend).not.toHaveBeenCalled();
+      return { steerConversation, steerMessage, onSend, input };
+    };
+
+    it.each([
+      [true, true],
+      [true, false],
+      [false, true],
+      [false, false],
+    ])(
+      'retries a queued steer when idle (Alt+Enter: %s, already delivered: %s)',
+      async (altKey, delivered) => {
+        const { steerConversation, onSend } = await queueLostSteer(altKey);
+        if (delivered) steerConversation.mockResolvedValueOnce(undefined);
+        else steerConversation.mockRejectedValueOnce(new ApiClientError('no turn', 409));
+        act(() => mockConversation$.assign({ isGenerating: false, pendingTool: null }));
+        await waitFor(() => expect(screen.queryByText(/^Queued:/)).not.toBeInTheDocument());
+        expect(steerConversation).toHaveBeenCalledTimes(2);
+        expect(steerConversation.mock.calls[1]).toEqual(steerConversation.mock.calls[0]);
+        expect(onSend).toHaveBeenCalledTimes(delivered ? 0 : 1);
+        if (!delivered) {
+          expect(onSend).toHaveBeenCalledWith(
+            'use tabs',
+            expect.objectContaining({ sendSource: 'queue' })
+          );
+        }
+      }
+    );
+
+    it('keeps a queued steer ID after another pane confirms it and flushes the next item', async () => {
+      const { steerConversation, steerMessage, onSend, input } = await queueLostSteer(true);
+      steerConversation.mockResolvedValue(undefined);
+      await act(async () => {
+        await steerMessage('use tabs');
+      });
+      fireEvent.change(input, { target: { value: 'next task' } });
+      fireEvent.keyDown(input, { key: 'Enter', altKey: true });
+      act(() => mockConversation$.isGenerating.set(false));
+      await waitFor(() => expect(onSend).toHaveBeenCalledWith('next task', expect.any(Object)));
+      expect(onSend).toHaveBeenCalledTimes(1);
+      expect(steerConversation.mock.calls[2]).toEqual(steerConversation.mock.calls[0]);
+    });
+
+    it('keeps a queued steer distinct from the same text queued a second time', async () => {
+      const { steerConversation, onSend, input } = await queueLostSteer(true);
+      steerConversation.mockResolvedValue(undefined);
+      fireEvent.change(input, { target: { value: 'use tabs' } });
+      fireEvent.keyDown(input, { key: 'Enter', altKey: true });
+      act(() => mockConversation$.isGenerating.set(false));
+      await waitFor(() => expect(screen.queryByText(/^Queued:/)).not.toBeInTheDocument());
+      expect(steerConversation).toHaveBeenCalledTimes(2);
+      expect(steerConversation.mock.calls[1]).toEqual(steerConversation.mock.calls[0]);
+      expect(onSend).toHaveBeenCalledTimes(1);
+      expect(onSend).toHaveBeenCalledWith('use tabs', expect.any(Object));
+    });
+
+    it('keeps a queued retry after an auth error instead of sending a duplicate', async () => {
+      const { steerConversation, onSend } = await queueLostSteer(true);
+      steerConversation.mockRejectedValueOnce(new ApiClientError('unauthorized', 401));
+      act(() => mockConversation$.isGenerating.set(false));
+      const retry = await screen.findByRole('button', { name: 'Retry send' });
+      expect(onSend).not.toHaveBeenCalled();
+      steerConversation.mockResolvedValueOnce(undefined);
+      fireEvent.click(retry);
+      await waitFor(() => expect(screen.queryByText(/^Queued:/)).not.toBeInTheDocument());
+      expect(steerConversation.mock.calls[2]).toEqual(steerConversation.mock.calls[0]);
+      expect(onSend).not.toHaveBeenCalled();
+    });
+
+    it('sends an edited queued steer as a new message', async () => {
+      const { steerConversation, onSend } = await queueLostSteer(true);
+      fireEvent.click(screen.getByRole('button', { name: 'Edit queued message' }));
+      fireEvent.change(screen.getByRole('textbox', { name: 'Edit queued message' }), {
+        target: { value: 'use spaces' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Save queued message' }));
+      act(() => mockConversation$.isGenerating.set(false));
+      await waitFor(() => expect(onSend).toHaveBeenCalledWith('use spaces', expect.any(Object)));
+      expect(steerConversation).toHaveBeenCalledTimes(1);
+    });
 
     it('queues commands rather than steering them', async () => {
       const onSteer = jest.fn().mockResolvedValue(true);
