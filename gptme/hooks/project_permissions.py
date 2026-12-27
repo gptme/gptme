@@ -73,6 +73,16 @@ _FIRST_WORDS = {"ruff": "check format", "biome": "check format lint ci"}
 # They rewrite what they find below a folder, also through a link.
 _REWRITERS = frozenset("ruff black isort eslint prettier biome rubocop fmt".split())
 _MAX_ENTRIES = 100_000
+# Installers fill these folders with hard links to their cache (uv, pnpm). The
+# rewriters named here leave them alone unless a call goes there.
+_VENVS = frozenset({".venv", "venv"})
+_INSTALLED = {
+    "ruff": _VENVS | {"node_modules"},
+    "isort": _VENVS | {"node_modules"},
+    "black": _VENVS,
+    "eslint": frozenset({"node_modules"}),
+    "prettier": frozenset({"node_modules"}),
+}
 # Interpreters: the rule names the file that is run, or one of these modules.
 _INTERPRETER = re.compile(r"python|python\d(?:\.\d+)?|node|ruby|bash|sh")
 _MODULES = frozenset({"pytest", "ruff", "mypy", "black", "isort", "flake8", "pylint"})
@@ -409,8 +419,13 @@ def _assess_command(command: str, root: Path, cwd: Path) -> Verdict:
         rule = rule_for(words, root, cwd)
         if rule is None or not _stays_inside(words[1:], root, cwd):
             return Verdict()
-        if not _REWRITERS.isdisjoint(rule) and _links_lead_out(root):
-            return Verdict()
+        rewriter = next((word for word in rule if word in _REWRITERS), None)
+        if rewriter:
+            skipped = _INSTALLED.get(rewriter, frozenset())
+            if _goes_to(skipped, words[1:], cwd):
+                skipped = frozenset()
+            if _links_lead_out(root, skipped):
+                return Verdict()
         (used if rule in allowed else missing).append(rule)
     if missing:
         rules = tuple(dict.fromkeys(missing))
@@ -491,11 +506,30 @@ def _scripts(root: Path, cwd: Path) -> list[str]:
     return []
 
 
-def _links_lead_out(root: Path) -> bool:
-    """Whether a program that rewrites files could reach one outside ``root``."""
+def _goes_to(folders: frozenset[str], args: list[str], cwd: Path) -> bool:
+    """Whether a call may enter one of ``folders``: from there, or by name."""
+    if any(char in arg for arg in args for char in "*?["):
+        return True  # can't tell
+    names = [piece for arg in args for piece in arg.split("=")]
+    # Resolved: another link or, on macOS, another spelling leads there too.
+    paths = [cwd, *((cwd / name).resolve() for name in names)]
+    return any(part.lower() in folders for path in paths for part in path.parts)
+
+
+def _links_lead_out(root: Path, skipped: frozenset[str] | None = None) -> bool:
+    """Whether a link in ``root`` leads to a file outside it.
+
+    With ``skipped``, for a program that rewrites files, hard links count too,
+    except in ``.git`` and the folders named there, which it does not enter.
+    """
     folders, seen = [root], 0
     while folders:
-        with os.scandir(folders.pop()) as entries:
+        folder = folders.pop()
+        parts = folder.relative_to(root).parts
+        hard_links = (
+            skipped is not None and ".git" not in parts and skipped.isdisjoint(parts)
+        )
+        with os.scandir(folder) as entries:
             for entry in entries:
                 seen += 1
                 if seen > _MAX_ENTRIES:
@@ -512,6 +546,9 @@ def _links_lead_out(root: Path) -> bool:
                         and target.is_file()
                     ):
                         return True
+                # ``entry.stat()`` always says 0 links on Windows.
+                elif hard_links and os.lstat(entry.path).st_nlink > 1:
+                    return True
     return False
 
 
