@@ -9201,6 +9201,44 @@ def test_v2_message_sent_again_is_saved_once(client: FlaskClient, content: str):
     assert post("b") == ["b"]  # the same words, but another message
 
 
+def test_v2_saved_message_shows_which_window_sent_it(client: FlaskClient):
+    """Two windows send the same words; only the id tells their messages apart."""
+    url = f"/api/v2/conversations/{create_conversation(client)['conversation_id']}"
+    for client_id in ("a", "b", None):
+        body = {"role": "user", "content": "yes", "client_id": client_id}
+        assert client.post(url, json=body).status_code == 200
+    log = client.get(url).get_json()["log"]
+    assert [
+        m.get("metadata", {}).get("client_id") for m in log if m["content"] == "yes"
+    ] == ["a", "b", None]
+
+
+@pytest.mark.parametrize(("content", "status"), [("hello", 200), ("/tokens", 409)])
+def test_v2_message_sent_again_after_a_restart_is_saved_once(
+    client: FlaskClient, monkeypatch, content: str, status: int
+):
+    """The answer got lost because the server went away, and its memory with it."""
+    url = f"/api/v2/conversations/{create_conversation(client)['conversation_id']}"
+    body = {"role": "user", "content": content, "client_id": "lost-answer"}
+    # A command that leaves its row in the log; most remove it.
+    monkeypatch.setattr("gptme.server.api_v2.handle_cmd", lambda *a, **kw: iter(()))
+    assert client.post(url, json=body).status_code == 200
+    monkeypatch.setattr("gptme.server.api_v2._saved_client_ids", {})
+
+    assert client.post(url, json=body).status_code == status
+    log = client.get(url).get_json()["log"]
+    assert len([m for m in log if m["content"] == content]) == 1
+
+    # The model may be answering it already, started from another window.
+    monkeypatch.setattr(
+        "gptme.server.api_v2_sessions.SessionManager.conversation_generating",
+        lambda *a: True,
+    )
+    assert client.post(url, json=body).status_code == status
+    body["client_id"] = "another"
+    assert client.post(url, json=body).status_code == 409
+
+
 def test_v2_command_sent_again_gets_the_same_answer(client: FlaskClient):
     """Without ``awaiting_reply`` the client asks the model for a reply to it."""
     conv_id = create_conversation(client)["conversation_id"]

@@ -6,6 +6,7 @@
  */
 import '@testing-library/jest-dom';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { observable } from '@legendapp/state';
 import { InlineToolConfirmation } from '../InlineToolConfirmation';
 import type { ExecutingTool, PendingTool } from '@/stores/conversations';
@@ -802,5 +803,89 @@ describe("InlineToolConfirmation — don't ask again", () => {
     fireEvent.click(button()!);
     await waitFor(() => expect(button()).toBeEnabled());
     expect(screen.getByRole('alert')).toHaveTextContent('disk full');
+  });
+});
+
+describe('InlineToolConfirmation — focus after an answer', () => {
+  const setup = () => {
+    const pendingTool$ = observable<PendingTool | null>(makePendingTool({ remember: '`pytest`' }));
+    render(
+      <main data-conversation-pane>
+        <InlineToolConfirmation
+          pendingTool$={pendingTool$}
+          onConfirm={jest.fn().mockResolvedValue(undefined)}
+          onEdit={jest.fn()}
+          onSkip={jest.fn().mockResolvedValue(undefined)}
+          onAuto={jest.fn().mockResolvedValue(undefined)}
+          onRemember={jest.fn().mockResolvedValue(undefined)}
+        />
+        <textarea data-chat-composer aria-label="Chat message" />
+      </main>
+    );
+    return userEvent.setup();
+  };
+  const composer = () => screen.getByRole('textbox', { name: 'Chat message' });
+
+  it.each(['Execute', 'Skip', "Don't ask again for `pytest` here"])(
+    'goes to the message field after %s by keyboard',
+    async (name) => {
+      const user = setup();
+      // Tab, not focus(): only a keyboard focus counts.
+      while (document.activeElement !== screen.getByRole('button', { name })) await user.tab();
+      await user.keyboard('{Enter}');
+      expect(composer()).toHaveFocus();
+      expect(composer()).toHaveValue('');
+    }
+  );
+
+  it('goes there after a choice from the menu by keyboard', async () => {
+    const user = setup();
+    const menu = screen.getByTitle('Auto-confirm multiple tools');
+    while (document.activeElement !== menu) await user.tab();
+    await user.keyboard('{Enter}');
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(composer()).toHaveFocus());
+  });
+  it('goes there when the mouse opened the menu and the keyboard chose', async () => {
+    const user = setup();
+    await user.click(screen.getByTitle('Auto-confirm multiple tools'));
+    await user.keyboard('{ArrowDown}{Enter}');
+    await waitFor(() => expect(composer()).toHaveFocus());
+  });
+
+  it('still sends the answer in an engine that has no :focus-visible', async () => {
+    const real = Element.prototype.querySelector;
+    const spy = jest.spyOn(Element.prototype, 'querySelector').mockImplementation(function (
+      this: Element,
+      selector: string
+    ) {
+      if (selector.includes(':focus-visible')) throw new SyntaxError(`'${selector}' is not valid`);
+      return real.call(this, selector);
+    });
+    try {
+      const pendingTool$ = observable<PendingTool | null>(makePendingTool());
+      const onConfirm = jest.fn().mockResolvedValue(undefined);
+      render(
+        <main data-conversation-pane>
+          <InlineToolConfirmation
+            pendingTool$={pendingTool$}
+            onConfirm={onConfirm}
+            onEdit={jest.fn()}
+            onSkip={jest.fn().mockResolvedValue(undefined)}
+            onAuto={jest.fn().mockResolvedValue(undefined)}
+          />
+          <textarea data-chat-composer aria-label="Chat message" />
+        </main>
+      );
+      const user = userEvent.setup();
+      while (document.activeElement !== screen.getByRole('button', { name: 'Execute' })) {
+        await user.tab();
+      }
+      await user.keyboard('{Enter}');
+      await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
+      expect(composer()).toHaveFocus();
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

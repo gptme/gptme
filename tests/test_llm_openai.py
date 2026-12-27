@@ -1447,6 +1447,15 @@ def test_make_responses_text_config_includes_schema_and_verbosity(monkeypatch):
     }
 
 
+@pytest.mark.parametrize("model_id", ["openai/gpt-6-sol", "openai/gpt-6.1-sol"])
+def test_make_responses_text_config_includes_verbosity_for_gpt6(monkeypatch, model_id):
+    monkeypatch.setattr(llm_openai, "OPENAI_VERBOSITY", "low")
+
+    config = _make_responses_text_config(None, get_model(model_id))
+
+    assert config == {"verbosity": "low"}
+
+
 def test_stream_forwards_output_schema_to_responses_path(monkeypatch):
     class OutputSchema(BaseModel):
         answer: str
@@ -4648,6 +4657,17 @@ class TestMaybeApplyVerbosity:
         monkeypatch.setattr(llm_openai, "OPENAI_VERBOSITY", "low")
         body: dict = {}
         model = get_model("openai/gpt-5.5")
+        _maybe_apply_verbosity(body, model)
+        assert body["verbosity"] == "low"
+
+    @pytest.mark.parametrize(
+        "model_id",
+        ["openai/gpt-6-sol", "openai/gpt-6.1-sol", "openai/gpt-6-luna"],
+    )
+    def test_valid_level_applied_to_gpt6(self, monkeypatch, model_id):
+        monkeypatch.setattr(llm_openai, "OPENAI_VERBOSITY", "low")
+        body: dict = {}
+        model = get_model(model_id)
         _maybe_apply_verbosity(body, model)
         assert body["verbosity"] == "low"
 

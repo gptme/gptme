@@ -26,20 +26,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
-
-// Unicode properties include astral tags/selectors, not just BMP bidi/zero-width characters.
-const INVISIBLE_CHARS = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu;
-
-/** Render control and bidi characters visibly (\n, \u{202e}) instead of acting on them. */
-function escapeInvisibleChars(text: string, keepNewlines = false): string {
-  return text.replace(/\\/g, '\\\\').replace(INVISIBLE_CHARS, (ch) => {
-    if (keepNewlines && ch === '\n') return ch;
-    if (ch === '\n') return '\\n';
-    if (ch === '\r') return '\\r';
-    if (ch === '\t') return '\\t';
-    return `\\u{${ch.codePointAt(0)!.toString(16)}}`;
-  });
-}
+import { escapeInvisibleChars } from '@/utils/invisibleChars';
 
 interface InlineToolConfirmationProps {
   pendingTool$: Observable<PendingTool | null>;
@@ -101,6 +88,30 @@ export function InlineToolConfirmation({
   // neither release a newer request's lock nor arm its timeout (#6887). The
   // tool id alone can't tell them apart: both requests carry the same id.
   const lockTokenRef = React.useRef(0);
+  const cardRef = React.useRef<HTMLDivElement>(null);
+  const menuByKeyboardRef = React.useRef(false);
+
+  // Answering disables the buttons and then removes the card, which would drop the
+  // focus to nothing. Hand a keyboard user back to the message field. Not after a tap
+  // or click: there it would open a phone's keyboard.
+  const focusComposer = React.useCallback(() => {
+    cardRef.current
+      ?.closest('[data-conversation-pane]')
+      ?.querySelector<HTMLElement>('[data-chat-composer]')
+      ?.focus();
+  }, []);
+  const lockCard = React.useCallback(() => {
+    // :focus-visible is a SyntaxError in an engine that lacks it (Safari before 15.4):
+    // that must not stop the request, so fall back to any focused button.
+    let focused: Element | null | undefined;
+    try {
+      focused = cardRef.current?.querySelector('button:focus-visible');
+    } catch {
+      focused = cardRef.current?.querySelector('button:focus');
+    }
+    if (focused) focusComposer();
+    setConfirmLoading(true);
+  }, [focusComposer]);
 
   const releaseLock = React.useCallback(() => {
     if (lockTimeoutRef.current !== null) {
@@ -180,7 +191,7 @@ export function InlineToolConfirmation({
     const requestedId = pendingTool?.id ?? null;
     confirmedToolId.current = requestedId;
     const token = ++lockTokenRef.current;
-    setConfirmLoading(true);
+    lockCard();
     try {
       await onConfirm();
       // Lock intentionally held until pendingTool clears via SSE (useEffect releases it).
@@ -193,7 +204,7 @@ export function InlineToolConfirmation({
       // A newer request may own the lock by now (#6887).
       if (lockTokenRef.current === token) releaseLock();
     }
-  }, [onConfirm, pendingTool, releaseLock, armLockTimeout]);
+  }, [onConfirm, pendingTool, releaseLock, armLockTimeout, lockCard]);
 
   // Add keyboard handler for Enter key
   React.useEffect(() => {
@@ -242,7 +253,7 @@ export function InlineToolConfirmation({
     const requestedId = pendingTool?.id ?? null;
     confirmedToolId.current = requestedId;
     const token = ++lockTokenRef.current;
-    setConfirmLoading(true);
+    lockCard();
     try {
       await onEdit(editedContent);
       armLockTimeout(token);
@@ -262,7 +273,7 @@ export function InlineToolConfirmation({
     confirmedToolId.current = requestedId;
     isSkipLockRef.current = true;
     const token = ++lockTokenRef.current;
-    setConfirmLoading(true);
+    lockCard();
     try {
       await onSkip();
       armLockTimeout(token);
@@ -281,7 +292,7 @@ export function InlineToolConfirmation({
     const requestedId = pendingTool?.id ?? null;
     confirmedToolId.current = requestedId;
     const token = ++lockTokenRef.current;
-    setConfirmLoading(true);
+    lockCard();
     try {
       await onAuto(999999);
       armLockTimeout(token);
@@ -300,7 +311,7 @@ export function InlineToolConfirmation({
     const requestedId = pendingTool?.id ?? null;
     confirmedToolId.current = requestedId;
     const token = ++lockTokenRef.current;
-    setConfirmLoading(true);
+    lockCard();
     try {
       await onAcceptSession();
       armLockTimeout(token);
@@ -318,7 +329,7 @@ export function InlineToolConfirmation({
     isConfirmingRef.current = true;
     confirmedToolId.current = pendingTool.id;
     const token = ++lockTokenRef.current;
-    setConfirmLoading(true);
+    lockCard();
     setRememberError({ toolId: '', text: '' });
     try {
       await onRemember(pendingTool.id, label);
@@ -343,7 +354,7 @@ export function InlineToolConfirmation({
       const requestedId = pendingTool?.id ?? null;
       confirmedToolId.current = requestedId;
       const token = ++lockTokenRef.current;
-      setConfirmLoading(true);
+      lockCard();
       try {
         await onAuto(count);
         armLockTimeout(token);
@@ -353,7 +364,7 @@ export function InlineToolConfirmation({
         if (lockTokenRef.current === token) releaseLock();
       }
     },
-    [onAuto, pendingTool, releaseLock, armLockTimeout]
+    [onAuto, pendingTool, releaseLock, armLockTimeout, lockCard]
   );
 
   // Format args for display
@@ -376,7 +387,7 @@ export function InlineToolConfirmation({
       : null;
 
   return (
-    <div className="role-system mb-2 mt-2">
+    <div ref={cardRef} className="role-system mb-2 mt-2">
       <div className="mx-auto max-w-3xl px-4">
         <div className="relative">
           <MessageAvatar
@@ -556,7 +567,19 @@ export function InlineToolConfirmation({
                                   <ChevronDown className="h-3.5 w-3.5" />
                                 </Button>
                               </DropdownMenuTrigger>
-                              <DropdownMenuContent align="end" className="w-44">
+                              <DropdownMenuContent
+                                align="end"
+                                className="w-44"
+                                // How the choice is made counts, not how the menu was opened.
+                                onKeyDownCapture={() => (menuByKeyboardRef.current = true)}
+                                onPointerDownCapture={() => (menuByKeyboardRef.current = false)}
+                                onCloseAutoFocus={(e) => {
+                                  // The trigger is disabled once a choice was made.
+                                  if (!isConfirmingRef.current) return;
+                                  e.preventDefault();
+                                  if (menuByKeyboardRef.current) focusComposer();
+                                }}
+                              >
                                 <DropdownMenuItem onClick={() => handleAuto(5)}>
                                   Auto-confirm 5×
                                 </DropdownMenuItem>
@@ -610,7 +633,7 @@ export function InlineToolConfirmation({
                         </p>
                       )}
                       {!isEditing && !confirmLoading && (
-                        <p role="status" className="w-full text-xs text-muted-foreground">
+                        <p className="w-full text-xs text-muted-foreground">
                           Waiting for your answer. Each tool waits here, also with the tab closed.
                           {onAcceptSession &&
                             ' Accept for this session lets the job go on without you.'}

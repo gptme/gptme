@@ -1,8 +1,8 @@
 import { conversations$, initConversation, updateConversationData } from '@/stores/conversations';
 import type { ConversationResponse } from '@/types/api';
 import type { Message } from '@/types/conversation';
-import { mergeReconnectSnapshot, SAVED_BUT_UNFINISHED } from '@/utils/api';
-import { adoptOwnPrompt, isKnownSaved } from '@/utils/unconfirmedSend';
+import { ApiClientError, mergeReconnectSnapshot, SAVED_BUT_UNFINISHED } from '@/utils/api';
+import { adoptOwnPrompt, isKnownSaved, isRejectedSend } from '@/utils/unconfirmedSend';
 
 const ID = 'own-prompt';
 const old: Message = { role: 'user', content: 'old', timestamp: '2026-12-24T10:00:00Z' };
@@ -88,5 +88,15 @@ describe('isKnownSaved', () => {
     };
     load([old, saved]);
     expect(isKnownSaved(ID, undefined)).toBe(false);
+  });
+});
+
+describe('isRejectedSend', () => {
+  it.each([402, 429])('treats a %i refusal as a definite answer', (status) => {
+    expect(isRejectedSend(new ApiClientError('refused', status))).toBe(true);
+  });
+
+  it.each([500, 502, 503, 504])('keeps a %i as ambiguous', (status) => {
+    expect(isRejectedSend(new ApiClientError('proxy', status))).toBe(false);
   });
 });

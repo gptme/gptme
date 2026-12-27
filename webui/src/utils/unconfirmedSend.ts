@@ -1,14 +1,16 @@
 import { conversations$, replaceLogWindow } from '@/stores/conversations';
 import type { Message } from '@/types/conversation';
 import { ApiClientError, SAVED_BUT_UNFINISHED } from '@/utils/api';
+import { hasAssistantReplyAfter } from '@/utils/assistantReply';
 
 /** Time for a save that is still under way when its answer gets lost. */
 export const CONFIRM_SAVE_DELAY_MS = 3000;
 
-// These are returned before append; timeouts, aborts, proxy errors and 5xx are ambiguous: never repost.
+// These are returned before append (402 and 429 too: a credit or rate refusal is a definite
+// answer); timeouts, aborts, proxy errors and 5xx are ambiguous: never repost.
 export const isRejectedSend = (error: unknown) =>
   ApiClientError.isApiError(error) &&
-  [400, 401, 403, 404, 409, 413, 422].includes(error.status ?? 0);
+  [400, 401, 402, 403, 404, 409, 413, 422, 429].includes(error.status ?? 0);
 
 /** Whether the event stream has shown the prompt sent at `timestamp` as saved. */
 export const isKnownSaved = (conversationId: string, timestamp?: string) =>
@@ -46,4 +48,48 @@ export function adoptOwnPrompt(conversationId: string, message: Message, sendId:
     );
   }
   return true;
+}
+
+export function isStepAlreadyAnswered(conversationId: string, prompt: Message): boolean {
+  const log = (conversations$.get(conversationId)?.data.log.peek() ?? []) as Message[];
+  const idx = log.findIndex((m) => m.timestamp === prompt.timestamp);
+  return hasAssistantReplyAfter(log, idx, prompt._retry?.continuation);
+}
+
+/**
+ * Clear a red "failed" mark left by a lost `/step` answer once an assistant
+ * reply for that turn is present. Real mid-turn errors do not set
+ * `stepUnconfirmed` and stay visible.
+ */
+export function clearUnconfirmedStepFailure(conversationId: string): void {
+  const log$ = conversations$.get(conversationId)?.data.log;
+  const log = (log$?.peek() ?? []) as Message[];
+  for (let i = 0; i < log.length; i++) {
+    const entry = log[i];
+    if (entry._status !== 'failed' || !entry._retry?.stepUnconfirmed) continue;
+    if (hasAssistantReplyAfter(log, i, entry._retry.continuation)) {
+      const { stepUnconfirmed: _drop, ...retry } = entry._retry;
+      log$![i].set({ ...entry, _status: 'sent', _error: '', _retry: retry });
+    }
+  }
+}
+
+export function setPromptRetryState(
+  conversationId: string,
+  timestamp: string | undefined,
+  persistence: 'saved' | 'rejected' | 'unknown',
+  options: NonNullable<Message['_retry']>['options'],
+  stepUnconfirmed?: true
+): void {
+  const log = conversations$.get(conversationId)?.data.log;
+  const index = log?.get().findIndex((m) => m.timestamp === timestamp);
+  if (log && index !== undefined && index >= 0) {
+    const { stepUnconfirmed: _drop, ...prev } = log[index]._retry.get() ?? {};
+    log[index]._retry.set({
+      ...prev,
+      persistence,
+      options,
+      ...(stepUnconfirmed ? { stepUnconfirmed } : {}),
+    });
+  }
 }

@@ -43,6 +43,8 @@ async def test_tui_p_remembers_only_what_is_offered(
     # The dialog runs outside the conversation's context: after a ``cd`` there,
     # this would be another folder.
     monkeypatch.setattr(tui, "session_root", lambda: tmp_path)
+    # A letter waits this long, in case it begins a message.
+    monkeypatch.setattr(ConfirmScreen, "ANSWER_DELAY", 0.05)
     offer = pp.Offer("`pytest`", rules=(("pytest",),)) if offered else None
     screen = ConfirmScreen(ToolUse("shell", [], "pytest"), "pytest", offer, root)
     answers: list = []
@@ -53,6 +55,6 @@ async def test_tui_p_remembers_only_what_is_offered(
         hint = str(screen.query_one("#confirm-help", Static).render())
         assert ("don't ask again for `pytest`" in hint) is offered
         await pilot.press("p")
-        await pilot.pause()
+        await pilot.pause(0.3)
     assert bool(answers) is offered
     assert pp.load(root).rules == ({("pytest",)} if offered else set())

@@ -119,6 +119,26 @@ def _only_reads(command: str) -> bool:
 # gptme's own file tools, whose earlier versions are kept.
 _FILE_TOOLS = ("save", "append", "patch", "patch_many", "morph", "hashline_edit")
 
+# Fallback langtag -> tool name map used when tools are not initialized yet
+# (e.g. a fresh gptme-server before init_tools() runs).
+_FALLBACK_LANGTAGS = {
+    "shell": "shell",
+    "sh": "shell",
+    "bash": "shell",
+    "zsh": "shell",
+    "tmux": "tmux",
+    "ipython": "ipython",
+    "python": "ipython",
+    "py": "ipython",
+    "save": "save",
+    "append": "append",
+    "patch": "patch",
+    "patch_many": "patch_many",
+    "morph": "morph",
+    "hashline_edit": "hashline_edit",
+    "convert": "convert",
+}
+
 
 def _call_status(messages, i: int, index: int, use) -> str | None:
     """``tool_status`` of the ``index``-th call in message ``i``; None if it has none."""
@@ -143,9 +163,12 @@ def _tool_uses_in_turn(
     Calls whose result has a status in ``skip`` are left out; a denied one
     never ran.
     """
+    from ..codeblock import Codeblock
+    from ..tools import get_tools
     from ..tools.base import ToolUse
     from .content import is_message_command
 
+    tools_loaded = bool(get_tools())
     current = None
     for i, m in enumerate(messages):
         if m.role == "user" and not is_message_command(m.content):
@@ -153,7 +176,31 @@ def _tool_uses_in_turn(
         elif m.role == "assistant" and current == turn and i >= from_index:
             # `/model` or `/tools` may have switched the format since.
             made_in = (m.metadata or {}).get("tool_format")
-            for index, use in enumerate(ToolUse.iter_from_content(m.content, made_in)):
+            uses = list(ToolUse.iter_from_content(m.content, made_in))
+            if (
+                not tools_loaded
+                and not any(u._format == "markdown" for u in uses)
+                and made_in in (None, "markdown")
+                and m.content.count("`") >= 6
+            ):
+                for cb in Codeblock.iter_from_markdown(m.content):
+                    tag = (cb.lang or "").split()[0].lower() if cb.lang else ""
+                    if tool_name := _FALLBACK_LANGTAGS.get(tag):
+                        args = (
+                            [cb.lang]
+                            if tool_name in ("save", "append", "patch")
+                            else cb.lang.split()[1:]
+                        )
+                        uses.append(
+                            ToolUse(
+                                tool_name,
+                                args,
+                                cb.content,
+                                start=cb.start,
+                                _format="markdown",
+                            )
+                        )
+            for index, use in enumerate(uses):
                 if _call_status(messages, i, index, use) not in skip:
                     yield use
 
@@ -342,6 +389,34 @@ def forget(path: Path) -> None:
         _save(turn_dir, manifest)
     except Exception as exc:
         logger.warning(f"Could not drop the record for {path}: {exc}")
+
+
+def unmodified_in_current_turn() -> list[Path]:
+    """Paths in the current turn whose on-disk bytes still match gptme's last write."""
+    try:
+        turn_dir = _current_turn_dir()
+        if turn_dir is None or not turn_dir.exists():
+            return []
+        manifest = _load(turn_dir)
+        out: list[Path] = []
+        for key, entry in manifest["files"].items():
+            if (
+                entry.get("taken_back")
+                or entry.get("edited")
+                or not entry.get("kept")
+                or "after" not in entry
+            ):
+                continue
+            path = Path(key)
+            try:
+                if _hash(path) == entry["after"]:
+                    out.append(path)
+            except OSError:
+                continue  # one unreadable file must not hide the others
+        return out
+    except Exception as exc:
+        logger.warning(f"Could not check current turn history: {exc}")
+        return []
 
 
 def after_write(path: Path) -> None:

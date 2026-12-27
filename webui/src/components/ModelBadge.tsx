@@ -71,8 +71,8 @@ export const ModelBadge: FC<{
             className="h-5 max-w-[200px] rounded-sm px-1.5 text-[10px] text-muted-foreground transition-all hover:bg-accent hover:text-muted-foreground hover:opacity-100 coarse:h-11 coarse:min-w-11 coarse:text-xs"
             disabled={isDisabled}
             data-testid="model-selector"
-            aria-label={`Model: ${displayName}`}
           >
+            <span className="sr-only">Model: </span>
             {modelInfo?.provider && <ProviderIcon provider={modelInfo.provider} size={10} />}
             <span className="ml-1 truncate">{displayName}</span>
             <ChevronDown className="ml-0.5 h-2 w-2 flex-shrink-0" />

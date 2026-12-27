@@ -50,6 +50,10 @@ Rules
        the check on its own, or start with ``set -o pipefail;``. With the opt-in
        ``--rewrite`` flag and Bash/Monitor matcher described below, Claude Code
        gets a corrected command where one can be built; otherwise it is denied.
+       In shell syntax the rule cannot read (``if``, ``( ... )``, ``$(...)``), it
+       only refuses when it finds a known check such as ``pytest`` or ``npm test``
+       before a pipe and a later publication. Other unsupported commands are
+       allowed; this heuristic does not understand arbitrary shell programs.
    * - ``gh-body-quoting``
      - ``gh`` commands whose text the shell would expand, and ``gh`` commands
        using redirections, substitutions or wrappers. Use single quotes or

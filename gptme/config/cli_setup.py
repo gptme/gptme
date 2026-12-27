@@ -584,9 +584,14 @@ def setup_config_from_cli(
     )
 
     if prune_tool_output is not None:
+        prune_value = "1" if prune_tool_output else "0"
         config.chat.env = {
             **config.chat.env,
-            "PRUNE_TOOL_OUTPUT": "1" if prune_tool_output else "0",
+            "PRUNE_TOOL_OUTPUT": prune_value,
+        }
+        config.env_overrides = {
+            **config.env_overrides,
+            "PRUNE_TOOL_OUTPUT": prune_value,
         }
 
     # Set tools if not already set or if a CLI override was provided

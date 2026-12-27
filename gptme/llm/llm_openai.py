@@ -572,6 +572,12 @@ def _should_use_responses_api(
 
 _VALID_VERBOSITY = {"low", "medium", "high"}
 _verbosity_warned = False  # warn at most once per process lifetime
+_GPT5_PLUS_RE = re.compile(r"^gpt-(?:[5-9]|\d\d)")
+
+
+def _supports_verbosity(model_meta: ModelMeta) -> bool:
+    """Return True if the model belongs to the GPT-5+ family supporting `verbosity`."""
+    return bool(_GPT5_PLUS_RE.match(model_meta.model))
 
 
 def _make_responses_text_config(
@@ -587,7 +593,7 @@ def _make_responses_text_config(
             "strict": True,
         }
 
-    if OPENAI_VERBOSITY and model_meta.model.startswith("gpt-5"):
+    if OPENAI_VERBOSITY and _supports_verbosity(model_meta):
         global _verbosity_warned
         if OPENAI_VERBOSITY not in _VALID_VERBOSITY:
             if not _verbosity_warned:
@@ -1509,7 +1515,7 @@ def _maybe_apply_verbosity(body: dict[str, Any], model_meta: ModelMeta) -> None:
     global _verbosity_warned
     if not OPENAI_VERBOSITY:
         return
-    if not model_meta.model.startswith("gpt-5"):
+    if not _supports_verbosity(model_meta):
         return
     if OPENAI_VERBOSITY not in _VALID_VERBOSITY:
         if not _verbosity_warned:
