@@ -26,6 +26,7 @@ from ..util import serialized
 from ..util.ask_execute import execute_with_confirmation
 from ._mcp_elicitation import (
     _elicitation_response_to_mcp_result,
+    _enter_sends_form,
     _mcp_params_to_elicitation_request,
 )
 from ._mcp_project_scope import (
@@ -1810,7 +1811,7 @@ def _create_elicitation_handler(server_name: str):
             response = elicit(request)
             if (
                 request.fields
-                and not any(field.required for field in request.fields)
+                and _enter_sends_form(request.fields)
                 and response.value is not None
                 and not response.cancelled
             ):
@@ -1822,10 +1823,9 @@ def _create_elicitation_handler(server_name: str):
                         default=False,
                     )
                 )
-                if consent.value != "yes":
-                    return _elicitation_response_to_mcp_result(
-                        consent, confirmation=True
-                    )
+                result = _elicitation_response_to_mcp_result(consent, confirmation=True)
+                if result.action != "accept":
+                    return result
             return _elicitation_response_to_mcp_result(
                 response, confirmation=request.type == "confirmation"
             )

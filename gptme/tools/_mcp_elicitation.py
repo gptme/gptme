@@ -8,7 +8,11 @@ from typing import TYPE_CHECKING, Literal
 if TYPE_CHECKING:
     import mcp.types as mcp_types
 
-    from ..hooks.elicitation import ElicitationRequest, ElicitationResponse
+    from ..hooks.elicitation import (
+        ElicitationRequest,
+        ElicitationResponse,
+        FormField,
+    )
 
 
 def _mcp_params_to_elicitation_request(
@@ -77,6 +81,22 @@ def _mcp_params_to_elicitation_request(
         )
 
     return ElicitationRequest(type="form", prompt=prompt, fields=fields)
+
+
+def _enter_sends_form(fields: list[FormField]) -> bool:
+    """Whether Enter through every field sends a form that the user filled nothing in.
+
+    A required field without a default needs an answer; one that defaults to no
+    sends that no. Any other default is the server's choice, not the user's.
+    """
+    return not any(
+        field.required
+        and (
+            not str(field.default or "").strip()
+            or (field.type, field.default) == ("boolean", "False")
+        )
+        for field in fields
+    )
 
 
 def _elicitation_response_to_mcp_result(

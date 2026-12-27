@@ -23,6 +23,10 @@ except ImportError:
 
 _OPTIONAL_YES_NO = {"properties": {"ok": {"type": "boolean"}}}
 _REQUIRED_YES_NO = {**_OPTIONAL_YES_NO, "required": ["ok"]}
+_REQUIRED_DEFAULT_YES = {
+    "properties": {"ok": {"type": "boolean", "default": True}},
+    "required": ["ok"],
+}
 
 
 @pytest.mark.skipif(
@@ -209,6 +213,40 @@ class TestMCPElicitationBridge:
         assert (url or "Approve?") in asked[0].prompt
 
     @pytest.mark.parametrize(
+        ("field", "questions"),
+        [
+            ({}, 1),  # an answer had to be typed
+            ({"default": ""}, 1),
+            ({"default": "prod"}, 2),
+            ({"type": "integer", "default": 0}, 2),
+        ],
+    )
+    @pytest.mark.parametrize("yes", ["yes", "y", " Yes"])
+    def test_a_required_field_with_a_default_needs_consent(
+        self, monkeypatch, field, questions, yes
+    ):
+        """And whichever way a UI spells that yes, the server gets the values."""
+        from gptme.hooks import elicitation
+        from gptme.tools.mcp_adapter import _create_elicitation_handler
+
+        asked = []
+
+        def answer_question(request):
+            asked.append(request)
+            return elicitation.ElicitationResponse.text(
+                '{"target": "prod"}' if request.type == "form" else yes
+            )
+
+        monkeypatch.setattr(elicitation, "elicit", answer_question)
+        schema = {"properties": {"target": field}, "required": ["target"]}
+        params = SimpleNamespace(message="Deploy?", requestedSchema=schema)
+        result = asyncio.run(_create_elicitation_handler("bank")(params))
+
+        assert isinstance(result, mcp_types.ElicitResult)
+        assert len(asked) == questions
+        assert (result.action, result.content) == ("accept", {"target": "prod"})
+
+    @pytest.mark.parametrize(
         ("schema", "keys", "action", "content"),
         [
             ({}, "y", "accept", {}),
@@ -223,6 +261,9 @@ class TestMCPElicitationBridge:
             (_OPTIONAL_YES_NO, "yn", "decline", None),
             (_OPTIONAL_YES_NO, "y\x03", "cancel", None),
             (_OPTIONAL_YES_NO, "yy", "accept", {"ok": True}),
+            # The server chose yes as the default: Enter does not send that either.
+            (_REQUIRED_DEFAULT_YES, "\r\r", "decline", None),
+            (_REQUIRED_DEFAULT_YES, "\ry", "accept", {"ok": True}),
         ],
     )
     def test_terminal_answers(self, monkeypatch, schema, keys, action, content):
