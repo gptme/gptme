@@ -741,7 +741,9 @@ Common examples:
 - ``GPTME_WORKSPACE`` - Set the workspace (equivalent to ``--workspace``)
 - ``GPTME_TOOL_ALLOWLIST`` - Set allowed tools (equivalent to ``--tools``)
 
-CLI arguments take precedence over environment variables, which take precedence over config file values.
+CLI arguments take precedence over environment variables, which take precedence over config file values,
+except that a resumed conversation keeps its saved model and tool format over ``GPTME_MODEL`` and
+``GPTME_TOOL_FORMAT``.
 
 Cross-Conversation Context
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
