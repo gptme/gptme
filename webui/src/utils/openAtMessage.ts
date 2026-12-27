@@ -32,7 +32,8 @@ export function openHit(
   const [pathname, search] = destination.split('?');
   const params = new URLSearchParams(search);
   if (hit.serverId) params.set('server', hit.serverId);
-  navigate(`${pathname}${params.size ? `?${params}` : ''}`, {
+  const queryText = params.toString();
+  navigate(`${pathname}${queryText ? `?${queryText}` : ''}`, {
     state: { openAt },
     replace: options.replace,
   });

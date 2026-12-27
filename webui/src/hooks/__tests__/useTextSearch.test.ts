@@ -93,6 +93,56 @@ describe('useTextSearch', () => {
     ]);
   });
 
+  it('keeps older loaded hits and cursor across a reconnect that succeeds', async () => {
+    searchMessages.mockResolvedValueOnce({ hits: [hit('new')], next_cursor: 'c1' });
+    searchMessages.mockResolvedValueOnce({ hits: [hit('old')], next_cursor: 'c2' });
+    searchMessages.mockResolvedValueOnce({ hits: [hit('newest'), hit('new')], next_cursor: 'c1' });
+    const { result } = renderHook(() => useTextSearch('boiler'));
+    await settle();
+    await act(async () => result.current.searchOlder());
+    expect(result.current).toMatchObject({ hits: [hit('new'), hit('old')], hasOlder: true });
+
+    act(() => api.isConnected$.set(false));
+    act(() => api.isConnected$.set(true));
+    await settle();
+    expect(result.current).toMatchObject({
+      hits: [hit('newest'), hit('new'), hit('old')],
+      hasOlder: true,
+      isSearching: false,
+    });
+
+    searchMessages.mockResolvedValueOnce({ hits: [hit('older')], next_cursor: null });
+    await act(async () => result.current.searchOlder());
+    expect(searchMessages).toHaveBeenLastCalledWith('boiler', 'c2');
+    expect(result.current).toMatchObject({
+      hits: [hit('newest'), hit('new'), hit('old'), hit('older')],
+      hasOlder: false,
+    });
+  });
+
+  it('keeps query params in openHit even without URLSearchParams.prototype.size', () => {
+    const desc = Object.getOwnPropertyDescriptor(URLSearchParams.prototype, 'size');
+    Object.defineProperty(URLSearchParams.prototype, 'size', {
+      value: undefined,
+      configurable: true,
+    });
+    try {
+      const navigate = jest.fn();
+      openHit(
+        navigate,
+        { id: 'letter', message_index: 2, snippet: 'boiler', serverId: 'server-a' } as never,
+        'boiler',
+        { queryString: 'search=boiler' }
+      );
+      expect(navigate).toHaveBeenCalledWith(
+        '/chat/letter?search=boiler&server=server-a',
+        expect.any(Object)
+      );
+    } finally {
+      if (desc) Object.defineProperty(URLSearchParams.prototype, 'size', desc);
+    }
+  });
+
   it('keeps what is on screen through a reconnect whose search fails', async () => {
     searchMessages.mockResolvedValueOnce({ hits: [hit('new')], next_cursor: null });
     searchMessages.mockRejectedValueOnce(new Error('dropped'));

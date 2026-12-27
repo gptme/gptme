@@ -36,6 +36,7 @@ export function useTextSearch(rawQuery: string): TextSearch {
   const [isSearching, setIsSearching] = useState(false);
   // Only the newest request may write: typing on, or another server, ends the others.
   const requestRef = useRef(0);
+  const hasPagedRef = useRef(false);
   const apiRef = useRef(api);
   apiRef.current = api;
 
@@ -48,14 +49,27 @@ export function useTextSearch(rawQuery: string): TextSearch {
         if (request !== requestRef.current) return;
         const ownedHits = page.hits.map((hit) => ({ ...hit, serverId }));
         setHits((previous) => {
-          if (!from) return ownedHits;
+          if (!from) {
+            if (previous.length === 0) return ownedHits;
+            // Reconnect refresh: put fresh hits first and keep older loaded hits.
+            const byId = new Map<string, TextHit>(ownedHits.map((hit) => [hit.id, hit]));
+            for (const hit of previous) {
+              if (!byId.has(hit.id)) byId.set(hit.id, hit);
+            }
+            return [...byId.values()];
+          }
           // One that changed since the last page is searched again: its new hit
           // takes the old one's place, as the message may have moved.
           const byId = new Map(previous.map((hit) => [hit.id, hit]));
           for (const hit of ownedHits) byId.set(hit.id, hit);
           return [...byId.values()];
         });
-        setCursor(page.next_cursor);
+        if (from) {
+          hasPagedRef.current = true;
+          setCursor(page.next_cursor);
+        } else if (!hasPagedRef.current) {
+          setCursor(page.next_cursor);
+        }
       } catch (error) {
         if (request !== requestRef.current) return;
         // Keep the cursor after a failed "older" request, so it can be retried.
@@ -67,6 +81,7 @@ export function useTextSearch(rawQuery: string): TextSearch {
   );
 
   useEffect(() => {
+    hasPagedRef.current = false;
     setHits(NO_HITS);
     setCursor(null);
   }, [serverId, query]);
