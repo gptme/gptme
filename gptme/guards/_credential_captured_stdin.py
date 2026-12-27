@@ -158,7 +158,12 @@ def _redirect_target(redirect: "Node", operator: str) -> int:
     )
     digits = (descriptor.text or b"") if descriptor is not None else b""
     if digits.isdigit():
-        return int(digits)
+        number = digits.lstrip(b"0")
+        if len(number) <= 10:
+            return int(number or b"0")
+        # Too long for bash to read as a descriptor, and int() refuses over
+        # 4,300 digits. It rewrites none of 0, 1 and 2.
+        return -1 - redirect.start_byte
     if descriptor is None and _names_new_descriptor(redirect):
         # `{fd}<file` opens a fresh descriptor (>= 10) and leaves 0, 1 and 2
         # alone. Keyed by position so two of them never share a table slot.

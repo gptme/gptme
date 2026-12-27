@@ -1,10 +1,12 @@
 """Regression tests for secret-reach scanning across redirect and heredoc nodes."""
 
+import time
 from pathlib import Path
 
 import pytest
 
 from gptme.guards._bash_parse import without_closes
+from gptme.guards._credential_output import credential_output_reason
 from gptme.guards.secret_path import _find_secret_path_in_cmd
 from gptme.tools.shell_validation import is_allowlisted
 
@@ -169,3 +171,19 @@ def test_a_name_that_looks_like_a_descriptor_is_read(
 
     assert _find_secret_path_in_cmd(command, tmp_path) is not None
     assert not is_allowlisted(command, cwd=tmp_path)
+
+
+def test_a_descriptor_of_thousands_of_digits_is_not_an_internal_error() -> None:
+    # int() refuses more than 4,300 digits; bash reads that as a word.
+    command = f"cat {'1' * 5000}>&- a.txt"
+    assert _find_secret_path_in_cmd(command, Path(".")) is None
+    assert credential_output_reason(command) is None
+
+
+def test_many_closed_redirects_take_linear_time() -> None:
+    # 4,000 took 1.1 s and 16,000 took 18 s when each one read all the text before it.
+    command = "cat " + "2>&- " * 16000 + "a.txt"
+    started = time.monotonic()
+    blanked = without_closes(command.encode())
+    assert time.monotonic() - started < 5
+    assert b"&-" not in blanked

@@ -31,8 +31,46 @@ _GLUED_DESCRIPTOR = re.compile(
     rb"\{[A-Za-z_]\w*(?:\[[^\]\s]*\])?\}(?:\\\n)*))\Z"
 )
 
-# An operator that still waits for its target: the `2` of `>&2<&-` is that.
-_OPEN_OPERATOR = re.compile(rb"[<>][&|](?:\s|\\\n)*\Z")
+# What a descriptor is made of, and how far back one can reach.
+_DESCRIPTOR_BYTES = frozenset(
+    b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_{}\\"
+)
+
+
+def _word_start(source: bytes, operator: int) -> int:
+    """Where the word that ends at `operator` starts, reading no further back.
+
+    A backslash-newline is part of the word. Reading only this far keeps the
+    scan linear however many redirects the command holds.
+    """
+    i = operator
+    while i > 0:
+        if source[i - 1] == ord("]"):
+            # `{x[a;b]}`: an index holds anything but `]` and whitespace.
+            j = i - 2
+            while j >= 0 and source[j] not in b"[] \t\n\r\f\v":
+                j -= 1
+            if j < 0 or source[j] != ord("["):
+                break
+            i = j
+        elif source[i - 1] in _DESCRIPTOR_BYTES or (
+            source[i - 1] == 10 and i > 1 and source[i - 2] == 92
+        ):
+            i -= 1
+        else:
+            break
+    return i
+
+
+def _waits_for_target(source: bytes, end: int) -> bool:
+    """Whether `source` before `end` is an operator that still waits for its
+    target: the `2` of `>&2<&-` is that."""
+    while end > 0 and (
+        source[end - 1] in b" \t\n\r\f\v"
+        or (source[end - 1] == 92 and end < len(source) and source[end] == 10)
+    ):
+        end -= 1
+    return end >= 2 and source[end - 2 : end] in {b"<&", b">&", b"<|", b">|"}
 
 
 def _redirect_start(source: bytes, operator: int) -> int:
@@ -41,13 +79,15 @@ def _redirect_start(source: bytes, operator: int) -> int:
     The digits must be a word of their own: `a\\ 2<&-` has the argument `a 2`,
     and the `2` of `>&2<&-` is the target of the redirect before it.
     """
-    # Bash variable names have no length limit. Keep the preceding text,
-    # including its separator, rather than truncating a long descriptor name.
-    before = b"\n" + source[:operator]
+    # Bash variable names have no length limit: read back to the word's start,
+    # plus the separator before it.
+    first = _word_start(source, operator)
+    before = (b"" if first else b"\n") + source[max(first - 1, 0) : operator]
     match = _GLUED_DESCRIPTOR.search(before)
     if match is None:
         return operator
-    if _OPEN_OPERATOR.search(before, 0, match.start("fd")):
+    start = operator - len(match["fd"])
+    if _waits_for_target(source, start):
         return operator
     digits = match["fd"].replace(b"\\\n", b"")
     number = digits.lstrip(b"0")
@@ -55,7 +95,6 @@ def _redirect_start(source: bytes, operator: int) -> int:
         len(number) > 10 or (len(number) == 10 and number > b"2147483647")
     ):
         return operator  # too large for a descriptor, so bash reads a word
-    start = operator - len(match["fd"])
     separator = start - 1
     escapes = separator
     while escapes > 0 and source[escapes - 1] == ord("\\"):
