@@ -51,18 +51,16 @@ def stop_turn_subagents(
 
 
 def stop_subagents_of(parent: Subagent, reason: str) -> None:
-    """Cancel the sub-agents that this run started. Call after stopping its tool.
+    """Cancel this conversation's sub-agents. Call after stopping its tool.
 
+    Include children from earlier attempts: a continuation reuses the logdir
+    and may wait for a child that its first attempt left running.
     Its own chat loop would stop those only after its tool has ended. A Python
     cell that waits for one can't end before that one's cell does: both need the
     lock on the process's working directory.
     """
     with _subagents_lock:
-        runs = [
-            sa
-            for sa in _subagents
-            if sa.parent_logdir == parent.logdir and sa.started_at >= parent.started_at
-        ]
+        runs = [sa for sa in _subagents if sa.parent_logdir == parent.logdir]
     _cancel_all(runs, reason, wait=True)
 
 

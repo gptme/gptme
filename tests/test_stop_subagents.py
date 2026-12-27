@@ -158,8 +158,12 @@ def test_server_stop_stops_the_subagent(client, tmp_path):
     release.set()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("how", ["stop", "cancel", "timeout"])
-def test_a_nested_subagent_that_runs_python_is_stopped(client, tmp_path, how):
+@pytest.mark.parametrize("continued", [False, True])
+def test_a_nested_subagent_that_runs_python_is_stopped(
+    client, tmp_path, how, continued
+):
     """The waiting cell in between needs the cwd lock, which the inner cell holds."""
     from gptme.server.session_models import SessionManager
 
@@ -176,7 +180,38 @@ def test_a_nested_subagent_that_runs_python_is_stopped(client, tmp_path, how):
             f"subagent_wait({agent_id!r}, timeout=30)"
         )
 
-    reply = f"```ipython\n{delegate('outer', delegate('inner', work))}\n```"
+    if continued:
+        # Leave inner running after outer's first attempt. Hold it in a shell
+        # until the continuation is waiting, so it cannot take the cwd lock
+        # while the original outer cell is still ending.
+        ready = tmp_path / "continuation-ready"
+        inner_prompt = (
+            f"run\n\n```shell\nwhile [ ! -e {shlex.quote(str(ready))} ]; do sleep 0.05; done\n```"
+            f"\n\n```ipython\n{work}\n```"
+        )
+        first = (
+            "from gptme.tools.subagent import subagent\n"
+            f"subagent('inner', {inner_prompt!r}, model='mock/echo')"
+        )
+        first_prompt = (
+            f"run\n\n```ipython\n{first}\n```\n\n```complete\nStarted inner\n```"
+        )
+        followup = (
+            "from pathlib import Path\n"
+            "from gptme.tools.subagent import subagent_wait\n"
+            f"Path({str(ready)!r}).touch()\nsubagent_wait('inner', timeout=30)"
+        )
+        followup_prompt = f"run\n\n```ipython\n{followup}\n```"
+        cell = (
+            "from gptme.tools.subagent import subagent, subagent_wait, subagent_continue\n"
+            f"subagent('outer', {first_prompt!r}, model='mock/echo')\n"
+            "subagent_wait('outer', timeout=30)\n"
+            f"subagent_continue('outer', {followup_prompt!r})\n"
+            "subagent_wait('outer', timeout=30)"
+        )
+    else:
+        cell = delegate("outer", delegate("inner", work))
+    reply = f"```ipython\n{cell}\n```"
     url = f"/api/v2/conversations/test-stop-nested-{time.time_ns()}"
     response = client.put(
         url,
@@ -198,23 +233,32 @@ def test_a_nested_subagent_that_runs_python_is_stopped(client, tmp_path, how):
     )
     assert _wait_for(started.exists), "the inner cell did not start"
     outer, inner = _run("outer"), _run("inner")
+    if continued:
+        assert inner.started_at < outer.started_at
+        assert inner.parent_logdir == outer.logdir
 
-    if how == "stop":
-        assert client.post(f"{url}/interrupt", json=body).status_code == 200
-    elif how == "cancel":
+    try:
+        if how == "stop":
+            assert client.post(f"{url}/interrupt", json=body).status_code == 200
+        elif how == "cancel":
+            api._cancel_run(outer)
+        else:
+            api._timeout_subagent("outer", 1, outer)
+
+        # Cells run on these threads, so they end this soon only if the cell was stopped.
+        for sa in (inner, outer):
+            assert sa.thread is not None
+            assert _wait_for(lambda sa=sa: not sa.thread.is_alive(), 5), sa.agent_id
+        assert inner.status().status == "cancelled"
+        assert outer.status().status == ("timeout" if how == "timeout" else "cancelled")
+    finally:
+        # Also clean up on failure: a stranded inner cell holds the process cwd
+        # lock and would prevent the next parametrized case from starting.
+        api._cancel_run(inner)
         api._cancel_run(outer)
-    else:
-        api._timeout_subagent("outer", 1, outer)
-
-    # Cells run on these threads, so they end this soon only if the cell was stopped.
-    for sa in (inner, outer):
-        assert sa.thread is not None
-        assert _wait_for(lambda sa=sa: not sa.thread.is_alive(), 5), sa.agent_id
-    assert inner.status().status == "cancelled"
-    assert outer.status().status == ("timeout" if how == "timeout" else "cancelled")
-    # End the turn, which goes on by itself after a cancel or a timeout.
-    client.post(f"{url}/interrupt", json=body)
-    assert _wait_for(lambda: not session._executing_tools, 5)
+        # End the turn, which goes on by itself after a cancel or a timeout.
+        client.post(f"{url}/interrupt", json=body)
+        assert _wait_for(lambda: not session._executing_tools, 5)
 
 
 def test_a_wait_that_is_interrupted_leaves_the_subagent_running(tmp_path):
