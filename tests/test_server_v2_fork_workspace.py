@@ -323,3 +323,15 @@ def test_deleting_a_conversation_whose_own_workspace_is_a_link(client):
     _link_like_an_old_fork(get_logs_dir() / _SRC, workspace)
     assert client.delete(f"/api/v2/conversations/{_SRC}").status_code == 200
     assert not (get_logs_dir() / _SRC).exists()
+
+
+def test_old_fork_of_a_workspace_that_is_the_log_folder_keeps_its_files(client):
+    _create(client)
+    source = get_logs_dir() / _SRC
+    (source / "report.txt").write_text("work")
+    fork = _fork(client)
+    _link_like_an_old_fork(fork, source)
+    before = (fork / "conversation.jsonl").read_bytes()
+    assert delete_conversation(_SRC)
+    assert (fork / "workspace" / "report.txt").read_text() == "work"
+    assert (fork / "conversation.jsonl").read_bytes() == before

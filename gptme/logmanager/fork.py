@@ -171,6 +171,8 @@ def detach_linked_forks(source_logdir: Path) -> None:
         if logdir == source_logdir or not os.path.islink(link):
             continue
         shared = resolve_path(link)
+        # If it links to the log folder itself, the source's records are copied too:
+        # the user's files are among them, and deleting is final.
         if shared.is_relative_to(root) and shared.is_dir():
             logger.info("Copying the workspace of %s to its fork", source_logdir.name)
             # The log folder may itself be reached through a link.
