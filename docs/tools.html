@@ -784,7 +784,7 @@ build read-only / sandboxed profiles.</p>
 gptme<span class="w"> </span>--tools<span class="w"> </span>save,patch,shell,ipython<span class="w"> </span><span class="s2">"refactor this file"</span>
 
 <span class="c1"># Additive: start from defaults and add more</span>
-gptme<span class="w"> </span>--tools<span class="w"> </span>+rag,browser<span class="w"> </span><span class="s2">"research this topic"</span>
+gptme<span class="w"> </span>--tools<span class="w"> </span>+browser,subagent<span class="w"> </span><span class="s2">"research this topic"</span>
 
 <span class="c1"># Subtractive: start from defaults and remove specific tools</span>
 <span class="c1"># (every name must carry the "-" prefix; bare names cannot be mixed in)</span>
@@ -930,11 +930,11 @@ otherwise. gptme never skips a confirmation because of an MCP annotation, but
 <code class="docutils literal notranslate"><span class="pre">researcher</span></code>, <code class="docutils literal notranslate"><span class="pre">developer</span></code>, <code class="docutils literal notranslate"><span class="pre">verifier</span></code>), see <a class="reference internal" href="profiles.html"><span class="doc">Agent Profiles</span></a>.</p>
 <p><strong>Research agent</strong> — no built-in shell or file-editing tools, plus the MCP tools
 whose server says that they are read-only:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>gptme<span class="w"> </span>--tools<span class="w"> </span><span class="s2">"browser,rag,chats,hint:read-only"</span><span class="w"> </span><span class="s2">"research X"</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>gptme<span class="w"> </span>--tools<span class="w"> </span><span class="s2">"browser,chats,hint:read-only"</span><span class="w"> </span><span class="s2">"research X"</span>
 </pre></div>
 </div>
 <p><strong>Minimal coding agent</strong> — file editing only, no shell or browser:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>gptme<span class="w"> </span>--tools<span class="w"> </span><span class="s2">"read,save,patch,morph,ipython"</span><span class="w"> </span><span class="s2">"refactor this module"</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>gptme<span class="w"> </span>--tools<span class="w"> </span><span class="s2">"read,save,patch,ipython"</span><span class="w"> </span><span class="s2">"refactor this module"</span>
 </pre></div>
 </div>
 <p><strong>Limited MCP integration</strong> — built-in defaults plus only the MCP tools whose
