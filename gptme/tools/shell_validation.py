@@ -98,7 +98,7 @@ logger = logging.getLogger(__name__)
 
 # Sensitive path prefixes — commands reading these should require confirmation
 # even when the command itself is in the allowlist (e.g. `cat /etc/shadow`).
-# Note: home-relative paths (~/.ssh etc.) are covered by _SENSITIVE_HOME_DIRS below.
+# Note: home-relative paths (~/.ssh etc.) are covered by _credential_locations() below.
 _SENSITIVE_PATH_PREFIXES = (
     "/etc/",
     "/root/",
@@ -107,12 +107,25 @@ _SENSITIVE_PATH_PREFIXES = (
     "/boot/",
 )
 
-# Home-relative credential files and directories, from the secret-path guard.
-# Listing ~/.config/gptme itself is fine here: only the logins in it are secret.
-_SENSITIVE_HOME_DIRS = (
-    *(d for d in _SECRET_HOME_DIRS if d != "~/.config/gptme"),
-    *(f"~/.config/gptme/{name}" for name in (*GPTME_LOGIN_FILES, *GPTME_LOGIN_DIRS)),
-)
+
+def _credential_locations() -> list[str]:
+    """Credential files and directories, from the secret-path guard.
+
+    Listing gptme's config folder itself is fine here: only the logins in it are
+    secret.
+    """
+    locations: list[str] = []
+    for location in (*_SECRET_HOME_DIRS, *_agent_credential_files()):
+        if location.endswith("/gptme"):
+            names = (*GPTME_LOGIN_FILES, *GPTME_LOGIN_DIRS)
+            locations.extend(f"{location}/{name}" for name in names)
+        else:
+            locations.append(location)
+    return locations
+
+
+_LOGIN_FILE_ENDINGS = tuple(f"/gptme/{name}" for name in GPTME_LOGIN_FILES)
+
 
 # Commands that are safe to auto-approve without user confirmation
 allowlist_commands = [
@@ -396,9 +409,11 @@ def _sensitive_locations() -> list[str]:
     """Absolute spellings of every sensitive location, for containment checks."""
     home = os.path.expanduser("~")
     return [
-        *(home + entry[1:] for entry in _SENSITIVE_HOME_DIRS),
+        *(
+            home + entry[1:] if entry.startswith("~") else entry
+            for entry in _credential_locations()
+        ),
         *(prefix.rstrip("/") for prefix in _SENSITIVE_PATH_PREFIXES),
-        *_agent_credential_files(),
     ]
 
 
@@ -772,11 +787,7 @@ def _token_is_sensitive(
     # literal spellings for case variants and paths that do not exist yet.
     locations = {
         spelling.rstrip("/").casefold()
-        for location in (
-            *_SENSITIVE_PATH_PREFIXES,
-            *_SENSITIVE_HOME_DIRS,
-            *_agent_credential_files(),
-        )
+        for location in (*_SENSITIVE_PATH_PREFIXES, *_credential_locations())
         for spelling in (location, _resolve_symlinks(location, home))
     }
     # Keep the lexical absolute spelling too, including expansion of ~/$HOME:
@@ -793,7 +804,13 @@ def _token_is_sensitive(
     ):
         folded = candidate.casefold()
         if any(
-            folded == location or folded.startswith(location + "/")
+            folded == location
+            or folded.startswith(location + "/")
+            # gptme's own backups: config.toml.orig, config.toml.<time>.bak
+            or (
+                location.endswith(_LOGIN_FILE_ENDINGS)
+                and folded.startswith(location + ".")
+            )
             for location in locations
         ):
             return True

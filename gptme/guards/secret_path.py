@@ -75,11 +75,8 @@ _SECRET_HOME_DIRS: tuple[str, ...] = (
 _AGENT_CREDENTIAL_ENV: tuple[tuple[str, str], ...] = (
     ("CLAUDE_CONFIG_DIR", ".credentials.json"),
     ("CODEX_HOME", "auth.json"),
+    ("XDG_CONFIG_HOME", "gptme"),
     ("XDG_DATA_HOME", "gptme/server-token"),
-    *(
-        ("XDG_CONFIG_HOME", f"gptme/{name}")
-        for name in (*GPTME_LOGIN_FILES, *GPTME_LOGIN_DIRS)
-    ),
 )
 
 

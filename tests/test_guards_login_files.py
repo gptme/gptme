@@ -63,6 +63,7 @@ def login_files(
         pass  # needs the optional ``mcp`` extra
     else:
         files.append(token_storage_path("server", "https://example.com/mcp"))
+    files += [Path(f"{files[0]}{end}") for end in (".orig", ".20261227T000000Z.bak")]
     for file in files:
         assert file.is_relative_to(tmp_path), file
         file.parent.mkdir(parents=True, exist_ok=True)
@@ -89,7 +90,7 @@ def test_reading_a_login_file_asks(login_files: list[Path]) -> None:
 def test_other_gptme_files_do_not_ask(login_files: list[Path]) -> None:
     from gptme.dirs import get_data_dir
 
-    data = get_data_dir()
+    config, data = login_files[0].parent, get_data_dir()
     (data / "notes.md").write_text("notes\n")
-    for command in (f"ls '{login_files[0].parent}'", f"cat '{data}/notes.md'"):
+    for command in (f"ls '{config}'", f"cat '{data}/notes.md'"):
         assert is_allowlisted(command), command
