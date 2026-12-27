@@ -297,7 +297,9 @@ class TestValidateAnthropic:
                 }
             ),
         )
-        assert _validate_anthropic("sk-ant-valid-key", 10) == (True, "")
+        is_valid, message = _validate_anthropic("sk-ant-valid-key", 10)
+        assert is_valid
+        assert "default Anthropic model is no longer available" in message
 
     @pytest.mark.parametrize(
         "payload",

@@ -251,8 +251,13 @@ def _validate_anthropic(api_key: str, timeout: int) -> tuple[bool, str]:
             return True, f"API quota exhausted — {raw_msg}"
         return True, ""  # Key is valid, request format was just wrong
     if response.status_code == 404:
-        # Anthropic checks the key before the model: only the probe model is gone
-        return True, ""
+        # Anthropic checks the key before the model: only the probe model is gone.
+        # It is also our default, so say so before every chat fails with a 404.
+        return (
+            True,
+            "API key valid, but gptme's default Anthropic model is no longer "
+            "available. Update gptme or choose another model.",
+        )
     if response.status_code == 429:
         # Rate limited but key is valid
         return True, ""
