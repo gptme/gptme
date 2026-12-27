@@ -893,6 +893,20 @@ def test_brace_expanded_copy_keeps_the_kill_in_view(script, refused):
         ("echo ${x:-$(( $({kill,2}) ))}", True),
         ('echo "$(( $(kill 3) ))"', False),
         ("echo '$(( $(kill 2) ))'", False),
+        # `$((` is a subshell in a substitution unless the last two `)` are adjacent
+        # and close it.
+        ("echo $((true); {kill,2})", True),
+        ('echo "$((true); {kill,2})"', True),
+        ('x="$((true); {kill,2})"', True),
+        ("echo ${x:-$((true); {kill,2})}", True),
+        ('echo "$((kill 2) )"', True),
+        ("echo $((true); ({kill,2}))", True),
+        ('x="$(((kill 2); true) )"', True),
+        ("echo $((true); {kill,3})", False),
+        ('echo "$((true); {echo,ok})"', False),
+        ("echo $((1 + (2 * 3)))", False),
+        ('x="$(((1 + 2) * 3))"', False),
+        ("echo '$((true); {kill,2})'", False),
         # A `)` that bash does not read as the end of the substitution.
         ('echo "$(case x in x) kill 2;; esac)"', True),
         ('echo "$(echo a # )\nkill 2)"', True),

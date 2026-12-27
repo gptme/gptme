@@ -1186,10 +1186,20 @@ def _command_words(node: Node, src: bytes) -> list[str]:
 _SUBSTITUTION_NODE_TYPES = frozenset({"command_substitution", "process_substitution"})
 
 
+def _is_arithmetic(span: str) -> bool:
+    """Whether bash reads a ``$((`` span as arithmetic: the inner ``(`` must close
+    right before the last ``)``. If not, it is a command substitution that starts
+    with a subshell, like ``$((cd x; make); echo done)``."""
+    if not span.startswith("$(("):
+        return False
+    inner_end = _skip_quoted("$" + span[2:], 0) + 1  # as if `(...)` were `$(...)`
+    return inner_end == len(span) - 1 and span[-1] == ")"
+
+
 def _error_substitution_body(span: str) -> str | None:
     """Script inside one ``$(...)`` or backtick span, or ``None``.
 
-    ``$((`` is arithmetic, not a command substitution. An unterminated span
+    Arithmetic is not a command substitution. An unterminated span
     still yields the remainder: tree-sitter recovery can drop the closer
     (``"$(echo $({kill,2}))"`` may leave an ERROR ``$({kill,2}``).
     """
@@ -1202,7 +1212,7 @@ def _error_substitution_body(span: str) -> str | None:
             body = span[1 : end - 1]
         else:
             body = span[1:]
-    elif span.startswith("$(") and not span.startswith("$(("):
+    elif span.startswith("$(") and not _is_arithmetic(span):
         end = _skip_quoted(span, 0)
         if end >= 3 and end <= n and span[end - 1] == ")":
             body = span[2 : end - 1]
@@ -1210,6 +1220,11 @@ def _error_substitution_body(span: str) -> str | None:
             body = span[2:]
     else:
         return None
+    if body.startswith("(("):
+        # tree-sitter reads a leading `((` as arithmetic even where bash does not.
+        nested = "$" + body
+        if not _is_arithmetic(nested[: _skip_quoted(nested, 0)]):
+            body = "( " + body[1:]
     return body or None
 
 
@@ -1223,7 +1238,7 @@ def _expanding_span_inner(span: str) -> str | None:
         return span[1:-1]
     if n >= 3 and span.startswith("${") and span.endswith("}"):
         return span[2:-1]
-    if n >= 5 and span.startswith("$((") and span.endswith("))"):
+    if n >= 5 and _is_arithmetic(span):
         # Arithmetic evaluates the substitutions inside it: `$(( $(kill 2) ))`.
         return span[3:-2]
     return None
@@ -1299,7 +1314,14 @@ def _find_self_kill_in(
     seen.add((cmd, depth, skip_substitutions))
 
     src = cmd.encode(errors="surrogateescape")
-    stack = [_parse_bash(src)]
+    root = _parse_bash(src)
+    if root.has_error:
+        # An ERROR node can end in the middle of a substitution
+        # (`x="$((true); {kill,2})"`), so the spans are read from the whole text.
+        for body in _error_substitution_bodies(cmd):
+            if found := _find_self_kill_in(body, protected, depth, seen=seen):
+                return found
+    stack = [root]
     while stack:
         node = stack.pop()
         # A leading brace (`{kill,2}`) does not parse as a command: it is an ERROR.
