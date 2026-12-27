@@ -26,6 +26,7 @@ _OPEN_TAG = re.compile(
     r"""(?P<attrs>(?:\s+[\w-]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(?P<empty>/?)>)"""
 )
 _ATTR_VALUE = re.compile(r"""=\s*(?:"([^"]*)"|'([^']*)')""")
+_CDATA = re.compile(r"<!\[CDATA\[((?:(?!\]\]>).)*)\]\]>", re.DOTALL)
 # What gptme and models escape in a call. Others, like &nbsp;, are content.
 _ESCAPED = re.compile(r"&(?:amp|lt|gt|quot|apos|#\d+|#[xX][0-9a-fA-F]+);")
 
@@ -61,7 +62,9 @@ def _read_calls(body: str, offset: int) -> list[XmlCall] | None:
             content = body[pos : end.start()].strip()
             # A closing tag can't occur in escaped content, so this was written as
             # is, and an &lt; in it is meant: a page that shows a code sample.
-            if not re.search(r"</[A-Za-z]", content):
+            if cdata := _CDATA.fullmatch(content):
+                content = cdata[1].strip()
+            elif not re.search(r"</[A-Za-z]", content):
                 content = _decode(content).strip()
             pos = end.end()
         args = [_decode(a or b) for a, b in _ATTR_VALUE.findall(tag["attrs"])]
