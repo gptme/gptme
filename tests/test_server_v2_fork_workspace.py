@@ -409,3 +409,36 @@ def test_a_looping_workspace_link_elsewhere_does_not_block_deleting(client):
     assert client.delete(f"/api/v2/conversations/{_SRC}").status_code == 200
     assert not (get_logs_dir() / _SRC).exists()
     assert (other / "workspace").is_symlink()
+
+
+def test_old_fork_whose_config_the_loader_rejects_keeps_its_files(client, monkeypatch):
+    _create(client)
+    workspace = get_logs_dir() / _SRC / "workspace"
+    (workspace / "report.txt").write_text("work")
+    fork = _fork(client)
+    _link_like_an_old_fork(fork, workspace)
+    real = ChatConfig.from_logdir.__func__  # type: ignore[attr-defined]
+
+    def rejects_the_fork(cls, path, **kwargs):
+        if Path(path) == fork:
+            raise ValueError("chat.name must be a string")
+        return real(cls, path, **kwargs)
+
+    monkeypatch.setattr(ChatConfig, "from_logdir", classmethod(rejects_the_fork))
+    assert delete_conversation(_SRC)
+
+    assert not (get_logs_dir() / _SRC).exists()
+    assert not (fork / "workspace").is_symlink()
+    assert (fork / "workspace" / "report.txt").read_text() == "work"
+    assert not list(fork.glob(".workspace-*"))
+
+
+def test_a_link_that_vanished_leaves_no_copy_folder_behind(client):
+    _create(client)
+    workspace = get_logs_dir() / _SRC / "workspace"
+    fork = _fork(client)
+    # Not a link (any more): readlink fails, as when it is removed meanwhile.
+    (fork / "workspace").mkdir(exist_ok=True)
+    with pytest.raises(OSError, match="nvalid"):
+        fork_module._detach_fork(fork, fork / "workspace", workspace, workspace)
+    assert not list(fork.glob(".workspace-*"))

@@ -38,7 +38,7 @@ from gptme.dirs import get_state_dir
 from gptme.util.output_scope import detach_output
 
 from .connectors import with_stored_secrets
-from .imports import needs_scrub, scrub_error
+from .imports import _session_workspace, needs_scrub, scrub_error
 from .oauth import (
     DEFAULT_FLOW_TIMEOUT_S,
     OAUTH_ENV_VAR,
@@ -773,6 +773,19 @@ def _open_stdio_server_errlog(server_name: str) -> _StdioServerErrlog:
     return errlog
 
 
+def _stdio_server_cwd(config: Config) -> Path | None:
+    """Where a stdio server without a pinned directory starts.
+
+    Servers can start before gptme changes into the workspace, and a resumed
+    conversation's workspace need not be the launch directory. ``None`` means
+    the process cwd, also if the workspace is gone (reported elsewhere).
+    """
+    workspace = _session_workspace(config)
+    if workspace == Path.cwd() or not workspace.is_dir():
+        return None
+    return workspace
+
+
 class MCPClient:
     """A client for interacting with MCP servers"""
 
@@ -1342,7 +1355,7 @@ class MCPClient:
                 command=server.command,
                 args=server.args,
                 env=env,
-                cwd=getattr(self, "_cwd", None),
+                cwd=getattr(self, "_cwd", None) or _stdio_server_cwd(self.config),
             )
             self._close_errlog()
             errlog = self._errlog = _open_stdio_server_errlog(server_name)

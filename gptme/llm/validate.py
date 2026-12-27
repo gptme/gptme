@@ -221,9 +221,13 @@ def _validate_anthropic(api_key: str, timeout: int) -> tuple[bool, str]:
             error_data = response.json()
         except ValueError:
             return False, "Invalid API key. Please check your key and try again."
-        error = error_data.get("error", {})
-        error_type = error.get("type", "").lower()
-        error_msg = error.get("message", "").lower()
+        error = error_data.get("error", {}) if isinstance(error_data, dict) else {}
+        if not isinstance(error, dict):
+            error = {}
+        raw_type = error.get("type")
+        error_type = raw_type.lower() if isinstance(raw_type, str) else ""
+        raw_msg = error.get("message")
+        error_msg = raw_msg.lower() if isinstance(raw_msg, str) else ""
         # Check permission_error BEFORE auth substrings: the key is valid even if
         # the message happens to contain "authentication" (e.g. "Authentication
         # required to access model"). If auth-substrings were checked first, a
@@ -244,7 +248,6 @@ def _validate_anthropic(api_key: str, timeout: int) -> tuple[bool, str]:
             return False, "Invalid API key. Please check your key and try again."
         if "usage limits" in error_msg:
             # Key is valid but account has hit its usage quota
-            raw_msg = error_data.get("error", {}).get("message", "")
             return True, f"API quota exhausted — {raw_msg}"
         return True, ""  # Key is valid, request format was just wrong
     if response.status_code == 429:
@@ -340,12 +343,19 @@ def _validate_google(api_key: str, timeout: int) -> tuple[bool, str]:
         return True, ""
     if response.status_code == 400:
         try:
-            error = response.json().get("error", {})
+            error_data = response.json()
         except ValueError:
+            error_data = {}
+        error = error_data.get("error", {}) if isinstance(error_data, dict) else {}
+        if not isinstance(error, dict):
             error = {}
         if error.get("status") == "INVALID_ARGUMENT":
             return False, "Invalid API key. Please check your key and try again."
-        return False, error.get("message", "Unknown error")
+        message = error.get("message")
+        return (
+            False,
+            message if isinstance(message, str) and message else "Unknown error",
+        )
     if response.status_code == 403:
         return False, "API key forbidden. It may lack required permissions."
     if response.status_code == 429:

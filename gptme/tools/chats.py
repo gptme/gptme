@@ -1134,11 +1134,13 @@ def conversation_stats(
 
     # Histogram window: match the --since window (or default to 14 days).
     # Cap at 365 to avoid thousands of output lines for old --since dates.
-    if since_ts:
-        hist_days = min(
-            365,
-            max(1, (now - datetime.fromtimestamp(since_ts, tz=timezone.utc)).days),
-        )
+    if since_ts is not None and since is not None:
+        cutoff = datetime.fromtimestamp(since_ts, tz=timezone.utc)
+        days = (now - cutoff).days
+        # A calendar date includes both the start day and today.
+        if not since.endswith("d"):
+            days += 1
+        hist_days = min(365, max(1, days))
     else:
         hist_days = 14
 

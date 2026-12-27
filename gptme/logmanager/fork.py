@@ -225,19 +225,31 @@ def detach_linked_forks(source_logdir: Path) -> None:
 
 def _detach_fork(logdir: Path, link: Path, shared: Path, alias: Path) -> None:
     """Replace the fork's ``link`` with a copy of ``shared``, also known as ``alias``."""
-    copy = Path(tempfile.mkdtemp(prefix=".workspace-", dir=logdir))
+    # Read the link first: if it vanished, there is no copy to clean up.
     old_target = os.readlink(link)
+    copy = Path(tempfile.mkdtemp(prefix=".workspace-", dir=logdir))
     try:
         _copy_workspace_tree(shared, copy)
         with chat_config_lock(logdir):
-            config = ChatConfig.from_logdir(logdir, create_workspace=False)
+            try:
+                config: ChatConfig | None = ChatConfig.from_logdir(
+                    logdir, create_workspace=False
+                )
+            except ValueError as exc:
+                # A rejected config can't be saved; the copy still has the files.
+                logger.warning("Not updating the config of %s: %s", logdir.name, exc)
+                config = None
             link.unlink()
             try:
                 copy.rename(link)
                 own = resolve_path(link)
                 _retarget_links(own, [shared, alias])
                 # An unreadable config can't be saved; the copy still has the files.
-                if config._logdir is not None and not config._degraded:
+                if (
+                    config is not None
+                    and config._logdir is not None
+                    and not config._degraded
+                ):
                     if resolve_path(config.workspace) == shared:
                         replace(config, workspace=own).save()
             except BaseException:

@@ -1281,6 +1281,25 @@ class TestHandleSlashCommand:
         assert result["stop_reason"] == "end_turn"
         agent._conn.session_update.assert_awaited_once()
 
+    @pytest.mark.parametrize("content", ["/", "/   "])
+    def test_bare_slash_returns_end_turn(self, content):
+        """A bare '/' or '/   ' prompt should not crash with IndexError."""
+        agent = self._make_agent_with_conn()
+        log = _make_mock_log()
+        text_block, update_agent_message = _make_mock_acp_factories()
+
+        from gptme.message import Message
+
+        msg = Message("user", content)
+        result = _run(
+            agent._handle_slash_command(
+                msg, log, "session_1", text_block, update_agent_message
+            )
+        )
+
+        assert result["stop_reason"] == "end_turn"
+        agent._conn.session_update.assert_awaited_once()
+
 
 class TestConnNullGuard:
     """Tests for connection null guards in prompt error paths.

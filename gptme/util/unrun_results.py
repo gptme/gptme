@@ -15,6 +15,7 @@ Two checks, both against what the tools really returned:
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -513,6 +514,94 @@ def _file_claim_problem(
     return None
 
 
+def _json_objects(text: str) -> list[dict[str, str]]:
+    """Every JSON object in ``text``, nested ones too, with its values as JSON."""
+    decoder = json.JSONDecoder()
+    found: list[dict[str, str]] = []
+    at = text.find("{")
+    while at != -1:
+        try:
+            value, end = decoder.raw_decode(text, at)
+        except (ValueError, RecursionError):
+            end = at + 1
+        else:
+            todo = [value]
+            while todo:
+                item = todo.pop()
+                if isinstance(item, dict):
+                    found.append({k: json.dumps(v) for k, v in item.items()})
+                    todo.extend(item.values())
+                elif isinstance(item, list):
+                    todo.extend(item)
+        at = text.find("{", end)
+    return found
+
+
+def _outside_json(text: str) -> str:
+    """``text`` with every JSON object blanked out, so only printed text is left."""
+    decoder = json.JSONDecoder()
+    parts: list[str] = []
+    done = 0
+    at = text.find("{")
+    while at != -1:
+        try:
+            _, end = decoder.raw_decode(text, at)
+        except (ValueError, RecursionError):
+            end = at + 1
+        else:
+            parts += [text[done:at], " "]
+            done = end
+        at = text.find("{", end)
+    parts.append(text[done:])
+    return "".join(parts)
+
+
+# Values that nobody shortens or rounds.
+_EXACT = re.compile(r"-?\d+|true|false")
+
+
+def _exact_in_text(value: str, evidence: str) -> bool:
+    """Whether ``value`` appears as a whole token in the evidence outside any JSON.
+
+    A tool may print a value as text (``side=55``) rather than inside a JSON object,
+    so an unseen number is not an invention when the output names it there. The JSON
+    objects are left out: a value found under another key is not that key's value.
+    """
+    # Case-insensitive: Python prints a JSON `true` as `True`.
+    pattern = rf"(?<![\w.-]){re.escape(value)}(?![\w.])"
+    return re.search(pattern, _outside_json(evidence), re.IGNORECASE) is not None
+
+
+def _unreturned_object(shown: str, evidence: str) -> dict[str, str] | None:
+    """A shown JSON object that differs from every real one like it, or None.
+
+    Only objects with the same keys are compared, so a selection of fields is left
+    alone. So is a value no tool returned, unless it and all real ones under its key
+    are whole numbers or booleans: it may be shortened, rounded or reformatted. A
+    number or boolean that the evidence names outside the JSON (``side=55``) was
+    returned, just not as JSON, so it is left alone too.
+    """
+    if not (objects := [o for o in _json_objects(shown) if len(o) > 1]):
+        return None
+    real = _json_objects(evidence)
+    for obj in objects:
+        alike = [r for r in real if r.keys() == obj.keys()]
+        if (
+            alike
+            and obj not in alike
+            and all(
+                any(r[key] == value for r in alike)
+                or (
+                    all(_EXACT.fullmatch(v) for v in (value, *(r[key] for r in alike)))
+                    and not _exact_in_text(value, evidence)
+                )
+                for key, value in obj.items()
+            )
+        ):
+            return obj
+    return None
+
+
 def _shown_output_problem(answer: str, evidence: str) -> str | None:
     """Why a block shown as output is not backed by the tool results, or None."""
     lines = answer.split("\n")
@@ -531,6 +620,18 @@ def _shown_output_problem(answer: str, evidence: str) -> str | None:
                 f"Your answer shows an output with the line `{unseen[0][:80]}`, but no "
                 "tool returned that. Show what the tools really returned, run it now, "
                 "or say plainly that it is what you expect."
+            )
+        # Nearly every line can be real while the object they form is not.
+        if unreturned := _unreturned_object(
+            "\n".join(lines[first + 1 : last]), evidence
+        ):
+            text = ", ".join(f'"{k}": {v}' for k, v in unreturned.items())
+            if len(text) > 120:  # cut between entries, never inside an escape
+                text = text[:120].rsplit(", ", 1)[0] + ", ..."
+            return (
+                f"Your answer shows `{{{text}}}` in an output, but no tool "
+                "returned these values together. Show what the tools really "
+                "returned, run it now, or say plainly that it is what you expect."
             )
     return None
 

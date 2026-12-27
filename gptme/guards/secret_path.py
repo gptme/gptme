@@ -26,6 +26,16 @@ from ._secret_reach import find_secret_reach
 
 RULE = "secret-path"
 
+# Where gptme keeps its own logins inside its config directory. ``auth``,
+# ``oauth`` and ``mcp-oauth`` hold one token file per account or server.
+GPTME_LOGIN_FILES = (
+    "config.toml",
+    "config.local.toml",
+    "config.runtime.toml",
+    "credentials.toml",
+)
+GPTME_LOGIN_DIRS = ("credentials", "auth", "oauth", "mcp-oauth")
+
 # Sensitive home-relative directory prefixes (resolved against "~").
 # If a tool reads a path under one of these, it's a secret-path access.
 _SECRET_HOME_DIRS: tuple[str, ...] = (
@@ -52,17 +62,21 @@ _SECRET_HOME_DIRS: tuple[str, ...] = (
     "~/.cargo/credentials",
     # Agent login tokens: only the file, the directory also holds settings.
     "~/.grok/auth.json",
-    "~/.config/gptme/config.toml",
-    "~/.config/gptme/config.local.toml",
     "~/.config/gptme",
+    "~/.local/share/gptme/server-token",
+    # macOS keeps what goes through ``gptme.dirs`` in one folder of its own.
+    "~/Library/Application Support/gptme/server-token",
+    "~/Library/Application Support/gptme/mcp-oauth",
 )
 
 # Agent CLIs that keep a login file under a directory an environment variable can
-# move: (variable, credential file name). The default spellings are in
+# move: (variable, credential file or directory in it). The default spellings are in
 # ``_SECRET_HOME_DIRS``.
 _AGENT_CREDENTIAL_ENV: tuple[tuple[str, str], ...] = (
     ("CLAUDE_CONFIG_DIR", ".credentials.json"),
     ("CODEX_HOME", "auth.json"),
+    ("XDG_CONFIG_HOME", "gptme"),
+    ("XDG_DATA_HOME", "gptme/server-token"),
 )
 
 
@@ -99,7 +113,7 @@ def _credential_files_scoped(func: _F) -> _F:
 def _agent_credential_files() -> list[str]:
     """Login files of agent CLIs, at the directory the environment points them to.
 
-    ``CLAUDE_CONFIG_DIR`` and ``CODEX_HOME`` move the file, so the default entries
+    The variables in ``_AGENT_CREDENTIAL_ENV`` move the file, so the default entries
     alone leave the login file of a relocated profile readable. Claude ignores
     relative config dirs; Codex resolves them against the process cwd, not the
     tool workspace. Each file is listed as spelled, ``..``-collapsed and
@@ -111,6 +125,8 @@ def _agent_credential_files() -> list[str]:
     files: list[str] = []
     for var, name in _AGENT_CREDENTIAL_ENV:
         raw = os.environ.get(var, "")
+        if var.startswith("XDG_"):
+            raw = raw.strip()  # as ``gptme.dirs`` reads them
         if not raw:
             continue
         directory = os.path.expanduser(raw)
@@ -875,7 +891,8 @@ def _scan_for_secret_path(
             if len(words) == 1:
                 tokens[index] = words[0]
 
-    for operand, is_operand, after_option in _shell_words(tokens):
+    # A word is judged from this tuple alone, so check each distinct one once.
+    for operand, is_operand, after_option in dict.fromkeys(_shell_words(tokens)):
         token = operand.strip("'\"")
         # Option flags: check a value carried after '='
         # (`python script.py --aws_key=~/.aws/credentials`).

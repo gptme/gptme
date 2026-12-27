@@ -1052,7 +1052,7 @@ def find_secret_reach(
     workspace: Path | None = None,
 ) -> str | None:
     """Find a literal reader's direct, glob or shallow recursive secret operand."""
-    from ._bash_parse import _parse_bash
+    from ._bash_parse import parse_readings
 
     def anchor(path: str) -> str:
         # Shell sessions can have a cwd distinct from the server process. Anchor
@@ -1062,7 +1062,7 @@ def find_secret_reach(
     # Each script brings its own redirect table: byte offsets start at 0 in every
     # parsed tree, so a shared one would hand a command another script's redirects.
     pending: list[tuple[Any, dict[tuple[int, int, str], list[object]]]] = [
-        (_parse_bash(command.encode()), {})
+        (root, {}) for root in parse_readings(command.encode())
     ]
     while pending:
         node, redirected = pending.pop()
@@ -1089,11 +1089,12 @@ def find_secret_reach(
         hoisted = redirected.get((node.start_byte, node.end_byte, node.type), [])
         extra_arg_nodes = hoisted_operands(hoisted)  # type: ignore[arg-type]
         node_words = _split_words(node)
-        if node_words is None:
+        hoisted_words = _hoisted_words(hoisted)  # type: ignore[arg-type]
+        if node_words is None or hoisted_words is None:
             # Not `[]`: an unsplittable command would pass unchecked, and so
             # would any secret operand beside the word that defeated the split.
             return (node.text or b"").decode(errors="replace")
-        raw_words = [*node_words, *_hoisted_words(hoisted)]  # type: ignore[arg-type]
+        raw_words = [*node_words, *hoisted_words]
         words = _unwrap(raw_words)
         if not words:
             continue
@@ -1102,7 +1103,7 @@ def find_secret_reach(
             # `bash -c 'cat .env'`: the script is judged like the outer command.
             # Each nested script is shorter than its parent, so this ends.
             if script := _command_string(words[1:], wrapper=name):
-                pending.append((_parse_bash(script.encode()), {}))
+                pending.extend((root, {}) for root in parse_readings(script.encode()))
             continue
         if name not in _READERS:
             continue
@@ -1170,6 +1171,11 @@ def find_secret_reach(
             expanded_patterns = _glob_patterns(raw, include_literal=True)
             if expanded_patterns:
                 patterns.setdefault(word, []).extend(expanded_patterns)
+        # Deduplicate once, before the loops below: a repeated argv word adds its
+        # patterns each time, and rescanning that list per occurrence is quadratic.
+        # One raw word can also be both the grep pattern and a file operand, and
+        # expanding it twice would burn the shared budget without adding candidates.
+        patterns = {word: list(dict.fromkeys(raws)) for word, raws in patterns.items()}
         check_path = partial(
             _check_reader_path,
             grep=grep,
@@ -1207,12 +1213,10 @@ def find_secret_reach(
         cut_short: list[tuple[str, bool, str, int]] = []
         for operand, needs_share in operands:
             if operand in patterns:
-                # Deduplicate: one raw word can be both the grep pattern and a
-                # file operand, and expanding it twice would burn the shared
-                # budget without adding candidates. Listings no longer spend
-                # the entry budget, so an operand's matches can all be resolved
-                # before the entry budget is shared between them.
-                patterns_for_operand = list(dict.fromkeys(patterns[operand]))
+                # Listings no longer spend the entry budget, so an operand's
+                # matches can all be resolved before the entry budget is shared
+                # between them.
+                patterns_for_operand = patterns[operand]
                 # Only a glob that cannot be resolved is evidence of reach.
                 # Literal words land in `patterns` too (so quoting cannot hide
                 # a read), but they need no expansion and must not inherit an

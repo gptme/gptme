@@ -769,6 +769,8 @@ class DockerGPTMeEnv(DockerExecutionEnv):
                 "-d",
                 "-e",
                 "GPTME_LOGS_HOME=/app/logs",  # Tell gptme to use mounted logs dir
+                "-e",
+                "GPTME_RUN_KIND=eval",
                 "-v",
                 f"{self.host_dir}:{self.working_dir}",
                 "-v",

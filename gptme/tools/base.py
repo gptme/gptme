@@ -54,6 +54,7 @@ from ..util.workspace import (
     resolve_in_workspace as resolve_in_workspace,
 )
 from ._required_args import missing_required, missing_required_error
+from ._xml_calls import iter_xml_blocks
 
 if TYPE_CHECKING:
     from ..hooks import HookFunc
@@ -1599,19 +1600,21 @@ class ToolUse:
           </invoke>
           </function_calls>
         """
-        # Check for either format
-        has_tool_use = "<tool-use>" in content and "</tool-use>" in content
-        has_function_calls = (
-            "<function_calls>" in content and "</function_calls>" in content
-        )
+        from . import get_tool  # fmt: skip
 
-        if not (has_tool_use or has_function_calls):
-            return
-
-        if _LXML_AVAILABLE:
-            yield from cls._iter_from_xml_lxml(content)
-        else:
-            yield from cls._iter_from_xml_etree(content)
+        parse = cls._iter_from_xml_lxml if _LXML_AVAILABLE else cls._iter_from_xml_etree
+        for offset, block, calls in iter_xml_blocks(content):
+            if calls is None:
+                for use in parse(block):
+                    start = None if use.start is None else offset + use.start
+                    yield dataclasses.replace(use, start=start)
+                continue
+            for call in calls:
+                # Models write <Shell> too, but an MCP tool may have capitals.
+                name = call.tool if get_tool(call.tool) else call.tool.lower()
+                yield ToolUse(
+                    name, call.args, call.content, start=call.start, _format="xml"
+                )
 
     @staticmethod
     def _find_tag(content: str, tag: str, after: int) -> int | None:
