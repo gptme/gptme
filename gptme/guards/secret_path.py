@@ -749,6 +749,10 @@ def _decorated_secret(
             _path_shaped(value) and _is_secret_path(value, workspace, exempt)
         ):
             return value
+    # `name@notes`: without a path shape only a link shows what it reads.
+    name, marker, file = word.partition("@")
+    if name and marker and "=" not in name and _links_to_secret(file, workspace):
+        return file
     return None
 
 
