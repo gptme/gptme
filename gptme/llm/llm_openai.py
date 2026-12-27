@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import importlib
 import json
 import logging
@@ -8,7 +9,7 @@ import math
 import os
 import re
 import time
-from collections.abc import Generator, Iterable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from functools import lru_cache, wraps
 from itertools import takewhile
@@ -586,8 +587,13 @@ def _supports_encrypted_reasoning(
 def _responses_reasoning_scope(
     provider: Provider, client: OpenAI, request_model: str
 ) -> str:
+    # Encrypted items open only for the organization that got them, so a new
+    # API key (``/account``) must not be sent the old key's items. Keyed by a
+    # digest so the key itself never sits in the cache.
     base_url = str(getattr(client, "base_url", "") or "").rstrip("/")
-    return f"{provider}:{base_url}:{request_model}"
+    key = str(getattr(client, "api_key", "") or "")
+    key_id = hashlib.sha256(key.encode()).hexdigest()[:12]
+    return f"{provider}:{base_url}:{key_id}:{request_model}"
 
 
 def _is_invalid_encrypted_content_error(exc: Exception) -> bool:
@@ -608,7 +614,18 @@ def _create_responses_with_reasoning_retry(
     kwargs: dict[str, Any],
     timeout_kwargs: dict[str, Any],
     reasoning_scope: str | None,
+    reserve: Callable[[], None],
 ) -> Any:
+    """Send the request; once, resend without reasoning the backend refused.
+
+    The resend is a real provider request, so it is held to the same limits as
+    the first one: when the strict request allowance or the recovery budget has
+    no request left, the original 400 is raised. A Stop that landed while the
+    first request was pending aborts the resend. ``reserve`` debits the
+    allowances just as the caller did before the first send.
+    """
+    from .recovery import check_generation_gate, recovery_request_available  # fmt: skip
+
     try:
         return caller.responses.create(**kwargs, **timeout_kwargs)
     except Exception as exc:
@@ -622,8 +639,12 @@ def _create_responses_with_reasoning_retry(
                 for item in items
             )
         ):
-            logger.warning("Backend refused earlier reasoning; retrying without it")
             kwargs["input"] = without_reasoning(items, reasoning_scope)
+            if request_budget_exhausted() or not recovery_request_available():
+                raise
+            check_generation_gate()
+            logger.warning("Backend refused earlier reasoning; retrying without it")
+            reserve()
             return caller.responses.create(**kwargs, **timeout_kwargs)
         raise
 
@@ -1744,14 +1765,18 @@ def chat(
         with bounded_client(client, str(provider)) as send_client:
             from .recovery import reserve_recovery_request
 
-            reserve_request(send_client, str(provider), response_kwargs)
-            reserve_recovery_request()
+            def reserve() -> None:
+                reserve_request(send_client, str(provider), response_kwargs)
+                reserve_recovery_request()
+
+            reserve()
             with _cancellable_caller(send_client, client) as caller:
                 response = _create_responses_with_reasoning_retry(
                     caller,
                     response_kwargs,
                     _subagent_timeout_kwargs(send_client),
                     reasoning_scope,
+                    reserve,
                 )
         # Match the streaming path: an incomplete response (e.g. it hit the
         # output token limit) still counts usage but is not a success.
@@ -2455,6 +2480,7 @@ def _stream_responses(
             kwargs,
             _subagent_timeout_kwargs(send_client),
             reasoning_scope,
+            reserve_recovery_request,
         )
         try:
             event_iter: Iterable[Any] = _guarded_stream_iter(

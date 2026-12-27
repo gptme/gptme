@@ -275,7 +275,7 @@ def test_openai_stream_replays_encrypted_reasoning_and_retries(caplog):
     assert save_tool is not None
     with (
         patch.object(llm_openai, "get_client", return_value=client),
-        patch("gptme.llm.get_model", return_value=meta),
+        patch("gptme.llm.models.get_model", return_value=meta),
         patch("gptme.llm.get_provider_from_model", return_value="openai"),
     ):
         reply = "".join(
@@ -348,7 +348,7 @@ def test_openai_non_stream_replays_encrypted_reasoning_and_retries(caplog):
 
     with (
         patch.object(llm_openai, "get_client", return_value=client),
-        patch("gptme.llm.get_model", return_value=meta),
+        patch("gptme.llm.models.get_model", return_value=meta),
         patch("gptme.llm.get_provider_from_model", return_value="openai"),
     ):
         reply, _ = llm_openai.chat(
@@ -389,7 +389,7 @@ def test_openai_compatible_base_url_omits_include():
     assert save_tool is not None
     with (
         patch.object(llm_openai, "get_client", return_value=client),
-        patch("gptme.llm.get_model", return_value=meta),
+        patch("gptme.llm.models.get_model", return_value=meta),
         patch("gptme.llm.get_provider_from_model", return_value="openai"),
     ):
         "".join(
@@ -412,3 +412,105 @@ def test_openai_reasoning_scope_separates_provider_base_url_and_model():
     s3 = llm_openai._responses_reasoning_scope("azure", c1, "gpt-5.4")
     s4 = llm_openai._responses_reasoning_scope("openai", c1, "gpt-5.3")
     assert len({s1, s2, s3, s4}) == 4
+
+
+def test_openai_reasoning_scope_separates_api_keys():
+    # A new key (`/account`) is another organization: it cannot open the old
+    # key's items, so it must not be sent them.
+    a = cast(Any, SimpleNamespace(base_url="https://api.openai.com/v1", api_key="k1"))
+    b = cast(Any, SimpleNamespace(base_url="https://api.openai.com/v1", api_key="k2"))
+    sa = llm_openai._responses_reasoning_scope("openai", a, "gpt-5.4")
+    sb = llm_openai._responses_reasoning_scope("openai", b, "gpt-5.4")
+    assert sa != sb
+    assert "k1" not in sa
+
+
+def _tool_step_responses():
+    first = SimpleNamespace(
+        status="completed",
+        incomplete_details=None,
+        usage=None,
+        output=[
+            SimpleNamespace(
+                type="reasoning", summary=[], encrypted_content="ENC_BUDGET"
+            ),
+            SimpleNamespace(
+                type="function_call",
+                id="fc_1",
+                call_id="call_budget",
+                name="save",
+                arguments=json.dumps({"path": "a.txt", "content": "a"}),
+            ),
+        ],
+    )
+    refused = FakeBadRequestError(
+        "invalid_encrypted_content",
+        body={"error": {"code": "invalid_encrypted_content"}},
+    )
+    return first, refused
+
+
+def _run_tool_step(client, meta):
+    with (
+        patch.object(llm_openai, "get_client", return_value=client),
+        patch("gptme.llm.models.get_model", return_value=meta),
+        patch("gptme.llm.get_provider_from_model", return_value="openai"),
+    ):
+        reply, _ = llm_openai.chat(
+            [Message("user", "Save a file.")],
+            "openai/gpt-5.4",
+            tools=[get_tool("save")],
+        )
+        return llm_openai.chat(
+            after(reply, "call_budget"), "openai/gpt-5.4", tools=[get_tool("save")]
+        )
+
+
+def test_resend_without_reasoning_is_counted_against_the_recovery_budget():
+    first, refused = _tool_step_responses()
+    done = SimpleNamespace(
+        status="completed",
+        incomplete_details=None,
+        usage=None,
+        output=[
+            SimpleNamespace(
+                type="message",
+                content=[SimpleNamespace(type="output_text", text="Done.")],
+            )
+        ],
+    )
+    client, sent = _fake_openai_client(iter([first, refused, done]))
+    with patch("gptme.llm.recovery.reserve_recovery_request") as reserve:
+        _run_tool_step(client, _openai_model_meta())
+    # First call, then the refused request, then its resend.
+    assert len(sent) == 3
+    assert reserve.call_count == 3
+
+
+def test_resend_without_reasoning_is_refused_when_no_request_is_left():
+    first, refused = _tool_step_responses()
+    client, sent = _fake_openai_client(iter([first, refused]))
+    with (
+        patch.object(llm_openai, "request_budget_exhausted", return_value=True),
+        pytest.raises(FakeBadRequestError),
+    ):
+        _run_tool_step(client, _openai_model_meta())
+    assert len(sent) == 2
+
+
+def test_resend_without_reasoning_is_aborted_by_stop():
+    first, refused = _tool_step_responses()
+    client, sent = _fake_openai_client(iter([first, refused]))
+
+    class Stopped(Exception):
+        pass
+
+    def gate() -> None:
+        raise Stopped
+
+    with (
+        patch("gptme.llm.recovery.check_generation_gate", side_effect=gate),
+        pytest.raises(Stopped),
+    ):
+        _run_tool_step(client, _openai_model_meta())
+    assert len(sent) == 2
