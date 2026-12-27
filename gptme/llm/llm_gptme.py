@@ -442,6 +442,7 @@ def device_flow_authenticate(
         verification_uri_complete = data.get("verification_uri_complete") or ""
         interval = data.get("interval", 5)
         expires_in = data.get("expires_in", 900)
+        deadline = time.time() + expires_in
     except (json.JSONDecodeError, KeyError, TypeError) as e:
         raise RuntimeError(f"Invalid device authorization response: {e}") from e
 
@@ -454,7 +455,6 @@ def device_flow_authenticate(
     print("Waiting for you to authorize in the browser...\n")
 
     # Step 3: Poll for token
-    deadline = time.time() + expires_in
     while time.time() < deadline:
         time.sleep(interval)
 
@@ -479,6 +479,7 @@ def device_flow_authenticate(
                         f"expected JSON object, got {type(token_data).__name__}"
                     )
                 access_token = token_data["access_token"]
+                expires_at = time.time() + token_data.get("expires_in", 86400)
             except (json.JSONDecodeError, KeyError, TypeError) as e:
                 raise RuntimeError(f"Invalid token response: {e}") from e
 
@@ -487,7 +488,7 @@ def device_flow_authenticate(
             # use the server_url+/v1 fallback in get_base_url() instead.
             result: dict = {
                 "access_token": access_token,
-                "expires_at": time.time() + token_data.get("expires_in", 86400),
+                "expires_at": expires_at,
                 "server_url": service_base,
             }
             if is_supabase_service_url(service_base):
