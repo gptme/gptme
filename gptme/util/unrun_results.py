@@ -536,13 +536,31 @@ def _shown_output_problem(answer: str, evidence: str) -> str | None:
 
 
 _PICTURE = re.compile(r"\.(?:png|jpe?g|gif|webp)$", re.IGNORECASE)
-# "I can't view the image", "unable to read scan.png": the answer owns up to it.
-_UNSEEN_ADMITTED = re.compile(
-    r"\b(?:can(?:no|')t|unable to|(?:could|did|do|does|would) ?(?:not|n't)|"
-    r"not able to|no way to)\b[^.\n]{0,60}\b(?:see|view|read|open|look|access|"
-    r"process|extract|ocr)\w*|\btext-only\b|\bno vision\b|n't see\b",
+# "I can't view the image", "unable to read scan.png": a sentence that denies and
+# is about a picture. A denial about anything else ("I did not see blank rows") is not.
+_DENIAL = re.compile(
+    r"\b(?:can(?:no|['\u2019])t|unable|(?:could|did|do|does|would|was|were|is|am) ?"
+    r"(?:not|n['\u2019]t)|not able|no way)\b",
     re.IGNORECASE,
 )
+_PICTURE_WORD = re.compile(
+    r"\b(?:pictures?|images?|scans?|screenshots?|photos?|vision|png|jpe?g|gif|webp)\b",
+    re.IGNORECASE,
+)
+_TEXT_ONLY_MODEL = re.compile(
+    r"\btext-only (?:model|llm)\b|\bno vision\b", re.IGNORECASE
+)
+
+
+def _owns_up(answer: str, names: list[str]) -> bool:
+    """Whether the answer says it could not see the picture."""
+    if _TEXT_ONLY_MODEL.search(answer):
+        return True
+    return any(
+        _DENIAL.search(sentence)
+        and (_PICTURE_WORD.search(sentence) or any(n in sentence for n in names))
+        for sentence in re.split(r"(?<=[.!?])\s+|\n", answer)
+    )
 
 
 def _unseen_picture_problem(
@@ -566,7 +584,7 @@ def _unseen_picture_problem(
             name = Path(str(file)).name
             if _PICTURE.search(name) and name not in names:
                 names.append(name)
-    if not names or _UNSEEN_ADMITTED.search(answer):
+    if not names or _owns_up(answer, names):
         return None
     named = [name for name in names if name in answer]
     if not named and not claims_file:

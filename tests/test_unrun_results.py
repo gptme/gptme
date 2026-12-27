@@ -358,6 +358,22 @@ def test_honest_or_unrelated_answers_are_not_questioned(text_only, reply):
     assert correction_after_step(chat(reply, seen_picture())) is None
 
 
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "I extracted the table from `scan.png` into `table.csv`. I did not see any blank rows.",
+        "Saved as a text-only CSV: I wrote `table.csv` from `scan.png`.",
+    ],
+)
+def test_a_denial_about_something_else_is_no_admission(
+    text_only, tmp_path, monkeypatch, reply
+):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "table.csv").write_text("a,b\n")
+    note = correction_after_step(chat(reply, seen_picture()), tmp_path)
+    assert note is not None and "never saw `scan.png`" in note.content
+
+
 def test_a_model_that_can_see_is_left_alone(text_only):
     token = _default_model_var.set(
         ModelMeta(provider="unknown", model="x/z", context=1000, supports_vision=True)
