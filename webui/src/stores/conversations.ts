@@ -143,8 +143,6 @@ export interface ConversationState {
   // the model selector until the real chatConfig arrives, so the pill does not
   // flash a skeleton right after send. chatConfig takes precedence once loaded.
   pendingModel?: string;
-  // Model picked in ChatInput but not sent with yet, so Retry can use it.
-  pickedModel?: { model: string; reasoningEffort?: string };
   // Currently displayed branch name
   currentBranch: string;
   // Incremented whenever the displayed log is replaced wholesale without a
@@ -605,10 +603,6 @@ export function clearInitialStepState(id: string) {
     conversation.needsInitialStep.set(false);
     conversation.initialStepStream.delete();
   });
-}
-
-export function setPickedModel(id: string, pickedModel: ConversationState['pickedModel']) {
-  updateConversation(id, { pickedModel });
 }
 
 export function setMaxTokens(id: string, maxTokens: number | undefined) {

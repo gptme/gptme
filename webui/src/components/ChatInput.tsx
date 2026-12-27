@@ -12,6 +12,7 @@ import {
   useImperativeHandle,
   useLayoutEffect,
   type Ref,
+  type RefObject,
   type FC,
   type Dispatch,
   type FormEvent,
@@ -43,7 +44,6 @@ import {
   conversations$,
   setMaxTokens as setMaxTokensStore,
   setTemperature as setTemperatureStore,
-  setPickedModel,
   setTopP as setTopPStore,
 } from '@/stores/conversations';
 import { isTurnRunning } from '@/utils/turnState';
@@ -99,8 +99,13 @@ export interface ChatInputHandle {
   submitSeed: (expectedMessage: string) => void;
 }
 
+/** A model picked in the composer that nothing was sent with yet. */
+export type PickedModel = Pick<ChatOptions, 'model' | 'reasoningEffort'>;
+
 interface Props {
   ref?: Ref<ChatInputHandle>;
+  /** Holds this composer's picked model, so Retry in the same pane can use it. */
+  pickedModelRef?: RefObject<PickedModel | undefined>;
   conversationId?: string;
   /** Server that owns the conversation; defaults to the primary server. */
   serverId?: string;
@@ -476,6 +481,7 @@ export const ChatInput: FC<Props> = ({
   isReadOnly,
   defaultModel = '',
   ref,
+  pickedModelRef,
   autoFocus$,
   value,
   onChange,
@@ -643,13 +649,12 @@ export const ChatInput: FC<Props> = ({
   }, [topP, conversationId]);
 
   useEffect(() => {
-    if (conversationId && !editMode) {
-      setPickedModel(
-        conversationId,
-        hasExplicitModelSelection ? { model: selectedModel, reasoningEffort } : undefined
-      );
-    }
-  }, [hasExplicitModelSelection, selectedModel, reasoningEffort, conversationId, editMode]);
+    if (!pickedModelRef || !hasExplicitModelSelection) return;
+    pickedModelRef.current = { model: selectedModel, reasoningEffort };
+    return () => {
+      pickedModelRef.current = undefined;
+    };
+  }, [pickedModelRef, hasExplicitModelSelection, selectedModel, reasoningEffort, conversationId]);
 
   const [selectedWorkspace, setSelectedWorkspace] = useState<string>(
     // For new conversations, use the selected workspace from sidebar, otherwise default to '.'

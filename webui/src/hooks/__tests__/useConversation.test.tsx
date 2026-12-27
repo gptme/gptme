@@ -3798,11 +3798,12 @@ describe('useConversation', () => {
         timestamp: 'error',
       });
       eventHandlers!.onError!(text);
-      if (from === 'input box') conv$.pickedModel.set({ model: 'mock/picked-since' });
-      else conv$.chatConfig.set({ chat: { model: 'mock/picked-since' } } as never);
+      if (from === 'chat settings')
+        conv$.chatConfig.set({ chat: { model: 'mock/picked-since' } } as never);
     });
+    const picked = from === 'input box' ? { model: 'mock/picked-since' } : undefined;
     await act(async () => {
-      await result.current.retryMessage(prompt());
+      await result.current.retryMessage(prompt(), picked);
     });
     expect(step).toHaveBeenCalledTimes(2);
     expect(step.mock.calls[1][1]).toBe('mock/picked-since');
@@ -3816,6 +3817,44 @@ describe('useConversation', () => {
       await result.current.retryMessage(prompt());
     });
     expect(step).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['no model was picked', undefined, undefined, undefined, 'high'],
+    [
+      'only the model was picked since',
+      'mock/refused',
+      { model: 'mock/picked', reasoningEffort: undefined },
+      'mock/picked',
+      'high',
+    ],
+    [
+      'the effort was reset too',
+      'mock/refused',
+      { model: 'mock/picked', reasoningEffort: '' },
+      'mock/picked',
+      '',
+    ],
+  ])('retries with the right effort when %s', async (_case, sent, picked, model, effort) => {
+    const conv$ = conversations$.get('chat-placeholder')!;
+    conv$.needsInitialStep.set(false);
+    conv$.chatConfig.set({ chat: { model: 'mock/refused' } } as never);
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    step.mockRejectedValueOnce(new ApiClientError('Error code: 429 - Rate limit reached', 500));
+    await act(async () => {
+      await result.current.sendMessage({
+        message: 'Hello',
+        options: { model: sent, reasoningEffort: 'high' },
+      });
+    });
+    const prompt = conv$.data.log.get().find((message) => message.content === 'Hello')!;
+    await act(async () => {
+      await result.current.retryMessage(prompt, picked);
+    });
+    expect(step).toHaveBeenCalledTimes(2);
+    expect(step.mock.calls[1][1]).toBe(model);
+    expect(step.mock.calls[1]).toContain(effort);
   });
 
   it.each(['edit', 'rerun', 'regenerate'])('owns refusals from %s generation', async (action) => {
@@ -4113,6 +4152,12 @@ describe('useConversation', () => {
         timestamp: 'refusal',
       });
       eventHandlers!.onError!('Error code: 402 - Payment required');
+      eventHandlers!.onMessageAdded!({
+        role: 'system',
+        content: '<budget:token_budget>1000000</budget:token_budget>',
+        hide: true,
+        timestamp: 'budget',
+      });
     });
     const history = log$
       .get()
