@@ -1197,6 +1197,14 @@ def _is_arithmetic(span: str) -> bool:
     return inner_end == len(span) - 1 and span[-1] == ")"
 
 
+# Bound the cumulative suffix sizes copied and scanned during error recovery.
+_SUBSHELL_SCAN_MAX = 1_000_000
+
+
+class _SubshellOverflow(Exception):
+    pass
+
+
 def _split_subshells(cmd: str) -> str:
     """``cmd`` with ``( (`` for each ``((`` that bash reads as two subshells.
 
@@ -1205,7 +1213,11 @@ def _split_subshells(cmd: str) -> str:
     a space more in quoted text does not add or hide a command.
     """
     out, done = [], 0
+    work = 0
     for match in re.finditer(r"(?<!\$)\((?=\()", cmd):
+        work += len(cmd) - match.start()
+        if work > _SUBSHELL_SCAN_MAX:
+            raise _SubshellOverflow
         nested = "$" + cmd[match.start() :]
         if not _is_arithmetic(nested[: _skip_quoted(nested, 0)]):
             out.append(cmd[done : match.end()])
@@ -1509,6 +1521,11 @@ def find_self_kill(cmd: str) -> str | None:
             if found := _find_self_kill_in(reading, protected):
                 return found
         return None
+    except _SubshellOverflow:
+        return (
+            "Not run: shell substitutions require too much parsing work to check safely. "
+            "Split the command into smaller steps. No part of it was run."
+        )
     except (_BraceOverflow, RecursionError):
         return (
             "Not run: the brace expressions, expansions or line continuations in "

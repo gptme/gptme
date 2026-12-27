@@ -709,6 +709,41 @@ def test_continuation_joined_expansion_words_are_capped():
         assert time.monotonic() - start < 5
 
 
+@pytest.mark.parametrize("scans", [0, 1, 2])
+@patch("gptme.tools.shell.check_with_shellcheck", return_value=(False, False, ""))
+def test_subshell_recovery_budget_refuses_before_execution(_shellcheck, scans):
+    """Recovery charges cumulative suffix lengths before copying or scanning them."""
+    import re
+
+    from gptme.tools import shell_selfkill
+
+    # The brace command word triggers parser recovery. Everything here is benign.
+    script = "echo kill; ((1+2)); ((3+4)); {echo,ok}"
+    costs = [len(script) - m.start() for m in re.finditer(r"\(\(", script)]
+    messages, bash = _run_shell(script)
+    assert not any("Not run:" in m.content for m in messages)
+    bash.assert_called_once()
+
+    with patch.object(
+        shell_selfkill, "_SUBSHELL_SCAN_MAX", sum(costs[:scans]), create=True
+    ):
+        messages, bash = _run_shell(script)
+    if scans < len(costs):
+        assert any("too much parsing work" in m.content for m in messages)
+        bash.assert_not_called()
+    else:
+        assert not any("Not run:" in m.content for m in messages)
+        bash.assert_called_once()
+
+
+@pytest.mark.timeout(5)
+def test_subshell_recovery_default_budget():
+    script = "echo kill; " + "((1+2)); " * 2000 + "{echo,ok}"
+    messages, bash = _run_shell(script)
+    assert any("too much parsing work" in m.content for m in messages)
+    bash.assert_not_called()
+
+
 def test_deeply_nested_substitution_is_refused_not_a_traceback():
     from gptme.tools.shell_selfkill import find_self_kill
 
