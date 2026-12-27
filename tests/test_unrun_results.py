@@ -639,6 +639,18 @@ def test_a_number_before_a_full_stop_is_not_an_invented_object():
     assert note is not None
 
 
+def test_a_numbered_list_does_not_print_its_numbers():
+    # `55.` starts a list item here: nothing printed the value 55.
+    boards = [board(50, 70, 100), board(0, 0, 85)]
+    reply = "# Result\n\n```json\n" + board(50, 55, 85) + "\n```"
+    real = ran("python desk.py", "\n".join(boards))
+    listing = ran("cat steps.md", "54. Fix the desk\n  55. Run the tests")
+    assert correction_after_step(chat(reply, real, listing)) is not None
+    # A value inside a list item was printed.
+    item = ran("cat steps.md", "1. side set to 55.")
+    assert correction_after_step(chat(reply, real, item)) is None
+
+
 def test_a_boolean_printed_by_python_is_not_an_invented_object():
     # A Python tool prints `ok=True`, not JSON `true`. Only the boolean differs from
     # the real objects, and the output names it, so no correction is due.

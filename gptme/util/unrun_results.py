@@ -560,6 +560,10 @@ def _outside_json(text: str) -> str:
 _EXACT = re.compile(r"-?\d+|true|false")
 
 
+# The `2.` that starts an item of a numbered list is not a printed value.
+_LIST_NUMBER = re.compile(r"^[ \t]*\d+\.(?=[ \t])", re.MULTILINE)
+
+
 def _exact_in_text(value: str, evidence: str) -> bool:
     """Whether ``value`` appears as a whole token in the evidence outside any JSON.
 
@@ -571,7 +575,8 @@ def _exact_in_text(value: str, evidence: str) -> bool:
     # A trailing `.` ends a sentence (`side set to 55.`) unless a word follows
     # (`55.3`, `55.json`).
     pattern = rf"(?<![\w.-]){re.escape(value)}(?!\w|\.\w)"
-    return re.search(pattern, _outside_json(evidence), re.IGNORECASE) is not None
+    text = _LIST_NUMBER.sub("", _outside_json(evidence))
+    return re.search(pattern, text, re.IGNORECASE) is not None
 
 
 def _unreturned_object(shown: str, evidence: str) -> dict[str, str] | None:
