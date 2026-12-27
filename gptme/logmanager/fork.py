@@ -175,8 +175,9 @@ def read_workspace_links_once() -> Iterator[None]:
     link in it (331 ms per deletion at 14,000 chats). Here that is done once, and
     only the links that lead into the log folder are kept: a link to a project
     elsewhere can't point into a conversation being removed, and nearly all links
-    are such. A kept link is re-checked when used, so one removed or repointed
-    meanwhile is skipped; a link made meanwhile is not seen. Forks made since
+    are such. A kept link is resolved again when used, so one repointed
+    meanwhile is followed to its new place and one removed, looping or leading out
+    of the log folder is skipped; a link made meanwhile is not seen. Forks made since
     gptme/gptme#7424 don't link, and this is meant for one clean-up run, not a
     long-lived server.
     """
@@ -220,12 +221,14 @@ def _workspace_links(logs_dir: Path, root: Path) -> list[tuple[Path, Path]]:
             for link, shared in _read_links(logs_dir)
             if shared.is_relative_to(logs_root)
         ]
-    # A kept link may have been removed or repointed since it was read.
-    return [
-        (link, shared)
-        for link, shared in cache[logs_dir]
-        if os.path.islink(link) and _resolve_link(link) == shared
-    ]
+    # A kept link may have been removed or repointed since it was read: look again,
+    # and leave it out only if it is gone, loops or now leads out of the log folder.
+    kept = []
+    for link, _ in cache[logs_dir]:
+        if os.path.islink(link) and (shared := _resolve_link(link)) is not None:
+            if shared.is_relative_to(logs_root):
+                kept.append((link, shared))
+    return kept
 
 
 def detach_linked_forks(source_logdir: Path) -> None:

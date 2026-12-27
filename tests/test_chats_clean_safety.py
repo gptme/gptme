@@ -636,6 +636,29 @@ def test_clean_resolves_each_workspace_link_once_for_all_deletions(
     assert len(resolved) <= linked + 3
 
 
+def test_a_link_moved_to_another_folder_of_the_same_chat_is_followed(
+    histories: Path,
+) -> None:
+    """A kept link is resolved again at the deletion, not compared with the scan."""
+    from gptme.logmanager.fork import detach_linked_forks, read_workspace_links_once
+
+    source = make_history(histories, "empty-source")
+    for name in ("first", "second"):
+        (source / name).mkdir()
+        (source / name / "report.txt").write_text(name)
+    other = make_history(histories, "empty-other")
+    fork = make_history(histories, "fork-of-it")
+    link = fork / "workspace"
+    link.symlink_to(source / "first", target_is_directory=True)
+    with read_workspace_links_once():
+        detach_linked_forks(other)  # reads the links; this chat has no fork
+        link.unlink()
+        link.symlink_to(source / "second", target_is_directory=True)
+        detach_linked_forks(source)
+    assert link.is_dir() and not link.is_symlink()
+    assert (link / "report.txt").read_text() == "second"
+
+
 def test_clean_still_keeps_the_files_of_an_old_fork_of_a_deleted_chat(
     histories: Path,
 ) -> None:
