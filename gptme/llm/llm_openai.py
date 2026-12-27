@@ -624,7 +624,11 @@ def _create_responses_with_reasoning_retry(
     first request was pending aborts the resend. ``reserve`` debits the
     allowances just as the caller did before the first send.
     """
-    from .recovery import check_generation_gate, recovery_request_available  # fmt: skip
+    from .recovery import (  # fmt: skip
+        RecoveryBudgetExceeded,
+        check_generation_gate,
+        recovery_request_available,
+    )
 
     try:
         return caller.responses.create(**kwargs, **timeout_kwargs)
@@ -643,8 +647,13 @@ def _create_responses_with_reasoning_retry(
             if request_budget_exhausted() or not recovery_request_available():
                 raise
             check_generation_gate()
+            try:
+                reserve()
+            except RecoveryBudgetExceeded:
+                # The deadline/allowance can expire after the availability check.
+                # Reservation still forbids a send; retain the backend's reason.
+                raise exc from None
             logger.warning("Backend refused earlier reasoning; retrying without it")
-            reserve()
             return caller.responses.create(**kwargs, **timeout_kwargs)
         raise
 

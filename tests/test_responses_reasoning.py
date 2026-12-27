@@ -2,6 +2,7 @@
 
 import json
 import logging
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import patch
@@ -73,7 +74,9 @@ END = [{"type": "response.done"}]
 
 
 @pytest.fixture(autouse=True)
-def tools():
+def tools(monkeypatch):
+    monkeypatch.delenv("GPTME_OPENAI_RESPONSES_API", raising=False)
+    monkeypatch.delenv("GPTME_THINKING_EFFORT", raising=False)
     responses_reasoning._by_call.clear()
     init_tools(allowlist=["save"])
     yield
@@ -514,3 +517,55 @@ def test_resend_without_reasoning_is_aborted_by_stop():
     ):
         _run_tool_step(client, _openai_model_meta())
     assert len(sent) == 2
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("exhaustion", ["deadline", "requests"])
+def test_resend_preserves_backend_error_if_reservation_loses_allowance(
+    stream, exhaustion
+):
+    from gptme.llm.recovery import generation_gate, recovery_scope
+
+    first, refused = _tool_step_responses()
+    initial = [reasoning("ENC_BUDGET"), *call("call_budget"), *END] if stream else first
+    client, sent = _fake_openai_client(iter([initial, refused]))
+    meta = _openai_model_meta()
+
+    def generate(messages):
+        if stream:
+            return "".join(
+                llm_openai._stream_responses(
+                    messages,
+                    "openai/gpt-5.4",
+                    tools=[get_tool("save")],
+                    model_meta=meta,
+                )
+            )
+        return llm_openai.chat(messages, "openai/gpt-5.4", tools=[get_tool("save")])[0]
+
+    with (
+        patch.object(llm_openai, "get_client", return_value=client),
+        patch.object(llm_openai, "bounded_client", return_value=nullcontext(client)),
+        patch("gptme.llm.models.get_model", return_value=meta),
+        patch("gptme.llm.get_provider_from_model", return_value="openai"),
+    ):
+        reply = generate([Message("user", "Save a file.")])
+        with recovery_scope() as budget:
+            budget.max_attempts = 2
+
+            def expire_allowance():
+                # The gate runs after the advisory availability check, before
+                # the authoritative reservation. No real retry may be sent.
+                if exhaustion == "deadline":
+                    budget.deadline = 0
+                else:
+                    budget.requests = budget.max_attempts
+
+            with (
+                generation_gate(expire_allowance),
+                pytest.raises(FakeBadRequestError) as error,
+            ):
+                generate(after(reply, "call_budget"))
+            assert error.value is refused
+    assert len(sent) == 2
+    assert "ENC_BUDGET" in kinds(sent[1]["input"])
