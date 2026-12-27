@@ -3768,6 +3768,52 @@ describe('useConversation', () => {
     }
   );
 
+  it.each([
+    "openai-subscription may have retired gpt-5.4, or your account can't use it.\nCodex API error 400: {}",
+    'Error code: 429 - Rate limit reached',
+  ])('retries a sent message after the provider answered: %s', async (text) => {
+    const conv$ = conversations$.get('chat-placeholder')!;
+    conv$.needsInitialStep.set(false);
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    step.mockRejectedValueOnce(new ApiClientError(text, 500));
+    await act(async () => {
+      await result.current.sendMessage({ message: 'Hello', options: { model: 'mock/refused' } });
+    });
+    const prompt = () => conv$.data.log.get().find((message) => message.content === 'Hello')!;
+    expect(prompt()._status).toBe('failed');
+    act(() => {
+      eventHandlers!.onMessageAdded!({
+        role: 'system',
+        content: '<budget:token_budget>1000000</budget:token_budget>',
+        hide: true,
+        timestamp: 'budget',
+      });
+      eventHandlers!.onMessageAdded!({
+        role: 'system',
+        content: `Error: ${text}`,
+        timestamp: 'error',
+      });
+      eventHandlers!.onError!(text);
+      conv$.pickedModel.set({ model: 'mock/picked-since' });
+    });
+    await act(async () => {
+      await result.current.retryMessage(prompt());
+    });
+    expect(step).toHaveBeenCalledTimes(2);
+    expect(step.mock.calls[1][1]).toBe('mock/picked-since');
+    expect(sendMessageApi).toHaveBeenCalledTimes(1);
+
+    // Something newer still withholds it.
+    act(() => {
+      conv$.data.log.push({ role: 'user', content: 'Another window', timestamp: 'newer' });
+    });
+    await act(async () => {
+      await result.current.retryMessage(prompt());
+    });
+    expect(step).toHaveBeenCalledTimes(2);
+  });
+
   it.each(['edit', 'rerun', 'regenerate'])('owns refusals from %s generation', async (action) => {
     const conv$ = conversations$.get('chat-placeholder')!;
     conv$.needsInitialStep.set(false);

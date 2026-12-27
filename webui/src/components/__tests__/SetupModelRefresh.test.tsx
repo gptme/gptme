@@ -64,6 +64,7 @@ jest.mock('@/stores/conversations', () => {
     conversations$: { get: () => conversation },
     setMaxTokens: jest.fn(),
     setTemperature: jest.fn(),
+    setPickedModel: jest.fn(),
     setTopP: jest.fn(),
   };
 });

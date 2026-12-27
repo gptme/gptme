@@ -43,6 +43,7 @@ import {
   conversations$,
   setMaxTokens as setMaxTokensStore,
   setTemperature as setTemperatureStore,
+  setPickedModel,
   setTopP as setTopPStore,
 } from '@/stores/conversations';
 import { isTurnRunning } from '@/utils/turnState';
@@ -640,6 +641,15 @@ export const ChatInput: FC<Props> = ({
       setTopPStore(conversationId, topP);
     }
   }, [topP, conversationId]);
+
+  useEffect(() => {
+    if (conversationId && !editMode) {
+      setPickedModel(
+        conversationId,
+        hasExplicitModelSelection ? { model: selectedModel, reasoningEffort } : undefined
+      );
+    }
+  }, [hasExplicitModelSelection, selectedModel, reasoningEffort, conversationId, editMode]);
 
   const [selectedWorkspace, setSelectedWorkspace] = useState<string>(
     // For new conversations, use the selected workspace from sidebar, otherwise default to '.'

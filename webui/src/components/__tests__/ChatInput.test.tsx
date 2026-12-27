@@ -9,7 +9,7 @@ import { ApiClientError, AttachmentUploadError, type IApiClient } from '@/utils/
 import { conversationTurnActions } from '@/utils/conversationTurnActions';
 import type { Message } from '@/types/conversation';
 import type { ModelInfo } from '@/hooks/useModels';
-import type { PendingElicitation } from '@/stores/conversations';
+import { setPickedModel, type PendingElicitation } from '@/stores/conversations';
 import { composerDraftKey } from '@/utils/composerDraft';
 
 const mockUploadFiles = jest.fn();
@@ -101,6 +101,7 @@ jest.mock('@/stores/conversations', () => {
     removePendingSteer: jest.fn(),
     setMaxTokens: jest.fn(),
     setTemperature: jest.fn(),
+    setPickedModel: jest.fn(),
     setTopP: jest.fn(),
   };
 });
@@ -164,7 +165,9 @@ jest.mock('@/hooks/useFileAutocomplete', () => ({
 }));
 
 jest.mock('@/components/ModelPicker', () => ({
-  ModelPicker: () => null,
+  ModelPicker: ({ onSelect }: { onSelect: (id: string) => void }) => (
+    <button data-testid="pick-model" onClick={() => onSelect('openai/picked')} />
+  ),
   ModelPickerField: () => null,
 }));
 
@@ -1930,6 +1933,16 @@ describe('Set-default footer (gptme#3768)', () => {
     fireEvent.click(screen.getByTestId('model-selector'));
     return waitFor(() => screen.getByTestId('set-default-model'));
   }
+
+  it('shares a picked model before it is sent with, so Retry can use it', async () => {
+    await openModelPicker();
+    expect(setPickedModel).toHaveBeenLastCalledWith('conv-a', undefined);
+    fireEvent.click(screen.getByTestId('pick-model'));
+    expect(setPickedModel).toHaveBeenLastCalledWith(
+      'conv-a',
+      expect.objectContaining({ model: 'openai/picked' })
+    );
+  });
 
   it('uses a Bookmark icon, not Star, for set-default', async () => {
     const footer = await openModelPicker();

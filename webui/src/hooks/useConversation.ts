@@ -187,6 +187,19 @@ export function useConversation(conversationId: string, serverId?: string) {
             });
           }
           setMessageStatus(conversationId, timestamp, 'failed', description);
+        } else if (timestamp && ApiClientError.isApiError(error)) {
+          // Any other error the server answered with, such as a model the provider
+          // refuses: remember its words, so Retry knows the saved row as this failure.
+          showMainForLiveEvent(conversationId);
+          const log$ = conversation$?.data.log;
+          const index = log$?.peek().findIndex((message) => message.timestamp === timestamp) ?? -1;
+          const retry = index >= 0 ? log$?.[index]._retry.peek() : undefined;
+          if (retry) {
+            log$![index]._retry.set({
+              ...retry,
+              diagnostics: [...new Set([...(retry.diagnostics ?? []), `Error: ${raw}`])],
+            });
+          }
         }
         if (conversation$?.generationPrompt.peek() === timestamp) {
           conversation$?.generationPrompt.set(
@@ -1274,13 +1287,12 @@ export function useConversation(conversationId: string, serverId?: string) {
       const refusalDiagnostics = (userMessage._retry?.diagnostics ?? []).map(normalizeDiagnostic);
       const onlyRefusalDiagnostics =
         index >= 0 &&
-        log
-          .slice(index + 1)
-          .every(
-            (message) =>
-              message.role === 'system' &&
-              refusalDiagnostics.includes(normalizeDiagnostic(message.content))
-          );
+        log.slice(index + 1).every(
+          (message) =>
+            message.role === 'system' &&
+            // gptme's hidden notes (token budget, other agents) are no newer turn.
+            (message.hide || refusalDiagnostics.includes(normalizeDiagnostic(message.content)))
+        );
       const continuation = userMessage._retry?.continuation;
       const trailing = log.slice(index + 1);
       const sameRefusedTurn =
@@ -1709,10 +1721,12 @@ export function useConversation(conversationId: string, serverId?: string) {
         return;
       // Snapshot the refusal diagnostic before clearing the observable error.
       const retryMessage = { ...current };
+      // "Choose another model", then Retry: ask the model picked since, not the refused one.
+      const options = { ...current._retry.options, ...conversation$?.pickedModel.peek() };
       setMessageStatus(conversationId, failedMessage.timestamp!, 'pending', '');
       await sendOrResumeMessage(
         retryMessage,
-        current._retry.options,
+        options,
         epoch,
         current._retry.persistence === 'saved',
         false,
