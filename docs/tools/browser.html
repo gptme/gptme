@@ -1533,6 +1533,9 @@ uv<span class="w"> </span>tool<span class="w"> </span>install<span class="w"> </
 <p>Then download the browser (about 110 MB). It has to match the Playwright version in
 gptme’s own environment: <code class="docutils literal notranslate"><span class="pre">gptme-doctor</span></code> prints the command, and so does gptme when it
 first needs the browser.</p>
+<p>Install <a class="reference external" href="https://pandoc.org/installing.html">Pandoc</a> where gptme runs if you
+use <code class="docutils literal notranslate"><span class="pre">read_url()</span></code> to read HTML pages. Playwright loads the page and Pandoc
+converts its HTML to Markdown.</p>
 </section>
 <section id="lynx">
 <h3>Lynx<a class="headerlink" href="#lynx" title="Link to this heading">#</a></h3>
@@ -1653,6 +1656,13 @@ chromium<span class="w"> </span>--remote-debugging-port<span class="o">=</span><
 gptme<span class="w"> </span><span class="s2">"read https://example.com"</span>
 </pre></div>
 </div>
+<p>For a hosted browser, supply the complete browser-level <code class="docutils literal notranslate"><span class="pre">wss://</span></code> URL as
+<code class="docutils literal notranslate"><span class="pre">GPTME_BROWSER_CDP_URL</span></code> instead of the local HTTP URL above. Load the URL
+from your secret store if it contains credentials, and keep it out of shell
+history, logs, and checked-in configuration.</p>
+<p>If <code class="docutils literal notranslate"><span class="pre">read_url()</span></code> returns a Chrome error page, check whether the remote browser
+can reach the target site. Connecting over CDP only establishes the control
+connection to Chrome.</p>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
 <p>CDP only works with Chromium-based browsers.  <code class="docutils literal notranslate"><span class="pre">GPTME_BROWSER_ENGINE</span></code>
@@ -1702,9 +1712,15 @@ gptme<span class="w"> </span><span class="s2">"tweet 'hello from gptme'"</span>
 </tr>
 <tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">GPTME_BROWSER_CDP_URL</span></code></p></td>
 <td><p><em>(unset)</em></p></td>
-<td><p>WebSocket URL of an existing Chrome DevTools Protocol server</p></td>
+<td><p>HTTP discovery address or browser-level WebSocket URL of an existing
+Chrome DevTools Protocol server</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">GPTME_BROWSER_STORAGE_STATE</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">GPTME_BROWSER_CDP_USE_DEFAULT_CONTEXT</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">0</span></code></p></td>
+<td><p>Set to <code class="docutils literal notranslate"><span class="pre">1</span></code> only for a trusted, dedicated hosted browser whose
+provider-owned context the first conversation may borrow</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">GPTME_BROWSER_STORAGE_STATE</span></code></p></td>
 <td><p><em>(unset)</em></p></td>
 <td><p>Path to a Playwright storage-state JSON file for persistent sessions</p></td>
 </tr>
