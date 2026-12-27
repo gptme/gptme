@@ -152,6 +152,7 @@ def _run_parent_then_thread_subagent(
                 None,
                 ws,
                 parent_tool_allowlist=cfg.tools,
+                parent_allow_hosts=None,
             )
         except _Stop:
             pass
@@ -254,7 +255,11 @@ def _launch(tmp_path: Path, name: str) -> None:
     logdir.mkdir()
     with pytest.raises(RuntimeError, match="stop before spawn"):
         subagent_execution._run_subagent_subprocess(
-            prompt="task", logdir=logdir, model=None, workspace=tmp_path
+            prompt="task",
+            logdir=logdir,
+            model=None,
+            workspace=tmp_path,
+            parent_allow_hosts=None,
         )
 
 
@@ -407,6 +412,7 @@ def _run_init_then_thread_subagent(
                 None,
                 ws,
                 parent_tool_allowlist=tools,
+                parent_allow_hosts=None,
             )
         except BaseException as e:  # record failures instead of hanging
             results["error"] = e

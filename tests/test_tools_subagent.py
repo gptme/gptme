@@ -813,6 +813,7 @@ def test_subprocess_actual_process_creation(offline_agent):
             logdir=logdir,
             model=offline_agent,
             workspace=Path(tmpdir),
+            parent_allow_hosts=None,
         )
 
         try:
@@ -866,6 +867,7 @@ def test_subprocess_control_hook_delivers_queued_steer(
         logdir=logdir,
         model="mock/echo",
         workspace=tmp_path,
+        parent_allow_hosts=None,
     )
     assert process.wait(timeout=30) == 0
 
@@ -988,6 +990,7 @@ def test_subprocess_crash_surfaces_real_stderr_tail(monkeypatch, tmp_path):
         logdir=logdir,
         model="mock/does-not-exist",
         workspace=tmp_path,
+        parent_allow_hosts=None,
     )
     subagent = Subagent(
         agent_id="crash-test",
@@ -1039,6 +1042,7 @@ def test_subprocess_command_includes_required_flags():
                 logdir=logdir,
                 model="test-model",
                 workspace=Path(tmpdir),
+                parent_allow_hosts=None,
             )
         stderr_path = Path(captured_kwargs["stderr"].name)
 
@@ -1088,6 +1092,7 @@ def test_subprocess_profile_preserves_profile_tools_and_adds_clarify():
                 model=None,
                 workspace=Path(tmpdir),
                 profile="explorer",
+                parent_allow_hosts=None,
             )
 
     assert "--agent-profile" in captured_cmd
@@ -1126,6 +1131,7 @@ def test_subprocess_no_profile_includes_complete_and_clarify():
                 model=None,
                 workspace=Path(tmpdir),
                 profile=None,
+                parent_allow_hosts=None,
             )
 
     assert "--tools" in captured_cmd
@@ -1173,6 +1179,7 @@ def test_subprocess_profile_without_toollist_includes_complete_and_clarify():
                 model=None,
                 workspace=Path(tmpdir),
                 profile="custom",
+                parent_allow_hosts=None,
             )
 
     assert "--tools" in captured_cmd
@@ -1208,6 +1215,7 @@ def test_subprocess_sets_progress_env_vars():
                 logdir=logdir,
                 model=None,
                 workspace=Path(tmpdir),
+                parent_allow_hosts=None,
             )
 
     assert "GPTME_SUBAGENT_AGENT_ID" in captured_env
@@ -1547,6 +1555,7 @@ def test_subprocess_working_directory(offline_agent):
             logdir=logdir,
             model=offline_agent,
             workspace=workspace,
+            parent_allow_hosts=None,
         )
 
         try:
@@ -2080,6 +2089,7 @@ def test_profile_hard_tool_enforcement():
             context_include=None,
             workspace=Path("/tmp"),
             profile_name="explorer",
+            parent_allow_hosts=None,
         )
 
     # set_tools should have been called with only allowed tools
@@ -2139,6 +2149,7 @@ def test_profile_no_restriction_skips_set_tools():
             context_include=None,
             workspace=Path("/tmp"),
             profile_name="developer",
+            parent_allow_hosts=None,
         )
 
     # set_tools should NOT have been called (no restrictions to enforce)
@@ -2192,6 +2203,7 @@ def test_create_subagent_thread_loads_signal_tools_for_default_profile(tmp_path)
             context_include=None,
             workspace=tmp_path,
             profile_name=None,
+            parent_allow_hosts=None,
         )
 
     assert [call.args[0] for call in mock_load_tool.call_args_list] == [
@@ -2287,6 +2299,7 @@ def test_create_subagent_thread_warns_on_unknown_profile_tools(tmp_path):
             context_include=None,
             workspace=tmp_path,
             profile_name="test",
+            parent_allow_hosts=None,
         )
 
     mock_warn.assert_called_once()
@@ -2352,6 +2365,7 @@ def test_create_subagent_thread_profile_glob_filters_tools(tmp_path):
             context_include=None,
             workspace=tmp_path,
             profile_name="discord-reader",
+            parent_allow_hosts=None,
         )
 
     mock_warn.assert_not_called()
@@ -3383,6 +3397,7 @@ def test_hint_allowlist_filters_subagent_tools(
             context_include=None,
             workspace=tmp_path,
             profile_name="readonly",
+            parent_allow_hosts=None,
         )
 
     # set_tools must have been called with the hint-filtered tool list
@@ -5325,6 +5340,7 @@ def _run_child_thread_capturing_tools(tmp_path, **kwargs) -> set[str]:
                 context_mode="full",
                 context_include=None,
                 workspace=tmp_path,
+                parent_allow_hosts=None,
                 **kwargs,
             )
         except BaseException as e:  # pragma: no cover - surfaced below
@@ -5385,7 +5401,12 @@ def _subprocess_tools_value(tmp_path, **kwargs) -> str:
     logdir.mkdir()
     with patch("gptme.tools.subagent.execution.subprocess.Popen", fake_popen):
         _run_subagent_subprocess(
-            prompt="task", logdir=logdir, model=None, workspace=tmp_path, **kwargs
+            prompt="task",
+            logdir=logdir,
+            model=None,
+            workspace=tmp_path,
+            parent_allow_hosts=None,
+            **kwargs,
         )
     return captured_cmd[captured_cmd.index("--tools") + 1]
 
