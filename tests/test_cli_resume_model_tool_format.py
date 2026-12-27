@@ -576,6 +576,7 @@ def _replacement_text(tmp_path: Path) -> str:
     )
 
 
+@pytest.mark.slow
 def test_model_switch_keeps_the_base_prompt_next_to_the_servers_added_one(tmp_path):
     # The server adds the conversation's system_prompt to the gptme prompt as an
     # unpinned message. A model switch must keep both, and send the text once.
@@ -595,12 +596,70 @@ def test_model_switch_keeps_the_base_prompt_next_to_the_servers_added_one(tmp_pa
     rows.insert(at, {**added, "timestamp": rows[at]["timestamp"]})
     log.write_text("".join(json.dumps(row) + "\n" for row in rows))
 
-    for model in ("mock/static", "mock/echo"):
-        switched = _run_cli(tmp_path, "-m", model, "again")
+    for switch in (
+        ["-m", "mock/static"],
+        ["/tools load shell", "-"],
+        ["/model mock/echo", "-"],
+    ):
+        switched = _run_cli(tmp_path, *switch, "again")
         assert switched.returncode == 0, switched.stderr
         context = _provider_context(tmp_path)
         assert "You are gptme" in context
         assert context.count("Always answer in French.") == 1
+        # Check the stored log too, not only the active provider generation.
+        assert (
+            sum(
+                row["role"] == "system" and row["content"] == added["content"]
+                for row in _log_rows(tmp_path)
+            )
+            == 1
+        )
+        if switch[0] == "/tools load shell":
+            assert "shell" in _saved(conversation)["tools"]
+        elif switch[0] == "/model mock/echo":
+            assert _saved(conversation)["model"] == "mock/echo"
+
+
+@pytest.mark.slow
+def test_model_switch_keeps_explicit_system_equal_to_server_text(tmp_path):
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi")
+    assert first.returncode == 0, first.stderr
+    config = tmp_path / "logs" / "resume-fmt" / "config.toml"
+    config.write_text(
+        config.read_text().replace(
+            "[chat]", '[chat]\nsystem_prompt = "Always answer in French."', 1
+        )
+    )
+    explicit = _run_cli(
+        tmp_path, "-m", "mock/static", "--system", "Always answer in French.", "again"
+    )
+    assert explicit.returncode == 0, explicit.stderr
+    assert "You are gptme" not in _provider_context(tmp_path)
+
+    switched = _run_cli(tmp_path, "/model mock/echo", "-", "more")
+    assert switched.returncode == 0, switched.stderr
+    # The equal text is still an explicit CLI replacement, not a legacy server
+    # prompt incorrectly stamped as --system by an older replacement function.
+    assert "You are gptme" not in _provider_context(tmp_path)
+
+
+@pytest.mark.parametrize("source", [None, "cli"])
+def test_saved_prompt_args_distinguishes_legacy_server_text(source):
+    from gptme.commands.resume_prompt import ResumePromptArgs, saved_prompt_args
+    from gptme.message import Message
+
+    text = "Always answer in French."
+    args = {
+        "system_prompt": text,
+        "context_mode": "selective",
+        "context_include": [],
+    }
+    if source:
+        args["source"] = source
+    message = Message("system", text, metadata={"prompt_args": args})
+    assert saved_prompt_args([message], chat_system_prompt=text) == ResumePromptArgs(
+        text if source else None, "selective", []
+    )
 
 
 @pytest.mark.parametrize(
@@ -632,6 +691,8 @@ def test_full_noexamples_warns_only_when_the_prompt_is_kept(
     append_cli_resume_prompt(Manager(), model=OPENAI, tool_format="tool")
     assert ("full-noexamples has no effect" in caplog.text) is warns
     assert len(calls) == (0 if warns else 1)
+    if not warns:
+        assert calls[0]["system_prompt"] == "full-noexamples"
     # A nested chat() in this process must not apply it again.
     assert get_config()._cli_resume_prompt is None
 

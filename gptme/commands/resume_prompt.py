@@ -39,11 +39,16 @@ def stamp_prompt_args(
     if not messages or args == ResumePromptArgs():
         return messages
     first = messages[0]
-    metadata: MessageMetadata = {**(first.metadata or {}), "prompt_args": asdict(args)}
+    metadata: MessageMetadata = {
+        **(first.metadata or {}),
+        "prompt_args": {**asdict(args), "source": "cli"},
+    }
     return [first.replace(metadata=metadata), *messages[1:]]
 
 
-def saved_prompt_args(log: "Iterable[Message]") -> ResumePromptArgs:
+def saved_prompt_args(
+    log: "Iterable[Message]", *, chat_system_prompt: str | None = None
+) -> ResumePromptArgs:
     """The prompt choices the newest startup prompt in ``log`` was made with."""
     from ..prompts.workspace import has_no_workspace  # fmt: skip
 
@@ -51,8 +56,13 @@ def saved_prompt_args(log: "Iterable[Message]") -> ResumePromptArgs:
     for msg in reversed(messages):
         saved = (msg.metadata or {}).get("prompt_args")
         if saved:
+            system_prompt = saved.get("system_prompt")
+            # Older replacements recorded the server's added text as --system.
+            # New stamps distinguish explicit CLI text even when it is identical.
+            if saved.get("source") != "cli" and system_prompt == chat_system_prompt:
+                system_prompt = None
             return ResumePromptArgs(
-                saved.get("system_prompt"),
+                system_prompt,
                 saved.get("context_mode"),
                 saved.get("context_include"),
             )

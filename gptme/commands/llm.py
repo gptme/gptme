@@ -105,11 +105,12 @@ def _replacement_prompt(
     )
 
     previous_messages = list(previous_messages)
-    saved = saved_prompt_args(previous_messages)
+    saved = saved_prompt_args(
+        previous_messages, chat_system_prompt=chat_config.system_prompt
+    )
     if context_mode is None:
         context_mode, context_include = saved.context_mode, saved.context_include
-    # Earlier versions recorded the server's added prompt as if it were --system.
-    if system_prompt is None and saved.system_prompt != chat_config.system_prompt:
+    if system_prompt is None:
         system_prompt = saved.system_prompt
     # A full reload would clear loaded tools and discard the active chat config.
     set_config(replace(get_config(), user=load_user_config()))
