@@ -104,6 +104,10 @@ from ..logmanager import (
 )
 from ..logmanager import conversations as conversations_module
 from ..logmanager.fork import copy_messages_for_fork as _copy_messages_for_fork
+from ..logmanager.fork import (
+    copy_workspace_for_fork,
+    point_messages_at_workspace_copy,
+)
 from ..logmanager.manager import UnreadableConversationError
 from ..logmanager.metadata import (
     MetadataUnreadableError,
@@ -4204,13 +4208,23 @@ def api_conversation_fork(conversation_id: str):
         try:  # A failure after creation must not leave a listed, config-less fork.
             msgs = source_messages[: after_message + 1]
             forked = _copy_messages_for_fork(msgs, manager.logdir, new_logdir)
+            workspace = copy_workspace_for_fork(
+                source_config.workspace, manager.logdir, new_logdir
+            )
+            forked = point_messages_at_workspace_copy(
+                forked, source_config.workspace, workspace
+            )
             LogManager.load(
                 logdir=new_logdir, initial_msgs=forked, create=True, lock=False
             ).write()
             # A fork is a new conversation: it asks again until granted there.
             fork_name = f"Fork of {manager.name} @ msg {after_message + 1}"
             replace(
-                source_config, _logdir=new_logdir, name=fork_name, approval_policy=None
+                source_config,
+                _logdir=new_logdir,
+                name=fork_name,
+                approval_policy=None,
+                workspace=workspace,
             ).save()
         except BaseException:
             shutil.rmtree(new_logdir, ignore_errors=True)
