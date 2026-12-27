@@ -175,6 +175,8 @@ def _lazy_client_factory(cls_name: str):
 
 # Explicit endpoint for openai/ so the SDK never falls back to OPENAI_BASE_URL.
 OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1"
+# Where local/ models are looked for when OPENAI_BASE_URL is not set.
+OLLAMA_DEFAULT_BASE_URL = "http://127.0.0.1:11434/v1"
 
 # Dictionary to store clients for each provider (includes custom providers)
 clients: dict[Provider, OpenAI] = {}
@@ -1021,9 +1023,10 @@ def init(provider: Provider, config: Config):
         # OPENAI_API_BASE renamed to OPENAI_BASE_URL: https://github.com/openai/openai-python/issues/745
         api_base = config.get_env("OPENAI_API_BASE")
         api_base = api_base or config.get_env("OPENAI_BASE_URL")
-        if not api_base:
-            raise KeyError("Missing environment variable OPENAI_BASE_URL")
-        api_key = config.get_env("OPENAI_API_KEY") or "ollama"
+        # Without an address it is Ollama's own, as in the list of models. Whatever
+        # listens there wasn't named by the user, so it doesn't get their key.
+        api_key = (config.get_env("OPENAI_API_KEY") if api_base else None) or "ollama"
+        api_base = api_base or OLLAMA_DEFAULT_BASE_URL
         _init_openai_client(
             provider, api_key=api_key, base_url=api_base, timeout=timeout
         )
@@ -3899,7 +3902,7 @@ def _get_openai_compatible_models(
     """Get models from an OpenAI-compatible provider."""
     # Get base URL from parameter (custom provider) or env var (local provider)
     if base_url is None:
-        base_url = config.get_env("OPENAI_BASE_URL", "http://localhost:11434/v1")
+        base_url = config.get_env("OPENAI_BASE_URL", OLLAMA_DEFAULT_BASE_URL)
 
     # Ensure we're hitting the /models endpoint
     if base_url.endswith("/v1"):
