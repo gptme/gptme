@@ -12,11 +12,11 @@ import pytest
 from gptme.tools.shell_validation import is_allowlisted
 
 
-@pytest.fixture(params=["default", "xdg", "linked-xdg"])
+@pytest.fixture(params=["default", "xdg", "linked-xdg", "macos"])
 def login_files(
     request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> list[Path]:
-    from gptme import credentials
+    from gptme import credentials, dirs
     from gptme.llm import (
         llm_gptme,
         llm_grok_subscription,
@@ -31,7 +31,7 @@ def login_files(
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.chdir(home)
     for var, name in (("XDG_CONFIG_HOME", "conf"), ("XDG_DATA_HOME", "data")):
-        if request.param == "default":
+        if request.param in ("default", "macos"):
             monkeypatch.delenv(var, raising=False)
             continue
         folder = tmp_path / name
@@ -39,6 +39,10 @@ def login_files(
             (tmp_path / f"real-{name}").mkdir()
             folder.symlink_to(tmp_path / f"real-{name}")
         monkeypatch.setenv(var, str(folder))
+    if request.param == "macos":
+        support = home / "Library" / "Application Support"
+        for getter in ("user_config_dir", "user_data_dir"):
+            monkeypatch.setattr(dirs, getter, lambda app: str(support / app))
     # Read once at import, so point it at this home.
     monkeypatch.setattr(
         llm_gptme, "_TOKEN_DIR", credentials.get_credentials_dir() / "auth"

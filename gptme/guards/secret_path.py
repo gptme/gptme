@@ -63,9 +63,10 @@ _SECRET_HOME_DIRS: tuple[str, ...] = (
     # Agent login tokens: only the file, the directory also holds settings.
     "~/.grok/auth.json",
     "~/.config/gptme",
-    # ``gptme.server.token_file``, on Linux and on macOS.
     "~/.local/share/gptme/server-token",
+    # macOS keeps what goes through ``gptme.dirs`` in one folder of its own.
     "~/Library/Application Support/gptme/server-token",
+    "~/Library/Application Support/gptme/mcp-oauth",
 )
 
 # Agent CLIs that keep a login file under a directory an environment variable can
