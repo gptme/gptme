@@ -233,13 +233,67 @@ def test_plugin_rules_load_from_entry_points(monkeypatch):
     monkeypatch.setattr(guards, "_rules", {})
     monkeypatch.setattr(guards, "_plugins_loaded", False)
     monkeypatch.setattr(
-        "importlib.metadata.entry_points",
-        lambda group: [
+        guards,
+        "_plugin_entry_points",
+        lambda: [
             EntryPoint("broken", broken),
             EntryPoint("mine", lambda: lambda *_: deny),
         ],
     )
     assert guards.check("ls") == deny
+
+
+def _dist_info(root: Path, name: str, entry_points: str) -> None:
+    info = root / f"{name}-1.0.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text(
+        f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n"
+    )
+    (info / "entry_points.txt").write_text(entry_points)
+
+
+def test_plugin_scan_finds_a_declared_group_through_importlib(monkeypatch, tmp_path):
+    _dist_info(tmp_path, "other", "[console_scripts]\nx = y:z\n")
+    _dist_info(tmp_path, "mine", f"[{guards.ENTRYPOINT_GROUP}]\nmine = mod:rule\n")
+    monkeypatch.setattr(sys, "path", [str(tmp_path), "/does/not/exist"])
+    assert [ep.name for ep in guards._plugin_entry_points()] == ["mine"]
+
+
+def test_plugin_scan_skips_importlib_metadata_when_nothing_declares_the_group(
+    tmp_path,
+):
+    """Importing importlib.metadata and reading every distribution is ~45 ms."""
+    _dist_info(tmp_path, "other", "[console_scripts]\nx = y:z\n")
+    code = (
+        "import sys\n"
+        "import gptme.guards as g\n"
+        f"sys.path[:] = [{str(tmp_path)!r}]\n"
+        "assert list(g._plugin_entry_points()) == []\n"
+        "assert 'importlib.metadata' not in sys.modules\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        check=False,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_plugin_scan_leaves_an_unlistable_path_entry_to_importlib(
+    monkeypatch, tmp_path
+):
+    archive = tmp_path / "libs.zip"
+    archive.write_bytes(b"")
+    seen = []
+    monkeypatch.setattr(sys, "path", [str(archive)])
+    monkeypatch.setattr(
+        "importlib.metadata.entry_points",
+        lambda group: seen.append(group) or [],
+    )
+    assert list(guards._plugin_entry_points()) == []
+    assert seen == [guards.ENTRYPOINT_GROUP]
 
 
 def test_concurrent_check_waits_for_plugin_rules(monkeypatch):
@@ -258,7 +312,7 @@ def test_concurrent_check_waits_for_plugin_rules(monkeypatch):
     deny = guards.Decision("deny", "no", "mine")
     monkeypatch.setattr(guards, "_rules", {})
     monkeypatch.setattr(guards, "_plugins_loaded", False)
-    monkeypatch.setattr("importlib.metadata.entry_points", lambda group: [EntryPoint()])
+    monkeypatch.setattr(guards, "_plugin_entry_points", lambda: [EntryPoint()])
 
     results: list[guards.Decision] = []
     first = threading.Thread(target=lambda: results.append(guards.check("ls")))
