@@ -41,7 +41,12 @@ from ._credential_shells import (
     fish_set_prints,
 )
 from ._credential_sudo import without_sudo_assignments
-from ._credential_words import _glued_descriptors, _hoisted_words, _split_words
+from ._credential_words import (
+    _glued_descriptors,
+    _hoisted_words,
+    _split_node,
+    _split_words,
+)
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -968,8 +973,7 @@ def _trace_env_operand(words: list[str]) -> bool:
     """
 
     def traced(operands: list[str]) -> bool:
-        # shlex leaves a `$` ahead of ANSI-C / locale-quoted words (`$'fish_trace=1'`).
-        return any(w.lstrip("$").startswith(_TRACE_ENV) for w in operands)
+        return any(w.startswith(_TRACE_ENV) for w in operands)
 
     if not words:
         return False
@@ -1394,12 +1398,8 @@ def _keeps_stdin(words: list[str]) -> bool:
 
 def _unquoted(node: "Node") -> str:
     """A redirect target as the shell reads it: `"/dev/stdin"` is `/dev/stdin`."""
-    text = (node.text or b"").decode()
-    try:
-        # `$'…'` and `$"…"` are quotes too; shlex would keep their `$`.
-        return "".join(shlex.split(re.sub(r"\$(?=[\"'])", "", text)))
-    except ValueError:
-        return text
+    split = _split_node(node)
+    return "".join(split) if split is not None else (node.text or b"").decode()
 
 
 def _stdin_after(redirects: list["Node"], piped: bool) -> bool:
@@ -1625,13 +1625,9 @@ def _find_print_arguments(args: list[str], arguments: list["Node"]) -> list["Nod
     # Wrappers can remove a prefix; the find operands still form a suffix of
     # the outer argv. If the AST and lexer disagree, retain the broad check.
     operands = arguments[-len(args) :]
-    try:
-        if len(operands) != len(args) or any(
-            shlex.split((node.text or b"").decode()) != [word]
-            for node, word in zip(operands, args, strict=True)
-        ):
-            return arguments
-    except ValueError:
+    if len(operands) != len(args) or any(
+        _split_node(node) != [word] for node, word in zip(operands, args, strict=True)
+    ):
         return arguments
     # Wrappers repeat their own operands in diagnostics (`env -C`, `nice -n`),
     # so a secret anywhere in the stripped prefix keeps the broad check.
@@ -1749,18 +1745,18 @@ def _herestring_reason(node: "Node", words: list[str], depth: int) -> str | None
     raw: list[str] = []
     name = node.child_by_field_name("name")
     if name is not None:
-        try:
-            raw.extend(shlex.split((name.text or b"").decode()))
-        except ValueError:
+        split = _split_node(name)
+        if split is None:
             return None
+        raw.extend(split)
     glued = _glued_descriptors(node)
     for child in node.children_by_field_name("argument"):
         if (child.start_byte, child.end_byte) in glued:
             continue
-        try:
-            raw.extend(shlex.split((child.text or b"").decode()))
-        except ValueError:
+        split = _split_node(child)
+        if split is None:
             return None
+        raw.extend(split)
     unwrapped = _unwrap(raw)
     if not unwrapped or PurePosixPath(unwrapped[0]).name != shell:
         return None
@@ -1772,11 +1768,10 @@ def _herestring_reason(node: "Node", words: list[str], depth: int) -> str | None
         if child.type != "herestring_redirect":
             continue
         for value in child.named_children:
-            text = (value.text or b"").decode()
-            try:
-                code = " ".join(shlex.split(text))
-            except ValueError:
-                code = text
+            split = _split_node(value)
+            code = (
+                " ".join(split) if split is not None else (value.text or b"").decode()
+            )
             if reason := credential_output_reason(code, depth + 1, shell=shell):
                 return reason
     return None
@@ -1798,12 +1793,11 @@ def _herestring_raw_reason(node: "Node", depth: int, shell: str) -> str | None:
     offsets = _herestring_offsets(node)
     if not offsets:
         return None
+    from ._bash_parse import _parse_bash
+
     text, idx = offsets[-1]
     operand = text[idx + 3 :].decode().strip()
-    try:
-        parts = shlex.split(operand)
-    except ValueError:
-        parts = operand.split()
+    parts = _split_node(_parse_bash(operand.encode())) or operand.split()
     if not parts:
         return None
     return credential_output_reason(" ".join(parts), depth + 1, shell=shell)
@@ -1826,8 +1820,14 @@ def credential_output_reason(
         # around `env` pass), or fish tracing the bash parser cannot see.
         return _REASON
     # Already a shell runtime dependency; load lazily to preserve CLI startup.
-    from ._bash_parse import _parse_bash
+    from ._bash_parse import _parse_bash, without_closes
 
+    # The parser loses words after a closed descriptor, so also read the command
+    # without them. Both readings are checked, so this can only add refusals.
+    unclosed = without_closes(command.encode()).decode()
+    if unclosed != command:
+        if reason := credential_output_reason(unclosed, depth, shell, piped):
+            return reason
     # tree-sitter misreads some redirect spellings (`bash 0<<EOF`,
     # `X=1 00<<EOF bash`), so also check the script without the descriptor and
     # the assignments. Both are checked, so this can only add refusals.
@@ -1866,10 +1866,11 @@ def credential_output_reason(
                 return _REASON
         if node.type in {"command", "declaration_command"}:
             node_words = _split_words(node)
-            if node_words is None:
+            hoisted = _hoisted_words(redirects)
+            if node_words is None or hoisted is None:
                 # Not `[]`: an empty command would pass unchecked.
                 return _UNSPLITTABLE_REASON
-            raw_words = [*node_words, *_hoisted_words(redirects)]
+            raw_words = [*node_words, *hoisted]
             argv = node.children_by_field_name("argument") + hoisted_operands(redirects)
             if shell == "fish":
                 glued = source[node.end_byte : node.end_byte + 1] == b"("
@@ -1905,14 +1906,17 @@ def credential_output_reason(
             elif reason := _command_reason(words, depth, shell, feeds_code):
                 return reason
             if extra := wrapper_secret_words(raw_words, words, _SHELLS):
-                if (
-                    _keeps_stdin(words)
-                    and _shell_options(PurePosixPath(words[0]).name, words[1:])[2]
-                    is not False
-                ):
-                    # `exec -a "$KEY" bash [--noprofile] <<< 'echo $0'`
+                runs, args = PurePosixPath(words[0]).name, words[1:]
+                # Without `extra`: `-$KEY` as argv[0] is not an option of the shell.
+                _, scripts, code = _shell_options(runs, args)
+                # A `-c` that lacks its script: one more word would become it.
+                bare = not scripts and _shell_options(runs, [*args, "x"])[1]
+                if bare or (_keeps_stdin(words) and code is not False):
+                    # `exec -a "$KEY" bash [--noprofile] <<< 'echo $0'`, or the
+                    # shell's error about the missing script, which names argv[0].
                     return _POSITIONAL_REASON
-                if reason := _command_reason([*words, *extra], depth, shell):
+                args = [*args, *extra]
+                if reason := positional_secret_reason(runs, args, scripts, code):
                     return reason
             # A find with several actions stays one `find` word; each action is
             # a command of its own, so `-exec echo "$API_KEY" \\; -exec true \\;`

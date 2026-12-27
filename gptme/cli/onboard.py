@@ -62,7 +62,7 @@ def _detect_providers() -> dict[str, tuple[bool, str | None]]:
     Detect which providers have API keys configured (in env or config file).
 
     Checks environment variables first, then falls back to the config file
-    for API keys stored in the ``[env]`` section or a model set in ``[chat]``.
+    for API keys stored in the ``[env]`` section and configured servers.
 
     Returns:
         Dict mapping provider name to (has_key, key_preview)
@@ -101,7 +101,7 @@ def _detect_providers() -> dict[str, tuple[bool, str | None]]:
             "OAuth credential check failed: %s — run `gptme auth` to re-authenticate", e
         )
 
-    # Also check config file for API keys and configured model
+    # Also check config file for API keys and configured servers
     try:
         from ..config import get_config
 
@@ -122,13 +122,6 @@ def _detect_providers() -> dict[str, tuple[bool, str | None]]:
         # Servers that are ready by their address: local and [[providers]]
         for server in get_configured_servers():
             results.setdefault(server, (True, "(config)"))
-
-        # Check if a model is already configured (implies provider is available)
-        model = (config.chat.model if config.chat else None) or config.get_env("MODEL")
-        if model and "/" in model:
-            provider_name = model.split("/")[0]
-            if provider_name in results and not results[provider_name][0]:
-                results[provider_name] = (True, f"(model: {model})")
     except Exception:
         pass  # Config not available yet — env var detection is sufficient
 

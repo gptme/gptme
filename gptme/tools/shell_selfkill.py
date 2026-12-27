@@ -941,7 +941,8 @@ def _skip_quoted(cmd: str, i: int, in_double: bool = False) -> int:
     """Index just past the escape, quoted span, ``$(...)``, ``${...}`` or
     backtick span at ``cmd[i]``, or ``i``. Bash reads each as one unit when it
     looks for the end of a brace expression. ``in_double``: ``cmd[i]`` is inside
-    a ``"..."``, where ``$'`` is two plain characters, not an ANSI-C string."""
+    a ``"..."``, where ``$'`` is two plain characters (not an ANSI-C string)
+    and a ``'`` is a literal (not a quoted span)."""
     ch = cmd[i]
     if ch == "\\":
         return i + 2
@@ -961,6 +962,8 @@ def _skip_quoted(cmd: str, i: int, in_double: bool = False) -> int:
             depth += (cmd[j] == opener) - (cmd[j] == close)
             j += 1
         return j + 1
+    if in_double and ch == "'":
+        return i
     ansi = ch == "$" and cmd[i + 1 : i + 2] == "'" and not in_double
     if ch in "'\"" or ansi:
         quote = "'" if ansi else ch
@@ -1158,10 +1161,11 @@ def _expand_braces(cmd: str, protected: _Protected) -> str:
 _CONTINUATION_RE = re.compile(rb"(?:\\\n)+")
 
 
-def _command_words(node: Node, src: bytes) -> list[str]:
+def _command_words(node: Node, src: bytes, hoisted: list[Node]) -> list[str]:
+    """The words of a command, then those a redirect in its middle took along."""
     words: list[str] = []
     prev_end: int | None = None
-    for c in node.named_children:
+    for c in [*node.named_children, *hoisted]:
         if c.text is None or c.type not in _WORD_NODE_TYPES:
             continue
         word = _decode_word(c)
@@ -1183,8 +1187,98 @@ def _command_words(node: Node, src: bytes) -> list[str]:
 _SUBSTITUTION_NODE_TYPES = frozenset({"command_substitution", "process_substitution"})
 
 
+def _error_substitution_body(span: str) -> str | None:
+    """Script inside one ``$(...)`` or backtick span, or ``None``.
+
+    ``$((`` is arithmetic, not a command substitution. An unterminated span
+    still yields the remainder: tree-sitter recovery can drop the closer
+    (``"$(echo $({kill,2}))"`` may leave an ERROR ``$({kill,2}``).
+    """
+    n = len(span)
+    if n < 2:
+        return None
+    if span[0] == "`":
+        end = _skip_quoted(span, 0)
+        if end >= 2 and end <= n and span[end - 1] == "`":
+            body = span[1 : end - 1]
+        else:
+            body = span[1:]
+    elif span.startswith("$(") and not span.startswith("$(("):
+        end = _skip_quoted(span, 0)
+        if end >= 3 and end <= n and span[end - 1] == ")":
+            body = span[2 : end - 1]
+        else:
+            body = span[2:]
+    else:
+        return None
+    return body or None
+
+
+def _expanding_span_inner(span: str) -> str | None:
+    """Inner text of a ``"..."``, ``${...}`` or ``$((...))`` span, else ``None``.
+
+    Command substitutions still run in these; not in ``'...'`` or ``$'...'``.
+    """
+    n = len(span)
+    if n >= 2 and span[0] == '"' and span[-1] == '"':
+        return span[1:-1]
+    if n >= 3 and span.startswith("${") and span.endswith("}"):
+        return span[2:-1]
+    if n >= 5 and span.startswith("$((") and span.endswith("))"):
+        # Arithmetic evaluates the substitutions inside it: `$(( $(kill 2) ))`.
+        return span[3:-2]
+    return None
+
+
+def _error_substitution_bodies(text: str, in_double: bool = False) -> list[str]:
+    """``$(...)`` / backtick bodies in an ERROR node's text.
+
+    tree-sitter-bash recovers a brace command word as the first word of a
+    substitution as ERROR. The node may be the substitution (``$({kill,2})``)
+    or a larger recovered span (``echo $($({kill,2}))`` at deep nesting).
+    Double-quoted strings and ``${...}`` still expand substitutions, so those
+    are scanned too (``"$({kill,2})"``, ``${x:-$({kill,2})}``). Each body is
+    strictly shorter than ``text``.
+    """
+    bodies: list[str] = []
+    i, n, word_start = 0, len(text), 0
+    while i < n:
+        if not in_double and i == word_start and text[i] == "#":
+            j = text.find("\n", i)
+            i = word_start = n if j < 0 else j
+            continue
+        j = _skip_quoted(text, i, in_double=in_double)
+        if j != i:
+            span = text[i:j]
+            body = _error_substitution_body(span)
+            if body is not None and len(body) < len(text):
+                bodies.append(body)
+            elif (inner := _expanding_span_inner(span)) is not None and len(
+                inner
+            ) < len(text):
+                # ``"..."`` puts the inner text in a double-quoted context
+                # (single quotes are literal); ``${...}`` keeps the caller's.
+                bodies.extend(
+                    b
+                    for b in _error_substitution_bodies(
+                        inner, in_double=in_double or span[0] == '"'
+                    )
+                    if len(b) < len(text)
+                )
+            i = j
+            continue
+        if text[i] in _BRACE_BREAK:
+            word_start = i + 1
+        i += 1
+    return bodies
+
+
 def _find_self_kill_in(
-    cmd: str, protected: _Protected, depth: int = 0, skip_substitutions: bool = False
+    cmd: str,
+    protected: _Protected,
+    depth: int = 0,
+    skip_substitutions: bool = False,
+    seen: set[tuple[str, int, bool]] | None = None,
 ) -> str | None:
     """``cmd``'s self-kill refusal, or ``None``.
 
@@ -1196,29 +1290,64 @@ def _find_self_kill_in(
     that: for an ``ERROR`` node (a leading brace) tree-sitter's recovery may not
     have read its substitutions as such, and the expanded copy parses cleanly.
     """
-    from .shell import _parse_bash
+    from ..guards._bash_parse import _parse_bash
+    from ..guards._credential_captured_stdin import hoisted_operands
+    from ..guards._credential_output import _last_command
+
+    # The same substitution is reached through the tree and through the raw text.
+    # Checking each text once keeps nesting linear.
+    seen = set() if seen is None else seen
+    if (cmd, depth, skip_substitutions) in seen:
+        return None
+    seen.add((cmd, depth, skip_substitutions))
 
     src = cmd.encode(errors="surrogateescape")
     stack = [_parse_bash(src)]
+    # `kill 2>/dev/null PID` parses as `kill` and a redirect that holds the PID.
+    # The redirect is a sibling of the command it belongs to, so key by span.
+    redirected: dict[tuple[int, int, str], list[Node]] = {}
     while stack:
         node = stack.pop()
+        if node.type == "redirected_statement" and (
+            body := node.child_by_field_name("body")
+        ):
+            owner = _last_command(body)
+            redirected.setdefault(
+                (owner.start_byte, owner.end_byte, owner.type), []
+            ).extend(c for c in node.named_children if c.type.endswith("_redirect"))
+        hoisted = hoisted_operands(
+            redirected.get((node.start_byte, node.end_byte, node.type), [])
+        )
         # A leading brace (`{kill,2}`) does not parse as a command: it is an ERROR.
         if node.type in ("command", "ERROR"):
             # Braces expand per command, before the command is read: `{kill,2}`
             # is `kill 2`. Doing it per parsed command (not over the script text)
             # keeps heredoc bodies, comments and `$(...)` bodies out of the
             # quote scan: each command inside a substitution is visited below.
-            text = (node.text or b"").decode(errors="surrogateescape")
+            text = b" ".join(n.text or b"" for n in [node, *hoisted]).decode(
+                errors="surrogateescape"
+            )
+            if node.type == "ERROR":
+                # Re-check ``$(...)`` / backtick bodies as their own script.
+                # Strict shrink so a malformed node cannot recurse on the same
+                # text. Brace ``depth`` is unchanged: this is not an expansion
+                # level, and consuming it would miss `{kill,2}` after a deep
+                # nest of `$()`.
+                for inner in _error_substitution_bodies(text):
+                    if len(inner) < len(cmd) and (
+                        found := _find_self_kill_in(inner, protected, depth, seen=seen)
+                    ):
+                        return found
             if depth < _BRACE_DEPTH_MAX and "{" in text:
                 expanded = _expand_braces(text, protected)
                 if expanded != text and (
                     found := _find_self_kill_in(
-                        expanded, protected, depth + 1, node.type == "command"
+                        expanded, protected, depth + 1, node.type == "command", seen
                     )
                 ):
                     return found
         if node.type == "command":
-            words = _command_words(node, src)
+            words = _command_words(node, src, hoisted)
             for stripped, wrappers in _peel_wrappers(words):
                 if not stripped or not any(
                     _is_kill_word(w) for w in _spellings(stripped[0])
@@ -1259,6 +1388,19 @@ def _find_self_kill_in(
                             )
         if skip_substitutions and node.type in _SUBSTITUTION_NODE_TYPES:
             continue
+        # A well-parsed ``"..."`` / ``${...}`` can hide a brace command word
+        # that tree-sitter recovered as a raw_string or a truncated ERROR
+        # (``"${x:-'$({kill,2})'}"``, ``"$(echo $({kill,2}))"``). Scan the
+        # node text; children are covered by the extracted bodies.
+        if node.type in ("string", "expansion") and not skip_substitutions:
+            text = (node.text or b"").decode(errors="surrogateescape")
+            for inner in _error_substitution_bodies(
+                text, in_double=node.type == "string"
+            ):
+                if len(inner) < len(cmd) and (
+                    found := _find_self_kill_in(inner, protected, depth, seen=seen)
+                ):
+                    return found
         stack.extend(reversed(node.children))
     return None
 
@@ -1275,8 +1417,17 @@ def find_self_kill(cmd: str) -> str | None:
     # macOS each ancestor costs a `ps` call, and the prefilter now lets every
     # glob or brace through.
     protected: _Protected = functools.cache(protected_pids)
+    from ..guards._bash_parse import without_closes
+
+    # The parser loses words after a closed descriptor, so read it without too.
+    unclosed = without_closes(cmd.encode(errors="surrogateescape")).decode(
+        errors="surrogateescape"
+    )
     try:
-        return _find_self_kill_in(cmd, protected)
+        for reading in dict.fromkeys([cmd, unclosed]):
+            if found := _find_self_kill_in(reading, protected):
+                return found
+        return None
     except (_BraceOverflow, RecursionError):
         return (
             "Not run: the brace expressions, expansions or line continuations in "

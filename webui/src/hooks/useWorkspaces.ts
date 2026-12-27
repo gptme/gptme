@@ -1,6 +1,6 @@
 import { useMemo, useState, useCallback } from 'react';
 import { useConversationsInfiniteQuery } from './useConversationsInfiniteQuery';
-import { extractWorkspacesFromConversations } from '@/utils/workspaceUtils';
+import { extractWorkspacesFromConversations, folderName } from '@/utils/workspaceUtils';
 import type { WorkspaceProject } from '@/utils/workspaceUtils';
 
 export function useWorkspaces(enabled = true): {
@@ -24,7 +24,7 @@ export function useWorkspaces(enabled = true): {
       }
 
       // Create new workspace entry
-      const name = trimmedPath.split('/').pop() || trimmedPath;
+      const name = folderName(trimmedPath);
       const newWorkspace: WorkspaceProject = {
         path: trimmedPath,
         name,

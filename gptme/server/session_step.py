@@ -44,7 +44,7 @@ from ..llm.recovery import (
     recovery_notifications,
 )
 from ..logmanager import LogManager, prepare_messages
-from ..logmanager.locking import hold_conversation
+from ..logmanager.locking import held_by_another_process, hold_conversation
 from ..message import Message, MessageMetadata
 from ..prompt_queue import (
     append_steer_prompts,
@@ -57,6 +57,7 @@ from ..tools import ToolUse, get_native_tools, stamp_tool_result_timing
 from ..tools._url_safety import set_session_allow_hosts
 from ..tools.autocompact.recovery import overflow_advice, recover_reply
 from ..tools.base import toolcall_re, unanswered_call_ids
+from ..tools.shell_job_marker import forget_lost_job, has_marks, lost_jobs
 from ..util.context_measurement import anchor_context_usage, input_log_digest
 from ..util.cost_tracker import CostTracker, session_id_for_logdir
 from ..util.reduce import ContextLimitError
@@ -930,6 +931,89 @@ def _repair_dangling_calls(conversation_id: str, branch: str) -> bool:
         },
     )
     return True
+
+
+def _report_lost_jobs(conversation_id: str) -> None:
+    """Say which background jobs had no report yet when their server ended.
+
+    Their calls are answered ("reported automatically when it finishes"), so the
+    log looks fine while the user waits for a report that cannot come.
+    """
+    for path, job in lost_jobs(get_logs_dir() / conversation_id):
+        try:
+            manager = LogManager.load(conversation_id, branch=job["branch"], lock=False)
+        except FileNotFoundError:
+            # The branch is gone, and with it the call that started the job.
+            forget_lost_job(path)
+            continue
+        # The web UI keeps a message that starts like this visible (stepGrouping.ts).
+        note = manager.append(
+            Message(
+                "system",
+                "The gptme server restarted before it could report background shell "
+                f"job #{job['id']}: `{job['command']}`\n\n"
+                "Its result will not be reported.",
+            )
+        )
+        forget_lost_job(path)
+        SessionManager.add_event(
+            conversation_id,
+            {
+                "type": "message_added",
+                "message": msg2dict(note, manager.workspace, manager.logdir),
+            },
+        )
+
+
+# Conversations looked at by close_calls_of_ended_process in this process.
+_opened_conversations: set[str] = set()
+
+
+def close_calls_of_ended_process(conversation_id: str) -> None:
+    """Say in an opened conversation that a restart ended its running commands.
+
+    :func:`_repair_dangling_calls` closes such a call when the next message is
+    sent. Until then the conversation ends on a command that seems to run, and
+    the user waits for a result that cannot come.
+
+    Only a call of the last turn that an ended process made is closed here:
+    opening an old conversation must not rewrite its history. Caller holds
+    ``conversation_lock`` and has restored the approvals that still wait.
+    """
+    first_time = conversation_id not in _opened_conversations
+    if (
+        # Another server's job can be lost later, when that server ends.
+        not (first_time or has_marks(get_logs_dir() / conversation_id))
+        or SessionManager._conversation_busy(
+            conversation_id,
+            SessionManager.get_sessions_for_conversation(conversation_id),
+        )
+        # A terminal that has the conversation open may be running the call.
+        or held_by_another_process(get_logs_dir() / conversation_id)
+    ):
+        return
+    try:
+        with hold_conversation(get_logs_dir() / conversation_id):
+            if first_time:
+                messages = LogManager.load(
+                    conversation_id, branch="main", lock=False
+                ).log.messages
+                reply = next(
+                    (m for m in reversed(messages) if m.role == "assistant"), None
+                )
+                if (
+                    reply is not None
+                    and reply.timestamp.astimezone() < _PROCESS_STARTED
+                    and unanswered_call_ids(messages)
+                ):
+                    _repair_dangling_calls(conversation_id, "main")
+            _report_lost_jobs(conversation_id)
+            _opened_conversations.add(conversation_id)
+    except Exception:
+        # The next connection tries again. The event stream must open regardless.
+        logger.warning(
+            "Could not close the ended calls of %s", conversation_id, exc_info=True
+        )
 
 
 def _mark_if_revoked(session: ConversationSession, tool_id: str, msg: Message):
@@ -2998,6 +3082,7 @@ def step(
                         max_tokens=max_tokens,
                         temperature=temperature,
                         top_p=top_p,
+                        model_is_default=True,
                     )
         if first_auto_id is None and not session.pending_tools:
             # A checkpoint request is a real follow-up turn, not a status
@@ -3408,6 +3493,7 @@ def start_tool_execution(
     max_tokens: int | None = None,
     temperature: float | None = None,
     top_p: float | None = None,
+    model_is_default: bool = False,
 ) -> threading.Thread:
     """Execute a tool and handle its output.
 
@@ -3421,6 +3507,9 @@ def start_tool_execution(
     that tool execution reads from and writes to the correct branch, and so that
     the continuation step (started after all tools finish) also runs on the same
     branch.  Defaults to ``"main"`` to match the default in ``step()``.
+
+    ``model_is_default`` says that the caller's context already has ``model`` as
+    its default model, as in ``step()``, so it need not be looked up again.
     """
 
     # Capture the generation epoch at queue time, not thread-start time. If an
@@ -3490,6 +3579,26 @@ def start_tool_execution(
                 server=True,
                 saved_tools=chat_config._saved_tools,
             )
+
+            # An approved tool starts from the HTTP request's context, where the
+            # default is still the server's model. Hooks and compaction must use
+            # the conversation's.
+            if not model_is_default:
+                from ..llm.models import ModelMeta, get_model, set_default_model
+
+                try:
+                    model_meta = get_model(model)
+                except Exception:
+                    # A failed catalog lookup must not stop an approved tool.
+                    logger.warning(
+                        "Could not look up model %s; assuming a 128k context",
+                        model,
+                        exc_info=True,
+                    )
+                    model_meta = ModelMeta(
+                        provider="unknown", model=model, context=128_000
+                    )
+                set_default_model(model_meta)
 
             # Execute tools serially. When break_on_tooluse=False, a single
             # assistant message may contain multiple tool uses. After completing

@@ -79,11 +79,11 @@ export const ChatNavigationProvider: FC<{ children: ReactNode }> = ({ children }
     }
     // Deliberately omit step, external, split and list-search state.
     const pathname = location.pathname === '/' ? '/chat' : location.pathname;
-    const search = safeParams.size ? `?${safeParams}` : '';
+    const search = safeParams.toString();
     setLastChats((previous) => ({
       ...previous,
       [primary.id]: {
-        path: `${pathname}${search}`,
+        path: search ? `${pathname}?${search}` : pathname,
         primary: { ...primary },
         owner: { ...owner },
         // Until discovery resolves the owner, any server may own this URL.

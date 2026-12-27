@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import importlib
 import json
 import logging
@@ -8,7 +9,7 @@ import math
 import os
 import re
 import time
-from collections.abc import Generator, Iterable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from functools import lru_cache, wraps
 from itertools import takewhile
@@ -79,6 +80,7 @@ from .request_limits import (
     strict_request_bounds_active,
 )
 from .responses_phase import ResponsesPhaseCapture, replay_responses_output
+from .responses_reasoning import ReasoningCapture, with_reasoning, without_reasoning
 from .retry_abort import backoff_wait, current_generation
 from .retry_policy import (
     DEFAULT_BASE_DELAY,
@@ -570,8 +572,101 @@ def _should_use_responses_api(
     )
 
 
+def _supports_encrypted_reasoning(
+    provider: Provider, model_meta: ModelMeta, client: OpenAI
+) -> bool:
+    """Return True when the endpoint supports ``include: ["reasoning.encrypted_content"]``."""
+    if provider != "openai" or not model_meta.supports_reasoning:
+        return False
+    raw_base_url = getattr(client, "base_url", None)
+    if raw_base_url is None:
+        return True
+    return str(raw_base_url).rstrip("/") == OPENAI_DEFAULT_BASE_URL.rstrip("/")
+
+
+def _responses_reasoning_scope(
+    provider: Provider, client: OpenAI, request_model: str
+) -> str:
+    # Encrypted items open only for the organization that got them, so a new
+    # API key (``/account``) must not be sent the old key's items. Keyed by a
+    # digest so the key itself never sits in the cache.
+    base_url = str(getattr(client, "base_url", "") or "").rstrip("/")
+    key = str(getattr(client, "api_key", "") or "")
+    key_id = hashlib.sha256(key.encode()).hexdigest()
+    return f"{provider}:{base_url}:{key_id}:{request_model}"
+
+
+def _is_invalid_encrypted_content_error(exc: Exception) -> bool:
+    if getattr(exc, "status_code", None) != 400:
+        return False
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict):
+        err = body.get("error")
+        if isinstance(err, dict) and err.get("code") == "invalid_encrypted_content":
+            return True
+        if body.get("code") == "invalid_encrypted_content":
+            return True
+    return "invalid_encrypted_content" in str(exc)
+
+
+def _create_responses_with_reasoning_retry(
+    caller: Any,
+    kwargs: dict[str, Any],
+    timeout_kwargs: dict[str, Any],
+    reasoning_scope: str | None,
+    reserve: Callable[[], None],
+) -> Any:
+    """Send the request; once, resend without reasoning the backend refused.
+
+    The resend is a real provider request, so it is held to the same limits as
+    the first one: when the strict request allowance or the recovery budget has
+    no request left, the original 400 is raised. A Stop that landed while the
+    first request was pending aborts the resend. ``reserve`` debits the
+    allowances just as the caller did before the first send.
+    """
+    from .recovery import (  # fmt: skip
+        RecoveryBudgetExceeded,
+        check_generation_gate,
+        recovery_request_available,
+    )
+
+    try:
+        return caller.responses.create(**kwargs, **timeout_kwargs)
+    except Exception as exc:
+        items = kwargs.get("input")
+        if (
+            reasoning_scope is not None
+            and isinstance(items, list)
+            and _is_invalid_encrypted_content_error(exc)
+            and any(
+                isinstance(item, dict) and item.get("type") == "reasoning"
+                for item in items
+            )
+        ):
+            kwargs["input"] = without_reasoning(items, reasoning_scope)
+            if request_budget_exhausted() or not recovery_request_available():
+                raise
+            check_generation_gate()
+            try:
+                reserve()
+            except RecoveryBudgetExceeded:
+                # The deadline/allowance can expire after the availability check.
+                # Reservation still forbids a send; retain the backend's reason.
+                raise exc from None
+            logger.warning("Backend refused earlier reasoning; retrying without it")
+            return caller.responses.create(**kwargs, **timeout_kwargs)
+        raise
+
+
 _VALID_VERBOSITY = {"low", "medium", "high"}
 _verbosity_warned = False  # warn at most once per process lifetime
+# Azure calls GPT-3.5 `gpt-35-turbo`; it is not a future GPT-35 model.
+_GPT5_PLUS_RE = re.compile(r"^gpt-(?!35-turbo(?:-|$))(?:[5-9]|\d\d)")
+
+
+def _supports_verbosity(model_meta: ModelMeta) -> bool:
+    """Return True if the model belongs to the GPT-5+ family supporting `verbosity`."""
+    return bool(_GPT5_PLUS_RE.match(model_meta.model))
 
 
 def _make_responses_text_config(
@@ -587,7 +682,7 @@ def _make_responses_text_config(
             "strict": True,
         }
 
-    if OPENAI_VERBOSITY and model_meta.model.startswith("gpt-5"):
+    if OPENAI_VERBOSITY and _supports_verbosity(model_meta):
         global _verbosity_warned
         if OPENAI_VERBOSITY not in _VALID_VERBOSITY:
             if not _verbosity_warned:
@@ -1509,7 +1604,7 @@ def _maybe_apply_verbosity(body: dict[str, Any], model_meta: ModelMeta) -> None:
     global _verbosity_warned
     if not OPENAI_VERBOSITY:
         return
-    if not model_meta.model.startswith("gpt-5"):
+    if not _supports_verbosity(model_meta):
         return
     if OPENAI_VERBOSITY not in _VALID_VERBOSITY:
         if not _verbosity_warned:
@@ -1643,12 +1738,21 @@ def chat(
             _prepare_messages_for_responses_api(messages, model, tools)
         )
         text_config = _make_responses_text_config(output_schema, model_meta)
+        request_model = _request_model(provider, model_meta, api_model)
+        reasoning_scope: str | None = None
+        if _supports_encrypted_reasoning(provider, model_meta, client):
+            reasoning_scope = _responses_reasoning_scope(
+                provider, client, request_model
+            )
+            input_items = with_reasoning(input_items, reasoning_scope)
 
         response_kwargs: dict[str, Any] = {
-            "model": api_model.split("@")[0],
+            "model": request_model,
             "input": input_items,
             "store": False,
         }
+        if reasoning_scope is not None:
+            response_kwargs["include"] = ["reasoning.encrypted_content"]
         if instructions is not None:
             response_kwargs["instructions"] = instructions
         if responses_tools is not None:
@@ -1670,11 +1774,18 @@ def chat(
         with bounded_client(client, str(provider)) as send_client:
             from .recovery import reserve_recovery_request
 
-            reserve_request(send_client, str(provider), response_kwargs)
-            reserve_recovery_request()
+            def reserve() -> None:
+                reserve_request(send_client, str(provider), response_kwargs)
+                reserve_recovery_request()
+
+            reserve()
             with _cancellable_caller(send_client, client) as caller:
-                response = caller.responses.create(
-                    **response_kwargs, **_subagent_timeout_kwargs(send_client)
+                response = _create_responses_with_reasoning_retry(
+                    caller,
+                    response_kwargs,
+                    _subagent_timeout_kwargs(send_client),
+                    reasoning_scope,
+                    reserve,
                 )
         # Match the streaming path: an incomplete response (e.g. it hit the
         # output token limit) still counts usage but is not a success.
@@ -1699,6 +1810,9 @@ def chat(
 
         output_chunks: list[tuple[str, bool]] = []
         phases = ResponsesPhaseCapture()
+        reasoning_capture = (
+            ReasoningCapture(reasoning_scope) if reasoning_scope is not None else None
+        )
         preserve_items = any(
             _obj_get(item, "type") == "message"
             and isinstance(_obj_get(item, "phase"), str)
@@ -1706,6 +1820,8 @@ def chat(
         )
         for index, item in enumerate(response.output):
             phases.output_item(index, item)
+            if reasoning_capture is not None:
+                reasoning_capture.output_item(item)
             item_type = _obj_get(item, "type")
             if item_type == "reasoning":
                 if reasoning_text := _extract_responses_reasoning(item):
@@ -1786,7 +1902,7 @@ def chat(
             reserve_recovery_request()
             with _cancellable_caller(send_client, client) as caller:
                 return caller.chat.completions.with_raw_response.create(
-                    model=api_model.split("@")[0],
+                    model=_request_model(provider, model_meta, api_model),
                     messages=cast(list, messages_dicts),
                     extra_headers=extra_headers(provider, caller),
                     extra_body=extra_body(
@@ -1918,6 +2034,13 @@ def _gemini_thought_signature(tool_call: Any) -> str | None:
     google = extra.get("google") if isinstance(extra, dict) else None
     signature = google.get("thought_signature") if isinstance(google, dict) else None
     return signature if isinstance(signature, str) and signature else None
+
+
+def _request_model(provider: Provider, model_meta: ModelMeta, api_model: str) -> str:
+    """Model id to send: ``@provider`` is an OpenRouter suffix, elsewhere ``@`` is part of the id."""
+    if _uses_openrouter_backend(provider, model_meta):
+        return api_model.split("@")[0]
+    return api_model
 
 
 def _uses_openrouter_backend(provider: Provider, model_meta: ModelMeta) -> bool:
@@ -2294,13 +2417,20 @@ def _stream_responses(
         messages, model, tools
     )
     text_config = _make_responses_text_config(output_schema, model_meta)
+    request_model = _request_model(provider, model_meta, api_model)
+    reasoning_scope: str | None = None
+    if _supports_encrypted_reasoning(provider, model_meta, client):
+        reasoning_scope = _responses_reasoning_scope(provider, client, request_model)
+        input_items = with_reasoning(input_items, reasoning_scope)
 
     kwargs: dict[str, Any] = {
-        "model": api_model.split("@")[0],
+        "model": request_model,
         "input": input_items,
         "store": False,
         "stream": True,
     }
+    if reasoning_scope is not None:
+        kwargs["include"] = ["reasoning.encrypted_content"]
     if instructions is not None:
         kwargs["instructions"] = instructions
     if responses_tools is not None:
@@ -2348,17 +2478,27 @@ def _stream_responses(
     from .recovery import reserve_recovery_request  # fmt: skip
 
     phases = ResponsesPhaseCapture()
+    reasoning_capture = (
+        ReasoningCapture(reasoning_scope) if reasoning_scope is not None else None
+    )
     output: list[str] = []
     with bounded_client(client, str(provider)) as send_client:
         reserve_recovery_request()
-        stream = send_client.responses.create(
-            **kwargs, **_subagent_timeout_kwargs(send_client)
+        stream = _create_responses_with_reasoning_retry(
+            send_client,
+            kwargs,
+            _subagent_timeout_kwargs(send_client),
+            reasoning_scope,
+            reserve_recovery_request,
         )
         try:
+            event_iter: Iterable[Any] = _guarded_stream_iter(
+                stream, model=model, provider=provider
+            )
+            if reasoning_capture is not None:
+                event_iter = reasoning_capture.events(event_iter)
             for chunk in _stream_responses_events(
-                phases.events(
-                    _guarded_stream_iter(stream, model=model, provider=provider)
-                ),
+                phases.events(event_iter),
                 usage_callback=_capture_usage,
                 model_callback=_capture_model,
                 incomplete_callback=_capture_incomplete,
@@ -2582,7 +2722,7 @@ def _stream_with_client(
 
         reserve_recovery_request()
         return client.chat.completions.create(
-            model=api_model.split("@")[0],
+            model=_request_model(provider, model_meta, api_model),
             messages=cast(list, messages_dicts),
             stream=True,
             extra_headers=extra_headers(provider, client),

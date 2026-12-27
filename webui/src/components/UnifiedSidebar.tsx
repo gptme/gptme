@@ -3,7 +3,7 @@ import { Button } from '@/components/ui/button';
 import { ConversationList } from './ConversationList';
 import { TaskStateIcon } from './TaskState';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { matchesAgent } from '@/utils/workspaceUtils';
+import { folderName, matchesAgent } from '@/utils/workspaceUtils';
 
 import type { ConversationSummary } from '@/types/conversation';
 import type { Task } from '@/types/task';
@@ -394,7 +394,7 @@ export const UnifiedSidebar: FC<Props> = ({
                     routeAgentPath
                       ? `agent: ${routeAgentPath}`
                       : selectedAgent && `agent: ${selectedAgent.name}`,
-                    selectedWorkspace && `workspace: ${selectedWorkspace.split('/').pop()}`,
+                    selectedWorkspace && `workspace: ${folderName(selectedWorkspace)}`,
                   ]
                     .filter(Boolean)
                     .join(', ')}{' '}

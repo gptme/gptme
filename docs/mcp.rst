@@ -184,6 +184,10 @@ fields from a lower layer's entry are not merged into it. ``gptme-util mcp info`
 prints which layer supplied a server (``Source:``) and which layers it
 overrides. The ``enabled`` and ``auto_start`` settings follow the same precedence.
 
+A local server starts in the conversation's workspace, so relative paths in
+``command`` and ``args`` are relative to it, also when you resume the
+conversation from another directory.
+
 Run ``gptme-util mcp list``, ``gptme-util mcp test project-server``, or
 ``gptme-util mcp info project-server`` from the workspace directory to inspect
 and test the merged global and project configuration. Before connecting to a

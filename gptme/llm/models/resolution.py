@@ -166,6 +166,30 @@ def _family_candidates(
     return collect(broader)
 
 
+def _find_subscription_properties(model_name: str) -> "_ModelDictMeta | None":
+    """Properties of an ``openai/`` model that only our ChatGPT list names.
+
+    Listing it for ``openai``, too, would move the bare name (``-m gpt-5.4``)
+    from the flat-rate login to the API, which bills per token.
+    """
+    subscription: Provider = "openai-subscription"
+    props = MODELS[subscription].get(model_name) or _find_base_model_properties(
+        subscription, model_name
+    )
+    # Without a price (Codex Spark) it is for the login only, and would count as free.
+    if not props or not props.get("price_input"):
+        return None
+    return {
+        **props,
+        # Retired for the ChatGPT login doesn't mean retired for the API.
+        "deprecated": False,
+        "pricing_type": "per_token",
+        "supports_responses_api": True,
+        "supports_parallel_tool_calls": True,
+        "supports_strict_tools": True,
+    }
+
+
 def _with_matching_tier(
     model_name: str, candidates: list[tuple[str, "_ModelDictMeta"]]
 ) -> list[tuple[str, "_ModelDictMeta"]]:
@@ -386,6 +410,8 @@ def _find_vendor_properties(model_name: str) -> "_ModelDictMeta | None":
     if not name or not models:
         return None
     found = models.get(name) or _find_base_model_properties(provider, name)
+    if not found and provider == "openai":
+        found = _find_subscription_properties(name)
     if not found:
         closest = _find_closest_model(provider, name)
         if not closest:
@@ -584,6 +610,11 @@ def _resolve_model(model: str) -> ModelMeta:
             base_props = _find_base_model_properties(provider, lookup_model_name)
             if base_props:
                 return ModelMeta(provider, model_name, **base_props)
+
+            if provider == "openai" and (
+                subscription_props := _find_subscription_properties(lookup_model_name)
+            ):
+                return ModelMeta(provider, model_name, **subscription_props)
 
             # Try closest-match heuristic: find the most similar known model.
             # Name the borrowed id. openrouter, gptme and local used to stay

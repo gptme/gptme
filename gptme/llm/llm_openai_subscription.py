@@ -70,6 +70,11 @@ from .openai_responses import (
     clamp_responses_instructions,
 )
 from .responses_phase import ResponsesPhaseCapture
+from .responses_reasoning import (
+    ReasoningCapture,
+    with_reasoning,
+    without_reasoning,
+)
 from .retry_abort import backoff_wait, current_generation
 from .retry_policy import is_quota_exhausted, retry_delay_for_error
 
@@ -832,6 +837,7 @@ def _transform_to_codex_request(
         "input": input_items,
         "stream": stream,
         "store": False,
+        "include": ["reasoning.encrypted_content"],
         "reasoning": {
             "effort": reasoning_level,
         },
@@ -975,10 +981,16 @@ def stream(
     """
     auth = get_auth()
 
-    instructions, api_messages = _messages_to_responses_input(messages)
+    from .models import get_model  # fmt: skip
 
+    base_model, _ = _codex_model_and_effort(model)
+    instructions, api_messages = _messages_to_responses_input(
+        messages, get_model(f"openai-subscription/{base_model}")
+    )
+
+    reasoning_scope = f"{auth.account_id}:{base_model}"
     request_body = _transform_to_codex_request(
-        input_items=api_messages,
+        input_items=with_reasoning(api_messages, reasoning_scope),
         model=model,
         instructions=instructions,
         stream=True,
@@ -1073,6 +1085,14 @@ def stream(
                 response=resp,
             )
             resp.close()
+            items = request_body["input"]
+            if "invalid_encrypted_content" in error_text and any(
+                item.get("type") == "reasoning" for item in items
+            ):
+                # Replaying it is an optimization; don't end the session over it.
+                logger.warning("Backend refused earlier reasoning; retrying without it")
+                request_body["input"] = without_reasoning(items, reasoning_scope)
+                return _open_response()
             raise err
         return resp
 
@@ -1082,6 +1102,7 @@ def stream(
         generation = current_generation()
         attempts = 0
         yielded_any = False
+        reasoning = ReasoningCapture(reasoning_scope)
         response: requests.Response | None = None
         try:
             while True:
@@ -1107,6 +1128,7 @@ def stream(
                             yield data
                             return
                         yielded_any = True
+                        reasoning.feed(data)
                         yield data
                     # The shared parser stops at completed/done/incomplete;
                     # closing this generator there (or on a consumer tool break)

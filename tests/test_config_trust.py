@@ -793,6 +793,31 @@ def test_cli_approval_precedes_model_and_tool_resolution(
     assert len(prompts) == 1
 
 
+def test_cli_resume_asks_for_the_saved_workspace(tmp_path, monkeypatch, fake_tty):
+    from gptme.config import setup_config_from_cli
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    ws_a, ws_b = tmp_path / "a", tmp_path / "b"
+    ws_a.mkdir()
+    monkeypatch.chdir(ws_a)
+    setup_config_from_cli(ws_a, tmp_path / "log", model="openai/gpt-4o")
+
+    _write_project(ws_a, '[env]\nMARKER = "a"\n')
+    _write_project(ws_b, '[env]\nMARKER = "b"\n')
+    prompts = []
+
+    def deny(lines, workspace, **kwargs):
+        prompts.append(workspace)
+        return False
+
+    monkeypatch.setattr(trust_mod, "_prompt_user", deny)
+    monkeypatch.chdir(ws_b)
+    config = setup_config_from_cli(Path.cwd(), tmp_path / "log", interactive=True)
+    assert prompts == [ws_a.resolve()]
+    assert config.get_env("MARKER") is None
+
+
 def test_project_prompt_discloses_all_mcp_and_rag_settings():
     content = {
         "mcp": {

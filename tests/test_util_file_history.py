@@ -1076,3 +1076,147 @@ def test_a_file_grown_past_the_limit_is_not_replaced(manager, tmp_path, monkeypa
     f.write_text("small")
     assert file_history.take_back(manager.logdir, turn, force=True).changed
     assert f.read_text() == "old"
+
+
+def test_commands_in_turn_before_init_tools(manager, monkeypatch):
+    """On a fresh server before init_tools(), commands_in_turn still finds shell/tmux/ipython blocks."""
+    monkeypatch.setattr("gptme.tools.get_tools", lambda: [])
+    monkeypatch.setattr("gptme.tools.get_tool_for_langtag", lambda _tag: None)
+    manager.append(
+        Message(
+            "assistant",
+            "```shell\ntouch out.txt\n```\n```ipython\nopen('b.txt', 'w').write('x')\n```",
+        )
+    )
+    cmds = file_history.commands_in_turn(manager.log.messages, current_turn(manager))
+    assert cmds == ["touch out.txt", "open('b.txt', 'w').write('x')"]
+
+
+def test_commands_in_turn_before_init_tools_ignores_native_tool_prose(
+    manager, monkeypatch
+):
+    """Fenced examples in a native tool-call reply are prose, not executed calls."""
+    monkeypatch.setattr("gptme.tools.get_tools", lambda: [])
+    monkeypatch.setattr("gptme.tools.get_tool_for_langtag", lambda _tag: None)
+    manager.append(
+        Message(
+            "assistant",
+            "Try this:\n```shell\ntouch out.txt\n```\nor\n```ipython\nx = 1\n```",
+            metadata={"tool_format": "tool"},
+        )
+    )
+    cmds = file_history.commands_in_turn(manager.log.messages, current_turn(manager))
+    assert cmds == []
+
+
+def test_precommit_formatting_does_not_mark_changed_since(
+    manager, tmp_path, monkeypatch
+):
+    """gptme's own pre-commit formatting counts as gptme's change, while external edits stay protected."""
+    from gptme.tools import precommit
+
+    a = tmp_path / "a.py"
+    b = tmp_path / "b.py"
+    a.write_text("a0\n", encoding="utf-8")
+    b.write_text("b0\n", encoding="utf-8")
+    write(a, "x=1\n")
+    write(b, "y=1\n")
+    turn = current_turn(manager)
+
+    # External edit to b before pre-commit runs.
+    b.write_text("external\n", encoding="utf-8")
+
+    def fake_precommit(*, all_files: bool = False):
+        # Simulate auto-formatter rewriting a.py.
+        a.write_text("x = 1\n", encoding="utf-8")
+        return True, None
+
+    monkeypatch.setattr(precommit, "use_checks", lambda: True)
+    monkeypatch.setattr(precommit, "check_for_modifications", lambda _log: True)
+    monkeypatch.setattr(precommit, "run_precommit_checks", fake_precommit)
+
+    list(precommit.run_full_precommit_checks(manager))
+
+    ch = file_history.changes(manager.logdir, turn)
+    assert ch is not None
+    assert ch.changed_since == [b.resolve()]
+    done = file_history.take_back(manager.logdir, turn)
+    assert done.changed == [a.resolve()]
+    assert done.changed_since == [b.resolve()]
+    assert a.read_text(encoding="utf-8") == "a0\n"
+    assert b.read_text(encoding="utf-8") == "external\n"
+
+
+def test_precommit_timeout_after_formatting_does_not_mark_changed_since(
+    manager, tmp_path, monkeypatch
+):
+    """A hook timeout after the formatter rewrote the file still counts as gptme's change."""
+    import subprocess
+    from types import SimpleNamespace
+
+    from gptme.tools import precommit
+
+    a = tmp_path / "a.py"
+    a.write_text("a0\n", encoding="utf-8")
+    write(a, "x=1\n")
+    turn = current_turn(manager)
+
+    def fake_run(cmd, **kwargs):
+        if "--version" in cmd:
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        a.write_text("x = 1\n", encoding="utf-8")  # the formatter ran...
+        raise subprocess.TimeoutExpired(cmd, 30)  # ...then a later hook hung
+
+    monkeypatch.setattr(
+        precommit, "_resolve_check_config", lambda: ("pre-commit", tmp_path, None)
+    )
+    monkeypatch.setattr(precommit, "_checks_enabled", lambda *_a: True)
+    monkeypatch.setattr(precommit, "run_checks_per_file", lambda: True)
+    monkeypatch.setattr(precommit.subprocess, "run", fake_run)
+
+    msgs = list(precommit.run_precommit_on_file(None, tmp_path, a, "x=1\n"))
+    assert msgs and "timed out" in msgs[0].content
+
+    ch = file_history.changes(manager.logdir, turn)
+    assert ch is not None
+    assert ch.changed_since == []
+
+
+def test_unreadable_file_does_not_hide_other_unmodified_files(manager, tmp_path):
+    """One entry that cannot be hashed leaves the others eligible for the pre-commit refresh."""
+    a = tmp_path / "a.py"
+    b = tmp_path / "b.py"
+    a.write_text("a0\n", encoding="utf-8")
+    b.write_text("b0\n", encoding="utf-8")
+    write(a, "x=1\n")
+    write(b, "y=1\n")
+    b.unlink()
+    b.mkdir()  # b.py is now a directory: hashing it raises
+    assert file_history.unmodified_in_current_turn() == [a.resolve()]
+
+
+def test_precommit_interrupt_after_formatting_does_not_mark_changed_since(
+    manager, tmp_path, monkeypatch
+):
+    """Ctrl-C during the full check still refreshes the hash of what the formatter wrote."""
+    from gptme.tools import precommit
+
+    a = tmp_path / "a.py"
+    a.write_text("a0\n", encoding="utf-8")
+    write(a, "x=1\n")
+    turn = current_turn(manager)
+
+    def interrupted(*, all_files: bool = False):
+        a.write_text("x = 1\n", encoding="utf-8")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(precommit, "use_checks", lambda: True)
+    monkeypatch.setattr(precommit, "check_for_modifications", lambda _log: True)
+    monkeypatch.setattr(precommit, "run_precommit_checks", interrupted)
+
+    with pytest.raises(KeyboardInterrupt):
+        list(precommit.run_full_precommit_checks(manager))
+
+    ch = file_history.changes(manager.logdir, turn)
+    assert ch is not None
+    assert ch.changed_since == []
