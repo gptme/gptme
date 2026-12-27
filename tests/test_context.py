@@ -1481,3 +1481,22 @@ def test_codeblock_stripper_treats_tab_indented_fence_as_content():
     content = "```\n\t```\n@src/private.py\n```\n@src/outer.py\n"
     refs = _iter_discovered_paths(content, auto_include=False)
     assert [ref.path for ref in refs] == ["src/outer.py"]
+
+
+@pytest.mark.parametrize("ext", ["json", "yaml", "toml", "sql"])
+def test_application_mime_text_files_respect_budget(tmp_path, monkeypatch, ext):
+    from gptme.util.context import (
+        INCLUDE_PATHS_MAX_CONTENT,
+        embed_attached_file_content,
+        include_paths,
+    )
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("GPTME_DISABLE_PATH_INCLUDE", raising=False)
+    for i in range(10):
+        (tmp_path / f"d{i}.{ext}").write_text("x" * 80_000)
+    msg = Message("user", " ".join(f"@d{i}.{ext}" for i in range(10)))
+
+    sent = embed_attached_file_content(include_paths(msg, tmp_path), tmp_path)
+
+    assert len(sent.content) <= INCLUDE_PATHS_MAX_CONTENT

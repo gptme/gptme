@@ -35,6 +35,7 @@ from .base import (
     ToolSpec,
 )
 from .shell_validation import is_allowlisted, is_denylisted
+from .tmux import _exact_target
 
 logger = logging.getLogger(__name__)
 
@@ -826,7 +827,7 @@ def _poll_tmux(
             return
         try:
             proc = subprocess.run(
-                ["tmux", "capture-pane", "-p", "-t", session],
+                ["tmux", "capture-pane", "-p", "-t", _exact_target(session)],
                 capture_output=True,
                 text=True,
                 timeout=10,

@@ -1,6 +1,7 @@
 """Tests for the watch tool (slice 3: monitors + ScheduleWakeup parity)."""
 
 import shlex
+import shutil
 import sys
 import threading
 import time
@@ -1572,6 +1573,52 @@ def test_tmux_successful_capture_preserves_empty_stability_and_match(
     assert w.events[0].startswith(
         "pattern matched:" if pattern_text else "pane output stable"
     )
+
+
+@pytest.mark.skipif(shutil.which("tmux") is None, reason="needs tmux")
+@pytest.mark.parametrize("name", ["gptme_1", "build"])
+@pytest.mark.parametrize("suffix", ["", ":", ":0", ":0.0", ".0"])
+def test_tmux_watch_reads_only_the_named_session(monkeypatch, name, suffix):
+    """tmux completes names: without the session, it reads a longer-named one."""
+    import re
+    import subprocess
+    import tempfile
+
+    # A server of its own, so the developer's sessions are not involved. Its
+    # socket path must stay short (about 104 bytes on macOS), which pytest's
+    # tmp_path does not guarantee.
+    tmux_dir = tempfile.mkdtemp(prefix="gtw", dir="/tmp")
+    monkeypatch.setenv("TMUX_TMPDIR", tmux_dir)
+    monkeypatch.delenv("TMUX", raising=False)
+    monkeypatch.setattr(_watch_mod, "_deliver", lambda *args: None)
+
+    def start(session: str) -> None:
+        subprocess.run(
+            ["tmux", "-f", "/dev/null", "new-session", "-d", "-s", session]
+            + [f"echo output of {session}; sleep 30"],
+            check=True,
+            timeout=10,
+        )
+
+    def watch() -> str:
+        w = Watch(
+            id="capture",
+            kind="tmux",
+            description="named",
+            created=time.time(),
+            deadline=time.time() + 10,
+        )
+        _watch_mod._poll_tmux(w, name + suffix, re.compile("output of .*"), 0)
+        return w.events[0]
+
+    try:
+        start(f"{name}0")
+        assert watch().startswith("tmux capture failed:")
+        start(name)
+        assert watch() == f"pattern matched: output of {name}"
+    finally:
+        subprocess.run(["tmux", "kill-server"], check=False, timeout=10)
+        shutil.rmtree(tmux_dir, ignore_errors=True)
 
 
 @pytest.mark.parametrize("cancelled", [False, True])

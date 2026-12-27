@@ -614,7 +614,9 @@ export const ConversationList: FC<Props> = ({
             <div className="flex items-center justify-between px-1 pt-1">
               {realConversations.length > 0 ? (
                 <button
-                  aria-label={showStarredOnly ? 'Show all conversations' : 'Show starred only'}
+                  aria-label={
+                    showStarredOnly ? 'Starred: show all conversations' : 'All: show starred only'
+                  }
                   aria-pressed={showStarredOnly}
                   className={`flex items-center gap-1 rounded px-2 py-0.5 text-xs transition-colors ${
                     showStarredOnly

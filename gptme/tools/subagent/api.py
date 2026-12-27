@@ -1067,6 +1067,9 @@ def _spawn_subagent(
 
     # Validate backend restrictions and tool selection before isolation allocation.
     parent_tool_allowlist = get_session_allowlist()
+    # Capture before the child thread starts: a fresh context defaults
+    # ``_get_allow_hosts()`` to None (unrestricted). See #6730.
+    parent_allow_hosts = _exec._capture_parent_allow_hosts()
     # Captured in the spawning session's context: the launcher/child thread is a
     # plain thread that does not inherit ContextVars (#6729).
     from ...hooks.confirm import (  # fmt: skip
@@ -1085,9 +1088,6 @@ def _spawn_subagent(
         if use_subprocess and not use_acp
         else None
     )
-    # The launcher thread starts with a fresh context, where the host allowlist
-    # reads as None (unrestricted); capture the parent's here.
-    parent_allow_hosts = _get_allow_hosts()
 
     # Preserve the pre-isolation workspace so clarification replies can recreate
     # isolation even when the original workspace was not a Git repository.
@@ -1506,6 +1506,7 @@ def _spawn_subagent(
                         require_confirmation=require_confirmation,
                         server_read_checks=server_read_checks,
                         parent_tool_allowlist=parent_tool_allowlist,
+                        parent_allow_hosts=parent_allow_hosts,
                         prompt=prompt,
                         logdir=logdir,
                         model=model_name,
@@ -1636,6 +1637,7 @@ def _spawn_subagent(
             process=None,
             execution_mode="thread",
             parent_tool_allowlist=parent_tool_allowlist,
+            parent_allow_hosts=parent_allow_hosts,
             workdir=workspace,
             base_workdir=base_workdir,
             isolated=bool(isolated),
@@ -2397,6 +2399,9 @@ def subagent_continue(
     parent_tool_allowlist = _exec._intersect_tool_allowlists(
         sa.parent_tool_allowlist, get_session_allowlist()
     )
+    parent_allow_hosts = _intersect_allow_hosts(
+        sa.parent_allow_hosts, _exec._capture_parent_allow_hosts()
+    )
     # Captured in the continuing session's context before the thread starts.
     from ...hooks.confirm import (  # fmt: skip
         session_requires_confirmation,
@@ -2414,9 +2419,6 @@ def subagent_continue(
         _exec._capture_subprocess_tools(sa.profile, parent_tool_allowlist)
         if sa.execution_mode == "subprocess"
         else None
-    )
-    parent_allow_hosts = _intersect_allow_hosts(
-        sa.parent_allow_hosts, _get_allow_hosts()
     )
 
     # Take the cross-process writer lease BEFORE publishing the new attempt, so a
@@ -2465,6 +2467,7 @@ def subagent_continue(
                         require_confirmation=require_confirmation,
                         server_read_checks=server_read_checks,
                         parent_tool_allowlist=parent_tool_allowlist,
+                        parent_allow_hosts=parent_allow_hosts,
                         prompt=message,
                         logdir=sa.logdir,
                         model=sa.model,

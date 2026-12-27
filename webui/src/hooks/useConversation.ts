@@ -8,7 +8,7 @@ import { DEMO_AGENT, demoConversations, getDemoMessages } from '@/democonversati
 import { isDemoMode } from '@/utils/connectionConfig';
 import { serverRegistry$ } from '@/stores/servers';
 import { getClientForServer } from '@/stores/serverClients';
-import { use$, useObservable } from '@legendapp/state/react';
+import { use$ } from '@legendapp/state/react';
 import {
   conversations$,
   updateConversation,
@@ -42,7 +42,6 @@ import {
   setMaxTokens,
   setTemperature,
   setTopP,
-  prependLogPage,
   setGenerationRetry,
 } from '@/stores/conversations';
 import { playChime } from '@/utils/audio';
@@ -74,6 +73,7 @@ import { markLastReplyInterrupted } from '@/lib/interruptedReply';
 import { reconcileExecutingTool, toAnnouncedTool, trackToolTurn } from '@/lib/toolSnapshots';
 import { makeRoomForStream, showOnScreen } from '@/utils/backgroundStreams';
 import { cancelUnattendedLoad, keepLoading } from '@/lib/unattendedLoads';
+import { useOlderMessages } from '@/hooks/useOlderMessages';
 
 export function useConversation(conversationId: string, serverId?: string) {
   const { getClient, isConnected$ } = useApi();
@@ -112,9 +112,11 @@ export function useConversation(conversationId: string, serverId?: string) {
   const generationChainRef = useRef<Promise<void> | null>(null);
   // Deferred step: set when post-persistence 409 retries exhaust; fired by onStepComplete.
   const pendingStepRef = useRef<(() => Promise<void>) | null>(null);
-  const loadingOlderMessagesRef = useRef(false);
-  const isLoadingOlderMessages$ = useObservable(false);
-  const isLoadingOlderMessages = use$(isLoadingOlderMessages$);
+  const { isLoadingOlderMessages, loadOlderMessages } = useOlderMessages(
+    conversationId,
+    api,
+    toast
+  );
   // Bumped by retryLoad() to re-run the load+connect effect after a failure.
   const [retryNonce, setRetryNonce] = useState(0);
 
@@ -981,6 +983,7 @@ export function useConversation(conversationId: string, serverId?: string) {
                     attempt: state.attempt,
                     maxAttempts: state.maxAttempts,
                     retryInMs: state.retryInMs,
+                    error: state.message,
                   });
                   break;
                 case 'disconnected':
@@ -1937,46 +1940,6 @@ export function useConversation(conversationId: string, serverId?: string) {
     updateConversation(conversationId, { loadError: null });
     setRetryNonce((n) => n + 1);
   }, [conversationId]);
-
-  const loadOlderMessages = async () => {
-    const conv$ = conversations$.get(conversationId);
-    if (!conv$) return;
-    const logOffset = conv$.logOffset.peek();
-    if (logOffset <= 0) return;
-    if (loadingOlderMessagesRef.current) return;
-    loadingOlderMessagesRef.current = true;
-    isLoadingOlderMessages$.set(true);
-    const revision = conv$.logRevision.peek();
-    try {
-      const data = await api.getConversation(conversationId, {
-        limit: 50,
-        before: logOffset,
-      });
-      // A reconnect resync or edit replaced the window while this page was in
-      // flight; the page no longer adjoins the displayed log.
-      if (conv$.logRevision.peek() !== revision || conv$.logOffset.peek() !== logOffset) return;
-      prependLogPage(
-        conversationId,
-        data.log,
-        data.has_more ? (data.before ?? 0) : 0,
-        data.has_more ?? false
-      );
-    } catch (error) {
-      console.warn('[useConversation] Failed to load older messages:', error);
-      const { title, description } = getApiErrorPresentation(error, {
-        fallbackTitle: 'Failed to load older messages',
-        fallbackDescription: 'Failed to load older messages',
-      });
-      toast({
-        variant: 'destructive',
-        title,
-        description,
-      });
-    } finally {
-      loadingOlderMessagesRef.current = false;
-      isLoadingOlderMessages$.set(false);
-    }
-  };
 
   return {
     conversation$,
