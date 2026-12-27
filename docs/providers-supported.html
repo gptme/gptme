@@ -715,16 +715,15 @@ for example <code class="docutils literal notranslate"><span class="pre">name</s
 <section id="openai-platform">
 <span id="id3"></span><h3>OpenAI Platform<a class="headerlink" href="#openai-platform" title="Link to this heading">#</a></h3>
 <p>Use the direct OpenAI Platform provider with <code class="docutils literal notranslate"><span class="pre">openai/&lt;model&gt;</span></code>:</p>
-<div class="highlight-sh notranslate"><div class="highlight"><pre><span></span>gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>openai/gpt-4o
-gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>openai/gpt-5
+<div class="highlight-sh notranslate"><div class="highlight"><pre><span></span>gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>openai/gpt-6-luna
 gptme<span class="w"> </span><span class="s2">"fix this bug"</span><span class="w"> </span>-m<span class="w"> </span>openai/gpt-5.5
 </pre></div>
 </div>
-<p>GPT-5-class <code class="docutils literal notranslate"><span class="pre">openai/*</span></code> models (<code class="docutils literal notranslate"><span class="pre">gpt-5</span></code>, <code class="docutils literal notranslate"><span class="pre">gpt-5.5</span></code>, <code class="docutils literal notranslate"><span class="pre">gpt-5-mini</span></code>, and
-<code class="docutils literal notranslate"><span class="pre">gpt-5-nano</span></code>) and o-series models automatically use the OpenAI Responses API.
-gptme routes these models through <code class="docutils literal notranslate"><span class="pre">/v1/responses</span></code> by default:</p>
+<p>GPT-5-class <code class="docutils literal notranslate"><span class="pre">openai/*</span></code> models (such as <code class="docutils literal notranslate"><span class="pre">gpt-5.5</span></code> and <code class="docutils literal notranslate"><span class="pre">gpt-5.4-mini</span></code>) and
+o-series models automatically use the OpenAI Responses API. gptme routes these
+models through <code class="docutils literal notranslate"><span class="pre">/v1/responses</span></code> by default:</p>
 <div class="highlight-sh notranslate"><div class="highlight"><pre><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">OPENAI_API_KEY</span><span class="o">=</span><span class="s2">"your-api-key"</span>
-gptme<span class="w"> </span><span class="s2">"solve this problem"</span><span class="w"> </span>-m<span class="w"> </span>openai/gpt-5
+gptme<span class="w"> </span><span class="s2">"solve this problem"</span><span class="w"> </span>-m<span class="w"> </span>openai/gpt-5.5
 </pre></div>
 </div>
 <p>Non-GPT-5 models, proxy providers such as OpenRouter, and other
@@ -732,7 +731,7 @@ OpenAI-compatible backends continue using the chat-completions path.</p>
 <p>To force the legacy chat-completions path for debugging or comparison, set
 <code class="docutils literal notranslate"><span class="pre">GPTME_OPENAI_RESPONSES_API=0</span></code>:</p>
 <div class="highlight-sh notranslate"><div class="highlight"><pre><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">GPTME_OPENAI_RESPONSES_API</span><span class="o">=</span><span class="m">0</span>
-gptme<span class="w"> </span><span class="s2">"solve this problem"</span><span class="w"> </span>-m<span class="w"> </span>openai/gpt-5
+gptme<span class="w"> </span><span class="s2">"solve this problem"</span><span class="w"> </span>-m<span class="w"> </span>openai/gpt-5.5
 </pre></div>
 </div>
 <p>In addition to <code class="docutils literal notranslate"><span class="pre">0</span></code>, the flag also accepts <code class="docutils literal notranslate"><span class="pre">false</span></code>, <code class="docutils literal notranslate"><span class="pre">no</span></code>, and <code class="docutils literal notranslate"><span class="pre">off</span></code> as
