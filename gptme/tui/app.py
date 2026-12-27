@@ -2203,8 +2203,16 @@ class DialogScreen(ModalScreen[_DialogResult]):
     message (usually what the dialog asks about) scrolls into view above it.
     """
 
+    BINDINGS = [
+        # before the part with the focus, which only knows about itself
+        Binding("pagedown", "page(1)", "Scroll down", show=False, priority=True),
+        Binding("pageup", "page(-1)", "Scroll up", show=False, priority=True),
+    ]
+
     # what gives way when the dialog has less room than its content
-    SCROLL_AREAS = "#confirm-preview, #elicit-preview, #elicit-choice, #elicit-multi"
+    SCROLL_AREAS = (
+        ".dialog-text, #confirm-preview, #elicit-preview, #elicit-choice, #elicit-multi"
+    )
 
     # the chat we padded and its padding before, restored on close (by
     # then this screen is off the stack, so the chat can't be looked up)
@@ -2278,6 +2286,13 @@ class DialogScreen(ModalScreen[_DialogResult]):
             text.append(line[column], style="reverse")
             text.append(line[column + 1 :])
         self._show_help(text)
+
+    @staticmethod
+    def _text(text: Text, id: str) -> VerticalScroll:
+        """A text that scrolls when it is too long, and never has the focus."""
+        return VerticalScroll(
+            Static(text, id=id), classes="dialog-text", can_focus=False
+        )
 
     def _hint(self) -> str:
         """Name the keys that answer this dialog."""
@@ -2509,7 +2524,7 @@ class DialogScreen(ModalScreen[_DialogResult]):
     def _settle(self) -> None:
         """Fit the dialog to the room it has now. Changes nothing if it fits."""
         self._dock_above_input()
-        self._fit_scroll_area()
+        self._fit_scroll_areas()
         self.call_after_refresh(self._reserve_chat_space)
         self.call_after_refresh(self._show_more)
 
@@ -2525,35 +2540,81 @@ class DialogScreen(ModalScreen[_DialogResult]):
             size = Size(size.width, int(limit.resolve(size, self.app.size)))
         return size.height - dialog.gutter.height
 
-    def _fit_scroll_area(self) -> None:
-        """Limit the part that scrolls to the rows the dialog has for it.
+    @staticmethod
+    def _most_rows(area: Widget) -> int:
+        """The most rows the stylesheet gives this part."""
+        most = area.styles.base.max_height
+        return int(most.value) if most is not None and most.is_cells else sys.maxsize
+
+    def _fit_scroll_areas(self) -> None:
+        """Share the rows the dialog has among the parts that scroll.
 
         At its full height the dialog would cut off its last lines, out of
         reach of scrolling and with no scrollbar to say that there is more.
+        A short part gets all it needs, long ones the same share of the rest. A
+        list of answers gets more, as long as a few lines of the others show.
         """
         for dialog in self.query("#confirm-dialog"):
-            for area in dialog.query(self.SCROLL_AREAS):
-                if not area.outer_size.height:
-                    continue  # no layout yet
-                rest = dialog.virtual_size.height - area.outer_size.height
-                height = max(self._room(dialog) - rest, 1)
-                most = area.styles.base.max_height  # the stylesheet's
-                if most is not None and most.is_cells:
-                    height = min(height, int(most.value))
+            # A part that is wholly cut off has no region: its rows count as
+            # taken, so the others make way and it gets its share after that.
+            areas = [a for a in dialog.query(self.SCROLL_AREAS) if a.region.height]
+            taken = dialog.virtual_size.height - sum(a.region.height for a in areas)
+            left = self._room(dialog) - taken
+            most = {area: self._most_rows(area) for area in areas}
+            needs = {
+                area: min(area.region.height + area.max_scroll_y, most[area])
+                for area in areas
+            }
+            heights: dict[Widget, int] = {}
+            for i, area in enumerate(sorted(areas, key=needs.__getitem__)):
+                others = len(areas) - i - 1
+                share = left // (others + 1)
+                if isinstance(area, OptionList):
+                    share = max(share, left - 4 * others)
+                heights[area] = max(min(needs[area], share), 1)
+                left -= heights[area]
+            changed = False
+            for area, height in heights.items():
+                height = min(height + max(left, 0), most[area])  # room to grow
                 limit = area.styles.inline.max_height
                 if limit is not None and limit.value == height:
                     continue
+                changed = True
                 area.styles.max_height = height
                 if isinstance(area, OptionList):  # Enter picks this one
                     area.call_after_refresh(area.scroll_to_highlight)
+            if changed:
+                self.call_after_refresh(self._settle)
+
+    def action_page(self, direction: int) -> None:
+        """Scroll through the parts of the dialog as if they were one."""
+        self._release_held()
+        for area in list(self.query(self.SCROLL_AREAS))[::direction]:
+            if not area.scrollable_content_region.height:
+                continue  # out of view: a list crashes then
+            if isinstance(area, OptionList):
+                end = area.option_count - 1 if direction > 0 else 0
+                if area.has_focus and area.highlighted != end:
+                    if direction > 0:
+                        area.action_page_down()
+                    else:
+                        area.action_page_up()
+                    return
+            elif area.scroll_target_y != (area.max_scroll_y if direction > 0 else 0):
+                if direction > 0:
+                    area.scroll_page_down()
+                else:
+                    area.scroll_page_up()
+                return
 
     def _show_more(self) -> None:
         """Say on the lower edge how many lines are out of view below it."""
         for dialog in self.query("#confirm-dialog"):
             areas = list(dialog.query(self.SCROLL_AREAS))
-            lines = sum(
-                max(area.max_scroll_y - area.scroll_offset.y, 0) for area in areas
-            )
+            below = {
+                area: max(area.max_scroll_y - area.scroll_offset.y, 0) for area in areas
+            }
+            lines = sum(below.values())
             more = ""
             if dialog.virtual_size.height > dialog.content_size.height or any(
                 area.outer_size.height and not area.scrollable_content_region.height
@@ -2564,7 +2625,7 @@ class DialogScreen(ModalScreen[_DialogResult]):
             elif lines:
                 more = f"↓ {lines} more line{'s' if lines > 1 else ''}"
                 # a list has keys of its own, and none while a message is written
-                if not any(isinstance(area, OptionList) for area in areas):
+                if any(n and not isinstance(a, OptionList) for a, n in below.items()):
                     more += " [pgdn]"
             if more != self._more:
                 self._more = more
@@ -2615,7 +2676,7 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="confirm-dialog"):
-            yield Static(
+            yield self._text(
                 Text(self.confirmation_question, style="bold"), id="confirm-title"
             )
             # key hints go above the preview: a tall preview can push the
@@ -2625,7 +2686,7 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
                 id="confirm-help",
             )
             if self.confirmation_header:
-                yield Static(Text(self.confirmation_header), id="confirm-header")
+                yield self._text(Text(self.confirmation_header), id="confirm-header")
             with VerticalScroll(id="confirm-preview"):
                 yield Static(
                     Syntax(
@@ -2795,14 +2856,14 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
         req = self.request
         options = req.options or []
         with Vertical(id="confirm-dialog"):
-            yield Static(Text(req.prompt, style="bold"), id="confirm-title")
+            yield self._text(Text(req.prompt, style="bold"), id="confirm-title")
             yield Static(Text(self._hint()), id="confirm-help")
             if req.description:
                 if req.type == "confirmation":
                     with VerticalScroll(id="elicit-preview"):
                         yield Static(Text(req.description))
                 else:
-                    yield Static(Text(req.description), id="confirm-header")
+                    yield self._text(Text(req.description), id="confirm-header")
             if req.type == "choice" and options:
                 # Labels are markup-enabled by default: an option containing
                 # "[bold]x[/bold]" would render differently from its value, and
@@ -3676,6 +3737,9 @@ class GptmeApp(App):
        always cut off the end of the command */
     DialogScreen:inline #confirm-dialog {
         max-height: 100%;
+    }
+    .dialog-text {
+        height: auto;
     }
     #confirm-header {
         margin-top: 1;

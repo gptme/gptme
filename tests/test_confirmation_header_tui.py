@@ -25,5 +25,5 @@ async def test_tui_confirmation_header_is_literal_and_separate() -> None:
         displayed = screen.query_one("#confirm-header", Static)
         assert str(displayed.render()) == header
         assert screen.preview_content == content
-        ids = [child.id for child in screen.query_one("#confirm-dialog").children]
-        assert ids.index("confirm-header") < ids.index("confirm-preview")
+        preview = screen.query_one("#confirm-preview")
+        assert displayed.region.bottom <= preview.region.y
