@@ -126,9 +126,13 @@ def undo_unfinished_model_switch() -> None:
     key, mistyped model, Ctrl-C), the conversation would stay on a model that
     doesn't work, and a retry would see no switch and keep the old prompt.
     """
-    from ..config import ChatConfig, get_config  # fmt: skip
+    from ..config import ChatConfig, _config_var  # fmt: skip
 
-    config = get_config()
+    # Not get_config(): this also runs when the config file could not be read,
+    # and loading it again would raise in place of the error already shown.
+    config = _config_var.get()
+    if config is None:
+        return
     before, config._cli_resume_undo = config._cli_resume_undo, None
     if before is None or before._logdir is None or config.chat is None:
         return
