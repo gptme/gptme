@@ -124,6 +124,15 @@ it('supports generic tools and empty content', () => {
 
 describe('a save over an existing file', () => {
   const diff = '-b = 2\n+b = 20';
+  it('offers Expand for a long whole file even when the changes are short', () => {
+    const content = Array.from({ length: 20 }, (_, n) => `line ${n}`).join('\n');
+    const toolUse = { tool: 'save', args: ['a.txt'], content, diff } as ToolUse;
+    render(<ToolPreview toolUse={toolUse} />);
+    expect(screen.queryByRole('button', { name: 'Expand' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show whole file' }));
+    expect(screen.getByRole('button', { name: 'Expand' })).not.toBeNull();
+  });
+
   it.each([
     ['fenced', { tool: 'save', args: ['a.py'], content: 'import a\nb = 20', diff }],
     [

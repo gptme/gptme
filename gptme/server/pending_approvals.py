@@ -403,9 +403,9 @@ def restore_pending_approvals(
         # where the call would start, see start_cwd.
         first = restored[0]
         published = published_cwd(conversation_id, first.branch)
-        cwd = published[1] if published else first.workspace
+        workspace, cwd = published or (first.workspace, first.workspace)
         if cwd is not None:
-            first.save_diff = pending_save_diff(first.tooluse, first.workspace, cwd)
+            first.save_diff = pending_save_diff(first.tooluse, workspace, cwd)
     session.pending_tools.update({tool.tool_id: tool for tool in restored})
     save_pending_approvals(conversation_id)
 
