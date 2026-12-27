@@ -35,6 +35,7 @@ import { useEmbeddedContext } from '@/contexts/EmbeddedContext';
 import { navigateTo } from '@/utils/navigation';
 import { composerDraftKey } from '@/utils/composerDraft';
 import { useComposerDraft } from '@/hooks/useComposerDraft';
+import { useWorkspaceSelection } from '@/hooks/useWorkspaceSelection';
 
 import { isDefaultLocalServerUrl } from '@/utils/localServer';
 import { emitUserMessageSent } from '@/lib/hostAnalytics';
@@ -116,6 +117,7 @@ export const WelcomeView = () => {
   const isTauri = isTauriEnvironment();
   const { managesLocalServer, serverStatus: tauriServerStatus } = useTauriServerStatus();
   const queryClient = useQueryClient();
+  const { workspace: selectedWorkspace, replaceWorkspace } = useWorkspaceSelection();
   const isConnected = use$(isConnected$);
   const isAutoConnecting = use$(isAutoConnecting$);
   const connectionStatus = useConnectionStatus();
@@ -196,6 +198,19 @@ export const WelcomeView = () => {
     }
   };
 
+  // The chat list shows only chats whose folder equals the selected one. The
+  // server resolves `~` and links, so take its path for a folder that was typed.
+  const selectResolvedWorkspace = async (conversationId: string, chosen?: string) => {
+    if (!chosen || chosen !== selectedWorkspace) return;
+    try {
+      const { workspace_path } = await api.getChatConfig(conversationId);
+      if (workspace_path) replaceWorkspace(chosen, workspace_path);
+    } catch (error) {
+      // The chat itself is fine; only the list stays filtered by the typed path.
+      console.warn('Failed to read the folder of the new conversation:', error);
+    }
+  };
+
   const handleSend = async (message: string, options?: ChatOptions) => {
     if ((!message.trim() && !options?.pendingFiles?.length) || !isConnected) return;
 
@@ -234,6 +249,7 @@ export const WelcomeView = () => {
       // Navigate first, but don't refetch the sidebar until the new chat exists.
       // Keep this running after unmount: navigating away must not skip refresh.
       await api.waitForConversationCreation(conversationId);
+      void selectResolvedWorkspace(conversationId, options?.workspace);
       void queryClient.invalidateQueries({
         queryKey: conversationsQueryKey(connectionConfig.baseUrl),
       });
@@ -261,6 +277,7 @@ export const WelcomeView = () => {
       },
     });
     if (mountedRef.current) navigate(chatRoute(conversationId));
+    void selectResolvedWorkspace(conversationId, options.workspace);
     void queryClient.invalidateQueries({
       queryKey: conversationsQueryKey(connectionConfig.baseUrl),
     });
