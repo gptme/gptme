@@ -1390,6 +1390,7 @@ def test_a_clone_leaves_other_exempt_repositories_alone(tmp_path, isolated_git_c
         "cd {closed}; git commit -am x",
         'cd "$X" && git add -A',
         "git add -A && find . -exec git add -A ;",
+        "git -C . add -A && find . -execdir git add -A ;",
         "git add -A && git reset --hard",
     ],
 )
@@ -1398,6 +1399,12 @@ def test_exemption_covers_only_the_exempt_repo(tmp_path, isolated_git_config, co
     closed = _repo(tmp_path / "closed")
     command = command.format(closed=closed)
     assert check(command, cwd=open_repo).action == "deny"
+
+
+def test_exempt_repo_allows_each_way_to_call_git(tmp_path, isolated_git_config):
+    repo = _repo(tmp_path / "open", commit=False)
+    for command in ("env A=1 git add -A", "A=1 git add -A", "git -C . add -A"):
+        assert check(f"{command} && git add .", cwd=repo).action == "allow"
 
 
 def test_opt_out_does_not_open_a_shared_checkout(tmp_path, isolated_git_config):

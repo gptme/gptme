@@ -787,14 +787,15 @@ def detect(
     shared_checkout: Callable[[Path], bool] = is_shared_checkout,
     stash_stack_shared: Callable[[Path], bool] = shares_stash_stack,
     autostash: Callable[[Path, str], bool] = autostash_enabled,
-    calls: list[tuple[list[str], list[Path], int]] | None = None,
+    calls: list[tuple[list[str], list[Path], int, bool]] | None = None,
 ) -> tuple[str, str] | None:
     """Return ``(rule id, reason)`` if *command* (run in *cwd*) must be denied.
 
     The predicates are injectable for tests and other runtimes. Every git
-    command reached is added to *calls* with its targets (none if unknown) and
-    its ``&&`` chain: a command runs only if those before it in the same chain
-    succeeded. 0 is a command whose failure or absence doesn't stop the chain.
+    command reached is added to *calls* with its targets (none if unknown), its
+    ``&&`` chain and whether its subcommand directly follows ``git``. A command
+    runs only if those before it in the same chain succeeded. Chain 0 is a
+    command whose failure or absence doesn't stop the chain.
     """
     tokens = tokenize(command)
     if tokens is None:
@@ -909,7 +910,8 @@ def detect(
                     own_chain = 0
                 if calls is not None and sub is not None:
                     known = [] if UNKNOWN_DIR in targets else targets
-                    calls.append((["git", sub, *args], known, own_chain))
+                    direct = argv[1:2] == [sub]
+                    calls.append((["git", sub, *args], known, own_chain, direct))
                 # A failed cd can leave several possible repositories. A
                 # relative path may cover the whole tree in any one of them.
                 classifications = [
@@ -1021,7 +1023,7 @@ def broad_staging_exempt(
     def never(*_: object) -> bool:
         return False
 
-    calls: list[tuple[list[str], list[Path], int]] = []
+    calls: list[tuple[list[str], list[Path], int, bool]] = []
     if detect(
         command,
         cwd,
@@ -1036,7 +1038,7 @@ def broad_staging_exempt(
     inited: dict[int, set[Path]] = {}
     cloned = False
     matched_count = 0
-    for words, targets, chain in calls:
+    for words, targets, chain, direct in calls:
         sub = words[1] if len(words) > 1 else None
         if sub == "init":
             if chain:
@@ -1049,7 +1051,9 @@ def broad_staging_exempt(
             continue
         if not matches(shlex.join(words)):
             continue
-        matched_count += 1
+        # The text has no match for `git -C dir add -A`: counting it would hide
+        # one the walk missed.
+        matched_count += direct
         if not targets:
             return False
         for target in targets:
