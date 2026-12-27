@@ -132,6 +132,7 @@ def search_perplexity(query: str) -> str:
                 base_url="https://api.perplexity.ai",
             )
             model = "sonar-pro"
+            headers["X-Pplx-Integration"] = "gptme"
 
         response = client.chat.completions.create(
             model=model,
