@@ -5,6 +5,8 @@ Sets up a KeyboardInterrupt handler to handle Ctrl-C during the chat loop.
 import os
 import threading
 import time
+from collections.abc import Generator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import SupportsIndex
 
@@ -13,6 +15,14 @@ from . import console
 
 class CliTermination(SystemExit):
     """External CLI termination that must escape tool error capture."""
+
+
+class UserInterrupt(KeyboardInterrupt):
+    """The user's Ctrl+C or Stop, unlike one that code in a cell raises itself."""
+
+
+# Tracebacks print the class name, and the model reads "KeyboardInterrupt" there.
+UserInterrupt.__name__ = UserInterrupt.__qualname__ = "KeyboardInterrupt"
 
 
 # Use ContextVar for thread/session isolation
@@ -40,7 +50,7 @@ def handle_keyboard_interrupt(signum, frame):  # pragma: no cover
     testing = bool(os.getenv("PYTEST_CURRENT_TEST"))
 
     if _interruptible_var.get() or testing:
-        raise KeyboardInterrupt
+        raise UserInterrupt
 
     _last_interrupt_time_var.set(current_time)
     console.print()
@@ -57,6 +67,17 @@ def clear_interruptible():
     _interruptible_var.set(False)
 
 
+@contextmanager
+def interruptible() -> Generator[None, None, None]:
+    """Let Ctrl-C raise KeyboardInterrupt in this block, then restore the flag."""
+    before = _interruptible_var.get()
+    _interruptible_var.set(True)
+    try:
+        yield
+    finally:
+        _interruptible_var.set(before)
+
+
 # --- Interrupting a tool on another thread -----------------------------------
 #
 # Tools run on whatever thread runs the chat loop. In the TUI that is a worker
@@ -67,10 +88,16 @@ def clear_interruptible():
 # started unblocks a subprocess wait; interruptible_sleep() covers time.sleep.
 
 
+_raised_in: set[int] = set()  # threads that clear_pending() has something to do for
+
+
 def raise_in_thread(thread_id: int, exc: type[BaseException]) -> bool:
     """Raise ``exc`` in another thread at its next bytecode."""
     import ctypes
 
+    if exc is KeyboardInterrupt:
+        exc = UserInterrupt
+    _raised_in.add(thread_id)
     return (
         ctypes.pythonapi.PyThreadState_SetAsyncExc(
             ctypes.c_ulong(thread_id), ctypes.py_object(exc)
@@ -80,9 +107,16 @@ def raise_in_thread(thread_id: int, exc: type[BaseException]) -> bool:
 
 
 def clear_pending(thread_id: int) -> None:
-    """Drop an exception raised with raise_in_thread() that hasn't landed yet."""
+    """Drop an exception raised with raise_in_thread() that hasn't landed yet.
+
+    Does nothing when none was raised: on Python 3.11, clearing an empty slot
+    makes the thread spin forever under a profiler or tracer (``--profile``).
+    """
+    if thread_id not in _raised_in:
+        return
     import ctypes
 
+    _raised_in.discard(thread_id)
     ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(thread_id), None)
 
 
@@ -162,6 +196,112 @@ def kill_processes(pids: set[int]) -> None:
                 pass
         if sig == signal.SIGTERM and targets:
             time.sleep(0.2)
+
+
+class ToolInterrupt:
+    """Lets another thread stop the tool that this thread is running.
+
+    The worker calls start() before a tool and end() after it. interrupt()
+    does nothing outside that window, so it never lands in other code.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._thread_id: int | None = None
+        self._processes: set[int] = set()
+
+    def start(self) -> None:
+        self._processes = start_tracking()
+        with self._lock:
+            self._thread_id = threading.get_ident()
+
+    @property
+    def active(self) -> bool:
+        with self._lock:
+            return self._thread_id is not None
+
+    def end(self) -> None:
+        # Set once this call has closed the window, so a retry after an
+        # interrupt that landed below still stops the tracking.
+        closed = False
+        while True:
+            # The interrupt can still land here, or be pending.
+            try:
+                with self._lock:
+                    if self._thread_id is not None:
+                        closed = True
+                        self._thread_id = None
+                    elif not closed:
+                        return
+                    clear_pending(threading.get_ident())
+                break
+            except KeyboardInterrupt:
+                continue
+        stop_tracking(self._processes)
+
+    def interrupt(self, *, wait: bool = False) -> None:
+        with self._lock:
+            if self._thread_id is None:
+                return
+            raise_in_thread(self._thread_id, KeyboardInterrupt)
+            processes = set(self._processes)
+        if os.name == "nt":  # kill_processes needs POSIX process groups
+            return
+        # A stopping headless parent must finish escalation before it exits.
+        if wait:
+            kill_processes(processes)
+        else:
+            threading.Thread(
+                target=kill_processes, args=(processes,), daemon=True
+            ).start()
+
+
+# Chat loops on worker threads whose running tool another thread may stop
+# (thread-mode sub-agents). Outside stoppable_worker(), tool_window() does nothing.
+_workers: dict[threading.Thread, tuple[ToolInterrupt, threading.Event]] = {}
+
+
+@contextmanager
+def stoppable_worker() -> Generator[None, None, None]:
+    """Let stop_worker_tool() reach the tools this thread runs in this block."""
+    thread = threading.current_thread()
+    tool = ToolInterrupt()
+    _workers[thread] = (tool, threading.Event())
+    try:
+        yield
+    finally:
+        tool.end()
+        _workers.pop(thread, None)
+
+
+def enter_tool_window() -> ToolInterrupt | None:
+    """Open the window in which stop_worker_tool() reaches this thread.
+
+    Returns what to call end() on, or None on a thread that isn't stoppable
+    or whose window is already open: a tool run by another tool shares its
+    caller's window, and closing that would put the caller out of reach.
+    """
+    worker = _workers.get(threading.current_thread())
+    if worker is None or worker[0].active:
+        return None
+    worker[0].start()
+    return worker[0]
+
+
+def raise_if_worker_stopped() -> None:
+    """Raise if this thread was stopped before its next tool started."""
+    worker = _workers.get(threading.current_thread())
+    if worker is not None and worker[1].is_set():
+        raise KeyboardInterrupt
+
+
+def stop_worker_tool(thread: threading.Thread) -> None:
+    """Stop the tool that a stoppable worker runs, and any it would start next."""
+    worker = _workers.get(thread)
+    if worker is None or worker[1].is_set():
+        return
+    worker[1].set()
+    worker[0].interrupt(wait=True)
 
 
 _real_sleep = time.sleep

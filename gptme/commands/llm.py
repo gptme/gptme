@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 
     from ..config import ChatConfig
     from ..message import Message
+    from ..prompts import ContextMode
     from ..tools import ToolFormat
 
 
@@ -75,8 +76,14 @@ def _replacement_prompt(
     model: str,
     tool_format: "ToolFormat",
     previous_messages: "Iterable[Message]",
+    context_mode: "ContextMode | None" = None,
+    context_include: list[str] | None = None,
 ) -> list["Message"]:
-    """Generate a replacement startup prompt after runtime configuration changes."""
+    """Generate a replacement startup prompt after runtime configuration changes.
+
+    The prompt choices recorded with the conversation (``--system``,
+    ``--no-workspace``, ``--context-include``) carry over unless overridden.
+    """
     from ..config import (  # fmt: skip
         get_config,
         get_project_config,
@@ -86,20 +93,30 @@ def _replacement_prompt(
     from ..profiles import get_profile  # fmt: skip
     from ..prompts import get_prompt  # fmt: skip
     from ..tools import get_tools  # fmt: skip
+    from .resume_prompt import (  # fmt: skip
+        ResumePromptArgs,
+        saved_prompt_args,
+        stamp_prompt_args,
+    )
 
+    previous_messages = list(previous_messages)
+    saved = saved_prompt_args(previous_messages)
+    if context_mode is None:
+        context_mode, context_include = saved.context_mode, saved.context_include
+    system_prompt = chat_config.system_prompt or saved.system_prompt
     # A full reload would clear loaded tools and discard the active chat config.
     set_config(replace(get_config(), user=load_user_config()))
     project_config = get_project_config(chat_config.workspace)
     prompt = (project_config.system if project_config else None) or "full"
-    if chat_config.system_prompt:
-        prompt = chat_config.system_prompt
+    if system_prompt:
+        prompt = system_prompt
     # Carry the conversation's persisted agent profile into the replacement:
     # otherwise a runtime /model or /tools switch silently drops the profile
     # that the superseded startup prompt used to carry.
     profile = (
         get_profile(chat_config.agent_profile) if chat_config.agent_profile else None
     )
-    return get_prompt(
+    messages = get_prompt(
         get_tools(),
         prompt=prompt,
         interactive=chat_config.interactive,
@@ -108,8 +125,13 @@ def _replacement_prompt(
         workspace=chat_config.workspace,
         agent_path=chat_config.agent,
         profile=profile,
+        context_mode=context_mode,
+        context_include=context_include,
         prompt_generation=uuid4().hex,
         previous_messages=previous_messages,
+    )
+    return stamp_prompt_args(
+        messages, ResumePromptArgs(system_prompt, context_mode, context_include)
     )
 
 
@@ -230,7 +252,13 @@ def cmd_tools(ctx: CommandContext):
     """
     from ..config import ChatConfig  # fmt: skip
     from ..llm.models import get_default_model  # fmt: skip
-    from ..tools import get_available_tools, get_tool, get_tools, load_tool  # fmt: skip
+    from ..tools import (  # fmt: skip
+        get_available_tools,
+        get_tool,
+        get_tools,
+        load_tool,
+        unavailable_tools,  # fmt: skip
+    )
     from ..tools.base import get_tool_format  # fmt: skip
     from ..util.tool_format import (  # fmt: skip
         escape_for_display,
@@ -267,7 +295,9 @@ def cmd_tools(ctx: CommandContext):
         # full generation so the provider sees one authoritative tool set.
         tool_format = get_tool_format()
         chat_config = ChatConfig.from_logdir(ctx.manager.logdir)
-        chat_config.tools = [tool.name for tool in get_tools()]
+        # Keep saved tools that cannot run here, so they return where they can.
+        kept = unavailable_tools(chat_config._saved_tools)
+        chat_config.tools = list(dict.fromkeys([t.name for t in get_tools()] + [*kept]))
         chat_config.save()
         model = get_default_model()
         if model is None:

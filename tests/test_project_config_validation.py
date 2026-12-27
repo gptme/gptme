@@ -82,7 +82,6 @@ def test_agent_name_none_rejected():
         ({"min_relevance": math.inf}, r"rag.min_relevance must be a finite number"),
         ({"min_relevance": -math.inf}, r"rag.min_relevance must be a finite number"),
         ({"min_relevance": 10**400}, r"rag.min_relevance must be a finite number"),
-        ({"max_tokens": 0}, r"rag.max_tokens must be a positive integer"),
         ({"max_tokens": -10}, r"rag.max_tokens must be a positive integer"),
     ],
 )
@@ -91,6 +90,15 @@ def test_rag_config_rejects_invalid_numeric(kwargs: dict, match: str):
         ProjectConfig.from_dict({"rag": kwargs})
     with pytest.raises(ValueError, match=match):
         RagConfig(**kwargs)
+
+
+def test_rag_max_tokens_zero_still_means_no_limit(tmp_path: Path):
+    """0.40.0 accepted 0, so a project that has it must still open."""
+    _get_project_config_cached.cache_clear()
+    (tmp_path / "gptme.toml").write_text("[rag]\nmax_tokens = 0\n")
+    config = get_project_config(tmp_path, quiet=True)
+    assert config is not None
+    assert config.rag.max_tokens == 0
 
 
 @pytest.mark.parametrize("toml_val", ["nan", "inf", "-inf"])

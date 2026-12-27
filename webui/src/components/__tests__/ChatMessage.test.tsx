@@ -13,6 +13,9 @@ import { observable } from '@legendapp/state';
 import { SettingsProvider } from '@/contexts/SettingsContext';
 import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { NO_PROVIDER_ERROR_DESCRIPTION } from '@/utils/api';
+import { serverRegistry$ } from '@/stores/servers';
+import { setupWizard$ } from '@/stores/setupWizard';
 
 jest.mock('../ChatInput', () => ({
   ChatInput: ({ value, onChange, onEditSave, onEditCancel }: any) => (
@@ -150,6 +153,26 @@ describe('ChatMessage', () => {
       log$.splice(0, 1);
     });
     expect(view.container).not.toHaveTextContent('queued');
+  });
+
+  it('survives a row that turns empty and is written again (gptme/gptme#5743)', () => {
+    // Taking back a refused message moves the next reply into its row: the row
+    // reads "Thinking..." for a moment, then gets the reply's text.
+    const message$ = observable<StreamingMessage>({
+      role: 'assistant',
+      content: 'An earlier reply',
+      isComplete: false,
+    });
+    const view = renderWithProviders(
+      <ChatMessage message$={message$} conversationId={testConversationId} />
+    );
+    act(() => message$.content.set(''));
+    expect(screen.getByText('Thinking...')).toBeVisible();
+    expect(view.container).not.toHaveTextContent('An earlier');
+    act(() => message$.content.set('Another reply'));
+    expect(screen.getByText(/Another/)).toBeVisible();
+    expect(view.container).not.toHaveTextContent('Thinking...');
+    expect(view.container).not.toHaveTextContent('An earlier');
   });
 
   it('survives losing the tail of a merged run of user messages (gptme#5743)', () => {
@@ -550,6 +573,28 @@ describe('ChatMessage', () => {
 
     renderWithProviders(<ChatMessage message$={message$} conversationId={testConversationId} />);
     expect(screen.getByText('Hello!')).toBeInTheDocument();
+  });
+
+  it('shows a user message as typed, also after an edit, and the answer as Markdown', () => {
+    const typed = 'print(42*2, x*3)\n# __init__';
+    const user$ = observable<Message>({ role: 'user', content: typed });
+    const user = renderWithProviders(
+      <ChatMessage message$={user$} conversationId={testConversationId} />
+    );
+    const shown = () => user.container.querySelector('.prose');
+    expect(shown()?.textContent).toBe(typed);
+    expect(shown()?.querySelector('em, i, strong, b, h1')).toBeNull();
+    act(() => user$.content.set('now *this*'));
+    expect(shown()?.textContent).toBe('now *this*');
+    user.unmount();
+
+    const answer = renderWithProviders(
+      <ChatMessage
+        message$={observable<Message>({ role: 'assistant', content: 'now *this*' })}
+        conversationId={testConversationId}
+      />
+    );
+    expect(answer.container.querySelector('.prose')?.textContent).toBe('now this');
   });
 
   it('keeps the reported intraword underscore literal in completed and reloaded messages', () => {
@@ -1020,6 +1065,128 @@ describe('isSystemSuccessContent', () => {
       }
     );
 
+    it.each([
+      ['unknown', false],
+      ['rejected', true],
+    ] as const)(
+      'offers Retry for a %s save only when it cannot duplicate',
+      (persistence, retry) => {
+        render(
+          <SettingsProvider>
+            <ChatMessage
+              message$={observable<Message>({
+                ...prompt,
+                _status: 'failed',
+                _error: 'Failed to fetch',
+                _retry: { persistence, options: {} },
+              })}
+              conversationId="test-conversation"
+              onRetry={jest.fn()}
+            />
+          </SettingsProvider>
+        );
+
+        expect(Boolean(screen.queryByRole('button', { name: 'Retry' }))).toBe(retry);
+        expect(Boolean(screen.queryByText(/Not confirmed saved/))).toBe(!retry);
+      }
+    );
+
+    it('keeps the credit link on an unconfirmed save', () => {
+      const error = 'Insufficient credits. Please add more credits to your account.';
+      render(
+        <EmbeddedContextProvider
+          getCreditPurchaseUrl={(text: string) => (text === error ? '/account/credits' : undefined)}
+        >
+          <SettingsProvider>
+            <ChatMessage
+              message$={observable<Message>({
+                ...prompt,
+                _status: 'failed',
+                _error: error,
+                _retry: { persistence: 'unknown', options: {} },
+              })}
+              conversationId="test-conversation"
+              onRetry={jest.fn()}
+            />
+          </SettingsProvider>
+        </EmbeddedContextProvider>
+      );
+
+      expect(screen.getByRole('link')).toHaveAttribute('href', '/account/credits');
+      expect(screen.getByText(/your account\. Not confirmed saved/)).toBeInTheDocument();
+    });
+
+    it('leads a no-provider refusal to the provider step of the setup wizard', () => {
+      setupWizard$.open.set(false);
+      render(
+        <SettingsProvider>
+          <ChatMessage
+            message$={observable<Message>({
+              ...prompt,
+              _status: 'failed',
+              _error: NO_PROVIDER_ERROR_DESCRIPTION,
+            })}
+            conversationId="test-conversation"
+            onRetry={jest.fn()}
+          />
+        </SettingsProvider>
+      );
+
+      expect(screen.getByText(NO_PROVIDER_ERROR_DESCRIPTION)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Set up provider' }));
+      expect(setupWizard$.open.get()).toBe(true);
+      expect(setupWizard$.step.get()).toBe('provider');
+    });
+
+    it('shows a saved no-provider refusal the same way after a reload', () => {
+      expect(
+        persistedPromptError(prompt, {
+          ...refusal,
+          content: 'Error: No model specified and no default model set',
+        })
+      ).toBe(NO_PROVIDER_ERROR_DESCRIPTION);
+    });
+
+    it.each([
+      ['the active server', (): string => serverRegistry$.activeServerId.get(), true],
+      ['another server', (): string => 'secondary', false],
+    ] as const)('offers provider setup for a conversation on %s', (_name, serverId, shown) => {
+      render(
+        <SettingsProvider>
+          <ChatMessage
+            message$={observable<Message>({
+              ...prompt,
+              _status: 'failed',
+              _error: NO_PROVIDER_ERROR_DESCRIPTION,
+            })}
+            conversationId="test-conversation"
+            serverId={serverId()}
+            onRetry={jest.fn()}
+          />
+        </SettingsProvider>
+      );
+      // The wizard would set up the active server, not the one that refused.
+      expect(Boolean(screen.queryByRole('button', { name: 'Set up provider' }))).toBe(shown);
+    });
+
+    it('offers no provider setup for other refusals', () => {
+      render(
+        <SettingsProvider>
+          <ChatMessage
+            message$={observable<Message>({
+              ...prompt,
+              _status: 'failed',
+              _error: 'Payment required — the model account has no credits left.',
+            })}
+            conversationId="test-conversation"
+            onRetry={jest.fn()}
+          />
+        </SettingsProvider>
+      );
+
+      expect(screen.queryByRole('button', { name: 'Set up provider' })).not.toBeInTheDocument();
+    });
+
     it('hides the saved error once an answer follows it', () => {
       const answer: Message = { role: 'assistant', content: 'hi', timestamp: '2026-11-29T07:48Z' };
       render(
@@ -1208,6 +1375,26 @@ describe('isSystemSuccessContent', () => {
       expect(view.container).toHaveTextContent(/previous_errors/);
       // Direct tool commands can follow a user row, not just an assistant.
       expect(persistedPromptError({ role: 'user', content: '/shell' }, toolError)).toBeUndefined();
+    });
+
+    it('renders a visible saved no-provider error row in words, with the setup button', () => {
+      setupWizard$.open.set(false);
+      render(
+        <SettingsProvider>
+          <ChatMessage
+            message$={observable<Message>({
+              role: 'system',
+              content: 'Error: No model specified and no default model set',
+            })}
+            conversationId="test-conversation"
+          />
+        </SettingsProvider>
+      );
+
+      expect(screen.getByText(NO_PROVIDER_ERROR_DESCRIPTION)).toBeInTheDocument();
+      expect(screen.queryByText(/No model specified/)).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Set up provider' }));
+      expect(setupWizard$.step.get()).toBe('provider');
     });
 
     it('renders the persisted credit-limit dump with collapsed technical details', () => {

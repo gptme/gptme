@@ -15,13 +15,16 @@ from gptme.mcp.client import MCPClient
 def make_client(server: MCPServerConfig) -> Any:
     """Exercise connect without opening a transport or private event loop."""
     client: Any = MCPClient.__new__(MCPClient)
-    client.config = SimpleNamespace(mcp=SimpleNamespace(enabled=True, servers=[server]))
+    client.config = SimpleNamespace(
+        mcp=SimpleNamespace(enabled=True, servers=[server]), chat=None, project=None
+    )
     client._setup_stdio_connection = Mock()
     client._setup_http_connection = Mock()
     client._run_async = Mock(return_value=(SimpleNamespace(tools=[]), object()))
     # Mirrors MCPClient.__init__: the helper skips it on purpose.
     client._oauth_provider = None
     client._errlog = None
+    client.loop = Mock()
     return client
 
 
@@ -80,7 +83,8 @@ def test_reconnect_drops_removed_ambient_keys() -> None:
 def test_empty_server_env_inherits_without_mutation(
     configured: Any,
 ) -> None:
-    server = MCPServerConfig(name="fixture", command="unused", env=configured)
+    server = MCPServerConfig(name="fixture", command="unused")
+    server.env = configured  # assigned after the constructor's type check
     client = make_client(server)
     with patch.dict(os.environ, {"INHERITED_ONLY": "kept"}, clear=True):
         client.connect("fixture")

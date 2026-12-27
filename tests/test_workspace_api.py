@@ -78,15 +78,15 @@ def app():
 
 @pytest.fixture
 def mock_logmanager(tmp_path: Path):
-    """Mock LogManager.load to return a manager with a tmp logdir."""
+    """Mock _find_conversation to return a manager with a tmp logdir."""
     logdir = tmp_path / "conv-id"
     logdir.mkdir()
 
     manager = MagicMock()
     manager.logdir = logdir
 
-    with patch("gptme.server.workspace_api.LogManager") as mock_cls:
-        mock_cls.load.return_value = manager
+    with patch("gptme.server.workspace_api._find_conversation") as mock_find:
+        mock_find.return_value = manager
         yield manager, logdir
 
 
@@ -229,8 +229,8 @@ class TestUploadEndpoint:
         assert "No valid files" in resp.get_json()["error"]
 
     def test_upload_returns_404_for_missing_conversation(self, app, mock_auth) -> None:
-        with patch("gptme.server.workspace_api.LogManager") as mock_cls:
-            mock_cls.load.side_effect = FileNotFoundError("missing conversation")
+        with patch("gptme.server.workspace_api._find_conversation") as mock_find:
+            mock_find.side_effect = FileNotFoundError("missing conversation")
 
             with app.test_client() as client:
                 data = {"file": (io.BytesIO(b"hello world"), "test.txt")}
@@ -336,15 +336,15 @@ class TestUploadEndpoint:
 
 @pytest.fixture
 def mock_workspace(tmp_path: Path):
-    """Mock LogManager.load to return a manager with a workspace directory."""
+    """Mock _find_conversation to return a manager with a workspace directory."""
     workspace = tmp_path / "workspace"
     workspace.mkdir()
 
     manager = MagicMock()
     manager.workspace = workspace
 
-    with patch("gptme.server.workspace_api.LogManager") as mock_cls:
-        mock_cls.load.return_value = manager
+    with patch("gptme.server.workspace_api._find_conversation") as mock_find:
+        mock_find.return_value = manager
         yield manager, workspace
 
 
@@ -413,7 +413,7 @@ class TestDownloadEndpoint:
 
 @pytest.fixture
 def mock_logmanager_full(tmp_path: Path):
-    """Mock LogManager with both logdir and workspace (for serve endpoint tests)."""
+    """Mock _find_conversation with both logdir and workspace (for serve endpoint tests)."""
     logdir = tmp_path / "conv-id"
     logdir.mkdir()
     workspace = logdir / "workspace"
@@ -423,8 +423,8 @@ def mock_logmanager_full(tmp_path: Path):
     manager.logdir = logdir
     manager.workspace = workspace
 
-    with patch("gptme.server.workspace_api.LogManager") as mock_cls:
-        mock_cls.load.return_value = manager
+    with patch("gptme.server.workspace_api._find_conversation") as mock_find:
+        mock_find.return_value = manager
         yield manager, logdir, workspace
 
 
@@ -645,3 +645,121 @@ class TestAttachmentResourceEndpoint:
             cookie = client.get(url)
             assert cookie.status_code == 200
             assert cookie.data == b"mesh"
+
+
+class TestFindConversation:
+    """_find_conversation must agree with LogManager.load on the paths it returns."""
+
+    @pytest.fixture
+    def logs_home(self, tmp_path: Path, monkeypatch) -> Path:
+        logs = tmp_path / "logs"
+        monkeypatch.setenv("GPTME_LOGS_HOME", str(logs))
+        return logs
+
+    def _make_conversation(self, logs: Path, name: str) -> Path:
+        from gptme.logmanager import LogManager
+        from gptme.message import Message
+
+        logdir = logs / name
+        manager = LogManager.load(logdir, create=True, lock=False)
+        manager.append(Message("user", "hello"))
+        return logdir
+
+    def test_paths_match_logmanager_load(self, logs_home: Path, tmp_path: Path):
+        from gptme.logmanager import LogManager
+        from gptme.server.workspace_api import _find_conversation
+
+        logdir = self._make_conversation(logs_home, "with-ws")
+        real_ws = tmp_path / "real-ws"
+        real_ws.mkdir()
+        (logdir / "workspace").symlink_to(real_ws)
+
+        found = _find_conversation("with-ws")
+        loaded = LogManager.load("with-ws", lock=False)
+        assert found.logdir == loaded.logdir
+        assert found.workspace == loaded.workspace == real_ws.resolve()
+
+    def test_workspace_falls_back_to_chat_config(self, logs_home: Path, tmp_path: Path):
+        from gptme.config import ChatConfig
+        from gptme.logmanager import LogManager
+        from gptme.server.workspace_api import _find_conversation
+
+        logdir = self._make_conversation(logs_home, "no-symlink")
+        configured = tmp_path / "configured-ws"
+        configured.mkdir()
+        ChatConfig(_logdir=logdir, workspace=configured).save()
+
+        found = _find_conversation("no-symlink")
+        loaded = LogManager.load("no-symlink", lock=False)
+        assert found.workspace == loaded.workspace == configured
+
+    def test_missing_conversation_raises_like_load(self, logs_home: Path):
+        from gptme.logmanager import LogManager
+        from gptme.server.workspace_api import _find_conversation
+
+        (logs_home / "empty-dir").mkdir(parents=True)
+        for name in ("absent", "empty-dir"):
+            with pytest.raises(FileNotFoundError):
+                LogManager.load(name, lock=False)
+            with pytest.raises(FileNotFoundError):
+                _find_conversation(name)
+
+
+class TestServeConversationFileLogdirScope:
+    """Only attachments/workspace/files are served from the logdir."""
+
+    URL = "/api/v2/conversations/conv-id/files/"
+
+    def _ws(self, mock_logmanager, tmp_path: Path) -> Path:
+        manager, _ = mock_logmanager
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        manager.workspace = ws
+        return ws
+
+    def test_logdir_config_toml_is_not_served(
+        self, app, mock_logmanager, mock_auth, tmp_path
+    ) -> None:
+        _, logdir = mock_logmanager
+        self._ws(mock_logmanager, tmp_path)
+        (logdir / "config.toml").write_text("SEARCH_API_KEY = 'sk-real-secret'\n")
+        (logdir / "conversation.jsonl").write_text("{}\n")
+        with app.test_client() as client:
+            for name in ("config.toml", "conversation.jsonl"):
+                resp = client.get(self.URL + name)
+                assert resp.status_code == 404
+                assert b"sk-real-secret" not in resp.data
+
+    def test_logdir_config_toml_is_not_served_when_the_logdir_is_the_workspace(
+        self, app, mock_logmanager, mock_auth
+    ) -> None:
+        manager, logdir = mock_logmanager
+        manager.workspace = logdir
+        (logdir / "config.toml").write_text("SEARCH_API_KEY = 'sk-real-secret'\n")
+        with app.test_client() as client:
+            resp = client.get(self.URL + "config.toml")
+        assert resp.status_code == 404
+
+    def test_workspace_file_with_the_same_name_is_still_served(
+        self, app, mock_logmanager, mock_auth, tmp_path
+    ) -> None:
+        _, logdir = mock_logmanager
+        ws = self._ws(mock_logmanager, tmp_path)
+        (logdir / "config.toml").write_text("secret = 'x'\n")
+        (ws / "config.toml").write_text("name = 'project'\n")
+        with app.test_client() as client:
+            resp = client.get(self.URL + "config.toml")
+        assert resp.status_code == 200
+        assert resp.data == b"name = 'project'\n"
+
+    def test_attachment_is_still_served(
+        self, app, mock_logmanager, mock_auth, tmp_path
+    ) -> None:
+        _, logdir = mock_logmanager
+        self._ws(mock_logmanager, tmp_path)
+        (logdir / "attachments").mkdir()
+        (logdir / "attachments" / "a.txt").write_text("hello")
+        with app.test_client() as client:
+            resp = client.get(self.URL + "attachments/a.txt")
+        assert resp.status_code == 200
+        assert resp.data == b"hello"

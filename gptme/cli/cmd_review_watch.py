@@ -893,6 +893,8 @@ def review_watch(
             details: list[str] = []
             if artifact.session_exit_reason and artifact.session_exit_reason != "done":
                 details.append(f"session {artifact.session_exit_reason}")
+            if artifact.session_error:
+                details.append(artifact.session_error)
             if artifact.validation_errors > 0:
                 details.append(
                     f"{artifact.validation_errors} finding(s) skipped due to validation errors"

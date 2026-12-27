@@ -26,6 +26,7 @@ import subprocess
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
+from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -62,9 +63,11 @@ AGENT_BINARIES: dict[str, str] = {
 }
 
 # Fallback patterns for interpreter-wrapped invocations (e.g. ``python3 /path/to/gptme``).
-# Matched against the first 3 cmdline args only to avoid false positives.
+# Matched against the program and the interpreter's script only (``_program_args``).
 AGENT_CMDLINE_PATTERNS: list[tuple[str, str]] = [
-    (r"/bin/gptme\b", "gptme"),
+    # Only the entry points that run an agent. ``gptme\b`` would also match every
+    # ``gptme-*`` helper, e.g. the gptme-codegraph-mcp server gptme itself starts.
+    (r"/bin/gptme-(tui|server|acp|eval(-swebench|-tbench)?)(\.exe)?(\s|$)", "gptme"),
     (r"/bin/claude\b", "claude-code"),
     (r"/bin/codex\b", "codex"),
     (r"/bin/aider\b", "aider"),
@@ -538,7 +541,7 @@ def _get_process_cmdline(pid: int) -> list[str]:
                 text=True,
                 timeout=10,
             ).strip()
-            return shlex.split(out) if out else []
+            return _split_ps_args(out) if out else []
         except (
             subprocess.CalledProcessError,
             subprocess.TimeoutExpired,
@@ -577,6 +580,29 @@ def _get_all_pids() -> list[int]:
     if system == "Windows":
         return _get_windows_pids()
     return []
+
+
+def _split_ps_args(line: str) -> list[str]:
+    """Split the arguments ``ps`` prints without quotes.
+
+    Claude's desktop app on macOS runs from ``~/Library/Application Support/...``:
+    a program path with spaces is put together again if that file exists.
+    """
+    args = shlex.split(line)
+    if args and args[0].startswith("/") and not os.path.isfile(args[0]):
+        for end in range(2, min(len(args), 6) + 1):
+            if os.path.isfile(program := " ".join(args[:end])):
+                args = [program, *args[end:]]
+                break
+    programs = _program_args(args)
+    if len(programs) == 2 and programs[1].startswith("/"):
+        start = args.index(programs[1], 1)
+        if not os.path.isfile(args[start]):
+            for end in range(start + 2, min(len(args), start + 6) + 1):
+                if os.path.isfile(script := " ".join(args[start:end])):
+                    args = [*args[:start], script, *args[end:]]
+                    break
+    return args
 
 
 def _get_all_cmdlines() -> dict[int, list[str]] | None:
@@ -622,7 +648,7 @@ def _get_all_cmdlines() -> dict[int, list[str]] | None:
             if not sep or not pid_str.isdigit():
                 continue
             try:
-                args = shlex.split(args_str)
+                args = _split_ps_args(args_str)
             except ValueError:
                 args = [args_str]
             if args:
@@ -642,7 +668,9 @@ def _get_process_timing(pid: int) -> tuple[int | None, float | None, str | None]
     system = platform.system()
     if system == "Linux":
         try:
-            stat_raw = Path(f"/proc/{pid}/stat").read_text()
+            stat_raw = Path(f"/proc/{pid}/stat").read_text(
+                encoding="utf-8", errors="replace"
+            )
             # Parse /proc/pid/stat — comm (field 2) can contain spaces/parens
             right = stat_raw[stat_raw.rfind(")") + 2 :]
             fields = right.split()
@@ -654,7 +682,7 @@ def _get_process_timing(pid: int) -> tuple[int | None, float | None, str | None]
             clk_tck = os.sysconf("SC_CLK_TCK")
 
             boot_time = None
-            for line in Path("/proc/stat").read_text().splitlines():
+            for line in Path("/proc/stat").read_text(encoding="utf-8").splitlines():
                 if line.startswith("btime "):
                     boot_time = int(line.split()[1])
                     break
@@ -710,7 +738,9 @@ def _get_process_memory_mb(pid: int) -> float | None:
     system = platform.system()
     if system == "Linux":
         try:
-            for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+            for line in (
+                Path(f"/proc/{pid}/status").read_text(encoding="utf-8").splitlines()
+            ):
                 if line.startswith("VmRSS:"):
                     parts = line.split()
                     # Format: "VmRSS:\t  12345 kB"
@@ -813,6 +843,69 @@ def cwd_in_workspace(cwd: str, workspace: str) -> bool:
     return cwd_norm.startswith(ws_norm) or cwd_norm.rstrip("/") == ws_norm.rstrip("/")
 
 
+# Programs whose first argument is the script they run. Case-insensitive because
+# macOS runs framework builds as ``.../MacOS/Python``.
+_INTERPRETER_RE = re.compile(
+    r"((python|pypy)[\d.]*w?|node|nodejs|bun|deno|go|bash|dash|sh|zsh)(\.exe)?",
+    re.IGNORECASE,
+)
+# Interpreter flags that take the next argument as their value.
+_INTERPRETER_VALUE_FLAGS = {
+    "-X",
+    "-W",
+    "-r",
+    "--require",
+    "--import",
+    "--loader",
+    "--check-hash-based-pycs",
+}
+# The same for a shell: ``bash -o pipefail script``, ``--rcfile FILE script``.
+# A shell's -r is a switch (restricted), unlike node's -r.
+_SHELL_VALUE_FLAGS = {"-o", "+o", "-O", "+O", "--rcfile", "--init-file"}
+# Python takes the value of -m and -c attached too, after other switches: ``-Imgptme``.
+_ATTACHED_MODULE_RE = re.compile(r"-[bBdEiIOPqsSuvx]*m([\w.]+)")
+_ATTACHED_CODE_RE = re.compile(r"-[bBdEiIOPqsSuvx]*c.+", re.DOTALL)
+
+
+def _program_args(cmdline: list[str]) -> list[str]:
+    """The arguments that say which program runs: argv[0], and an interpreter's script.
+
+    Every other argument is data. ``tail -f ~/gptme`` or an editor opened on a
+    checkout named ``gptme`` is not an agent.
+    """
+    if cmdline and os.path.basename(cmdline[0]) == "env":  # env -S A=1 python3 script
+        start = (
+            i for i, a in enumerate(cmdline) if i and a[0:1] != "-" and "=" not in a
+        )
+        cmdline = cmdline[next(start, 0) :]
+    if not cmdline or not _INTERPRETER_RE.fullmatch(os.path.basename(cmdline[0])):
+        return cmdline[:1]
+
+    # A shell's -e and -m are switches (``#!/bin/bash -e``), only its -c is code.
+    shell = re.search(r"sh(\.exe)?$", cmdline[0], re.IGNORECASE)
+    rest = iter(cmdline[1:])
+    for arg in rest:
+        if arg.startswith(("-W", "-X")) and len(arg) > 2:
+            continue  # Python warning / implementation option with an attached value
+        if not shell and re.fullmatch(r"-\w*m", arg):
+            return [cmdline[0], *islice(rest, 1)]  # python -m gptme
+        if not shell and (module := _ATTACHED_MODULE_RE.fullmatch(arg)):
+            return [cmdline[0], module[1]]  # python -mgptme
+        if not shell and _ATTACHED_CODE_RE.fullmatch(arg):
+            break
+        if re.fullmatch(
+            r"-\w*[cs]\w*" if shell else r"-|-\w*[cep]|--eval|--print", arg
+        ):
+            break  # inline code or a program on stdin, no script
+        if arg in (_SHELL_VALUE_FLAGS if shell else _INTERPRETER_VALUE_FLAGS) or (
+            shell and re.fullmatch(r"-\w*[oO]", arg)  # -euo pipefail
+        ):
+            next(rest, None)
+        elif not arg.startswith("-"):
+            return [cmdline[0], arg]
+    return cmdline[:1]
+
+
 def detect_runtime(cmdline: list[str]) -> str | None:
     """Identify which agent runtime a cmdline belongs to."""
     full = " ".join(cmdline)
@@ -827,19 +920,16 @@ def detect_runtime(cmdline: list[str]) -> str | None:
         if cmdline[1] == "-c":
             return None
 
-    # Check binary basenames — first arg or path-like args
-    for i, arg in enumerate(cmdline):
-        if i > 0 and "/" not in arg:
-            continue
+    program_args = _program_args(cmdline)
+    for arg in program_args:
         basename = re.sub(r"\.exe$", "", os.path.basename(arg))
         if basename in AGENT_BINARIES:
             return AGENT_BINARIES[basename]
 
-    # Fallback: pattern match on first 3 args
-    prefix = " ".join(cmdline[:3])
-    for pattern, runtime in AGENT_CMDLINE_PATTERNS:
-        if re.search(pattern, prefix):
-            return runtime
+    for arg in program_args:
+        for pattern, runtime in AGENT_CMDLINE_PATTERNS:
+            if re.search(pattern, arg):
+                return runtime
 
     return None
 
@@ -1110,6 +1200,19 @@ def _parse_claude_code(pid: int, cmdline: list[str], cwd: str) -> AgentInfo:
 
 def _parse_gptme(pid: int, cmdline: list[str], cwd: str) -> AgentInfo:
     """Extract metadata from a gptme process."""
+    # ``python -m gptme``: that -m is Python's, not the model's.
+    # Search only through the interpreter prefix, never through prompt text.
+    programs = _program_args(cmdline)
+    # An attached module (``-mgptme``) is no argument of its own, nor a model.
+    prefix_end = (
+        cmdline.index(programs[-1]) if programs and programs[-1] in cmdline else 0
+    )
+    for i, (flag, module) in enumerate(
+        zip(cmdline[:prefix_end], cmdline[1 : prefix_end + 1], strict=False)
+    ):
+        if module == "gptme" and re.fullmatch(r"-\w*m", flag):
+            cmdline = cmdline[i + 1 :]
+            break
     model = _extract_flag(cmdline, "--model", "-m")
     is_non_interactive = _has_flag(cmdline, "--non-interactive", "-n")
     mode = "autonomous" if is_non_interactive else "interactive"
@@ -1142,9 +1245,9 @@ def _parse_gptme(pid: int, cmdline: list[str], cwd: str) -> AgentInfo:
                 file_path = os.path.join(cwd, arg) if not os.path.isabs(arg) else arg
                 if os.path.isfile(file_path):
                     try:
-                        with open(file_path) as f:
+                        with open(file_path, encoding="utf-8") as f:
                             prompt_summary = f.readline().strip()[:120]
-                    except OSError:
+                    except (OSError, UnicodeDecodeError):
                         pass
                 break
 

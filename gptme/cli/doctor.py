@@ -245,7 +245,7 @@ def _oauth_token_expiry(provider: str) -> tuple[float | None, bool]:
         if not path.exists():
             continue
         try:
-            data = json.loads(path.read_text())
+            data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         entries = [data]
@@ -630,22 +630,42 @@ def _validate_oauth_for_repair(results: list[CheckResult]) -> None:
 
 
 def _model_override_blocking_repair() -> str | None:
-    """Return a model source that writing main user config cannot replace."""
+    """Return a model source that saving a user default cannot replace."""
     resolution = resolve_model_source(_doctor_config())
     if resolution is None:
         return None
     _model, source = resolution
-    if source == "models.default":
-        origin = get_model_source_origin(source)
-        return (
-            origin
-            if origin not in (None, "config.toml", "config.runtime.toml")
-            else None
-        )
-    if source == "MODEL":
-        # User [env].MODEL is below a newly written [models].default.
+    if source in ("models.default", "MODEL"):
+        # save_default_model() replaces [models].default in the file that sets it,
+        # and user [env].MODEL is below that.
         return None
     return _model_source_label(source)
+
+
+def _gh_has_login(gh_path: str) -> bool:
+    """Whether gh has a stored login or token.
+
+    ``gh auth token`` only exists since gh 2.17 and asks for github.com, so a
+    nonzero exit is checked again with ``gh auth status`` (an older gh, or a
+    login for a GitHub Enterprise host only). That one also fails when it can't
+    reach GitHub, so its words decide and not its exit code.
+    """
+    for args in (["auth", "token"], ["auth", "status"]):
+        try:
+            result = subprocess.run(
+                [gh_path, *args],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+                timeout=5,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return True  # can't tell; don't report a missing login
+        if result.returncode == 0:
+            return True
+    return "not logged in" not in (result.stdout or "")
 
 
 def _check_tools(verbose: bool = False) -> list[CheckResult]:
@@ -697,7 +717,7 @@ def _check_tools(verbose: bool = False) -> list[CheckResult]:
         (
             "vips",
             "libvips - fast image processing, PDF rasterization fallback for browser tool",
-            "Install with: sudo apt install libvips-tools  or  brew install vips",
+            "Install from https://www.libvips.org/install.html (Debian/Ubuntu: libvips-tools, macOS: brew install vips)",
         ),
         ("rg", "ripgrep - fast file searching", None),
         ("ast-grep", "AST-based code search", None),
@@ -733,7 +753,17 @@ def _check_tools(verbose: bool = False) -> list[CheckResult]:
     # Check optional tools
     for tool, desc, fix_hint in optional_tools:
         path = shutil.which(tool)
-        if path:
+        if path and tool == "gh" and not _gh_has_login(path):
+            results.append(
+                CheckResult(
+                    name="Tool: gh",
+                    status=CheckStatus.WARNING,
+                    message="Installed but not logged in - GitHub integration fails",
+                    fix_hint="Run: gh auth login",
+                    details=path if verbose else None,
+                )
+            )
+        elif path:
             results.append(
                 CheckResult(
                     name=f"Tool: {tool}",
@@ -1544,7 +1574,7 @@ def _expected_playwright_browsers() -> list[str]:
     if not browsers_json.exists():
         return []
     try:
-        data = json.loads(browsers_json.read_text())
+        data = json.loads(browsers_json.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
 
@@ -2789,7 +2819,7 @@ def doctor(verbose: bool = False, output_json: bool = False, fix: bool = False) 
     subscription = _subscription_default_candidate(results)
     try:
         if subscription:
-            from ..config import set_config_value
+            from ..config import save_default_model
             from ..llm.models import get_recommended_model
 
             model = f"{subscription}/{get_recommended_model(subscription)}"
@@ -2798,7 +2828,7 @@ def doctor(verbose: bool = False, output_json: bool = False, fix: bool = False) 
                 default=True,
             ):
                 return exit_code
-            set_config_value("models.default", model)
+            save_default_model(model)
         else:
             if not click.confirm(
                 "No working provider is configured. Run provider setup now?",
@@ -2808,13 +2838,13 @@ def doctor(verbose: bool = False, output_json: bool = False, fix: bool = False) 
             from .setup import ask_for_api_key
 
             provider, _ = ask_for_api_key(require_default_model=True)
-            from ..config import set_config_value
+            from ..config import save_default_model
             from ..llm.models import get_model
 
             selected_model = get_model(provider).model
             if not selected_model.startswith(f"{provider}/"):
                 selected_model = f"{provider}/{selected_model}"
-            set_config_value("models.default", selected_model)
+            save_default_model(selected_model)
     except (KeyboardInterrupt, click.Abort):
         click.echo("\nProvider repair cancelled.")
         return exit_code

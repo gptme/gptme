@@ -309,7 +309,7 @@ def test_prose_mention_not_counted():
 
 def _write_conv_jsonl(path: Path, messages: list[Message]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w") as f:
+    with open(path, "w", encoding="utf-8") as f:
         f.writelines(json.dumps(msg.to_dict()) + "\n" for msg in messages)
 
 

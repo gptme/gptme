@@ -90,7 +90,8 @@ class TestModelsTest:
         messages = call_args[0][0]
         assert messages[0].role == "system"
         assert messages[1].role == "user"
-        assert call_args[1]["max_tokens"] == 5
+        # Room for a model that thinks before it answers
+        assert call_args[1]["max_tokens"] >= 1024
 
     def test_successful_call_json(self):
         """Test --json output on successful call."""

@@ -29,14 +29,47 @@ def test_save_rejects_distinct_name_with_colliding_slug(tmp_path):
     assert canonical.body == "cpp body v3"
 
 
-def test_save_rejects_non_ascii_slug_collision(tmp_path):
+def test_names_in_other_scripts_do_not_collide(tmp_path):
     store = MemoryStore([MemoryRoot("project", tmp_path / "project")])
-    p = store.save("日本 notes", "jp", "jp body")
+    jp = store.save("日本 notes", "jp", "jp body")
+    zh = store.save("中文 notes", "zh", "zh body")
 
-    with pytest.raises(ValueError, match="already exists"):
-        store.save("中文 notes", "zh", "zh body")
+    assert (jp.name, zh.name) == ("日本-notes.md", "中文-notes.md")
+    assert parse_entry(jp).body == "jp body"
+    assert parse_entry(zh).body == "zh body"
 
-    assert parse_entry(p).body == "jp body"
+
+@pytest.mark.parametrize(
+    ("name", "filename"),
+    [
+        ("Kaffe på morgonen", "kaffe-på-morgonen.md"),
+        ("Kaffe pa\u030a morgonen", "kaffe-på-morgonen.md"),  # decomposed, as on macOS
+        ("язык", "язык.md"),
+        ("日本語", "日本語.md"),
+        ("हिन्दी", "हिन्दी.md"),
+        ("../../evil", "evil.md"),
+    ],
+)
+def test_names_keep_the_letters_of_every_script(tmp_path, name, filename):
+    store = MemoryStore([MemoryRoot("project", tmp_path / "project")])
+    path = store.save(name, "description")
+    assert path == tmp_path / "project" / filename
+    entry = store.get(name)
+    assert entry is not None and entry.path == path
+
+
+@pytest.mark.parametrize("name", ["", "  ", "!?", "🎉"])
+def test_name_without_letters_says_so(tmp_path, name):
+    store = MemoryStore([MemoryRoot("project", tmp_path / "project")])
+    with pytest.raises(ValueError, match="no letters or digits"):
+        store.save(name, "description")
+
+
+def test_save_allows_update_between_composed_and_decomposed_names(tmp_path):
+    store = MemoryStore([MemoryRoot("project", tmp_path / "project")])
+    p = store.save("Kaffe p\u00e5 morgonen", "first", "body 1")
+    store.save("Kaffe pa\u030a morgonen", "second", "body 2")
+    assert parse_entry(p).description == "second"
 
 
 def test_save_allows_case_only_update(tmp_path):

@@ -18,7 +18,12 @@ from ._plugins_migration import (
 )
 from .models import ProjectConfig, _disable_malformed_mcp_flags
 from .trust import withhold_untrusted
-from .user import InvalidConfigError, _merge_config_data, _read_config_text
+from .user import (
+    InvalidConfigError,
+    _merge_config_data,
+    _read_config_text,
+    _validate_mcp_server_flags,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -168,6 +173,9 @@ def _get_project_config_cached(
     # Per file and before the merge, so the warning names the file to fix.
     for source, data in layers:
         _disable_malformed_mcp_flags(data.get("mcp"), source)
+        # A table-shaped [mcp.servers.NAME] override would be dropped by
+        # the merge, leaving the server it meant to disable enabled.
+        _validate_mcp_server_flags(data, source)
     if local_text is not None:
         config_data = _merge_config_data(config_data, local_config_data)
 

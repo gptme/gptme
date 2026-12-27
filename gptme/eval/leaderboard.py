@@ -250,7 +250,7 @@ def load_results(results_dir: Path) -> list[dict]:
         if not csv_path.exists():
             continue
         try:
-            with open(csv_path) as f:
+            with open(csv_path, encoding="utf-8", errors="replace") as f:
                 reader = csv.DictReader(f)
                 for row in reader:
                     raw_model = row.get("Model", "").strip()

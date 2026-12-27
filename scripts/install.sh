@@ -16,6 +16,7 @@
 set -e
 
 SCRIPT_URL="https://gptme.ai/install.sh"
+UV_INSTALL_URL="https://astral.sh/uv/install.sh"
 
 usage() {
   cat <<EOF
@@ -53,6 +54,19 @@ die()  { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
 has() { command -v "$1" >/dev/null 2>&1; }
 
+# The file behind a path, symlinks followed. Not `readlink -f`: macOS before 12.3 lacks it.
+resolve() (
+  file=$1
+  while [ -L "$file" ]; do
+    link=$(readlink "$file")
+    case "$link" in
+      /*) file=$link ;;
+      *)  file=$(dirname "$file")/$link ;;
+    esac
+  done
+  printf '%s/%s\n' "$(cd -P "$(dirname "$file")" && pwd)" "${file##*/}"
+)
+
 confirm() {
   [ "$YES" -eq 1 ] && return 0
   # When piped from curl, stdin is the script — read from the terminal directly.
@@ -71,6 +85,10 @@ DEV=0
 EXTRAS="browser"
 NO_EXTRAS=0
 YES=0
+BOOTSTRAP_UV=0
+# On a machine without Python, uv downloads the newest one, which can be too new for
+# some dependencies to have wheels; building them needs a compiler.
+UV_PYTHON_RANGE=">=3.11.5,<3.15"
 
 # --- parse args ---
 while [ $# -gt 0 ]; do
@@ -110,19 +128,17 @@ say "Detecting package manager..."
 if has uv; then
   INSTALLER="uv"
   ok "Found uv"
-elif has pipx; then
+elif has pipx && python3 -c 'import sys; sys.exit(not ((3, 11, 5) <= sys.version_info[:3] < (3, 15)))' 2>/dev/null; then
+  # Same range as UV_PYTHON_RANGE. An older Python makes pipx install an old gptme
+  # release without saying so; 3.15 has no tree-sitter wheel.
   INSTALLER="pipx"
   ok "Found pipx"
-elif has pip3; then
-  INSTALLER="pip3"
-  warn "Neither uv nor pipx found; falling back to pip install --user"
-  warn "We recommend uv (https://docs.astral.sh/uv/) for better isolation"
-elif has pip; then
-  INSTALLER="pip"
-  warn "Neither uv nor pipx found; falling back to pip install --user"
-  warn "We recommend uv (https://docs.astral.sh/uv/) for better isolation"
 else
-  die "No supported package manager found. Install uv (https://docs.astral.sh/uv/) and retry."
+  # Not pip: recent Debian, Ubuntu and Homebrew refuse `pip install --user` (PEP 668),
+  # and the system Python may be too old. uv brings its own Python.
+  INSTALLER="uv"
+  BOOTSTRAP_UV=1
+  ok "No uv, and no pipx with Python 3.11.5+; uv will be installed first"
 fi
 
 # --- show plan ---
@@ -135,7 +151,11 @@ fi
 if [ "$NO_EXTRAS" -eq 0 ] && [ -n "$EXTRAS" ]; then
   printf '  extras:   %s\n' "$EXTRAS"
 fi
-printf '  via:      %s\n\n' "$INSTALLER"
+if [ "$BOOTSTRAP_UV" -eq 1 ]; then
+  printf '  via:      uv (installed from %s)\n\n' "$UV_INSTALL_URL"
+else
+  printf '  via:      %s\n\n' "$INSTALLER"
+fi
 
 if ! confirm "Proceed with installation?"; then
   say "Installation cancelled."
@@ -143,43 +163,72 @@ if ! confirm "Proceed with installation?"; then
 fi
 
 # --- install ---
+# The PATH the user's shell has, to tell them if gptme is not on it.
+USER_PATH="$PATH"
+
+if [ "$BOOTSTRAP_UV" -eq 1 ]; then
+  say "Installing uv..."
+  curl -LsSf "$UV_INSTALL_URL" | sh
+  # Every directory the uv installer may choose.
+  PATH="${UV_INSTALL_DIR:+$UV_INSTALL_DIR:}${XDG_BIN_HOME:+$XDG_BIN_HOME:}${XDG_DATA_HOME:+$XDG_DATA_HOME/../bin:}$HOME/.local/bin:$PATH"
+  export PATH
+  has uv || die "Could not install uv. Install it (https://docs.astral.sh/uv/) and retry."
+fi
+
 say "Installing gptme..."
 
 case "$INSTALLER" in
   uv)
-    uv tool install "$PKG"
+    # Running this again upgrades, and replaces a gptme that something else installed.
+    uv tool install --upgrade --force --python "$UV_PYTHON_RANGE" "$PKG"
+    BIN_DIR=$(uv tool dir --bin)
     ;;
   pipx)
-    # --force handles re-installs cleanly (plain install exits 1 if already installed)
-    pipx install --force "$PKG"
-    ;;
-  pip3|pip)
-    $INSTALLER install --user "$PKG"
+    # --force handles re-installs cleanly (plain install exits 1 if already installed).
+    # --python is the interpreter checked above; pipx would otherwise use its own.
+    pipx install --force --python python3 "$PKG"
+    BIN_DIR="${PIPX_BIN_DIR:-$HOME/.local/bin}"
     ;;
 esac
 
 # --- post-install ---
 say "Installation complete!"
 
-# Check gptme is on PATH
-if has gptme; then
-  VERSION=$(gptme --version 2>/dev/null | head -1 || echo "unknown")
-  ok "gptme installed: $VERSION"
-else
-  warn "gptme not found on PATH after installation."
-  warn "You may need to add the install location to your PATH:"
-  if [ "$INSTALLER" = "uv" ] || [ "$INSTALLER" = "pip3" ] || [ "$INSTALLER" = "pip" ]; then
-    warn "  export PATH=\"\$HOME/.local/bin:\$PATH\""
-  elif [ "$INSTALLER" = "pipx" ]; then
-    warn "  pipx ensurepath && source ~/.bashrc"
+VERSION=$("$BIN_DIR/gptme" --version 2>/dev/null | head -1)
+[ -n "$VERSION" ] || die "gptme was installed to $BIN_DIR but does not start. Run $BIN_DIR/gptme to see why."
+ok "gptme installed: $VERSION"
+
+# The gptme the user's shell runs. It can be an older copy from somewhere else
+# (conda, Homebrew, pip) that comes before $BIN_DIR on PATH.
+USER_GPTME=$(PATH="$USER_PATH"; command -v gptme 2>/dev/null || true)
+if [ -z "$USER_GPTME" ]; then
+  warn "$BIN_DIR is not on your PATH yet. For this terminal, run:"
+  warn "  export PATH=\"$BIN_DIR:\$PATH\""
+  if [ "$INSTALLER" = "uv" ]; then
+    warn "For new terminals, run: uv tool update-shell"
+  else
+    warn "For new terminals, run: pipx ensurepath"
   fi
+# Compare resolved files: a symlink to $BIN_DIR/gptme elsewhere on PATH is fine.
+elif [ "$(resolve "$USER_GPTME")" != "$(resolve "$BIN_DIR/gptme")" ]; then
+  # Not `uv tool update-shell`: it does nothing when $BIN_DIR is on PATH, only later.
+  # The profile line works whether or not $BIN_DIR is on PATH; uninstalling the
+  # other copy only helps when it is.
+  warn "Typing gptme runs another copy: $USER_GPTME, not $BIN_DIR/gptme."
+  case ":$USER_PATH:" in
+    *":$BIN_DIR:"*) warn "Uninstall that copy, or add this line to the end of your shell profile:" ;;
+    *) warn "Add this line to the end of your shell profile:" ;;
+  esac
+  warn "  export PATH=\"$BIN_DIR:\$PATH\""
 fi
 
 # Playwright install hint if browser extra was requested
 if [ "$NO_EXTRAS" -eq 0 ] && [ -n "$EXTRAS" ] && printf '%s' "$EXTRAS" | grep -q browser; then
+  # uv and pipx link gptme from its own environment; playwright is only in there.
+  PLAYWRIGHT="$(dirname "$(resolve "$BIN_DIR/gptme")")/playwright"
   printf '\n'
   say "Browser support requires Playwright browsers:"
-  printf '  playwright install chromium\n\n'
+  printf '  "%s" install chromium\n\n' "$PLAYWRIGHT"
 fi
 
 printf '\nRun \033[1mgptme\033[0m to get started.\n'

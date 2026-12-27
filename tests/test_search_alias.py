@@ -65,7 +65,9 @@ class TestSearchAlias:
         """
         with (
             patch("gptme.tools.chats.search_chats") as mock_search,
-            patch.object(importlib.import_module("gptme.chat"), "chat"),
+            patch.object(
+                importlib.import_module("gptme.chat"), "chat", return_value=False
+            ),
         ):
             runner.invoke(
                 main,
@@ -103,7 +105,9 @@ class TestSearchAlias:
         with (
             patch("gptme.tools.chats.search_chats") as mock_search,
             patch("gptme.cli.main.shutil.which", return_value=None),
-            patch.object(importlib.import_module("gptme.chat"), "chat") as mock_chat,
+            patch.object(
+                importlib.import_module("gptme.chat"), "chat", return_value=False
+            ) as mock_chat,
         ):
             result = runner.invoke(main, ["--", "search"])
         assert result.exit_code == 0
@@ -146,7 +150,9 @@ class TestPluginDispatch:
         """gptme unknowncmd with no gptme-unknowncmd in PATH falls through to normal CLI."""
         with (
             patch("gptme.cli.main.shutil.which", return_value=None),
-            patch.object(importlib.import_module("gptme.chat"), "chat"),
+            patch.object(
+                importlib.import_module("gptme.chat"), "chat", return_value=False
+            ),
         ):
             # Normal CLI starts a chat session; shutil.which returning None means no dispatch
             runner.invoke(main, ["unknowncmd"])
@@ -168,7 +174,9 @@ class TestPluginDispatch:
                 return_value="/usr/local/bin/gptme-sessions",
             ),
             patch("gptme.cli.main.subprocess.call") as mock_call,
-            patch.object(importlib.import_module("gptme.chat"), "chat"),
+            patch.object(
+                importlib.import_module("gptme.chat"), "chat", return_value=False
+            ),
         ):
             result = runner.invoke(main, ["--", "sessions"])
         assert result.exit_code == 0

@@ -546,6 +546,77 @@ class TestCompleteHookVerification:
         assert run.call_args.args[0] == str(script)
         assert run.call_args.kwargs["script_content"] == "#!/bin/sh\nexit 0\n"
 
+    def test_non_utf8_workspace_script_is_still_verified(self, monkeypatch, tmp_path):
+        """A verifier saved in an ANSI codepage is decoded by fallback and still runs."""
+        monkeypatch.delenv("GPTME_VERIFY_COMPLETION", raising=False)
+        monkeypatch.setenv("GPTME_VERIFY_COMPLETION_AUTO", "1")
+        script = tmp_path / ".gptme" / "verify-completion.sh"
+        script.parent.mkdir(parents=True)
+        script.write_bytes("#!/bin/sh\n# caf\xe9\nexit 0\n".encode("cp1252"))
+        script.chmod(0o755)
+        (tmp_path / "pytest.ini").write_text("[pytest]\n")
+        messages = [
+            _user("implement it"),
+            _assistant("```save src/example.py\nvalue = 1\n```"),
+            _system("saved"),
+            _assistant("Done.\n```complete\n```"),
+            _system(_TASK_COMPLETE_MSG),
+        ]
+
+        with (
+            patch(
+                "gptme.tools.complete.get_confirmation",
+                return_value=ConfirmationResult.confirm(),
+            ),
+            patch("gptme.tools.complete._run_verify_cmd") as run,
+        ):
+            run.return_value = subprocess.CompletedProcess(
+                str(script), 0, stdout="", stderr=""
+            )
+            with pytest.raises(SessionCompleteException):
+                list(complete_hook(messages, workspace=tmp_path))
+
+        run.assert_called_once()
+        # the snapshot written back is byte-identical to the file the user approved
+        assert (
+            run.call_args.kwargs["script_content"].encode("utf-8", "surrogateescape")
+            == script.read_bytes()
+        )
+
+    def test_crlf_workspace_script_snapshot_has_lf_newlines(
+        self, monkeypatch, tmp_path
+    ):
+        """A verifier saved with CRLF still starts: its shebang must not end in \\r."""
+        monkeypatch.delenv("GPTME_VERIFY_COMPLETION", raising=False)
+        monkeypatch.setenv("GPTME_VERIFY_COMPLETION_AUTO", "1")
+        script = tmp_path / ".gptme" / "verify-completion.sh"
+        script.parent.mkdir(parents=True)
+        script.write_bytes(b"#!/bin/sh\r\nexit 0\r\n")
+        script.chmod(0o755)
+        (tmp_path / "pytest.ini").write_text("[pytest]\n")
+        messages = [
+            _user("implement it"),
+            _assistant("```save src/example.py\nvalue = 1\n```"),
+            _system("saved"),
+            _assistant("Done.\n```complete\n```"),
+            _system(_TASK_COMPLETE_MSG),
+        ]
+
+        with (
+            patch(
+                "gptme.tools.complete.get_confirmation",
+                return_value=ConfirmationResult.confirm(),
+            ),
+            patch("gptme.tools.complete._run_verify_cmd") as run,
+        ):
+            run.return_value = subprocess.CompletedProcess(
+                str(script), 0, stdout="", stderr=""
+            )
+            with pytest.raises(SessionCompleteException):
+                list(complete_hook(messages, workspace=tmp_path))
+
+        assert run.call_args.kwargs["script_content"] == "#!/bin/sh\nexit 0\n"
+
     def test_discovered_command_uses_shell_sandbox_policy(self, monkeypatch, tmp_path):
         """Inferred argv is wrapped by the same sandbox policy as shell."""
         monkeypatch.setenv("GPTME_SANDBOX", "bwrap")
@@ -1237,6 +1308,8 @@ class TestCompleteHookVerification:
     def test_timeout_on_windows_kills_process_tree(self, monkeypatch, tmp_path):
         """On Windows a timed-out verifier kills the full process tree via taskkill."""
         monkeypatch.setenv("GPTME_VERIFY_COMPLETION_TIMEOUT", "1")
+        # A bare ``taskkill`` would be resolved from the cwd (the user's repo).
+        monkeypatch.setenv("SystemRoot", r"C:\Windows")
 
         mock_proc = MagicMock()
         mock_proc.pid = 42
@@ -1261,7 +1334,9 @@ class TestCompleteHookVerification:
             _run_verify_cmd("sleep 99", tmp_path)
 
         assert len(taskkill_calls) == 1, "taskkill must be called exactly once"
-        assert taskkill_calls[0][:4] == ["taskkill", "/F", "/T", "/PID"]
+        exe = taskkill_calls[0][0].replace("\\", "/")
+        assert exe == "C:/Windows/System32/taskkill.exe"
+        assert taskkill_calls[0][1:4] == ["/F", "/T", "/PID"]
         assert taskkill_calls[0][4] == str(mock_proc.pid)
 
     def test_timeout_windows_proc_wait_bounded_when_taskkill_fails(
@@ -1516,8 +1591,12 @@ class TestAutoReplyHook:
         assert msg.role == "user"
         assert "incomplete todos" in msg.content.lower() or "Fix bug" in msg.content
 
-    def test_exit_after_two_auto_replies(self):
-        """Raises SessionCompleteException after 2 consecutive auto-replies without tools."""
+    @pytest.mark.parametrize("from_hook", [[], [_system("Hook executed!")]])
+    def test_exit_after_two_auto_replies(self, from_hook):
+        """Raises SessionCompleteException after 2 consecutive auto-replies without tools.
+
+        A plugin hook that adds a message every turn doesn't keep the session going.
+        """
         manager = _mock_manager(
             [
                 _user("do something"),
@@ -1525,10 +1604,12 @@ class TestAutoReplyHook:
                 _user(
                     "<system>No tool call detected in last message. Did you mean to finish? If so, make sure you are completely done and then use the `complete` tool to end the session.</system>"
                 ),
+                *from_hook,
                 _assistant("Yes, I believe we're done."),
                 _user(
                     "<system>No tool call detected in last message. Did you mean to finish? If so, make sure you are completely done and then use the `complete` tool to end the session.</system>"
                 ),
+                *from_hook,
                 _assistant("Nothing more to do."),
             ]
         )
@@ -1952,6 +2033,49 @@ class TestClassifyStuckReason:
         ]
         cls, evidence = _classify_stuck_reason(msgs)
         assert cls == "tool-error"
+
+    def test_quoted_exception_names_in_a_successful_result_are_not_errors(self):
+        """A file or page that mentions an exception is not a failed tool call."""
+        for output in (
+            "def check(name):\n    if not name:\n        raise ValueError('empty')",
+            "src/a.py:3:    except KeyError:\nsrc/b.py:9:    except (TypeError, ValueError):",
+            'def f(x):\n    """Check.\n\n    Raises:\n        ValueError: If x is empty.\n    """',
+        ):
+            msgs = [_assistant("```shell\ncat src/a.py\n```"), _system(output)]
+            cls, _ = _classify_stuck_reason(msgs)
+            assert cls != "tool-error", output
+
+    def test_tool_error_bare_exception_line(self):
+        """An exception line without a traceback header is still an error."""
+        msgs = [_assistant("```ipython\nf()\n```"), _system("KeyError: 'missing'")]
+        cls, _ = _classify_stuck_reason(msgs)
+        assert cls == "tool-error"
+
+    @pytest.mark.parametrize(
+        "output",
+        [
+            "E       AssertionError: assert 1 == 2",
+            "FAILED tests/test_x.py::test_a - assert 1 == 2\n1 failed in 0.10s",
+            'Exception in thread "main" java.lang.IllegalStateException: boom',
+            "Caused by: java.io.IOException: disk full",
+        ],
+    )
+    def test_tool_error_with_a_prefix(self, output):
+        """pytest and Java put text before the exception name."""
+        msgs = [_assistant("```shell\nrun\n```"), _system(output)]
+        cls, _ = _classify_stuck_reason(msgs)
+        assert cls == "tool-error"
+
+    def test_tool_error_one_line_shell_stderr(self):
+        """The shell tool wraps one-line stderr in backticks."""
+        from gptme.tools.shell import _format_shell_output
+
+        output = _format_shell_output("x", "", "Error: bad input", 1, False, False)
+        assert "`Error: bad input`" in output
+        msgs = [_assistant("```shell\nx\n```"), _system(output)]
+        cls, evidence = _classify_stuck_reason(msgs)
+        assert cls == "tool-error"
+        assert "bad input" in evidence
 
     def test_tool_error_command_not_found(self):
         """Classifies 'command not found' as tool-error."""

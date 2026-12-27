@@ -18,10 +18,13 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections import deque
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from ...message import Message
 
 
@@ -515,6 +518,165 @@ def _extract_file_paths(content: str) -> set[str]:
         | set(_RELATIVE_FILE_PATH_PATTERN.findall(content))
         | bare_paths
     )
+
+
+# Maximal run of characters that can appear in any path returned by
+# _extract_file_paths(). Since no extracted path contains whitespace or
+# newlines, `p in "\n".join(later)` holds iff `p` is a substring of some
+# maximal run in a later message.
+_PATH_RUN_PATTERN = re.compile(r"[A-Za-z0-9_\-./~:\\]+")
+
+# 1-entry cache so back-to-back callers on the same log (should_auto_compact ->
+# shadow_prune_stale_tool_outputs -> prune_stale_tool_outputs) reuse the scores
+# without retaining references to message content strings.
+_LAST_SCORES_CACHE: tuple[bytes, frozenset[int], dict[int, float]] | None = None
+
+
+def _log_scoring_digest(log: list[Message]) -> bytes:
+    """Content digest of the fields that affect relevance scoring."""
+    h = hashlib.blake2b(digest_size=16)
+    h.update(f"{len(log)}\0".encode())
+    for msg in log:
+        # Length-prefix every field so content containing NUL bytes cannot
+        # shift a message boundary and collide with a different log.
+        role = msg.role.encode()
+        content = msg.content.encode("utf-8", errors="surrogatepass")
+        h.update(f"{len(role)}\0".encode())
+        h.update(role)
+        h.update(b"\x01" if msg.pinned else b"\x00")
+        h.update(f"{len(content)}\0".encode())
+        h.update(content)
+    return h.digest()
+
+
+def _last_seen_path_indices(
+    log: list[Message],
+    all_paths: set[str],
+    min_idx: int,
+) -> dict[str, int]:
+    """Find for every path in ``all_paths`` the last message index > ``min_idx`` containing it.
+
+    Uses an Aho-Corasick automaton over ``all_paths`` in a single reverse pass
+    over unique path-character runs so the scan is linear in total text length
+    instead of quadratic in the number of messages and paths.
+    """
+    goto: list[dict[str, int]] = [{}]
+    out: list[list[str]] = [[]]
+
+    for path in all_paths:
+        state = 0
+        for ch in path:
+            nxt = goto[state].get(ch)
+            if nxt is None:
+                nxt = len(goto)
+                goto[state][ch] = nxt
+                goto.append({})
+                out.append([])
+            state = nxt
+        out[state].append(path)
+
+    fail = [0] * len(goto)
+    queue: deque[int] = deque(goto[0].values())
+    while queue:
+        r = queue.popleft()
+        for ch, u in goto[r].items():
+            queue.append(u)
+            f = fail[r]
+            while f and ch not in goto[f]:
+                f = fail[f]
+            fail[u] = goto[f].get(ch, 0)
+            if out[fail[u]]:
+                out[u].extend(out[fail[u]])
+
+    last_seen: dict[str, int] = {}
+    seen_runs: set[str] = set()
+    remaining = len(all_paths)
+
+    for j in range(len(log) - 1, min_idx, -1):
+        if remaining == 0:
+            break
+        for run in _PATH_RUN_PATTERN.findall(log[j].content):
+            if run in seen_runs:
+                continue
+            seen_runs.add(run)
+            state = 0
+            for ch in run:
+                while state and ch not in goto[state]:
+                    state = fail[state]
+                state = goto[state].get(ch, 0)
+                if out[state]:
+                    for path in out[state]:
+                        if path not in last_seen:
+                            last_seen[path] = j
+                            remaining -= 1
+
+    return last_seen
+
+
+def score_tool_outputs_relevance(
+    log: list[Message],
+    indices: Iterable[int] | None = None,
+) -> dict[int, float]:
+    """Batch-score tool-output messages in a single pass over ``log``.
+
+    Returns ``{idx: score}`` with the exact same values as calling
+    :func:`score_tool_output_relevance` for each ``idx``.
+    """
+    global _LAST_SCORES_CACHE
+
+    log_length = len(log)
+    target_indices = (
+        frozenset(range(log_length)) if indices is None else frozenset(indices)
+    )
+    if not target_indices:
+        return {}
+
+    digest = _log_scoring_digest(log)
+    # Read the shared slot once: server conversations run in separate threads
+    # and another one may replace the entry between the check and the copy.
+    cached = _LAST_SCORES_CACHE
+    if cached is not None and cached[0] == digest and cached[1] == target_indices:
+        return dict(cached[2])
+
+    scores: dict[int, float] = {}
+    pending: dict[int, set[str]] = {}
+
+    for idx in sorted(target_indices):
+        msg = log[idx]
+        if msg.role != "system" or msg.pinned:
+            scores[idx] = 5.0
+            continue
+
+        distance_from_end = log_length - idx - 1
+        if distance_from_end < _PRUNE_MIN_AGE:
+            scores[idx] = 5.0
+            continue
+
+        if any(pattern.search(msg.content) for pattern in _ERROR_INDICATOR_PATTERNS):
+            scores[idx] = 5.0
+            continue
+
+        own_paths = _extract_file_paths(msg.content)
+        if not own_paths:
+            scores[idx] = 0.0 - min(distance_from_end * 0.15, 2.0)
+            continue
+
+        pending[idx] = own_paths
+
+    if pending:
+        all_paths: set[str] = set()
+        for paths in pending.values():
+            all_paths |= paths
+        last_seen = _last_seen_path_indices(log, all_paths, min(pending))
+        for idx, own_paths in pending.items():
+            if any(last_seen.get(p, -1) > idx for p in own_paths):
+                scores[idx] = 5.0
+            else:
+                distance_from_end = log_length - idx - 1
+                scores[idx] = 0.0 - min(distance_from_end * 0.15, 2.0)
+
+    _LAST_SCORES_CACHE = (digest, target_indices, dict(scores))
+    return scores
 
 
 def score_tool_output_relevance(

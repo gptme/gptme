@@ -5,6 +5,7 @@ previous turn finishes.
 """
 
 from collections.abc import Callable
+from pathlib import Path
 
 import click
 
@@ -15,12 +16,36 @@ from ..constants import MULTIPROMPT_SEPARATOR
 _DASH_TEXT_PLACEHOLDER_PREFIX = "\ue000gptme-dash-text-"
 
 
-def group_prompt_args(prompts: list[str] | tuple[str, ...]) -> list[str]:
+def _keep_attachment_whole(arg: str, workspace: Path) -> str:
+    """Wrap ``@my notes.txt`` in backticks, which mark a name with spaces.
+
+    The shell passes the name as one argument (typed with quotes or completed
+    with Tab), but in the joined prompt nothing would show where it ends. Only
+    an argument that names an existing file is changed; other text stays.
+    A relative name is looked up in the workspace, as when it is attached.
+    """
+    name = arg.removeprefix("@")
+    if name == arg or "`" in arg or "\n" in arg or not any(c.isspace() for c in name):
+        return arg
+    try:
+        exists = (workspace / Path(name).expanduser()).exists()
+    except (OSError, RuntimeError, ValueError):
+        return arg
+    return f"`{arg}`" if exists else arg
+
+
+def group_prompt_args(
+    prompts: list[str] | tuple[str, ...], workspace: Path | None = None
+) -> list[str]:
     """Group prompt arguments on exact standalone separator arguments.
 
     Only a ``-`` that is its own argument splits: splitting joined text on
     ``"\\n\\n-"`` would also match Markdown list items and truncate turns.
+
+    ``workspace`` is where the chat will run, if that is not the current directory.
     """
+    workspace = workspace or Path.cwd()
+    prompts = [_keep_attachment_whole(prompt, workspace) for prompt in prompts]
     if len(prompts) == 1:
         return [prompts[0].strip()] if prompts[0].strip() else []
 

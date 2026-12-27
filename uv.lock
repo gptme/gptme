@@ -2133,17 +2133,20 @@ dependencies = [
     { name = "mcp" },
     { name = "multiprocessing-logging" },
     { name = "openai" },
+    { name = "packaging" },
     { name = "pick", marker = "sys_platform != 'win32'" },
     { name = "pillow" },
     { name = "platformdirs" },
     { name = "publicsuffixlist" },
     { name = "pydantic" },
+    { name = "pypdf" },
     { name = "python-dateutil" },
     { name = "python-dotenv" },
     { name = "pyyaml" },
     { name = "questionary" },
     { name = "requests" },
     { name = "rich" },
+    { name = "socksio" },
     { name = "tabulate" },
     { name = "tiktoken" },
     { name = "tomlkit" },
@@ -2343,6 +2346,7 @@ requires-dist = [
     { name = "opentelemetry-instrumentation-threading", marker = "extra == 'telemetry'", specifier = ">=0.66b1,<0.67" },
     { name = "opentelemetry-sdk", marker = "extra == 'all'", specifier = ">=1.45.1,<2" },
     { name = "opentelemetry-sdk", marker = "extra == 'telemetry'", specifier = ">=1.45.1,<2" },
+    { name = "packaging" },
     { name = "pandas", marker = "extra == 'all'" },
     { name = "pandas", marker = "extra == 'datascience'" },
     { name = "pick", marker = "sys_platform != 'win32'", specifier = ">=2.6.0,<3" },
@@ -2356,6 +2360,7 @@ requires-dist = [
     { name = "pydantic", marker = "extra == 'all'", specifier = ">=2.13.4,<3" },
     { name = "pydantic", marker = "extra == 'server'", specifier = ">=2.13.4,<3" },
     { name = "pyinstaller", marker = "python_full_version >= '3.10' and python_full_version < '3.15' and extra == 'pyinstaller'", specifier = ">=6.21,<7" },
+    { name = "pypdf", specifier = ">=7.2.0" },
     { name = "pypdf", marker = "extra == 'all'", specifier = ">=7.2.0" },
     { name = "pypdf", marker = "extra == 'docs'", specifier = ">=7.2.0" },
     { name = "python-dateutil", specifier = ">=2.9.0.post0,<3" },
@@ -2369,6 +2374,7 @@ requires-dist = [
     { name = "sentence-transformers", marker = "python_full_version < '3.15' and extra == 'all'", specifier = ">=5.6.1,<6" },
     { name = "sentence-transformers", marker = "python_full_version < '3.15' and extra == 'dspy'", specifier = ">=5.6.1,<6" },
     { name = "sentence-transformers", marker = "python_full_version < '3.15' and extra == 'eval'", specifier = ">=5.6.1,<6" },
+    { name = "socksio", specifier = ">=1.0,<2" },
     { name = "sounddevice", marker = "extra == 'all'" },
     { name = "sounddevice", marker = "extra == 'sounds'" },
     { name = "swebench", marker = "extra == 'eval'", specifier = ">=1.0" },
@@ -7211,6 +7217,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/43/f8/0a71edf031f03c40db17503cb8ca78a69a171254e568e7db241b0ab57ea1/snowballstemmer-3.1.1.tar.gz", hash = "sha256:e07bbc54a0d798fe6010a12398422e62a8bfbba95c394fd0956ef58cb4d3e260", size = 123314, upload-time = "2026-06-03T00:56:40.194Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/4c/07/2ebca9b11fb9be7340a818d8d6f63feaebb146be2c4afbd6061701d6df6e/snowballstemmer-3.1.1-py3-none-any.whl", hash = "sha256:7e207fa178741da09cdee59d3ecec3827ad5f92b1fc5c9ff3755b639f71f5752", size = 104164, upload-time = "2026-06-03T00:56:38.614Z" },
+]
+
+[[package]]
+name = "socksio"
+version = "1.0.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/f8/5c/48a7d9495be3d1c651198fd99dbb6ce190e2274d0f28b9051307bdec6b85/socksio-1.0.0.tar.gz", hash = "sha256:f88beb3da5b5c38b9890469de67d0cb0f9d494b78b106ca1845f96c10b91c4ac", size = 19055, upload-time = "2020-04-17T15:50:34.664Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/37/c3/6eeb6034408dac0fa653d126c9204ade96b819c936e136c5e8a6897eee9c/socksio-1.0.0-py3-none-any.whl", hash = "sha256:95dc1f15f9b34e8d7b16f06d74b8ccf48f609af32ab33c608d08761c5dcbb1f3", size = 12763, upload-time = "2020-04-17T15:50:31.878Z" },
 ]
 
 [[package]]

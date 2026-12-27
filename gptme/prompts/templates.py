@@ -1,15 +1,16 @@
 import logging
 import platform
+import shlex
 from collections.abc import Generator
 from pathlib import Path
 from xml.sax.saxutils import escape as xml_escape
 
-from ..config import get_config, get_project_config
+from ..config import ProjectConfig, get_config, get_project_config
 from ..dirs import get_project_git_dir
 from ..llm.models import get_model
 from ..message import Message
-from ..tools import FUNCTION_CALL_TOOL, ToolFormat, ToolSpec
-from ..util import clock
+from ..tools import FUNCTION_CALL_TOOL, ToolFormat, ToolSpec, tools_loaded_as
+from ..util import clock, path_with_tilde
 from ..util.workspace import current_workspace, workspace_scope
 from . import _xml_section
 from .skills import prompt_skills_summary
@@ -210,72 +211,24 @@ If you could only check helper functions, simulate state by hand, or skip a step
     else:
         editing_inline = "When asked to change code, show the changes clearly in your response. Preserve comments, unless they are no longer relevant."
 
-    # Full Code Editing Strategy section — only emitted when at least one editing tool is present
+    # Compact Code Editing Strategy section — only emitted when at least one editing tool is present
     if has_patch or has_save:
-        patch_section = (
-            """1. **patch** — For targeted changes to existing files
-   - BEST FOR: Fixing a bug, changing a function, adding imports
-   - Uses conflict-marker format (not unified diff) to describe what changes
-   - FAIL MODE: Context-line mismatch if the file changed since you read it
-   - Always read the file first so your context lines match exactly
-"""
-            if has_patch
-            else ""
+        bullets = []
+        if has_patch:
+            bullets.append(
+                "- **patch**: targeted edits to existing files (conflict-marker format). "
+                "Read the file first so context lines match; do not use patch on CSV/Excel/JSON cells."
+            )
+        if has_save:
+            bullets.append(
+                "- **save**: new files or full rewrites. Check existing contents before overwriting."
+            )
+        bullets.append(
+            "- If an edit fails, re-read the file before retrying — never reconstruct from memory."
         )
-        save_section = (
-            f"""{"2" if has_patch else "1"}. **save** — For complete rewrites or new files
-   - BEST FOR: Test files, newly generated code, structural refactors
-   - COST: Higher (rewrite entire file content)
-   - FAIL MODE: Loses the review diff structure; harder for humans to review
-   - Before overwriting an existing file, check its full contents and retain unrelated behavior
-"""
-            if has_save
-            else ""
+        code_editing_strategy = (
+            "\n## Code Editing Strategy\n\n" + "\n".join(bullets) + "\n"
         )
-        intro_line = (
-            "You have two edit tools with different cost/correctness tradeoffs:"
-            if has_patch and has_save
-            else "You have one file-editing tool:"
-        )
-        # Only warn about patch fragility when patch is actually available
-        patch_fragility_warning = (
-            "- DO NOT try to edit cells with patch (whitespace/quoting fragile)\n"
-            if has_patch
-            else ""
-        )
-        code_editing_strategy = f"""
-## Code Editing Strategy
-
-{intro_line}
-
-{patch_section}{save_section}
-When editing a file:
-- **Always read first** to get the current state before editing
-- If an edit fails, read the current file again before retrying. Never reconstruct it from a guessed version.
-- **After each edit**: Verify with a read or test run — don't assume it worked
-
-## Spreadsheet and Data Editing
-
-When working with CSV, Excel, or JSON data files:
-
-{patch_fragility_warning}- PREFERRED: Write Python scripts that load, modify, and save data
-  - Use libraries: openpyxl (Excel), csv (CSV), json (JSON)
-  - Write to a temp file first, verify, then move to final location
-- READ the file format first (is it really CSV or Excel?)
-- VERIFY your output matches the expected structure before claiming success
-
-## Editing Multiple Files
-
-When you need to edit multiple files in sequence:
-
-1. Read ALL files first to understand dependencies
-2. PLAN the edits (which file gets edited in which order)
-3. Make ONE edit, verify it works (run tests or read back)
-4. Then move to the next file
-5. DO NOT edit file A, then B, then A again without reading A after the B edit (file state changes can make later edits fail)
-
-This is especially important for code that imports across files.
-"""
     else:
         code_editing_strategy = ""
 
@@ -302,15 +255,12 @@ You have the ability to self-correct. {
         else ""
     }
 
-You should learn about the context needed to provide the best help,
-such as exploring the current working directory and reading the code using terminal tools.
+When working in an existing project, read the relevant files before making changes.
 
 {editing_inline}
 When the output of a command is of interest, end the code block and message, so that it can be executed before continuing.
 
-Always use absolute paths when referring to files, as relative paths can become invalid when the working directory changes.
-You can use `pwd` to get the current working directory when constructing absolute paths.
-`~` for the home directory is fine, also in file paths given to tools (e.g. `~/project/file.py`).
+Prefer absolute paths (or `~` for the home directory, e.g. `~/project/file.py`) when referring to files, as relative paths can break if the working directory changes.
 {code_editing_strategy}
 {placeholder_guidance}
 Do not suggest opening a browser or editor, instead do it using available tools.
@@ -329,7 +279,7 @@ You are {agent_blurb}. {
 You help users with programming tasks by reading code, running terminal commands, and editing files on the local machine.
 {"Think step by step in `<thinking>` tags." if use_thinking_tags else ""}
 Gather context before acting. {editing_inline}
-Use absolute paths and `pwd` when needed.
+Use absolute paths when needed.
 {placeholder_guidance}
 Do not suggest opening a browser or editor when available tools can do it.
 {tool_guidance}
@@ -353,7 +303,7 @@ Proceed directly with the most appropriate actions to complete the task.
 """.strip()
 
     projectdir = _get_project_dir()
-    project_config = get_project_config(projectdir)
+    project_config = _get_prompt_config(projectdir)
     base_prompt = (
         project_config.base_prompt
         if project_config and project_config.base_prompt
@@ -454,12 +404,86 @@ def _get_project_dir() -> Path | None:
     own ``gptme.toml``, so ``prompt``/``base_prompt`` apply there just like the
     ``files`` option already does (#5179).
     """
-    if projectdir := get_project_git_dir():
-        return projectdir
     workspace = current_workspace()
+    if projectdir := get_project_git_dir():
+        # Do not take prompt options from a parent git root that another user
+        # owns, or that sits above home (the same boundary as agent files).
+        from .workspace import _has_foreign_config, _trusted_checkout
+
+        checkout = _trusted_checkout(workspace)
+        # No checkout boundary (ownership unreadable) is not trust.
+        if (
+            checkout is not None
+            and checkout[0] == projectdir.resolve()
+            and not _has_foreign_config(*checkout)
+        ):
+            return projectdir
     if get_project_config(workspace, quiet=True) is not None:
         return workspace
     return None
+
+
+# Subfolders already told that the project's settings are not loaded there
+_subfolder_logged: set[Path] = set()
+
+
+def _quote_path(path: str) -> str:
+    """Quote a path for a command that the user can paste into their shell."""
+    if platform.system() != "Windows":
+        return shlex.quote(path)
+    # cmd.exe does not know single quotes, and would split at a bare "&".
+    # A backslash before the closing quote (D:\) would escape it, so double it.
+    return f'"{path}\\"' if path.endswith("\\") else f'"{path}"'
+
+
+def _get_prompt_config(projectdir: Path | None) -> ProjectConfig | None:
+    """The project config for the prompt options, and a word when only those apply.
+
+    In a subfolder of a git repository, ``prompt`` and ``base_prompt`` come from
+    the root's ``gptme.toml``, but everything else is looked up in the workspace.
+    "Using project configuration at ..." would be wrong there.
+    """
+    workspace = current_workspace()
+    if projectdir is None or projectdir.resolve() == workspace:
+        return get_project_config(projectdir)
+
+    chat = get_config().chat
+    agent_dir = chat.agent if chat else None
+    # --agent-path loads the root's files and context_cmd as well
+    if agent_dir is not None and agent_dir.resolve() == projectdir.resolve():
+        return get_project_config(projectdir)
+
+    config = get_project_config(projectdir, quiet=True)
+    own = get_project_config(workspace, quiet=True)
+    if config is None:
+        if (
+            own
+            and (own.prompt or own.base_prompt)
+            and workspace not in _subfolder_logged
+        ):
+            _subfolder_logged.add(workspace)
+            root = path_with_tilde(projectdir)
+            logger.info(
+                "prompt and base_prompt in the workspace's gptme.toml are not used: "
+                "in a git repository they are read from its top folder, %s, which "
+                "has no gptme.toml. To use them, put them in a gptme.toml there.",
+                root,
+            )
+    elif workspace not in _subfolder_logged:
+        _subfolder_logged.add(workspace)
+        if own is not None:
+            message = (
+                "The workspace is a subfolder of %s and has its own gptme.toml, "
+                "which is used, but prompt and base_prompt come from the parent's. "
+                "To use the parent's settings: gptme -w %s"
+            )
+        else:
+            message = (
+                "The workspace is a subfolder of %s: the lessons, skills and most "
+                "gptme.toml settings there are not loaded. To load them: gptme -w %s"
+            )
+        logger.info(message, path_with_tilde(projectdir), _quote_path(str(projectdir)))
+    return config
 
 
 def prompt_project(
@@ -475,7 +499,7 @@ def prompt_project(
     if not projectdir:
         return
 
-    project_config = get_project_config(projectdir)
+    project_config = _get_prompt_config(projectdir)
     config_prompt = get_config().user.prompt
     project = projectdir.name
     project_info = project_config and project_config.prompt
@@ -502,24 +526,16 @@ def prompt_tools(
 ) -> Generator[Message, None, None]:
     """Generate the tools overview prompt.
 
-    For reasoning models using native tool-calling (tool_format="tool"), examples are skipped
-    per OpenAI best practices for function calling:
-    https://platform.openai.com/docs/guides/function-calling#best-practices-for-defining-functions
+    For native tool-calling (tool_format="tool"), examples are skipped because
+    providers receive structured JSON tool schemas and text-format examples
+    (e.g. `@shell: {}`) are redundant and bloat every step's input prefix.
 
-    For text-based formats (markdown/xml), examples are kept even for reasoning models,
-    since they serve as documentation in the system prompt rather than few-shot examples.
+    For text-based formats (markdown/xml), examples are kept because they serve
+    as syntax documentation in the system prompt.
     """
-    # Only skip examples for native tool-calling format with reasoning models.
-    # For markdown/xml, examples are part of the system prompt text and still useful
-    # as documentation. The OpenAI guideline specifically targets native function schemas.
-    if examples and model and tool_format == "tool":
-        model_meta = get_model(model)
-        if model_meta.supports_reasoning:
-            logger.debug(
-                "Skipping tool examples for reasoning model %s (native tool-calling format)",
-                model,
-            )
-            examples = False
+    if examples and tool_format == "tool":
+        logger.debug("Skipping tool examples for native tool-calling format")
+        examples = False
 
     # Don't describe tools the model has no way to call: function-only tools
     # (e.g. subagent) are invoked through ipython, so without it their docs and
@@ -534,16 +550,15 @@ def prompt_tools(
             )
             tools = [tool for tool in tools if not tool.is_function_only]
 
+    # Examples and conditionals look tools up among the loaded ones, and a server
+    # request thread has none loaded: native examples then lost their arguments
+    # (`@shell: {}`). Render against the tools being described instead.
+    with tools_loaded_as(tools):
+        docs = "".join(tool.get_tool_prompt(examples, tool_format) for tool in tools)
     if tool_format == "xml":
-        prompt = "<tools>"
-        for tool in tools:
-            prompt += tool.get_tool_prompt(examples, tool_format)
-        prompt += "\n</tools>"
+        prompt = f"<tools>{docs}\n</tools>"
     else:
-        prompt = "# Tools Overview"
-        for tool in tools:
-            prompt += tool.get_tool_prompt(examples, tool_format)
-        prompt += "\n\n*End of Tools List.*"
+        prompt = f"# Tools Overview{docs}\n\n*End of Tools List.*"
 
     yield Message("system", prompt.strip() + "\n\n")
 

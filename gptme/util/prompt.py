@@ -1,6 +1,7 @@
 import logging
 import os
 import re
+import shlex
 import threading
 import time
 from collections.abc import Iterator
@@ -707,6 +708,13 @@ def get_prompt_session() -> PromptSession:
                 return "[Image paste rejected: rename the file without backticks or line breaks.]"
             return f"`@{path}`"
 
+        def _is_image_file(path: str) -> bool:
+            suffixes = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".svg")
+            try:
+                return path.lower().endswith(suffixes) and Path(path).is_file()
+            except OSError:  # e.g. a name that is too long
+                return False
+
         def _check_clipboard_for_image(text: str | None) -> str | None:
             """Check if text looks like an image URL or existing image path.
 
@@ -724,12 +732,17 @@ def get_prompt_session() -> PromptSession:
                 )
                 if is_likely_image:
                     return f"View this image: {text_stripped}"
-            elif (
-                Path(text_stripped).suffix.lower()
-                in (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".svg")
-                and Path(text_stripped).exists()
-            ):
-                return _clipboard_image_reference(text_stripped)
+                return None
+            # A file dropped on the terminal arrives as the shell would need it:
+            # `Screenshot\ 2026.png` on macOS, `'Screenshot 2026.png'` on Linux.
+            candidates = [[text_stripped]]
+            try:
+                candidates.append(shlex.split(text_stripped))
+            except ValueError:  # unbalanced quotes: ordinary text
+                pass
+            for paths in candidates:
+                if paths and all(_is_image_file(path) for path in paths):
+                    return " ".join(_clipboard_image_reference(path) for path in paths)
             return None
 
         @kb.add("c-v")  # Ctrl+V for pasting images or text
@@ -771,20 +784,19 @@ def get_prompt_session() -> PromptSession:
 
             When the terminal emulator pastes text (via Cmd+V on macOS or
             Ctrl+Shift+V on many Linux terminals), it sends a bracketed paste
-            sequence. We intercept this to check the OS clipboard for image
-            content first (same approach as Claude Code), then check if the
-            pasted text looks like an image URL/path, otherwise insert as-is.
+            sequence. A paste without text can be an image: check the OS clipboard
+            for one. Otherwise check if the pasted text looks like an image
+            URL/path, and insert it as-is if not.
             """
             from ..util.clipboard import paste_image
 
             data = event.data
             logger.debug(f"BracketedPaste handler triggered ({len(data)} chars)")
 
-            # First, check OS clipboard for image content directly.
-            # This mirrors Claude Code's approach: intercept the paste keypress,
-            # then query the OS clipboard independently of what the terminal
-            # delivered. This allows Cmd+V to paste images on macOS.
-            image_path = paste_image()
+            # Text wins: Excel, Numbers and Word put a picture of the copied cells
+            # next to the text, and a file dropped on the terminal arrives as a
+            # paste while the clipboard may still hold an unrelated image.
+            image_path = None if data else paste_image()
             if image_path:
                 logger.debug(f"BracketedPaste: found image in clipboard: {image_path}")
                 event.current_buffer.insert_text(_clipboard_image_reference(image_path))

@@ -62,12 +62,13 @@ def _detect_providers() -> dict[str, tuple[bool, str | None]]:
     Detect which providers have API keys configured (in env or config file).
 
     Checks environment variables first, then falls back to the config file
-    for API keys stored in the ``[env]`` section or a model set in ``[chat]``.
+    for API keys stored in the ``[env]`` section and configured servers.
 
     Returns:
         Dict mapping provider name to (has_key, key_preview)
     """
     from ..llm import list_available_providers
+    from ..llm.models.listing import get_configured_servers
     from ..llm.validate import OAUTH_PROVIDERS
 
     results: dict[str, tuple[bool, str | None]] = {}
@@ -100,7 +101,7 @@ def _detect_providers() -> dict[str, tuple[bool, str | None]]:
             "OAuth credential check failed: %s — run `gptme auth` to re-authenticate", e
         )
 
-    # Also check config file for API keys and configured model
+    # Also check config file for API keys and configured servers
     try:
         from ..config import get_config
 
@@ -118,12 +119,9 @@ def _detect_providers() -> dict[str, tuple[bool, str | None]]:
                     )
                     results[provider] = (True, f"{preview} (config)")
 
-        # Check if a model is already configured (implies provider is available)
-        model = (config.chat.model if config.chat else None) or config.get_env("MODEL")
-        if model and "/" in model:
-            provider_name = model.split("/")[0]
-            if provider_name in results and not results[provider_name][0]:
-                results[provider_name] = (True, f"(model: {model})")
+        # Servers that are ready by their address: local and [[providers]]
+        for server in get_configured_servers():
+            results.setdefault(server, (True, "(config)"))
     except Exception:
         pass  # Config not available yet — env var detection is sufficient
 
@@ -133,11 +131,20 @@ def _detect_providers() -> dict[str, tuple[bool, str | None]]:
 def _test_provider(provider: str) -> tuple[bool, str]:
     """Test if a provider is working (checks env vars and config file)."""
     from ..llm import PROVIDER_API_KEYS, list_available_providers
+    from ..llm.models import PROVIDERS
+    from ..llm.models.listing import get_configured_servers
     from ..llm.validate import (
         OAUTH_PROVIDERS,
         ApiKeyValidationStatus,
         validate_api_key_status,
     )
+
+    # Only these can be such a server. Reading the config for the others would stop
+    # setup on a broken file, before it offers to replace it.
+    if (
+        provider == "local" or provider not in PROVIDERS
+    ) and provider in get_configured_servers():
+        return True, "Server address found (not contacted during onboarding)"
 
     if provider in OAUTH_PROVIDERS:
         try:
@@ -237,6 +244,10 @@ def _get_default_model(provider: str) -> str:
             return f"{provider}/{rec}"
         except ValueError:
             pass
+    else:
+        for custom in get_config().user.providers:
+            if custom.name == provider and custom.default_model:
+                return f"{provider}/{custom.default_model}"
     # Fallback: first model in the static MODELS dict, if any.
     # MODELS keys are Literal types; cast provider str to avoid the mypy overload mismatch.
     provider_models = list(MODELS.get(cast("BuiltinProvider", provider), {}).keys())

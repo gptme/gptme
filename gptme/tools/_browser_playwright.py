@@ -318,12 +318,8 @@ def _load_page(browser: Browser, url: str) -> tuple[str, bool]:
         page_errors.append(f"Navigation error: {e}")
         # Don't re-raise, just capture the error
     else:
-        # Best effort: pages that keep polling or streaming never reach network
-        # idle, and the loaded document is still worth reading.
         try:
-            page.wait_for_load_state("networkidle", timeout=NETWORK_IDLE_TIMEOUT_MS)
-        except PlaywrightTimeoutError:
-            pass
+            _wait_for_network_idle(page)
         except Exception as e:
             page_errors.append(f"Navigation error: {e}")
 
@@ -687,6 +683,29 @@ def _list_results_duckduckgo(page) -> str:
     return titleurl_to_list(hits)
 
 
+def _wait_for_network_idle(
+    page: Page, budget_ms: float = NETWORK_IDLE_TIMEOUT_MS
+) -> None:
+    """Give scripts a moment to fill a loaded page.
+
+    Best effort: pages that keep polling or streaming never reach network idle,
+    and the loaded document is still worth reading.
+    """
+    timeout = min(NETWORK_IDLE_TIMEOUT_MS, budget_ms)
+    if timeout <= 0:  # Playwright reads 0 as "no timeout"
+        return
+    try:
+        _validate_page_url(page.url)
+    except ValueError:
+        # A redirect landed outside the allowlist: don't let that page's scripts
+        # run on. The caller's own check rejects it.
+        return
+    try:
+        page.wait_for_load_state("networkidle", timeout=timeout)
+    except PlaywrightTimeoutError:
+        pass
+
+
 def _get_aria_snapshot(browser: Browser, url: str) -> str:
     """Load a page and return its ARIA accessibility snapshot."""
     managed = _create_page(
@@ -695,9 +714,8 @@ def _get_aria_snapshot(browser: Browser, url: str) -> str:
     )
     page = managed.page
     try:
-        page.goto(
-            url
-        )  # waits for "load" state by default; networkidle can hang on SPAs/analytics
+        page.goto(url)  # waits for the "load" state
+        _wait_for_network_idle(page)
         # A redirect can land outside the allowlist; reject the final URL.
         _validate_page_url(page.url)
         snapshot = page.locator("body").aria_snapshot()
@@ -835,6 +853,7 @@ def _goto_and_snapshot(url: str) -> str:
         # disables Playwright's deadline, so keep the remaining wait positive.
         remaining_ms = max(1, (deadline - _monotonic()) * 1000)
         page.wait_for_load_state("load", timeout=remaining_ms)
+        _wait_for_network_idle(page, budget_ms=(deadline - _monotonic()) * 1000)
         # A redirect may land outside the allowlist; reject the final URL.
         _validate_page_url(page.url)
     except PlaywrightTimeoutError as e:

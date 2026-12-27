@@ -1689,7 +1689,9 @@ def test_review_watch_artifact_with_trusted_reviewer_filter(monkeypatch):
     # Write artifact to temp file
     import tempfile
 
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".json", delete=False
+    ) as f:
         f.write(artifact.to_json())
         artifact_path = f.name
 
@@ -1768,7 +1770,9 @@ def test_review_watch_artifact_with_trusted_reviewer_no_match(monkeypatch):
 
     import tempfile
 
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".json", delete=False
+    ) as f:
         f.write(artifact.to_json())
         artifact_path = f.name
 

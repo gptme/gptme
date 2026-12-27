@@ -19,7 +19,7 @@ Playwright backend:
 
    .. code-block:: bash
 
-       pipx install "gptme[browser]"
+       pipx install --force "gptme[browser]"
        # or
        uv tool install "gptme[browser]"
 
@@ -245,7 +245,7 @@ def _get_pdf_to_image_hints() -> str:
         "**No PDF-to-image tools detected.** Install one of:\n"
         "- `pdftoppm` (recommended): `sudo apt install poppler-utils` or `brew install poppler`\n"
         "- `convert` (ImageMagick): `sudo apt install imagemagick` or `brew install imagemagick`\n"
-        "- `vips`: `sudo apt install libvips-tools` or `brew install vips`\n\n"
+        "- `vips`: https://www.libvips.org/install.html (Debian/Ubuntu: `libvips-tools`, macOS: `brew install vips`)\n\n"
         "After installing, use `pdf_to_images()` to convert, then vision to analyze."
     )
 
@@ -331,7 +331,7 @@ def pdf_to_images(
             "No PDF-to-image tools available. Install one of:\n"
             "- pdftoppm: sudo apt install poppler-utils (or brew install poppler)\n"
             "- convert: sudo apt install imagemagick (or brew install imagemagick)\n"
-            "- vips: sudo apt install libvips-tools (or brew install vips)"
+            "- vips: https://www.libvips.org/install.html (Debian/Ubuntu: libvips-tools, macOS: brew install vips)"
         )
 
     # Isolate the CLI glob from files left by earlier runs. Staging under
@@ -1613,6 +1613,10 @@ services with APIs, prefer shell or Python over scraping.""",
         ]
     ],
     available=has_browser_tool,
+    available_hint=(
+        "install the browser extra: pipx install --force 'gptme[browser]' "
+        "or uv tool install 'gptme[browser]'"
+    ),
     init=init,
     hints=frozenset({"web", "destructive"}),
 )

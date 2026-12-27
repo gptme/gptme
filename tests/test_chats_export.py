@@ -46,6 +46,20 @@ class TestExportMarkdown:
         assert "Hello, how are you?" in content
         assert "I'm doing well, thanks!" in content
 
+    def test_unpaired_surrogate(self, tmp_path: Path) -> None:
+        log = _make_log(
+            _make_msg("user", "before \U0001f600"),
+            _make_msg("assistant", "cut \ud83d emoji"),
+            _make_msg("user", "after"),
+        )
+        output = tmp_path / "chat.md"
+        export_chat_to_markdown("test-chat", log, output)
+
+        content = output.read_text(encoding="utf-8")
+        assert "before \U0001f600" in content
+        assert r"cut \ud83d emoji" in content
+        assert "after" in content
+
     def test_timestamp_formatting(self, tmp_path: Path):
         """Test that timestamps are formatted correctly."""
         log = _make_log(_make_msg("user", "Hello"))
@@ -293,7 +307,7 @@ with LogManager.load(Path(sys.argv[1])) as manager:
 
             output_file = Path("test-conv.md")
             assert output_file.exists()
-            content = output_file.read_text()
+            content = output_file.read_text(encoding="utf-8")
             assert "Hello" in content
             assert "Hi!" in content
 
@@ -430,8 +444,49 @@ class TestExportJsonl:
             args.extend(["-o", str(output)])
         result = CliRunner().invoke(main, args)
         assert result.exit_code == 0, result.output
-        assert json.loads(output.read_text())["content"] == "Hello"
+        assert json.loads(output.read_text(encoding="utf-8"))["content"] == "Hello"
         assert conversation.read_bytes() == original
+
+    @pytest.mark.parametrize(
+        ("fmt", "output"),
+        [
+            ("markdown", "missing/chat.txt"),
+            ("jsonl", "missing/chat.txt"),
+            ("markdown", "x" * 300),  # too long: fails before the file is opened
+        ],
+    )
+    def test_unwritable_output_is_a_clean_error(
+        self, conversation: Path, fmt: str, output: str
+    ) -> None:
+        from click.testing import CliRunner
+
+        from gptme.cli.util import main
+
+        result = CliRunner().invoke(
+            main,
+            ["chats", "export", "conversation", "-f", fmt, "-o", output],
+        )
+        assert result.exit_code == 1
+        assert isinstance(result.exception, SystemExit)
+        assert "Error: Export failed:" in result.output
+
+    def test_html_asset_failure_is_a_clean_error(
+        self, conversation: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from click.testing import CliRunner
+
+        from gptme.cli.util import main
+
+        def fail(*args: object, **kwargs: object) -> None:
+            raise RuntimeError("could not fetch display assets")
+
+        monkeypatch.setattr("gptme.util.export.export_chat_to_html", fail)
+        result = CliRunner().invoke(
+            main, ["chats", "export", "conversation", "-f", "html"]
+        )
+        assert result.exit_code == 1
+        assert isinstance(result.exception, SystemExit)
+        assert "Error: Export failed: could not fetch display assets" in result.output
 
     @pytest.mark.parametrize("alias", [False, True])
     def test_source_collision(

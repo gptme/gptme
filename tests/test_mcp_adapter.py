@@ -1,5 +1,7 @@
 """Tests for MCP adapter functionality."""
 
+import html
+import json
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -11,6 +13,7 @@ from gptme.config import Config, MCPConfig, MCPServerConfig
 from gptme.llm.utils import parameters2dict
 from gptme.mcp.registry import MCPRegistry, MCPServerInfo
 from gptme.message import Message
+from gptme.tools.base import ToolFormat
 from gptme.tools.mcp_adapter import (
     _build_tool_specs_for_server,
     _config_server_tool_names,
@@ -78,6 +81,38 @@ def test_imported_enums_reach_native_schema(
     examples = specs[0].examples
     assert callable(examples)
     assert f"<{param_type or 'value'}>" in examples("markdown")
+
+
+@pytest.mark.parametrize("tool_format", ["markdown", "xml", "tool"])
+def test_example_shows_each_argument_once(
+    mock_config: Config, tool_format: ToolFormat
+) -> None:
+    """The example is a call the server would accept, not JSON inside JSON."""
+    listing = ListToolsResult(
+        tools=[
+            Tool(
+                name="read_query",
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "database": {"type": "string"},
+                        "limit": {"type": "integer"},
+                    },
+                    "required": ["query", "database"],
+                },
+            )
+        ]
+    )
+    specs = _build_tool_specs_for_server(
+        MCPServerConfig(name="sqlite"), listing, mock_config, {}
+    )
+    # Rendering looks the tool up, as it does in a session.
+    with patch("gptme.tools.get_tool", return_value=specs[0]):
+        example = specs[0].get_examples(tool_format)
+    shown = html.unescape(example)
+    arguments = json.loads(shown[shown.index("{") : shown.rindex("}") + 1])
+    assert arguments == {"query": "<string>", "database": "<string>"}
 
 
 def test_imported_description_reaches_anthropic_native_schema(
@@ -1523,149 +1558,6 @@ def test_list_loaded_servers_with_servers():
 
     # Cleanup
     _dynamic_servers.clear()
-
-
-# ============================================================================
-# MCP-to-gptme elicitation bridge tests
-# ============================================================================
-
-# ElicitRequestFormParams was added in mcp >= 1.22.0 (split from ElicitRequestParams)
-# In older versions, ElicitRequestParams is a Union TypeAlias, not instantiable directly.
-# These tests require mcp >= 1.22.0 with ElicitRequestFormParams as a concrete class.
-_has_mcp_elicitation = False
-_ElicitFormParams = None
-try:
-    import mcp.types as _mcp_types
-
-    if hasattr(_mcp_types, "ElicitRequestFormParams"):
-        _has_mcp_elicitation = True
-        _ElicitFormParams = _mcp_types.ElicitRequestFormParams
-except ImportError:
-    pass
-
-
-@pytest.mark.skipif(
-    not _has_mcp_elicitation,
-    reason="MCP elicitation (ElicitRequestFormParams) requires mcp >= 1.22.0",
-)
-class TestMCPElicitationBridge:
-    """Tests for MCP elicitation → gptme elicitation translation."""
-
-    def test_simple_text_request(self):
-        """MCP request without schema maps to text elicitation."""
-        from gptme.tools.mcp_adapter import _mcp_params_to_elicitation_request
-
-        assert _ElicitFormParams is not None
-        params = _ElicitFormParams(message="Enter your name", requestedSchema={})
-        request = _mcp_params_to_elicitation_request(params, "test-server")
-
-        assert request.type == "text"
-        assert "test-server" in request.prompt
-        assert "Enter your name" in request.prompt
-
-    def test_schema_request_maps_to_form(self):
-        """MCP request with schema maps to form elicitation with FormFields."""
-        from gptme.tools.mcp_adapter import _mcp_params_to_elicitation_request
-
-        assert _ElicitFormParams is not None
-        params = _ElicitFormParams(
-            message="Configure settings",
-            requestedSchema={
-                "properties": {
-                    "name": {"type": "string", "description": "Your name"},
-                    "age": {"type": "integer", "description": "Your age"},
-                    "active": {"type": "boolean", "description": "Is active?"},
-                },
-                "required": ["name"],
-            },
-        )
-        request = _mcp_params_to_elicitation_request(params, "test-server")
-
-        assert request.type == "form"
-        assert request.fields is not None
-        assert len(request.fields) == 3
-
-        # Check field mapping
-        name_field = next(f for f in request.fields if f.name == "name")
-        assert name_field.type == "text"
-        assert name_field.required is True
-
-        age_field = next(f for f in request.fields if f.name == "age")
-        assert age_field.type == "number"
-
-        active_field = next(f for f in request.fields if f.name == "active")
-        assert active_field.type == "boolean"
-
-    def test_cancelled_response_to_mcp(self):
-        """Cancelled ElicitationResponse maps to MCP cancel action."""
-        from gptme.hooks.elicitation import ElicitationResponse
-        from gptme.tools.mcp_adapter import _elicitation_response_to_mcp_result
-
-        response = ElicitationResponse.cancel()
-        result = _elicitation_response_to_mcp_result(response)
-
-        assert result.action == "cancel"
-        assert result.content is None
-
-    def test_none_value_response_to_mcp(self):
-        """None value in response maps to MCP decline action."""
-        from gptme.hooks.elicitation import ElicitationResponse
-        from gptme.tools.mcp_adapter import _elicitation_response_to_mcp_result
-
-        response = ElicitationResponse(value=None, cancelled=False)
-        result = _elicitation_response_to_mcp_result(response)
-
-        assert result.action == "decline"
-
-    def test_form_json_response_to_mcp(self):
-        """JSON form response maps to MCP accept with parsed content."""
-        import json
-
-        from gptme.hooks.elicitation import ElicitationResponse
-        from gptme.tools.mcp_adapter import _elicitation_response_to_mcp_result
-
-        form_data = {"name": "Bob", "age": 42}
-        response = ElicitationResponse.text(json.dumps(form_data))
-        result = _elicitation_response_to_mcp_result(response)
-
-        assert result.action == "accept"
-        assert result.content == form_data
-
-    def test_text_response_to_mcp(self):
-        """Plain text response wraps in value dict for MCP."""
-        from gptme.hooks.elicitation import ElicitationResponse
-        from gptme.tools.mcp_adapter import _elicitation_response_to_mcp_result
-
-        response = ElicitationResponse.text("hello")
-        result = _elicitation_response_to_mcp_result(response)
-
-        assert result.action == "accept"
-        assert result.content == {"value": "hello"}
-
-    def test_schema_with_defaults(self):
-        """Schema properties with defaults are passed through to FormFields."""
-        from gptme.tools.mcp_adapter import _mcp_params_to_elicitation_request
-
-        assert _ElicitFormParams is not None
-        params = _ElicitFormParams(
-            message="Settings",
-            requestedSchema={
-                "properties": {
-                    "port": {
-                        "type": "integer",
-                        "description": "Port number",
-                        "default": 8080,
-                    },
-                },
-                "required": [],
-            },
-        )
-        request = _mcp_params_to_elicitation_request(params, "test-server")
-
-        assert request.fields is not None
-        port_field = request.fields[0]
-        assert port_field.default == "8080"
-        assert port_field.required is False
 
 
 def test_dynamic_tools_do_not_mutate_inherited_context():

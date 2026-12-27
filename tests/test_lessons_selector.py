@@ -327,7 +327,7 @@ def test_transport_deadline_kills_cli_and_its_child(hook_env: dict[str, Any]) ->
         proc_stat = Path(f"/proc/{child_pid_val}/stat")
         if not proc_stat.exists():
             break
-        if proc_stat.read_text().split()[2] not in ("R", "S", "D"):
+        if proc_stat.read_text(encoding="utf-8").split()[2] not in ("R", "S", "D"):
             break
         time.sleep(0.05)
     proc_stat = Path(f"/proc/{child_pid_val}/stat")

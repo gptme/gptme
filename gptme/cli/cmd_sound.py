@@ -40,7 +40,7 @@ def _ring_terminal_bell() -> None:
     reach the terminal; prefer ``/dev/tty`` and fall back to stderr.
     """
     try:
-        with open("/dev/tty", "w") as tty:
+        with open("/dev/tty", "w", encoding="utf-8") as tty:
             tty.write("\a")
             return
     except OSError:

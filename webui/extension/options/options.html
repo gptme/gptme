@@ -39,22 +39,23 @@
     button:hover { background: #4a8bc0; }
     #saved { margin-left: 12px; color: #2a9d8f; font-size: 13px; opacity: 0; transition: opacity 0.3s; }
     #saved.visible { opacity: 1; }
+    #saved.error { color: #c0392b; }
   </style>
 </head>
 <body>
   <h1>gptme Settings</h1>
   <p class="hint">
     Configure the connection to your local gptme server.
-    Start the server with <code>gptme server</code>.
+    Start the server with <code>gptme-server</code>.
   </p>
 
   <label for="serverUrl">Server URL</label>
   <input type="url" id="serverUrl" placeholder="http://localhost:5700" autocomplete="url" />
   <div class="field-hint">Default: http://localhost:5700</div>
 
-  <label for="apiKey">API Key <span style="font-weight: normal; color: #888;">(optional)</span></label>
-  <input type="password" id="apiKey" placeholder="Leave blank for unauthenticated local server" autocomplete="off" />
-  <div class="field-hint">Only required if you started gptme server with <code>--auth</code>. Stored only in local browser storage, not Chrome sync.</div>
+  <label for="apiKey">Server token</label>
+  <input type="password" id="apiKey" placeholder="Paste the token here" autocomplete="off" />
+  <div class="field-hint">Run <code>gptme-server token</code> while the server is running to see it. Without <code>GPTME_SERVER_TOKEN</code>, the server makes a new token at each start. Stored only in local browser storage, not Chrome sync.</div>
 
   <button id="save-btn">Save</button>
   <span id="saved">Saved ✓</span>

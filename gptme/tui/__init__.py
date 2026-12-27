@@ -12,5 +12,5 @@ Key features over the CLI:
 - **Persistent input + status bar** (#1821): input stays at the bottom while
   output streams above; the status bar shows model, token usage and state.
 
-Requires the ``tui`` extra: ``pipx install 'gptme[tui]'``.
+Requires the ``tui`` extra: ``pipx install --force 'gptme[tui]'``.
 """

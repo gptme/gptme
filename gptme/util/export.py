@@ -275,7 +275,8 @@ def export_chat_to_markdown(name: str, chat_data: Log, output_path: Path) -> Non
         lines.append(msg.content)
         lines.append("")
 
-    with open(output_path, "w", encoding="utf-8") as f:
+    # A truncated emoji can leave an unpaired surrogate in a saved message.
+    with open(output_path, "w", encoding="utf-8", errors="backslashreplace") as f:
         f.write("\n".join(lines))
 
 

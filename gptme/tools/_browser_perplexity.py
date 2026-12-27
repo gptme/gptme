@@ -54,13 +54,17 @@ def _sources(data: dict[str, Any]) -> list[tuple[str, str]]:
 # fence runs to its closing line or the end of the answer.
 _LIST = r"(?:(?:[-*+]|\d+[.)])[ \t]+)?"
 _QUOTE = r"[ \t]*>[ \t>]*"
-# A closing fence is followed by nothing but whitespace.
-_CLOSE = r"[ \t]*$"
+# A closing fence is at least as long as its opener, in the same character, and
+# is followed by nothing but whitespace (a CRLF answer ends its lines with ``\r``).
+_LONGER = r"(?:(?<=`)`*|(?<=~)~*)[ \t]*"
+_CLOSE = rf"{_LONGER}\r?$"
+# Backticks after a backtick run make it an inline span, not an opening fence.
+_OPEN = r"(`{3,}(?=[^\n`]*$)|~{3,})[^\n]*"
 _CODE = re.compile(
-    rf"^{_QUOTE}{_LIST}(```|~~~)[^\n]*"
+    rf"^{_QUOTE}{_LIST}{_OPEN}"
     rf"(?:\n(?!{_QUOTE}{_LIST}\1{_CLOSE})[ \t]*>[^\n]*)*"
-    rf"(?:\n{_QUOTE}{_LIST}\1[ \t]*)?"
-    rf"|^[ \t]*{_LIST}(```|~~~)(?s:.*?)(?:^[ \t]*{_LIST}\2{_CLOSE}|\Z)"
+    rf"(?:\n{_QUOTE}{_LIST}\1{_LONGER})?"
+    rf"|^[ \t]*{_LIST}{_OPEN}(?s:.*?)(?:^[ \t]*{_LIST}\2{_CLOSE}|\Z)"
     r"|(?<!`)(`+)(?!`)[^\n]*?(?<!`)\3(?!`)",
     re.MULTILINE,
 )

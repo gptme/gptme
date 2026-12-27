@@ -82,6 +82,7 @@ def test_instructions_render_against_loaded_tools():
         desc="probe",
         instructions="Fetch with {% if tools: read %}`read`{% else %}`shell`{% endif %}.",
     )
+    clear_tools()  # init_tools() is additive and `read` is now a default tool
     init_tools(allowlist=["shell"])
     assert spec.get_instructions("markdown") == "Fetch with `shell`."
     init_tools(allowlist=["shell", "read"])
@@ -380,5 +381,7 @@ def test_vision_instructions_have_no_dangling_heading(loaded):
     rendered = render_tool_conditionals(vision_tool.instructions, loaded)
     assert "use vision for:" not in rendered
     # each "do not" rule is present only when the tool it points to is loaded
-    assert ("images at a URL" in rendered) == bool({"read", "browser"} & set(loaded))
+    # `read` takes local paths only, so it must never be named for a URL
+    assert ("images at a URL" in rendered) == ("browser" in loaded)
+    assert "with `read`" not in rendered
     assert ("new screenshot" in rendered) == ("screenshot" in loaded)

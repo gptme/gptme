@@ -37,3 +37,9 @@ it('does not add the path on the Enter that accepts an IME candidate', () => {
   fireEvent.keyDown(input, { key: 'Enter', keyCode: 13 });
   expect(onAddWorkspace).toHaveBeenCalledWith('/home/me/書類');
 });
+
+it('says what happens without a choice: the chat gets a folder of its own', () => {
+  render(<WorkspaceSelector selectedWorkspace="." onWorkspaceChange={jest.fn()} workspaces={[]} />);
+  expect(screen.getByText('New folder for this chat')).toBeInTheDocument();
+  expect(screen.queryByText(/Current directory/)).not.toBeInTheDocument();
+});

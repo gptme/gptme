@@ -224,6 +224,18 @@ def test_read_binary_file(tmp_path: Path):
     assert "Cannot read binary file" in messages[0].content
 
 
+@pytest.mark.parametrize("vision_loaded", [True, False])
+def test_read_image_points_at_vision_when_loaded(tmp_path: Path, vision_loaded: bool):
+    """A picture read as text names view_image, but only when vision can show it."""
+    path = tmp_path / "photo.PNG"
+    path.write_bytes(b"\x89PNG\r\n\x1a\n\x00\xff\xfe")
+    with patch("gptme.tools.has_tool", side_effect=lambda name: vision_loaded):
+        messages = list(execute_read(None, [str(path)], None))
+    assert len(messages) == 1
+    assert "Cannot read binary file" in messages[0].content
+    assert ("view_image" in messages[0].content) == vision_loaded
+
+
 def test_read_file_query_prunes_output(tmp_path: Path):
     path = tmp_path / "test.txt"
     path.write_text("keep 1\ndrop 2\nkeep 3\ndrop 4\n")

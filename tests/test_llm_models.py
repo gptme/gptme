@@ -273,8 +273,9 @@ def test_get_model_openrouter_subprovider_suffix_not_in_static():
         ("gemini", "gemini-4-hydrogen"),
         ("openrouter", "deepseek/deepseek-v4.1-flash"),
         ("xai", "grok-4.6"),
-        ("deepseek", "deepseek-v4-flash"),
-        ("groq", "llama-3.3-70b-versatile"),
+        ("deepseek", "deepseek-flash"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("moonshot", "kimi-k3.1-pro"),
         ("openai-subscription", "gpt-6-astra"),
         ("grok-subscription", "grok-4.6"),
     ],
@@ -417,14 +418,25 @@ def test_get_model_provider_only_deepseek():
     """Test that 'gptme -m deepseek' resolves to deepseek-v4-flash."""
     model = get_model("deepseek")
     assert model.provider == "deepseek"
-    assert model.model == "deepseek-v4-flash"
+    assert model.model == "deepseek-flash"
 
 
 def test_get_model_provider_only_groq():
-    """Test that 'gptme -m groq' resolves to llama-3.3-70b-versatile."""
+    """Test that 'gptme -m groq' resolves to a model Groq still serves."""
     model = get_model("groq")
     assert model.provider == "groq"
-    assert model.model == "llama-3.3-70b-versatile"
+    assert model.model == "openai/gpt-oss-120b"
+    assert not model.deprecated
+    assert PROVIDER_DEFAULT_MODELS["groq"] == model.full
+
+
+@pytest.mark.parametrize("name", ["llama-3.1-8b-instant", "llama-3.3-70b-versatile"])
+def test_retired_groq_models_keep_their_prices(name):
+    """Enterprise contracts still use them, and a price of 0 hides their costs."""
+    model = get_model(f"groq/{name}")
+    assert model.deprecated
+    assert model.price_input > 0
+    assert model.price_output > 0
 
 
 @patch("gptme.llm.models.listing._get_configured_providers")
@@ -439,6 +451,42 @@ def test_list_models_available_only(mock_configured, capsys):
     # Should not contain unconfigured providers
     assert "\nopenai" not in output
     assert "\ngemini" not in output
+
+
+def test_custom_provider_without_default_model_says_how_to_name_one(monkeypatch):
+    from gptme.config import ProviderConfig, get_config
+
+    custom = ProviderConfig(name="mycustom", base_url="http://127.0.0.1:9/v1")
+    monkeypatch.setattr(get_config().user, "providers", [custom])
+
+    with pytest.raises(ValueError, match="gptme -m mycustom/your-model-name"):
+        get_model("mycustom")
+
+
+def test_servers_without_a_key_count_as_configured(monkeypatch):
+    """`models list --available` was empty for someone with only a local server."""
+    from gptme.config import ProviderConfig, get_config
+    from gptme.llm.models.listing import _get_configured_providers
+
+    url = "http://127.0.0.1:9/v1"
+    monkeypatch.delenv("OPENAI_API_BASE", raising=False)
+    monkeypatch.delenv("GATEWAY_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_BASE_URL", url)
+    monkeypatch.setattr(
+        get_config().user,
+        "providers",
+        [
+            ProviderConfig(name="ollama", base_url=url),
+            ProviderConfig(name="gateway", base_url=url, api_key_env="GATEWAY_KEY"),
+        ],
+    )
+
+    configured = _get_configured_providers()
+    assert {"local", "ollama"} <= configured
+    assert "gateway" not in configured
+
+    monkeypatch.setenv("GATEWAY_KEY", "x")
+    assert "gateway" in _get_configured_providers()
 
 
 @patch("gptme.llm.models.listing._get_configured_providers")
@@ -523,6 +571,12 @@ def test_kimi_k3_metadata():
     assert model.supports_strict_tools is True
     assert model.price_input == 3.0
     assert model.price_output == 15.0
+
+
+def test_kimi_k2_7_code_does_not_borrow_from_k3():
+    """Older accounts can still use it; K3's 1M context would overfill it."""
+    model = get_model("moonshot/kimi-k2.7-code")
+    assert model.context == 262_144
 
 
 def test_moonshot_kimi_k2_is_text_only():
@@ -647,7 +701,7 @@ class TestClosestModelMatch:
         """Across a major gap, borrow the newest release of that major.
 
         Component-wise distance ranks grok-4 (1, 0) ahead of grok-4.6 (1, 6)
-        and gpt-6-sol ahead of gpt-6.2-sol.
+        and gpt-6-sol ahead of gpt-6.3-astra.
         """
         grok = get_model("xai/grok-5")
         assert grok.context == 500_000
@@ -655,16 +709,16 @@ class TestClosestModelMatch:
         assert grok.max_output == 128_000
 
         gpt7 = get_model("openai/gpt-7")
-        newest = get_model("openai/gpt-6.2-sol")
+        newest = get_model("openai/gpt-6.3-astra")
         assert gpt7.context == newest.context
         assert gpt7.price_input == newest.price_input
         assert gpt7.price_cache_read == newest.price_cache_read
 
     def test_tier_token_beats_a_closer_other_tier(self):
         """A tier word wins before version distance, so prices stay on that tier."""
-        astra = get_model("openai/gpt-6.2-astra")
-        assert astra.price_input == 10
-        assert astra.price_output == 50
+        astra = get_model("openai/gpt-6.9-astra")
+        assert astra.price_input == 8
+        assert astra.price_output == 40
 
         flash = get_model("deepseek/deepseek-v4.2-flash")
         assert flash.price_input == 0.15
@@ -727,15 +781,36 @@ class TestClosestModelMatch:
         assert props["price_input"] == 0.3
         assert props["price_output"] == 1.2
 
-    def test_fast_tier_borrows_fast_card(self):
-        """fast is a tier, so grok-5-fast must not inherit grok-4.6."""
+    def test_fast_tier_borrows_fast_card(self, monkeypatch):
+        """fast is a tier: a current fast model is a better match than grok-4.6."""
+        card = {**MODELS["xai"]["grok-4.3"], "price_input": 0.2, "context": 2_000_000}
+        monkeypatch.setitem(MODELS["xai"], "grok-4.4-fast", card)
         fast = get_model("xai/grok-5-fast")
-        card = get_model("xai/grok-4-1-fast")
         assert fast.model == "grok-5-fast"
-        assert fast.price_input == card.price_input == 0.2
-        assert fast.context == card.context == 2_000_000
-        assert fast.max_output == card.max_output
-        assert fast.price_input != get_model("xai/grok-4.6").price_input
+        assert fast.price_input == 0.2
+        assert fast.context == 2_000_000
+
+    def test_fast_name_without_a_current_fast_model(self):
+        """xAI has retired its fast models, so the newest one is the estimate."""
+        fast = get_model("xai/grok-5-fast")
+        newest = get_model("xai/grok-4.6")
+        assert fast.price_input == newest.price_input
+        assert fast.context == newest.context
+
+    @pytest.mark.parametrize(
+        "name", ["grok-4-1-fast", "grok-4-fast", "grok-4", "grok-3"]
+    )
+    def test_retired_grok_names_carry_the_card_of_grok_4_3(self, name):
+        """xAI answers them with grok-4.3 and bills its price."""
+        retired = get_model(f"xai/{name}")
+        current = get_model("xai/grok-4.3")
+        assert retired.model == name
+        assert retired.deprecated
+        assert retired.context == current.context
+        assert retired.max_output == current.max_output
+        assert retired.price_input == current.price_input
+        assert retired.price_output == current.price_output
+        assert retired.price_tiers == current.price_tiers
 
     def test_closest_warning_names_borrowed_model(self, caplog):
         from gptme.llm.models.resolution import _logged_warnings
@@ -786,6 +861,18 @@ class TestClosestModelMatch:
         assert "llama-3-not-listed" in caplog.text
         assert "128000" in caplog.text
         assert "context_budget" in caplog.text
+
+    def test_local_fallback_names_the_assumed_context_once(self, caplog):
+        """Repeated lookups of one local model log the debug line once."""
+        from gptme.llm.models.resolution import _logged_warnings
+
+        _logged_warnings.clear()
+        with caplog.at_level(logging.DEBUG, logger="gptme.llm.models.resolution"):
+            for _ in range(5):
+                get_model("local/llama-3-not-listed")
+            get_model("local/other-not-listed")
+        assert caplog.text.count("Unknown local model llama-3-not-listed") == 1
+        assert caplog.text.count("Unknown local model other-not-listed") == 1
 
     @patch(
         "gptme.llm.models.listing._get_models_for_provider",
@@ -1006,6 +1093,93 @@ def test_openai_compatible_constructor_stamps_default_tool_format():
         provider_name="custom",
     )
     assert meta.default_tool_format == "tool"
+
+
+@pytest.mark.parametrize(
+    "bad_context",
+    ["32768", 32768.0, 1e5, -1, -8192, 0, None, True, False, [], {}],
+)
+def test_openai_compatible_constructor_rejects_invalid_context_length(bad_context):
+    """A non-int or non-positive context_length falls back to the 128k default."""
+    from gptme.llm.llm_openai import _openai_compatible_model_to_modelmeta
+
+    meta = _openai_compatible_model_to_modelmeta(
+        {"id": "some-model", "context_length": bad_context}, provider_name="custom"
+    )
+    assert meta.context == 128_000
+    assert type(meta.context) is int
+
+
+def test_openai_compatible_constructor_keeps_valid_context_length():
+    from gptme.llm.llm_openai import _openai_compatible_model_to_modelmeta
+
+    meta = _openai_compatible_model_to_modelmeta(
+        {"id": "some-model", "context_length": 32768}, provider_name="custom"
+    )
+    assert meta.context == 32768
+
+
+@pytest.mark.parametrize(
+    "bad_value",
+    ["4096", 4096.5, -1, 0, None, True, False, [0], {}],
+)
+def test_listing_converters_reject_invalid_context_and_max_output(bad_value):
+    """Both listing converters drop a non-int or non-positive context_length and
+    max_completion_tokens (top-level and under top_provider) instead of passing it on."""
+    from gptme.llm.llm_openai import (
+        _openai_compatible_model_to_modelmeta,
+        openrouter_model_to_modelmeta,
+    )
+
+    compat = _openai_compatible_model_to_modelmeta(
+        {
+            "id": "some-model",
+            "context_length": bad_value,
+            "max_completion_tokens": bad_value,
+        },
+        provider_name="custom",
+    )
+    assert compat.context == 128_000
+    assert compat.max_output is None
+
+    router = openrouter_model_to_modelmeta(
+        {
+            "id": "vendor/some-model",
+            "context_length": bad_value,
+            "max_completion_tokens": bad_value,
+            "top_provider": {"max_completion_tokens": bad_value},
+            "pricing": {"prompt": "0", "completion": "0"},
+            "architecture": {"input_modalities": ["text"]},
+            "supported_parameters": [],
+        }
+    )
+    assert router.context == 128_000
+    assert router.max_output is None
+
+
+def test_listing_converters_keep_valid_max_output():
+    from gptme.llm.llm_openai import (
+        _openai_compatible_model_to_modelmeta,
+        openrouter_model_to_modelmeta,
+    )
+
+    compat = _openai_compatible_model_to_modelmeta(
+        {"id": "m", "context_length": 32768, "max_completion_tokens": 4096},
+        provider_name="custom",
+    )
+    assert (compat.context, compat.max_output) == (32768, 4096)
+
+    router = openrouter_model_to_modelmeta(
+        {
+            "id": "vendor/m",
+            "context_length": 32768,
+            "top_provider": {"max_completion_tokens": 2048},
+            "pricing": {"prompt": "0", "completion": "0"},
+            "architecture": {"input_modalities": ["text"]},
+            "supported_parameters": [],
+        }
+    )
+    assert (router.context, router.max_output) == (32768, 2048)
 
 
 def test_model_to_dict_serializes_default_tool_format():

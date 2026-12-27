@@ -208,7 +208,7 @@ def test_chat_config_save_roundtrip(tmp_path: Path):
 
     # Verify file is valid TOML
     config_path = tmp_path / "config.toml"
-    with open(config_path) as f:
+    with open(config_path, encoding="utf-8") as f:
         data = tomlkit.load(f).unwrap()
     assert data["chat"]["model"] == "test/model"
     assert data["chat"]["stream"] is False
@@ -363,6 +363,56 @@ def test_chat_config_agent_profile_from_dict_validation(tmp_path: Path):
         ChatConfig.from_dict(data)
 
 
+def test_chat_config_name_from_dict_validation(tmp_path: Path):
+    """Non-string name in from_dict raises ValueError.
+
+    A non-string name (e.g. int or dict) must be rejected at the API boundary.
+    Otherwise it is saved and later causes conversation search to 500 for every
+    caller when code does ``conv.name.lower()``.
+    """
+
+    def fresh():
+        config = ChatConfig(_logdir=tmp_path)
+        return config.to_dict()
+
+    data = fresh()
+    data["chat"]["name"] = 123
+    with pytest.raises(ValueError, match="chat.name must be a string"):
+        ChatConfig.from_dict(data)
+
+    data = fresh()
+    data["chat"]["name"] = {"bad": "object"}
+    with pytest.raises(ValueError, match="chat.name must be a string"):
+        ChatConfig.from_dict(data)
+
+    # Valid values still work
+    data = fresh()
+    data["chat"]["name"] = "valid name"
+    cfg = ChatConfig.from_dict(data)
+    assert cfg.name == "valid name"
+
+    data = fresh()
+    data["chat"]["name"] = None
+    cfg = ChatConfig.from_dict(data)
+    assert cfg.name is None
+
+
+def test_chat_config_name_load_degrades_non_string(tmp_path: Path):
+    """Non-string name in a saved config is degraded on load so the conversation remains readable.
+
+    from_logdir uses tolerate_malformed_env=True; a poisoned name must not raise,
+    allowing the chat to be opened and then repaired.
+    """
+    logdir = tmp_path / "conv"
+    logdir.mkdir()
+    # Write a config with a non-string name (TOML can represent integers)
+    (logdir / "config.toml").write_text("[chat]\nname = 123\n")
+    cfg = ChatConfig.from_logdir(logdir)
+    assert cfg.name is None  # degraded to default
+    # And the conversation is still loadable
+    assert cfg.workspace is not None
+
+
 @pytest.mark.parametrize(
     ("key", "value"),
     [
@@ -391,3 +441,28 @@ def test_saved_wrong_type_is_dropped_and_degraded(tmp_path, key):
     config = ChatConfig.load_or_create(tmp_path)
     assert getattr(config, key) is None
     assert config._degraded
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"this is = = not toml",
+        b'[chat]\nmodel = "unterminated\n',
+        b"\xff\xfe[chat]\nmodel = 'x'\n",
+    ],
+    ids=["bad-syntax", "unterminated-string", "not-utf8"],
+)
+def test_unreadable_config_save_names_the_file(tmp_path, raw):
+    """Resume on a config.toml that cannot be parsed must name the file, not
+    report the internal 'ChatConfig has no logdir set' invariant."""
+    (tmp_path / "config.toml").write_bytes(raw)
+    config = ChatConfig.load_or_create(tmp_path)
+    with pytest.raises(ValueError, match=r"could not read .*config\.toml"):
+        config.save()
+    assert "_load_failure" not in config.to_dict().get("chat", {})
+    assert (tmp_path / "config.toml").read_bytes() == raw
+
+
+def test_readable_config_has_no_load_failure(tmp_path):
+    (tmp_path / "config.toml").write_text('[chat]\nmodel = "x"\n')
+    assert ChatConfig.load_or_create(tmp_path)._load_failure is None

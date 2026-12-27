@@ -75,3 +75,12 @@ def test_init_creates_project_in_new_directory(tmp_path):
     result = CliRunner().invoke(main, [str(target)])
     assert result.exit_code == 0, result.output
     assert (target / "gptme.toml").exists()
+
+
+@pytest.mark.parametrize("flag", ["--ci", "--makefile", "--lessons", "--skills"])
+def test_init_template_rejects_ignored_options(tmp_path, flag):
+    target = tmp_path / "p"
+    result = CliRunner().invoke(main, [str(target), "--template", "me/tpl", flag])
+    assert result.exit_code == 2
+    assert flag in result.output
+    assert not target.exists()

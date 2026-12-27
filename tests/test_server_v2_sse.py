@@ -364,3 +364,50 @@ def test_generation_complete_before_auto_naming(
         # auto-naming. This avoids racing patch teardown against a slow worker.
         assert auto_name_finished.wait(timeout=2), "auto-naming did not finish"
         auto_name_mock.assert_called_once()
+
+
+@pytest.mark.timeout(20)
+def test_tool_asks_for_approval_while_the_title_is_generated(
+    setup_conversation, event_listener, mock_generation, wait_for_event, auth_headers
+):
+    """The approval must not wait for the title, which takes an LLM call."""
+    port, conversation_id, session_id = setup_conversation
+    url = f"http://localhost:{port}/api/v2/conversations/{conversation_id}"
+    requests.post(
+        url, json={"role": "user", "content": "Create a file"}, headers=auth_headers
+    )
+    naming, title_ready = threading.Event(), threading.Event()
+
+    def slow_title(*args, **kwargs):
+        naming.set()
+        title_ready.wait(timeout=15)
+
+    with (
+        unittest.mock.patch(
+            "gptme.server.session_step._stream",
+            # Not a read-only command: those run without asking, and the step
+            # after them could outlive the patches.
+            mock_generation(["```shell\ntouch new-file\n```"]),
+        ),
+        unittest.mock.patch(
+            "gptme.util.auto_naming.try_auto_name", side_effect=slow_title
+        ),
+    ):
+        requests.post(
+            f"{url}/step",
+            json={"session_id": session_id, "model": "openai/mock-model"},
+            headers=auth_headers,
+        )
+        try:
+            assert naming.wait(timeout=8), "auto-naming did not start"
+            assert wait_for_event(event_listener, "tool_pending", timeout=5), (
+                "the tool waits for the title"
+            )
+            pending = next(
+                e
+                for e in list(event_listener["events"].queue)
+                if e["type"] == "tool_pending"
+            )
+            assert not pending["auto_confirm"]
+        finally:
+            title_ready.set()
