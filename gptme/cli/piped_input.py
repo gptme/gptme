@@ -26,11 +26,12 @@ def _say_still_reading() -> None:
     )
 
 
-def _say_going_on_without() -> None:
+def _say_not_waiting() -> None:
     # Otherwise the model answers about output it never got, and nobody knows why.
     print(
-        "Nothing came through the pipe in time, going on without it. If the other "
-        "command is slow, save its output to a file and give gptme the file.",
+        f"Nothing arrived on stdin within {_STDIN_PIPE_GRACE_PERIOD:g}s, so gptme is "
+        "not waiting for it. If you piped a slow command, save its output to a file "
+        "and give gptme the file.",
         file=sys.stderr,
         flush=True,
     )
@@ -174,12 +175,12 @@ def read_stdin() -> str:
             fd, _STDIN_PIPE_GRACE_PERIOD
         )
         if timed_out:
-            _say_going_on_without()
+            _say_not_waiting()
         if timed_out or not initial_chunk:
             return ""
     else:
         if not readable:
-            _say_going_on_without()
+            _say_not_waiting()
             return ""
 
     # stdin is readable (data available or EOF). Read raw bytes until EOF and
@@ -209,7 +210,7 @@ def read_stdin() -> str:
                 if not saw_data:
                     remaining = initial_deadline - time.monotonic()
                     if remaining <= 0 or not _wait_for_fd_readable(fd, remaining):
-                        _say_going_on_without()
+                        _say_not_waiting()
                         break
                 else:
                     _wait_for_fd_readable(fd, None)

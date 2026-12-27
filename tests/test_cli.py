@@ -417,7 +417,7 @@ def test_read_stdin_says_when_it_gives_up_on_a_pipe(monkeypatch, capsys, writer_
         assert piped_input.read_stdin() == ""
         out, err = capsys.readouterr()
         assert out == ""
-        assert ("going on without it" in err) is not writer_ended
+        assert ("not waiting for it" in err) is not writer_ended
     finally:
         read_file.close()
         if not writer_ended:
@@ -609,7 +609,7 @@ def test_read_stdin_select_fallback_idle_pipe_returns_empty(monkeypatch, capsys)
         assert not watchdog_fired, "stdin read blocked past watchdog on idle pipe"
         assert result == ""
         assert elapsed < 0.4
-        assert "going on without it" in capsys.readouterr().err
+        assert "not waiting for it" in capsys.readouterr().err
     finally:
         timer.cancel()
         _close_write_end()
@@ -744,7 +744,7 @@ def test_read_stdin_nonblocking_spurious_select_readability_respects_grace_perio
     try:
         assert piped_input.read_stdin() == ""
         assert calls >= 2
-        assert "going on without it" in capsys.readouterr().err
+        assert "not waiting for it" in capsys.readouterr().err
 
         # If data arrives during the remaining grace period after a spurious wakeup,
         # _wait_for_fd_readable returns True and the loop retries to read it.
