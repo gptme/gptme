@@ -472,6 +472,7 @@ def is_deterministic_request_error(error: BaseException) -> bool:
 def _at_default_local_address(error: BaseException) -> bool:
     """True if a request went to Ollama's address only because none was set."""
     from ..config import get_config
+    from .provider_plugins import discover_provider_plugins
 
     try:
         url = str(error.request.url)  # type: ignore[attr-defined]
@@ -480,13 +481,12 @@ def _at_default_local_address(error: BaseException) -> bool:
     if not url.startswith(OLLAMA_DEFAULT_BASE_URL):
         return False
     config = get_config()
+    named = [p.base_url for p in config.user.providers]
+    named += [p.base_url for p in discover_provider_plugins()]
     return not (
         config.get_env("OPENAI_API_BASE")
         or config.get_env("OPENAI_BASE_URL")
-        or any(
-            (p.base_url or "").startswith(OLLAMA_DEFAULT_BASE_URL)
-            for p in config.user.providers
-        )
+        or any((u or "").startswith(OLLAMA_DEFAULT_BASE_URL) for u in named)
     )
 
 
