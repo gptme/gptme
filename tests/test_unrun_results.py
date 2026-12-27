@@ -387,6 +387,19 @@ def test_a_shortened_or_reformatted_value_is_not_an_invented_object(real, shown)
     assert correction_after_step(chat(reply, history)) is None
 
 
+def test_a_value_printed_as_text_is_not_an_invented_object():
+    # The last board was printed as `front=50 side=55 back=85`, not as JSON, so only
+    # its `side` value is missing from the earlier objects. A correction here would
+    # tell the model that no tool returned values one did.
+    boards = [board(50, 70, 100), board(0, 0, 85)]
+    reply = "# Result\n\n```json\n" + board(50, 55, 85) + "\n```"
+    history = [
+        ran("python desk.py", "\n".join(boards)),
+        ran("python desk.py --step 4", "front=50 side=55 back=85"),
+    ]
+    assert correction_after_step(chat(reply, *history)) is None
+
+
 def test_removed_result_is_reported_twice_at_most():
     messages = chat(REMOVED_MARKER, invented_result_removed=True)
     for _ in range(2):

@@ -541,12 +541,23 @@ def _json_objects(text: str) -> list[dict[str, str]]:
 _EXACT = re.compile(r"-?\d+|true|false")
 
 
+def _exact_in_text(value: str, evidence: str) -> bool:
+    """Whether ``value`` appears as a whole token in the evidence text.
+
+    A tool may print a value as text (``side=55``) rather than inside a JSON object,
+    so an unseen number is not an invention when the output names it somewhere.
+    """
+    return re.search(rf"(?<![\w.-]){re.escape(value)}(?![\w.])", evidence) is not None
+
+
 def _unreturned_object(shown: str, evidence: str) -> dict[str, str] | None:
     """A shown JSON object that differs from every real one like it, or None.
 
     Only objects with the same keys are compared, so a selection of fields is left
     alone. So is a value no tool returned, unless it and all real ones under its key
-    are whole numbers or booleans: it may be shortened, rounded or reformatted.
+    are whole numbers or booleans: it may be shortened, rounded or reformatted. A
+    number or boolean that the evidence names outside the JSON (``side=55``) was
+    returned, just not as JSON, so it is left alone too.
     """
     if not (objects := [o for o in _json_objects(shown) if len(o) > 1]):
         return None
@@ -558,7 +569,10 @@ def _unreturned_object(shown: str, evidence: str) -> dict[str, str] | None:
             and obj not in alike
             and all(
                 any(r[key] == value for r in alike)
-                or all(_EXACT.fullmatch(v) for v in (value, *(r[key] for r in alike)))
+                or (
+                    all(_EXACT.fullmatch(v) for v in (value, *(r[key] for r in alike)))
+                    and not _exact_in_text(value, evidence)
+                )
                 for key, value in obj.items()
             )
         ):
