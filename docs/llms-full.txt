@@ -16911,9 +16911,16 @@ pipeline stages in the parent shell; the correction's subshell would lose their
 state. Leave ``--rewrite`` off for those shells. The hook cannot detect the
 caller's shell or inherited options from its input.
 
-Use it only with ``Monitor`` in the matcher: with ``Bash``
+Use ``--rewrite`` only with ``Monitor`` in the matcher: with ``Bash``
 alone, Claude Code also sends the commands of its Monitor tool to the hook, but
 ignores a corrected command and runs the original.
+
+``--only RULE[,RULE]`` runs just the named rules, by the ids in the table above
+(a rule's registry name, ``tmux-server`` or ``gh-quoting``, also works) and any
+plugin's name. A hook that replaces an older, narrower one can keep that hook's
+scope this way. An unknown name exits 1 with a message instead of running no
+rules; a harness treats that as a hook error and runs the tool, so a wrapper
+can fall back to what it replaced.
 
 Codex (``~/.codex/hooks.json``; approve the hook with ``/hooks`` before it runs):
 
@@ -23488,7 +23495,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 398,132 source lines · 614,835 test lines · generated 2026-12-27T06:38:22+00:00
+Profile: **monorepo** · 398,194 source lines · 614,920 test lines · generated 2026-12-27T06:43:52+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23541,7 +23548,7 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 151,082 | 12,051 | 7% | 2026-12-27 |
+| Core | 151,144 | 12,051 | 7% | 2026-12-27 |
 | Tools | 69,903 | 0 | 0% | 2026-12-27 |
 | Web UI | 68,626 | 78,323 | 53% | 2026-12-27 |
 | Server | 33,874 | 0 | 0% | 2026-12-27 |
@@ -23552,7 +23559,7 @@ Counts exclude prose and configuration files.
 | site | 3,437 | 353 | 9% | 2026-12-26 |
 | docs | 731 | 0 | 0% | 2026-12-27 |
 | .github | 88 | 0 | 0% | 2026-12-27 |
-| Tests | 0 | 523,688 | 100% | 2026-12-27 |
+| Tests | 0 | 523,773 | 100% | 2026-12-27 |
 
 # Trend (weekly git samples)
 
@@ -23565,7 +23572,7 @@ Counts exclude prose and configuration files.
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
-| 2026-W52 | c19daf3296 | 398,132 | 614,835 | `gptme/server/api_v2.py` (6,978) |
+| 2026-W52 | 2fc3e4d69f | 398,194 | 614,920 | `gptme/server/api_v2.py` (6,978) |
 
 
    :parser: myst_parser.parsers.docutils_

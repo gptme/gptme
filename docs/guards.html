@@ -731,9 +731,15 @@ without an inherited <code class="docutils literal notranslate"><span class="pre
 pipeline stages in the parent shell; the correction’s subshell would lose their
 state. Leave <code class="docutils literal notranslate"><span class="pre">--rewrite</span></code> off for those shells. The hook cannot detect the
 caller’s shell or inherited options from its input.</p>
-<p>Use it only with <code class="docutils literal notranslate"><span class="pre">Monitor</span></code> in the matcher: with <code class="docutils literal notranslate"><span class="pre">Bash</span></code>
+<p>Use <code class="docutils literal notranslate"><span class="pre">--rewrite</span></code> only with <code class="docutils literal notranslate"><span class="pre">Monitor</span></code> in the matcher: with <code class="docutils literal notranslate"><span class="pre">Bash</span></code>
 alone, Claude Code also sends the commands of its Monitor tool to the hook, but
 ignores a corrected command and runs the original.</p>
+<p><code class="docutils literal notranslate"><span class="pre">--only</span> <span class="pre">RULE[,RULE]</span></code> runs just the named rules, by the ids in the table above
+(a rule’s registry name, <code class="docutils literal notranslate"><span class="pre">tmux-server</span></code> or <code class="docutils literal notranslate"><span class="pre">gh-quoting</span></code>, also works) and any
+plugin’s name. A hook that replaces an older, narrower one can keep that hook’s
+scope this way. An unknown name exits 1 with a message instead of running no
+rules; a harness treats that as a hook error and runs the tool, so a wrapper
+can fall back to what it replaced.</p>
 <p>Codex (<code class="docutils literal notranslate"><span class="pre">~/.codex/hooks.json</span></code>; approve the hook with <code class="docutils literal notranslate"><span class="pre">/hooks</span></code> before it runs):</p>
 <div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span><span class="nt">"hooks"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"PreToolUse"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">"matcher"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Bash"</span><span class="p">,</span><span class="w"> </span><span class="nt">"hooks"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
 <span class="w">  </span><span class="p">{</span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"command"</span><span class="p">,</span><span class="w"> </span><span class="nt">"command"</span><span class="p">:</span><span class="w"> </span><span class="s2">"gptme-util guard check --format codex"</span><span class="p">}</span>
