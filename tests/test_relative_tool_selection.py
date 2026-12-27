@@ -227,6 +227,21 @@ def test_saved_glob_matching_no_tool_is_skipped_with_a_warning(tmp_path, glob, c
     assert ChatConfig.from_logdir(tmp_path / "logs").tools == [f"+{glob}"]
 
 
+def test_saved_exclusion_with_a_glob_matching_no_tool_resumes(tmp_path, caplog):
+    """The web UI can add ``github.*`` to a conversation saved with ``-watch``."""
+    saved = ["-watch", "resume_down_server.*"]
+    ChatConfig(_logdir=tmp_path / "logs", tools=saved).save()
+    resumed = _setup(tmp_path, None, True)
+    assert resumed.chat
+    loaded = [t.name for t in init_tools(resumed.chat.tools, interactive=True)]
+    assert loaded
+    assert "watch" not in loaded
+    assert "No tool here matches 'resume_down_server.*'" in caplog.text
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == [
+        "-watch,+resume_down_server.*"
+    ]
+
+
 def test_typed_glob_matching_no_tool_still_errors(tmp_path):
     with pytest.raises(UnknownToolError, match="resume_down_server"):
         _setup(tmp_path, "+resume_down_server.*", True)
