@@ -3580,11 +3580,20 @@ def _transform_msgs_for_special_provider(
                 and msg.get("role") == "assistant"
                 and msg.get("tool_calls")
             )
+            # In thinking mode, once tools are involved DeepSeek rejects (400) a
+            # request where ANY assistant message lacks reasoning_content, including
+            # earlier turns that did not call a tool:
+            # https://api-docs.deepseek.com/guides/thinking_mode/#tool-calls
+            needs_reasoning_content = is_assistant_tool_call or (
+                model.provider in ("deepseek", "opencode-go")
+                and msg.get("role") == "assistant"
+                and model.supports_reasoning
+            )
             # Handle messages without content (e.g., tool call messages with no text)
             if content is None:
-                # DeepSeek requires reasoning_content for assistant messages with tool_calls
+                # DeepSeek requires reasoning_content on assistant messages (see above)
                 # since we don't store reasoning_content in Message objects, add empty field
-                if is_assistant_tool_call:
+                if needs_reasoning_content:
                     result.append(cast(MessageDict, {**msg, "reasoning_content": ""}))
                 else:
                     result.append(cast(MessageDict, msg))
@@ -3600,13 +3609,13 @@ def _transform_msgs_for_special_provider(
                 text_content = (
                     "\n\n".join(text_parts) if text_parts else "[non-text content]"
                 )
-                # For DeepSeek reasoner with tool calls: extract <think> into reasoning_content.
+                # For DeepSeek thinking models: extract <think> into reasoning_content.
                 # deepseek-reasoner embeds reasoning in <think> tags in gptme's log;
                 # the API expects it in a separate reasoning_content field.
-                if is_assistant_tool_call and model.supports_reasoning:
+                if needs_reasoning_content and model.supports_reasoning:
                     reasoning, cleaned = _extract_and_strip_reasoning(text_content)
                     result_msg: dict[str, Any] = {**msg, "reasoning_content": reasoning}
-                    if cleaned:
+                    if cleaned or not is_assistant_tool_call:
                         result_msg["content"] = cleaned
                     else:
                         result_msg.pop("content", None)
@@ -3615,11 +3624,11 @@ def _transform_msgs_for_special_provider(
                     result.append(cast(MessageDict, {**msg, "content": text_content}))
             else:
                 # content is a string
-                # For DeepSeek reasoner with tool calls: extract <think> into reasoning_content
-                if is_assistant_tool_call and model.supports_reasoning:
+                # For DeepSeek thinking models: extract <think> into reasoning_content
+                if needs_reasoning_content and model.supports_reasoning:
                     reasoning, cleaned = _extract_and_strip_reasoning(content)
                     result_msg = {**msg, "reasoning_content": reasoning}
-                    if cleaned:
+                    if cleaned or not is_assistant_tool_call:
                         result_msg["content"] = cleaned
                     else:
                         result_msg.pop("content", None)
