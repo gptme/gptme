@@ -285,6 +285,40 @@ def test_old_fork_keeps_its_files_when_the_source_is_deleted(client, how, subdir
         assert not list(fork.glob(".workspace-*"))
 
 
+@pytest.mark.parametrize("how", ["server", "cli"])
+@pytest.mark.parametrize("config_kind", ["unknown-key", "malformed", "wrong-type"])
+def test_old_fork_with_invalid_config_keeps_its_files(client, how, config_kind):
+    _create(client)
+    workspace = get_logs_dir() / _SRC / "workspace"
+    (workspace / "report.txt").write_text("work")
+    fork = _fork(client)
+    _link_like_an_old_fork(fork, workspace)
+    config_path = fork / "config.toml"
+    if config_kind == "unknown-key":
+        config = f'[chat]\nworkspace = "{workspace.as_posix()}"\nfuture_key = 1\n'
+    elif config_kind == "malformed":
+        config = "[chat\n"
+    else:
+        config = "[chat]\ntools = 42\n"
+    config_path.write_text(config)
+
+    if how == "server":
+        assert client.delete(f"/api/v2/conversations/{_SRC}").status_code == 200
+    else:
+        assert delete_conversation(_SRC)
+
+    assert not (get_logs_dir() / _SRC).exists()
+    own = fork / "workspace"
+    assert not own.is_symlink()
+    assert (own / "report.txt").read_text() == "work"
+    assert not list(fork.glob(".workspace-*"))
+    if config_kind == "unknown-key":
+        assert "future_key = 1" in config_path.read_text()
+        assert ChatConfig.from_logdir(fork).workspace == own.resolve()
+    else:
+        assert config_path.read_text() == config
+
+
 @pytest.mark.parametrize("fails", ["copy", "save"])
 def test_source_is_kept_when_an_old_fork_cannot_be_copied(client, monkeypatch, fails):
     _create(client)
