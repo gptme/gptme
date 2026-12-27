@@ -3,11 +3,12 @@
 import logging
 import threading
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from itertools import chain
 from typing import TYPE_CHECKING
 
 from ...message import Message
-from .types import Subagent, _subagents, _subagents_lock
+from .types import Subagent, _shadowed_subagents, _subagents, _subagents_lock
 
 if TYPE_CHECKING:
     from ...logmanager import LogManager
@@ -60,31 +61,56 @@ def stop_subagents_of(parent: Subagent, reason: str) -> None:
     lock on the process's working directory.
     """
     with _subagents_lock:
-        current = next(
-            (sa for sa in reversed(_subagents) if sa.logdir == parent.logdir), None
-        )
-        if current is not parent:
+        if not _owns(parent):
             return  # A continuation now owns this conversation and its children.
         # Snapshot the whole tree before cancellation. Finished intermediate
         # runs may have left children running; _cancel_all skips those runs,
         # so relying on their cancellation to recurse would strand the leaves.
+        # A finished intermediate run may sit in the shadowed registry.
         pending = [parent.logdir]
         visited = set(pending)
         runs = []
         while pending:
             logdir = pending.pop()
-            for sa in reversed(_subagents):
+            for sa in chain(reversed(_subagents), reversed(_shadowed_subagents)):
                 if sa.parent_logdir == logdir and sa.logdir not in visited:
                     visited.add(sa.logdir)
                     pending.append(sa.logdir)
                     runs.append(sa)
-    _cancel_all(runs, reason, wait=True)
+    _cancel_all(runs, reason, wait=True, still_wanted=lambda: _owns_locked(parent))
 
 
-def _cancel_all(runs: list[Subagent], reason: str, *, wait: bool) -> None:
+def _owns(parent: Subagent) -> bool:
+    """Whether ``parent`` is the newest run of its conversation. Hold the lock."""
+    current = next(
+        (sa for sa in reversed(_subagents) if sa.logdir == parent.logdir), None
+    )
+    return current is parent
+
+
+def _owns_locked(parent: Subagent) -> bool:
+    with _subagents_lock:
+        return _owns(parent)
+
+
+def _cancel_all(
+    runs: list[Subagent],
+    reason: str,
+    *,
+    wait: bool,
+    still_wanted: Callable[[], bool] | None = None,
+) -> None:
+    """Cancel ``runs``, each in its own thread.
+
+    ``still_wanted`` is asked again just before each cancel: a continuation can
+    take over the conversation after the runs were collected, and then they are
+    its children.
+    """
     from .api import _cancel_run  # api imports the hooks that load with the tool
 
     def cancel(sa: Subagent) -> None:
+        if still_wanted is not None and not still_wanted():
+            return
         try:
             _cancel_run(sa, reason=reason)
         except Exception:

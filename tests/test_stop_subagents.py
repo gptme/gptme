@@ -361,6 +361,62 @@ def _add_child(
     return sa
 
 
+def _nested_tree(tmp_path: Path, release: threading.Event):
+    """outer -> middle (finished) -> inner (running), as registered."""
+    from gptme.tools.subagent.types import _shadowed_subagents
+
+    outer = _add_child(tmp_path, "outer", release, tmp_path / "chat")
+    middle = _add_child(tmp_path, "middle", release, outer.logdir)
+    inner = _add_child(tmp_path, "inner", release, middle.logdir)
+    # A finished run another conversation's "middle" took the ID from.
+    with _subagents_lock:
+        _subagents.remove(middle)
+        _shadowed_subagents.append(middle)
+    return outer, middle, inner
+
+
+def test_stop_reaches_a_child_of_a_shadowed_intermediate_run(tmp_path):
+    from gptme.tools.subagent.stop import stop_subagents_of
+    from gptme.tools.subagent.types import _shadowed_subagents
+
+    release = threading.Event()
+    outer, middle, inner = _nested_tree(tmp_path, release)
+    try:
+        stop_subagents_of(outer, "Stopped")
+        assert inner.status().status == "cancelled"
+    finally:
+        release.set()
+        with _subagents_lock:
+            _shadowed_subagents.remove(middle)
+
+
+def test_a_continuation_published_before_dispatch_keeps_its_children(
+    tmp_path, monkeypatch
+):
+    """The conversation changes hands after the tree was collected."""
+    from gptme.tools.subagent import stop
+
+    release = threading.Event()
+    outer = _add_child(tmp_path, "outer", release, tmp_path / "chat")
+    child = _add_child(tmp_path, "child", release, outer.logdir)
+    original = stop._cancel_all
+
+    def publish_then_cancel(runs, reason, **kwargs):
+        worker = threading.Thread(target=release.wait, daemon=True)
+        worker.start()
+        replacement = Subagent("outer", "p", worker, outer.logdir, None)
+        with _subagents_lock:
+            _subagents.append(replacement)
+        original(runs, reason, **kwargs)
+
+    monkeypatch.setattr(stop, "_cancel_all", publish_then_cancel)
+    try:
+        stop.stop_subagents_of(outer, "Stopped")
+        assert child.status().status == "running"
+    finally:
+        release.set()
+
+
 def test_stop_spares_other_turns_and_conversations(tmp_path, monkeypatch):
     """Also in a reply that starts by itself: no user message opens that turn."""
     chat = importlib.import_module("gptme.chat")
