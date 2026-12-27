@@ -40,15 +40,13 @@ def _keyword_to_pattern(keyword: str) -> re.Pattern[str] | None:
         "error" -> matches "error" literally
         "process killed at * seconds" -> matches "process killed at 120 seconds"
         "timeout*" -> matches "timeout", "timeout30s", "timeouts"
-        "*" -> returns None (single wildcard disabled to prevent over-matching)
+        "*" / "**" -> returns None (wildcard-only keywords over-match)
         "" -> returns None (empty keyword)
     """
-    # Handle empty keyword
-    if not keyword or not keyword.strip():
-        return None
-
-    # Single wildcard matches everything - return None to avoid over-matching
-    if keyword.strip() == "*":
+    stripped = keyword.strip()
+    # Empty, or only * after strip: "*" / "**" / " *** " would compile
+    # ``\\w*`` / ``\\w*\\w*`` and match every word.
+    if not stripped or not stripped.strip("*"):
         return None
 
     # Normalize before caching for efficiency

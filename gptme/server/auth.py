@@ -10,9 +10,13 @@ Supports three authentication methods (checked in order):
 3. Query parameter (deprecated, kept for backward compatibility)
 """
 
+import hashlib
+import hmac
 import logging
 import os
 import secrets
+import time
+from contextvars import ContextVar
 from functools import wraps
 from urllib.parse import urlsplit
 
@@ -250,6 +254,54 @@ def get_trusted_origins(app: flask.Flask) -> set[str]:
     return set(app.config.get("COOKIE_TRUSTED_ORIGINS", ()))
 
 
+def _is_trusted_origin(source: str | None) -> bool:
+    """Whether *source* is the server's own origin or a configured one."""
+    origin = _normalize_origin(source)
+    return origin is not None and (
+        origin == _request_origin() or origin in get_trusted_origins(flask.current_app)
+    )
+
+
+def validate_websocket_origin():
+    """Reject a browser WebSocket handshake from another origin.
+
+    The handshake is a ``GET``, so :func:`validate_cookie_origin` skips it, and
+    browsers apply no CORS to WebSockets: without this check any same-site page
+    could open one with the user's auth cookie. Call it from every WebSocket
+    view that has no per-connection credential of its own.
+
+    It also applies when auth is disabled, where the server cannot see whether a
+    proxy authenticated the request with a cookie. Browsers always send
+    ``Origin`` on a handshake, so a request without one is a non-browser client.
+    A ``Bearer`` header is exempt because browsers cannot attach one.
+    ``Origin: null`` (any sandboxed document) is rejected.
+
+    Returns:
+        A 403 response, or ``None`` to let the handshake proceed.
+    """
+    if request.headers.get("Authorization", "").lower().startswith("bearer"):
+        return None
+    source = request.headers.get("Origin")
+    if source is None or _is_trusted_origin(source):
+        return None
+
+    logger.warning(
+        "Rejected WebSocket handshake for %s from origin %r", request.path, source
+    )
+    return (
+        jsonify(
+            {
+                "error": (
+                    "Cross-origin WebSocket rejected: connect from the server's "
+                    "own origin, or trust the origin with: "
+                    "gptme-server serve --cors-origin <origin>"
+                )
+            }
+        ),
+        403,
+    )
+
+
 def validate_cookie_origin():
     """Flask ``before_request`` hook blocking cross-origin cookie-auth writes.
 
@@ -271,7 +323,9 @@ def validate_cookie_origin():
         return None
     if request.headers.get("Authorization", "").lower().startswith("bearer"):
         return None
-    if not request.cookies.get(AUTH_COOKIE_NAME):
+    # Any of the values may authenticate the request (see ``require_auth``): an
+    # empty one in front, set by another port, must not skip this check.
+    if not any(request.cookies.getlist(AUTH_COOKIE_NAME)):
         return None
 
     origin_header = request.headers.get("Origin")
@@ -280,10 +334,7 @@ def validate_cookie_origin():
         return None
 
     source = origin_header if origin_header is not None else referer_header
-    origin = _normalize_origin(source)
-    if origin is not None and (
-        origin == _request_origin() or origin in get_trusted_origins(flask.current_app)
-    ):
+    if _is_trusted_origin(source):
         return None
 
     logger.warning(
@@ -355,6 +406,45 @@ def set_server_token(token: str) -> None:
     logger.info("Server token updated")
 
 
+def _sign_auth_cookie(server_token: str, scope: str, expires: str) -> str:
+    message = f"gptme-auth-cookie:{scope}:{expires}".encode()
+    return hmac.new(server_token.encode("utf-8"), message, hashlib.sha256).hexdigest()
+
+
+def _make_auth_cookie(server_token: str, scope: str) -> str:
+    """Cookie value for *scope* (one of ``AUTH_COOKIE_PATHS``).
+
+    Browsers send cookies to every port on the host, so any other local server
+    can receive this value. It must therefore never be the server token: it is
+    signed with the token, expires, and only works as a cookie on *scope*.
+    """
+    expires = str(int(time.time()) + AUTH_COOKIE_MAX_AGE)
+    return f"{expires}.{_sign_auth_cookie(server_token, scope, expires)}"
+
+
+def _is_valid_auth_cookie(value: str, server_token: str) -> bool:
+    """Whether *value* is an unexpired cookie issued for the requested path."""
+    expires, _, signature = value.partition(".")
+    if not (expires.isascii() and expires.isdigit() and signature.isascii()):
+        return False
+    scope = "/preview/" if request.path.startswith("/preview/") else "/api/"
+    expected = _sign_auth_cookie(server_token, scope, expires)
+    # Check the signature first: it bounds ``expires`` to values we issued.
+    return secrets.compare_digest(signature, expected) and time.time() < int(expires)
+
+
+# Set while is_authenticated() probes a request that stays reachable without a
+# token. Credentials that are absent or not ours are an expected anonymous call
+# there. A wrong token still logs as a failure wherever it came from, cookies
+# included: a script can guess through any of them.
+_probing: ContextVar[bool] = ContextVar("gptme_auth_probing", default=False)
+
+
+def _log_denied(message: str) -> None:
+    """Log a rejected request, quietly when the caller is only probing."""
+    (logger.debug if _probing.get() else logger.warning)(message)
+
+
 def require_auth(f):
     """Decorator to require bearer token authentication.
 
@@ -393,7 +483,7 @@ def require_auth(f):
             try:
                 scheme, token = auth_header.split(" ", 1)
             except ValueError:
-                logger.warning("Invalid Authorization header format")
+                _log_denied("Invalid Authorization header format")
                 return jsonify({"error": "Invalid authorization header format"}), 401
             if scheme.lower() != "bearer":
                 # Not ours: e.g. a basic-auth reverse proxy in front of the
@@ -406,9 +496,19 @@ def require_auth(f):
 
         # 2. Check HttpOnly cookie (for SSE/EventSource connections)
         if not token:
-            token = request.cookies.get(AUTH_COOKIE_NAME)
-            if token:
-                logger.debug("Using cookie authentication")
+            # Browsers share cookies across ports, so another page on this host
+            # can add a value of the same name, and theirs may come first.
+            for value in request.cookies.getlist(AUTH_COOKIE_NAME):
+                if _is_valid_auth_cookie(value, server_token):
+                    logger.debug("Using cookie authentication")
+                    flask.g.authenticated_by_cookie = True
+                    return f(*args, **kwargs)
+                # Cookies set by older versions hold the raw token until the
+                # webui replaces them; it is compared below.
+                if token is None or secrets.compare_digest(
+                    value.encode("utf-8"), server_token.encode("utf-8")
+                ):
+                    token = value
 
         # 3. Query parameter fallback (deprecated, kept for backward compat)
         if not token:
@@ -420,9 +520,9 @@ def require_auth(f):
 
         if not token:
             if foreign_scheme:
-                logger.warning(f"Invalid authentication scheme: {foreign_scheme}")
+                _log_denied(f"Invalid authentication scheme: {foreign_scheme}")
                 return jsonify({"error": "Invalid authentication scheme"}), 401
-            logger.warning("Missing authentication credentials")
+            _log_denied("Missing authentication credentials")
             return jsonify({"error": "Missing authentication credentials"}), 401
 
         # WSGI exposes raw Authorization header bytes as Latin-1 text. Query
@@ -448,6 +548,33 @@ def require_auth(f):
         return f(*args, **kwargs)
 
     return decorated_function
+
+
+def is_authenticated() -> bool:
+    """Whether the current request would pass :func:`require_auth`.
+
+    For endpoints that stay reachable without a token, so clients can probe a
+    server before they authenticate, but that return deployment detail only to
+    authenticated callers.
+
+    Runs the real decorator over a no-op so the accepted credentials (bearer
+    header, cookie, deprecated query parameter, and the Latin-1 header-byte
+    handling) can never drift from :func:`require_auth`. A request without a
+    token is logged at debug level, since an anonymous probe is expected; a wrong
+    token still logs a warning.
+    """
+    granted: list[bool] = []
+
+    @require_auth
+    def _probe() -> None:
+        granted.append(True)
+
+    token = _probing.set(True)
+    try:
+        _probe()
+    finally:
+        _probing.reset(token)
+    return bool(granted)
 
 
 def init_auth(host: str = "127.0.0.1", display: bool = True) -> str | None:
@@ -491,8 +618,7 @@ def init_auth(host: str = "127.0.0.1", display: bool = True) -> str | None:
         logger.info("gptme-server Authentication")
         logger.info("=" * 60)
         if env_token:
-            logger.info(f"Token: {token}")
-            logger.info("")
+            # Never log it: whoever set it has it, and logs get shared.
             logger.info("Authentication is ENABLED (token from environment)")
             logger.info("Change token with: GPTME_SERVER_TOKEN=xxx gptme-server serve")
         else:
@@ -529,6 +655,10 @@ def set_auth_cookie():
     Returns:
         200 with success message and Set-Cookie header.
     """
+    if flask.g.get("authenticated_by_cookie"):
+        # A leaked cookie must not be able to outlive its expiry by renewing.
+        return jsonify({"error": "Setting the auth cookie requires the token"}), 403
+
     server_token = get_server_token()
     if not server_token:
         return jsonify({"error": "Authentication system error"}), 500
@@ -537,7 +667,7 @@ def set_auth_cookie():
     for cookie_path in AUTH_COOKIE_PATHS:
         response.set_cookie(
             AUTH_COOKIE_NAME,
-            server_token,
+            _make_auth_cookie(server_token, cookie_path),
             max_age=AUTH_COOKIE_MAX_AGE,
             httponly=True,
             samesite="Lax",

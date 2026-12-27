@@ -110,9 +110,44 @@ def _config_for_imported(config: Config, imported: ImportedServer) -> Config:
     return client_config
 
 
-def _echo_disabled() -> None:
+def _withheld_servers(config: Config) -> list[str]:
+    """Names of the servers in a project gptme.toml that is not approved.
+
+    They are left out of the loaded config, so without this they look as if they
+    were never configured.
+    """
+    from ..config.trust import trust_source
+
+    if config.project is None:
+        return []
+    original = trust_source(config.project).mcp
+    if original is None:
+        return []
+    # An explicit `enabled = false` keeps the layer but still drops its servers.
+    mcp = config.project.mcp
+    loaded = {server.name for server in mcp.servers} if mcp else set()
+    return [server.name for server in original.servers if server.name not in loaded]
+
+
+def _echo_withheld(names: list[str]) -> None:
+    from ..config.trust import sanitize_for_prompt
+
+    shown = ", ".join(sanitize_for_prompt(name) for name in names)
+    click.echo(f"🔒 This project's MCP servers are not approved yet: {shown}")
+    click.echo("   To review its gptme.toml, start `gptme` in this directory")
+
+
+def _echo_disabled(config: Config) -> None:
+    from ..config.trust import trust_source
     from ..config.user import get_user_config_paths
 
+    if withheld := _withheld_servers(config):
+        _echo_withheld(withheld)
+        # Approving only turns MCP on if the project says so itself.
+        assert config.project is not None
+        original = trust_source(config.project).mcp
+        if original is not None and original.enabled:
+            return
     click.echo("❌ MCP is disabled in config")
     click.echo(
         "   To enable it, set `enabled = true` under `[mcp]` in "
@@ -198,14 +233,20 @@ def mcp_list(as_json: bool) -> None:
     imported = get_imported_servers(config)
 
     if not config.mcp.enabled:
-        _echo_disabled()
+        _echo_disabled(config)
         if imported:
             click.echo()
         _echo_imported(imported)
         return
 
+    withheld = _withheld_servers(config)
+    if withheld:
+        _echo_withheld(withheld)
+        click.echo()
+
     if not config.mcp.servers:
-        click.echo("📭 No MCP servers configured")
+        if not withheld:
+            click.echo("📭 No MCP servers configured")
         if imported:
             click.echo()
         _echo_imported(imported)
@@ -245,7 +286,7 @@ def mcp_list(as_json: bool) -> None:
                 )
                 click.echo(f"   Tools: {', '.join(tool_names)}{more}")
         except Exception as e:
-            click.echo(f"   Status: ❌ Connection failed: {e}")
+            _echo_connection_failed(client, server.name, e, "   Status: ")
         finally:
             if client is not None:
                 client.close()
@@ -313,11 +354,14 @@ def mcp_test(server_name: str):
         config = _config_for_imported(config, imported)
         server = next(s for s in config.mcp.servers if s.name == server_name)
     elif not config.mcp.enabled:
-        _echo_disabled()
+        _echo_disabled(config)
         sys.exit(1)
 
     if not server:
-        click.echo(f"❌ Server '{server_name}' not found in config")
+        if server_name in (withheld := _withheld_servers(config)):
+            _echo_withheld(withheld)
+        else:
+            click.echo(f"❌ Server '{server_name}' not found in config")
         sys.exit(1)
 
     if not server.enabled:
@@ -360,11 +404,41 @@ def _connection_test(
         _echo_description_lint(tools.tools)
         return True
     except Exception as e:
-        click.echo(f"❌ Connection failed: {scrub_error(e, server_name)}")
+        _echo_connection_failed(client, server_name, e)
         return False
     finally:
         if client is not None:
             client.close()
+
+
+# How many of a failed server's last lines are shown.
+_SERVER_OUTPUT_LINES = 12
+
+
+def _echo_connection_failed(
+    client: "MCPClient | None", server_name: str, error: Exception, label: str = ""
+) -> None:
+    """Say that a connection failed and, for a stdio server, what it printed.
+
+    A server that crashes at startup only leaves "Connection closed" as the
+    error; the reason is in its own output.
+    """
+    from ..config.trust import sanitize_for_prompt
+    from ..mcp.description_lint import visible
+
+    reason = scrub_error(error, server_name) or type(error).__name__
+    click.echo(f"{label}❌ Connection failed: {reason}")
+    output = client.failed_server_output if client is not None else ""
+    # Scrub before cutting: a credential can span several lines.
+    lines = scrub_error(output, server_name).splitlines()
+    lines = [line.rstrip() for line in lines if line.strip()]
+    if not lines:
+        return
+    click.echo("   The server's last output:")
+    for line in lines[-_SERVER_OUTPUT_LINES:]:
+        click.echo(f"     {visible(sanitize_for_prompt(line))}")
+    if client is not None and client.failed_server_log is not None:
+        click.echo(f"   Full log: {path_with_tilde(client.failed_server_log)}")
 
 
 def _echo_description_lint(tools) -> None:
@@ -446,7 +520,7 @@ def mcp_add(
 
     \b
     Examples:
-        gptme-util mcp add dev.served/sqlite
+        gptme-util mcp add com.microsoft/microsoft-learn-mcp
         gptme-util mcp add --from-url https://example.com/mcp --header Authorization
     """
     if bool(registry_id) == bool(url):
@@ -540,7 +614,7 @@ def mcp_add(
     if enable and config.mcp.enabled:
         click.echo("✅ Enabled MCP")
     if not config.mcp.enabled:
-        _echo_disabled()
+        _echo_disabled(config)
         return
     click.echo(f"🔌 Testing {name}...")
     if not _connection_test(config, name):
@@ -669,10 +743,13 @@ def mcp_info(server_name: str):
                 tools, session = client.connect(server_name)
                 click.echo(f"✅ Connected ({len(tools.tools)} tools available)")
             except Exception as e:
-                click.echo(f"❌ Connection failed: {e}")
+                _echo_connection_failed(client, server_name, e)
             finally:
                 if client is not None:
                     client.close()
+    elif server_name in (withheld := _withheld_servers(config)):
+        _echo_withheld(withheld)
+        sys.exit(1)
     else:
         # Not found locally, search registries
         click.echo(f"Server '{server_name}' not configured locally.")
@@ -743,28 +820,9 @@ def mcp_serve(
     Tip: the standalone ``gptme-mcp-server`` command is equivalent and slightly
     shorter for Claude Desktop configs.
     """
-    import logging
+    from .cmd_mcp_serve import serve
 
-    from ..mcp.server import DEFAULT_TOOLS, PROFILES, GptmeMCPServer
-
-    logging.basicConfig(level=getattr(logging, log_level.upper()), format="%(message)s")
-
-    # The default profile keeps the historical contract: leave tool_names as
-    # None so the server resolves DEFAULT_TOOLS itself. Only a non-default
-    # profile pins an explicit list.
-    tool_names: list[str] | None = (
-        None if profile == "default" else list(PROFILES[profile])
-    )
-    if tools:
-        tool_names = [t.strip() for t in tools.split(",") if t.strip()]
-
-    click.echo(
-        f"Starting gptme MCP server (tools: {','.join(tool_names or DEFAULT_TOOLS)})",
-        err=True,
-    )
-
-    server = GptmeMCPServer(tool_names=tool_names, workspace=workspace)
-    server.serve_stdio()
+    serve(profile, tools, workspace, log_level)
 
 
 def _client_option(func):

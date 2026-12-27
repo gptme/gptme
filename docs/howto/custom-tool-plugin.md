@@ -20,7 +20,7 @@ in its Python (`ipython`) tool so the agent can call them.
 A plugin that lets gptme query a local SQLite database:
 
 ```python
-# my_gptme_plugin/__init__.py
+# my_gptme_plugin/my_gptme_plugin/__init__.py
 import sqlite3
 from gptme.tools.base import ToolSpec
 from gptme.plugins.plugin import GptmePlugin
@@ -63,7 +63,7 @@ plugin = GptmePlugin(
 ## Register the entry point
 
 ```toml
-# pyproject.toml (in the plugin package)
+# my_gptme_plugin/pyproject.toml
 [project]
 name = "my-gptme-plugin"
 version = "0.1.0"

@@ -109,7 +109,7 @@ export const SidebarIcons: FC<Props> = ({ tasks }) => {
         {navItems.map(({ id, icon: Icon, label, section }) => {
           const isActive = currentSection === section;
           const badge = id === 'tasks' && activeTasks.length > 0 ? activeTasks.length : null;
-          const actionLabel = id === 'chat' && isActive ? 'Toggle conversations sidebar' : label;
+          const actionLabel = id === 'chat' && isActive ? `${label}: show or hide the list` : label;
 
           return (
             <TooltipProvider key={id}>
@@ -158,7 +158,7 @@ export const SidebarIcons: FC<Props> = ({ tasks }) => {
                 variant="ghost"
                 className="h-8 w-full min-w-0 justify-start gap-2 px-2"
                 onClick={() => commandPaletteOpen$.set(true)}
-                aria-label="Search"
+                aria-keyshortcuts="Meta+K Control+K"
               >
                 <Search className="h-4 w-4 flex-shrink-0" />
                 <span
@@ -167,7 +167,12 @@ export const SidebarIcons: FC<Props> = ({ tasks }) => {
                   }`}
                 >
                   <span className="truncate">Search</span>
-                  <span className="ml-auto flex-shrink-0 text-xs text-muted-foreground">⌘K</span>
+                  <span
+                    aria-hidden="true"
+                    className="ml-auto flex-shrink-0 text-xs text-muted-foreground"
+                  >
+                    ⌘K
+                  </span>
                 </span>
               </Button>
             </TooltipTrigger>

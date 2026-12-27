@@ -1004,6 +1004,36 @@ def test_start_acp_step_thread_propagates_contextvars(monkeypatch, tmp_path):
     }
 
 
+def test_start_acp_step_thread_does_not_inherit_loaded_agent_files(
+    monkeypatch, tmp_path
+):
+    """gptme/gptme#5982: the ACP worker must not share the request thread's set."""
+    import gptme.server.session_step as sessions_mod
+    from gptme.prompts import _loaded_agent_files_var
+    from gptme.server.api_v2_sessions import ConversationSession
+
+    seen: list[set[str] | None] = []
+    done = threading.Event()
+
+    async def _fake_acp_step(conversation_id, session, workspace, **_kwargs):
+        seen.append(_loaded_agent_files_var.get())
+        session.generating = False
+        session.generating_since = None
+        done.set()
+
+    monkeypatch.setattr(sessions_mod, "_acp_step", _fake_acp_step)
+    session = ConversationSession(id="sid-fresh", conversation_id="conv-fresh")
+
+    token = _loaded_agent_files_var.set({"/conversation-a/AGENTS.md"})
+    try:
+        sessions_mod._start_acp_step_thread("conv-fresh", session, tmp_path)
+        assert done.wait(timeout=2), "ACP thread did not complete"
+    finally:
+        _loaded_agent_files_var.reset(token)
+
+    assert seen == [None]
+
+
 def test_iter_text_from_acp_update_shapes():
     import gptme.server.session_step as sessions_mod
 

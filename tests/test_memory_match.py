@@ -938,7 +938,7 @@ def test_lesson_candidates_discovery_failure_keeps_memories(
     assert "broken lesson dir" in captured.err
 
 
-@pytest.mark.parametrize("missing", ["nope", "a-file"])
+@pytest.mark.parametrize("missing", ["nope", "a-file", "x" * 256, "é" * 128])
 def test_match_rejects_lesson_dir_that_is_not_a_directory(lesson_env, missing):
     """A mistyped --lesson-dir must not read as "no lesson matched" (#5214)."""
     path = lesson_env.parent / missing
@@ -1055,3 +1055,15 @@ def test_recall_dedup_hook_json_without_prompt_flag_fails_open(tmp_path, monkeyp
     )
     assert result.exit_code == 0, result.output
     assert "no effect" in result.stderr
+
+
+@pytest.mark.parametrize("component", ["a" * 256, "é" * 128])
+def test_lesson_dir_over_long_component_is_usage_error(tmp_path: Path, component: str):
+    """ENAMETOOLONG from Path.is_dir must read as 'not an existing directory'."""
+    result = CliRunner().invoke(
+        util_main,
+        ["memory", "match", "--lesson-dir", str(tmp_path / component), "text"],
+    )
+    assert result.exit_code == 2, result.output
+    assert not isinstance(result.exception, OSError)
+    assert "is not an existing directory" in result.output

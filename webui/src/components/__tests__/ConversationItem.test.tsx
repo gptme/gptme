@@ -1,12 +1,17 @@
-import { act, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
-import { ConversationItem, type ConversationItemProps } from '../ConversationItem';
+import {
+  ConversationItem,
+  getConversationKey,
+  type ConversationItemProps,
+} from '../ConversationItem';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { conversations$, initConversation, setPendingTool } from '@/stores/conversations';
 
 const conversationId = 'pending-tool-icon-test';
 
-function renderItem(serverId?: string) {
+function renderItem(serverId?: string, overrides: Partial<ConversationItemProps> = {}) {
   const props: ConversationItemProps = {
     conv: {
       id: conversationId,
@@ -30,6 +35,7 @@ function renderItem(serverId?: string) {
     demoIds: new Set(),
     normalizedFilter: '',
     setOptimisticStars: jest.fn(),
+    ...overrides,
   };
   return render(
     <TooltipProvider>
@@ -47,7 +53,7 @@ afterEach(() => {
   conversations$.set(new Map());
 });
 
-it('reactively shows an accessible SVG icon while a tool awaits confirmation', () => {
+it('reactively shows an accessible SVG icon while a tool awaits confirmation', async () => {
   const { container } = renderItem();
   expect(screen.queryByLabelText(/Pending tool:/)).not.toBeInTheDocument();
 
@@ -61,9 +67,11 @@ it('reactively shows an accessible SVG icon while a tool awaits confirmation', (
   expect(icon).toHaveAttribute('aria-hidden', 'true');
   expect(container).not.toHaveTextContent('⚙');
 
-  // The existing hover/focus tooltip still names the tool.
-  act(() => indicator.focus());
-  expect(within(screen.getByRole('tooltip')).getByText('Pending tool: shell')).toBeInTheDocument();
+  // The existing hover tooltip still names the tool.
+  await userEvent.hover(indicator);
+  expect(
+    within(await screen.findByRole('tooltip')).getByText('Pending tool: shell')
+  ).toBeInTheDocument();
 
   act(() => {
     setPendingTool(conversationId, null, null);
@@ -82,4 +90,21 @@ it('does not show a pending tool from a same-ID conversation on another server',
   setPendingTool(conversationId, 'tool-1', { tool: 'shell', args: [], content: 'pwd' });
   renderItem('another-server');
   expect(screen.queryByLabelText(/Pending tool:/)).not.toBeInTheDocument();
+});
+
+it('keeps renaming on the Enter that accepts an IME candidate', () => {
+  const onRenameSubmit = jest.fn().mockResolvedValue(undefined);
+  renderItem(undefined, {
+    renamingId: getConversationKey({ id: conversationId }),
+    renameValue: '日本語',
+    onRenameSubmit,
+  });
+  const input = screen.getByTestId('conversation-rename-input');
+
+  fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+  fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 }); // WebKit
+  expect(onRenameSubmit).not.toHaveBeenCalled();
+
+  fireEvent.keyDown(input, { key: 'Enter', keyCode: 13 });
+  expect(onRenameSubmit).toHaveBeenCalledTimes(1);
 });

@@ -1,5 +1,6 @@
 import { forwardRef, useCallback, useLayoutEffect, useRef } from 'react';
 import { Textarea } from '@/components/ui/textarea';
+import { isImeKey } from '@/utils/ime';
 
 export interface PromptTextareaProps {
   value: string;
@@ -77,11 +78,9 @@ export const PromptTextarea = forwardRef<HTMLTextAreaElement, PromptTextareaProp
     };
 
     const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      // Let the IME handle candidate selection before file autocomplete or submit.
+      if (isImeKey(e)) return;
       if (onKeyDownCapture?.(e)) return;
-
-      // Skip submit during IME composition (Japanese/Chinese/Korean input,
-      // mobile keyboards): the Enter that confirms a candidate must not submit.
-      if (e.nativeEvent.isComposing) return;
 
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
@@ -96,6 +95,7 @@ export const PromptTextarea = forwardRef<HTMLTextAreaElement, PromptTextareaProp
     return (
       <Textarea
         ref={setRefs}
+        dir="auto"
         rows={1}
         value={value}
         onChange={handleChange}

@@ -44,11 +44,11 @@ To select a provider and model, run ``gptme`` with the ``-m``/``--model`` flag s
     gptme "hello" -m anthropic  # will use provider default
     gptme "hello" -m openrouter/x-ai/grok-4
     gptme "hello" -m openrouter/deepseek/deepseek-v4-flash@together  # pin to Together subprovider
-    gptme "hello" -m deepseek/deepseek-v4-flash
-    gptme "hello" -m xai/grok-4
+    gptme "hello" -m deepseek/deepseek-flash
+    gptme "hello" -m xai/grok-4.6
     gptme "hello" -m grok-subscription/grok-4.6  # uses your SuperGrok subscription
     gptme "hello" -m gemini  # uses the current recommended Gemini model
-    gptme "hello" -m groq/llama-3.3-70b-versatile
+    gptme "hello" -m groq/openai/gpt-oss-120b
     gptme "hello" -m gptme/claude-sonnet-4-6  # use the gptme managed service as router
     gptme "hello" -m local/llama3.2:1b  # uses a local OpenAI-compatible server (e.g. ollama)
     gptme "hello" -m custom/model  # use a custom provider plugin
@@ -202,9 +202,9 @@ to each provider's parameter:
    * - OpenRouter
      - ``reasoning.effort`` (replaces the default ``reasoning.max_tokens`` budget)
      - ``none``, ``minimal``, ``low``, ``medium``, ``high``, ``xhigh``, ``max``
-   * - Moonshot Kimi K3
+   * - Moonshot Kimi K3 models
      - ``reasoning_effort``
-     - ``low``, ``high``, ``max``
+     - ``low``, ``high``, ``max`` (K3.2 Flash also ``medium``, ``xhigh``)
    * - OpenAI Subscription (Codex)
      - ``reasoning.effort`` from the model ``:level`` suffix (default ``medium``)
      - ``low``, ``medium``, ``high``, ``xhigh``
@@ -250,7 +250,7 @@ IDs and custom provider configurations continue to resolve unchanged.
 
 For OpenRouter, use ``openrouter/minimax/minimax-m3.1-flash:free`` or
 ``openrouter/minimax/minimax-m3``. The ordinary model list shows these current
-MiniMax text choices; ``gptme-util models --include-deprecated`` also shows legacy
+MiniMax text choices; ``gptme-util models list --include-deprecated`` also shows legacy
 choices. Flash uses adaptive reasoning with ``max`` effort by default.
 ``GPTME_THINKING_EFFORT`` accepts ``low``, ``medium``, ``high``, ``xhigh``, or
 ``max`` for this OpenRouter route; disabling reasoning is not supported.

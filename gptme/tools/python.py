@@ -41,17 +41,18 @@ from logging import getLogger
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from ..constants import DECLINED_CONTENT
 from ..hooks import (
     ConfirmAction,
     StopPropagation,
     current_conversation_id,
     get_confirmation,
 )
+from ..hooks.confirm import decline_messages
 from ..message import Message
 from ..util.context import md_codeblock
 from ..util.interrupt import (
     CliTermination,
+    UserInterrupt,
     clear_pending,
     interruptible_sleep,
     kill_processes,
@@ -59,6 +60,7 @@ from ..util.interrupt import (
     start_tracking,
     stop_tracking,
 )
+from ..util.output_scope import OutputScope, output_scope
 from ..util.terminal import strip_terminal_controls
 from ..util.workspace import current_workspace
 from . import get_tools
@@ -298,20 +300,12 @@ def suspend_inprocess_session_cwd() -> Generator[None, None, None]:
                 host_cwd,
                 e,
             )
-    # Drop this cell's TeeIO so a nested conversation's capture does not wrap
-    # it and leak that conversation's output into this cell's result.
-    saved_stdout, saved_stderr = sys.stdout, sys.stderr
-    if isinstance(sys.stdout, TeeIO):
-        sys.stdout = sys.stdout.original_stream
-    if isinstance(sys.stderr, TeeIO):
-        sys.stderr = sys.stderr.original_stream
     _inprocess_cwd_tls.pin = None
     _inprocess_cwd_lock.release()
     try:
         yield
     finally:
         _inprocess_cwd_lock.acquire()
-        sys.stdout, sys.stderr = saved_stdout, saved_stderr
         resume_host: Path | None
         try:
             resume_host = Path.cwd()
@@ -481,7 +475,8 @@ def _snapshot_images(cwd: Path) -> dict[Path, tuple[int, int]]:
     except OSError:
         return snapshot
     for p in entries:
-        if p.is_file() and p.suffix.lower() in _IMAGE_EXTS:
+        # Suffix first: is_file() reads the disk for every entry of the folder.
+        if p.suffix.lower() in _IMAGE_EXTS and p.is_file():
             try:
                 st = p.stat()
                 snapshot[p] = (st.st_mtime_ns, st.st_size)
@@ -644,8 +639,26 @@ def _setup_venv_paths(env_only: bool = False) -> None:
         logger.info("Added user venv site-packages to sys.path: %s", sp_resolved)
 
 
+def _load_ipython() -> None:
+    """Import IPython, all of it or none.
+
+    Ctrl+C during the first call can stop the import halfway. The modules that
+    were done stay loaded, the next import then runs in another order and fails
+    on IPython's circular imports, for as long as gptme runs.
+    """
+    before = set(sys.modules)
+    try:
+        import IPython.core.interactiveshell  # noqa: F401
+    except BaseException:
+        for name in set(sys.modules) - before:
+            if name.partition(".")[0] == "IPython":
+                sys.modules.pop(name, None)
+        raise
+
+
 def _new_ipython():
     """Build a fresh in-process IPython shell with the registered functions."""
+    _load_ipython()
     from IPython.core.displayhook import DisplayHook
     from IPython.core.interactiveshell import InteractiveShell  # fmt: skip
 
@@ -663,12 +676,19 @@ def _new_ipython():
         def finish_displayhook(self) -> None:
             pass
 
+    class Shell(InteractiveShell):
+        def init_virtualenv(self) -> None:
+            # IPython inserts $VIRTUAL_ENV's site-packages at sys.path[0], which
+            # shadows gptme's own dependencies (gptme/gptme#6702).
+            # _setup_venv_paths appends it after them instead.
+            pass
+
     _setup_venv_paths()
 
     # Disable colors in IPython to avoid ANSI escape codes in output
     # Note: We set IPython's colors mode directly rather than using NO_COLOR
     # globally, as that would affect other parts of the application (like Rich)
-    shell = InteractiveShell(displayhook_class=ResultDisplayHook)
+    shell = Shell(displayhook_class=ResultDisplayHook)
     shell.colors = "NoColor"
     shell.push(registered_functions)
     return shell
@@ -766,10 +786,19 @@ def _open_spill_file(label: str) -> "PrivateOutputFile | None":
     return open_private_output_file(manager.logdir, "python", f"{stamp}-{label}.txt")
 
 
+_capture_lock = threading.Lock()  # guards installing and removing captures
+
+
 class TeeIO(io.StringIO):
-    def __init__(self, original_stream, label: str = "output"):
+    def __init__(
+        self,
+        original_stream,
+        label: str = "output",
+        scope: OutputScope | None = None,
+    ):
         super().__init__()
         self.original_stream = original_stream
+        self._scope = scope  # None captures every thread
         self._label = label
         self._byte_count = 0
         self._buffered_bytes = 0
@@ -914,10 +943,16 @@ class TeeIO(io.StringIO):
             except OSError as e:
                 logger.warning("Could not close python spill file: %s", e)
 
+    @property
+    def ended(self) -> bool:
+        return self._scope is not None and self._scope.ended
+
     def write(self, s):
 
         self.original_stream.write(s)
         self.original_stream.flush()  # Ensure immediate display
+        if self._scope is not None and not self._scope.includes_current_thread():
+            return len(s)
         # Stop buffering once the cap is reached to avoid unbounded memory growth,
         # but keep the part of a crossing write that still fits.
         n_chars = len(s)
@@ -974,18 +1009,46 @@ class TeeIO(io.StringIO):
             head = _decode_slice(head[:-excess]).encode("utf-8", errors="surrogatepass")
 
 
+def _running(stream: Any) -> Any:
+    """The first stream from ``stream`` downwards that is not an ended capture."""
+    while isinstance(stream, TeeIO) and stream.ended:
+        stream = stream.original_stream
+    return stream
+
+
+def _uninstalled(current: Any, capture: TeeIO) -> Any:
+    """The stream to install once ``capture`` has ended.
+
+    Captures of two threads may overlap and end in any order: one still running
+    on top stays, and ended ones are taken out from below it.
+    """
+    if not isinstance(current, TeeIO) or current.ended:
+        current = capture  # also drops a stream the cell installed itself
+    top = stream = _running(current)
+    while isinstance(stream, TeeIO):
+        below = _running(stream.original_stream)
+        stream.original_stream = below
+        stream = below
+    return top
+
+
 @contextmanager
 def capture_and_display():
-    stdout_capture = TeeIO(sys.stdout, "stdout")
-    stderr_capture = TeeIO(sys.stderr, "stderr")
-    old_stdout, old_stderr = sys.stdout, sys.stderr
-    sys.stdout, sys.stderr = stdout_capture, stderr_capture
-    try:
-        yield stdout_capture, stderr_capture
-    finally:
-        sys.stdout, sys.stderr = old_stdout, old_stderr
-        stdout_capture.finish()
-        stderr_capture.finish()
+    """Capture what this thread, and the threads it starts, print meanwhile."""
+    with output_scope() as scope:
+        with _capture_lock:
+            stdout_capture = TeeIO(sys.stdout, "stdout", scope)
+            stderr_capture = TeeIO(sys.stderr, "stderr", scope)
+            sys.stdout, sys.stderr = stdout_capture, stderr_capture
+        try:
+            yield stdout_capture, stderr_capture
+        finally:
+            with _capture_lock:
+                scope.ended = True
+                sys.stdout = _uninstalled(sys.stdout, stdout_capture)
+                sys.stderr = _uninstalled(sys.stderr, stderr_capture)
+            stdout_capture.finish()
+            stderr_capture.finish()
 
 
 def _kernel_image_attachments(
@@ -1076,6 +1139,13 @@ def _execute_python_kernel(code: str) -> Generator[Message, None, None]:
     except KeyboardInterrupt:
         backend.interrupt()
         backend._drain_until_idle()
+        partial = backend.partial_output()
+        if output := _format_cell_output(partial.stdout, partial.stderr):
+            yield Message(
+                "system",
+                "Execution interrupted.\n\n" + strip_terminal_controls(output),
+                metadata={"tool_status": "failed"},
+            )
         raise
 
     # If the cell returned Message / list[Message] objects directly (via the
@@ -1158,8 +1228,7 @@ def execute_python(
         confirmation_tool_use = ToolUse(tool=owner, args=[], content=code)
     confirm_result = get_confirmation(tool_use=confirmation_tool_use)
     if confirm_result.action != ConfirmAction.CONFIRM:
-        # early return - use DECLINED_CONTENT so chat loop detects declined execution
-        yield Message("system", DECLINED_CONTENT)
+        yield from decline_messages(confirm_result)
         return
 
     from ..util.sound import get_tool_sound_for_tool, play_tool_start
@@ -1215,7 +1284,13 @@ def execute_python(
         # The kernel runs cells in the session workspace (see KernelBackend.execute).
         cwd = current_workspace()
         pre_images = _snapshot_images(cwd)
-        msgs = list(_execute_python_kernel(code))
+        msgs: list[Message] = []
+        try:
+            for msg in _execute_python_kernel(code):
+                msgs.append(msg)  # noqa: PERF402 - keep partial output
+        except KeyboardInterrupt:
+            yield from msgs
+            raise
         post_images = _snapshot_images(cwd)
         plot_artifacts = _make_plot_artifacts(pre_images, post_images)
         if plot_artifacts and msgs:
@@ -1259,6 +1334,15 @@ def execute_python(
         for error in (result.error_before_exec, result.error_in_exec):
             if isinstance(error, CliTermination):
                 raise error
+    # It catches the user's stop too. Pass that on, or the turn would go on with
+    # the stopped cell as an ordinary error.
+    stopped = result is not None and isinstance(result.error_in_exec, UserInterrupt)
+    if stopped:
+        if partial := strip_terminal_controls(
+            _format_cell_output(captured_stdout, captured_stderr)
+        ):
+            yield Message("system", f"Stopped before it finished.\n\n{partial}")
+        raise KeyboardInterrupt
     if timed_out_fired:
         # Strip here too: this branch returns before the shared strip below, and
         # a cell that printed fetched text can carry escape sequences.
@@ -1490,7 +1574,7 @@ def init() -> ToolSpec:
 Available functions:
 {get_functions()}"""
 
-    # Concise function list for tool format (stays within OpenAI's 1024-char limit, see #1697)
+    # Concise function list for tool format (names only, to keep the description short)
     if docker_mode:
         _appendix_concise = (
             "Fresh Docker container; self-contained standard Python only"
@@ -1523,7 +1607,7 @@ Available functions:
     # create a copy with the updated instructions:
     # - instructions: short base text (shared across formats)
     # - instructions_format: format-specific appendices (full signatures for markdown/xml,
-    #   concise names only for tool to stay within OpenAI's 1024-char limit)
+    #   names only for tool, to keep the description short)
     return dataclasses.replace(
         tool,
         instructions=_instructions(),

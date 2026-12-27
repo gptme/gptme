@@ -27,7 +27,9 @@ const VENDOR_CHUNK_BY_PACKAGE: Record<string, string> = {
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => ({
   //base: '/gptme-webui/',  // Add base URL for GitHub Pages (when served under user/org, not as its own subdomain)
-  base: isExtensionBuild ? './' : undefined,
+  // VITE_BASE_PATH=/chat/ mounts the UI under a sub-path behind a reverse proxy
+  // that strips the prefix (see docs/server.rst). Unset = served from the root.
+  base: isExtensionBuild ? './' : process.env.VITE_BASE_PATH || undefined,
   server:
     mode === 'development'
       ? {

@@ -13,6 +13,7 @@ import {
   CommandList,
 } from '@/components/ui/command';
 import type { ConversationSummary } from '@/types/conversation';
+import { displayNameFromId } from '@/utils/conversationId';
 
 interface Props {
   leftId: string;
@@ -54,7 +55,7 @@ function ConversationSelector({
           size="sm"
           className="h-6 max-w-[180px] gap-1 truncate px-1 text-xs font-normal text-muted-foreground hover:text-foreground"
         >
-          <span className="truncate">{current?.name || currentId}</span>
+          <span className="truncate">{current?.name || displayNameFromId(currentId)}</span>
           <ChevronDown className="h-3 w-3 flex-shrink-0" />
         </Button>
       </PopoverTrigger>
@@ -74,7 +75,7 @@ function ConversationSelector({
                     setOpen(false);
                   }}
                 >
-                  <span className="truncate">{conv.name || conv.id}</span>
+                  <span className="truncate">{conv.name || displayNameFromId(conv.id)}</span>
                 </CommandItem>
               ))}
             </CommandGroup>

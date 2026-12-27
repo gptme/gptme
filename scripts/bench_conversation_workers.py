@@ -63,7 +63,7 @@ def worker_main(argv: list[str]) -> None:
     args = ap.parse_args(argv)
 
     if args.lease:  # single-writer lease: held for the worker's lifetime
-        fd = open(args.lease, "a+")
+        fd = open(args.lease, "a+", encoding="utf-8")
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
@@ -215,7 +215,9 @@ class Worker:
 def mem_kb(pid: int) -> dict[str, int]:
     out: dict[str, int] = {}
     try:
-        for line in Path(f"/proc/{pid}/smaps_rollup").read_text().splitlines():
+        for line in (
+            Path(f"/proc/{pid}/smaps_rollup").read_text(encoding="utf-8").splitlines()
+        ):
             k, _, v = line.partition(":")
             if k in ("Rss", "Pss", "Private_Dirty", "Private_Clean"):
                 out[k] = int(v.split()[0])
@@ -231,7 +233,12 @@ def mem_kb(pid: int) -> dict[str, int]:
 
 def cpu_s(pid: int) -> float:
     try:
-        f = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        f = (
+            Path(f"/proc/{pid}/stat")
+            .read_text(encoding="utf-8")
+            .rsplit(")", 1)[1]
+            .split()
+        )
         return (int(f[11]) + int(f[12])) / os.sysconf("SC_CLK_TCK")
     except OSError:
         return float("nan")
@@ -462,7 +469,7 @@ def bench_isolation(preload: str) -> dict:
     for name in ("conv_a", "conv_b"):
         d = base / name
         d.mkdir()
-        (d / "marker.txt").write_text(name)
+        (d / "marker.txt").write_text(name, encoding="utf-8")
         dirs[name] = str(d)
     ws = {n: Worker(d, preload=preload) for n, d in dirs.items()}
     results = {n: w.turn(ISOLATION_CODE)["result"] for n, w in ws.items()}
@@ -502,7 +509,10 @@ def process_running(pid: int) -> bool:
     if sys.platform == "linux":
         try:
             return (
-                Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+                Path(f"/proc/{pid}/stat")
+                .read_text(encoding="utf-8")
+                .rsplit(")", 1)[1]
+                .split()[0]
                 != "Z"
             )
         except FileNotFoundError:

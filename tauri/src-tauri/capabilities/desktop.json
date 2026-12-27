@@ -5,6 +5,8 @@
   "platforms": ["linux", "macOS", "windows"],
   "windows": ["main"],
   "permissions": [
+    "core:window:allow-start-dragging",
+    "core:window:allow-toggle-maximize",
     "shell:default",
     {
       "identifier": "shell:allow-execute",
@@ -22,6 +24,7 @@
       ]
     },
     "shell:allow-open",
+    "dialog:allow-open",
     "updater:default",
     "updater:allow-check",
     "updater:allow-download-and-install"

@@ -1,15 +1,14 @@
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import json
 from logging import getLogger
 from threading import RLock
 from typing import TYPE_CHECKING, Literal, cast
-from xml.sax.saxutils import escape as xml_escape
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
+    from pathlib import Path
 
     import mcp.types as mcp_types
 
@@ -19,20 +18,37 @@ if TYPE_CHECKING:
     from ..mcp.registry import MCPRegistry, RegistryResolution
     from ..message import MessageMetadata
 
-from gptme.config import Config, MCPConfig, MCPServerConfig, get_config, set_config
+from gptme.config import Config, MCPServerConfig, get_config, set_config
 
 from ..mcp.description_lint import warn_suspicious_tool_metadata
 from ..mcp.hints import annotation_hints
 from ..message import Message
 from ..util import serialized
 from ..util.ask_execute import execute_with_confirmation
-from ._mcp_results import _bound_mcp_result, _source_descriptor
+from ._mcp_project_scope import (
+    WorkspaceClients,
+    _mcp_layer_for_server,
+    _project_mcp_servers,
+    _workspace_clients,
+    config_registry,
+    live_client_reusable,
+    owns_loaded_server,
+    project_server_visible,
+    publish_lock,
+    record_project_mcp_server,
+    registry_client,
+    session_registry,
+    take_dropped_clients,
+    withdraw_client,
+)
+from ._mcp_results import (
+    _bound_mcp_result,
+    _cap_server_tool_descriptions,
+    _source_descriptor,
+)
 from .base import (
-    MAX_MCP_SERVER_DESCRIPTION_LENGTH,
-    MAX_TOOL_DESCRIPTION_LENGTH,
     ExecuteFunc,
     Parameter,
-    ToolFormat,
     ToolSpec,
     ToolUse,
     bounded_parameter_enum,
@@ -44,42 +60,7 @@ from .base import (
 logger = getLogger(__name__)
 
 
-def _rendered_prefix(description: str, limit: int) -> str:
-    """Longest prefix of ``description`` whose XML-escaped form fits ``limit``."""
-    used = 0
-    for i, char in enumerate(description):
-        used += len(xml_escape(char))
-        if used > limit:
-            return description[:i]
-    return description
-
-
-def _cap_server_tool_descriptions(specs: list[ToolSpec]) -> list[ToolSpec]:
-    """Apply one combined description budget across a server's tools.
-
-    The budget counts the XML-escaped size, which is what the XML tool format
-    renders (``&`` becomes ``&amp;``). Escaping never shrinks text, so the same
-    bound also holds for the formats that send the description unescaped.
-    """
-    remaining = MAX_MCP_SERVER_DESCRIPTION_LENGTH
-    bounded: list[ToolSpec] = []
-    clipped = False
-    for spec in specs:
-        limit = min(MAX_TOOL_DESCRIPTION_LENGTH, remaining)
-        description = _rendered_prefix(spec.desc, limit)
-        if description != spec.desc:
-            clipped = True
-        remaining -= len(xml_escape(description))
-        bounded.append(dataclasses.replace(spec, desc=description))
-    if clipped:
-        logger.warning(
-            "MCP server descriptions exceeded %d characters; truncating.",
-            MAX_MCP_SERVER_DESCRIPTION_LENGTH,
-        )
-    return bounded
-
-
-# Global storage for MCP clients
+# Clients started from user config. A project's own live in `_workspace_clients`.
 _mcp_clients: dict[str, MCPClient] = {}
 
 # Add type annotation for tool_specs
@@ -116,13 +97,17 @@ def _get_registry() -> MCPRegistry:
 
 
 def get_mcp_clients() -> dict[str, MCPClient]:
-    """Get all loaded MCP clients (pre-configured and dynamic).
+    """Get the active session's MCP clients (pre-configured and dynamic).
 
-    Returns a merged view of all currently loaded MCP clients keyed by
-    server name. The hook layer uses this instead of importing private
-    module-level dicts directly.
+    Keyed by server name; each is the client a lookup of that name would give this
+    session, so another workspace's servers are left out. The hook layer uses this
+    instead of importing private module-level dicts directly.
     """
-    return {**_mcp_clients, **_dynamic_servers}
+    own: dict[str, MCPClient] = session_registry(get_config()) or {}
+    clients = {
+        n: _session_client(n) for n in {**_mcp_clients, **own, **_dynamic_servers}
+    }
+    return {n: found[1] for n, found in clients.items() if found is not None}
 
 
 def clear_mcp_clients() -> None:
@@ -133,6 +118,9 @@ def clear_mcp_clients() -> None:
     """
     _close_client_registry(_mcp_clients)
     _config_server_tool_names.clear()
+    for clients in list(_workspace_clients.values()):
+        _close_client_registry(clients)
+        clients.tool_names.clear()
 
 
 def close_mcp_clients() -> None:
@@ -140,6 +128,7 @@ def close_mcp_clients() -> None:
     clear_mcp_clients()
     _close_client_registry(_dynamic_servers)
     _dynamic_server_tool_names.clear()
+    _project_mcp_servers.clear()
 
 
 def _close_client_registry(clients: dict[str, MCPClient]) -> None:
@@ -156,14 +145,52 @@ def _close_client_registry(clients: dict[str, MCPClient]) -> None:
 def _get_mcp_client(server_name: str, *, session: bool = False) -> MCPClient | None:
     """Get MCP client from either pre-configured or dynamically loaded servers.
 
-    ``session=True`` hides a dynamic server another workspace's session loaded.
+    ``session=True`` hides a dynamic server another workspace's session loaded,
+    and hides project-sourced MCP servers no longer authorized by the active
+    config (for example after trust revocation or from another workspace).
     """
-    if session and server_name not in _mcp_clients:
-        from ..mcp.imports import load_workspace  # lazy: gptme.mcp imports the SDK
+    if session:
+        found = _session_client(server_name)
+        return found[1] if found is not None else None
+    return _registry_of(server_name).get(server_name)
 
-        if load_workspace.refuse(server_name):
-            return None
-    return _mcp_clients.get(server_name) or _dynamic_servers.get(server_name)
+
+def _session_client(server_name: str) -> tuple[dict[str, MCPClient], MCPClient] | None:
+    """The client the active session may use for a name, and the registry it is in."""
+    from ..mcp.imports import load_workspace  # lazy: gptme.mcp imports the SDK
+
+    # One lock around choosing the registry, the owner check and the lookup:
+    # another workspace may publish the same name in between.
+    with publish_lock:
+        own = session_registry(get_config())
+        if own and (client := registry_client(own, server_name, _dynamic_servers)):
+            return own, client
+        clients = _mcp_clients
+        # A server this project loaded itself comes before a shared one.
+        if server_name not in clients or owns_loaded_server(server_name):
+            if load_workspace.refuse(server_name):
+                return None
+            clients = _dynamic_servers
+        client = registry_client(clients, server_name, _dynamic_servers)
+        return (clients, client) if client is not None else None
+
+
+def _registry_of(server_name: str) -> dict[str, MCPClient]:
+    """The registry holding the active session's client for ``server_name``."""
+    if (found := _session_client(server_name)) is not None:
+        return found[0]
+    if server_name not in _mcp_clients and server_name in _dynamic_servers:
+        return _dynamic_servers
+    return _mcp_clients
+
+
+def _tool_names(clients: dict[str, MCPClient]) -> dict[str, list[str]]:
+    """The ToolSpec names each server in a registry registered."""
+    if isinstance(clients, WorkspaceClients):
+        return clients.tool_names
+    if clients is _dynamic_servers:
+        return _dynamic_server_tool_names
+    return _config_server_tool_names
 
 
 def _not_loaded(server_name: str) -> str:
@@ -202,7 +229,10 @@ def _extract_content_text(
 
 
 def _restart_mcp_client(
-    server_name: str, config: Config, failed_client: MCPClient | None = None
+    server_name: str,
+    config: Config,
+    failed_client: MCPClient | None = None,
+    clients: dict[str, MCPClient] | None = None,
 ) -> MCPClient:
     """Restart an MCP client by reconnecting to the server"""
     logger.info(f"Restarting MCP client for server: {server_name}")
@@ -210,11 +240,8 @@ def _restart_mcp_client(
     # Keep a dynamic client's replacement in its original registry as well:
     # startup discovery borrows from that registry directly.
     with _mcp_registry_lock:
-        clients = (
-            _dynamic_servers
-            if server_name not in _mcp_clients and server_name in _dynamic_servers
-            else _mcp_clients
-        )
+        if clients is None:
+            clients = _registry_of(server_name)
         old_client = clients.get(server_name)
         if old_client is None:
             raise RuntimeError(f"MCP server '{server_name}' is no longer loaded")
@@ -235,7 +262,7 @@ def _restart_mcp_client(
     except Exception:
         # Only the last failed reconnect may detach the old entry. A peer can
         # still publish, while explicit unload remains unconditional.
-        _unload_mcp_server(server_name, expected_client=old_client)
+        _unload_mcp_server(server_name, clients, expected_client=old_client)
         with _mcp_registry_lock:
             current = clients.get(server_name)
         if current is not None and current is not old_client:
@@ -312,7 +339,7 @@ def _call_mcp_tool_with_retry(
         try:
             # Get the client for this server
             client = (
-                clients.get(server_name)
+                registry_client(clients, server_name, _dynamic_servers)
                 if clients is not None
                 else _get_mcp_client(server_name)
             )
@@ -335,8 +362,9 @@ def _call_mcp_tool_with_retry(
                     clients is None
                     or clients is _mcp_clients
                     or clients is _dynamic_servers
+                    or isinstance(clients, WorkspaceClients)
                 ):
-                    _restart_mcp_client(server_name, config, failed_client=client)
+                    _restart_mcp_client(server_name, config, client, clients)
                 else:
                     client = clients.pop(server_name, None)
                     if client is not None:
@@ -420,14 +448,11 @@ def _build_tool_specs_for_server(
             for param in parameters
             if param.required
         }
-        example_str = json.dumps(example, indent=2)
 
         name = f"{server_config.name}.{mcp_tool.name}"
-
-        def make_examples(tool_name: str, example_content: str) -> Callable[[str], str]:
-            return lambda tool_format: ToolUse(
-                tool_name, [], example_content
-            ).to_output(cast(ToolFormat, tool_format))
+        # kwargs too: from content alone, the "tool" format would show the
+        # whole JSON object as the value of the first parameter.
+        usage = ToolUse(name, [], json.dumps(example, indent=2), kwargs=example)
 
         hints = annotation_hints(mcp_tool.annotations)
 
@@ -443,7 +468,7 @@ def _build_tool_specs_for_server(
                     clients=client_registry,
                 ),
                 available=True,
-                examples=make_examples(name, example_str),
+                examples=cast("Callable[[str], str]", usage.to_output),
                 block_types=[name],
                 is_mcp=True,
                 hints=hints,
@@ -451,6 +476,13 @@ def _build_tool_specs_for_server(
         )
     warn_suspicious_tool_metadata(server_config.name, tools.tools, logger)
     return _cap_server_tool_descriptions(specs)
+
+
+def _close_quietly(client: MCPClient, message: str) -> None:
+    try:
+        client.close()
+    except Exception:
+        logger.debug(message, exc_info=True)
 
 
 # Function to create MCP tools
@@ -468,6 +500,9 @@ def create_mcp_tools(
     """
     tool_specs: list[ToolSpec] = []
     server_configs = config.mcp.servers if servers is None else servers
+    if servers is None and clients is None:
+        for dropped in take_dropped_clients(config):
+            _close_quietly(dropped, "Failed to close dropped MCP client")
 
     # Skip if MCP is disabled, unless a protocol host explicitly supplied servers.
     # Checked before the MCPClient import: pulling in the mcp SDK costs ~0.5s+.
@@ -475,8 +510,8 @@ def create_mcp_tools(
         return tool_specs
 
     from ..mcp.client import MCPClient
+    from ..mcp.imports import load_workspace
 
-    client_registry = _mcp_clients if clients is None else clients
     client_config = config
     if servers is not None:
         from dataclasses import replace
@@ -487,28 +522,38 @@ def create_mcp_tools(
         client_config.user = replace(config.user)
         client_config.user.mcp = MCPConfig(enabled=True, servers=server_configs)
 
-    # Names stored in client_registry during this call. On strict failure we
-    # close these so a later server's exception cannot leak earlier connections.
-    owned_this_call: list[str] = []
+    # What this call stored, and where. On strict failure we close these so a
+    # later server's exception cannot leak earlier connections.
+    owned_this_call: list[tuple[str, dict[str, MCPClient]]] = []
 
     # Initialize connections to all servers
     for server_config in server_configs:
+        if clients is None:
+            layer, _ = _mcp_layer_for_server(config, server_config.name)
+            client_registry = config_registry(config, layer, _mcp_clients)
+        else:
+            client_registry = clients
+        # Another project's loaded server is not ours to use.
+        loaded = (
+            clients is None
+            and server_config.name in _dynamic_servers
+            and project_server_visible(server_config.name)
+            and not load_workspace.refuse(server_config.name)
+        )
         # A disabled server stays configured (so `/mcp load` can start it on
         # demand) but must not connect at startup. Explicitly supplied servers
         # come from a protocol host that already chose them.
-        if (
-            servers is None
-            and not server_config.enabled
-            and server_config.name not in _dynamic_servers
-        ):
+        if servers is None and not server_config.enabled and not loaded:
             continue
         client: MCPClient | None = None
+        connected = False
         try:
-            if clients is None and server_config.name in _dynamic_servers:
+            if loaded:
                 # Borrow the connection, but share per-server error handling.
                 # Do not mark it owned: discovery must not close a client
                 # previously published by load_mcp_server() on setup failure.
                 dynamic_client = _dynamic_servers[server_config.name]
+                connected = True
                 if dynamic_client.tools is not None:
                     tool_specs.extend(
                         _build_tool_specs_for_server(
@@ -519,20 +564,40 @@ def create_mcp_tools(
                         )
                     )
                 continue
+            if clients is None and servers is None:
+                # Reuse this workspace's live connection instead of reconnecting
+                # (and orphaning it) each time the tool cache is rebuilt.
+                live = client_registry.get(server_config.name)
+                if live_client_reusable(live, server_config):
+                    assert live is not None and live.tools is not None
+                    live_specs = _build_tool_specs_for_server(
+                        server_config, live.tools, client_config, client_registry
+                    )
+                    _tool_names(client_registry)[server_config.name] = [
+                        spec.name for spec in live_specs
+                    ]
+                    tool_specs.extend(live_specs)
+                    continue
             client = MCPClient(config=client_config)
 
             # Connect to server
             tools, session = client.connect(server_config.name)
+            connected = True
 
             # Store the client in the caller-selected registry for execution/restart.
-            client_registry[server_config.name] = client
-            owned_this_call.append(server_config.name)
+            with publish_lock:
+                previous = client_registry.get(server_config.name)
+                client_registry[server_config.name] = client
+            if previous is not None and previous is not client:
+                # An edited definition: close the old client, don't orphan it.
+                _close_quietly(previous, "Failed to close replaced MCP client")
+            owned_this_call.append((server_config.name, client_registry))
 
             server_specs = _build_tool_specs_for_server(
                 server_config, tools, client_config, client_registry
             )
-            if client_registry is _mcp_clients:
-                _config_server_tool_names[server_config.name] = [
+            if clients is None:
+                _tool_names(client_registry)[server_config.name] = [
                     spec.name for spec in server_specs
                 ]
             tool_specs.extend(server_specs)
@@ -552,8 +617,8 @@ def create_mcp_tools(
                 if client_registry.get(server_config.name) is client:
                     del client_registry[server_config.name]
             if strict:
-                for name in owned_this_call:
-                    leftover = client_registry.pop(name, None)
+                for name, registry in owned_this_call:
+                    leftover = registry.pop(name, None)
                     if leftover is not None and leftover is not client:
                         try:
                             leftover.close()
@@ -562,23 +627,18 @@ def create_mcp_tools(
                                 "Failed to close leftover MCP client after strict setup failure",
                                 exc_info=not _needs_scrub(name),
                             )
-                    if client_registry is _mcp_clients:
-                        _config_server_tool_names.pop(name, None)
+                    if clients is None:
+                        _tool_names(registry).pop(name, None)
                 # an imported server's cause chain would carry the unscrubbed text
                 raise RuntimeError(
                     f"Failed to connect to MCP server {server_config.name!r}: "
                     f"{_scrub_error(e, server_config.name)}"
                 ) from (None if _needs_scrub(server_config.name) else e)
-            if _needs_scrub(server_config.name):
-                logger.error(
-                    "Failed to connect to MCP server %s: %s",
-                    server_config.name,
-                    _scrub_error(e, server_config.name),
-                )
-            else:
-                logger.exception(
-                    "Failed to connect to MCP server %s", server_config.name
-                )
+            from ..mcp.failure import log_server_failure
+
+            log_server_failure(
+                logger, server_config, e, connected, servers is None, config
+            )
 
     return tool_specs
 
@@ -614,7 +674,7 @@ def create_mcp_execute_function(
             # Get the client for getting tool definition
             tool_def = None
             client = (
-                clients.get(server_name)
+                registry_client(clients, server_name, _dynamic_servers)
                 if clients is not None
                 else _get_mcp_client(server_name)
             )
@@ -774,32 +834,6 @@ def get_mcp_server_info(name: str) -> str:
     return format_server_details(server)
 
 
-def _mcp_layer_for_server(
-    config: Config, name: str
-) -> tuple[MCPConfig, MCPServerConfig | None]:
-    """Return the writable MCP layer that owns ``name``, plus that entry.
-
-    Layers are scanned in merge order (chat, project, user). If none owns the
-    name, user.mcp is created as needed and returned with ``owned=None`` so the
-    caller can append a new session-local server there.
-    """
-    layers: list[MCPConfig | None] = []
-    if config.chat is not None:
-        layers.append(config.chat.mcp)
-    if config.project is not None:
-        layers.append(config.project.mcp)
-    layers.append(config.user.mcp)
-    for layer in layers:
-        if layer is None:
-            continue
-        owned = next((s for s in layer.servers if s.name == name), None)
-        if owned is not None:
-            return layer, owned
-    if config.user.mcp is None:
-        config.user.mcp = MCPConfig(enabled=True, servers=[])
-    return config.user.mcp, None
-
-
 # Check-to-publish is one step: overlapping loads of a name would each connect
 # and the overwritten client would never close (gptme/gptme#5985).
 @serialized
@@ -854,7 +888,7 @@ def load_mcp_server(
     )
 
     # Check if server already loaded
-    if name in _dynamic_servers or name in _mcp_clients:
+    if name in _dynamic_servers or name in _registry_of(name):
         return load_workspace.refuse(name) or f"Server '{name}' is already loaded."
 
     if (
@@ -1004,7 +1038,7 @@ def load_mcp_server(
                 f"is already configured. Request `load {server_info.name}` instead."
             )
         name = server_info.name
-        if name in _dynamic_servers or name in _mcp_clients:
+        if name in _dynamic_servers or name in _registry_of(name):
             return load_workspace.refuse(name) or f"Server '{name}' is already loaded."
         # Replacing args does not authorize an arbitrary registry executable.
         try:
@@ -1013,6 +1047,9 @@ def load_mcp_server(
             )
         except ValueError as exc:
             return f"Server '{name}' was not loaded: {exc}."
+        given = config_override or {}
+        if not any((server_info.command, server_info.url, given.get("url"))):
+            return f"Server '{name}' was not loaded: {server_info.why_not_runnable()}."
 
         headers = server_info.headers
         if server_info.url:
@@ -1160,15 +1197,13 @@ def load_mcp_server(
     set_config(config)
 
     client: MCPClient | None = None
+    owners: tuple[Path | None, Path | None] = (None, None)
+    project_dir = imported.project_dir if imported is not None else None
     try:
         from ..mcp.client import MCPClient
 
         # Create client and connect
-        client = (
-            MCPClient(config=config, cwd=imported.project_dir)
-            if imported is not None and imported.project_dir is not None
-            else MCPClient(config=config)
-        )
+        client = MCPClient(config=config, cwd=project_dir)
         tools, session = client.connect(name)
 
         # Build ToolSpecs BEFORE publishing the client: a spec-building error
@@ -1181,8 +1216,10 @@ def load_mcp_server(
         # Publish the client, then register the specs everywhere tools are
         # discovered: the available-tools cache (prompt/listing) and the
         # context-local loaded set (get_tools()/get_tool() selection+execution).
-        load_workspace.record(name)
-        _dynamic_servers[name] = client
+        with publish_lock:
+            load_workspace.record(name)
+            _dynamic_servers[name] = client
+            owners = record_project_mcp_server(config, name, layer, project_dir)
         if from_import:
             # Only after a successful connect: a failed load rolls the entry
             # back, and the name must not stay marked for a later definition.
@@ -1239,7 +1276,7 @@ def load_mcp_server(
     except Exception as e:
         # Roll back everything the attempt may have published
         if client is not None:
-            _dynamic_servers.pop(name, None)
+            withdraw_client(_dynamic_servers, name, client, owners)
             try:
                 client.close()
             except Exception:
@@ -1298,23 +1335,24 @@ def unload_mcp_server(name: str) -> str:
         in separate copied contexts (including server tool-execution threads)
         cannot rely on load/unload changes propagating between those contexts.
     """
-    if _get_mcp_client(name, session=True) is None:
+    if (found := _session_client(name)) is None:
         return f"Server '{name}' is not loaded."
-    return _unload_mcp_server(name)
+    return _unload_mcp_server(name, found[0])
 
 
-def _unload_mcp_server(name: str, expected_client: MCPClient | None = None) -> str:
+def _unload_mcp_server(
+    name: str,
+    registry: dict[str, MCPClient],
+    expected_client: MCPClient | None = None,
+) -> str:
     """Detach atomically against restart publication, then close without the lock."""
     with _mcp_registry_lock:
         if expected_client is not None:
-            if (
-                _mcp_clients.get(name) is not expected_client
-                and _dynamic_servers.get(name) is not expected_client
-            ):
+            if registry.get(name) is not expected_client:
                 return f"Server '{name}' changed while reconnecting."
             if _mcp_restarts.get(expected_client, 0):
                 return f"Server '{name}' is still reconnecting."
-        client = _detach_mcp_server(name)
+        client = _detach_mcp_server(name, registry)
     if client is None:
         return f"Server '{name}' is not loaded."
     try:
@@ -1324,19 +1362,13 @@ def _unload_mcp_server(name: str, expected_client: MCPClient | None = None) -> s
     return f"Successfully unloaded server '{name}'."
 
 
-def _detach_mcp_server(name: str) -> MCPClient | None:
+def _detach_mcp_server(name: str, registry: dict[str, MCPClient]) -> MCPClient | None:
     """Remove registry, tool and config state while holding the registry lock."""
-    if name in _dynamic_servers:
-        registry = _dynamic_servers
-        # Exact names tracked at load time: unloading 'foo' must not touch a
-        # distinct 'foo.bar' server's tools.
-        spec_names = _dynamic_server_tool_names.pop(name, [])
-    elif name in _mcp_clients:
-        # Started from config at session start (create_mcp_tools).
-        registry = _mcp_clients
-        spec_names = _config_server_tool_names.pop(name, [])
-    else:
+    if name not in registry:
         return None
+    # Exact names tracked at load time: unloading 'foo' must not touch a
+    # distinct 'foo.bar' server's tools.
+    spec_names = _tool_names(registry).pop(name, [])
 
     # Remove this server's ToolSpecs from the loaded set and the available-tools
     # cache.
@@ -1349,7 +1381,11 @@ def _detach_mcp_server(name: str) -> MCPClient | None:
 
     # Detach before closing: transport shutdown can block, and must not hold
     # the process-wide registry lock or prevent another server's unload.
-    client = registry.pop(name)
+    # A lookup must not see the client without its owner: unowned is visible to all.
+    with publish_lock:
+        client = registry.pop(name)
+        if registry is _dynamic_servers:
+            _project_mcp_servers.pop(name, None)
 
     # Remove this server's ToolSpecs from the available-tools cache
     from gptme.tools import remove_from_tools_cache  # lazy import avoids circular
@@ -1668,11 +1704,7 @@ def list_mcp_roots(server_name: str | None = None) -> str:
         )
         return "\n".join(output)
     # List roots for all loaded servers
-    all_clients = {
-        n: c
-        for n, c in {**_mcp_clients, **_dynamic_servers}.items()
-        if _get_mcp_client(n, session=True)
-    }
+    all_clients = get_mcp_clients()
     if not all_clients:
         return "No MCP servers loaded."
 
@@ -1925,11 +1957,7 @@ def get_mcp_elicitation_status(server_name: str | None = None) -> str:
         status = "✅ Enabled" if enabled else "❌ Disabled"
         return f"Elicitation for '{server_name}': {status}"
     # Show status for this workspace's loaded servers
-    all_clients = {
-        n: c
-        for n, c in {**_mcp_clients, **_dynamic_servers}.items()
-        if _get_mcp_client(n, session=True)
-    }
+    all_clients = get_mcp_clients()
     if not all_clients:
         return "No MCP servers loaded."
 

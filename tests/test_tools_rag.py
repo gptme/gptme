@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -15,6 +16,7 @@ from gptme.tools.rag import (
     _project_persist_dir,
     _rag_context_hook,
     _sanitize_project_name,
+    get_rag_context,
     rag_index,
     rag_index_conversations,
     rag_search,
@@ -81,7 +83,7 @@ def test_rag_context_hook_disabled():
 def _write_conversation(conv_dir: Path, messages: list[dict]) -> None:
     """Write a fake conversation.jsonl for testing."""
     conv_dir.mkdir(parents=True, exist_ok=True)
-    with open(conv_dir / "conversation.jsonl", "w") as f:
+    with open(conv_dir / "conversation.jsonl", "w", encoding="utf-8") as f:
         f.writelines(json.dumps(msg) + "\n" for msg in messages)
 
 
@@ -621,6 +623,47 @@ def test_rag_search_with_project_passes_persist_dir(tmp_path):
     )
 
 
+@pytest.mark.parametrize(
+    "query", ["ordinary query", "-literal query", "--literal-query"]
+)
+def test_rag_search_keeps_query_after_option_terminator(query):
+    with (
+        patch("gptme.tools.rag._run_rag_cmd") as run,
+        patch("gptme.tools.rag._project_persist_dir", return_value=Path("/tmp/index")),
+    ):
+        run.return_value.stdout = "results"
+        assert (
+            rag_search(query, top_k=3, return_full=True, project="myproject")
+            == "results"
+        )
+
+    cmd = run.call_args.args[0]
+    assert cmd[-2:] == ["--", query]
+    assert cmd[cmd.index("--n-results") + 1] == "3"
+    assert cmd[cmd.index("--persist-dir") + 1] == "/tmp/index"
+    assert cmd[cmd.index("--format") + 1] == "full"
+    assert "--raw" in cmd
+
+
+@pytest.mark.parametrize(
+    "query", ["ordinary query", "-literal query", "--literal-query"]
+)
+@pytest.mark.parametrize("workspace_only", [True, False])
+def test_rag_context_keeps_query_after_option_terminator(query, workspace_only):
+    config = RagConfig(
+        post_process=False, paths=["docs"], workspace_only=workspace_only
+    )
+    with patch("gptme.tools.rag._run_rag_cmd") as run:
+        run.return_value.stdout = "results"
+        get_rag_context(query, config, workspace=Path("/tmp/ws"))
+
+    cmd = run.call_args.args[0]
+    searched = "/tmp/ws" if workspace_only else "docs"
+    assert cmd[cmd.index("--") :] == ["--", query, searched]
+    assert cmd[cmd.index("--format") + 1] == "full"
+    assert "--score" in cmd
+
+
 def test_rag_search_top_k_uses_n_results_flag():
     """top_k maps to gptme-rag's --n-results option, which is the real flag."""
     mock_proc = MagicMock()
@@ -805,3 +848,72 @@ def test_project_namespace_only_warns_for_actual_legacy_index(
     assert {
         path: path.read_bytes() for path in namespace.rglob("*") if path.is_file()
     } == before
+
+
+def test_rag_init_hint_names_the_real_cause(tmp_path):
+    """Installed but switched off: the hint points at the config, not the install."""
+    from gptme.tools.rag import init
+
+    with patch("gptme.tools.rag._has_gptme_rag", return_value=False):
+        assert "uv tool install" in (init().available_hint or "")
+    with (
+        patch("gptme.tools.rag._has_gptme_rag", return_value=True),
+        patch("gptme.tools.rag.get_project_gptme_dir", return_value=tmp_path),
+        patch("gptme.tools.rag.get_project_config") as mock_config,
+    ):
+        mock_config.return_value.rag = RagConfig(enabled=False)
+        spec = init()
+    assert not spec.is_available
+    assert "enabled = true" in (spec.available_hint or "")
+    # The setting is withheld until the project is approved.
+    assert "approve the project" in (spec.available_hint or "")
+
+
+def test_indexing_may_take_longer_than_a_search():
+    """200 short notes need minutes on two CPU cores; a search does not."""
+    from gptme.tools.rag import rag_index, rag_search
+
+    with patch("gptme.tools.rag.subprocess.run") as run:
+        rag_search("boiler")
+        search_timeout = run.call_args.kwargs["timeout"]
+        rag_index("notes")
+        assert run.call_args.kwargs["timeout"] >= 30 * 60 > search_timeout
+
+
+@pytest.mark.parametrize(
+    ("project", "advice"),
+    [(None, "gptme-util context index"), ("notes", "rag_index(PATH, project=")],
+)
+def test_search_without_an_index_says_so(project, advice):
+    """No Python traceback from the gptme-rag command."""
+    from gptme.tools.rag import rag_search
+
+    stderr = (
+        "Traceback (most recent call last):\n  File ...\n"
+        "RuntimeError: Collection 'default' could not be opened and recreation is "
+        "disabled for this command; not creating or deleting it. "
+        "Error: Collection [default] does not exist\n"
+    )
+    error = subprocess.CalledProcessError(1, ["gptme-rag"], stderr=stderr)
+    with (
+        patch("gptme.tools.rag.subprocess.run", side_effect=error),
+        pytest.raises(RuntimeError) as exc,
+    ):
+        rag_search("boiler", project=project)
+    assert advice in str(exc.value)
+    assert "Traceback" not in str(exc.value)
+
+
+def test_context_index_reports_a_failure_without_a_traceback(tmp_path):
+    from click.testing import CliRunner
+
+    from gptme.cli.util import main
+
+    with (
+        patch("gptme.tools.rag._has_gptme_rag", return_value=True),
+        patch("gptme.tools.rag.rag_index", side_effect=RuntimeError("no space left")),
+    ):
+        result = CliRunner().invoke(main, ["context", "index", str(tmp_path)])
+    assert result.exit_code == 1
+    assert "Error: no space left" in result.output
+    assert isinstance(result.exception, SystemExit)

@@ -4,8 +4,10 @@ import dataclasses
 import importlib
 import logging
 import pkgutil
+import re
 import threading
 import time
+from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, overload
@@ -14,7 +16,11 @@ from ..constants import INTERRUPT_CONTENT
 from ..message import Message
 from ..plugins import get_plugin_tool_modules
 from ..telemetry import trace_function
-from ..util.interrupt import clear_interruptible
+from ..util.interrupt import (
+    clear_interruptible,
+    enter_tool_window,
+    raise_if_worker_stopped,
+)
 from ..util.terminal import terminal_state_title
 from ._allowlist import (
     allowlist_contains_glob,
@@ -131,6 +137,18 @@ def _get_loaded_tools() -> list[ToolSpec]:
         tools = []
         _loaded_tools_var.set(tools)
     return tools
+
+
+@contextmanager
+def tools_loaded_as(tools: list[ToolSpec]) -> Generator[None, None, None]:
+    """Treat ``tools`` as the loaded tools in this context, without initializing them."""
+    loaded = _loaded_tools_var.set(list(tools))
+    initialized = _tools_initialized_var.set(True)
+    try:
+        yield
+    finally:
+        _tools_initialized_var.reset(initialized)
+        _loaded_tools_var.reset(loaded)
 
 
 def _get_available_tools_cache() -> list[ToolSpec] | None:
@@ -331,26 +349,35 @@ def _restore_hook_registry(snapshot: dict) -> None:
         )
 
 
-def _copy_command_registry() -> tuple[dict, dict, dict]:
+def _copy_command_registry() -> tuple[dict, dict, dict, dict]:
     """Return copies of the command registries."""
     from ..commands.base import (
         _command_completers,
         _command_owners,
+        _command_plugin_owners,
         _command_registry,
     )
 
-    return dict(_command_registry), dict(_command_completers), dict(_command_owners)
+    return (
+        dict(_command_registry),
+        dict(_command_completers),
+        dict(_command_owners),
+        dict(_command_plugin_owners),
+    )
 
 
-def _restore_command_registry(snapshot: tuple[dict, dict, dict]) -> None:
+def _restore_command_registry(snapshot: tuple[dict, dict, dict, dict]) -> None:
     """Replace command registries with a previous snapshot."""
     from ..commands.base import (
         _command_completers,
         _command_owners,
+        _command_plugin_owners,
         _command_registry,
     )
 
-    registry, completers, owners = snapshot
+    registry, completers, owners, plugin_owners = snapshot
+    _command_plugin_owners.clear()
+    _command_plugin_owners.update(plugin_owners)
     _command_registry.clear()
     _command_registry.update(registry)
     _command_completers.clear()
@@ -362,9 +389,9 @@ def _restore_command_registry(snapshot: tuple[dict, dict, dict]) -> None:
 def _plugin_tool_ids() -> set[int]:
     """Identify plugin specs, including module exports, without name collisions."""
     from ..config import get_config
-    from ..plugins.registry import get_all_plugins
+    from ..plugins.registry import get_active_plugins
 
-    plugins = get_all_plugins()
+    plugins = get_active_plugins(get_config())
     modules = [module for plugin in plugins for module in plugin.tool_modules]
     paths, enabled = get_config().get_plugin_config()
     if paths:
@@ -586,6 +613,7 @@ def init_tools(
     include_mcp: bool = True,
     read_only: bool = False,
     interactive: bool | None = None,
+    saved_tools: tuple[str, ...] | None = None,
 ) -> list[ToolSpec]:
     """Initialize tools in a thread-safe manner.
 
@@ -610,6 +638,11 @@ def init_tools(
     ``interactive`` is the current frontend's mode when it is known. ``None``
     falls back to the chat config, which is persisted and may describe the run
     that created the conversation rather than the one resuming it.
+
+    ``saved_tools`` is the list a conversation already had on disk. Its entries
+    that cannot run on this machine are skipped with a warning instead of
+    raising. By default it applies only when the list being loaded is the
+    current chat config's own, so any other explicit list stays strict.
     """
     from ..config import get_config  # fmt: skip
 
@@ -617,17 +650,53 @@ def init_tools(
         loaded_tools = _get_loaded_tools()
         config = get_config()
 
+        # `complete` ends a turn, so it belongs to autonomous sessions only. The
+        # current frontend's mode is authoritative: a resumed conversation can
+        # carry a stale `interactive=False` from the run that created it (e.g.
+        # resuming an autonomous chat in the TUI), which must not enable it.
+        frontend_interactive = interactive
+        if frontend_interactive is None:
+            frontend_interactive = (
+                config.chat.interactive if config.chat is not None else True
+            )
+
         if allowlist is None:
             env_allowlist = config.get_env("TOOL_ALLOWLIST")
             if env_allowlist:
-                allowlist = env_allowlist.split(",")
+                from ..config.cli_setup import tools_from_setting  # fmt: skip
+
+                allowlist = tools_from_setting(
+                    env_allowlist,
+                    lambda: get_toolchain(None, strict=False, include_mcp=include_mcp),
+                    # Without a chat the defaults get neither watch nor complete.
+                    interactive=frontend_interactive if config.chat else None,
+                    include_mcp=include_mcp,
+                )
             elif config.chat and config.chat.tools is not None:
                 allowlist = config.chat.tools
 
+        if (
+            saved_tools is None
+            and config.chat is not None
+            and allowlist == config.chat.tools
+        ):
+            saved_tools = config.chat._saved_tools
+
         allowlist = expand_tool_allowlist_presets(allowlist)
+        # Startup initializes the same list twice; report skipped tools once.
+        repeated = tools_initialized() and get_session_allowlist() == allowlist
+        # The permission boundary keeps skipped names: a tool that becomes
+        # available during the conversation may still be enabled.
         set_session_allowlist(allowlist)
         if read_only:
             _read_only_session_var.set(True)
+
+        if allowlist and saved_tools:
+            unavailable = unavailable_tools(saved_tools, include_mcp=include_mcp)
+            for name in allowlist:
+                if name in unavailable and not repeated:
+                    logger.warning("%s Skipping.", unavailable[name])
+            allowlist = [name for name in allowlist if name not in unavailable]
 
         # Partition allowlist into file paths and tool names
         file_paths: list[str] = []
@@ -659,15 +728,6 @@ def init_tools(
         # When file paths are present, only load explicitly named built-in tools
         # (file_paths + no names = only file tools; file_paths + names = both)
         name_allowlist = tool_names if (tool_names or file_paths) else allowlist
-        # `complete` ends a turn, so it belongs to autonomous sessions only. The
-        # current frontend's mode is authoritative: a resumed conversation can
-        # carry a stale `interactive=False` from the run that created it (e.g.
-        # resuming an autonomous chat in the TUI), which must not enable it.
-        frontend_interactive = interactive
-        if frontend_interactive is None:
-            frontend_interactive = (
-                config.chat.interactive if config.chat is not None else True
-            )
         default_completion = (
             allowlist is None and config.chat is not None and not frontend_interactive
         )
@@ -764,6 +824,92 @@ def _unavailable_message(tool_name: str, matched_tools: list[ToolSpec]) -> str:
     )
 
 
+class UnknownToolError(ValueError):
+    """A tool allowlist entry names a tool that cannot be provided.
+
+    Covers a name that matches nothing, a discovered-but-unavailable tool, and a
+    companion tool that is missing or not permitted by the allowlist. Subclasses
+    ValueError so existing handlers keep working; CLI entry points catch it to
+    report a one-line error instead of a traceback.
+    """
+
+
+class ToolSettingError(UnknownToolError):
+    """``TOOL_ALLOWLIST`` holds a value that cannot be parsed.
+
+    Reported like an unknown name in it. Falling back to the default tools would
+    turn on what the setting was meant to leave out.
+    """
+
+
+_PLAIN_TOOL_NAME = re.compile(r"[A-Za-z0-9_]+")
+
+
+def unavailable_tools(
+    names: tuple[str, ...], *, include_mcp: bool = True
+) -> dict[str, str]:
+    """Map each name of a known tool that cannot run here to the reason.
+
+    A plain name that no tool has here (``todoread``, which 0.31 renamed to
+    ``todo``, or a plugin tool whose plugin is not installed) is included too: it
+    is as little use to the conversation as an unavailable one. So are a tool file
+    that was deleted and, once MCP servers were asked, an MCP tool that none of them
+    has. Presets, hint patterns and globs are left out.
+    """
+    available = get_available_tools(include_mcp=include_mcp)
+    by_name = {tool.name: tool for tool in available}
+    matches: dict[str, list[ToolSpec]] = {}
+    unavailable: dict[str, str] = {}
+    for name in names:
+        if is_tool_file_path(name):
+            if not Path(name).expanduser().exists():
+                unavailable[name] = f"Tool file '{name}' does not exist anymore."
+            continue
+        if is_hint_pattern(name):
+            continue
+        matched = matching_allowlist_tools(name, available)
+        if matched:
+            matches[name] = matched
+        elif _PLAIN_TOOL_NAME.fullmatch(name):
+            unavailable[name] = f"Tool '{name}' is not known here."
+        elif include_mcp and "." in name and not any(c in name for c in "*?["):
+            unavailable[name] = f"No MCP server here has the tool '{name}'."
+
+    skipped: set[str] = set()
+    for name, matched in matches.items():
+        if not any(tool.is_available for tool in matched):
+            unavailable[name] = _unavailable_message(name, matched)
+            skipped.update(tool.name for tool in matched)
+
+    def blocked_by(tool: ToolSpec) -> str | None:
+        """The first companion this tool needs that cannot be loaded here."""
+        for req in tool.requires_tools:
+            dep = by_name.get(req)
+            if req in skipped or dep is None or not dep.is_available:
+                return req
+        return None
+
+    # A tool that needs a skipped or missing companion cannot run either, and
+    # dropping it can block another tool in turn.
+    changed = True
+    while changed:
+        changed = False
+        for name, matched in matches.items():
+            if name in unavailable:
+                continue
+            runnable = [t for t in matched if t.is_available and not blocked_by(t)]
+            if runnable:
+                continue
+            tool = next(t for t in matched if t.is_available)
+            unavailable[name] = (
+                f"Tool '{tool.name}' requires '{blocked_by(tool)}', "
+                "which is not available."
+            )
+            skipped.update(t.name for t in matched)
+            changed = True
+    return unavailable
+
+
 def get_toolchain(
     allowlist: list[str] | None,
     *,
@@ -789,7 +935,7 @@ def get_toolchain(
                 if not include_mcp and is_mcp_allowlist_entry(tool_name):
                     continue  # MCP names are not discoverable when include_mcp=False
                 if strict:
-                    raise ValueError(
+                    raise UnknownToolError(
                         f"Tool '{tool_name}' not found. Available tools: {', '.join(sorted(available_tool_names))}"
                     )
                 logger.warning("Tool '%s' in allowlist not found, skipping", tool_name)
@@ -802,7 +948,7 @@ def get_toolchain(
             if not any(tool.is_available for tool in matched_tools):
                 msg = _unavailable_message(tool_name, matched_tools)
                 if strict:
-                    raise ValueError(msg)
+                    raise UnknownToolError(msg)
                 logger.warning("%s Skipping.", msg)
                 continue
 
@@ -919,13 +1065,13 @@ def _add_required_tools(
                     queue.append(dep)
                 continue
             if dep is None or not dep.is_available:
-                raise ValueError(
+                raise UnknownToolError(
                     f"Tool '{tool.name}' requires '{name}', which is not available"
                 )
             if allowlist is not None and not tool_matches_allowlist(
                 dep.name, allowlist, dep.hints
             ):
-                raise ValueError(
+                raise UnknownToolError(
                     f"Tool '{tool.name}' requires '{name}', which is not permitted "
                     "by the tool allowlist"
                 )
@@ -1026,11 +1172,17 @@ def execute_msg(
                 outputs: list[Message] = []
                 elapsed_ms: float | None = None
                 try:
-                    for output in tooluse.execute(
-                        log=log, workspace=workspace, call_index=index
-                    ):
-                        # Preserve partial output if execution is interrupted.
-                        outputs.append(output)  # noqa: PERF402
+                    window = enter_tool_window()
+                    try:
+                        raise_if_worker_stopped()
+                        for output in tooluse.execute(
+                            log=log, workspace=workspace, call_index=index
+                        ):
+                            # Preserve partial output if execution is interrupted.
+                            outputs.append(output)  # noqa: PERF402
+                    finally:
+                        if window is not None:
+                            window.end()
                     elapsed_ms = (time.monotonic() - t0) * 1000
                     # Only the final own result gets the duration. Progress and
                     # hook messages must not multiply the measured call time.
@@ -1191,10 +1343,10 @@ def get_available_tools(include_mcp: bool = True) -> list[ToolSpec]:
             )
             tool_modules.extend(plugin_tool_modules)
 
-        # Add tool modules from unified plugins (entry-point plugins)
-        from ..plugins.registry import get_all_plugins
+        # Add tool modules from active plugins (scoped to current config)
+        from ..plugins.registry import get_active_plugins
 
-        all_plugins = get_all_plugins()
+        all_plugins = get_active_plugins(config)
         for plugin in all_plugins:
             for mod in plugin.tool_modules:
                 if mod not in tool_modules:

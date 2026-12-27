@@ -31,7 +31,7 @@ def review() -> None:
 
     \b
     Subcommands:
-        pr      Run an AI review pass on a PR → ReviewArtifact JSON.
+        pr      Run an AI review pass on a PR -> ReviewArtifact JSON.
         watch   Poll a PR for review feedback and iterate fixes automatically.
 
     \b

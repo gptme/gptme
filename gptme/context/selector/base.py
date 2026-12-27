@@ -34,6 +34,15 @@ class ContextItem(ABC):
         """Return unique identifier for this item."""
 
 
+def check_cap(name: str, value: int) -> None:
+    """Reject a cap that is not a non-negative integer.
+
+    A negative cap slices as ``[:-n]`` and keeps nearly everything.
+    """
+    if type(value) is not int or value < 0:
+        raise ValueError(f"{name} must be a non-negative integer, got {value!r}")
+
+
 class ContextSelector(ABC):
     """Base class for context selection strategies.
 

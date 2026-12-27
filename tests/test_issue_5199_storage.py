@@ -286,7 +286,10 @@ def test_reencoding_backup_keeps_private_mode(tmp_path: Path) -> None:
 
 
 def _contents(path: Path) -> list[str]:
-    return [json.loads(line)["content"] for line in path.read_text().splitlines()]
+    return [
+        json.loads(line)["content"]
+        for line in path.read_text(encoding="utf-8").splitlines()
+    ]
 
 
 def test_other_branch_append_does_not_rewrite_main(tmp_path: Path) -> None:

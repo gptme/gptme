@@ -22,7 +22,10 @@ import {
 import { isEmbeddedMode } from '@/utils/viteEnv';
 
 interface HostChatOptions {
-  /** The host renders its own guidance while the default local preset is disconnected. */
+  /**
+   * The host renders its own guidance while the default local preset is
+   * disconnected, or stands in for a conversation's missing server.
+   */
   hideLocalConnectionHelp?: boolean;
   /**
    * Hide the webui's own Admin entry (the server session-admin view at `/admin`).

@@ -17,6 +17,7 @@ from rich.text import Text
 
 from ..message import Message
 from .clipboard import set_copytext
+from .terminal import show_terminal_controls
 
 console = Console(log_path=False)
 
@@ -28,7 +29,7 @@ def print_confirmation_help(copiable: bool, editable: bool, default: bool = True
 
     ``default`` mirrors ``ToolUse.confirmation_default``. A default-No
     confirmation (e.g. repository-definition trust) needs an explicit decision:
-    the hook ignores Enter-as-yes and refuses ``auto``/``auto N`` for it, so the
+    the hook ignores Enter-as-yes and refuses ``a``/``a N`` for it, so the
     auto-confirm choices are not advertised.
     """
     lines = [
@@ -43,8 +44,8 @@ def print_confirmation_help(copiable: bool, editable: bool, default: bool = True
     if default:
         lines.extend(
             [
-                " auto - stop asking for the rest of the session",
-                " auto N - auto-confirm next N operations",
+                " a - stop asking for the rest of the session",
+                " a N - auto-confirm next N operations",
                 "Default is 'y' if answer is empty.",
             ]
         )
@@ -78,7 +79,8 @@ def print_preview(
 
     # NOTE: we can set background_color="default" to remove background
     # always wrapped: cropping would hide the end of what is being approved
-    print(Syntax(code.strip("\n"), lang, word_wrap=True))
+    # controls visible: they could move the cursor and rewrite what is shown
+    print(Syntax(show_terminal_controls(code.strip("\n")), lang, word_wrap=True))
     print()
 
 
@@ -153,7 +155,9 @@ def execute_with_confirmation(
 
         if result.action == ConfirmAction.SKIP:
             msg = result.message or "Operation aborted: user chose not to run."
-            yield Message("system", msg)
+            # Declined or blocked by a confirmation hook (e.g. a guardrail): the
+            # call did not run, which clients read from the structured status.
+            yield Message("system", msg, metadata={"tool_status": "denied"})
             return
 
         # Handle edited content from confirmation result.  An edit is a new
@@ -167,11 +171,14 @@ def execute_with_confirmation(
                 yield Message(
                     "system",
                     "Editing is not supported for this command; execution aborted.",
+                    metadata={"tool_status": "denied"},
                 )
                 return
             if not result.edited_content:
                 yield Message(
-                    "system", "Editing returned no content; execution aborted."
+                    "system",
+                    "Editing returned no content; execution aborted.",
+                    metadata={"tool_status": "denied"},
                 )
                 return
 
@@ -190,7 +197,7 @@ def execute_with_confirmation(
                         edited_result.message
                         or "Edited content was not confirmed; execution aborted."
                     )
-                    yield Message("system", msg)
+                    yield Message("system", msg, metadata={"tool_status": "denied"})
                     return
 
         # Execute

@@ -6,10 +6,18 @@ import subprocess
 import time
 from types import SimpleNamespace
 
+import pytest
 from click.testing import CliRunner
 
 from gptme.cli import cmd_review_watch
 from gptme.cli.util import main as util_main
+
+
+@pytest.fixture(autouse=True)
+def _no_reviews(monkeypatch):
+    """These tests cover comment endpoints; the reviews fetch has its own tests."""
+    monkeypatch.setattr(cmd_review_watch, "get_new_reviews", lambda *a, **kw: [])
+
 
 # ---------------------------------------------------------------------------
 # Unit tests for GitHub helpers
@@ -1681,7 +1689,9 @@ def test_review_watch_artifact_with_trusted_reviewer_filter(monkeypatch):
     # Write artifact to temp file
     import tempfile
 
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".json", delete=False
+    ) as f:
         f.write(artifact.to_json())
         artifact_path = f.name
 
@@ -1760,7 +1770,9 @@ def test_review_watch_artifact_with_trusted_reviewer_no_match(monkeypatch):
 
     import tempfile
 
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".json", delete=False
+    ) as f:
         f.write(artifact.to_json())
         artifact_path = f.name
 

@@ -25,6 +25,7 @@ import { ActivityCalendar } from '@/components/ActivityCalendar';
 import { getRelativeTimeString, toISODate } from '@/utils/time';
 import { chatRoute } from '@/utils/routes';
 import type { ConversationSummary } from '@/types/conversation';
+import { displayNameFromId } from '@/utils/conversationId';
 
 const PAGE_SIZE = 50;
 const MIN_SERVER_SEARCH_LEN = 3;
@@ -125,7 +126,7 @@ const ConversationRow: FC<{
     </div>
     <div className="min-w-0 flex-1">
       <div className="flex items-baseline justify-between gap-2">
-        <span className="truncate font-medium">{conv.name || conv.id}</span>
+        <span className="truncate font-medium">{conv.name || displayNameFromId(conv.id)}</span>
         <Tooltip>
           <TooltipTrigger asChild>
             <span className="flex-shrink-0 whitespace-nowrap text-xs text-muted-foreground">

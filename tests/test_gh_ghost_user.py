@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import pytest
+
 from gptme.cli.cmd_review_watch import (
     _build_review_prompt,
     _verify_comment_reviewer,
@@ -17,12 +19,10 @@ def test_is_bot_user_handles_none_and_null_fields() -> None:
     assert not is_bot_user({"type": None, "login": None})
 
 
-def test_is_trusted_reviewer_handles_null_user() -> None:
-    comment = {"user": None, "author_association": "OWNER"}
-    assert is_trusted_reviewer(comment) is True
-
-    untrusted = {"user": None, "author_association": "NONE"}
-    assert is_trusted_reviewer(untrusted) is False
+@pytest.mark.parametrize("comment", [{"user": None}, {"user": {}}, {}])
+def test_is_trusted_reviewer_rejects_unknown_author(comment: dict) -> None:
+    """An unidentified author is untrusted, whatever the association says."""
+    assert not is_trusted_reviewer({**comment, "author_association": "OWNER"})
 
 
 def test_from_github_comment_handles_null_user() -> None:

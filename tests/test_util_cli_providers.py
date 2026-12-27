@@ -1,6 +1,10 @@
 """Tests for the providers-related gptme-util CLI commands."""
 
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
@@ -60,7 +64,7 @@ class TestProvidersList:
         result = runner.invoke(main, ["providers", "list"])
         assert result.exit_code == 0
         assert "No custom providers configured" in result.output
-        assert "gptme.toml" in result.output
+        assert "config.toml" in result.output
 
     def test_list_single_provider(self, mock_config, make_provider):
         """Test listing a single provider."""
@@ -367,6 +371,32 @@ class TestProvidersAdd:
         result = runner.invoke(main, ["providers", "list"])
         assert result.exit_code == 0
         assert "gptme providers add" in result.output
+
+    def test_list_empty_example_works_where_it_says(self, tmp_path: Path):
+        """The printed block, put in the printed file, defines a provider."""
+        code = "from gptme.cli.util import main; main()"
+        env = {**os.environ, "PYTHONUTF8": "1"}
+        env |= {"HOME": str(tmp_path), "USERPROFILE": str(tmp_path)}
+        env.pop("XDG_CONFIG_HOME", None)  # wins over HOME
+
+        def list_providers() -> str:
+            return subprocess.run(
+                [sys.executable, "-c", code, "providers", "list", "--no-discover"],
+                cwd=tmp_path,
+                env=env,
+                capture_output=True,
+                encoding="utf-8",
+                check=True,
+                timeout=60,
+            ).stdout
+
+        intro, block = list_providers().split("[[providers]]")
+        path = intro.split("add manually to ")[1].strip().removesuffix(":")
+        config_file = tmp_path / Path(path).relative_to("~")
+        config_file.parent.mkdir(parents=True, exist_ok=True)
+        config_file.write_text("[[providers]]" + block)
+
+        assert "Found 1 custom provider(s)" in list_providers()
 
 
 def _ollama_up(*models: str) -> DiscoveryResult:

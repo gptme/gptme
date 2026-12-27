@@ -25,6 +25,16 @@ def test_dependency_manifest_is_unambiguous() -> None:
     assert manifest["project"]["dependencies"]
 
 
+def test_doctor_update_check_dependency_is_declared() -> None:
+    """The dev environment always has packaging, a plain install did not.
+
+    gptme-doctor then swallowed the ImportError and never reported an update.
+    """
+    manifest = tomlkit.parse((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    dependencies = [Requirement(d) for d in manifest["project"]["dependencies"]]
+    assert "packaging" in {d.name for d in dependencies if not d.marker}
+
+
 def _wheel_files(path: Path) -> dict[str, bytes]:
     with zipfile.ZipFile(path) as archive:
         return {name: archive.read(name) for name in archive.namelist()}

@@ -199,6 +199,7 @@ export function ArtifactsPanel({ conversationId, serverId }: ArtifactsPanelProps
     workspaceNavigateTo$.set({
       path: directory,
       root: openInWorkspaceRoot,
+      selectName: relativePath.slice(relativePath.lastIndexOf('/') + 1),
     });
     rightSidebarVisible$.set(true);
     rightSidebarActiveTab$.set('workspace');
@@ -310,6 +311,7 @@ export function ArtifactsPanel({ conversationId, serverId }: ArtifactsPanelProps
             <DiffBlock diff={selectedDiff} />
           ) : selectedArtifact && selectedFile && openInWorkspaceRoot ? (
             <FilePreview
+              key={`${serverId}:${conversationId}:${openInWorkspaceRoot}:${selectedFile.path}`}
               file={selectedFile}
               conversationId={conversationId}
               root={openInWorkspaceRoot}

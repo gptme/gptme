@@ -1,12 +1,190 @@
 """Shared attachment copying and reference remapping for conversation forks."""
 
+import errno
+import logging
+import os
 import shutil
+import stat
 from dataclasses import replace
 from pathlib import Path
 
 from ..message import Message
+from ..util import resolve_path
 from ..util.file_storage import get_stored_path
 from ..util.uri import URI, FilePath
+
+logger = logging.getLogger(__name__)
+
+
+def _is_unsafe_source(path: Path, root: Path) -> bool:
+    """Whether ``path`` exists but must not be copied out of logdir subtree ``root``.
+
+    Only plain files and directories that really live under a real ``root`` are
+    copied: a symlink could pull in a file from outside the conversation, and
+    reading a FIFO blocks. A missing path is not unsafe, there is just nothing
+    to copy.
+    """
+    try:
+        if not stat.S_ISDIR(root.lstat().st_mode):
+            return True
+        mode = path.lstat().st_mode
+        if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+            return True
+        return not resolve_path(path).is_relative_to(resolve_path(root))
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            return True
+        raise
+
+
+def _ignore_special(directory: str, names: list[str]) -> list[str]:
+    """``copytree`` filter: skip symlinks, FIFOs, sockets and devices."""
+    skipped = [
+        name
+        for name in names
+        if stat.S_IFMT((Path(directory) / name).lstat().st_mode)
+        not in (stat.S_IFREG, stat.S_IFDIR)
+    ]
+    if skipped:
+        logger.warning("Fork skips non-regular files in %s: %s", directory, skipped)
+    return skipped
+
+
+def copy_logdir_tree(source: Path, dest: Path) -> None:
+    """Copy a logdir subtree (``files/``, ``attachments/``) without special files.
+
+    Copy errors propagate, so the caller can discard the incomplete fork.
+    """
+    if _is_unsafe_source(source, source):
+        logger.warning("Fork skips %s: not a real directory", source)
+    elif source.exists():
+        shutil.copytree(source, dest, ignore=_ignore_special, dirs_exist_ok=True)
+
+
+def _is_copyable(path: Path) -> bool:
+    """Whether a workspace entry is a link, or a file or folder we can read."""
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:  # deleted since the folder was listed
+        return False
+    if stat.S_ISLNK(mode):
+        return True
+    if stat.S_ISDIR(mode):
+        return os.access(path, os.R_OK | os.X_OK)
+    return stat.S_ISREG(mode) and os.access(path, os.R_OK)
+
+
+def _ignore_uncopyable(directory: str, names: list[str]) -> list[str]:
+    """``copytree`` filter: skip what cannot be read, but keep symlinks."""
+    skipped = [name for name in names if not _is_copyable(Path(directory) / name)]
+    if skipped:
+        logger.warning("Fork skips files it can't copy in %s: %s", directory, skipped)
+    return skipped
+
+
+def _copy_workspace_tree(source: Path, dest: Path) -> None:
+    """Copy a workspace that other processes may be changing.
+
+    Entries deleted during the copy are left out, and folders become writable
+    for their owner. Any other error propagates, so the caller can discard the
+    incomplete fork.
+    """
+    try:
+        shutil.copytree(
+            source, dest, symlinks=True, ignore=_ignore_uncopyable, dirs_exist_ok=True
+        )
+    except shutil.Error as error:
+        failed = [entry[0] for entry in error.args[0]]
+        if any(os.path.lexists(path) for path in failed):
+            raise
+        logger.warning("Fork skips files deleted during the copy: %s", failed)
+    finally:
+        # A copied read-only folder could not be relinked, or removed again.
+        for directory, _, _ in os.walk(dest):
+            folder = Path(directory)
+            folder.chmod(folder.stat().st_mode | stat.S_IWUSR)
+
+
+def _retarget_links(dest: Path, roots: list[Path]) -> None:
+    """Point absolute links into the source workspace at the fork's copy."""
+    for directory, dirs, files in os.walk(dest):
+        for path in (Path(directory) / name for name in dirs + files):
+            if not path.is_symlink():
+                continue
+            # "workspace/../x" is outside the workspace.
+            target = Path(os.path.normpath(os.readlink(path)))
+            for root in roots:
+                if target.is_relative_to(root):
+                    is_dir = path.is_dir()
+                    path.unlink()
+                    path.symlink_to(
+                        dest / target.relative_to(root), target_is_directory=is_dir
+                    )
+                    break
+
+
+def copy_workspace_for_fork(
+    workspace: Path, source_logdir: Path, dest_logdir: Path
+) -> Path:
+    """Return the fork's workspace, copying one that belongs to the source.
+
+    A workspace inside the source's log folder is deleted together with the
+    source, so the fork gets its own copy at the same relative path. Any other
+    workspace is shared. Symlinks are copied as links; absolute ones into the
+    copied workspace point at the copy.
+
+    If the workspace is the log folder itself (the fallback without a
+    ``workspace`` entry), the fork uses its own log folder and nothing is
+    copied: the source's records there must not overwrite the fork's.
+    """
+    source = resolve_path(workspace)
+    source_root = resolve_path(source_logdir)
+    if not source.is_relative_to(source_root):
+        return workspace
+    dest = resolve_path(dest_logdir) / source.relative_to(source_root)
+    if source == source_root:
+        logger.warning("Fork does not copy workspace files stored in %s", source)
+    elif source.is_dir():
+        _copy_workspace_tree(source, dest)
+        # The log folder may itself be reached through a link.
+        relative = source.relative_to(source_root)
+        _retarget_links(dest, [source, source_logdir.absolute() / relative])
+    return dest
+
+
+def point_messages_at_workspace_copy(
+    messages: list[Message], source: Path, dest: Path
+) -> list[Message]:
+    """Point message files in workspace ``source`` at their copies in ``dest``."""
+    if source == dest:
+        return messages
+    roots = [source, resolve_path(source)]
+
+    def move(file_ref: FilePath) -> FilePath:
+        if isinstance(file_ref, URI):
+            return file_ref
+        for root in roots:
+            if file_ref.is_relative_to(root):
+                copy = dest / file_ref.relative_to(root)
+                return copy if copy.exists() else file_ref
+        return file_ref
+
+    result = []
+    for msg in messages:
+        moved = {str(f): str(move(f)) for f in msg.files}
+        result.append(
+            replace(
+                msg,
+                files=[move(f) for f in msg.files],
+                file_hashes={
+                    moved.get(path, path): digest
+                    for path, digest in msg.file_hashes.items()
+                },
+            )
+        )
+    return result
 
 
 def _fork_message_file_reference(
@@ -17,16 +195,24 @@ def _fork_message_file_reference(
         return file_ref, False
 
     path = Path(file_ref)
-    try:
-        rel = path.relative_to(source_attachments)
-        return dest_attachments / rel, True
-    except ValueError:
-        pass
-
+    rel: Path | None = None
     if path.parts[:1] == ("attachments",):
-        return dest_attachments / Path(*path.parts[1:]), True
+        rel = Path(*path.parts[1:])
+    elif path.is_relative_to(source_attachments):
+        rel = path.relative_to(source_attachments)
+    elif path.is_absolute():
+        # The logs dir may be reached through a symlink (macOS /var), while the
+        # reference was stored resolved.
+        try:
+            rel = path.relative_to(resolve_path(source_attachments))
+        except (OSError, ValueError):
+            pass
 
-    return path, False
+    # ".." would read outside the source and write outside the fork; an empty
+    # path is the attachments directory itself, not an attachment.
+    if rel is None or not rel.parts or ".." in rel.parts:
+        return path, False
+    return dest_attachments / rel, True
 
 
 def copy_messages_for_fork(
@@ -39,7 +225,8 @@ def copy_messages_for_fork(
     """Copy a message slice with its attachments and content-addressed files.
 
     CLI forks copy the whole file trees first, including unreferenced files.
-    In that case only remap references; do not copy through preserved symlinks.
+    In that case only remap references and add the referenced files that the
+    tree copy skipped, because they are reached through a directory symlink.
     """
     source_attachments = source_logdir / "attachments"
     dest_attachments = dest_logdir / "attachments"
@@ -50,6 +237,7 @@ def copy_messages_for_fork(
     for msg in messages:
         new_files: list[FilePath] = []
         path_map: dict[str, str] = {}
+        unsafe_refs: set[str] = set()
         for file_ref in msg.files:
             new_ref, copied = _fork_message_file_reference(
                 file_ref, source_attachments, dest_attachments
@@ -59,15 +247,25 @@ def copy_messages_for_fork(
                 assert isinstance(new_ref, Path)
                 path_map[str(file_ref)] = str(new_ref)
                 source_path = source_attachments / new_ref.relative_to(dest_attachments)
-                attachment_copies.add((source_path, new_ref))
+                if _is_unsafe_source(source_path, source_attachments):
+                    logger.warning("Fork skips unsafe attachment %s", source_path)
+                    unsafe_refs.add(str(new_ref))
+                else:
+                    attachment_copies.add((source_path, new_ref))
 
         new_file_hashes = {
             path_map.get(path, path): digest for path, digest in msg.file_hashes.items()
         }
         dead_refs: set[str] = set()
         for path, digest in msg.file_hashes.items():
+            if path_map.get(path) in unsafe_refs:
+                # The reference is dropped below, so nothing needs its snapshot.
+                new_file_hashes.pop(path_map[path], None)
+                continue
             source_snapshot = get_stored_path(source_logdir, digest, Path(path).suffix)
-            if source_snapshot is not None:
+            if source_snapshot is not None and not _is_unsafe_source(
+                source_snapshot, source_logdir / "files"
+            ):
                 snapshot_copies.add(
                     (source_snapshot, dest_logdir / "files" / source_snapshot.name)
                 )
@@ -88,19 +286,22 @@ def copy_messages_for_fork(
                     )
                 if not live_path.is_file():
                     dead_refs.add(new_path)
+        # A skipped file is missing in the fork, and image readers open it directly.
+        dead_refs |= unsafe_refs
         filtered_files = [f for f in new_files if str(f) not in dead_refs]
         copied_messages.append(
             replace(msg, files=filtered_files, file_hashes=new_file_hashes)
         )
 
     if files_already_copied:
-        return copied_messages
+        snapshot_copies.clear()
+        attachment_copies = {(s, d) for s, d in attachment_copies if not d.exists()}
 
     for source_path, dest_path in attachment_copies:
         if not source_path.exists():
             continue
         if source_path.is_dir():
-            shutil.copytree(source_path, dest_path, dirs_exist_ok=True)
+            copy_logdir_tree(source_path, dest_path)
         else:
             dest_path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source_path, dest_path)

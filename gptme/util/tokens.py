@@ -3,6 +3,7 @@ import logging
 import math
 import os
 import threading
+import time
 import typing
 
 if typing.TYPE_CHECKING:
@@ -24,6 +25,13 @@ _tokenizer_cache: dict[str, "tiktoken.Encoding"] = {}
 # duplicate — prevents unbounded stuck daemon threads in long-running offline sessions.
 _inflight_loads: dict[str, "tuple[threading.Thread, list]"] = {}
 _inflight_lock = threading.Lock()
+
+# Encoding name -> monotonic time before which a failed or timed-out download is
+# not retried. len_tokens() runs for every message, often more than a hundred
+# times per reply: without this, an offline run repeats the warning each time and
+# a network that silently drops packets costs the full timeout each time.
+_retry_after: dict[str, float] = {}
+_RETRY_SECONDS = 600.0
 
 _warned_models: set[str] = set()
 
@@ -80,8 +88,8 @@ class _GetTokenizer:
         (e.g. offline/airgapped environments). Callers should fall back to
         character-based approximation when None is returned.
 
-        Successful loads are cached; failed or timed-out loads are NOT cached,
-        allowing retries after network recovery or TIKTOKEN_CACHE_DIR is populated.
+        Successful loads are cached. A failed or timed-out load is retried after
+        ``_RETRY_SECONDS``, or as soon as a late download finishes.
 
         The first call for a given encoding may trigger a network download of
         BPE data from OpenAI's CDN. To avoid blocking indefinitely on local /
@@ -109,6 +117,7 @@ class _GetTokenizer:
             )
             return None
 
+        encoding_name = "cl100k_base"
         try:
             # Determine the encoding name without loading BPE data (instant).
             # Strip known provider prefixes so tiktoken can match the bare model
@@ -143,6 +152,9 @@ class _GetTokenizer:
                 # Older tiktoken versions may not expose MODEL_TO_ENCODING.
                 encoding_name = "cl100k_base"
 
+            if time.monotonic() < _retry_after.get(encoding_name, 0.0):
+                return None
+
             # Load encoding with a timeout so we don't hang on airgapped systems.
             # Use a daemon thread so a timed-out fetch doesn't keep a short-lived
             # process alive — non-daemon threads block process exit until they finish,
@@ -166,6 +178,10 @@ class _GetTokenizer:
                             result_holder[0] = exc
                         finally:
                             with _inflight_lock:
+                                # A slow download that finished after the caller
+                                # gave up is usable from the next call on.
+                                if not isinstance(result_holder[0], Exception):
+                                    _retry_after.pop(_enc, None)
                                 _inflight_loads.pop(_enc, None)
 
                     t = threading.Thread(
@@ -180,6 +196,10 @@ class _GetTokenizer:
                 # Thread still running after timeout.  Leave it in _inflight_loads
                 # so the next call for this encoding joins the same thread rather
                 # than spawning yet another one.
+                with _inflight_lock:
+                    # Not if the download finished since the check above.
+                    if encoding_name in _inflight_loads:
+                        _retry_after[encoding_name] = time.monotonic() + _RETRY_SECONDS
                 logger.warning(
                     f"tiktoken encoding '{encoding_name}' fetch timed out after"
                     f" {_TIKTOKEN_TIMEOUT:.1f}s. Using character-based approximation"
@@ -199,20 +219,29 @@ class _GetTokenizer:
             return enc_or_exc
 
         except Exception as e:
+            _retry_after[encoding_name] = time.monotonic() + _RETRY_SECONDS
             logger.warning(
-                f"Failed to load tiktoken encoding: {e}. "
-                "Token counts will use character-based approximation (~4 chars/token)."
+                f"Failed to load tiktoken encoding ({type(e).__name__}). "
+                "Token counts will use character-based approximation (~4 chars/token). "
+                "Set GPTME_TIKTOKEN_TIMEOUT=0 to skip the download."
             )
+            logger.debug("tiktoken load failed: %s", e)
             return None
 
     def cache_clear(self) -> None:
         """Clear the tokenizer cache (for testing or after environment changes)."""
         _tokenizer_cache.clear()
+        _retry_after.clear()
         with _inflight_lock:
             _inflight_loads.clear()
 
 
 get_tokenizer = _GetTokenizer()
+
+
+def tokenizer_loaded(model: str) -> bool:
+    """Whether ``len_tokens`` counts exactly for this model. Never loads anything."""
+    return model in _tokenizer_cache
 
 
 _PROVIDER_PREFIXES = (

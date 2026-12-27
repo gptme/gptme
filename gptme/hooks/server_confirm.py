@@ -167,7 +167,11 @@ def server_confirm_hook(
 
     try:
         # Import SessionManager and event types for SSE events
-        from ..server.api_v2_common import ToolPendingEvent, ToolUseDict
+        from ..server.api_v2_common import (
+            ToolPendingEvent,
+            ToolUseDict,
+            tool_edit_refusal,
+        )
         from ..server.api_v2_sessions import SessionManager
 
         # Create pending confirmation
@@ -178,6 +182,7 @@ def server_confirm_hook(
             "args": tool_use.args or [],
             # The resolved preview (e.g. shell's command) takes precedence.
             "content": preview or tool_use.preview_content or "",
+            "editable": tool_edit_refusal(tool_use) is None,
         }
         # Native (tool-format) calls carry their arguments, including a
         # save/patch destination path, only in kwargs; the client needs them

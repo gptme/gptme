@@ -10,6 +10,9 @@ on:
       - '.github/actions/setup-tauri-apt/**'
   pull_request:
     branches: [ master ]
+    # ready_for_review is not in the default pull_request types; it starts the
+    # jobs that drafts skip.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'tauri/**'
       - 'webui/**'
@@ -24,6 +27,10 @@ on:
         description: 'Recover a missing macOS installer for the supplied tag without republishing other platforms'
         type: boolean
         default: false
+      macos_attempt:
+        description: 'Set by finish-release: which automatic macOS retry this is (0 for a run started by hand)'
+        type: number
+        default: 0
 
 # Cancel a PR's older runs when it gets a new push (they're superseded).
 # Master pushes share one group without cancel-in-progress: a running master
@@ -152,7 +159,7 @@ jobs:
   test:
     name: Test (unit + IPC)
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.tauri == 'true') }}
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (!cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.tauri == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -207,7 +214,7 @@ jobs:
     timeout-minutes: 25
     needs: [lint, test]
     # lint/test are skipped on web-UI-only PRs; E2E must still run there.
-    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.test.result != 'failure' }}
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (!cancelled() && needs.lint.result != 'failure' && needs.test.result != 'failure')
     env:
       TAURI_DRIVER_VERSION: 2.0.6
 
@@ -268,7 +275,10 @@ jobs:
           npm ci
           npm run build
 
-      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: latest-known
+          prune-cache: true
 
       - name: Build sidecar binary
         # Tauri bundles webui/dist itself via frontendDist. Keep the API
@@ -311,7 +321,7 @@ jobs:
   build:
     name: Build (${{ matrix.platform }})
     needs: [changes, validate-macos-recovery]
-    if: ${{ !cancelled() && needs.changes.result != 'failure' && (!inputs.macos_only || needs.validate-macos-recovery.result == 'success') }}
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (!cancelled() && needs.changes.result != 'failure' && (!inputs.macos_only || needs.validate-macos-recovery.result == 'success'))
     strategy:
       fail-fast: false
       matrix:
@@ -408,6 +418,10 @@ jobs:
         os: ${{ fromJson(inputs.macos_only && '["macos-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    # Only the macOS leg signs; the others get no environment and no secrets.
+    environment: ${{ matrix.os == 'macos-latest' && 'tauri-autoupdater-signing' || '' }}
+    env:
+      HAS_APPLE_SIGNING: ${{ matrix.os == 'macos-latest' && secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.KEYCHAIN_PASSWORD != '' }}
 
     steps:
       - uses: actions/checkout@v7
@@ -430,13 +444,54 @@ jobs:
         with:
           packages: python3-dev build-essential libffi-dev
 
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: latest-known
+          prune-cache: true
           python-version: '3.13'
 
       - name: Install dependencies
         shell: bash
         run: uv sync --extra server --extra pyinstaller --frozen
+
+      # The release job signs only the outside of the server. The libraries
+      # packed in it must be signed while PyInstaller collects them: the
+      # hardened runtime refuses libraries of another (or no) team.
+      # Same steps as release-macos-server in build.yml.
+      - name: Import Apple Developer certificate (macOS)
+        if: env.HAS_APPLE_SIGNING == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          # Only sign a published release's tag, never a ref named in a dispatch.
+          if ! [[ "$TAG" =~ ^v[0-9][0-9A-Za-z.+-]*$ ]]; then
+            echo "::error::Not a release tag: $TAG"
+            exit 1
+          fi
+          gh release view "$TAG" --json tagName > /dev/null
+          if [ "$(git rev-parse HEAD)" != "$(gh api "repos/$GH_REPO/commits/refs%2Ftags%2F$TAG" --jq .sha)" ]; then
+            echo "::error::The checkout is not the commit of tag $TAG"
+            exit 1
+          fi
+          echo "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          security set-keychain-settings -t 3600 -u build.keychain
+          security import "$RUNNER_TEMP/certificate.p12" -k build.keychain -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" build.keychain
+          IDENTITY=$(security find-identity -v -p codesigning build.keychain | head -n 1 | awk -F'"' '{print $2}')
+          if [ -z "$IDENTITY" ]; then
+            echo "::error::No code-signing identity found in the imported certificate"
+            exit 1
+          fi
+          echo "APPLE_SIGNING_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
 
       - name: Build PyInstaller executable
         shell: bash
@@ -444,7 +499,40 @@ jobs:
         # lean instead of embedding a second copy of the same frontend.
         env:
           GPTME_PYINSTALLER_EXCLUDE_WEBUI: '1'
+          # Read by scripts/pyinstaller/gptme-server.spec; empty means ad hoc.
+          GPTME_CODESIGN_IDENTITY: ${{ env.APPLE_SIGNING_IDENTITY }}
+          GPTME_CODESIGN_ENTITLEMENTS: ${{ env.APPLE_SIGNING_IDENTITY && 'tauri/entitlements.plist' || '' }}
         run: make build-server-exe
+
+      - name: Lock signing keychain
+        if: always() && env.HAS_APPLE_SIGNING == 'true'
+        run: security lock-keychain build.keychain || true
+
+      # Hosted Macs run with System Integrity Protection off and load ad hoc
+      # libraries anyway, so starting the server here would prove nothing.
+      - name: Verify library signatures (macOS)
+        if: env.HAS_APPLE_SIGNING == 'true'
+        shell: uv run --frozen --no-sync python {0}
+        run: |
+          import subprocess, sys, tempfile
+          from pathlib import Path
+          from PyInstaller.archive.readers import CArchiveReader
+
+          archive = CArchiveReader("dist/gptme-server")
+          libraries = [name for name, entry in archive.toc.items() if entry[-1] == "b"]
+          bad = []
+          with tempfile.TemporaryDirectory() as tmp:
+              path = Path(tmp) / "library"
+              for name in libraries:
+                  path.write_bytes(archive.extract(name))
+                  info = subprocess.run(
+                      ["codesign", "-dvv", str(path)], capture_output=True, text=True
+                  ).stderr
+                  if "Authority=Developer ID Application" not in info:
+                      bad.append(name)
+          print(f"{len(libraries)} libraries, {len(bad)} without a Developer ID signature")
+          if bad or not libraries:
+              sys.exit("::error::Not signed with the Developer ID: " + ", ".join(bad[:10]))
 
       - name: Place sidecar with Rust target triple
         shell: bash
@@ -1055,10 +1143,55 @@ jobs:
             gh release upload "$TAG" "$(dirname "$f")/$new" --clobber
           done
 
-  # gptme.org/downloads/ serves a releases.json snapshot taken at docs build
+  # release.yml creates a stable release as "not latest", so /releases/latest
+  # (the updater's latest.json, the download links) keeps pointing at the last
+  # complete release while the installers are still being built. This job makes
+  # it latest once every file of the fixed list is there (see
+  # scripts/release_finish.py for the list and the three cases):
+  #   complete            -> latest
+  #   macOS missing       -> start the macOS recovery run again (at most 5 times)
+  #   incomplete after 3h -> latest with what there is, this run fails, an issue
+  #                          names what is missing
+  # Recovery runs (macos_only) only promote or retry; the original run waits.
+  finish-release:
+    name: Mark release latest
+    needs: [lint, test, release, release-android]
+    if: >-
+      !cancelled() &&
+      (startsWith(github.ref, 'refs/tags/v') || inputs.tag != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    permissions:
+      contents: write
+      actions: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: scripts
+          persist-credentials: false
+
+      - name: Mark latest, retry macOS, or give up after 3 hours
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+          ATTEMPT: ${{ inputs.macos_attempt || 0 }}
+          MACOS_ONLY: ${{ inputs.macos_only }}
+          # With a red lint or test job the installers were never going to come:
+          # the script then leaves the release as it is instead of waiting.
+          CHECKS_PASSED: ${{ needs.lint.result == 'success' && needs.test.result == 'success' }}
+        run: |
+          args=(--attempt "$ATTEMPT")
+          [ "$CHECKS_PASSED" = true ] && args+=(--checks-passed)
+          [ "$MACOS_ONLY" = true ] && args+=(--no-wait)
+          python3 scripts/release_finish.py "$TAG" "${args[@]}"
+
+  # gptme.org/downloads/ is prerendered with the releases known at docs build
   # time. Installers land here long after the release commit triggered that
   # build, so rebuild the docs once this run's uploads are done (succeeded or
-  # not: a partial upload is still newer than the snapshot). The deploy always
+  # not: a partial upload is still newer than the built page). The deploy always
   # runs from master, whatever ref dispatched this run. A GITHUB_TOKEN
   # workflow_dispatch is one of the events that may start another workflow.
   refresh-downloads:

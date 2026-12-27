@@ -5,7 +5,7 @@ import time
 from collections.abc import Sequence
 
 from ...message import Message
-from .base import ContextItem, ContextSelector
+from .base import ContextItem, ContextSelector, check_cap
 from .config import ContextSelectorConfig
 
 logger = logging.getLogger(__name__)
@@ -60,6 +60,9 @@ class LLMSelector(ContextSelector):
         max_results: int = 5,
     ) -> list[ContextItem]:
         """Select items using LLM evaluation."""
+        check_cap("max_results", max_results)
+        if max_results == 0:
+            return []
         if not candidates:
             return []
 

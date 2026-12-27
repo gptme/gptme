@@ -18,7 +18,7 @@ import click
 )
 @click.option(
     "--workspace",
-    type=click.Path(path_type=Path),
+    type=click.Path(exists=True, file_okay=False, executable=True, path_type=Path),
     default=None,
     help="Workspace whose gptme.toml to resolve (default: cwd)",
 )

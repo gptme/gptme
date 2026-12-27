@@ -82,7 +82,9 @@ test('approve, skip, stop and resume after reload', { tag: '@dev-only' }, async 
   await expect(execute).toBeHidden();
   await input.fill('resume-check');
   await input.press('Enter');
-  await expect(pane.getByText('Echo: resume-check')).toBeVisible();
+  await expect(
+    pane.getByTestId('message-scroll-viewport').getByText('Echo: resume-check')
+  ).toBeVisible();
   await expect(execute).toBeHidden();
   for (const snapshot of snapshots) {
     expect(snapshot).toMatchObject({ pending_tools: [], executing_tools: [], generating: false });

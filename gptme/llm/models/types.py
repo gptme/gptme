@@ -5,11 +5,12 @@ from typing import (
     TYPE_CHECKING,
     Literal,
     TypedDict,
-    cast,
-    get_args,
 )
 
 from typing_extensions import NotRequired
+
+from ..._providers import PROVIDERS as PROVIDERS
+from ..._providers import BuiltinProvider as BuiltinProvider
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -47,29 +48,6 @@ MODEL_ALIASES: dict[str, dict[str, str]] = {
     },
 }
 
-# Built-in providers (static list)
-BuiltinProvider = Literal[
-    "opencode-go",
-    "openai",
-    "openai-subscription",
-    "anthropic",
-    "azure",
-    "openrouter",
-    "requesty",
-    "gptme",
-    "gemini",
-    "groq",
-    "xai",
-    "grok-subscription",
-    "deepseek",
-    "moonshot",
-    "nvidia",
-    "local",
-    "mock",
-]
-PROVIDERS: list[BuiltinProvider] = cast(
-    list[BuiltinProvider], get_args(BuiltinProvider)
-)
 
 # Provider aliases: maps friendly alias strings to their canonical built-in provider name.
 # Allows users to write e.g. ``gptme.ai/model`` as a synonym for ``gptme/model``.

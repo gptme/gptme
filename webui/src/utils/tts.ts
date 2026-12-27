@@ -10,6 +10,8 @@
  * All paths strip markdown before speaking so output sounds natural.
  */
 
+import { mountUrl } from './basePath';
+
 let currentAudio: HTMLAudioElement | null = null;
 let currentFetchController: AbortController | null = null;
 const LOCAL_TTS_NOT_CONFIGURED = 'tts-local-not-configured';
@@ -80,7 +82,7 @@ function getSettings(): {
  *   - tool:     @name: {json} or @name(id): {json} (ToolUse._to_toolcall)
  * All three are non-spoken implementation details.
  */
-function toSpokenText(markdown: string): string {
+export function toSpokenText(markdown: string): string {
   return (
     markdown
       // Remove complete thinking blocks entirely (model reasoning, not output).
@@ -162,7 +164,7 @@ async function speakViaLocalEndpoint(text: string, key: string): Promise<void> {
     if (ttsAuthToken) {
       headers['Authorization'] = `Bearer ${ttsAuthToken}`;
     }
-    const response = await fetch('/api/v2/audio/speech', {
+    const response = await fetch(mountUrl('/api/v2/audio/speech'), {
       method: 'POST',
       headers,
       body: JSON.stringify({ text }),

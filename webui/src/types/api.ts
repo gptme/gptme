@@ -13,6 +13,8 @@ export interface ServerInfo {
   api_version?: number;
   contract_revision?: number;
   capabilities?: Record<string, boolean>;
+  /** Workspace for new conversations that name none (server --default-workspace). */
+  default_workspace?: { path: string; agent_name?: string | null } | null;
 }
 
 // GET /api/v2/voice — realtime voice availability, as configured on the server
@@ -207,6 +209,7 @@ export interface CreateConversationRequest {
 // Request to send a message
 export interface SendMessageRequest extends Message {
   branch?: string;
+  client_id?: string;
 }
 
 // Agent info returned with conversation
@@ -293,4 +296,6 @@ export interface ChatConfig {
   mcp: McpConfig;
   // Read-only. Set by the server when the conversation has no `mcp` of its own.
   inherited_mcp?: InheritedMcpConfig;
+  // Read-only. Absolute workspace path; `chat.workspace` abbreviates home as `~`.
+  workspace_path?: string;
 }

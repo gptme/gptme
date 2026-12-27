@@ -1,6 +1,7 @@
 """Tests for lesson index module."""
 
 import json
+import os
 import tempfile
 import time
 from pathlib import Path
@@ -188,6 +189,24 @@ Content about deployments.
         assert lesson.is_stub is False
         assert lesson.path == live_dir / "SKILL.md"
         assert lesson.metadata.description == "live"
+
+    def test_manifest_non_utf8_falls_back_to_skill_scan(self, tmp_path: Path):
+        """A non-UTF-8 index.json should log a warning and fall back to SKILL.md scanning."""
+        clear_cache()
+        skills_dir = tmp_path / "skills"
+        skill_dir = skills_dir / "deploy-helper"
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: deploy-helper\ndescription: fallback skill\n---\n\nbody\n"
+        )
+        (skills_dir / "index.json").write_bytes(b"\x80\x81\x82")
+
+        index = LessonIndex([skills_dir])
+        assert len(index.lessons) == 1
+        lesson = index.lessons[0]
+        assert lesson.is_stub is False
+        assert lesson.metadata.name == "deploy-helper"
+        assert lesson.metadata.description == "fallback skill"
 
 
 class TestSkillDeduplication:
@@ -1001,10 +1020,10 @@ class TestExtraLessonDirsEnv:
                 f"Extra dir not found in default dirs: {default_dirs}"
             )
 
-    def test_extra_dirs_multiple_colon_separated(
+    def test_extra_dirs_multiple_pathsep_separated(
         self, sample_lesson_content, monkeypatch
     ):
-        """Test that multiple dirs can be specified with colon separator."""
+        """Test that multiple dirs can be specified with os.pathsep."""
         clear_cache()
         import tempfile
 
@@ -1024,12 +1043,26 @@ class TestExtraLessonDirsEnv:
                 sample_lesson_content.replace("Test Lesson", "Lesson B")
             )
 
-            monkeypatch.setenv("GPTME_LESSONS_EXTRA_DIRS", f"{dir1}:{dir2}")
+            monkeypatch.setenv("GPTME_LESSONS_EXTRA_DIRS", f"{dir1}{os.pathsep}{dir2}")
 
             default_dirs = LessonIndex._default_dirs()
             resolved = [d.resolve() for d in default_dirs]
             assert dir1.resolve() in resolved
             assert dir2.resolve() in resolved
+
+    def test_extra_dirs_split_on_windows_pathsep(self, tmp_path, monkeypatch):
+        """Windows paths contain a colon (C:\\...), so dirs are split on ';' there."""
+        clear_cache()
+        dir1 = tmp_path / "lessons1"
+        dir2 = tmp_path / "lessons2"
+        dir1.mkdir()
+        dir2.mkdir()
+        monkeypatch.setattr(os, "pathsep", ";")
+        monkeypatch.setenv("GPTME_LESSONS_EXTRA_DIRS", f"{dir1};{dir2}")
+
+        resolved = [d.resolve() for d in LessonIndex._default_dirs()]
+        assert dir1.resolve() in resolved
+        assert dir2.resolve() in resolved
 
     def test_extra_dirs_nonexistent_logs_warning(self, monkeypatch, caplog):
         """Test that a nonexistent extra dir logs a warning but does not raise."""

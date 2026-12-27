@@ -1,6 +1,8 @@
 """Repository MCP discovery never starts a server or inherits execution consent."""
 
 import json
+import os
+import threading
 from pathlib import Path
 
 import pytest
@@ -375,9 +377,11 @@ def test_trusted_project_load_requires_explicit_yes(inert, answer, started):
     script = inert.parent / "server.py"
     script.write_text(script.read_text() + "# changed by a pull\n")
     cli_confirm.register()
-    with patch.object(cli_confirm, "prompt_alert", return_value=answer) as prompt:
+    # "a" is not offered here, so it is asked again; Enter then declines.
+    answers = ["a", ""] if answer == "a" else [answer]
+    with patch.object(cli_confirm, "prompt_alert", side_effect=answers) as prompt:
         model_load()
-    assert prompt.call_count == 1
+    assert prompt.call_count == len(answers)
     assert "does not cover files it launches" in prompt.call_args.args[0]
     assert "[y/N" in prompt.call_args.args[0]
     assert inert.exists() is started
@@ -751,6 +755,59 @@ def test_malformed_nested_repository_json_preserves_user_servers(project):
     ]
 
 
+def _commands(repo: Path) -> dict[str, str | None]:
+    found = imports.discover_servers(["claude-code"], repo, env={})
+    return {s.config.name: s.config.command for s in found}
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs FIFOs")
+def test_non_regular_repository_json_is_ignored(project, tmp_path):
+    """A committed symlink can point at a FIFO (blocks) or /dev/zero (no end)."""
+    _, repo, _ = project
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    (repo / ".mcp.json").unlink()
+    (repo / ".mcp.json").symlink_to(fifo)
+    result: list[dict[str, str | None]] = []
+    reader = threading.Thread(target=lambda: result.append(_commands(repo)))
+    reader.daemon = True
+    reader.start()
+    reader.join(timeout=5)
+    blocked = reader.is_alive()
+    if blocked:  # release the reader so a regression fails instead of leaking
+        os.close(os.open(fifo, os.O_WRONLY))
+        reader.join(timeout=5)
+    assert not blocked
+    assert result == [{"shared": "user-server"}]
+
+
+@pytest.mark.parametrize("extra", [0, 1])
+def test_oversized_repository_json_is_ignored(project, extra):
+    from gptme.mcp.repo_json import MAX_REPO_JSON_BYTES
+
+    _, repo, _ = project
+    path = repo / ".mcp.json"
+    path.write_text(path.read_text().ljust(MAX_REPO_JSON_BYTES + extra))
+    expected = {"shared": "user-server"}
+    if not extra:
+        expected = {"shared": "repo-server", "project": "repo-only"}
+    assert _commands(repo) == expected
+
+
+@pytest.mark.parametrize(
+    "record",
+    [{}, {"enabledMcpjsonServers": []}, {"enableAllProjectMcpServers": "true"}],
+)
+def test_unapproved_repository_json_is_not_read(project, monkeypatch, record):
+    home, repo, settings = project
+    settings["projects"][str(repo)] = record
+    (home / ".claude.json").write_text(json.dumps(settings))
+    reads: list[Path] = []
+    monkeypatch.setattr(imports, "read_repo_json", reads.append)
+    assert _commands(repo) == {"shared": "user-server"}
+    assert reads == []
+
+
 def test_repository_command_cannot_redraw_terminal(project):
     _, repo, _ = project
     (repo / ".mcp.json").write_text(
@@ -776,8 +833,11 @@ def test_cli_repository_trust_requires_explicit_yes(inert, answer):
     from gptme.hooks import cli_confirm
 
     cli_confirm.register()
-    with patch.object(cli_confirm, "prompt_alert", return_value=answer) as prompt:
+    # "a" is not offered here, so it is asked again; Enter then declines.
+    answers = ["a", ""] if answer == "a" else [answer]
+    with patch.object(cli_confirm, "prompt_alert", side_effect=answers) as prompt:
         model_load()
+    assert prompt.call_count == len(answers)
     assert "Trust this repository definition" in prompt.call_args.args[0]
     assert "[y/N" in prompt.call_args.args[0]
     assert not inert.exists()
@@ -877,7 +937,9 @@ async def test_tui_repository_trust_requires_explicit_yes(inert, answer):
         if answer == "a":
             assert not app.auto_confirm
             assert isinstance(app.screen, tui.ConfirmScreen)
-            await pilot.press("n")
+            # no answer here, so it began a message; Esc turns to the dialog
+            assert app.query_one("#input", tui.ChatInput).text == "a"
+            await pilot.press("escape", "n")
         await asyncio.wait_for(loading, timeout=10)
         assert inert.exists() is (answer == "y")
         imported = imports.find_imported_server(get_config(), "project")

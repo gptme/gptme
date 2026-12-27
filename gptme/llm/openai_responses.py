@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
     from ..message import Message
     from ..tools import ToolSpec
+    from .models import ModelMeta
 
 logger = logging.getLogger(__name__)
 
@@ -441,37 +442,78 @@ def _messages_dicts_to_responses_input(
     return instructions, _pair_missing_tool_results(items, call_turns)
 
 
+def _files_to_responses_input(
+    msg: Message, model: ModelMeta | None
+) -> str | list[dict[str, Any]]:
+    """The attached files of a message: pictures as input parts, or why one is missing.
+
+    Text files are already embedded in the content (embed_attached_file_content).
+    """
+    if model is None or not msg.files:
+        return ""
+    from .llm_openai import _process_file  # fmt: skip
+
+    files = {"role": "user", "content": "", "files": [str(f) for f in msg.files]}
+    return _content_to_responses_input(_process_file(files, model)["content"])
+
+
 def _messages_to_responses_input(
-    messages: list[Message],
+    messages: list[Message], model: ModelMeta | None = None
 ) -> tuple[str | None, list[dict[str, Any]]]:
-    """Convert gptme messages to Responses API instructions and input items."""
+    """Convert gptme messages to Responses API instructions and input items.
+
+    With ``model``, attached pictures are sent too. The API takes them from the
+    user only, so a tool's or system message's pictures become a user message.
+    Those of the leading system messages follow after the last of them: an item
+    in between would push the rest out of the instructions.
+    """
     instructions_parts: list[str] = []
     items: list[dict[str, Any]] = []
+    leading_pictures: list[dict[str, Any]] = []
     call_turns: dict[int, int] = {}
 
     for turn, msg in enumerate(messages):
+        attached = (
+            "" if msg.role == "assistant" else _files_to_responses_input(msg, model)
+        )
+        pictures = attached if isinstance(attached, list) else []
+        # No picture among the files: only the reasons why
+        content = (
+            f"{msg.content}\n\n{attached}" if attached and not pictures else msg.content
+        )
+
+        if leading_pictures and (msg.role != "system" or msg.call_id):
+            items.append({"role": "user", "content": leading_pictures})
+            leading_pictures = []
+
         if msg.role == "system" and msg.call_id:
             items.append(
                 {
                     "type": "function_call_output",
                     "call_id": msg.call_id,
-                    "output": msg.content,
+                    "output": content,
                 }
             )
+            if pictures:
+                items.append({"role": "user", "content": pictures})
             continue
 
         if msg.role == "system":
-            text = _content_to_text(msg.content).strip()
+            text = _content_to_text(content).strip()
             if text:
                 _route_system_text(text, instructions_parts, items)
+            if pictures and items:
+                items.append({"role": "user", "content": pictures})
+            else:
+                leading_pictures.extend(pictures)
             continue
 
         if msg.role == "assistant":
             from .responses_phase import replay_responses_output
 
             captured = (msg.metadata or {}).get("responses_output")
-            # Text-only capture cannot validate attachments. Preserve this path's
-            # existing conversion (which does not yet process Message.files).
+            # Text-only capture cannot validate attachments, which are not sent
+            # for the assistant: use the ordinary conversion.
             replay = (
                 replay_responses_output(msg.content, captured)
                 if captured and not (msg.files or msg.file_hashes)
@@ -506,12 +548,17 @@ def _messages_to_responses_input(
             _mark_call_turn(call_turns, items, start, turn)
             continue
 
+        if pictures:
+            text_parts = [{"type": "input_text", "text": content}] if content else []
+            items.append({"role": "user", "content": [*text_parts, *pictures]})
+            continue
+
         items.append(
-            {
-                "role": msg.role,
-                "content": _content_to_responses_input(msg.content),
-            }
+            {"role": msg.role, "content": _content_to_responses_input(content)}
         )
+
+    if leading_pictures:
+        items.append({"role": "user", "content": leading_pictures})
 
     instructions = (
         clamp_responses_instructions(instructions_parts) if instructions_parts else None
@@ -587,6 +634,11 @@ class _ResponseFunctionCalls:
         if index is None and not item_id and not call_id:
             if len(self.calls) == 1:
                 return self.calls[0]
+            if self.calls:
+                # With parallel calls, guessing index zero can execute another
+                # call's arguments or poison a later authoritative snapshot.
+                # Keep this fragment out of every routing table.
+                return _ResponseFunctionCall(invalid=True)
             index = 0
         matches = [
             call
@@ -686,33 +738,48 @@ def _stream_responses_events(
     event_types: dict[str, int] = {}
     terminal: dict[str, Any] = {}
     calls = _ResponseFunctionCalls()
+    message_emitted = False
+    emitted_ws = ""
+    reasoning: list[str] = []
 
     def _counted(events: Iterable[Any]) -> Generator[Any, None, None]:
+        nonlocal message_emitted, emitted_ws
         for event in events:
             event_type = str(_obj_get(event, "type", "") or "?")
             event_types[event_type] = event_types.get(event_type, 0) + 1
+            # The renderer wraps reasoning in <think> tags. Neither those nor
+            # reasoning deltas mean the answer itself has been streamed.
+            if not message_emitted:
+                delta = _obj_get(event, "delta", "") or ""
+                if event_type in (
+                    "response.output_text.delta",
+                    "response.refusal.delta",
+                ):
+                    if delta.strip():
+                        message_emitted = True
+                        reasoning.clear()
+                    else:
+                        emitted_ws += delta
+                elif (
+                    event_type
+                    in ("response.reasoning_text.delta", "response.reasoning.delta")
+                    and delta
+                ):
+                    reasoning.append(delta)
             yield event
 
-    emitted = False
-    emitted_ws = ""
-    for chunk in _stream_responses_event_chunks(
+    yield from _stream_responses_event_chunks(
         _counted(event_iter),
         usage_callback=usage_callback,
         model_callback=model_callback,
         incomplete_callback=incomplete_callback,
         terminal=terminal,
         calls=calls,
-    ):
-        # A whitespace-only chunk is not the answer: some backends stream a
-        # newline and carry the real text only in the terminal response, so the
-        # fallback below must still apply.
-        if chunk.strip():
-            emitted = True
-        else:
-            emitted_ws += chunk
-        yield chunk
+    )
 
     response_obj = terminal.get("response")
+    # Some streams echo the reasoning verbatim as a terminal message.
+    streamed_reasoning = "".join(reasoning)
     strip_prefix = emitted_ws
     ordered_output: list[str | _ResponseFunctionCall] = []
     for index, item in enumerate(_obj_get(response_obj, "output", None) or []):
@@ -721,7 +788,7 @@ def _stream_responses_events(
             call.snapshot(item)
             if not any(previous is call for previous in ordered_output):
                 ordered_output.append(call)
-        elif not emitted and _obj_get(item, "type") == "message":
+        elif not message_emitted and _obj_get(item, "type") == "message":
             for chunk in _completed_output_chunks({"output": [item]}):
                 # The streamed whitespace is already in the output. If the
                 # terminal text repeats it, yielding both would add it twice
@@ -731,7 +798,7 @@ def _stream_responses_events(
                 if strip_prefix:
                     chunk = chunk.removeprefix(strip_prefix)
                     strip_prefix = ""
-                if chunk:
+                if chunk and chunk != streamed_reasoning:
                     ordered_output.append(chunk)
     # Terminal order is authoritative; retain calls from delta-only providers.
     ordered_output.extend(
@@ -752,7 +819,7 @@ def _stream_responses_events(
         )
         yield from _keep_calls_outside_fences(recovered)
         return
-    if event_types and not emitted:
+    if event_types and not message_emitted and not streamed_reasoning:
         logger.warning(
             "Responses stream produced no content: events=%s output_items=%s",
             event_types,
@@ -961,10 +1028,16 @@ def _stream_responses_event_chunks(
         )
 
 
-def _extract_usage_token_counts(usage: Any) -> UsageTokenCounts:
+def _extract_usage_token_counts(
+    usage: Any, *, hides_reasoning: bool = False
+) -> UsageTokenCounts:
     """Normalize Chat Completions and Responses API usage token fields.
 
     Handles both SDK objects (attribute access) and raw dicts (subscription SSE).
+
+    ``output_tokens`` always includes reasoning tokens, as OpenAI reports them.
+    ``hides_reasoning`` is for a provider that counts them in the total only,
+    without naming them.
     """
     prompt_tokens = _obj_get(usage, "prompt_tokens", None)
     output_tokens = _obj_get(usage, "completion_tokens", None)
@@ -1001,6 +1074,18 @@ def _extract_usage_token_counts(usage: Any) -> UsageTokenCounts:
     )
     if not isinstance(reasoning_tokens, int):
         reasoning_tokens = None
+
+    # Some providers leave reasoning out of the output count, although they bill
+    # it as output: xAI names it in the details, Gemini shows it only in the total.
+    if isinstance(prompt_tokens, int) and isinstance(total_tokens, int):
+        visible_tokens = output_tokens if isinstance(output_tokens, int) else 0
+        uncounted = total_tokens - prompt_tokens - visible_tokens
+        if uncounted > 0 and (
+            reasoning_tokens == uncounted
+            or (reasoning_tokens is None and hides_reasoning)
+        ):
+            reasoning_tokens = uncounted
+            output_tokens = visible_tokens + uncounted
 
     if isinstance(prompt_tokens, int):
         cache_read = cache_read_tokens if isinstance(cache_read_tokens, int) else 0

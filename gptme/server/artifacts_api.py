@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field
 
 from ..codeblock import Codeblock
 from ..logmanager import LogManager
+from ..util import resolve_path
 from .api_v2_common import _validate_conversation_id, server_error
 from .auth import require_auth
 from .openapi_docs import ErrorResponse, api_doc_simple
@@ -518,7 +519,7 @@ def _normalize_workspace_path(raw: str, workspace: Path) -> str | None:
         return None
     candidate = Path(raw) if Path(raw).is_absolute() else workspace / raw
     try:
-        return str(candidate.resolve().relative_to(workspace))
+        return str(resolve_path(candidate).relative_to(workspace))
     except (ValueError, OSError):
         return None
 

@@ -44,6 +44,14 @@ class TestKeywordToPattern:
         assert _keyword_to_pattern("*") is None
         assert _keyword_to_pattern(" * ") is None
 
+    def test_wildcard_only_keywords_return_none(self):
+        """A keyword that is only * after strip over-matches, same as '*'."""
+        for keyword in ("**", "***", " **** ", " *** "):
+            assert _keyword_to_pattern(keyword) is None, keyword
+            assert not _match_keyword(keyword, "hello world"), keyword
+        # A literal space between stars is a real pattern, not wildcard-only.
+        assert _keyword_to_pattern("* *") is not None
+
     def test_wildcard_in_middle(self):
         """* matches zero or more word characters between literal spaces.
 

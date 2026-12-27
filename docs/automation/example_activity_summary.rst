@@ -34,7 +34,7 @@ Here's an example of how to use gptme to generate a daily summary based on Activ
        $aw_report
 
        Please format the summary in a clear, easy-to-read structure.
-       Save the summary to this file: $summary_file"
+       Save the summary to this file: $summary_file" >&2  # stdout is only for the path
 
        # Return the path to the summary file
        echo "$summary_file"

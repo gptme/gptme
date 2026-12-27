@@ -39,4 +39,10 @@ def policy_block_message(source: str, detail: str) -> Message:
     keeping agent-visible text concise and source-agnostic.
     """
     logger.warning("policy block (%s): %s", source, detail)
-    return Message("system", f"{POLICY_BLOCK_MARKER} {detail}\n\n{_FINALITY}")
+    # A block means the call did not run: the structured signal lets clients
+    # (server status, webui result rows) tell it from an ordinary result.
+    return Message(
+        "system",
+        f"{POLICY_BLOCK_MARKER} {detail}\n\n{_FINALITY}",
+        metadata={"tool_status": "denied"},
+    )

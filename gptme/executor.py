@@ -28,6 +28,7 @@ def prepare_execution_environment(
     tools: list[str] | None = None,
     chat_config: ChatConfig | None = None,
     server: bool = False,
+    saved_tools: tuple[str, ...] | None = None,
 ) -> tuple[Config, list[ToolSpec]]:
     """
     Prepare the execution environment with config, tools, and hooks.
@@ -51,6 +52,8 @@ def prepare_execution_environment(
             elicitation hook so choice/form reach the web UI instead of falling
             back to a terminal prompt (#5110). Confirmation is not re-registered:
             the server confirms tool calls before this context executes them.
+        saved_tools: The conversation's saved list when ``tools`` is that list cut
+            to the server's ``--tools``: see :func:`gptme.tools.init_tools`.
 
     Returns:
         Tuple of (Config, list of initialized ToolSpec)
@@ -64,8 +67,21 @@ def prepare_execution_environment(
 
     set_config(config)
 
+    # Reset context-local tools and hooks before re-initializing so reused
+    # threads cannot serve stale plugin or MCP tools, or run a stale plugin's
+    # hooks, after trust revocation or a workspace switch.
+    from .hooks.registry import HookRegistry, set_registry
+    from .tools import clear_tools
+
+    clear_tools()
+    set_registry(HookRegistry())
+
     # Initialize tools and hooks
-    initialized_tools = init_tools(tools)
+    initialized_tools = (
+        init_tools(tools)
+        if saved_tools is None
+        else init_tools(tools, saved_tools=saved_tools)
+    )
     _register_core_compaction_hook()
     init_hooks()
     if server:

@@ -1,5 +1,7 @@
+import importlib
 import io
 import json
+import os
 import random
 import time
 import unittest.mock
@@ -13,7 +15,7 @@ import pytest
 import tomlkit
 
 from gptme.config import ChatConfig, MCPConfig
-from gptme.llm.models import ModelMeta, get_default_model
+from gptme.llm.models import RECOMMENDED_MODELS, ModelMeta, get_default_model
 from gptme.llm.validate import ApiKeyValidationStatus
 from gptme.prompts import get_prompt
 from gptme.tools import get_toolchain
@@ -661,12 +663,131 @@ def stub_key_validation(
     Patch at the api_v2 import site so the function uses the stub.
     """
     from gptme.llm.validate import ApiKeyValidationStatus
+    from gptme.server.session_models import SessionManager
 
     validation_status = ApiKeyValidationStatus[status]
     monkeypatch.setattr(
         "gptme.server.api_v2.validate_api_key_status",
         lambda api_key, provider, timeout=10: (validation_status, message),
     )
+    # A saved key also sets up the running server; don't keep a client with a fake key.
+    monkeypatch.setattr("gptme.llm.init_llm", lambda provider: None)
+    monkeypatch.setattr("gptme.server.api_v2.rebuild_client", lambda provider: None)
+    # Saving a model changes the server default, a class attribute: put it back afterwards.
+    monkeypatch.setattr(
+        SessionManager,
+        "_server_default_model_full",
+        SessionManager._server_default_model_full,
+    )
+
+
+@pytest.mark.parametrize(
+    ("sent", "expected"),
+    [
+        ({"model": "openai/gpt-5.6-terra"}, "openai/gpt-5.6-terra"),
+        ({}, "openai/" + RECOMMENDED_MODELS["openai"]),
+    ],
+)
+def test_v2_user_api_key_gives_a_keyless_server_its_provider(
+    tmp_path, monkeypatch, sent, expected
+):
+    """A server started without any key works after one is saved, without a restart."""
+    import gptme.config.user as user_mod
+    from gptme.llm.models.resolution import _default_model_var
+    from gptme.server.app import create_app
+    from gptme.server.session_models import SessionManager
+
+    config_file = tmp_path / "config.toml"
+    config_file.write_text('[models]\ndefault = "anthropic/claude-sonnet-5-5"\n')
+    monkeypatch.setattr(user_mod, "config_path", str(config_file))
+    monkeypatch.setattr("gptme.config.core.reload_config", lambda: None)
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+    monkeypatch.setenv("MODEL", "")
+    monkeypatch.setenv("GPTME_DISABLE_AUTH", "true")
+    stub_key_validation(monkeypatch)
+    before = SessionManager._server_default_model_full
+    token = _default_model_var.set(None)
+    try:
+        client = create_app().test_client()
+        assert client.get("/api/v2").get_json()["provider_configured"] is False
+
+        response = client.post(
+            "/api/v2/user/api-key",
+            json={"provider": "openai", "api_key": "sk-test", **sent},
+        )
+        assert response.get_json()["restart_required"] is False
+
+        # Later requests arrive in a context of their own.
+        _default_model_var.set(None)
+        assert client.get("/api/v2").get_json()["provider_configured"] is True
+        assert client.application.config["SERVER_DEFAULT_MODEL"].full == expected
+        # The next start must choose the same, whatever [models].default said before.
+        saved = tomlkit.loads(config_file.read_text()).unwrap()
+        assert saved["models"]["default"] == expected
+    finally:
+        _default_model_var.reset(token)
+        SessionManager.set_server_default_model(before)
+
+
+@pytest.mark.parametrize("prefixed_key", ["", "sk-from-the-shell"])
+@pytest.mark.parametrize("provider", ["deepseek", "anthropic"])
+def test_v2_user_api_key_replaces_the_key_in_use(
+    client: FlaskClient, tmp_path, monkeypatch, provider, prefixed_key
+):
+    """Swapping a key must reach a client that was already built with the old one."""
+    import gptme.config.user as user_mod
+    from gptme.llm import llm_anthropic, llm_openai
+
+    monkeypatch.setattr(user_mod, "config_path", str(tmp_path / "config.toml"))
+    monkeypatch.setattr("gptme.config.core.reload_config", lambda: None)
+    monkeypatch.setenv(f"{provider.upper()}_API_KEY", "")
+    monkeypatch.setenv(f"GPTME_{provider.upper()}_API_KEY", prefixed_key)
+    monkeypatch.setenv("LLM_PROXY_URL", "")
+    monkeypatch.setenv("LLM_PROXY_API_KEY", "")
+    monkeypatch.setattr(llm_openai, "clients", dict(llm_openai.clients))
+    monkeypatch.setattr(llm_anthropic, "_anthropic", None)
+    monkeypatch.setattr(llm_anthropic, "_is_proxy", False)
+
+    for key in ("sk-first", "sk-second"):
+        response = client.post(
+            "/api/v2/user/api-key",
+            json={"provider": provider, "api_key": key, "skip_validation": True},
+        )
+        assert response.get_json()["restart_required"] is False
+        used = (
+            llm_anthropic.get_client()
+            if provider == "anthropic"
+            else llm_openai.get_client(provider)
+        )
+        assert used is not None
+        assert used.api_key == key
+
+
+def test_v2_user_api_key_says_when_a_restart_is_needed(
+    client: FlaskClient, tmp_path, monkeypatch
+):
+    import gptme.config.user as user_mod
+
+    monkeypatch.setattr(user_mod, "config_path", str(tmp_path / "config.toml"))
+    monkeypatch.setattr("gptme.config.core.reload_config", lambda: None)
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+    monkeypatch.setenv("MODEL", "")
+    stub_key_validation(monkeypatch)
+
+    def fail(provider):
+        raise RuntimeError("no client")
+
+    monkeypatch.setattr("gptme.llm.init_llm", fail)
+    response = client.post(
+        "/api/v2/user/api-key",
+        json={
+            "provider": "openai",
+            "api_key": "sk-test",
+            "model": "openai/gpt-5.6-terra",
+        },
+    )
+    assert response.status_code == 200
+    assert response.get_json()["restart_required"] is True
 
 
 def test_v2_user_api_key_persists_env_entry(client: FlaskClient, tmp_path, monkeypatch):
@@ -1047,6 +1168,8 @@ def test_v2_user_api_key_skip_validation_bypasses_live_check(
         )  # would fail if called
 
     monkeypatch.setattr("gptme.server.api_v2.validate_api_key_status", fake_validate)
+    monkeypatch.setattr("gptme.server.api_v2.rebuild_client", lambda provider: None)
+    monkeypatch.setattr("gptme.llm.init_llm", lambda provider: None)
 
     response = client.post(
         "/api/v2/user/api-key",
@@ -1803,7 +1926,9 @@ def test_external_session_provider_get_session_searches_beyond_list_limit():
 
     provider = ExternalSessionProvider.__new__(ExternalSessionProvider)
     late_path = Path("/tmp/sessions/late-session.jsonl")
-    provider._discover_paths = lambda days: [late_path]  # type: ignore[method-assign]
+    provider._discover_paths = lambda days, cc_newest=None, cc_undated=False: [  # type: ignore[method-assign]
+        late_path
+    ]
 
     class _Transcript:
         def to_dict(self) -> dict[str, Any]:
@@ -1836,7 +1961,10 @@ def test_external_session_provider_list_sessions_skips_unreadable_transcripts():
     provider = ExternalSessionProvider.__new__(ExternalSessionProvider)
     bad_path = Path("/tmp/sessions/bad-session.jsonl")
     good_path = Path("/tmp/sessions/good-session.jsonl")
-    provider._discover_paths = lambda days: [bad_path, good_path]  # type: ignore[method-assign]
+    provider._discover_paths = lambda days, cc_newest=None, cc_undated=False: [  # type: ignore[method-assign]
+        bad_path,
+        good_path,
+    ]
 
     class _Transcript:
         def __init__(self, path: Path) -> None:
@@ -1877,7 +2005,7 @@ def test_external_session_provider_get_session_skips_unreadable_matching_transcr
 
     provider = ExternalSessionProvider.__new__(ExternalSessionProvider)
     bad_path = Path("/tmp/sessions/bad-session.jsonl")
-    provider._discover_paths = lambda days: [bad_path]  # type: ignore[method-assign]
+    provider._discover_paths = lambda days, cc_newest=None, cc_undated=False: [bad_path]  # type: ignore[method-assign]
 
     def _read_transcript(path: Path) -> Any:
         raise ValueError(f"cannot read {path}")
@@ -1929,6 +2057,8 @@ def test_cli_provider_list_sessions(monkeypatch):
 
     def mock_run_cli(args: list[str], timeout: int = 60) -> str | None:
         if args[0] == "discover":
+            if "--help" in args:  # capability probe, not a discovery scan
+                return None
             call_count["discover"] += 1
             return discover_output
         if args[0] == "transcript":
@@ -2136,7 +2266,9 @@ def test_external_session_list_then_get_roundtrip(client: FlaskClient, monkeypat
     # Use a resolved path so the ID is the same everywhere — _discover_paths
     # resolves in production; tests that override it must do the same.
     session_path = Path("/tmp/sessions/roundtrip-session.jsonl").resolve()
-    provider._discover_paths = lambda days: [session_path]  # type: ignore[method-assign]
+    provider._discover_paths = lambda days, cc_newest=None, cc_undated=False: [  # type: ignore[method-assign]
+        session_path
+    ]
 
     class _Transcript:
         def to_dict(self) -> dict[str, Any]:
@@ -3086,9 +3218,9 @@ def test_v2_create_conversation_default_system_prompt(
         "gptme.prompts.workspace.config_path",
         str(tmp_path / "config.toml"),
     )
-    # Isolate from any configured default model: its default_tool_format would
-    # change the prompt content and break the hardcoded "markdown" comparison below.
-    monkeypatch.setattr("gptme.server.api_v2.get_default_model", lambda: None)
+    # Isolate from any configured default model: the prompt names it, and its
+    # default_tool_format would break the hardcoded "markdown" comparison below.
+    monkeypatch.setattr("gptme.server.api_v2._effective_model", lambda *_a, **_k: None)
 
     convname = f"test-server-v2-{random.randint(0, 1000000)}"
     # Explicit external workspace: creation accepts client-supplied workspace
@@ -3815,6 +3947,26 @@ def test_v2_conversation_put_injects_system_prompt(client: FlaskClient):
     assert "Answer in bullet points." in system_messages
 
 
+@pytest.mark.parametrize("value", ["false", None])
+@pytest.mark.parametrize("key", ["enabled", "auto_start"])
+def test_v2_chat_config_rejects_non_boolean_mcp_flag(
+    client: FlaskClient, key: str, value: str | None
+):
+    """A quoted "false" is truthy and null cannot be saved to TOML."""
+    conversation_id = create_conversation(client)["conversation_id"]
+    url = f"/api/v2/conversations/{conversation_id}/config"
+
+    patched = client.patch(url, json={"mcp": {key: value}})
+    created = client.put(
+        f"/api/v2/conversations/test-bad-mcp-{key}-{uuid.uuid4().hex}",
+        json={"config": {"mcp": {key: value}}},
+    )
+
+    for response in (patched, created):
+        assert response.status_code == 400
+        assert f"mcp.{key} must be true or false" in response.get_json()["error"]
+
+
 def test_v2_chat_config_saved_on_conversation_create(client: FlaskClient):
     """Test that the chat config is saved on conversation create."""
     input_config = ChatConfig(model="openai/gpt-4o")
@@ -4010,6 +4162,37 @@ def test_v2_chat_config_patch_preserves_webui_html_hint(
     assert after["log"][-1]["content"] == "Rename/config patch sweep"
 
 
+def test_v2_chat_config_patch_renews_webui_hint_with_earlier_wording(
+    client: FlaskClient, monkeypatch: pytest.MonkeyPatch
+):
+    """A conversation from before the hint was reworded keeps one, in new words."""
+    from gptme.server import api_v2
+
+    monkeypatch.setenv("GPTME_SERVE_HTML_HINT", "true")
+    monkeypatch.setenv("GPTME_CHAT_HISTORY", "false")
+
+    earlier = (
+        "Output format: you are in a web interface. "
+        "For interactive content (dashboards, tables, diagrams), "
+        "use ```html blocks — they render live in a sandboxed preview panel."
+    )
+    url = f"/api/v2/conversations/test-server-v2-old-hint-{random.randint(0, 1000000)}"
+    with monkeypatch.context() as m:
+        m.setattr(api_v2, "_WEBUI_HTML_HINT", earlier)
+        created = client.put(
+            url, json={"messages": [{"role": "user", "content": "Compare two offers"}]}
+        )
+    assert created.status_code == 200
+
+    config = client.get(f"{url}/config").get_json()
+    config["chat"]["name"] = "renamed"
+    assert client.patch(f"{url}/config", json=config).status_code == 200
+
+    log = client.get(url).get_json()["log"]
+    hints = [m["content"] for m in log if "you are in a web interface" in m["content"]]
+    assert hints == [api_v2._WEBUI_HTML_HINT]
+
+
 def test_v2_chat_config_update_missing_conversation_returns_404(client: FlaskClient):
     """Test that updating config for a missing conversation returns a 404.
 
@@ -4165,6 +4348,52 @@ def test_v2_chat_config_patch_validates_tools_before_init(
     assert expected_error in data["error"]
 
 
+def test_v2_chat_config_patch_with_a_deleted_tool_file_keeps_the_saved_list(
+    client: FlaskClient,
+):
+    """A tool file that is gone is skipped, as on resume, and comes back with it."""
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    logdir = get_logs_dir() / conversation_id
+    chat_config = ChatConfig.load_or_create(logdir)
+    chat_config.tools = ["shell", "missing-dir/missing_tool.py"]
+    chat_config.save()
+
+    url = f"/api/v2/conversations/{conversation_id}/config"
+    response = client.patch(url, json={"chat": {"name": "renamed"}})
+    assert response.status_code == 200
+    saved = ChatConfig.from_logdir(logdir)
+    assert saved.name == "renamed"
+    assert saved.tools == ["shell", "missing-dir/missing_tool.py"]
+
+
+def test_v2_chat_config_patch_saved_unknown_tool_is_400_and_repairable(
+    client: FlaskClient,
+):
+    """A saved tool that cannot load refuses an unrelated PATCH with 400 (was
+    500) and saves nothing; a valid `tools` patch repairs the conversation."""
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    logdir = get_logs_dir() / conversation_id
+    chat_config = ChatConfig.load_or_create(logdir)
+    chat_config.tools = ["definitely-not-a-tool"]
+    chat_config.save()
+
+    url = f"/api/v2/conversations/{conversation_id}/config"
+    response = client.patch(url, json={"chat": {"name": "renamed"}})
+    assert response.status_code == 400
+    assert "error" in response.get_json()
+    assert ChatConfig.from_logdir(logdir).name != "renamed"
+
+    response = client.patch(url, json={"chat": {"tools": ["shell"]}})
+    assert response.status_code == 200
+    response = client.patch(url, json={"chat": {"name": "renamed"}})
+    assert response.status_code == 200
+    assert ChatConfig.from_logdir(logdir).name == "renamed"
+
+
 @pytest.mark.parametrize(
     "bad_model",
     [12345, 3.14, True, ["gpt-4"], {"name": "gpt-4"}],
@@ -4224,6 +4453,30 @@ def test_v2_conversation_delete_rejected_during_generation(client: FlaskClient):
     assert "generation is in progress" in response.get_json()["error"]
 
 
+def test_v2_conversation_delete_symlinked_conversation_keeps_target(
+    client: FlaskClient, tmp_path
+):
+    """DELETE on a symlinked conversation dir removed the link only; rmtree raised
+    OSError and answered 500 (same bug as `chats clean --delete`)."""
+    from gptme.dirs import get_logs_dir
+
+    conv = create_conversation(client)
+    conversation_id = conv["conversation_id"]
+    logdir = get_logs_dir() / conversation_id
+    target = tmp_path / "elsewhere"
+    logdir.rename(target)
+    try:
+        logdir.symlink_to(target, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+
+    response = client.delete(f"/api/v2/conversations/{conversation_id}")
+
+    assert response.status_code == 200
+    assert not logdir.is_symlink()
+    assert target.exists()
+
+
 def test_v2_conversation_post_rejected_during_generation(client: FlaskClient):
     """Appending a message while generation is active should not race the worker."""
     conv = create_conversation(client)
@@ -4247,6 +4500,22 @@ def test_v2_conversation_post_rejected_during_generation(client: FlaskClient):
     conversation = client.get(f"/api/v2/conversations/{conversation_id}").get_json()
     assert conversation is not None
     assert all(msg["content"] != "This should wait" for msg in conversation["log"])
+
+
+@pytest.mark.parametrize(
+    ("command", "awaiting_reply"),
+    [("/skills list", False), ("/shell echo marker", True)],
+)
+def test_v2_command_says_whether_a_reply_is_awaited(
+    v2_conv, client: FlaskClient, command: str, awaiting_reply: bool
+):
+    """Clients skip /step when a command left nothing for the model to answer."""
+    response = client.post(
+        f"/api/v2/conversations/{v2_conv['conversation_id']}",
+        json={"role": "user", "content": command},
+    )
+    assert response.status_code == 200, response.get_json()
+    assert response.get_json()["awaiting_reply"] is awaiting_reply
 
 
 def test_v2_conversation_command_releases_lock_while_reserved(client: FlaskClient):
@@ -5797,11 +6066,23 @@ def test_v2_edit_message_rejects_invalid_files_payload(
     assert "files" not in conversation["log"][user_index]
 
 
+# Windows encodes a lone surrogate with surrogatepass, so os.fsencode accepts it.
+_SKIP_SURROGATE_PATH_ON_WINDOWS = pytest.mark.skipif(
+    os.name == "nt", reason="lone surrogates are encodable on Windows"
+)
+
+
 @pytest.mark.parametrize(
     ("files_payload", "expected_error"),
     [
         (["/etc/passwd"], "Absolute file paths are not supported"),
         (["../outside.txt"], "File path escapes workspace"),
+        (["a\x00b.txt"], "must not contain NUL bytes"),
+        pytest.param(
+            ["\ud800.txt"],
+            "unencodable characters",
+            marks=_SKIP_SURROGATE_PATH_ON_WINDOWS,
+        ),
     ],
 )
 def test_v2_edit_message_rejects_files_outside_workspace(
@@ -5830,6 +6111,50 @@ def test_v2_edit_message_rejects_files_outside_workspace(
     conversation = client.get(f"/api/v2/conversations/{conversation_id}").get_json()
     assert conversation is not None
     assert "files" not in conversation["log"][user_index]
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    ["a\x00b.txt", pytest.param("\ud800.txt", marks=_SKIP_SURROGATE_PATH_ON_WINDOWS)],
+)
+def test_v2_put_rejects_nul_attachment_before_lock(client: FlaskClient, bad_path: str):
+    """A NUL or lone surrogate in an attachment path is a 400, no lock entry (#6844)."""
+    from gptme.server.session_models import SessionManager  # fmt: skip
+
+    conversation_id = f"test-put-nul-attachment-{random.randint(0, 10**9)}"
+    response = client.put(
+        f"/api/v2/conversations/{conversation_id}",
+        json={"messages": [{"role": "user", "content": "hi", "files": [bad_path]}]},
+    )
+
+    assert response.status_code == 400
+    assert "File paths must not contain NUL bytes" in response.get_json()["error"]
+    assert conversation_id not in SessionManager._conversation_locks
+    assert client.get(f"/api/v2/conversations/{conversation_id}").status_code == 404
+
+
+def test_validate_message_file_references_overlong_attachment_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """An over-long attachments/ name must not raise OSError (a 500 + leaked lock).
+
+    Python <3.14 ``Path.is_file()`` re-raises ENAMETOOLONG; simulate it so the
+    test fails on every interpreter without the guard.
+    """
+    import errno
+
+    from gptme.server.api_v2 import _validate_message_file_references  # fmt: skip
+
+    (tmp_path / "attachments").mkdir()
+    name = "attachments/" + "a" * 300
+
+    def raise_toolong(self: Path) -> bool:
+        raise OSError(errno.ENAMETOOLONG, "File name too long")
+
+    monkeypatch.setattr(Path, "is_file", raise_toolong)
+    result = _validate_message_file_references([name], tmp_path, logdir=tmp_path)
+
+    assert result == [(tmp_path / name).resolve()]
 
 
 def test_v2_edit_message_resolves_relative_files_against_workspace(
@@ -7817,6 +8142,8 @@ def test_v2_create_conversation_honors_tool_format_env(
     assert response.get_json()["chat"].get("tool_format") == expected
 
 
+# With auto-approval `echo hi` runs in a thread and may leave pending_tools first.
+@pytest.mark.usefixtures("manual_approval")
 @pytest.mark.parametrize(
     ("model", "model_default", "env_format", "request_format", "expected"),
     [
@@ -7901,7 +8228,7 @@ def test_v2_create_conversation_model_tool_format(
         unittest.mock.patch("gptme.server.session_step._start_step_thread"),
         unittest.mock.patch(
             "gptme.server.session_step._stream",
-            return_value=iter(['@shell(call_1): {"command": "echo hi"}']),
+            return_value=iter(['@shell(call_1): {"command": "touch hi"}']),
         ) as stream,
     ):
         step(
@@ -7984,6 +8311,61 @@ def test_v2_config_patch_rebuild_uses_model_default_tool_format(
     assert patch_response.status_code == 200
     # The patch rebuild must consult the model default, not fall back to markdown.
     assert prompt.call_args.kwargs["tool_format"] == "tool"
+
+
+def test_v2_patch_rebuild_does_not_reuse_another_conversations_loaded_set(
+    client: FlaskClient, monkeypatch
+):
+    """gptme/gptme#5982: the PATCH system-prompt rebuild runs on a pooled request
+    thread that may still be bound to another conversation's dedup set."""
+    import unittest.mock
+
+    from gptme.prompts import _loaded_agent_files_var, get_prompt
+
+    meta = ModelMeta(
+        provider="openai", model="gpt-4o", context=128_000, default_tool_format="tool"
+    )
+    monkeypatch.setattr("gptme.server.api_v2.get_default_model", lambda: meta)
+    seen: list[set[str] | None] = []
+
+    def spy(*args, **kwargs):
+        seen.append(_loaded_agent_files_var.get())
+        return get_prompt(*args, **kwargs)
+
+    with (
+        unittest.mock.patch("gptme.server.api_v2.get_model", return_value=meta),
+        unittest.mock.patch("gptme.server.api_v2.get_prompt", side_effect=spy),
+    ):
+        create_response = client.put(
+            f"/api/v2/conversations/test-server-v2-patch-set-{random.randint(0, 1000000)}",
+            json={
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "loaded set patch",
+                        "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+                    }
+                ],
+                "config": {"chat": {"model": "openai/gpt-4o"}},
+            },
+        )
+        assert create_response.status_code == 200
+        conversation_id = create_response.get_json()["conversation_id"]
+        payload = client.get(
+            f"/api/v2/conversations/{conversation_id}/config"
+        ).get_json()
+        payload["chat"]["name"] = "renamed"
+        seen.clear()
+        token = _loaded_agent_files_var.set({"/conversation-a/AGENTS.md"})
+        try:
+            patch_response = client.patch(
+                f"/api/v2/conversations/{conversation_id}/config", json=payload
+            )
+        finally:
+            _loaded_agent_files_var.reset(token)
+
+    assert patch_response.status_code == 200
+    assert seen == [None]
 
 
 _MCP_CONV_CONFIG_TOML = (
@@ -8248,6 +8630,33 @@ def test_v2_conversation_config_reports_inherited_mcp(
     assert response.status_code == 200, response.get_json()
     assert response.get_json()["config"]["inherited_mcp"] == config["inherited_mcp"]
     assert ChatConfig.from_logdir(get_logs_dir() / conversation_id).mcp is None
+
+
+def test_v2_conversation_config_reports_absolute_workspace_path(
+    client: FlaskClient, tmp_path, monkeypatch
+):
+    """`chat.workspace` is home-abbreviated; `workspace_path` is not, and is read-only."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    workspace = (tmp_path / "ws").resolve()
+    workspace.mkdir()
+    conversation_id = f"test-workspace-path-{random.randint(0, 1000000)}"
+    response = client.put(
+        f"/api/v2/conversations/{conversation_id}",
+        json={"messages": [], "config": {"chat": {"workspace": str(workspace)}}},
+    )
+    assert response.status_code == 200, response.get_json()
+
+    url = f"/api/v2/conversations/{conversation_id}/config"
+    config = client.get(url).get_json()
+    assert config["chat"]["workspace"] == str(Path("~/ws"))
+    assert config["workspace_path"] == str(workspace)
+
+    del config["chat"]["workspace"]
+    config["workspace_path"] = "/elsewhere"
+    response = client.patch(url, json=config)
+    assert response.status_code == 200, response.get_json()
+    assert response.get_json()["config"]["workspace_path"] == str(workspace)
 
 
 def test_conversation_config_response_tolerates_unreadable_config(tmp_path):
@@ -8800,6 +9209,203 @@ def test_v2_conversation_config_patch_rejected_restore_creates_no_workspace(
     assert not workspace.exists()
 
 
+@pytest.mark.parametrize("content", ["hello", "/help"])
+def test_v2_message_sent_again_is_saved_once(client: FlaskClient, content: str):
+    """A client whose answer got lost sends the message again with its id."""
+    from gptme.server.api_v2_sessions import SessionManager
+
+    conv_id = create_conversation(client)["conversation_id"]
+
+    def post(client_id: str) -> list[str]:
+        """Send it, and return the ids of the messages this added."""
+        with unittest.mock.patch.object(SessionManager, "add_event") as add_event:
+            response = client.post(
+                f"/api/v2/conversations/{conv_id}",
+                json={"role": "user", "content": content, "client_id": client_id},
+            )
+        assert response.status_code == 200
+        events = [call.args[1] for call in add_event.call_args_list]
+        return [e["client_id"] for e in events if "client_id" in e]
+
+    assert post("a") == ["a"]
+    assert post("a") == []
+    assert post("b") == ["b"]  # the same words, but another message
+
+
+def test_v2_saved_message_shows_which_window_sent_it(client: FlaskClient):
+    """Two windows send the same words; only the id tells their messages apart."""
+    url = f"/api/v2/conversations/{create_conversation(client)['conversation_id']}"
+    for client_id in ("a", "b", None):
+        body = {"role": "user", "content": "yes", "client_id": client_id}
+        assert client.post(url, json=body).status_code == 200
+    log = client.get(url).get_json()["log"]
+    assert [
+        m.get("metadata", {}).get("client_id") for m in log if m["content"] == "yes"
+    ] == ["a", "b", None]
+
+
+@pytest.mark.parametrize(("content", "status"), [("hello", 200), ("/tokens", 409)])
+def test_v2_message_sent_again_after_a_restart_is_saved_once(
+    client: FlaskClient, monkeypatch, content: str, status: int
+):
+    """The answer got lost because the server went away, and its memory with it."""
+    url = f"/api/v2/conversations/{create_conversation(client)['conversation_id']}"
+    body = {"role": "user", "content": content, "client_id": "lost-answer"}
+    # A command that leaves its row in the log; most remove it.
+    monkeypatch.setattr("gptme.server.api_v2.handle_cmd", lambda *a, **kw: iter(()))
+    assert client.post(url, json=body).status_code == 200
+    monkeypatch.setattr("gptme.server.api_v2._saved_client_ids", {})
+
+    assert client.post(url, json=body).status_code == status
+    log = client.get(url).get_json()["log"]
+    assert len([m for m in log if m["content"] == content]) == 1
+
+    # The model may be answering it already, started from another window.
+    monkeypatch.setattr(
+        "gptme.server.api_v2_sessions.SessionManager.conversation_generating",
+        lambda *a: True,
+    )
+    assert client.post(url, json=body).status_code == status
+    body["client_id"] = "another"
+    assert client.post(url, json=body).status_code == 409
+
+
+def test_v2_command_sent_again_gets_the_same_answer(client: FlaskClient):
+    """Without ``awaiting_reply`` the client asks the model for a reply to it."""
+    conv_id = create_conversation(client)["conversation_id"]
+    body = {"role": "user", "content": "/tokens", "client_id": "lost-answer"}
+    first, again = (
+        client.post(f"/api/v2/conversations/{conv_id}", json=body).get_json()
+        for _ in range(2)
+    )
+    assert first["awaiting_reply"] is False
+    assert again == first
+
+
+def test_v2_command_sent_again_while_it_runs_is_not_answered_yet(
+    client: FlaskClient, monkeypatch
+):
+    """An answer without ``awaiting_reply`` would start a paid step."""
+    conv_id = create_conversation(client)["conversation_id"]
+    body = {"role": "user", "content": "/tokens", "client_id": "slow-command"}
+    ran, during = [], []
+
+    def slow_command(*args, **kwargs):
+        ran.append(1)
+        other = client.application.test_client()
+        during.append(other.post(f"/api/v2/conversations/{conv_id}", json=body))
+        yield from ()
+
+    monkeypatch.setattr("gptme.server.api_v2.handle_cmd", slow_command)
+    first = client.post(f"/api/v2/conversations/{conv_id}", json=body)
+    again = client.post(f"/api/v2/conversations/{conv_id}", json=body)
+
+    assert [r.status_code for r in during] == [409]
+    assert "still running" in during[0].get_json()["error"]
+    assert (first.status_code, again.status_code) == (200, 200)
+    assert "awaiting_reply" in first.get_json()
+    assert again.get_json() == first.get_json()
+    assert ran == [1]
+
+
+def test_v2_command_that_broke_is_not_answered_ok_on_retry(
+    client: FlaskClient, monkeypatch
+):
+    """It may have run, so a Retry must neither run it again nor start a step."""
+    conv_id = create_conversation(client)["conversation_id"]
+    body = {"role": "user", "content": "/tokens", "client_id": "broken-command"}
+
+    def broken(*args, **kwargs):
+        raise OSError("No space left on device")
+
+    monkeypatch.setitem(client.application.config, "PROPAGATE_EXCEPTIONS", False)
+    # Not as a string: ``gptme.chat`` is the function once a test has used it.
+    chat_module = importlib.import_module("gptme.chat")
+    monkeypatch.setattr(chat_module, "_should_prompt_for_input", broken)
+    first = client.post(f"/api/v2/conversations/{conv_id}", json=body)
+    again = client.post(f"/api/v2/conversations/{conv_id}", json=body)
+
+    assert first.status_code == 500
+    assert again.status_code == 409
+    assert "failed on the server" in again.get_json()["error"]
+
+
+def test_v2_message_sent_again_after_it_was_deleted_is_saved_again(
+    client: FlaskClient,
+):
+    """Another window removed the message before the sender's Retry came."""
+    conv_id = create_conversation(client)["conversation_id"]
+
+    def count() -> int:
+        log = client.get(f"/api/v2/conversations/{conv_id}").get_json()["log"]
+        return len([m for m in log if m["content"] == "hello"])
+
+    body = {"role": "user", "content": "hello", "client_id": "lost-answer"}
+    assert client.post(f"/api/v2/conversations/{conv_id}", json=body).status_code == 200
+    log = client.get(f"/api/v2/conversations/{conv_id}").get_json()["log"]
+    index = max(i for i, m in enumerate(log) if m["content"] == "hello")
+    assert (
+        client.delete(f"/api/v2/conversations/{conv_id}/messages/{index}").status_code
+        == 200
+    )
+    assert count() == 0
+
+    assert client.post(f"/api/v2/conversations/{conv_id}", json=body).status_code == 200
+    assert count() == 1
+
+
+@pytest.mark.parametrize("kind", ["view", "archive"])
+def test_v2_message_sent_again_after_compaction_is_saved_once(
+    client: FlaskClient, kind: str
+):
+    """Compaction hides the message from the model, not from the history."""
+    from gptme.logmanager import LogManager
+
+    conv_id = create_conversation(client)["conversation_id"]
+    url = f"/api/v2/conversations/{conv_id}"
+    body = {"role": "user", "content": "hello", "client_id": "lost-answer"}
+    assert client.post(url, json=body).status_code == 200
+
+    log = LogManager.load(conv_id, lock=False)
+    shorter = [m for m in log.log.messages if m.content != "hello"]
+    if kind == "view":
+        log.create_view("compacted-001", shorter)
+        log.switch_view("compacted-001")
+    else:
+        log.preserve_lossless_log()
+        log.log = shorter
+        log.write()
+
+    assert client.post(url, json=body).status_code == 200
+    full = LogManager.load(conv_id, lock=False).full_log.messages
+    assert len([m for m in full if m.content == "hello"]) == 1
+
+
+@pytest.mark.parametrize("content", ["hello", "/help"])
+@pytest.mark.parametrize(
+    ("sent", "echoed"), [("abc-1", "abc-1"), (None, None), (7, None), ("x" * 101, None)]
+)
+def test_v2_message_added_echoes_the_client_id(
+    client: FlaskClient, content, sent, echoed
+):
+    """How a client recognizes its own message when the POST's answer gets lost."""
+    from gptme.server.api_v2_sessions import SessionManager
+
+    conv_id = create_conversation(client)["conversation_id"]
+    with unittest.mock.patch.object(SessionManager, "add_event") as add_event:
+        response = client.post(
+            f"/api/v2/conversations/{conv_id}",
+            json={"role": "user", "content": content, "client_id": sent},
+        )
+    assert response.status_code == 200
+    events = [call.args[1] for call in add_event.call_args_list]
+    own = [e for e in events if e["type"] == "message_added"]
+    assert [e.get("client_id") for e in own if e["message"]["role"] == "user"] == [
+        echoed
+    ]
+    assert not any("client_id" in e for e in own if e["message"]["role"] != "user")
+
+
 def test_v2_conversation_step_config_changed_event_redacts_mcp_secrets(
     client: FlaskClient, mcp_empty_user_config
 ):
@@ -8909,15 +9515,55 @@ def test_auto_name_config_changed_event_redacts_mcp_secrets(
         ),
         unittest.mock.patch.object(session_step.SessionManager, "add_event") as add,
     ):
-        session_step._try_auto_name_and_notify(
-            config, [], "openai/gpt-4o", conversation_id
-        )
+        session_step._auto_name_and_notify(config, [], "openai/gpt-4o", conversation_id)
     [(_, event), _kwargs] = add.call_args
     assert event["type"] == "config_changed"
     _assert_conv_mcp_redacted(event["config"])
     # The live config object itself keeps the real secrets.
     assert config.mcp is not None
     assert config.mcp.servers[0].env["SEARCH_API_KEY"] == "sk-real"
+
+
+def test_title_that_arrives_during_a_settings_change_keeps_both(client: FlaskClient):
+    """The title is saved in the background, while a PATCH may hold an older copy."""
+    import threading
+
+    from gptme.dirs import get_logs_dir
+    from gptme.message import Message
+    from gptme.server import session_step
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    logdir = get_logs_dir() / conversation_id
+    config = ChatConfig.from_logdir(logdir)
+    config.name = None
+    config.save()
+    title_ready = threading.Event()
+
+    def title(*args, **kwargs):
+        title_ready.set()
+        return "A title"
+
+    messages = [Message("user", "hi"), Message("assistant", "hello")]
+    naming = threading.Thread(
+        target=session_step._auto_name_and_notify,
+        args=(config, messages, "openai/gpt-4o", conversation_id),
+    )
+    with unittest.mock.patch(
+        "gptme.util.auto_naming.auto_generate_display_name", side_effect=title
+    ):
+        # What a PATCH does: read, change and save under this lock.
+        with session_step.SessionManager.conversation_lock(conversation_id):
+            changed = ChatConfig.from_logdir(logdir)
+            naming.start()
+            assert title_ready.wait(timeout=5)
+            naming.join(timeout=0.5)
+            changed.stream = not changed.stream
+            changed.save()
+        naming.join(timeout=5)
+
+    saved = ChatConfig.from_logdir(logdir)
+    assert saved.name == "A title"
+    assert saved.stream == changed.stream
 
 
 def test_v2_conversation_config_patch_rejects_redacted_secret_without_saved_value(
@@ -9126,3 +9772,59 @@ def test_drain_ignores_pending_tools_of_older_epochs(
         with session.step_lock:
             session.generating = False
             session.generating_since = None
+
+
+def test_v2_create_conversation_does_not_share_loaded_agent_files_set(
+    client: FlaskClient, tmp_path, monkeypatch
+):
+    """gptme/gptme#5982: a request thread keeps its ContextVar binding, so a new
+    conversation must not mutate the dedup set another conversation left there."""
+    from gptme.config import Config, set_config
+    from gptme.config.user import default_config
+    from gptme.prompts import _loaded_agent_files_var
+
+    monkeypatch.setenv("GPTME_CHAT_HISTORY", "false")
+    set_config(Config(user=default_config))
+    monkeypatch.setattr(
+        "gptme.prompts.workspace.config_path", str(tmp_path / "config.toml")
+    )
+    monkeypatch.setattr("gptme.server.api_v2.get_default_model", lambda: None)
+
+    leftover = {"/conversation-a/AGENTS.md"}
+    token = _loaded_agent_files_var.set(leftover)
+    try:
+        response = client.put(
+            f"/api/v2/conversations/test-server-v2-{random.randint(0, 1000000)}",
+            json={
+                "config": {"chat": {"workspace": str(tmp_path)}},
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "Hello",
+                        "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+                    }
+                ],
+            },
+        )
+        assert response.status_code == 200
+        assert _loaded_agent_files_var.get() is not leftover
+        assert leftover == {"/conversation-a/AGENTS.md"}
+    finally:
+        _loaded_agent_files_var.reset(token)
+
+
+def test_v2_command_work_is_awaited_without_an_earlier_user_message(
+    v2_conv, client: FlaskClient
+):
+    """/pre-commit removes its own line, which may be the only user message."""
+    with unittest.mock.patch(
+        "gptme.tools.precommit.run_precommit_checks",
+        return_value=(False, "ruff failed"),
+    ):
+        response = client.post(
+            f"/api/v2/conversations/{v2_conv['conversation_id']}",
+            json={"role": "user", "content": "/pre-commit"},
+        )
+    assert response.status_code == 200, response.get_json()
+    assert response.get_json()["responses"] == 1
+    assert response.get_json()["awaiting_reply"] is True

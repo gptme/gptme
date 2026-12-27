@@ -46,7 +46,7 @@ from ..hooks import HookType, StopPropagation
 from ..logmanager import check_for_modifications
 from ..message import Message
 from ..util.context import md_codeblock
-from ..util.git_cmd import GIT_CMD
+from ..util.git_cmd import GIT_CMD, git_inspect_cmd, git_inspect_env
 from ..util.workspace import current_workspace
 from .base import (
     ToolSpec,
@@ -203,20 +203,22 @@ def _get_modified_files(root: Path | None = None) -> list[str]:
     if root is None:
         return []
     files: set[str] = set()
+    inspect = git_inspect_cmd(root)
     # Separate index/worktree diffs also work before the first commit and retain
     # paths whose staged and unstaged changes cancel relative to HEAD.
     for args in (
-        ["diff", "--name-only", "-z"],
-        ["diff", "--cached", "--name-only", "-z"],
+        ["diff", "--name-only", "-z", "--ignore-submodules=dirty"],
+        ["diff", "--cached", "--name-only", "-z", "--ignore-submodules=dirty"],
         ["ls-files", "--others", "--exclude-standard", "-z"],
     ):
         try:
             result = subprocess.run(
-                [GIT_CMD, *args],
+                [*inspect, *args],
                 cwd=root,
                 capture_output=True,
                 check=False,
                 timeout=10,
+                env=git_inspect_env(),
             )
             if result.returncode == 0:
                 files.update(
@@ -337,6 +339,8 @@ def handle_precommit_command(ctx: CommandContext) -> Generator[Message, None, No
     Yields:
         Messages with pre-commit check results
     """
+    from ..commands.base import as_command_output  # fmt: skip
+
     # Undo the command message itself
     ctx.manager.undo(1, quiet=True)
 
@@ -347,9 +351,11 @@ def handle_precommit_command(ctx: CommandContext) -> Generator[Message, None, No
         if not success and failed_check_message:
             yield Message("system", failed_check_message, quiet=False)
         elif success:
-            yield Message("system", "Pre-commit checks passed ✓")
+            yield as_command_output(Message("system", "Pre-commit checks passed ✓"))
         else:
-            yield Message("system", "Pre-commit checks not enabled or no issues found")
+            yield as_command_output(
+                Message("system", "Pre-commit checks not enabled or no issues found")
+            )
 
     except KeyboardInterrupt:
         raise
@@ -412,14 +418,25 @@ def run_precommit_on_file(
         cmd = [runner, "run", "--files", str(path)]
         if config_path is not None:
             cmd[2:2] = ["--config", str(config_path)]
-        result = subprocess.run(
-            cmd,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=30,
-            cwd=root if root is not None else current_workspace(),
-        )
+        from ..util import file_history
+
+        unmodified = path.resolve() in {
+            p.resolve() for p in file_history.unmodified_in_current_turn()
+        }
+        try:
+            result = subprocess.run(
+                cmd,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                cwd=root if root is not None else current_workspace(),
+            )
+        finally:
+            # A formatter may have rewritten the file before a later hook
+            # timed out; its output is still gptme's, not an external edit.
+            if unmodified:
+                file_history.after_write(path)
 
         if result.returncode != 0:
             # Pre-commit checks failed
@@ -477,8 +494,18 @@ def run_full_precommit_checks(
         return
 
     try:
+        from ..util import file_history
+
+        # Accepted trade-off: a file the user saves while the hooks run is
+        # indistinguishable from a formatter write, so it is adopted as gptme's.
+        unmodified = file_history.unmodified_in_current_turn()
         # Run pre-commit checks only on modified files (not --all-files)
-        success, failed_check_message = run_precommit_checks(all_files=False)
+        try:
+            success, failed_check_message = run_precommit_checks(all_files=False)
+        finally:
+            # Also when interrupted: a formatter may already have rewritten files.
+            for path in unmodified:
+                file_history.after_write(path)
 
         if not success and failed_check_message:
             yield Message(
@@ -516,6 +543,7 @@ tool = ToolSpec(
     instructions="""
 """.strip(),
     available=check_precommit_available,
+    available_hint="precommit needs pre-commit or prek on PATH",
     hooks={
         "precommit_file": (
             HookType.FILE_SAVE_POST.value,

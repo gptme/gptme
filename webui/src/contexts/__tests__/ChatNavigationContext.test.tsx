@@ -69,6 +69,19 @@ it('remembers a secondary-server conversation across non-chat routes', () => {
   expect(path()).toBe('/chat/original?server=two');
 });
 
+it('keeps the chat server and agent path without URLSearchParams.size', () => {
+  const size = Object.getOwnPropertyDescriptor(URLSearchParams.prototype, 'size');
+  Reflect.deleteProperty(URLSearchParams.prototype, 'size');
+  try {
+    setup('/chat/original?server=two&agentPath=%2Fagents%2Fbuilder&search=unrelated');
+    click('External');
+    click('Chat');
+    expect(path()).toBe('/chat/original?agentPath=%2Fagents%2Fbuilder&server=two');
+  } finally {
+    if (size) Object.defineProperty(URLSearchParams.prototype, 'size', size);
+  }
+});
+
 it('keeps only safe agent context, without replaying step, split, or external selection', () => {
   setup(
     '/chat/original?server=two&agentPath=%2Fagents%2Fbuilder&step=true&split=a,b&search=unrelated'

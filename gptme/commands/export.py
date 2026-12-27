@@ -185,12 +185,18 @@ def cmd_export(ctx: CommandContext) -> None:
     """Export conversation text/display assets as offline HTML; attachments are omitted."""
     from ..util.export import export_chat_to_html  # fmt: skip
 
-    # Get output path from args or use default
-    output_path = (
-        Path(ctx.args[0])
-        if ctx.args
-        else Path(f"{ctx.manager.logfile.parent.name}.html")
-    )
-    # Export the chat
-    export_chat_to_html(ctx.manager.name, ctx.manager.log, output_path)
+    # The whole argument is the path, so that it may contain spaces
+    path_arg = ctx.full_args.strip()
+    # Export the chat. An unknown ~user, an unwritable path or an unreachable CDN
+    # must not end the session.
+    try:
+        output_path = (
+            Path(path_arg).expanduser()
+            if path_arg
+            else Path(f"{ctx.manager.logfile.parent.name}.html")
+        )
+        export_chat_to_html(ctx.manager.name, ctx.manager.log, output_path)
+    except (OSError, RuntimeError) as exc:
+        print(f"❌ Export failed: {exc}")
+        return
     print(f"Exported conversation to {output_path}")

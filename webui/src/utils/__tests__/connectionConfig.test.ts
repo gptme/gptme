@@ -24,7 +24,8 @@ jest.mock('@/stores/servers', () => ({
   setActiveServer: mockSetActiveServer,
   updateServer: mockUpdateServer,
   sameOriginServer$: mockSameOriginServer$,
-  getBundledLoopbackOrigin: jest.fn(() => null),
+  serverRegistry$: { peek: () => ({ servers: [] }) },
+  getBundledServerUrl: jest.fn(() => null),
 }));
 
 import {

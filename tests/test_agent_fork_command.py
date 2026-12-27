@@ -7,7 +7,9 @@ run, as argv [script, dest_path, agent_name].
 
 from __future__ import annotations
 
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -116,3 +118,130 @@ def test_create_workspace_runs_default_fork_script_as_argv(tmp_path: Path):
     argv = fork_calls[0]
     assert argv[1] == str(dest)
     assert argv[2] == "test-agent"
+
+
+@pytest.mark.parametrize("fork_command", [DEFAULT_FORK_SCRIPT, None])
+def test_create_workspace_keeps_a_destination_made_during_the_clone(
+    tmp_path: Path, fork_command: str | None
+):
+    """Another create for the same path can finish while this one still clones."""
+    dest = tmp_path / "new-agent"
+
+    def fake_run(cmd, **kwargs):
+        if cmd[1] == "clone":
+            script = Path(cmd[-1]) / "scripts" / "fork.sh"
+            script.parent.mkdir(parents=True)
+            script.touch()
+            dest.mkdir()
+            (dest / "NAME").write_text("theirs")
+        failed = str(cmd[0]).endswith("fork.sh")
+        return subprocess.CompletedProcess(cmd, int(failed), b"", b"")
+
+    with (
+        patch("gptme.agent.workspace.subprocess.run", side_effect=fake_run),
+        pytest.raises(WorkspaceError, match="Destination path already exists"),
+    ):
+        create_workspace_from_template(dest, "test-agent", fork_command=fork_command)
+
+    assert [p.name for p in dest.iterdir()] == ["NAME"]
+    assert (dest / "NAME").read_text() == "theirs"
+
+
+@pytest.mark.parametrize("fork_command", [DEFAULT_FORK_SCRIPT, None])
+def test_create_workspace_claims_the_destination_before_writing(
+    tmp_path: Path, fork_command: str | None
+):
+    """Of two creates that finish cloning together, only one gets the path."""
+    dest = tmp_path / "parent" / "new-agent"
+    second_error: list[str] = []
+
+    def fake_run(cmd, **kwargs):
+        if cmd[1] == "clone":
+            script = Path(cmd[-1]) / "scripts" / "fork.sh"
+            script.parent.mkdir(parents=True)
+            script.touch()
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+    def second_create(*args, **kwargs):
+        # The first create is past its check and has not written anything yet.
+        if not second_error:
+            second_error.append("")
+            with pytest.raises(WorkspaceError) as exc_info:
+                create_workspace_from_template(dest, "second", fork_command=None)
+            second_error[0] = str(exc_info.value)
+
+    def fake_argv(*args):
+        second_create()
+        return ["./scripts/fork.sh", str(dest)]
+
+    real_move = shutil.move
+
+    def fake_move(src, dst):
+        second_create()
+        return real_move(src, dst)
+
+    with (
+        patch("gptme.agent.workspace.subprocess.run", side_effect=fake_run),
+        patch("gptme.agent.workspace._fork_script_argv", side_effect=fake_argv),
+        patch("gptme.agent.workspace.shutil.move", side_effect=fake_move),
+        patch("gptme.agent.workspace._replace_template_strings"),
+        patch("gptme.agent.workspace._reset_git_history"),
+        patch("gptme.agent.workspace._merge_project_config"),
+    ):
+        create_workspace_from_template(dest, "first", fork_command=fork_command)
+
+    assert "Another create" in second_error[0]
+    if fork_command is None:
+        assert [p.name for p in dest.iterdir()] == ["scripts"]
+        assert [p.name for p in dest.parent.iterdir()] == ["new-agent"]
+    else:  # the script is faked, so nothing is made, and no claim stays behind
+        assert list(dest.parent.iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs a #!/bin/sh script")
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_create_workspace_leaves_no_clone_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exit_code: int
+):
+    """The temporary clone goes away, whether the fork script works or not."""
+    template = tmp_path / "template"
+    script = template / "scripts" / "fork.sh"
+    script.parent.mkdir(parents=True)
+    script.write_text(
+        # a script may refuse a destination that exists
+        f'#!/bin/sh\n[ -e "$1" ] && exit 3\nmkdir "$1" && echo "$2" > "$1/NAME"\nexit {exit_code}\n'
+    )
+    script.chmod(0o755)
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    git += ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"]
+    for args in (
+        ["init", "-q"],
+        ["checkout", "-q", "-B", "master"],
+        ["add", "."],
+        ["commit", "-qm", "t"],
+    ):
+        subprocess.run([*git, *args], cwd=template, check=True)
+
+    temp_root = tmp_path / "tmp"
+    temp_root.mkdir()
+    monkeypatch.setattr("tempfile.tempdir", str(temp_root))
+    dest = tmp_path / "new-agent"
+
+    def create():
+        return create_workspace_from_template(
+            dest,
+            "test-agent",
+            template_repo=str(template),
+            template_branch="master",
+            fork_command=DEFAULT_FORK_SCRIPT,
+        )
+
+    if exit_code:
+        with pytest.raises(WorkspaceError, match="Fork command failed"):
+            create()
+        assert not dest.exists(), "a retry would fail on the half-made workspace"
+    else:
+        assert create() == dest
+        assert (dest / "NAME").read_text() == "test-agent\n"
+    assert list(temp_root.iterdir()) == []
+    assert not list(tmp_path.glob(".*")), "the claim is still there"
