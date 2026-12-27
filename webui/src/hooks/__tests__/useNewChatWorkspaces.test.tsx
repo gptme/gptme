@@ -17,6 +17,10 @@ jest.mock('@/contexts/ApiContext', () => ({
 const mockConnected$ = observable(true);
 let mockChooseFolder: (() => Promise<string | null>) | undefined;
 jest.mock('@/hooks/useFolderDialog', () => ({ useFolderDialog: () => mockChooseFolder }));
+let mockDesktopLoading = false;
+jest.mock('@/hooks/useTauriServerStatus', () => ({
+  useTauriServerStatus: () => ({ isLoading: mockDesktopLoading }),
+}));
 jest.mock('@/hooks/useConversationsInfiniteQuery', () => ({
   conversationsCredentialsScope: () => 'anonymous',
 }));
@@ -71,6 +75,7 @@ describe('useNewChatWorkspaces', () => {
   };
   beforeEach(() => {
     mockChooseFolder = undefined;
+    mockDesktopLoading = false;
     mockGetServerDirectory.mockReset();
     mockGetServerInfo.mockReset().mockResolvedValue({});
   });
@@ -90,6 +95,17 @@ describe('useNewChatWorkspaces', () => {
     expect(result.current.serverDirectory).toBeUndefined();
     expect(result.current.workspaces).toEqual([]);
     expect(mockGetServerDirectory).not.toHaveBeenCalled();
+  });
+
+  it('waits for the desktop app to say which server is its own before asking', async () => {
+    mockDesktopLoading = true;
+    mockGetServerDirectory.mockResolvedValue('/home/me/proj');
+    const { result, rerender } = setup(true);
+    expect(result.current.serverDirectory).toBeUndefined();
+    expect(mockGetServerDirectory).not.toHaveBeenCalled();
+    mockDesktopLoading = false;
+    rerender();
+    await waitFor(() => expect(result.current.serverDirectory?.path).toBe('/home/me/proj'));
   });
 
   it('names the default workspace of the server beside its start folder', async () => {

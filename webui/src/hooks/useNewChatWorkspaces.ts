@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useApi } from '@/contexts/ApiContext';
 import { useServerDefaultWorkspace } from '@/hooks/useServerDefaultWorkspace';
 import { useFolderDialog } from '@/hooks/useFolderDialog';
+import { useTauriServerStatus } from '@/hooks/useTauriServerStatus';
 import { conversationsCredentialsScope } from '@/hooks/useConversationsInfiniteQuery';
 import { useWorkspaces } from '@/hooks/useWorkspaces';
 import { folderName } from '@/utils/workspaceUtils';
@@ -38,6 +39,9 @@ export function useNewChatWorkspaces(isNewChat: boolean) {
   const { api, isConnected$, connectionConfig } = useApi();
   const isConnected = use$(isConnected$);
   const chooseFolder = useFolderDialog();
+  // Until the desktop app has said which server is its own, offer neither.
+  const { isLoading: isDesktopLoading } = useTauriServerStatus();
+  const hideServerDirectory = isDesktopLoading || chooseFolder !== undefined;
   const { data } = useQuery({
     queryKey: [
       'server-directory',
@@ -45,11 +49,11 @@ export function useNewChatWorkspaces(isNewChat: boolean) {
       conversationsCredentialsScope(connectionConfig),
     ],
     queryFn: () => api.getServerDirectory(),
-    enabled: isNewChat && isConnected && !chooseFolder,
+    enabled: isNewChat && isConnected && !hideServerDirectory,
     staleTime: 60 * 1000,
     retry: false, // older servers answer 404
   });
-  const path = chooseFolder ? undefined : data;
+  const path = hideServerDirectory ? undefined : data;
   const serverDefault = useServerDefaultWorkspace();
   const offered = useMemo(() => withServerDirectory(workspaces, path), [workspaces, path]);
   return {
