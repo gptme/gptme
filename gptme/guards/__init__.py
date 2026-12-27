@@ -131,16 +131,26 @@ def _plugin_entry_points() -> Iterable[EntryPoint]:
     ``importlib.metadata.entry_points`` reads every installed distribution
     (about 45 ms in a venv of 250), which would be most of the budget of a hook
     that runs once per tool call. Nearly nothing declares this group, so look for
-    it in the raw ``entry_points.txt`` files first and only use that machinery
-    when something declares it or a path entry (a zip, say) cannot be listed.
+    it in the raw ``entry_points.txt`` files first. Whatever this scan cannot see
+    the way ``importlib.metadata`` does goes to ``importlib.metadata``: a path
+    entry that is not a directory (a zip), an ``.egg`` directory, or a finder
+    other than the standard one that supplies distributions.
     """
+    from importlib.machinery import PathFinder
+
     marker = f"[{ENTRYPOINT_GROUP}]"
-    found = False
-    for entry in sys.path:
+    found = any(
+        f is not PathFinder and hasattr(f, "find_distributions") for f in sys.meta_path
+    )
+    for entry in () if found else sys.path:
         try:
             with os.scandir(entry or ".") as listing:
                 for item in listing:
-                    if not item.name.endswith((".dist-info", ".egg-info")):
+                    name = item.name.lower()
+                    if name.endswith(".egg"):
+                        found = True  # EGG-INFO inside: let importlib read it
+                        break
+                    if not name.endswith((".dist-info", ".egg-info")):
                         continue
                     try:
                         with open(

@@ -281,6 +281,32 @@ def test_plugin_scan_skips_importlib_metadata_when_nothing_declares_the_group(
     assert result.returncode == 0, result.stderr
 
 
+def test_plugin_scan_leaves_egg_directories_and_other_finders_to_importlib(
+    monkeypatch, tmp_path
+):
+    seen: list[str] = []
+
+    def entry_points(group: str) -> list[object]:
+        seen.append(group)
+        return []
+
+    monkeypatch.setattr("importlib.metadata.entry_points", entry_points)
+    (tmp_path / "Foo-1.0-py3.12.EGG").mkdir()
+    monkeypatch.setattr(sys, "path", [str(tmp_path)])
+    assert list(guards._plugin_entry_points()) == []
+    assert seen == [guards.ENTRYPOINT_GROUP]
+
+    class Finder:
+        def find_distributions(self, context=None):
+            return []
+
+    seen.clear()
+    monkeypatch.setattr(sys, "path", [])
+    monkeypatch.setattr(sys, "meta_path", [*sys.meta_path, Finder()])
+    assert list(guards._plugin_entry_points()) == []
+    assert seen == [guards.ENTRYPOINT_GROUP]
+
+
 def test_plugin_scan_leaves_an_unlistable_path_entry_to_importlib(
     monkeypatch, tmp_path
 ):
