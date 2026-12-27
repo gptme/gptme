@@ -694,9 +694,18 @@ def test_device_flow_token_error_nondict_json(payload):
         device_flow_authenticate()
 
 
-@pytest.mark.parametrize(
-    "expires_in", ["3600", None, [], {}, float("inf"), float("nan"), 1e20]
-)
+_UNUSABLE_NUMBERS: list[object] = [
+    "900",
+    None,
+    [],
+    {},
+    float("inf"),
+    float("nan"),
+    1e20,
+]
+
+
+@pytest.mark.parametrize("expires_in", _UNUSABLE_NUMBERS)
 def test_device_flow_token_200_invalid_expires_in(expires_in):
     """An unusable expires_in from HTTP 200 /token raises RuntimeError and saves nothing."""
     from gptme.llm.llm_gptme import device_flow_authenticate
@@ -722,11 +731,11 @@ def test_device_flow_token_200_invalid_expires_in(expires_in):
     [
         (field, value)
         for field in ("expires_in", "interval")
-        for value in ("900", None, [], {}, float("inf"), float("nan"), 1e20)
+        for value in _UNUSABLE_NUMBERS
     ]
     + [("interval", -1)],
 )
-def test_device_flow_authorize_invalid_number(field, value):
+def test_device_flow_authorize_invalid_number(field: str, value: object):
     """An unusable number from /authorize raises RuntimeError before any polling."""
     from gptme.llm.llm_gptme import device_flow_authenticate
 
