@@ -5109,7 +5109,8 @@ def api_conversation_config_patch(conversation_id: str):
                 )
             ]
             had_webui_html_hint = any(
-                _WEBUI_HTML_HINT_START in m.content for m in existing_system_msgs
+                m.content.startswith(_WEBUI_HTML_HINT_START)
+                for m in existing_system_msgs
             )
 
             selected_checkout_paths = tuple(
