@@ -1208,6 +1208,23 @@ def _leading_command(node: Node | None) -> Node | None:
     return cur if cur is not None and cur.type == "command" else None
 
 
+def _redirected_operands(cmd: Node) -> list[Node]:
+    """Words of ``cmd`` that tree-sitter put into a redirect in its middle."""
+    from ..guards._credential_captured_stdin import hoisted_operands
+    from ..guards._credential_output import _last_command
+
+    redirects: list[Node] = []
+    node = cmd.parent
+    while node is not None and node.type in _RECOVER_CONTAINERS:
+        body = node.child_by_field_name("body")
+        if body is not None and _last_command(body) == cmd:
+            redirects += [
+                c for c in node.named_children if c.type.endswith("_redirect")
+            ]
+        node = node.parent
+    return hoisted_operands(redirects)
+
+
 def _recover_glob_command(err: Node, src: bytes) -> bytes | None:
     """Rejoin a bare-glob command word that tree-sitter-bash split into ERROR + command.
 
@@ -1225,22 +1242,23 @@ def _recover_glob_command(err: Node, src: bytes) -> bytes | None:
         if not _SAME_CMD_GAP_RE.fullmatch(gap):
             return None
         head_end = name.end_byte
-        cmd_end = parent.end_byte
+        cmd = parent
     else:
-        cmd = _leading_command(err.next_named_sibling)
-        if cmd is None:
+        following = _leading_command(err.next_named_sibling)
+        if following is None:
             return None
+        cmd = following
         gap = src[err.end_byte : cmd.start_byte]
         if not _SAME_CMD_GAP_RE.fullmatch(gap):
             return None
         name = cmd.child_by_field_name("name")
         head_end = name.end_byte if name is not None else cmd.end_byte
-        cmd_end = cmd.end_byte
 
     head = src[err.start_byte : head_end]
     if not any(b in head for b in _GLOB_BYTES):
         return None
-    return src[err.start_byte : cmd_end]
+    hoisted = [n.text or b"" for n in _redirected_operands(cmd)]
+    return b" ".join([src[err.start_byte : cmd.end_byte], *hoisted])
 
 
 def _recovered_command_words(raw: bytes) -> list[str]:
@@ -1252,7 +1270,7 @@ def _recovered_command_words(raw: bytes) -> list[str]:
     cmd = _leading_command(root.named_children[0] if root.named_children else None)
     if cmd is None:
         return []
-    words = _command_words(cmd, wrapped, [])
+    words = _command_words(cmd, wrapped, _redirected_operands(cmd))
     if not words or words[0] != "__gptme_cmd__":
         return []
     return words[1:]
