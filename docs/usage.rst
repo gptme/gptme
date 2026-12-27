@@ -46,7 +46,8 @@ gets all of it, up to 100,000 characters per file. Of a longer document it gets
 the beginning, and can search the rest with its tools.
 
 Pictures can be PNG, JPEG, GIF, WebP or HEIC, the format of iPhone photos. HEIC is
-not read with Python 3.15 or on Windows for ARM; convert it to JPEG there.
+read on macOS, and on Linux and Windows with a common 64-bit processor (on Linux also
+ARM), up to Python 3.14. Elsewhere, convert it to JPEG first.
 
 Inside a chat, wrap the reference in backticks: ```@my notes.txt```. Clipboard
 image paste in the CLI inserts an explicit attachment.

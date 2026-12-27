@@ -778,7 +778,7 @@ def test_message_conversion_tool_response_with_image():
 @pytest.mark.parametrize(
     ("name", "size", "reason"),
     [
-        ("scan.tiff", 4, "only local PNG, JPEG, GIF and WebP"),
+        ("scan.tiff", 4, "only local PNG, JPEG, GIF, WebP and HEIC"),
         ("scan.png", 20 * 1024 * 1024 + 1, "Image size exceeds 20MB"),
     ],
 )

@@ -98,7 +98,9 @@ def test_without_pi_heif_the_reason_is_said(
 ):
     """Python 3.15 and Windows on ARM have no pi-heif."""
     monkeypatch.setitem(sys.modules, "pi_heif", None)
-    # What an earlier test has registered stays in Pillow.
+    # What an earlier test has registered stays in Pillow. Load its own formats first:
+    # it does so only once, and would add them to the list that is thrown away here.
+    Image.init()
     monkeypatch.setattr(Image, "ID", [i for i in Image.ID if i != "HEIF"])
     parts: list[dict] = []
 
