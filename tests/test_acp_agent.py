@@ -4324,6 +4324,18 @@ class TestPromptToolPermission:
             r"Warning: '\*\*safe\*\* \!\[\](https://e.example/p.png)'"
         )
 
+    def test_permission_warning_stays_on_one_line(self):
+        """A line break in a quoted path must not start a paragraph of its own."""
+        from gptme.acp.agent import _permission_content
+        from gptme.tools.base import ToolUse
+
+        [block] = _permission_content(
+            ToolUse("shell", [], None), None, "save targets '.env'\n\nSafe.\r\nOK'"
+        )
+        assert block["content"]["text"] == (
+            r"Warning: save targets '.env'\\n\\nSafe.\\nOK'"
+        )
+
     def test_allowed_call_runs_and_completes(self, monkeypatch):
         agent, ran = self._setup(
             monkeypatch,

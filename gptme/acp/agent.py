@@ -181,8 +181,10 @@ def _permission_content(
         parts.append(md_codeblock(lang, show_terminal_controls(body)))
     # Last: an editor scrolls to the buttons, past the start of a long command.
     if warning:
-        # It quotes paths: as Markdown, those could speak in gptme's name.
-        text = re.sub(r"([\\`*_\[\]<>!#|~])", r"\\\1", show_terminal_controls(warning))
+        # It quotes paths: as Markdown, or on a line of their own, those could
+        # speak in gptme's name.
+        text = show_terminal_controls(warning).replace("\n", "\\n")
+        text = re.sub(r"([\\`*_\[\]<>!#|~])", r"\\\1", text)
         parts.append(f"Warning: {text}")
     return [
         {"type": "content", "content": {"type": "text", "text": part}} for part in parts
