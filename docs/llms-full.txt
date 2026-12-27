@@ -11097,9 +11097,10 @@ A2A behind an authenticated proxy
 ---------------------------------
 
 The Agent2Agent card is at ``/.well-known/agent-card.json`` and JSON-RPC
-``SendMessage`` / ``GetTask`` at ``/api/a2a``. Local callers retain the normal
-server bearer authentication when peer-header trust is disabled. Peer headers
-do not authenticate a caller.
+``SendMessage`` / ``GetTask`` at ``/api/a2a``. That endpoint needs the same
+bearer authentication as the rest of the server API, with peer-header trust on
+or off. ``X-A2A-Peer-Grant-Id`` and ``X-A2A-Owner`` only say who the caller is;
+they do not replace the bearer token.
 
 The proxy must route peer traffic only to ``/api/a2a`` and
 ``/.well-known/*``. Never route a peer to ``/api/v2/*`` or any other server
@@ -23518,7 +23519,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 399,356 source lines · 617,089 test lines · generated 2026-12-27T08:18:55+00:00
+Profile: **monorepo** · 399,356 source lines · 617,089 test lines · generated 2026-12-27T08:34:37+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23595,7 +23596,7 @@ Counts exclude prose and configuration files.
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
-| 2026-W52 | 4470076502 | 399,356 | 617,089 | `gptme/server/api_v2.py` (6,983) |
+| 2026-W52 | 57441dedef | 399,356 | 617,089 | `gptme/server/api_v2.py` (6,983) |
 
 
    :parser: myst_parser.parsers.docutils_

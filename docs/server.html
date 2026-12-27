@@ -667,9 +667,10 @@ frontend process or CORS configuration is required.</p>
 <section id="a2a-behind-an-authenticated-proxy">
 <h2>A2A behind an authenticated proxy<a class="headerlink" href="#a2a-behind-an-authenticated-proxy" title="Link to this heading">#</a></h2>
 <p>The Agent2Agent card is at <code class="docutils literal notranslate"><span class="pre">/.well-known/agent-card.json</span></code> and JSON-RPC
-<code class="docutils literal notranslate"><span class="pre">SendMessage</span></code> / <code class="docutils literal notranslate"><span class="pre">GetTask</span></code> at <code class="docutils literal notranslate"><span class="pre">/api/a2a</span></code>. Local callers retain the normal
-server bearer authentication when peer-header trust is disabled. Peer headers
-do not authenticate a caller.</p>
+<code class="docutils literal notranslate"><span class="pre">SendMessage</span></code> / <code class="docutils literal notranslate"><span class="pre">GetTask</span></code> at <code class="docutils literal notranslate"><span class="pre">/api/a2a</span></code>. That endpoint needs the same
+bearer authentication as the rest of the server API, with peer-header trust on
+or off. <code class="docutils literal notranslate"><span class="pre">X-A2A-Peer-Grant-Id</span></code> and <code class="docutils literal notranslate"><span class="pre">X-A2A-Owner</span></code> only say who the caller is;
+they do not replace the bearer token.</p>
 <p>The proxy must route peer traffic only to <code class="docutils literal notranslate"><span class="pre">/api/a2a</span></code> and
 <code class="docutils literal notranslate"><span class="pre">/.well-known/*</span></code>. Never route a peer to <code class="docutils literal notranslate"><span class="pre">/api/v2/*</span></code> or any other server
 route: a peer that reaches <code class="docutils literal notranslate"><span class="pre">/api/v2/*</span></code> with the owner token has full owner
