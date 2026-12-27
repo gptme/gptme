@@ -436,10 +436,15 @@ def check_lessons(workspace: Path, report: DoctorReport) -> None:
                     continue
 
                 if fm is not None:
+                    if not isinstance(fm, dict):
+                        parse_errors.append(md_file.name)
+                        continue
                     # Check for keywords (lesson format) or name (skill format)
                     match_data = fm.get("match", {})
                     has_keywords = bool(
-                        match_data.get("keywords") if match_data else False
+                        match_data.get("keywords")
+                        if isinstance(match_data, dict)
+                        else False
                     )
                     has_name = bool(fm.get("name"))
                     has_globs = bool(fm.get("globs"))
