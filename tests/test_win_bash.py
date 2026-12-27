@@ -195,6 +195,110 @@ def test_the_question_comes_before_the_command(monkeypatch):
     assert messages[-1].content == "no bash here"
 
 
+def test_install_root_uses_the_app_data_directory(monkeypatch, tmp_path):
+    monkeypatch.setattr(win_bash, "user_data_dir", lambda app: str(tmp_path / app))
+    assert win_bash._install_root() == tmp_path / "gptme" / "git-bash"
+
+
+@pytest.mark.parametrize("codes", [(0, 0), (2,), (0, 3)])
+def test_unpack_checks_the_extractor_and_the_trial_command(
+    tmp_path, monkeypatch, codes
+):
+    archive, target = tmp_path / "git.exe", tmp_path / "git"
+    calls = []
+    results = iter(codes)
+
+    def run(command, timeout):
+        calls.append((command, timeout))
+        return next(results)
+
+    monkeypatch.setattr(win_bash, "_run", run)
+    if codes[-1]:
+        message = "unpacking failed" if codes[0] else "unpacked bash does not run"
+        with pytest.raises(RuntimeError, match=message):
+            win_bash._unpack(archive, target)
+    else:
+        win_bash._unpack(archive, target)
+    assert calls[0] == ([str(archive), "-y", f"-o{target}"], 600)
+    if len(codes) == 2:
+        assert calls[1] == (
+            [
+                str(target / "bin" / "bash.exe"),
+                "-c",
+                'test "$(echo $((40 + 2)) | cat)" = 42',
+            ],
+            60,
+        )
+    assert len(calls) == len(codes)
+
+
+@pytest.mark.parametrize("blocked", [1, 20])
+def test_move_retries_a_scanner_lock_and_eventually_stops(
+    tmp_path, monkeypatch, blocked
+):
+    source, target = tmp_path / "unpacked", tmp_path / "installed"
+    source.mkdir()
+    (source / "bash.exe").touch()
+    rename = Path.rename
+    attempts: list[Path] = []
+    waits: list[float] = []
+
+    def locked_rename(self, destination):
+        attempts.append(destination)
+        if len(attempts) <= blocked:
+            raise PermissionError("scanner has the files open")
+        return rename(self, destination)
+
+    monkeypatch.setattr(Path, "rename", locked_rename)
+    monkeypatch.setattr(win_bash.time, "sleep", waits.append)
+    if blocked == 20:
+        with pytest.raises(PermissionError, match="scanner"):
+            win_bash._move_into_place(source, target)
+        assert source.exists() and not target.exists()
+    else:
+        win_bash._move_into_place(source, target)
+        assert (target / "bash.exe").exists() and not source.exists()
+    assert attempts == [target] * min(blocked + 1, 20)
+    assert waits == [0.5] * min(blocked, 19)
+
+
+def test_move_keeps_another_processes_finished_install(tmp_path):
+    source, target = tmp_path / "unpacked", tmp_path / "installed"
+    source.mkdir()
+    target.mkdir()
+    (target / "bash.exe").write_bytes(b"existing bash")
+    win_bash._move_into_place(source, target)
+    assert (target / "bash.exe").read_bytes() == b"existing bash"
+    assert source.exists()
+
+
+def test_install_does_not_download_twice(root, web, unpack, monkeypatch):
+    win_bash.install_bash(DOWNLOAD)
+    monkeypatch.setattr("requests.get", lambda *a, **k: pytest.fail("downloaded twice"))
+    win_bash.install_bash(DOWNLOAD)
+    assert win_bash.installed_bash() is not None
+
+
+def test_unavailable_question_does_not_download_or_count_as_no(root, monkeypatch):
+    _answer(monkeypatch, ElicitationResponse(unavailable=True))
+    monkeypatch.setattr("requests.get", lambda *a, **k: pytest.fail("downloaded"))
+    assert "Git for Windows" in (win_bash.offer_bash() or "")
+    assert not win_bash._declined
+
+
+@pytest.mark.parametrize("found", [None, "C:/Git/bin/bash.exe"])
+@pytest.mark.parametrize("system", ["nt", "posix"])
+def test_bash_missing_uses_the_windows_bash_search(monkeypatch, found, system):
+    monkeypatch.setattr(win_bash, "os", SimpleNamespace(name=system))
+
+    def find_bash():
+        assert system == "nt", "non-Windows computers must not search for Windows bash"
+        return found
+
+    monkeypatch.setattr("gptme.util.bash_cmd.find_bash", find_bash)
+    assert win_bash.bash_missing() is (system == "nt" and found is None)
+
+
 @pytest.mark.skipif(
     sys.platform != "win32" or not os.environ.get("GPTME_TEST_BASH_DOWNLOAD"),
     reason="Windows only, downloads 70 MB: set GPTME_TEST_BASH_DOWNLOAD=1",
