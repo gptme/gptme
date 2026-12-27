@@ -46,6 +46,7 @@ import logging
 import os
 import stat
 import tempfile
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -403,6 +404,16 @@ def get_models_url(config: Config) -> str:
     return DEFAULT_MODELS_BASE_URL
 
 
+def _expiry_timestamp(expires_in: float) -> float:
+    """Turn a server's ``expires_in`` into a timestamp that ``_load_token`` accepts.
+
+    Raises for values that are not numbers, not finite or out of range.
+    """
+    expires_at = time.time() + expires_in
+    datetime.fromtimestamp(expires_at, tz=timezone.utc)
+    return expires_at
+
+
 def device_flow_authenticate(
     server_url: str = DEFAULT_SERVICE_URL,
     device_auth_url: str = DEFAULT_DEVICE_AUTH_URL,
@@ -441,11 +452,10 @@ def device_flow_authenticate(
         verification_uri = data["verification_uri"]
         verification_uri_complete = data.get("verification_uri_complete") or ""
         interval = data.get("interval", 5)
-        if not isinstance(interval, int | float):
-            raise TypeError(f"expected numeric interval, got {type(interval).__name__}")
-        expires_in = data.get("expires_in", 900)
-        deadline = time.time() + expires_in
-    except (json.JSONDecodeError, KeyError, TypeError) as e:
+        if not 0 <= interval <= threading.TIMEOUT_MAX:
+            raise ValueError(f"interval out of range: {interval}")
+        deadline = _expiry_timestamp(data.get("expires_in", 900))
+    except (KeyError, TypeError, ValueError, OverflowError, OSError) as e:
         raise RuntimeError(f"Invalid device authorization response: {e}") from e
 
     # Step 2: Display code to user. Prefer the RFC 8628 complete URI when the
@@ -481,8 +491,8 @@ def device_flow_authenticate(
                         f"expected JSON object, got {type(token_data).__name__}"
                     )
                 access_token = token_data["access_token"]
-                expires_at = time.time() + token_data.get("expires_in", 86400)
-            except (json.JSONDecodeError, KeyError, TypeError) as e:
+                expires_at = _expiry_timestamp(token_data.get("expires_in", 86400))
+            except (KeyError, TypeError, ValueError, OverflowError, OSError) as e:
                 raise RuntimeError(f"Invalid token response: {e}") from e
 
             # Save token; keyed by service URL.
