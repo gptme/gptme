@@ -90,9 +90,12 @@ def test_init_template_interactive_does_not_ask_for_extras(tmp_path, monkeypatch
     asked: list[str] = []
     monkeypatch.setattr("gptme.cli.cmd_init._prompt_name", lambda **kw: "p")
     monkeypatch.setattr("gptme.cli.cmd_init._prompt_description", lambda d="": d)
-    monkeypatch.setattr(
-        "gptme.cli.cmd_init._confirm", lambda m, default=True: asked.append(m) or False
-    )
+
+    def confirm(message: str, default: bool = True) -> bool:
+        asked.append(message)
+        return False
+
+    monkeypatch.setattr("gptme.cli.cmd_init._confirm", confirm)
     monkeypatch.setattr(
         "gptme.cli.cmd_init._scaffold_project", lambda *a, **k: tmp_path
     )
