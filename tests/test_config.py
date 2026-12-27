@@ -3176,7 +3176,7 @@ EXISTING = "1"
     ],
 )
 def test_setup_config_from_cli_prune_tool_output_overrides_env(
-    tmp_path, monkeypatch, env_var, env_val, flag, expected
+    tmp_path, monkeypatch, restore_config_var, env_var, env_val, flag, expected
 ):
     monkeypatch.delenv("PRUNE_TOOL_OUTPUT", raising=False)
     monkeypatch.delenv("GPTME_PRUNE_TOOL_OUTPUT", raising=False)
