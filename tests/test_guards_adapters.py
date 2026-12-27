@@ -286,12 +286,14 @@ def test_plugin_scan_leaves_an_unlistable_path_entry_to_importlib(
 ):
     archive = tmp_path / "libs.zip"
     archive.write_bytes(b"")
-    seen = []
+    seen: list[str] = []
+
+    def entry_points(group: str) -> list[object]:
+        seen.append(group)
+        return []
+
     monkeypatch.setattr(sys, "path", [str(archive)])
-    monkeypatch.setattr(
-        "importlib.metadata.entry_points",
-        lambda group: seen.append(group) or [],
-    )
+    monkeypatch.setattr("importlib.metadata.entry_points", entry_points)
     assert list(guards._plugin_entry_points()) == []
     assert seen == [guards.ENTRYPOINT_GROUP]
 
