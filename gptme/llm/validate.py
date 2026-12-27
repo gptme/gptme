@@ -5,6 +5,8 @@ from enum import Enum
 
 import requests
 
+from . import PROVIDER_DEFAULT_MODELS
+
 logger = logging.getLogger(__name__)
 
 
@@ -204,7 +206,7 @@ def _validate_anthropic(api_key: str, timeout: int) -> tuple[bool, str]:
             "content-type": "application/json",
         },
         json={
-            "model": "claude-haiku-5-5",
+            "model": PROVIDER_DEFAULT_MODELS["anthropic"].removeprefix("anthropic/"),
             "max_tokens": 1,
             "messages": [],  # Empty messages will fail validation but key is checked first
         },
@@ -252,7 +254,7 @@ def _validate_anthropic(api_key: str, timeout: int) -> tuple[bool, str]:
         return True, ""  # Key is valid, request format was just wrong
     if response.status_code == 404:
         # Anthropic checks the key before the model: only the probe model is gone.
-        # It is also our default, so say so before every chat fails with a 404.
+        # It is our default, so say so before every chat fails with a 404.
         return (
             True,
             "API key valid, but gptme's default Anthropic model is no longer "
