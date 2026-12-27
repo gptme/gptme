@@ -44,6 +44,10 @@ describe('highlightCode', () => {
       '-rw------- 1 me me 65 Dec 27 fib.py\n-rw------- 1 me me 96 Dec 27 table.csv\n',
     ],
     ['a dash list', '- first item\n- second item\n- third item\n'],
+    [
+      'a shell trace followed by ls output',
+      '+ ls -l\n-rw------- 1 appuser appuser  586 Dec 27 19:58 report.pdf\n-rw------- 1 appuser appuser   96 Dec 27 19:58 table.csv\n',
+    ],
   ])('does not colour %s as deleted lines', (_name, text) => {
     const result = highlightCode(text);
     expect(result.language).not.toBe('diff');

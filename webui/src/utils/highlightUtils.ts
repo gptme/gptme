@@ -62,9 +62,11 @@ hljs.registerLanguage('yaml', yaml);
 const AUTO_DETECT_LANGUAGES = hljs.listLanguages();
 // The diff grammar colours every line that starts with `-` or `+`, so a guess paints
 // `ls -l` output or a dash list as deleted lines. Guess diff only for text with a
-// header, or with both kinds of line.
+// header, or with both kinds of line. A `-rw-r--r--` mode string is not a removed
+// line, and `+ cmd` is a `set -x` trace line, not an added one.
 const looksLikeDiff = (code: string) =>
-  /^(?:@@ |diff --git )/m.test(code) || (/^-/m.test(code) && /^\+/m.test(code));
+  /^(?:@@ |diff --git )/m.test(code) ||
+  (/^-(?![-rwxsStT]{9}\s)/m.test(code) && /^\+(?! \S)/m.test(code));
 hljs.registerLanguage('kotlin', kotlin);
 hljs.registerLanguage('lua', lua);
 hljs.registerLanguage('makefile', makefile);
