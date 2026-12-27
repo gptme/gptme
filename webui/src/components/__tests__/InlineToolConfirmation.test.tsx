@@ -537,6 +537,43 @@ it.each([
   expect(onConfirm).toHaveBeenCalledTimes(times);
 });
 
+// A held Enter key sends repeated keypress events. The first approves; a repeat
+// must not approve the next tool the moment it arrives.
+it('a held Enter key approves one tool, not the next one', async () => {
+  const pending$ = observable<PendingTool | null>({ ...makePendingTool(), id: 'tool-a' });
+  const onConfirm = jest.fn().mockResolvedValue(undefined);
+  render(
+    <InlineToolConfirmation
+      pendingTool$={pending$}
+      onConfirm={onConfirm}
+      onEdit={jest.fn().mockResolvedValue(undefined)}
+      onSkip={jest.fn().mockResolvedValue(undefined)}
+      onAuto={jest.fn().mockResolvedValue(undefined)}
+    />
+  );
+  await act(async () => {
+    fireEvent.keyPress(document.body, { key: 'Enter', charCode: 13 });
+  });
+  expect(onConfirm).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    pending$.set(null);
+  });
+  await act(async () => {
+    pending$.set({ ...makePendingTool(), id: 'tool-b' });
+  });
+  await act(async () => {
+    fireEvent.keyPress(document.body, { key: 'Enter', charCode: 13, repeat: true });
+  });
+  expect(onConfirm).toHaveBeenCalledTimes(1);
+
+  // Releasing and pressing again approves it.
+  await act(async () => {
+    fireEvent.keyPress(document.body, { key: 'Enter', charCode: 13 });
+  });
+  expect(onConfirm).toHaveBeenCalledTimes(2);
+});
+
 // gptme/gptme#6166: in split view the window-wide Enter handler approved the
 // pending tool in every pane, not only the active one.
 it('Enter approves only the tool in the active pane', async () => {
