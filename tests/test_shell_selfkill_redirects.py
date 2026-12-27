@@ -18,6 +18,7 @@ from gptme.tools.shell_selfkill import find_self_kill
         "true && kill {r} 1",
         "echo $(kill {r} 1)",
         "kill {r} {999999,1}",
+        "echo `{r} kill 1`",
     ],
 )
 def test_pid_after_a_redirect_is_seen(command: str, redirect: str) -> None:

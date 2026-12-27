@@ -23,8 +23,11 @@ def _parse_bash(source: bytes) -> Node:
 
 # A descriptor glued to the front of a redirect (`2>&-`, `{fd}<&-`), and the byte
 # that ends the word before it. A backslash-newline can stand anywhere between.
+# A backtick ends it too: a command starts there. Where it only closes a
+# substitution the digit is blanked wrongly, which is safe: every check also
+# reads the original.
 _GLUED_DESCRIPTOR = re.compile(
-    rb"[\s;|&(](?P<fd>(?:\\\n)*(?:(?:\d(?:\\\n)*)+|"
+    rb"[\s;|&(`](?P<fd>(?:\\\n)*(?:(?:\d(?:\\\n)*)+|"
     rb"\{[A-Za-z_]\w*(?:\[[^\]\s]*\])?\}(?:\\\n)*))\Z"
 )
 

@@ -103,6 +103,8 @@ def test_closed_descriptors_do_not_refuse_plain_files(
         ("2>&- cat a", "     cat a"),
         ("cat 10<&- {fd}>&- a", "cat               a"),
         ("cat \\\n2<&- a", "cat        a"),
+        # A command can start right after a backtick.
+        ("echo `2>&- env`", "echo `     env`"),
         # These digits belong to the word before them.
         (r"cat a\ 2<&- b", r"cat a\ 2    b"),
         (r"cat a\\ 2<&- b", r"cat a\\      b"),
