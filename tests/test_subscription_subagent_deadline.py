@@ -4,7 +4,7 @@ import json
 import threading
 import time
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 
 import pytest
@@ -261,9 +261,10 @@ def test_fragmented_sse_line_cannot_extend_subagent_deadline(
                     )
                 )
             elapsed = time.monotonic() - started
-            pool = session.get_adapter(endpoint).poolmanager.connection_from_url(
-                endpoint
-            )
+            adapter = session.get_adapter(endpoint)
+            assert isinstance(adapter, requests.adapters.HTTPAdapter)
+            pool = adapter.poolmanager.connection_from_url(endpoint)
+            assert pool.pool is not None
             assert pool.pool.qsize() == pool.pool.maxsize
         finally:
             subagent_deadline.set_subagent_request_deadline(None)
@@ -306,7 +307,9 @@ def test_watchdog_stops_before_pool_slot_is_returned(clock, monkeypatch, fails):
     monkeypatch.setattr(response, "close", close)
     response.raw.release_conn = release
     try:
-        with llm_openai_subscription._response_deadline(response) as watched:
+        with llm_openai_subscription._response_deadline(
+            cast(requests.Response, response)
+        ) as watched:
             assert watched
             assert response.raw._pool is None
             assert timers[0].is_alive()
