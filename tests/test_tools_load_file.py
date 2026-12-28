@@ -76,13 +76,16 @@ def test_loading_a_tool_keeps_the_one_from_a_file(chat, tmp_path):
 
 
 def test_load_a_file(chat, tmp_path, capsys):
-    _write_tool(tmp_path / "two.py", "first_tool", "second_tool")
+    two = _write_tool(tmp_path / "two.py", "first_tool", "second_tool")
+    with two.open("a", encoding="utf-8") as f:
+        f.write("alias = first_tool\n")
     chat.start(["read"])
 
     chat.load("./two.py")
     out = capsys.readouterr().out
     assert "Tool 'first_tool' loaded successfully." in out
     assert "Tool 'second_tool' loaded successfully." in out
+    assert [t.name for t in get_tools()].count("first_tool") == 1
     # Without ipython, a function is only callable through its own handler.
     assert all(t.execute for t in get_tools() if t.name == "first_tool")
     assert str(tmp_path / "two.py") in chat.saved()
@@ -98,6 +101,25 @@ def test_a_file_brings_the_tools_it_requires(chat, tmp_path):
     chat.load("needs.py")
     assert {"needy", "todo", "read"} == {t.name for t in get_tools()}
     assert {"needy", "todo", "read"} == chat.start()
+
+
+@pytest.mark.parametrize("names", [("a_dep", "b_user"), ("b_dep", "a_user")])
+def test_a_companion_in_the_same_file_is_ready_first(chat, tmp_path, capsys, names):
+    dep, user = names
+    path = _write_tool(
+        tmp_path / "pair.py", dep, extra=f', commands={{"{dep}": print}}'
+    )
+    with path.open("a", encoding="utf-8") as f:
+        f.write(
+            "from gptme.commands.base import _command_registry\n"
+            f"def init():\n    assert '{dep}' in _command_registry\n    return {user}\n"
+            f"{user} = ToolSpec(name='{user}', desc='x', init=init, "
+            f"requires_tools=['{dep}'])\n"
+        )
+    chat.start(["read"])
+    chat.load("./pair.py")
+    assert "Error" not in capsys.readouterr().out
+    assert {dep, user} <= {t.name for t in get_tools()}
 
 
 @pytest.mark.parametrize(
@@ -122,13 +144,15 @@ def test_a_bug_in_init_does_not_end_the_chat(chat, tmp_path, capsys):
     """The tool before it is taken back too, with the command it registered."""
     _write_tool(tmp_path / "bug.py", "fine", extra=', commands={"fine": print}')
     with (tmp_path / "bug.py").open("a", encoding="utf-8") as f:
+        # The message shows that there was something to take back.
         f.write(
-            "def init():\n    raise KeyError('API_KEY')\n"
+            "from gptme.commands.base import _command_registry\n"
+            "def init():\n    raise KeyError(f\"fine ready: {'fine' in _command_registry}\")\n"
             "broken = ToolSpec(name='broken', desc='x', init=init)\n"
         )
     chat.start(["read"])
     chat.load("./bug.py")
-    assert "KeyError: 'API_KEY'" in capsys.readouterr().out
+    assert "KeyError: 'fine ready: True'" in capsys.readouterr().out
     assert {t.name for t in get_tools()} == {"read"}
     assert "fine" not in _command_registry
     assert chat.saved() == ["read"]

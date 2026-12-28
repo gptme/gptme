@@ -1632,7 +1632,8 @@ def load_tools_from_file(path: Path) -> list[ToolSpec]:
     from .base import load_from_file
 
     with _tools_init_lock:
-        specs = load_from_file(path)
+        # `alias = tool` in the file gives the same tool twice.
+        specs = list({spec.name: spec for spec in load_from_file(path)}.values())
         if not specs:
             raise ValueError(f"No tools found in {path}")
         for spec in specs:
@@ -1683,17 +1684,19 @@ def _load_with_companions(
     # toolset.  A companion failure must not leave the requested tool loaded
     # without its dependency (or make a retry fail as "already loaded").
     initialized: list[ToolSpec] = []
-    names: list[str] = []
-    # _add_required_tools appends dependencies after their dependants, so
-    # reverse the closure: companions must initialize before the tool that
-    # requires them.
-    for spec in reversed(to_load):
-        if has_tool(spec.name):
-            continue
-        initialized_spec = _init_single_tool(spec)
-        initialized.append(initialized_spec)
-        if any(spec is r for r in requested):
-            names.insert(0, initialized_spec.name)
+    names: dict[int, str] = {}
+    # Companions initialize before the tools that require them. In a cycle there
+    # is no such order: take the last one, as _add_required_tools appends them.
+    pending = [spec for spec in reversed(to_load) if not has_tool(spec.name)]
+    while pending:
+        waiting = {spec.name for spec in pending}
+        index = next(
+            (i for i, s in enumerate(pending) if waiting.isdisjoint(s.requires_tools)),
+            0,
+        )
+        spec = pending.pop(index)
+        initialized.append(_init_single_tool(spec))
+        names[id(spec)] = initialized[-1].name
 
     if _read_only_session_var.get():
         initialized = restrict_tools_for_read_only(initialized)
@@ -1705,4 +1708,4 @@ def _load_with_companions(
         logger.info("Loaded tool '%s' mid-conversation", spec.name)
 
     by_name = {spec.name: spec for spec in initialized}
-    return [by_name[name] for name in names]
+    return [by_name[names[id(spec)]] for spec in requested]
