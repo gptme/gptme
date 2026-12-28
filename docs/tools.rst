@@ -192,6 +192,11 @@ Pass a comma-separated list of tool names to ``--tools`` (CLI) or set the
     # Strict audit mode: only the built-in read tool, no writes or execution
     gptme --tools read-only "summarise this repo"
 
+``gptme-server serve --tools`` takes the same values. There the result is also the
+limit for every conversation: a client can pick from these tools, but not add
+others. With ``+name`` and ``-name``, tools from MCP servers are left out unless you
+add them, e.g. ``--tools "+./my_tool.py,+github.*"``.
+
 In ``gptme-server``, ``TOOL_ALLOWLIST`` sets the tools a new conversation starts
 with (from the environment or your user config, not a project's), and a client can
 still pick others. A value that cannot be parsed, or names an unknown tool, stops

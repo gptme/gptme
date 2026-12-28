@@ -88,26 +88,59 @@ from .token_file import read_token_file, remove_token_file, write_token_file
 logger = logging.getLogger(__name__)
 
 
-def _parse_tools_allowlist(tools: str | None) -> list[str] | None:
-    """Parse the --tools value into an allowlist for init().
+def _default_tool_names() -> list[str]:
+    """The tools ``+a`` adds to and ``-a`` removes from.
 
-    Mirrors the main `gptme` CLI semantics:
-    - ``None`` (flag not passed) -> ``None`` ("use default tools").
-    - ``"none"`` -> ``[]`` (disable all tools). Cannot be combined with
-      other tool names.
-    - otherwise -> the comma-separated list of tool names.
+    Plugins can bring default tools, so they are discovered first, after the
+    trust decision that gates them. Both steps are repeated by init(). MCP tools
+    are left out: a new conversation gets them only when they are named.
     """
+    from ..config.trust import approve_project_config
+    from ..init import _init_plugins
+    from ..tools import get_toolchain
+
+    approve_project_config(False, server=True)
+    _init_plugins()
+    return [t.name for t in get_toolchain(None, strict=False, include_mcp=False)]
+
+
+def _parse_tools_allowlist(tools: str | None) -> list[str] | None:
+    """Parse the --tools value into an allowlist for init() and create_app().
+
+    Takes the same syntax as the main `gptme` CLI:
+    - ``None`` (flag not passed) or a lone ``+``/``-`` -> ``None`` ("use default
+      tools", no limit).
+    - ``"none"`` -> ``[]`` (disable all tools).
+    - ``"+a,b"``/``"-a,-b"`` -> the default tools with or without these.
+    - otherwise -> the comma-separated list of tool names.
+
+    Tool files become absolute paths: the server's working directory can change
+    while it runs.
+    """
+    from ..config.cli_setup import _resolve_relative_allowlist, parse_tool_specs
+    from ..tools._allowlist import expand_tool_allowlist_presets, is_tool_file_path
+
     if tools is None:
         return None
-    names = [t.strip() for t in tools.split(",") if t.strip()]
-    if any(t.lower() == "none" for t in names):
-        non_none = [t for t in names if t.lower() != "none"]
-        if non_none:
-            raise click.UsageError(
-                f"Cannot combine 'none' with other tools: {', '.join(non_none)}"
+    if not tools.replace(",", "").strip():
+        return []  # only separators: selects nothing
+    try:
+        spec = parse_tool_specs([tools])
+        if spec is None:
+            return None
+        if spec.startswith(("+", "-")):
+            names, _ = _resolve_relative_allowlist(
+                spec, _default_tool_names(), interactive=False
             )
-        return []
-    return names
+        else:
+            names = [t for t in spec.split(",") if t]
+        expand_tool_allowlist_presets(names)  # rejects a preset mixed with tools
+    except ValueError as e:
+        raise click.UsageError(f"Invalid --tools {tools!r}: {e}") from e
+    return [
+        os.path.abspath(os.path.expanduser(t)) if is_tool_file_path(t) else t
+        for t in names
+    ]
 
 
 def _is_reloader_parent(debug: bool) -> bool:
@@ -295,7 +328,9 @@ def main():
 @click.option(
     "--tools",
     default=None,
-    help="Tools to enable (comma separated). Use 'none' to disable all tools.",
+    help="Tools to enable (comma separated). '+name' adds to the default tools, "
+    "'-name' removes from them, 'none' disables all. A name can be the path of "
+    "your own tool file. Conversations cannot use any other tools.",
 )
 @click.option(
     "--cors-origin",
@@ -440,6 +475,9 @@ def serve(
     if resolution is not None:
         configured_model = resolution[0]
 
+    # Once, for init() and as the limit that create_app() sets on conversations.
+    tool_allowlist = _parse_tools_allowlist(tools)
+
     def init_server(model: str | None, require_llm: bool = True) -> None:
         from ..tools import UnknownToolError  # fmt: skip
 
@@ -447,7 +485,7 @@ def serve(
             init(
                 model,
                 interactive=False,
-                tool_allowlist=_parse_tools_allowlist(tools),
+                tool_allowlist=tool_allowlist,
                 tool_format="markdown",
                 server=True,
                 require_llm=require_llm,
@@ -537,7 +575,7 @@ def serve(
         webui_dir=webui_dir,
         default_profile=default_profile,
         default_workspace=default_workspace,
-        tool_allowlist=_parse_tools_allowlist(tools),
+        tool_allowlist=tool_allowlist,
         allowed_hosts=[h.strip() for h in allowed_hosts.split(",") if h.strip()]
         if allowed_hosts
         else None,

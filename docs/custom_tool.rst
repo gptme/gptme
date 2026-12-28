@@ -242,6 +242,9 @@ The simplest way to use a custom tool is to pass the file path directly via ``--
     # Load multiple custom tool files (additive — one '+' is enough)
     gptme --tools +./tools/search.py,./tools/deploy.py "prompt"
 
+    # In the web UI: the default tools and yours, for every conversation
+    gptme-server serve --tools +./my_tool.py
+
 The ``+`` prefix adds tools on top of the default toolset. Without ``+``, the argument replaces the entire toolset — so you'd need to explicitly list any built-in tools you still want.
 
 **How it works**: gptme scans the file for top-level ``ToolSpec`` instances and registers them. The file must be a regular ``.py`` file containing at least one ``ToolSpec`` variable (see the example in `Creating a Custom Tool`_ above).
