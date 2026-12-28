@@ -664,7 +664,7 @@ uses offline provider faults and loopback SSE fixtures, not paid inference.</p>
 </tr>
 <tr class="row-odd"><td><p>Server: <code class="docutils literal notranslate"><span class="pre">server/session_step.py::step</span></code></p></td>
 <td><p>Custom <code class="docutils literal notranslate"><span class="pre">_stream</span></code> / <code class="docutils literal notranslate"><span class="pre">_chat_complete</span></code> loop, overflow recovery, epoch-guarded commit; failure emits error and releases generation.</p></td>
-<td><p><strong>No automatic transport replay</strong>: bypasses <code class="docutils literal notranslate"><span class="pre">reply()</span></code>. Needs server-specific preview reset, cancellation and <code class="docutils literal notranslate"><span class="pre">step_seq</span></code> ownership integration.</p></td>
+<td><p>Bypasses <code class="docutils literal notranslate"><span class="pre">reply()</span></code>, but runs the provider request in the same <code class="docutils literal notranslate"><span class="pre">recover_generation</span></code> and budget. <code class="docutils literal notranslate"><span class="pre">generation_retry</span></code> tells clients to drop the partial reply. A stop or replaced step ends the replay. Empty replies are not replayed.</p></td>
 </tr>
 <tr class="row-even"><td><p>ACP-backed server/session paths</p></td>
 <td><p>ACP streams <code class="docutils literal notranslate"><span class="pre">chat.step</span></code> previews via <code class="docutils literal notranslate"><span class="pre">on_token</span></code> in an executor thread.</p></td>
