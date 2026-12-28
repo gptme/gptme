@@ -662,7 +662,7 @@ chat — a plain assistant message is clearer and less disruptive in those cases
 <span class="k">-</span><span class="w"> </span>multi_choice: Multiple selections from a list (specify options)
 <span class="k">-</span><span class="w"> </span>secret: Hidden from display; LLM receives the value in-context to act on it
 <span class="k">-</span><span class="w"> </span>confirmation: Yes/No question
-<span class="k">-</span><span class="w"> </span>form: Multiple fields at once (specify JSON field definitions)
+<span class="k">-</span><span class="w"> </span>form: Multiple fields at once (specify JSON field definitions); ask for secrets separately, not in a form
 </pre></div>
 </div>
 <p class="rubric">Examples</p>
@@ -690,7 +690,7 @@ chat — a plain assistant message is clearer and less disruptive in those cases
 <tr>
   <td style="text-align: right; padding: 0 1em 0 1em; width: 0.1%; font-weight: bold; color: #AAAAAA">System</td>
   <td>
-    <pre style="margin-right: 1em; padding: 5px; margin-bottom: 0.5em; white-space: pre-wrap;">User provided secret value (not shown)</pre>
+    <pre style="margin-right: 1em; padding: 5px; margin-bottom: 0.5em; white-space: pre-wrap;">Secret value provided by user: sk-...</pre>
   </td>
 </tr>
 </table><p>Ask user to choose an option</p>
