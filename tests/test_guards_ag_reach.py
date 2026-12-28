@@ -1,0 +1,105 @@
+"""Which files the silver searcher (``ag``) prints, as checked against ag 2.2.0."""
+
+from pathlib import Path
+
+import pytest
+
+from gptme.guards.secret_path import reads_secret
+from gptme.tools.shell_validation import is_allowlisted
+
+
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("# API note\nAPI_KEY=synthetic\n")
+    (tmp_path / "prod.env").write_text("client_secret=synthetic\n")
+    (tmp_path / "notes.txt").write_text("a token is needed\n")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.py").write_text("api_key = load()\n")
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "x.env").write_text("TOKEN=synthetic\n")
+    (tmp_path / "link.txt").symlink_to(".env")
+    return tmp_path
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Without a path, and in subfolders.
+        "ag client_secret",
+        "ag TOKEN",
+        "ag token .",  # smart case is the default
+        "ag -s -i Client_Secret",
+        # Hidden files need one of these; a single -u is enough.
+        "ag --hidden api_key",
+        "ag -u api_key",
+        "ag -lu api_key .env -g x",
+        # -f follows links to files.
+        "ag -f api_key",
+        # Context prints the lines around a harmless match.
+        "ag -C 'API note' .env",
+        "ag -A 1 'API note' .env",
+        "ag --context 'API note' .env",
+        # The value of an option is not the search pattern.
+        "ag -G env client_secret",
+        "ag -m 1 client_secret",
+        "ag --color-match 30 client_secret",
+        "ag --context 2 -v",
+        # Unlike grep -w, a word boundary is enough.
+        "ag -w = prod.env",
+        # -g lists a folder, but prints a file it is given, also from stdin.
+        "ag -g x prod.env",
+        "ag -g x < prod.env",
+        "ag -l --passthrough zzz < prod.env",
+        # These search the folder although something is piped in.
+        "echo x | ag --vimgrep client_secret",
+        "echo x | ag --search-files client_secret",
+        "printf '' | xargs ag client_secret",
+    ],
+)
+def test_ag_that_prints_a_secret_asks(project: Path, command: str) -> None:
+    assert reads_secret(command, project)
+    assert not is_allowlisted(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ag load",
+        "ag api_key",  # .env is hidden, link.txt is a link
+        "ag -a api_key",  # -a does not search hidden files
+        "ag --hidden load",
+        "ag -s API_key --hidden",
+        "ag client_secret src",
+        "ag --hidden -w KEY",
+        "ag -f --nofollow api_key",
+        "ag --passthrough load",
+        # Names and counts only.
+        "ag -l client_secret",
+        "ag -L client_secret",
+        "ag -c client_secret",
+        "ag --stats-only client_secret",
+        "ag -g env",
+        "ag -g env sub",
+        # Only the comment in .env matches, and only that line is printed.
+        "ag -C 0 'API note' .env",
+        "echo x | ag client_secret",
+        "echo x | env ag client_secret",
+    ],
+)
+def test_ag_that_prints_no_secret_is_not_a_read(project: Path, command: str) -> None:
+    assert not reads_secret(command, project)
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["ag load", "ag api_key", "ag --hidden load", "ag -l client_secret", "ag -g env"],
+)
+def test_ordinary_ag_still_runs_unasked(project: Path, command: str) -> None:
+    assert is_allowlisted(command)
+
+
+def test_ag_file_name_search_of_home_asks(project: Path) -> None:
+    """After ``-g NAME`` the first operand is a path already, not the pattern."""
+    assert not is_allowlisted(f"ag -g . {Path.home()}")
+    assert is_allowlisted("ag -g . src")

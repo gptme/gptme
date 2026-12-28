@@ -316,7 +316,8 @@ def _split_search_args(name: str, args: list[str]) -> tuple[list[str], set[int]]
                 elif not token.startswith("--"):
                     for char in token[1:]:
                         if char in spec.short_value:
-                            pattern_option |= char in "ef"
+                            # ag -g replaces the search pattern: all operands are paths.
+                            pattern_option |= char in ("g" if name == "ag" else "ef")
                             is_regexp = char == "e"
                             break
             _permitted, consumes_next = _check_flag_token(token, spec)
