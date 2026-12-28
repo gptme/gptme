@@ -536,23 +536,30 @@ def _docx(r: _ZipReader) -> DocumentText:
     for block, in_body in _docx_blocks(r):
         if isinstance(block, list):
             tables += in_body
-            for i, row in enumerate(block):
-                out.add_row(row)
-                if i == 0:
-                    out.add_row(["---"] * len(row))
-            out.add("")
         elif block.text.strip():
             paragraphs += in_body
-            prefix = "#" * block.heading + " " if block.heading else ""
-            if block.is_list and not prefix:
-                prefix = "- "
-            out.add(prefix + block.text + "\n")
+        _docx_add_block(out, block)
         if out.truncated:
             break
     summary = _n(paragraphs, "paragraph") + (
         f", {_n(tables, 'table')}" if tables else ""
     )
     return DocumentText(out.text(), summary, out.truncated)
+
+
+def _docx_add_block(out: _Out, block: DocxParagraph | DocxTable) -> None:
+    """Render a block, including the formatting charged to the output budget."""
+    if isinstance(block, list):
+        for i, row in enumerate(block):
+            out.add_row(row)
+            if i == 0:
+                out.add_row(["---"] * len(row))
+        out.add("")
+    elif block.text.strip():
+        prefix = "#" * block.heading + " " if block.heading else ""
+        if block.is_list and not prefix:
+            prefix = "- "
+        out.add(prefix + block.text + "\n")
 
 
 # Wrappers that Word puts around ordinary content: content controls (form fields,
@@ -747,14 +754,21 @@ def _docx_headers_footers(
             if not text.strip() or f"{where}:{text}" in seen:
                 continue
             seen.add(f"{where}:{text}")
-            chars += len(text)
-            if chars > MAX_CHARS // 10:  # they must not crowd out the text
-                note = "[... more page headers and footers not shown]"
-                found["footer"].append(DocxParagraph([(note, False, False)]))
-                return found["header"], found["footer"]
             if _docx_only_page_number(root, text):
                 continue
             label = DocxParagraph([(f"[Page {where}]", False, False)])
+            rendered = _Out()
+            for block in [label, *blocks]:
+                _docx_add_block(rendered, block)
+                if rendered.truncated:
+                    break
+            # Count labels, separators and table markup too, exactly as _docx
+            # renders them. Many tiny parts must not crowd out the body text.
+            chars += rendered.chars
+            if rendered.truncated or chars > MAX_CHARS // 10:
+                note = "[... more page headers and footers not shown]"
+                found["footer"].append(DocxParagraph([(note, False, False)]))
+                return found["header"], found["footer"]
             found[where] += [label, *blocks]
     return found["header"], found["footer"]
 

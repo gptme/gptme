@@ -655,6 +655,32 @@ def test_docx_huge_headers_leave_room_for_the_text(tmp_path, monkeypatch):
     assert text.endswith("The text\n\n[... more page headers and footers not shown]\n")
 
 
+@pytest.mark.parametrize("where", ["header", "footer"])
+@pytest.mark.parametrize("table", [False, True])
+def test_docx_page_part_budget_counts_rendered_output(
+    tmp_path, monkeypatch, where, table
+):
+    monkeypatch.setattr(documents, "MAX_CHARS", 1000)
+    names = [f"{where}{i}" for i in range(60)]
+    parts = {}
+    for i, name in enumerate(names):
+        content = _p(str(i))
+        if table:
+            content = f"<w:tbl><w:tr><w:tc>{content}</w:tc></w:tr></w:tbl>"
+        parts[name] = content
+    path = _word_with_parts(
+        tmp_path / "a.docx",
+        "".join(f"<w:p><w:pPr>{_section(n)}</w:pPr></w:p>" for n in names)
+        + _p("The body must survive"),
+        **parts,
+    )
+    doc = document_to_text(path)
+    assert "The body must survive" in doc.text
+    assert not doc.truncated
+    assert doc.text.count(f"[Page {where}]") <= 5
+    assert "more page headers and footers not shown" in doc.text
+
+
 def test_entity_declarations_refused_in_utf16(tmp_path):
     xml = '<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE d [<!ENTITY x "y">]><d>&x;</d>'
     path = tmp_path / "evil.docx"
