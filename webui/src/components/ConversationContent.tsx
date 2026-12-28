@@ -50,6 +50,7 @@ import { MessageSearchBar } from './MessageSearchBar';
 import { InlineToolExecution } from './InlineToolExecution';
 import { OpenConversationPathButton } from './OpenConversationPathButton';
 import { CloudInstanceNotice } from './CloudInstanceNotice';
+import { ConversationLoadError } from './ConversationLoadError';
 import { CloudSignInEndedBanner } from './CloudSignInEndedBanner';
 import { observable } from '@legendapp/state';
 import { Memo, use$, useObservable, useObserveEffect } from '@legendapp/state/react';
@@ -59,7 +60,7 @@ import { useConnectionStatus } from '@/hooks/useConnectionStatus';
 import { useSettings } from '@/contexts/SettingsContext';
 import { useModels } from '@/hooks/useModels';
 import { appRoute, chatRoute } from '@/utils/routes';
-import { AlertTriangle, ArrowDown, ChevronUp, RefreshCw, WifiOff } from 'lucide-react';
+import { ArrowDown, ChevronUp, RefreshCw, WifiOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { isDemoMode } from '@/utils/connectionConfig';
 import { isLikelyChromeCorsPna } from '@/utils/api';
@@ -1344,20 +1345,13 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
 
   if (loadError && messageCount === 0) {
     return (
-      <div className="flex h-full items-center justify-center p-6">
-        <div className="flex max-w-md flex-col items-center gap-3 text-center">
-          <AlertTriangle className="h-8 w-8 text-destructive" />
-          <div className="font-medium">Failed to load conversation</div>
-          <div className="break-words text-sm text-muted-foreground">{loadError}</div>
-          <Button variant="outline" size="sm" onClick={() => void retryLoad()}>
-            <RefreshCw className="mr-2 h-4 w-4" />
-            Retry
-          </Button>
-          <Button variant="ghost" size="sm" onClick={() => navigate(appRoute('/chat'))}>
-            New chat
-          </Button>
-        </div>
-      </div>
+      <ConversationLoadError
+        error={loadError}
+        signInEnded={signInEnded && !isReadOnly}
+        cloudInstance={cloudInstance}
+        onRetry={retryLoad}
+        onNewChat={() => navigate(appRoute('/chat'))}
+      />
     );
   }
 

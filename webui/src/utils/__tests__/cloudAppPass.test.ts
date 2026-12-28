@@ -118,6 +118,16 @@ describe('the pass of the app for gptme.ai', () => {
     expect(streams()[1].token).toBe(fresh);
   });
 
+  it('reports a failing gateway without waiting for the rest of its answer', async () => {
+    const json = () => new Promise(() => {});
+    global.fetch = fetchMock = jest.fn().mockResolvedValue({ ok: false, status: 502, json });
+    const client = newClient(sse(3600));
+    let result: boolean | undefined;
+    void client.checkConnection().then((ok) => (result = ok));
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(result).toBe(false);
+  });
+
   it('never puts the pass itself into an address', async () => {
     answer(500, {});
     await subscribe(newClient(null));

@@ -1636,7 +1636,10 @@ export class ApiClient {
 
   /** Remember it if a refused probe means that the gptme.ai sign-in has ended. */
   private async noteSignInEnded(response: Response): Promise<boolean> {
-    const body = hasAppPass(this) ? await parseErrorJson(response).catch(() => null) : null;
+    const body =
+      response.status === 401 && hasAppPass(this)
+        ? await parseErrorJson(response).catch(() => null)
+        : null;
     const ended = isSignInEnded(this, response.status, body);
     if (ended) this.signInEnded$.set(true);
     return ended;

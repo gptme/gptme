@@ -70,7 +70,10 @@ export function useCloudInstance(client: IApiClient, trouble: string | null) {
 
   const wake = useCallback(async () => {
     setState('waking');
-    const status = await client.getCloudInstanceStatus({ wake: true }).catch(() => null);
+    const status = await client
+      .getCloudInstanceStatus({ wake: true })
+      // No answer in time: the request may have arrived, so keep looking.
+      .catch((err: Error) => (err.name === 'AbortError' ? 'creating' : null));
     // Somebody it was only shared with may not wake it. This answer can come after
     // the instance was already reached: then there is nothing left to fail.
     if (status === null || isAsleep(status) || status === 'error')

@@ -92,6 +92,22 @@ describe('an instance that gptme.ai has put to sleep', () => {
     expect(screen.getByText('nothing to say')).toBeInTheDocument();
   });
 
+  it('keeps looking when the wake-up was not answered in time', async () => {
+    let giveUp!: (reason: Error) => void;
+    wakeAnswer = new Promise((_, reject) => (giveUp = reject));
+    const client = newClient();
+    await show(client);
+    fireEvent.click(screen.getByRole('button', { name: 'Wake it up' }));
+    await pass(15_000);
+    giveUp(new DOMException('aborted', 'AbortError'));
+    await pass(3_000);
+    expect(screen.getByRole('status')).toHaveTextContent('waking up');
+    status = 'ready';
+    await pass(3_000);
+    expect(screen.getByText('nothing to say')).toBeInTheDocument();
+    expect(wakes).toBe(1);
+  });
+
   it('leaves the entry of the server alone while it only looks', async () => {
     const client = newClient();
     await show(client);
