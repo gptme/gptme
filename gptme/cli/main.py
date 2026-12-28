@@ -1784,6 +1784,7 @@ def main(
             output_format,
             resume_msgs=resume_msgs,
             stop_on_answer=stop_on_answer,
+            piped_input=piped_input,
         )
         show_resume_hint_on_exit = True
         if interrupted:
