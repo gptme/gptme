@@ -551,6 +551,47 @@ def test_metadata_without_usage_is_not_an_unknown_model(usage_histories):
     }
 
 
+@pytest.mark.parametrize("cache_field", ["cache_read_tokens", "cache_creation_tokens"])
+@pytest.mark.parametrize("nested", [False, True], ids=["flat", "nested"])
+@pytest.mark.parametrize("model", [None, "provider/model-a"])
+def test_cli_stats_cache_only_usage(usage_histories, cache_field, nested, model):
+    from gptme.logmanager import get_user_conversations
+
+    metadata = [{"model": model}] if model else []
+    usage = {cache_field: 37}
+    metadata.append({"usage": usage} if nested else usage)
+    usage_histories("cache-only", metadata)
+    expected_model = model or "unknown"
+    expected_cache_read = 37 if cache_field == "cache_read_tokens" else 0
+
+    result = CliRunner().invoke(main, ["chats", "stats", "--json"])
+
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    assert data["total_input_tokens"] == 37
+    assert data["total_output_tokens"] == 0
+    assert data["total_cache_read_tokens"] == expected_cache_read
+    assert data["by_model"] == {
+        expected_model: {
+            "conversations": 1,
+            "cost": 0.0,
+            "input_tokens": 37,
+            "output_tokens": 0,
+        },
+    }
+    # The CLI's legacy fallback can hide an empty models_usage dictionary.
+    # Check the real scanner result too, including per-model cache reads.
+    conversation = next(get_user_conversations())
+    assert conversation.models_usage == {
+        expected_model: {
+            "cost": 0.0,
+            "input_tokens": 37,
+            "output_tokens": 0,
+            "cache_read_tokens": expected_cache_read,
+        },
+    }
+
+
 @pytest.mark.parametrize("since", [None, "7d"])
 def test_cli_stats_unknown_zero_and_filtered_usage(usage_histories, since):
     # Usage before any model is known stays unknown; metadata without a model
