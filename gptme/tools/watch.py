@@ -33,6 +33,7 @@ from ..util.workspace import current_workspace
 from .base import (
     Parameter,
     ToolSpec,
+    ToolUse,
 )
 from .shell_validation import is_allowlisted, is_denylisted
 from .tmux import _exact_target
@@ -1452,6 +1453,16 @@ def _watch(
     )
 
 
+def examples(tool_format):
+    command = "until gh pr checks 42 --repo gptme/gptme --every 60s --timeout 30m"
+    return f"""
+> User: Wait for CI on PR 42 without blocking
+> Assistant:
+{ToolUse("watch", [], command).to_output(tool_format)}
+> System: Watch w1 (until) fired: condition met: All checks passed
+""".strip()
+
+
 tool = ToolSpec(
     name="watch",
     desc="Arm event sources (run/until/stream/timer/tmux) and get woken when they fire",
@@ -1490,13 +1501,7 @@ tool = ToolSpec(
         "(allowlisted probes auto-confirm; others prompt). `list`/`cancel`/"
         "`wait`/`timer`/`tmux` do not execute a user command, so they skip it."
     ),
-    examples=(
-        "> User: Wait for CI on PR 42 without blocking\n"
-        "```watch\n"
-        "until gh pr checks 42 --repo gptme/gptme --every 60s --timeout 30m\n"
-        "```\n"
-        "System: Watch w1 (until) fired: condition met: All checks passed"
-    ),
+    examples=examples,
     execute=execute_watch,
     block_types=["watch"],
     disabled_by_default=True,

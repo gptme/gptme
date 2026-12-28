@@ -26,7 +26,7 @@ from collections.abc import Generator
 from typing import TYPE_CHECKING, Literal
 
 from ..message import Message
-from .base import Parameter, ToolSpec
+from .base import Parameter, ToolSpec, ToolUse
 
 if TYPE_CHECKING:
     pass
@@ -125,6 +125,16 @@ def execute_progress(
     yield Message("system", receipt, quiet=True)
 
 
+def examples(tool_format):
+    status = "Scanned the auth module (47 files), no issues. Starting on the API layer."
+    return f"""
+> User: Analyze the codebase for security issues
+> Assistant: The auth module is done, so I'll report that and go on.
+{ToolUse("progress", [], status).to_output(tool_format)}
+> System: Progress update sent to parent.
+"""
+
+
 tool = ToolSpec(
     name="progress",
     desc="Send an intermediate progress update to the parent orchestrator without stopping the session",
@@ -132,10 +142,6 @@ tool = ToolSpec(
     instructions="""
 Use this block to send an intermediate status update to the parent orchestrator
 while your task is still in progress. The session continues after the update.
-
-```progress
-Brief status: what you have completed so far and what still remains.
-```
 
 Guidelines:
 - Use for meaningful milestones, not every step (too many updates are noise)
@@ -147,17 +153,15 @@ Example milestones worth reporting:
 - Encountered an obstacle, switching approach
 - Completed subtask A, now working on B
 """.strip(),
-    examples="""
-> User: Run a long analysis task using a subagent
-> Assistant: I'll start the analysis subagent.
-```ipython
-subagent("analysis", "Analyze the entire codebase for security issues")
+    # Instructions are XML-escaped, so in XML only the example shows the call.
+    instructions_format={
+        "markdown": """
+```progress
+Brief status: what you have completed so far and what still remains.
 ```
-> System: Started subagent "analysis"
-> System: ⏳ Subagent 'analysis' progress: Finished scanning auth module (47 files). Starting API layer.
-> System: ⏳ Subagent 'analysis' progress: API layer done, 3 issues found. Starting data layer.
-> System: ✅ Subagent 'analysis' completed: Found 5 security issues across 3 modules. See analysis.md.
-""",
+""".strip(),
+    },
+    examples=examples,
     execute=execute_progress,
     block_types=["progress"],
     parameters=[
