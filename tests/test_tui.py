@@ -3482,6 +3482,22 @@ def test_tool_call_shows_the_key_that_runs(tool, runs):
     assert running.summary == runs
 
 
+@pytest.mark.parametrize(
+    ("tool", "args", "runs"),
+    [
+        ("shell", {"code": "x()", "command": "ls"}, "ls"),
+        ("tmux", {"code": "x()", "command": "ls"}, "ls"),
+        ("ipython", {"command": "ls", "code": "x()"}, "x()"),
+    ],
+)
+def test_streaming_tool_call_shows_the_key_that_runs(tool, args, runs):
+    """Nor does the line show the other key while the call is still arriving."""
+    call = f"@{tool}(c1): {json.dumps(args)}"
+    assert _streaming_tool_stub(call) == f"▶ {tool}: {runs}…"
+    only_first_key = call[: call.index(", ")]
+    assert _streaming_tool_stub(only_first_key) == f"▶ {tool}…"
+
+
 def test_patch_renders_as_diff_in_all_formats():
     patch = "<<<<<<< ORIGINAL\nold line\n=======\nnew line\n>>>>>>> UPDATED"
     import json
