@@ -24,6 +24,10 @@ def secret_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "grep --recurs OPENROUTER .",
         "grep --deref OPENROUTER .",
         "grep --dir=recurse OPENROUTER .",
+        # So may the value.
+        "grep --dir=rec OPENROUTER .",
+        "grep -d rec OPENROUTER .",
+        "grep -drecu OPENROUTER .",
         "grep -r --regex=TOKEN nested",
         "grep -r --regex 'TOK'EN nested",
         "grep -r --ignore openrouter .",
@@ -49,6 +53,8 @@ def test_grep_long_option_may_be_shortened(secret_tree: Path, command: str) -> N
         "grep -r --exclude-d=nested TOKEN .",
         # grep refuses an ambiguous start and reads nothing.
         "grep --re OPENROUTER .",
+        "grep -d re OPENROUTER .",
+        "grep -r -d sk OPENROUTER .",
         # rg refuses every shortened name.
         "rg --hid OPENROUTER",
     ],

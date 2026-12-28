@@ -290,6 +290,8 @@ def _parse_grep(
                 if record:
                     result.filters.append((False, os.fsdecode(record)))
         elif flag == "d":
+            # The value may be shortened too: `-d rec`.
+            value = _full_long_option(value, _GREP_DIRECTORY_ACTIONS)
             if value == "recurse":
                 add_flag("r")
             elif value in {"skip", "read"}:
@@ -394,6 +396,7 @@ _GREP_LONG_OPTIONS = frozenset(
         "word-regexp"
     ).split()
 )
+_GREP_DIRECTORY_ACTIONS = frozenset({"read", "recurse", "skip"})
 _GREP_SAME_OPTION = {"--fixed-regexp": "--fixed-strings", "--colour": "--color"}
 
 
