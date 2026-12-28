@@ -1410,6 +1410,7 @@ def main(
                     agent_path=Path(agent_path) if agent_path else None,
                     context_budget=context_budget,
                     discover_plugins=True,
+                    stop_on_answer=stop_on_answer,
                 )
             except ValueError as e:
                 raise click.UsageError(str(e)) from e
@@ -1570,6 +1571,7 @@ def main(
             workspace_explicit=ctx.get_parameter_source("workspace")
             == ParameterSource.COMMANDLINE,
             tools_for_this_run=tools_for_this_run,
+            stop_on_answer=stop_on_answer,
         )
     except ValueError as e:
         raise click.UsageError(str(e)) from e
