@@ -71,6 +71,29 @@ def test_undo_takes_back_a_turn_not_the_output(client, conversation):
     assert not any(c.startswith("Output of `/tools`") for c in contents)
 
 
+@pytest.mark.parametrize("count", [1, 2, 3, 4])
+@pytest.mark.parametrize("trailing_note", [False, True])
+def test_undo_counts_real_messages_past_interior_output(
+    client, conversation, count, trailing_note
+):
+    _send(client, conversation, "/tokens")
+    for role, content in [("user", "second question"), ("assistant", "second answer")]:
+        response = client.post(conversation, json={"role": role, "content": content})
+        assert response.status_code == 200
+    if trailing_note:
+        _send(client, conversation, "/tools")
+    response = client.post(
+        conversation, json={"role": "user", "content": f"/undo {count}"}
+    )
+    assert response.status_code == 200
+    log = client.get(conversation).get_json()["log"]
+    remaining = [m["content"] for m in log if m["role"] in {"user", "assistant"}]
+    assert (
+        remaining
+        == ["hello", "hi", "second question", "second answer"][: max(0, 4 - count)]
+    )
+
+
 def test_a_fork_does_not_get_the_note(client, conversation):
     name = f"fork-{uuid.uuid4().hex[:8]}"
     *_, note = _send(client, conversation, f"/fork {name}")

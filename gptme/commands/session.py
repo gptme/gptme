@@ -225,14 +225,11 @@ def cmd_undo(ctx: CommandContext) -> None:
 
     messages = ctx.manager.log.messages
     # What a command printed in the web UI is not a step to take back by itself.
-    n += next(
-        (
-            i
-            for i, m in enumerate(reversed(messages))
-            if not (m.ui_only and (m.metadata or {}).get("command_output"))
-        ),
-        0,
-    )
+    for i, m in enumerate(reversed(messages)):
+        if i >= n:
+            break
+        if m.ui_only and (m.metadata or {}).get("command_output"):
+            n += 1
     cut = len(messages) - n
     # A list printed by /skills, /mcp, ... goes together with the command.
     if (
