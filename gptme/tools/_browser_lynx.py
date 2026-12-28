@@ -492,13 +492,17 @@ _SEARCH_REFUSALS = {
 }
 
 
-def _results_or_error(page: str, engine: str) -> str:
+def _results_or_error(page: str, engine: str, query: str) -> str:
     """Return ``page``, or an ``Error:`` when the engine refused to search.
 
     A refusal arrives as an ordinary page. Passed on as a result it would keep
     the caller from asking the next engine.
     """
     text = " ".join(page.split()).replace("\u2019", "'").lower()
+    # A page repeats the query, plain and in its address; only the engine's own
+    # words count.
+    text = re.sub(r"https?://\S+", "", text)
+    text = text.replace(" ".join(query.split()).lower(), "")
     # Results come with many links; a page about a refusal has hardly any.
     if len(text) < 2000 and any(m in text for m in _SEARCH_REFUSALS[engine]):
         return f"Error: {engine} refused the search from lynx: {text[:200]}"
@@ -511,7 +515,7 @@ def search(query: str, engine: str = "duckduckgo") -> str:
     if not query.strip():
         raise ValueError("Search query must be non-empty.")
 
-    query = quote_plus(query)
+    asked, query = query, quote_plus(query)
     if engine == "google":
         # Use SOCS cookie (newer Google consent format) to bypass GDPR banner,
         # and gl=us to avoid region-specific consent redirects.
@@ -527,12 +531,12 @@ def search(query: str, engine: str = "duckduckgo") -> str:
                 "CONSENT": "PENDING+987",
             },
         )
-        return _results_or_error(page, engine)
+        return _results_or_error(page, engine, asked)
     if engine == "duckduckgo":
         url = f"https://lite.duckduckgo.com/lite/?q={query}"
         if len(url) > _MAX_INPUT_LENGTH:
             raise ValueError(
                 f"Search query URL must be no longer than {_MAX_INPUT_LENGTH} characters."
             )
-        return _results_or_error(read_url(url), engine)
+        return _results_or_error(read_url(url), engine, asked)
     raise ValueError(f"Unknown search engine: {engine}")

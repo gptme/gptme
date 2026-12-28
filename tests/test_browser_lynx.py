@@ -401,6 +401,18 @@ def test_search_keeps_results_that_quote_a_refusal(monkeypatch):
     assert search("google unusual traffic", "google") == page
 
 
+def test_search_ignores_its_own_query_when_looking_for_a_refusal(monkeypatch):
+    nothing = "Your search - not a robot zxqv - did not match any documents."
+    monkeypatch.setattr(_browser_lynx, "read_url", lambda url, cookies=None: nothing)
+    assert search("not a robot zxqv", "google") == nothing
+
+    def captcha(url, cookies=None):
+        return "Our systems have detected unusual traffic.\n" + f"   URL: {url}\n" * 3
+
+    monkeypatch.setattr(_browser_lynx, "read_url", captcha)
+    assert search("long query " * 80, "google").startswith("Error:")
+
+
 def test_search_asks_duckduckgo_when_google_refuses_lynx(monkeypatch):
     from gptme.tools import browser
 
