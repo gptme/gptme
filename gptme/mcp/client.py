@@ -465,19 +465,20 @@ _HTTP_OAUTH_METADATA_NOTE = (
 )
 
 
-def _refused_headers_note(headers: dict[str, str] | None) -> str:
-    """Say that the configured headers were refused before OAuth was tried.
+def _refused_headers_note(error: Exception, headers: dict[str, str] | None) -> str:
+    """Say that the configured headers were not enough, before the OAuth error.
 
-    OAuth only starts after the server answered 401 to a request that carried
-    these headers, so a wrong ``X-Api-Key`` is a likelier cause than whatever
-    OAuth then failed on. Names only: the values may be secrets.
+    OAuth starts when the server turns down a request that carried these headers,
+    so a wrong ``X-Api-Key`` is a likelier cause than whatever OAuth then failed
+    on. A token-file error comes before any request, so it says nothing about the
+    headers. Names only: the values may be secrets.
     """
-    if not headers:
+    if not headers or isinstance(error, OSError):
         return ""
     return (
         f"The server refused the request with the configured {', '.join(headers)} "
-        "header (401). If that is your key, check its value. gptme then tried to "
-        "sign in with OAuth, which failed too: "
+        "header. If that is your key, check its value and permissions. gptme then "
+        "tried to sign in with OAuth, which failed too: "
     )
 
 
@@ -1275,7 +1276,8 @@ class MCPClient:
             )
             if oauth_error is not None:
                 raise RuntimeError(
-                    _refused_headers_note(headers) + _describe_oauth_error(oauth_error)
+                    _refused_headers_note(oauth_error, headers)
+                    + _describe_oauth_error(oauth_error)
                 ) from None
             tls_message = await asyncio.to_thread(_diagnose_https_tls_failure, url)
             if tls_message:
@@ -1362,7 +1364,7 @@ class MCPClient:
                     ),
                 ):
                     raise RuntimeError(
-                        f"{server_name}: {_refused_headers_note(server.headers)}"
+                        f"{server_name}: {_refused_headers_note(e, server.headers)}"
                         f"MCP OAuth failed: {e}"
                     ) from None
                 raise

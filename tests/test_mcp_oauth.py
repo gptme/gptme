@@ -980,7 +980,7 @@ def test_storage_oserror_is_recorded_and_names_the_token_file(
     """The transport swallows auth-flow errors: an EIO must reach ``last_error``."""
     import httpx
 
-    from gptme.mcp.client import _describe_oauth_error
+    from gptme.mcp.client import _describe_oauth_error, _refused_headers_note
 
     monkeypatch.delenv("GPTME_MCP_OAUTH", raising=False)
     handler = build_oauth_provider(
@@ -1007,6 +1007,8 @@ def test_storage_oserror_is_recorded_and_names_the_token_file(
         close_oauth_provider(handler)
     assert isinstance(handler.last_error, OSError)
     assert "t.json" in _describe_oauth_error(handler.last_error)
+    # No request was sent, so the configured headers are not to blame.
+    assert _refused_headers_note(handler.last_error, {"X-Api-Key": "k"}) == ""
 
 
 def _static_server(**kw):
