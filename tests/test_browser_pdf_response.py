@@ -120,11 +120,11 @@ def test_pdf_bytes_gives_up_when_the_budget_is_spent():
 def test_read_url_reports_page_errors_for_an_empty_page(monkeypatch):
     monkeypatch.setattr(bp, "_validate_entry_url", lambda url: None)
     monkeypatch.setattr(bp, "_execute_with_retry", lambda *a, **k: ("", False))
-    bp._last_logs[bp._conversation_key()] = {
-        "logs": [],
-        "errors": ["Navigation error: boom"],
-        "url": PDF_URL,
-    }
+    monkeypatch.setitem(
+        bp._last_logs,
+        bp._conversation_key(),
+        {"logs": [], "errors": ["Navigation error: boom"], "url": PDF_URL},
+    )
     assert bp.read_url(PDF_URL).startswith(
         f"Error: no text could be read from {PDF_URL}"
     )
@@ -174,7 +174,7 @@ def test_markdown_document_is_not_mistaken_for_a_pdf(load):
 def test_read_url_empty_page_without_errors_is_empty(monkeypatch):
     monkeypatch.setattr(bp, "_validate_entry_url", lambda url: None)
     monkeypatch.setattr(bp, "_execute_with_retry", lambda *a, **k: ("", True))
-    bp._last_logs.pop(bp._conversation_key(), None)
+    monkeypatch.delitem(bp._last_logs, bp._conversation_key(), raising=False)
     assert bp.read_url(PDF_URL) == ""
 
 
@@ -188,5 +188,7 @@ def test_read_pdf_url_uses_the_bytes_it_is_given():
     buffer = io.BytesIO()
     writer.write(buffer)
     with patch.object(browser_tool, "_request_allowlisted") as download:
-        browser_tool._read_pdf_url(PDF_URL, None, buffer.getvalue())
+        result = browser_tool._read_pdf_url(PDF_URL, None, buffer.getvalue())
     download.assert_not_called()
+    # The blank page was parsed (empty text), not rejected as unreadable bytes.
+    assert result.startswith("Error: PDF appears to be empty")
