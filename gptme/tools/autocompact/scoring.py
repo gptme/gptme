@@ -386,10 +386,12 @@ def score_sentence(sentence: str, position: int, total: int) -> float:
     return score
 
 
-# Start of the pointer to the full text that the engine appends to a compressed
-# message (see create_master_context_reference).
-_RECOVERY_REFERENCE_RE = re.compile(
-    r"\n\n\[Content truncated - \d+ tokens\]\nMaster context: "
+# The pointers to the full text that the engine appended to a compressed message
+# (see create_master_context_reference). Only whole ones at the very end count:
+# an answer can also quote one.
+_RECOVERY_REFERENCES_RE = re.compile(
+    r"(?:\n\n\[Content truncated - \d+ tokens\]\nMaster context: [^\n]+"
+    r"(?:\nPreview: [^\n]*)?\nTo recover: [^\n]+)+\Z"
 )
 
 # The number of an ordered-list item, alone on its line.
@@ -451,9 +453,8 @@ def compress_content(content: str, target_ratio: float = 0.7) -> str:
     """
     # A message compressed before ends with the pointer to its full text. Scoring
     # could drop it, and then the removed sentences could not be found again.
-    reference = ""
-    for match in _RECOVERY_REFERENCE_RE.finditer(content):
-        reference = content[match.start() :]
+    match = _RECOVERY_REFERENCES_RE.search(content)
+    reference = match.group() if match else ""
     body = content.removesuffix(reference)
 
     # Extract and preserve code and reasoning blocks. Reasoning blocks are

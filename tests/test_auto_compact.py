@@ -2174,7 +2174,7 @@ def test_compact_auto_handler_honors_env_keep_head(monkeypatch):
     )
 
 
-def test_autocompact_hook_honors_keep_head(monkeypatch):
+def test_autocompact_hook_honors_keep_head(monkeypatch, tmp_path):
     """The automatic compaction hook must pass keep_head via CompressionConfig.
 
     Regression test: hook.py constructed CompressionConfig without keep_head,
@@ -2194,7 +2194,7 @@ def test_autocompact_hook_honors_keep_head(monkeypatch):
     ]
 
     mock_manager = MagicMock()
-    mock_manager.logdir = MagicMock()
+    mock_manager.logdir = tmp_path
     mock_manager.log.messages = msgs
     # Reset rate-limiting timer so the hook doesn't short-circuit
     hook_module._last_autocompact_attempt.clear()
@@ -6510,3 +6510,44 @@ def test_mostly_code_answer_is_left_whole_when_the_pointer_costs_more(tmp_path):
         )
     )
     assert log[1].content == answer
+
+
+def _pointer(start: int) -> str:
+    from gptme.util.master_context import (
+        MessageByteRange,
+        create_master_context_reference,
+    )
+
+    return create_master_context_reference(
+        Path("/logs/x/conversation.jsonl"),
+        MessageByteRange(1, start, start + 9000),
+        3000,
+        preview="Fixed the error in /src/mod0.py.",
+    )
+
+
+def test_compress_content_keeps_every_pointer_at_the_end():
+    from gptme.tools.autocompact import compress_content
+
+    body = "\n\n".join(
+        f"Fixed the error in /src/mod{i}.py, so test {i} no longer failed."
+        for i in range(40)
+    )
+    pointers = f"\n\n{_pointer(10)}\n\n{_pointer(20000)}"
+
+    compressed = compress_content(body + pointers)
+
+    assert compressed.endswith(pointers)
+    assert len(compressed) < len(body + pointers)
+
+
+def test_compress_content_treats_a_quoted_pointer_as_text():
+    from gptme.tools.autocompact import compress_content
+
+    block = f"```txt\nOne. Two. Three. Four.\n\n{_pointer(10)}\n```"
+    content = "\n\n".join([*_FILLER[:6], block, *_FILLER[6:]])
+
+    compressed = compress_content(content)
+
+    assert block in compressed
+    assert len(compressed) < len(content)
