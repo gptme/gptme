@@ -777,7 +777,8 @@ def _docx_only_page_number(root: ET.Element, text: str) -> bool:
 
 
 def _is_page_number(text: str) -> bool:
-    return not re.search(r"[^\W\d]|\d{5}", text)
+    """``- 1 -`` or ``1 / 3``. Anything more, such as a date, is worth showing."""
+    return bool(re.fullmatch(r"\W*\d{1,4}(\s*/\s*\d{1,4})?\W*", text))
 
 
 def _ooxml_text(el: ET.Element) -> str:
@@ -1237,6 +1238,19 @@ def _odf_take_notes(root: ET.Element) -> list[str]:
     return texts[""] + texts["e"]
 
 
+def _odf_first_style(root: ET.Element) -> str | None:
+    """The style of the first paragraph or table of a text document."""
+    for body in root:
+        for text in body:
+            for child in text if _local(text.tag) == "text" else ():
+                if _local(child.tag) == "tracked-changes":
+                    continue
+                for el in child.iter():
+                    if _local(el.tag) in ("p", "h", "table"):
+                        return _attr(el, "style-name")
+    return None
+
+
 def _odf_headers_footers(
     r: _ZipReader, root: ET.Element
 ) -> tuple[list[ET.Element], list[ET.Element]]:
@@ -1248,9 +1262,19 @@ def _odf_headers_footers(
         for el in r.xml("styles.xml").iter()
         if _local(el.tag) == "master-page"
     }
-    # The file also holds page styles that no page has.
-    used = ["Standard" if "Standard" in masters else next(iter(masters), None)]
-    used += [_attr(el, "master-page-name") for el in root.iter()]
+    # The file also holds page styles that no page has. A paragraph style can
+    # name the one to go on with; the pages start with "Standard" unless the
+    # first paragraph does.
+    by_style = {
+        _attr(el, "name"): _attr(el, "master-page-name")
+        for el in root.iter()
+        if _local(el.tag) == "style" and _attr(el, "master-page-name")
+    }
+    used = list(by_style.values())
+    if _odf_first_style(root) not in by_style:
+        used.insert(
+            0, "Standard" if "Standard" in masters else next(iter(masters), None)
+        )
     found: dict[str, list[ET.Element]] = {"header": [], "footer": []}
     seen: set[str | None] = {None, ""}
     i = 0

@@ -619,6 +619,27 @@ def test_docx_mail_merge_with_the_same_letterhead_in_every_letter(
     assert document_to_text(path).text.count("Tea AB") == 1
 
 
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        ("1", False),
+        ("- 1 -", False),
+        ("1 / 3", False),
+        ("1   08-123 45 67", True),
+        ("- 1 -  2024-03-12", True),
+        ("1 | 12.500,00", True),
+    ],
+)
+def test_docx_only_a_bare_page_number_is_left_out(tmp_path, text, shown):
+    field = "<w:r><w:instrText> PAGE </w:instrText></w:r>"
+    path = _word_with_parts(
+        tmp_path / "a.docx",
+        _p("Hello") + _section("footer1"),
+        footer1=f"<w:p>{field}<w:r><w:t>{text}</w:t></w:r></w:p>",
+    )
+    assert (text in document_to_text(path).text) is shown
+
+
 def test_docx_huge_footers_are_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(documents, "MAX_CHARS", 1000)
     names = [f"footer{i}" for i in range(1, 5)]
@@ -695,7 +716,8 @@ def test_odt_spaces_breaks_and_deleted_text(tmp_path):
     assert document_to_text(path).text == "a  b\tc\nd\n"
 
 
-def test_odt_header_footer_and_notes(tmp_path):
+@pytest.mark.parametrize("starts_with_letter", [True, False])
+def test_odt_header_footer_and_notes(tmp_path, starts_with_letter):
     def note(kind, number, text):
         return (
             f'<x:note x:note-class="{kind}"><x:note-citation>{number}</x:note-citation>'
@@ -703,30 +725,35 @@ def test_odt_header_footer_and_notes(tmp_path):
         )
 
     s = 'xmlns:s="urn:oasis:names:tc:opendocument:xmlns:style:1.0"'
+    styles = '<s:style s:name="P1" s:master-page-name="Last"/>'
+    if starts_with_letter:  # then no page has the style "Standard"
+        styles += '<s:style s:name="P0" s:master-page-name="Letter"/>'
     body = (
-        f"<x:p>Total 625{note('footnote', 1, 'Excluding VAT.')} SEK</x:p>"
-        f'<x:p {s} s:master-page-name="Last">End{note("endnote", "i", "Valid 30 days.")}</x:p>'
+        f"<x:p x:style-name='P0'>Total 625{note('footnote', 1, 'Excluding VAT.')} SEK</x:p>"
+        f'<x:p x:style-name="P1">End{note("endnote", "i", "Valid 30 days.")}</x:p>'
     )
     masters = (
         '<s:master-page s:name="Standard"><s:header><x:p>Tea AB</x:p></s:header>'
         "<s:footer><x:p><x:page-number>1</x:page-number></x:p></s:footer>"
         '<s:footer-first s:display="false"><x:p>Switched off</x:p></s:footer-first>'
         "</s:master-page>"
-        '<s:master-page s:name="Last"><s:header><x:p>Tea AB</x:p></s:header>'
+        '<s:master-page s:name="Last">'
         "<s:footer><x:p>IBAN SE45 5000</x:p></s:footer></s:master-page>"
+        '<s:master-page s:name="Letter"><s:header><x:p>Letter AB</x:p></s:header></s:master-page>'
         '<s:master-page s:name="Envelope"><s:footer><x:p>Unused</x:p></s:footer></s:master-page>'
     )
     path = _zip(
         tmp_path / "offer.odt",
         {
-            "content.xml": f"<o:c {OD}><o:body><o:text>{body}</o:text></o:body></o:c>",
+            "content.xml": f"<o:c {OD} {s}><o:automatic-styles>{styles}</o:automatic-styles><o:body><o:text>{body}</o:text></o:body></o:c>",
             "styles.xml": f"<o:s {OD} {s}>{masters}</o:s>",
         },
     )
     doc = document_to_text(path)
     assert doc.summary == "2 paragraphs"
+    header = "Letter AB" if starts_with_letter else "Tea AB"
     assert doc.text == (
-        "[Page header]\nTea AB\nTotal 625[^1] SEK\nEnd[^e1]\n"
+        f"[Page header]\n{header}\nTotal 625[^1] SEK\nEnd[^e1]\n"
         "[^1]: Excluding VAT.\n[^e1]: Valid 30 days.\n[Page footer]\nIBAN SE45 5000\n"
     )
 
