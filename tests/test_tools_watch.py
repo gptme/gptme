@@ -1143,14 +1143,14 @@ def test_sleep_poll_guard_hook_refuses_with_watch_suggestion():
 @pytest.mark.parametrize("tool_format", ["markdown", "xml", "tool"])
 def test_sleep_poll_guard_hint_runs_in_the_active_format(monkeypatch, tool_format):
     """The model copies this hint, so it has to be a call that runs."""
-    from gptme.tools import tools_loaded_as, watch
+    from gptme.tools import ToolFormat, tools_loaded_as, watch
     from gptme.tools.base import ToolUse
 
     monkeypatch.setattr(watch, "get_tool_format", lambda: tool_format)
     check = "gh pr checks 42"
     result = watch.sleep_poll_guard_hook(ToolUse("shell", [], f"sleep 30; {check}"))
     assert result is not None and result.message
-    text_format = "xml" if tool_format == "xml" else "markdown"
+    text_format: ToolFormat = "xml" if tool_format == "xml" else "markdown"
     with tools_loaded_as([watch.tool]):
         (call,) = ToolUse.iter_from_content(
             result.message, tool_format_override=text_format
