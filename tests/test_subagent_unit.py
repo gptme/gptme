@@ -2776,12 +2776,27 @@ class TestClarifyBlock:
         assert result.status == "success"
         assert str(result.result).startswith("first\n")
 
-    def test_question_that_quotes_a_complete_block_is_still_a_question(self, tmp_path):
-        question = "Finish like this?\n```complete\nDone\n```\nOr with a list?"
-        sa = self._make_subagent(
-            tmp_path, f"<tool-use>\n<clarify>\n{question}\n</clarify>\n</tool-use>"
-        )
-        result = sa._read_log()
+    @pytest.mark.parametrize("tool_format", ["markdown", "xml", "tool"])
+    @pytest.mark.parametrize(
+        "quoted",
+        [
+            "```complete\nDone\n```",
+            "<tool-use>\n<complete>\nDone\n</complete>\n</tool-use>",
+            '@complete(call_9): {"result": "Done"}',
+        ],
+    )
+    def test_question_that_quotes_a_complete_call_is_still_a_question(
+        self, tmp_path, tool_format, quoted
+    ):
+        if tool_format == "xml" and quoted.startswith("<tool-use>"):
+            pytest.skip("the quoted </tool-use> ends the outer call, in the child too")
+        question = f"Finish like this – or not?\n{quoted}\nOr with a list?"
+        call = {
+            "markdown": f"````clarify\n{question}\n````",
+            "xml": f"<tool-use>\n<clarify>\n{question}\n</clarify>\n</tool-use>",
+            "tool": f"@clarify(call_1): {json.dumps({'question': question})}",
+        }[tool_format]
+        result = self._make_subagent(tmp_path, call)._read_log()
         assert (result.status, result.result) == ("clarification_needed", question)
 
     def test_complete_block_still_returns_success(self, tmp_path):

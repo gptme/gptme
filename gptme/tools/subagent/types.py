@@ -478,23 +478,23 @@ class SubagentBudget:
 
 def clarification_result_from_content(content: str) -> ReturnType | None:
     """Return a clarification result if content calls ``clarify`` in any format."""
-    from ...codeblock import Codeblock
-    from ..yield_checkpoint import find_signal_payloads, iter_xml_signal_calls
+    from ..yield_checkpoint import find_signal_payloads
 
     questions = find_signal_payloads(content, "clarify", "question")
     if not questions:
         return None
-    # A finished report can quote a clarify block. ``complete`` ends the child's
-    # session before ``clarify`` does (see the hook priorities), so it wins here.
-    # A markdown ``complete`` only counts next to a markdown ``clarify``: inside a
-    # native or XML question it is quoted text.
-    blocks = {block.lang.strip() for block in Codeblock.iter_from_markdown(content)}
-    native = ToolUse.iter_from_content(content, tool_format_override="tool")
-    if (
-        {"clarify", "complete"} <= blocks
-        or any(c.tool == "complete" and c.kwargs is not None for c in native)
-        or any(c.tool == "complete" for c in iter_xml_signal_calls(content))
-    ):
+    # ``complete`` ends the child's session before ``clarify`` does (see the hook
+    # priorities), so it wins, unless it is only quoted in the question. A native
+    # call holds the question as JSON.
+    rest = content
+    for question in filter(None, map(str, questions)):
+        for text in (
+            question,
+            json.dumps(question)[1:-1],
+            json.dumps(question, ensure_ascii=False)[1:-1],
+        ):
+            rest = rest.replace(text, "")
+    if find_signal_payloads(rest, "complete", "result"):
         return None
     return ReturnType(
         "clarification_needed",
