@@ -3674,8 +3674,9 @@ def api_conversation_post(conversation_id: str):
             if log.log.messages[-1:] == [msg]:
                 log.undo(1, quiet=True)
             note = as_command_output(Message("system", text, ui_only=True))
-            responses.append(note)
             failed = True
+        if note:
+            responses.append(note)
         from ..chat import _should_prompt_for_input  # fmt: skip
 
         answer = {

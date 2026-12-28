@@ -54,6 +54,14 @@ def test_the_page_gets_what_a_command_prints(client, conversation, line, expecte
     assert "\x1b" not in note["content"]
 
 
+@pytest.mark.parametrize("line", ["/tools", "/tokens", "/nosuch", "/rename new-name"])
+def test_printed_output_is_counted_in_the_post_response(client, conversation, line):
+    response = client.post(conversation, json={"role": "user", "content": line})
+    assert response.status_code == 200
+    assert response.get_json()["responses"] == 1
+    assert response.get_json()["awaiting_reply"] is False
+
+
 def test_the_model_does_not_get_it(client, conversation):
     _send(client, conversation, "/tools")
     log = LogManager.load(conversation.rsplit("/", 1)[1], lock=False).log
