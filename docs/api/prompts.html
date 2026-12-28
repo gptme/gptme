@@ -835,7 +835,7 @@ helping the assistant understand context across conversation boundaries.</p>
 </dd>
 </dl>
 <p>Example output (interactive=True, model=’claude-sonnet-5-5’):</p>
-<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.41.1+b2fc0f9ce, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
+<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.41.1+c789218ee, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
 You are designed to help users with programming tasks, such as writing code, debugging, and learning new concepts.
 You can run code, execute terminal commands, and access the filesystem on the local machine.
 You will help the user with writing code, either from scratch or in existing projects.
@@ -879,7 +879,7 @@ If you could only check helper functions, simulate state by hand, or skip a step
 When a code block contains other fenced code blocks (Markdown with code examples, or a file you save or write that has them), fence the outer block with more backticks than any fence inside it: ````markdown around content with ``` blocks, and ````` around content with ```` blocks.
 </pre></div>
 </div>
-<p>Tokens: 816</p>
+<p>Tokens: 813</p>
 </dd></dl>
 
 <dl class="py function">
@@ -949,7 +949,7 @@ providers receive structured JSON tool schemas and text-format examples
 as syntax documentation in the system prompt. With <code class="docutils literal notranslate"><span class="pre">examples=False</span></code> those
 formats still get a few sample calls, since nothing else shows the syntax.</p>
 </div></blockquote>
-<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x7f280777e840&gt;, tool_format=’markdown’):</p>
+<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x7fe0a456e840&gt;, tool_format=’markdown’):</p>
 <div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span><span class="gh"># Tools Overview</span>
 
 <span class="gu">## append</span>
@@ -2493,7 +2493,7 @@ Subagents support a "fire-and-forget-then-get-alerted" pattern:
 <span class="k">-</span><span class="w"> </span>Call subagent() to start an async task (returns immediately)
 <span class="k">-</span><span class="w"> </span>Continue with other work
 <span class="k">-</span><span class="w"> </span>Receive completion messages via the LOOP_CONTINUE hook
-<span class="k">-</span><span class="w"> </span>Optionally use subagent_wait() for explicit synchronization
+<span class="k">-</span><span class="w"> </span>Optionally use subagent_wait() for explicit synchronization (a result you read this way is not announced again)
 
 Key features:
 <span class="k">-</span><span class="w"> </span>Agent profiles: Use profile names as agent_id for automatic profile detection
@@ -3173,7 +3173,7 @@ state or Python libraries.
 <span class="ge">*End of Tools List.*</span>
 </pre></div>
 </div>
-<p>Tokens: 22003</p>
+<p>Tokens: 22014</p>
 </dd></dl>
 
 <dl class="py function">
