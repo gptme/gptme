@@ -28,10 +28,12 @@ Narrow sets would mean constant prompting, which is how safety features get
 turned off.
 """
 
+import re
 import shlex
 from dataclasses import dataclass, field
 
 from ..guards._bash_parse import _split_lines as _split_lines
+from ..guards._secret_reach import AG_NUMBER
 from .shell_heredoc import (
     _ANSI_C,
     _COMMENT,
@@ -608,6 +610,12 @@ def _check_segment(segment: list[str]) -> bool:
             if index >= len(segment):
                 return False
             value = segment[index]
+            if (
+                binary == "ag"
+                and re.fullmatch(r"-[^-ABCGgmp]*[ABC]", token)
+                and not AG_NUMBER.fullmatch(value)
+            ):
+                continue  # ag gives the word back: check it like any other
             # Values may legitimately start with a dash (grep patterns and
             # negative find durations), but a *forbidden long option* here
             # could otherwise be swallowed by a value-taking flag (for

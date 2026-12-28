@@ -14,6 +14,7 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..guards._secret_reach import AG_NUMBER
 from ..guards.denylist import (
     _HINT_EXPANDED_PATH as _HINT_EXPANDED_PATH,
 )
@@ -332,10 +333,8 @@ def _split_search_args(name: str, args: list[str]) -> tuple[list[str], set[int]]
                         (char for char in token[1:] if char in spec.short_value), ""
                     )
                     if value_flag in ("A", "B", "C"):
-                        consumes_next = (
-                            index < len(args)
-                            and args[index].isascii()
-                            and args[index].isdigit()
+                        consumes_next = index < len(args) and bool(
+                            AG_NUMBER.fullmatch(args[index])
                         )
             if is_regexp and consumes_next and index < len(args):
                 patterns.add(index)

@@ -187,6 +187,9 @@ _AG_FLAGS = {
     "--smart-case": "S",
 }
 _AG_CONTEXT = {"-A", "-B", "-C", "--after", "--before", "--context"}
+# The next word that `ag -A`, `-B` and `-C` take as their value. Any other word they
+# give back: it is an option of its own, or the pattern.
+AG_NUMBER = re.compile(r"\s*[+-]?\d+", re.ASCII)
 _AG_VALUE = {
     "-g",
     "-G",
@@ -255,7 +258,7 @@ def _parse_ag(
                 value is None
                 and not name.startswith("--")
                 and pending
-                and re.fullmatch(r"\s*[+-]?\d+", pending[-1][0])
+                and AG_NUMBER.fullmatch(pending[-1][0])
             ):
                 value = pending.pop()[0]
             if value is None or value.strip(" +-0"):

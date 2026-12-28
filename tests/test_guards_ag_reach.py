@@ -136,6 +136,18 @@ def test_ag_debug_output_asks(project: Path) -> None:
     assert not is_allowlisted("ag -Dp pr* load")
 
 
+@pytest.mark.parametrize("context", ["-A", "-B", "-C", "-iC"])
+def test_ag_option_after_a_context_option_is_checked(
+    project: Path, context: str
+) -> None:
+    """ag takes only a number as the value, and reads any other word as usual."""
+    assert not is_allowlisted(f"ag {context} -D -p pr* load")
+    assert not is_allowlisted(f"ag {context} -z TODO")
+    assert is_allowlisted(f"ag {context} 2 TODO")
+    assert is_allowlisted(f"ag {context} TODO")
+    assert is_allowlisted(f"ag {context} -i TODO")
+
+
 def test_ag_file_name_search_of_home_asks(project: Path) -> None:
     """After ``-g NAME`` the first operand is a path already, not the pattern."""
     assert not is_allowlisted(f"ag -g . {Path.home()}")
