@@ -118,9 +118,10 @@ def test_a_cancelled_subagent_sends_no_search(post, monkeypatch):
     post.assert_not_called()
 
 
+@pytest.mark.parametrize("engine", [None, "chatgpt"], ids=["any", "only-chatgpt"])
 @pytest.mark.parametrize("fails", [False, True], ids=["answering", "silent"])
 def test_a_subagent_cancelled_while_searching_asks_no_other_engine(
-    post, monkeypatch, fails
+    post, monkeypatch, fails, engine
 ):
     asked = []
     monkeypatch.setattr(browser, "search_lynx", lambda q, engine: asked.append(engine))
@@ -137,13 +138,14 @@ def test_a_subagent_cancelled_while_searching_asks_no_other_engine(
     request_cancel.bind_thread_request_cancel()
     try:
         with pytest.raises(request_cancel.RequestAborted):
-            browser.search("query")
+            browser.search("query", engine)
     finally:
         request_cancel.release_thread_request_cancel()
     assert asked == []
 
 
-def test_a_subagent_out_of_time_asks_no_other_engine(post, monkeypatch):
+@pytest.mark.parametrize("engine", [None, "chatgpt"], ids=["any", "only-chatgpt"])
+def test_a_subagent_out_of_time_asks_no_other_engine(post, monkeypatch, engine):
     asked = []
     monkeypatch.setattr(browser, "search_lynx", lambda q, engine: asked.append(engine))
     set_default_model("openai-subscription/gpt-6-astra")
@@ -154,7 +156,7 @@ def test_a_subagent_out_of_time_asks_no_other_engine(post, monkeypatch):
 
     post.side_effect = time_runs_out
     with pytest.raises(TimeoutError, match="deadline"):
-        browser.search("query")
+        browser.search("query", engine)
     assert asked == []
 
 

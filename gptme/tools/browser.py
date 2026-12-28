@@ -1172,13 +1172,16 @@ def search(query: str, engine: EngineType | None = None) -> str:
     from ..llm.request_cancel import RequestAborted, request_aborted
     from ..llm.subagent_deadline import remaining_subagent_timeout
 
-    errors: list[str] = []
-    for candidate in engines_to_try:
+    def check_subagent() -> None:
         # An engine reports any failure as a result, also when the subagent we
         # run in was cancelled or ran out of time. Then no other one is asked.
         if request_aborted():
             raise RequestAborted("Subagent cancelled during search")
         remaining_subagent_timeout()
+
+    errors: list[str] = []
+    for candidate in engines_to_try:
+        check_subagent()
         logger.info(f"Searching for '{query}' on {candidate}")
         try:
             result = _search_with_engine(query, candidate)
@@ -1194,6 +1197,7 @@ def search(query: str, engine: EngineType | None = None) -> str:
             f"{candidate}: {result.removeprefix(SEARCH_ENGINE_ERROR_PREFIX).strip()}"
         )
 
+    check_subagent()
     target = (
         "All available search backends"
         if engine is None
