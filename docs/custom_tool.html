@@ -629,6 +629,8 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#creating-a-custom-tool">Creating a Custom Tool</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#examples">Examples</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#basic-custom-tool-example">Basic Custom Tool Example</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#what-execute-returns">What <code class="docutils literal notranslate"><span class="pre">execute</span></code> returns</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ask-before-it-acts">Ask before it acts</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#command-registration">Command Registration</a><ul class="pst-show_toc_level nav section-nav flex-column">
@@ -716,7 +718,7 @@
 <li><p><strong>desc</strong>: A description of what the tool does.</p></li>
 <li><p><strong>instructions</strong>: Instructions on how to use the tool.</p></li>
 <li><p><strong>examples</strong>: Example usage of the tool.</p></li>
-<li><p><strong>execute</strong>: A function that defines the tool’s behavior when executed.</p></li>
+<li><p><strong>execute</strong>: A function that defines the tool’s behavior when executed. See <a class="reference internal" href="#custom-tool-result"><span class="std std-ref">what it returns</span></a>.</p></li>
 <li><p><strong>block_types</strong>: The block types to detects.</p></li>
 <li><p><strong>parameters</strong>: A list of parameters that the tool accepts.</p></li>
 </ul>
@@ -768,6 +770,28 @@
 <span class="p">)</span>
 </pre></div>
 </div>
+</section>
+<section id="what-execute-returns">
+<span id="custom-tool-result"></span><h3>What <code class="docutils literal notranslate"><span class="pre">execute</span></code> returns<a class="headerlink" href="#what-execute-returns" title="Link to this heading">#</a></h3>
+<p>Return or <code class="docutils literal notranslate"><span class="pre">yield</span></code> what the assistant should read: plain text, or a <code class="docutils literal notranslate"><span class="pre">Message</span></code> when you need more, such as attached files. Turn numbers, lists and other values into text first.</p>
+<p><code class="docutils literal notranslate"><span class="pre">print()</span></code> only shows up in your terminal. The assistant doesn’t see it, and is told that the tool returned nothing.</p>
+<p>If something goes wrong, raise an exception that says what: <code class="docutils literal notranslate"><span class="pre">raise</span> <span class="pre">ValueError(&quot;No</span> <span class="pre">price</span> <span class="pre">for</span> <span class="pre">'lemon'.</span> <span class="pre">Known:</span> <span class="pre">carrot,</span> <span class="pre">chocolate&quot;)</span></code>. The assistant gets that text and can try again.</p>
+</section>
+<section id="ask-before-it-acts">
+<h3>Ask before it acts<a class="headerlink" href="#ask-before-it-acts" title="Link to this heading">#</a></h3>
+<p>gptme runs a custom tool without asking, also when it asks before shell commands. If yours sends, buys or deletes something, let it ask first:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">gptme.hooks</span><span class="w"> </span><span class="kn">import</span> <span class="n">ConfirmAction</span><span class="p">,</span> <span class="n">get_confirmation</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">execute</span><span class="p">(</span><span class="n">code</span><span class="p">,</span> <span class="n">args</span><span class="p">,</span> <span class="n">kwargs</span><span class="p">):</span>
+    <span class="n">cake</span> <span class="o">=</span> <span class="p">(</span><span class="n">kwargs</span> <span class="ow">or</span> <span class="p">{})</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"cake"</span><span class="p">)</span> <span class="ow">or</span> <span class="p">(</span><span class="n">code</span> <span class="ow">or</span> <span class="s2">""</span><span class="p">)</span><span class="o">.</span><span class="n">strip</span><span class="p">()</span>
+    <span class="n">answer</span> <span class="o">=</span> <span class="n">get_confirmation</span><span class="p">(</span><span class="n">preview</span><span class="o">=</span><span class="sa">f</span><span class="s2">"Order one </span><span class="si">{</span><span class="n">cake</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">answer</span><span class="o">.</span><span class="n">action</span> <span class="o">!=</span> <span class="n">ConfirmAction</span><span class="o">.</span><span class="n">CONFIRM</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">answer</span><span class="o">.</span><span class="n">message</span> <span class="ow">or</span> <span class="s2">"The user said no."</span>
+    <span class="n">place_order</span><span class="p">(</span><span class="n">cake</span><span class="p">)</span>  <span class="c1"># your own function</span>
+    <span class="k">return</span> <span class="sa">f</span><span class="s2">"Ordered: </span><span class="si">{</span><span class="n">cake</span><span class="si">}</span><span class="s2">"</span>
+</pre></div>
+</div>
+<p>With <code class="docutils literal notranslate"><span class="pre">--no-confirm</span></code>, and in runs without a terminal, the answer is always yes.</p>
 </section>
 </section>
 <section id="command-registration">
@@ -974,6 +998,8 @@ This makes it easier to:</p>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#creating-a-custom-tool">Creating a Custom Tool</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#examples">Examples</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#basic-custom-tool-example">Basic Custom Tool Example</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#what-execute-returns">What <code class="docutils literal notranslate"><span class="pre">execute</span></code> returns</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ask-before-it-acts">Ask before it acts</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#command-registration">Command Registration</a><ul class="pst-show_toc_level nav section-nav flex-column">

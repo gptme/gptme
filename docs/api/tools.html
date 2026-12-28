@@ -729,7 +729,8 @@ consume the same description instead of introspecting raw Python objects.</p>
 <li><p><strong>examples</strong> – Example usage of the tool.</p></li>
 <li><p><strong>functions</strong> – Functions registered in the IPython REPL.</p></li>
 <li><p><strong>init</strong> – An optional function that is called when the tool is first loaded.</p></li>
-<li><p><strong>execute</strong> – An optional function that is called when the tool executes a block.</p></li>
+<li><p><strong>execute</strong> – An optional function that is called when the tool executes a block.
+It returns or yields its result, as text or as a Message.</p></li>
 <li><p><strong>block_types</strong> – A list of block types that the tool will execute.</p></li>
 <li><p><strong>available</strong> – Whether the tool is available for use.</p></li>
 <li><p><strong>available_hint</strong> – Optional guidance shown when the tool is explicitly
