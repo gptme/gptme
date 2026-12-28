@@ -720,7 +720,8 @@ class MCPRegistry:
         # First try to get by exact name from official registry
         requests = _get_requests()
 
-        results = self.search_official_registry(name, limit=50)
+        # Without `latest` the registry lists every version, the oldest first.
+        results = self.search_official_registry(name, limit=100, latest=True)
 
         # Look for exact name match
         for server in results:
@@ -812,7 +813,7 @@ def format_server_details(server: MCPServerInfo) -> str:
     if server.partial_match:
         # The registry matches any part of a name: "nope" finds "actionopen".
         output[:0] = [
-            "No server has exactly the name you gave. This is the first one whose "
+            "Found no server with exactly that name. This is the first one whose "
             "name contains it; search for the name to see the others.",
             "",
         ]

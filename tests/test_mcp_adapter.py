@@ -621,7 +621,30 @@ def test_info_says_when_the_server_is_not_the_one_asked_for(asked, exact) -> Non
 
     for text in (shown, told_model):
         assert "# com.example/actionopen" in text
-        assert ("No server has exactly the name you gave" in text) is not exact
+        assert ("Found no server with exactly that name" in text) is not exact
+
+
+def test_server_details_are_those_of_the_latest_version() -> None:
+    """The registry lists every version, the oldest first, unless asked not to."""
+
+    def registry(url, params, timeout):
+        versions = (
+            ["0.1.5"] if params.get("version") == "latest" else ["0.1.2", "0.1.5"]
+        )
+        response = MagicMock()
+        response.json.return_value = {
+            "servers": [
+                {"server": {"name": "com.example/files", "version": version}}
+                for version in versions
+            ]
+        }
+        return response
+
+    with patch("gptme.mcp.registry.requests.get", side_effect=registry):
+        info = MCPRegistry().get_server_details("com.example/files")
+
+    assert info is not None
+    assert (info.version, info.partial_match) == ("0.1.5", False)
 
 
 def test_load_mcp_server_registers_toolspecs(mock_config, mock_mcp_client):
