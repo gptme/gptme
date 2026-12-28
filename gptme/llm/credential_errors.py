@@ -199,6 +199,10 @@ def _describe_serialized_body(error: BaseException) -> str | None:
     return f"Error code: {status} - {reason}" if reason else None
 
 
+# The local OpenAI-compatible client uses this when no key is set (llm_openai.py).
+_PUBLIC_PLACEHOLDERS = frozenset({"ollama"})
+
+
 def _without_sent_key(text: str, provider: str) -> str:
     """*text* with the key of ``provider``'s client taken out.
 
@@ -212,8 +216,9 @@ def _without_sent_key(text: str, provider: str) -> str:
         llm_anthropic._anthropic_gptme if provider == "gptme" else None,
     ):
         key = getattr(client, "api_key", None)
-        # A short one is a stand-in such as "ollama", and may be a word of the text
-        if not isinstance(key, str) or len(key) < 8:
+        # Public stand-ins are words of the text. 1-3 character keys would
+        # rewrite the message if replaced as a substring.
+        if not isinstance(key, str) or key in _PUBLIC_PLACEHOLDERS or len(key) < 4:
             continue
         text = text.replace(key, "[REDACTED]")
         # ``_reason_in_body`` cuts a long text, which can leave the start of the key

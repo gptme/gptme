@@ -368,6 +368,18 @@ def test_a_stand_in_key_does_not_change_the_text(
     assert "(401: Bad key Bearer ollama)" in text
 
 
+def test_a_short_secret_repeated_by_the_server_is_not_printed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A local/compatible server can accept a secret shorter than eight characters.
+    key = "hunter2"
+    client = SimpleNamespace(api_key=key)
+    monkeypatch.setattr(llm_openai, "clients", {"local": client})
+    text, _ = _message(monkeypatch, "local/some-model", _401_that_repeats(key))
+    assert key not in text
+    assert "(401: Bad key Bearer [REDACTED])" in text
+
+
 def test_no_credit_reads_as_a_sentence() -> None:
     reason = "Your credit balance is too low to access the Anthropic API."
     body = {
