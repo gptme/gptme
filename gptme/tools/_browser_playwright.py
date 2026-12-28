@@ -32,7 +32,7 @@ from ._browser_thread import (
     set_storage_state_override,
 )
 from ._computer_gate import sensitive_action_gate
-from ._url_safety import _validate_entry_url, _validate_page_url
+from ._url_safety import PdfResponse, _validate_entry_url, _validate_page_url
 
 _browser: BrowserThread | None = None
 # Console logs from each conversation's most recent page load, keyed by
@@ -272,7 +272,11 @@ def _execute_with_retry(
 
 
 def _load_page(browser: Browser, url: str) -> tuple[str, bool]:
-    """Load a page and return its content plus whether it is Markdown."""
+    """Load a page and return its content plus whether it is Markdown.
+
+    Raises ``PdfResponse`` when the server answered with a PDF: the browser
+    shows no text for one, so the caller has to read it as a PDF.
+    """
     global _last_logs
 
     managed = _create_page(
@@ -352,6 +356,9 @@ def _load_page(browser: Browser, url: str) -> tuple[str, bool]:
         _last_logs[owner] = {"logs": logs, "errors": page_errors, "url": url}
         while len(_last_logs) > _MAX_LOG_ENTRIES:
             _last_logs.pop(next(iter(_last_logs)))
+
+        if content_type.partition(";")[0].strip().lower() == "application/pdf":
+            raise PdfResponse(url)
 
         # Server returned markdown directly — preserve source whitespace and skip HTML extraction
         if is_markdown:
@@ -480,8 +487,17 @@ def read_url(url: str) -> str:
     _validate_entry_url(url)
     body_content, is_markdown = _execute_with_retry(_load_page, url)
     if is_markdown:
-        return _inline_data_image.sub("", body_content)
-    return html_to_markdown(body_content)
+        text = _inline_data_image.sub("", body_content)
+    else:
+        text = html_to_markdown(body_content)
+    if not text.strip():
+        # A failed load or a download leaves an empty page; an empty answer
+        # would look like a page with nothing on it.
+        entry = _last_logs.get(_conversation_key())
+        errors = entry["errors"] if entry and entry["url"] == url else []
+        if errors:
+            return f"Error: no text could be read from {url}\n" + "\n".join(errors)
+    return text
 
 
 def read_logs() -> str:

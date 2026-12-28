@@ -118,7 +118,7 @@ from ..util.gh import (
 from ..util.install import get_extras_install_command
 from ..util.terminal import strip_terminal_controls
 from ..util.workspace import current_workspace
-from ._url_safety import _validate_url_scheme
+from ._url_safety import PdfResponse, _validate_url_scheme
 from .base import (
     ToolFunction,
     ToolSpec,
@@ -142,7 +142,9 @@ else:
 _MAX_REDIRECT_HOPS = 10
 
 
-def _request_allowlisted(method: str, url: str, timeout: int) -> "requests.Response":
+def _request_allowlisted(
+    method: str, url: str, timeout: int, stream: bool = False
+) -> "requests.Response":
     """Issue an HTTP request following redirects manually, so every hop is
     allowlist-checked *before* the request is made.
 
@@ -157,9 +159,11 @@ def _request_allowlisted(method: str, url: str, timeout: int) -> "requests.Respo
     """
     method = method.upper()
     session = requests.Session()
+    # Only name the option when set: the default is what requests does anyway.
+    options: dict[str, Any] = {"stream": True} if stream else {}
     try:
         response: requests.Response = session.request(
-            method, url, timeout=timeout, allow_redirects=False
+            method, url, timeout=timeout, allow_redirects=False, **options
         )
         for hop in range(_MAX_REDIRECT_HOPS + 1):
             if response.status_code not in (301, 302, 303, 307, 308) or not (
@@ -172,7 +176,7 @@ def _request_allowlisted(method: str, url: str, timeout: int) -> "requests.Respo
             next_url = urljoin(response.url, response.headers["Location"])
             _validate_url_scheme(next_url)
             response = session.request(
-                method, next_url, timeout=timeout, allow_redirects=False
+                method, next_url, timeout=timeout, allow_redirects=False, **options
             )
         raise RuntimeError(f"Too many redirects fetching {url}")
     finally:
@@ -871,7 +875,16 @@ def _is_pdf_url(url: str) -> bool:
         # Manual redirect following: every hop is allowlist-checked
         # before the request is made.
         response = _request_allowlisted("HEAD", url, timeout=10)
-        content_type = response.headers.get("Content-Type", "").lower()
+        if not response.ok:
+            # Many servers refuse HEAD (403, 405, 429, 503) but serve GET.
+            # Read only the headers of the GET answer, not the body.
+            response = _request_allowlisted("GET", url, timeout=10, stream=True)
+            try:
+                content_type = response.headers.get("Content-Type", "").lower()
+            finally:
+                response.close()
+        else:
+            content_type = response.headers.get("Content-Type", "").lower()
         return "application/pdf" in content_type
     except requests.RequestException:
         # If we can't check headers, rely on URL extension
@@ -1004,7 +1017,11 @@ def read_url(url: str, max_pages: int | None = None) -> str:
         # Note: will be served as raw content without browser rendering
 
     # Otherwise use normal browser reading (max_pages ignored)
-    return _read_url_with_browser(url)
+    try:
+        return _read_url_with_browser(url)
+    except PdfResponse:
+        # The HEAD check missed it, but the page load saw a PDF.
+        return _read_pdf_url(url, max_pages)
 
 
 def _is_github_repo_url(url: str) -> bool:

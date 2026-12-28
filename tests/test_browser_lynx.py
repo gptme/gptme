@@ -283,12 +283,13 @@ def test_search_rejects_query_that_exceeds_limit_after_encoding(monkeypatch, eng
 
 @pytest.mark.slow
 @pytest.mark.skipif(not lynx_available, reason="lynx not installed")
-def test_read_url():
+def test_read_url(local_text_page, local_links_page):
     """Test reading URLs with lynx backend."""
-    content = read_url("https://gptme.org/")
-    assert "gptme" in content
-    content = read_url("https://github.com/gptme/gptme/issues/205")
-    assert "lynx-backed browser tool" in content
+    content = read_url(local_text_page)
+    assert "Example Domain" in content
+    content = read_url(local_links_page)
+    assert "Erik Bjäreholt" in content
+    assert "https://activitywatch.net/" in content
 
 
 @pytest.mark.slow

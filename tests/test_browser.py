@@ -21,8 +21,8 @@ from gptme.tools.browser import (  # fmt: skip
 
 
 @pytest.mark.slow
-def test_read_url_with_links():
-    s = read_url("https://superuserlabs.org")
+def test_read_url_with_links(local_links_page):
+    s = read_url(local_links_page)
 
     # check that "Erik Bjäreholt" is present
     assert "Erik Bjäreholt" in s
@@ -52,16 +52,15 @@ def test_snapshot_url(local_text_page):
 
 
 @pytest.mark.slow
-def test_read_url_arxiv_pdf():
-    """Test reading PDF content from arxiv."""
-    url = "https://arxiv.org/pdf/2410.12361v2"
-    content = read_url(url)
+def test_read_url_pdf(local_pdf_url):
+    """Test reading PDF content served locally."""
+    content = read_url(local_pdf_url)
 
     # Verify we got text content (not an error message)
     assert not content.startswith("Error:"), f"PDF reading failed: {content}"
 
     # Verify we got substantial content
-    assert len(content) > 1000, f"PDF content too short: {len(content)} chars"
+    assert len(content) > 500, f"PDF content too short: {len(content)} chars"
 
     # Verify page markers are present
     assert "--- Page" in content, "Missing page markers in PDF content"
@@ -246,26 +245,22 @@ def test_search_perplexity(monkeypatch):
 
 
 @pytest.mark.slow
-def test_pdf_max_pages_default():
+def test_pdf_max_pages_default(local_pdf_url):
     """Test that PDF reading respects default max_pages limit."""
-    # This PDF has 42 pages, so with default max_pages=10, we should see truncation note
-    url = "https://arxiv.org/pdf/2410.12361v2"
-    content = read_url(url)
+    # This PDF has 12 pages, so with default max_pages=10, we should see truncation note
+    content = read_url(local_pdf_url)
 
-    # Should have truncation note for large PDFs
-    # Note: This test assumes the PDF has > 10 pages
-    if "pages. Showing first" in content:
-        # Verify the hint about reading more pages
-        assert "max_pages=" in content, "Missing hint about max_pages parameter"
+    assert "--- Page 10 ---" in content
+    assert "--- Page 11 ---" not in content
+    assert "pages. Showing first" in content, "Missing truncation note"
+    assert "max_pages=" in content, "Missing hint about max_pages parameter"
 
 
 @pytest.mark.slow
-def test_pdf_max_pages_custom():
+def test_pdf_max_pages_custom(local_pdf_url):
     """Test PDF reading with custom max_pages parameter."""
-    url = "https://arxiv.org/pdf/2410.12361v2"
-
     # Read only first 2 pages
-    content = read_url(url, max_pages=2)
+    content = read_url(local_pdf_url, max_pages=2)
 
     # Should have Page 1 (required)
     assert "--- Page 1 ---" in content, "Page 1 should be present"
@@ -284,16 +279,44 @@ def test_pdf_max_pages_custom():
 
 
 @pytest.mark.slow
-def test_pdf_vision_hint():
+def test_pdf_vision_hint(local_pdf_url):
     """Test that PDF output includes vision-based reading hint."""
-    url = "https://arxiv.org/pdf/2410.12361v2"
-    content = read_url(url)
+    content = read_url(local_pdf_url)
 
     # Should include vision fallback hint
     assert "vision" in content.lower(), "Missing vision-based reading hint"
     assert "garbled" in content.lower() or "incomplete" in content.lower(), (
         "Missing context for when to use vision"
     )
+
+
+@pytest.mark.slow
+def test_read_url_pdf_when_head_is_refused(local_pdf_head_refused_url):
+    """A server that refuses HEAD but serves a PDF to GET must still be read as a PDF."""
+    content = read_url(local_pdf_head_refused_url)
+
+    assert "--- Page 1 ---" in content
+    assert "Abstract introduction" in content
+
+
+@pytest.mark.slow
+def test_read_url_pdf_found_by_page_load(local_pdf_head_refused_url, monkeypatch):
+    """When the HEAD check says "not a PDF", the page load still finds the PDF."""
+    monkeypatch.setattr("gptme.tools.browser._is_pdf_url", lambda url: False)
+
+    content = read_url(local_pdf_head_refused_url, max_pages=2)
+
+    assert "--- Page 1 ---" in content
+    assert "--- Page 3 ---" not in content
+
+
+@pytest.mark.slow
+def test_read_url_download_is_not_empty(local_download_head_refused_url):
+    """A URL that starts a download gives a message, not an empty string."""
+    content = read_url(local_download_head_refused_url)
+
+    assert content.startswith("Error:")
+    assert "Download is starting" in content
 
 
 @pytest.mark.slow
@@ -309,10 +332,10 @@ def test_open_page(local_text_page):
 
 
 @pytest.mark.slow
-def test_click_element():
+def test_click_element(local_text_page):
     """Test clicking an element on an open page."""
-    # Open example.com which has a link
-    open_page("https://example.com")
+    # The local page has a link
+    open_page(local_text_page)
 
     # Click the link using CSS selector (more reliable than text matching)
     snapshot = click_element("a")
@@ -320,9 +343,9 @@ def test_click_element():
 
 
 @pytest.mark.slow
-def test_scroll_page():
+def test_scroll_page(local_text_page):
     """Test scrolling the current page."""
-    open_page("https://example.com")
+    open_page(local_text_page)
 
     # Scroll down — should return valid snapshot
     snapshot = scroll_page("down", 300)

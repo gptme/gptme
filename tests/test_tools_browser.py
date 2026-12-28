@@ -372,6 +372,16 @@ class TestIsPdfUrl:
             mock_req.RequestException = Exception
             assert _is_pdf_url("https://example.com/page") is False
 
+    def test_head_refused_falls_back_to_get(self, local_pdf_head_refused_url):
+        """A server that refuses HEAD but serves a PDF to GET is still a PDF.
+
+        Backend-independent: the check runs before any browser or lynx is used.
+        """
+        assert _is_pdf_url(local_pdf_head_refused_url) is True
+
+    def test_head_refused_non_pdf(self, local_download_head_refused_url):
+        assert _is_pdf_url(local_download_head_refused_url) is False
+
     def test_pdf_extension_with_query_params(self):
         # .pdf?v=2 doesn't end with .pdf, so it falls through to HEAD check — mock it
         with patch("gptme.tools.browser.requests") as mock_req:

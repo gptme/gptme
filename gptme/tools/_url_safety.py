@@ -12,6 +12,15 @@ from urllib.parse import urlparse
 
 _MAX_INPUT_LENGTH = 2048
 
+
+class PdfResponse(Exception):
+    """The server answered a page load with a PDF.
+
+    Raised by a browser backend that found out only after loading that the URL
+    is a PDF (the HEAD check was refused), so the caller can read it as one.
+    """
+
+
 # Session-level host allowlist. None means unrestricted (default).
 _allow_hosts_var: ContextVar[list[str] | None] = ContextVar("allow_hosts", default=None)
 

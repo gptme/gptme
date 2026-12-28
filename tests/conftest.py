@@ -1304,6 +1304,8 @@ _LOCAL_TEXT_HTML = """\
 <body>
 <h1>Example Domain</h1>
 <p>This domain is for use in documentation examples.</p>
+<p><a href="#more">More information...</a></p>
+<p id="more">Anchor target.</p>
 </body>
 </html>
 """
@@ -1340,6 +1342,131 @@ def _serve_local_html(html: str):
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+_LOCAL_LINKS_HTML = """\
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Test Links</title></head>
+<body>
+<h1>Erik Bjäreholt</h1>
+<p>Projects: <a href="https://activitywatch.net/">ActivityWatch</a></p>
+</body>
+</html>
+"""
+
+
+def make_text_pdf(pages: int) -> bytes:
+    """Build a minimal PDF whose page ``n`` reads ``Page n of N. Abstract
+    introduction method result.`` (text that pypdf can extract)."""
+    objects: list[bytes] = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids ["
+        + b" ".join(f"{3 + 2 * i} 0 R".encode() for i in range(pages))
+        + f"] /Count {pages} >>".encode(),
+    ]
+    font_id = 3 + 2 * pages
+    for i in range(pages):
+        objects.append(
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 100] "
+            + f"/Contents {4 + 2 * i} 0 R /Resources << /Font << /F1 {font_id} 0 R >> >> >>".encode()
+        )
+        text = f"Page {i + 1} of {pages}. Abstract introduction method result."
+        stream = f"BT /F1 10 Tf 10 50 Td ({text}) Tj ET".encode()
+        objects.append(
+            f"<< /Length {len(stream)} >>\nstream\n".encode() + stream + b"\nendstream"
+        )
+    objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for n, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += f"{n} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
+    for offset in offsets:
+        out += f"{offset:010d} 00000 n \n".encode()
+    out += (
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+    ).encode()
+    return bytes(out)
+
+
+@contextmanager
+def _serve_local_resource(
+    body: bytes,
+    content_type: str,
+    head_status: int = 200,
+    extra_headers: dict[str, str] | None = None,
+):
+    """Serve one fixed resource; HEAD answers ``head_status`` (with no body)."""
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_HEAD(self):
+            self.send_response(head_status)
+            if head_status == 200:
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+            else:
+                self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            for name, value in (extra_headers or {}).items():
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}/file"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+@pytest.fixture()
+def local_pdf_url():
+    """URL of a local 12-page PDF; stands in for a paper on arxiv.org."""
+    with _serve_local_resource(make_text_pdf(12), "application/pdf") as url:
+        yield url
+
+
+@pytest.fixture()
+def local_pdf_head_refused_url():
+    """Like ``local_pdf_url``, but the server answers HEAD with 403."""
+    with _serve_local_resource(
+        make_text_pdf(12), "application/pdf", head_status=403
+    ) as url:
+        yield url
+
+
+@pytest.fixture()
+def local_download_head_refused_url():
+    """A URL that downloads a ZIP file; HEAD is answered with 503."""
+    with _serve_local_resource(
+        b"PK\x05\x06" + b"\x00" * 18,
+        "application/zip",
+        head_status=503,
+        extra_headers={"Content-Disposition": 'attachment; filename="a.zip"'},
+    ) as url:
+        yield url
+
+
+@pytest.fixture()
+def local_links_page():
+    """Serve a local page with a heading and an outbound link."""
+    with _serve_local_html(_LOCAL_LINKS_HTML) as url:
+        yield url
 
 
 @pytest.fixture()
