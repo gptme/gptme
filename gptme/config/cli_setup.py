@@ -647,9 +647,17 @@ def setup_config_from_cli(
         # updates it). Leaving it without a hint would persist this run's
         # env-limited expansion over the conversation's saved selector, so
         # keep that selector as the hint while ``tools`` stays this run's.
-        config.chat._relative_tool_spec = relative_tool_selector(
-            existing_chat_config.tools
-        )
+        saved_selector = relative_tool_selector(existing_chat_config.tools)
+        config.chat._relative_tool_spec = saved_selector
+        if saved_selector is None:
+            # Plain defaults or a concrete list have no relative spec to write
+            # back, so remember the saved value itself. Otherwise the first save
+            # from this env-limited run would freeze its expansion.
+            config.chat._saved_tools_to_persist = (
+                existing_chat_config.tools,
+                existing_chat_config.implicit_watch,
+            )
+            config.chat._saved_tools_baseline = tuple(config.chat.tools or ())
     elif persist_relative_spec is not None:
         persist_chat = replace(
             persist_chat,

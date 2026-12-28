@@ -313,6 +313,16 @@ class ChatConfig:
     # What that spec expanded to. Once ``tools`` differs, a caller replaced it
     # and save() writes the replacement instead of the spec.
     _relative_tools: tuple[str, ...] = field(default=(), repr=False, compare=False)
+    # A resumed conversation whose tools this run's environment limited keeps
+    # its own saved value here, so a later save() writes that back instead of
+    # this run's expansion. The baseline records the live tools it was captured
+    # from, so a deliberate ``/tools load`` still wins.
+    _saved_tools_to_persist: tuple[list[str] | None, bool] | None = field(
+        default=None, repr=False, compare=False
+    )
+    _saved_tools_baseline: tuple[str, ...] = field(
+        default=(), repr=False, compare=False
+    )
 
     # The ``tools`` list as read from disk. An entry from it that cannot run on
     # this machine is skipped at tool init; a newly requested one is an error.
@@ -919,6 +929,23 @@ class ChatConfig:
             chat = config_dict.setdefault("chat", {})
             chat["tools"] = [self._relative_tool_spec]
             chat.pop("implicit_watch", None)
+        elif (
+            self._saved_tools_to_persist is not None
+            and tuple(self.tools or ()) == self._saved_tools_baseline
+        ):
+            # No relative selector to write back (plain defaults or a concrete
+            # list): keep the conversation's own value rather than this run's
+            # environment-limited expansion.
+            saved_tools, saved_implicit_watch = self._saved_tools_to_persist
+            chat = config_dict.setdefault("chat", {})
+            if saved_tools is None:
+                chat.pop("tools", None)
+            else:
+                chat["tools"] = list(saved_tools)
+            if saved_implicit_watch:
+                chat["implicit_watch"] = True
+            else:
+                chat.pop("implicit_watch", None)
         mcp_dict = config_dict.get("mcp")
         if isinstance(mcp_dict, dict) and mcp_dict_has_secret_values(mcp_dict):
             try:

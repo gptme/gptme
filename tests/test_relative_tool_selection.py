@@ -1298,3 +1298,57 @@ def test_tools_load_keeps_a_watch_that_an_earlier_tool_requires(tmp_path):
     saved = ChatConfig.from_logdir(logdir)
     assert saved.tools == ["observer", "watch", "read"]
     assert not saved.implicit_watch
+
+
+def _resume_under_env(tmp_path, tool_allowlist):
+    """Resume the conversation in ``tmp_path/logs`` as the CLI does for an env limit."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(exist_ok=True)
+    return setup_config_from_cli(
+        workspace=workspace,
+        logdir=tmp_path / "logs",
+        model=None,
+        tool_allowlist=tool_allowlist,
+        tool_format=None,
+        stream=True,
+        interactive=True,
+        agent_path=None,
+        tools_for_this_run=True,
+    )
+
+
+def test_env_limited_resume_does_not_freeze_defaults_on_a_later_save(
+    tmp_path, monkeypatch
+):
+    """A conversation saved with plain defaults keeps following the defaults.
+
+    Resuming it under an environment allowlist expands this run's tools in
+    memory. A later save from that live config (auto-naming, a settings save)
+    must write the saved defaults back, not this run's expansion.
+    """
+    _setup(tmp_path, None, True)
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools is None
+
+    clear_tools()
+    monkeypatch.setenv("TOOL_ALLOWLIST", "+read")
+    resumed = _resume_under_env(tmp_path, "+read")
+    assert resumed.chat
+    assert "read" in (resumed.chat.tools or [])
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools is None
+
+    resumed.chat.save()
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools is None
+
+
+def test_env_limited_resume_keeps_a_saved_concrete_list(tmp_path, monkeypatch):
+    """The same for a conversation saved with an explicit list of names."""
+    ChatConfig(_logdir=tmp_path / "logs", tools=["shell", "save"]).save()
+
+    clear_tools()
+    monkeypatch.setenv("TOOL_ALLOWLIST", "+read")
+    resumed = _resume_under_env(tmp_path, "+read")
+    assert resumed.chat
+    assert "read" in (resumed.chat.tools or [])
+
+    resumed.chat.save()
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == ["shell", "save"]
