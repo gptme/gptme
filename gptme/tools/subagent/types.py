@@ -478,24 +478,15 @@ class SubagentBudget:
 
 def clarification_result_from_content(content: str) -> ReturnType | None:
     """Return a clarification result if content calls ``clarify`` in any format."""
-    from ..yield_checkpoint import find_signal_payloads
+    from ..yield_checkpoint import find_signal_payloads, without_signal_calls
 
     questions = find_signal_payloads(content, "clarify", "question")
     if not questions:
         return None
     # ``complete`` ends the child's session before ``clarify`` does (see the hook
-    # priorities), so it wins, unless it is only quoted in the question. A native
-    # call holds the question as JSON.
-    rest = content
-    for question in map(str, questions):
-        if not find_signal_payloads(question, "complete", "result"):
-            continue
-        for text in (
-            question,
-            json.dumps(question)[1:-1],
-            json.dumps(question, ensure_ascii=False)[1:-1],
-        ):
-            rest = rest.replace(text, "")
+    # priorities), so it wins, unless it is only quoted in the question. Mask
+    # the question calls by source span, never by globally replacing their text.
+    rest = without_signal_calls(content, "clarify")
     if find_signal_payloads(rest, "complete", "result"):
         return None
     return ReturnType(
@@ -1127,22 +1118,28 @@ class Subagent:
                 duration_s=duration_s,
             )
 
+        # Ignore quoted calls in questions when reading the finished report too.
+        from ..yield_checkpoint import (
+            find_signal_payloads,
+            iter_xml_signal_calls,
+            without_signal_calls,
+        )
+
+        completion_content = without_signal_calls(terminal_msg.content, "clarify")
         # Check for a complete tool call in the terminal assistant message.
         # Try parsing as ToolUse first
         tool_uses = list(
             ToolUse.iter_from_content(
-                terminal_msg.content, tool_format_override="markdown"
+                completion_content, tool_format_override="markdown"
             )
         )
         # A child's native tool format need not match the parent's current format.
         native_tools = list(
-            ToolUse.iter_from_content(terminal_msg.content, tool_format_override="tool")
+            ToolUse.iter_from_content(completion_content, tool_format_override="tool")
         )
         # Skip XML groups quoted in fences, but preserve fences inside real
         # completion answers. Yield recognition shares the same boundary rule.
-        from ..yield_checkpoint import find_signal_payloads, iter_xml_signal_calls
-
-        xml_tools = list(iter_xml_signal_calls(terminal_msg.content))
+        xml_tools = list(iter_xml_signal_calls(completion_content))
         complete_tool = next(
             (
                 tu
@@ -1235,7 +1232,7 @@ class Subagent:
 
         # Fallback: the parent may not have ``complete`` loaded, and ToolUse only
         # finds the markdown blocks of loaded tools. Take the first call, as above.
-        reports = find_signal_payloads(terminal_msg.content, "complete", "result")
+        reports = find_signal_payloads(completion_content, "complete", "result")
         if reports:
             report = reports[0].strip()
             result = (

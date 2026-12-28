@@ -31,7 +31,14 @@ from typing import Any
 from ..codeblock import Codeblock
 from ..logmanager.durability import sync_directory
 from ..message import Message
-from .base import Parameter, ToolFormat, ToolSpec, ToolUse, _codeblock_char_ranges
+from .base import (
+    Parameter,
+    ToolFormat,
+    ToolSpec,
+    ToolUse,
+    _codeblock_char_ranges,
+    find_json_end,
+)
 from .complete import SessionCompleteException
 
 logger = logging.getLogger(__name__)
@@ -125,6 +132,55 @@ def find_signal_payloads(content: str, tool: str, parameter: str) -> list[str]:
             )
             calls.append((call.start or 0, payload or ""))
     return [payload for _, payload in sorted(calls, key=lambda item: item[0])]
+
+
+def _signal_call_ranges(content: str, tool: str) -> list[tuple[int, int]]:
+    """Locate signal calls in each format, including cross-format quoted calls."""
+    ranges = [
+        (start, end)
+        for start, end in _codeblock_char_ranges(content)
+        if Codeblock.from_markdown(content[start:end]).lang.split() == [tool]
+    ]
+    for call in ToolUse.iter_from_content(content, tool_format_override="tool"):
+        if call.tool == tool and call.kwargs is not None:
+            start = call.start or 0
+            json_start = content.index("{", start)
+            end = find_json_end(content, json_start)
+            if end is not None:
+                ranges.append((start, end))
+    for call in iter_xml_signal_calls(content):
+        if call.tool == tool:
+            start = call.start or 0
+            tag = re.match(r"<([\w-]+)\b", content[start:])
+            if tag:
+                closing = f"</{tag.group(1)}>"
+                end = content.find(closing, start)
+                if end >= 0:
+                    ranges.append((start, end + len(closing)))
+    return ranges
+
+
+def without_signal_calls(content: str, tool: str) -> str:
+    """Mask signal source spans, preserving identical text and enclosing reports.
+
+    Quoted calls inside a question are opaque, but a separate real completion
+    must survive. Conversely, a question quoted in a completion is report text.
+    """
+    calls = [
+        (start, -end, signal)
+        for signal in (tool, "complete")
+        for start, end in _signal_call_ranges(content, signal)
+    ]
+    covered_until = 0
+    for start, negative_end, signal in sorted(calls):
+        end = -negative_end
+        if start < covered_until:
+            continue
+        covered_until = end
+        if signal == tool:
+            # Spaces preserve offsets and cannot join fragments into a new call.
+            content = content[:start] + " " * (end - start) + content[end:]
+    return content
 
 
 def is_commit_receipt(message: Message) -> bool:

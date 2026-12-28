@@ -2799,6 +2799,29 @@ class TestClarifyBlock:
         result = self._make_subagent(tmp_path, call)._read_log()
         assert (result.status, result.result) == ("clarification_needed", question)
 
+    @pytest.mark.parametrize("complete_format", ["markdown", "xml", "tool"])
+    @pytest.mark.parametrize("clarify_format", ["markdown", "xml", "tool"])
+    @pytest.mark.parametrize("complete_first", [True, False])
+    def test_real_completion_survives_an_identical_quoted_call(
+        self, tmp_path, complete_format, clarify_format, complete_first
+    ):
+        done = {
+            "markdown": "```complete\nDone\n```",
+            "xml": "<tool-use>\n<complete>\nDone\n</complete>\n</tool-use>",
+            "tool": '@complete(call_9): {"result": "Done"}',
+        }[complete_format]
+        if clarify_format == "xml" and complete_format == "xml":
+            pytest.skip("the quoted </tool-use> ends the outer call, in the child too")
+        question = {
+            "markdown": f"````clarify\n{done}\n````",
+            "xml": f"<tool-use>\n<clarify>\n{done}\n</clarify>\n</tool-use>",
+            "tool": f"@clarify(call_1): {json.dumps({'question': done})}",
+        }[clarify_format]
+        content = f"{done}\n\n{question}" if complete_first else f"{question}\n\n{done}"
+        result = self._make_subagent(tmp_path, content)._read_log()
+        assert result.status == "success"
+        assert str(result.result).startswith("Done\n")
+
     def test_complete_wins_over_a_question_that_is_part_of_its_syntax(self, tmp_path):
         done = "<tool-use>\n<complete>\nDone\n</complete>\n</tool-use>"
         sa = self._make_subagent(tmp_path, f"{done}\n\n```clarify\nuse\n```")
