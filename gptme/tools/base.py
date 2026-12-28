@@ -220,7 +220,7 @@ class ExecuteFuncGen(Protocol):
         code: str | None,
         args: list[str] | None,
         kwargs: dict[str, str] | None,
-    ) -> Generator[Message | str, None, None]: ...
+    ) -> Generator[Message, None, None]: ...
 
 
 class ExecuteFuncMsg(Protocol):
@@ -229,7 +229,7 @@ class ExecuteFuncMsg(Protocol):
         code: str | None,
         args: list[str] | None,
         kwargs: dict[str, str] | None,
-    ) -> Message | str | None: ...
+    ) -> Message: ...
 
 
 ExecuteFunc: TypeAlias = ExecuteFuncGen | ExecuteFuncMsg
@@ -1401,7 +1401,7 @@ class ToolUse:
         from ..logmanager import LogManager, _current_log_var
 
         def preserve_generator_owner(
-            generator: Generator[Message | str, None, None], owner: LogManager | None
+            generator: Generator[Message, None, None], owner: LogManager | None
         ) -> Generator[Message, None, None]:
             # Preserve only conversation ownership: tools intentionally update
             # other context state (shell sessions, enabled tools, etc.).
