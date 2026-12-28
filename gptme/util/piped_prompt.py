@@ -16,8 +16,9 @@ if TYPE_CHECKING:
     from ..llm.models import ModelMeta
     from ..message import Message
 
-# Even repetitive text has fewer characters per token: not worth counting.
-_MAX_CHARS_PER_TOKEN = 8
+# The longest token in OpenAI's tokenizers: 128 spaces. Longer text can't fit, so
+# don't count it. Tables padded with spaces come to 30 characters per token.
+_MAX_CHARS_PER_TOKEN = 128
 
 
 def fit_piped_input(

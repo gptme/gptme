@@ -19,6 +19,15 @@ def test_input_that_fits_stays_whole(tmp_path):
     assert not list(tmp_path.iterdir())
 
 
+def test_a_padded_table_that_fits_stays_whole(tmp_path):
+    """Columns padded with spaces have many characters per token."""
+    text = f"{'web-1':<120}{'Running':<120}{'3d':<120}\n" * 500
+    tokens = len_tokens(text, MODEL)
+    assert len(text) > 16 * tokens
+    assert shorten_piped_input(text, tmp_path, tokens * 3 // 2, MODEL) == text
+    assert not list(tmp_path.iterdir())
+
+
 @pytest.mark.parametrize(
     "line", ["2026-12-27 GET /shop 200\n", "今天的日志里有错误😀\n"]
 )
