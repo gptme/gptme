@@ -49,6 +49,10 @@ class ContextSelectorConfig:
                 f"context.selector.{key} must be {expected}, got {getattr(self, key)!r}"
             )
 
+        # A quoted "false" is a non-empty string, so it would read as true.
+        for key in ("enabled", "lesson_use_yaml_metadata"):
+            if not isinstance(getattr(self, key), bool):
+                fail(key, "true or false")
         if self.strategy not in ("rule", "llm", "hybrid"):
             fail("strategy", '"rule", "llm" or "hybrid"')
         if not isinstance(self.llm_model, str):
