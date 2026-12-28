@@ -127,39 +127,6 @@ class _Grep:
         return self.ripgrep and ("." in self.flags or self.flags.count("u") >= 2)
 
 
-# GNU grep's long options, all of them: which short forms are unique depends on it.
-_GREP_LONG_OPTIONS = frozenset(
-    f"--{name}"
-    for name in (
-        "after-context basic-regexp before-context binary binary-files byte-offset "
-        "color colour context count dereference-recursive devices directories "
-        "exclude exclude-dir exclude-from extended-regexp file files-with-matches "
-        "files-without-match fixed-regexp fixed-strings group-separator help "
-        "ignore-case include initial-tab invert-match label line-buffered "
-        "line-number line-regexp max-count no-filename no-group-separator "
-        "no-ignore-case no-messages null null-data only-matching perl-regexp quiet "
-        "recursive regexp silent text unix-byte-offsets version with-filename "
-        "word-regexp"
-    ).split()
-)
-_GREP_SAME_OPTION = {"--fixed-regexp": "--fixed-strings", "--colour": "--color"}
-
-
-def _full_long_option(
-    name: str, options: frozenset[str], same: dict[str, str] | None = None
-) -> str:
-    """Complete a long option the way getopt_long does: any unique start counts.
-
-    An ambiguous or unknown name is returned as it is; the program refuses it.
-    ``same`` maps second names of an option to the first one.
-    """
-    same = same or {}
-    if name in options:
-        return same.get(name, name)
-    found = {same.get(option, option) for option in options if option.startswith(name)}
-    return found.pop() if len(found) == 1 else name
-
-
 def _parse_grep(
     args: list[str],
     *,
@@ -410,6 +377,39 @@ def _parse_grep(
         result.raw_patterns.append(raw_pattern)
     result.files.extend(word for word, _ in operands)
     return result
+
+
+# GNU grep's long options, all of them: which short forms are unique depends on it.
+_GREP_LONG_OPTIONS = frozenset(
+    f"--{name}"
+    for name in (
+        "after-context basic-regexp before-context binary binary-files byte-offset "
+        "color colour context count dereference-recursive devices directories "
+        "exclude exclude-dir exclude-from extended-regexp file files-with-matches "
+        "files-without-match fixed-regexp fixed-strings group-separator help "
+        "ignore-case include initial-tab invert-match label line-buffered "
+        "line-number line-regexp max-count no-filename no-group-separator "
+        "no-ignore-case no-messages null null-data only-matching perl-regexp quiet "
+        "recursive regexp silent text unix-byte-offsets version with-filename "
+        "word-regexp"
+    ).split()
+)
+_GREP_SAME_OPTION = {"--fixed-regexp": "--fixed-strings", "--colour": "--color"}
+
+
+def _full_long_option(
+    name: str, options: frozenset[str], same: dict[str, str] | None = None
+) -> str:
+    """Complete a long option the way getopt_long does: any unique start counts.
+
+    An ambiguous or unknown name is returned as it is; the program refuses it.
+    ``same`` maps second names of an option to the first one.
+    """
+    same = same or {}
+    if name in options:
+        return same.get(name, name)
+    found = {same.get(option, option) for option in options if option.startswith(name)}
+    return found.pop() if len(found) == 1 else name
 
 
 def _raw_option_value(raw: str, prefix_length: int) -> str:
