@@ -24,11 +24,15 @@ if TYPE_CHECKING:
 
     from ..message import Message
 
+# The patterns below look ahead for the keyword and then take the name once. Matching
+# the name around the keyword would read the rest of a long word again for every
+# keyword in it, which takes minutes for a few hundred kilobytes.
+
 # Pattern for YAML/TOML colon-style assignments (key: value)
 _COLON_ASSIGN_RE = re.compile(
     r"""(?ix)
     ^(\s*)                                    # group 1: optional leading whitespace
-    (                                         # group 2: variable name with secret keyword
+    (?=                                       # the name has a secret keyword
         [\w\-]*?
         (?:
             api[-_]?key|apikey
@@ -40,8 +44,8 @@ _COLON_ASSIGN_RE = re.compile(
             |access[-_]key
             |credential
         )
-        [\w\-]*
     )
+    ([\w\-]+)                                 # group 2: variable name
     (\s*:\s*)                                 # group 3: colon separator
     (["']?)                                   # group 4: optional opening quote
     (.+?)                                     # group 5: the value
@@ -55,8 +59,8 @@ _COLON_ASSIGN_RE = re.compile(
 _ENV_ASSIGN_RE = re.compile(
     r"""(?ix)
     ^(\s*(?:export\s+)?)                     # optional leading whitespace and/or 'export'
-    (                                        # group 2: variable name
-        [\w\-]*?                             # zero or more chars before keyword
+    (?=                                      # the name has a secret keyword
+        [\w\-]*?
         (?:
             api[-_]?key|apikey
             |token
@@ -67,8 +71,8 @@ _ENV_ASSIGN_RE = re.compile(
             |access[-_]key
             |credential
         )
-        [\w\-]*                              # trailing name chars
     )
+    ([\w\-]+)                                # group 2: variable name
     (\s*[=]\s*)                              # group 3: assignment
     (["']?)                                  # group 4: opening quote
     (.+?)                                    # group 5: the value
@@ -135,15 +139,15 @@ _SECRET_VALUE_PREFIX_RE = re.compile(
 # Assignment-shaped path segment: ``<secret-named-key><sep><value>``.
 _PATH_ASSIGN_RE = re.compile(
     r"""(?ix)
-    ^(
+    ^(?=
         [\w\-]*?
         (?:
             api[-_]?key|apikey|token|secret|password|passwd
             |private[-_]key|privkey|auth[-_]?(?:key|token)
             |access[-_]key|credential
         )
-        [\w\-]*
     )
+    ([\w\-]+)
     (\s*[=:]\s*)
     (.+)$
     """,
