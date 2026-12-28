@@ -34,7 +34,9 @@ Or configure pre-commit checks via: GPTME_CHECK=true
 import logging
 import os
 import shutil
+import signal
 import subprocess
+import sys
 import time
 from collections.abc import Generator
 from pathlib import Path
@@ -47,6 +49,7 @@ from ..logmanager import check_for_modifications
 from ..message import Message
 from ..util.context import md_codeblock
 from ..util.git_cmd import GIT_CMD, git_inspect_cmd, git_inspect_env
+from ..util.win_pipe import kill_process_tree
 from ..util.workspace import current_workspace
 from .base import (
     ToolSpec,
@@ -62,6 +65,60 @@ logger = logging.getLogger(__name__)
 # implementation, fall back to prek (the Rust reimplementation) when only it
 # is installed — otherwise checks silently disable in prek-only repos.
 PRECOMMIT_RUNNERS = ("pre-commit", "prek")
+
+# How long hooks get to exit by themselves before they are killed.
+_STOP_GRACE_SECONDS = 1.0
+
+
+def _stop_runner(process: subprocess.Popen[str]) -> None:
+    """Stop a runner and the hooks it started."""
+    if sys.platform == "win32":
+        kill_process_tree(process)
+        return
+    # The runner leads its own process group, and hooks stay in it. Ask first,
+    # so that a formatter can finish the file it is writing.
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+        deadline = time.monotonic() + _STOP_GRACE_SECONDS
+        while time.monotonic() < deadline:
+            process.poll()  # reap the runner, or it keeps the group alive
+            os.killpg(process.pid, 0)
+            time.sleep(0.05)
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass  # everything has exited
+
+
+def _run_runner(
+    cmd: list[str], *, cwd: Path | None = None, timeout: float, check: bool = False
+) -> subprocess.CompletedProcess[str]:
+    """``subprocess.run`` for a runner, which also stops its hooks when it ends early.
+
+    ``subprocess.run`` kills only the runner on a timeout. Its hooks would keep
+    running, and keep rewriting files, after the user was told the check ended.
+    """
+    process = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=sys.platform != "win32",
+    )
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except BaseException:  # timeout, or Ctrl-C, which no longer reaches the group
+        _stop_runner(process)
+        try:
+            # Bounded: a process that left the group can hold the pipes open.
+            process.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        raise
+    result = subprocess.CompletedProcess(cmd, process.returncode, stdout, stderr)
+    if check:
+        result.check_returncode()
+    return result
 
 
 def get_precommit_runner() -> str | None:
@@ -276,11 +333,9 @@ def run_precommit_checks(*, all_files: bool = True) -> tuple[bool, str | None]:
     start_time = time.monotonic()
     logger.info(f"Running pre-commit checks: {' '.join(cmd)}")
     try:
-        subprocess.run(
+        _run_runner(
             cmd,
             cwd=root if root is not None else current_workspace(),
-            capture_output=True,
-            text=True,
             check=True,
             timeout=300,
         )
@@ -396,13 +451,7 @@ def run_precommit_on_file(
 
     try:
         # Check if the runner is working
-        check_result = subprocess.run(
-            [runner, "--version"],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
+        check_result = _run_runner([runner, "--version"], timeout=5)
         if check_result.returncode != 0:
             logger.debug("pre-commit runner not available, skipping hook")
             return
@@ -424,11 +473,8 @@ def run_precommit_on_file(
             p.resolve() for p in file_history.unmodified_in_current_turn()
         }
         try:
-            result = subprocess.run(
+            result = _run_runner(
                 cmd,
-                check=False,
-                capture_output=True,
-                text=True,
                 timeout=30,
                 cwd=root if root is not None else current_workspace(),
             )
