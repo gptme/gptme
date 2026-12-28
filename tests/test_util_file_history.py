@@ -560,7 +560,9 @@ def test_undo_shows_the_differences_before_it_asks_again(
     file, new, binary = (tmp_path / n for n in ("a.txt", "new.txt", "b.bin"))
     file.write_text("keep\nbefore\n")
     binary.write_bytes(b"\0old")
-    write_text_preserving_original(file, "keep\nafter \x1b[31mred\n", newline="\n")
+    write_text_preserving_original(
+        file, "keep\nafter \x1b[31mred\n" + "x" * 9000, newline="\n"
+    )
     write_text_preserving_original(
         new, "".join(f"line {n}\n" for n in range(500)), newline="\n"
     )
@@ -576,6 +578,7 @@ def test_undo_shows_the_differences_before_it_asks_again(
     assert "\x1b" not in out  # the file's own escape sequences don't reach the terminal
     assert "+line 0" in out and "+line 499" not in out and "more line(s)" in out
     assert "cannot be shown" in out
+    assert "+xxx" in out and "x" * 600 not in out  # e.g. a minified file
     assert next(answers, None) is None  # asked again after showing them
     assert file.read_text().startswith("keep\nafter")  # "n": nothing taken back
 

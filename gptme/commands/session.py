@@ -313,6 +313,7 @@ def _agrees(question: str) -> bool:
 
 # Per file; a longer diff would push the question and the file list off the screen.
 _MAX_SHOWN_DIFF_LINES = 100
+_MAX_SHOWN_DIFF_WIDTH = 500
 
 
 def _print_differences(logdir: Path, turn: str, paths: list[Path]) -> None:
@@ -329,7 +330,9 @@ def _print_differences(logdir: Path, turn: str, paths: list[Path]) -> None:
             print("  no difference in its lines")
         else:
             for line in lines[:_MAX_SHOWN_DIFF_LINES]:
-                print(f"  {sanitize_for_prompt(line)}")
+                shown = sanitize_for_prompt(line)
+                cut = " ..." if len(shown) > _MAX_SHOWN_DIFF_WIDTH else ""
+                print(f"  {shown[:_MAX_SHOWN_DIFF_WIDTH]}{cut}")
             if len(lines) > _MAX_SHOWN_DIFF_LINES:
                 print(f"  ... {len(lines) - _MAX_SHOWN_DIFF_LINES} more line(s)")
     print()
