@@ -1094,6 +1094,20 @@ describe('WelcomeView', () => {
     expect(screen.queryByRole('button', { name: /Retry connection/ })).not.toBeInTheDocument();
   });
 
+  it('offers sign-in after a request revokes a pass while the API still appears connected', () => {
+    mockBaseUrl = 'https://fleet.gptme.ai/api/v1/instances/i1';
+    render(
+      <SettingsProvider>
+        <WelcomeView />
+      </SettingsProvider>
+    );
+    // fetchJson's token_revoked response sets this without changing isConnected$.
+    act(() => signInEnded$.set(true));
+    expect(isConnected$.get()).toBe(true);
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Retry connection/ })).not.toBeInTheDocument();
+  });
+
   it('shows CORS guidance and the cors-origin command for a cors error on a custom server', () => {
     mockBaseUrl = 'http://my-server.example.com:5700';
     isConnected$.set(false);

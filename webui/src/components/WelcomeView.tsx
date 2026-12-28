@@ -616,7 +616,7 @@ export const WelcomeView = () => {
               </Alert>
             )}
 
-            {showDisconnected && signInEnded && (
+            {signInEnded && (
               <div className="mx-auto w-full max-w-2xl text-left">
                 <CloudSignInEndedBanner inChat={false} />
               </div>

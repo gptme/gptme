@@ -185,6 +185,43 @@ describe('an instance that gptme.ai has put to sleep', () => {
     }
   );
 
+  it('finds a sleeping instance after an offline lookup, without a change of trouble', async () => {
+    const online = global.fetch;
+    global.fetch = jest
+      .fn()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockImplementation(online);
+    await show(newClient());
+    expect(screen.getByText('nothing to say')).toBeInTheDocument();
+    await pass(3_000);
+    expect(screen.getByRole('button', { name: 'Wake it up' })).toBeInTheDocument();
+    expect(wakes).toBe(0);
+  });
+
+  it('does not retry the lookup once its sign-in has ended', async () => {
+    const fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 401,
+      json: async () => ({ error: 'token_revoked' }),
+    });
+    global.fetch = fetch;
+    const client = newClient();
+    await show(client);
+    expect(client.signInEnded$.get()).toBe(true);
+    await pass(30_000);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels the failed-lookup retry when the notice unmounts', async () => {
+    const fetch = jest.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+    global.fetch = fetch;
+    const { unmount } = render(<View client={newClient()} trouble="unreachable" />, { wrapper });
+    await pass(0);
+    unmount();
+    await pass(30_000);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it('leaves the entry of the server alone while it only looks', async () => {
     const client = newClient();
     await show(client);

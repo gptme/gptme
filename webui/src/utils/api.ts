@@ -1735,8 +1735,11 @@ export class ApiClient {
         authResponse = await this.fetchWithTimeout(authUrl, {}, 3000);
         if (this._probeNonce !== nonce) return this.adoptSupersedingProbe(probe);
       }
-      if (authResponse.status === 401) {
-        console.error('API accepted the root probe but rejected authenticated routes:', 401);
+      if (authResponse.status === 401 || isSignInEnded(this, authResponse.status, null)) {
+        console.error(
+          'API accepted the root probe but rejected authenticated routes:',
+          authResponse.status
+        );
         const ended = await this.probeSignInEnded(authResponse);
         if (this._probeNonce !== nonce) return this.adoptSupersedingProbe(probe);
         if (ended) this.signInEnded$.set(true);
@@ -1746,7 +1749,7 @@ export class ApiClient {
           ok: false,
           url: authUrl,
           reason: 'http_error',
-          status: 401,
+          status: authResponse.status,
           message: ended
             ? CLOUD_SIGN_IN_ENDED
             : 'Server is running but requires a bearer token. Paste the token printed by gptme-server.',

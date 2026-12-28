@@ -202,6 +202,24 @@ describe('the pass of the app for gptme.ai', () => {
     }
   );
 
+  it.each(['user', 'legacy conversations'])(
+    'recognises an expired JWT refused with 403 at the %s probe',
+    async (route) => {
+      fetchMock = jest.fn(async (url: string) => {
+        if (url.endsWith('/api/v2')) return { ok: true, status: 200, json: async () => ({}) };
+        if (route === 'legacy conversations' && url.endsWith('/user'))
+          return { ok: false, status: 404 };
+        return { ok: false, status: 403, json: () => new Promise(() => {}) };
+      });
+      global.fetch = fetchMock;
+      const jwt = `header.${btoa(JSON.stringify({ exp: Date.now() / 1000 - 1 }))}.sig`;
+      const client = newClient(sse(3600), INSTANCE, jwt);
+      await expect(client.checkConnection()).resolves.toBe(false);
+      expect(client.signInEnded$.get()).toBe(true);
+      expect(client.lastConnectionResult$.get()).toMatchObject({ status: 403, message: ENDED });
+    }
+  );
+
   it('never puts the pass itself into an address', async () => {
     answer(500, {});
     await subscribe(newClient(null));

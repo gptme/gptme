@@ -41,17 +41,27 @@ export function useCloudInstance(client: IApiClient, trouble: string | null) {
       return;
     }
     let current = true;
-    client.getCloudInstanceStatus().then(
-      (status) => {
-        if (!current) return;
-        // Don't take back what a click on "Wake it up" has started meanwhile.
-        if (isAsleep(status)) setState((now) => now ?? 'asleep');
-        else if (status === 'creating') setState('waking');
-      },
-      () => {} // offline, or the sign-in ended: other notices say so
-    );
+    let timer: number;
+    const look = () => {
+      if (!current || client.signInEnded$.get()) return;
+      client.getCloudInstanceStatus().then(
+        (status) => {
+          if (!current) return;
+          // Don't take back what a click on "Wake it up" has started meanwhile.
+          if (isAsleep(status)) setState((now) => now ?? 'asleep');
+          else if (status === 'creating') setState('waking');
+        },
+        () => {
+          // The operator may have been unreachable when the app started. Keep
+          // looking without waking it, even when `trouble` stays unchanged.
+          if (current && !client.signInEnded$.get()) timer = window.setTimeout(look, POLL_MS);
+        }
+      );
+    };
+    look();
     return () => {
       current = false;
+      window.clearTimeout(timer);
     };
   }, [client, isInstance, trouble]);
 
