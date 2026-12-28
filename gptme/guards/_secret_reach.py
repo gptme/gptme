@@ -208,6 +208,29 @@ _AG_VALUE = {
     "--width",
     "--workers",
 }
+# All long options of ag 2.2.0: which short forms are unique depends on it. Its
+# file types (--python) are left out. Next to them more forms are ambiguous, and
+# those ag refuses.
+_AG_LONG_OPTIONS = frozenset(
+    f"--{name}"
+    for name in (
+        "ackmate ackmate-dir-filter affinity after all-text all-types before break "
+        "case-sensitive color color-line-number color-match color-path "
+        "color-win-ansi column context count debug depth filename filename-pattern "
+        "file-search-regex files-with-matches files-without-matches fixed-strings "
+        "follow group heading help hidden ignore ignore-case ignore-dir "
+        "invert-match line-numbers list-file-types literal match max-count mmap "
+        "multiline no-affinity noaffinity no-break nobreak no-color nocolor "
+        "no-filename nofilename no-follow nofollow no-group nogroup no-heading "
+        "noheading no-mmap nommap no-multiline nomultiline no-numbers nonumbers "
+        "no-pager nopager no-recurse norecurse null numbers only-matching "
+        "one-device pager parallel passthrough passthru path-to-ignore print0 "
+        "print-all-files print-long-lines recurse search-binary search-files "
+        "search-zip silent skip-vcs-ignores smart-case stats stats-only "
+        "unrestricted version vimgrep width word-regexp workers"
+    ).split()
+)
+_AG_SAME_OPTION = {"--passthru": "--passthrough"}
 
 
 def _parse_ag(
@@ -243,7 +266,7 @@ def _parse_ag(
             result.lists_folders |= name in {"-g", "--filename-pattern"}
         elif name in {"-f", "--follow", "--nofollow", "--no-follow"}:
             result.dereference = name in {"-f", "--follow"}
-        elif name in {"--passthrough", "--passthru"}:
+        elif name == "--passthrough":
             result.passthru = True
         elif name in {"--vimgrep", "--ackmate", "--parallel", "--search-files"}:
             result.ignores_pipe = True
@@ -260,6 +283,7 @@ def _parse_ag(
             break
         if arg.startswith("--"):
             name, eq, value = arg.partition("=")
+            name = _full_long_option(name, _AG_LONG_OPTIONS, _AG_SAME_OPTION)
             option(name, value if eq else None)
         elif arg.startswith("-") and len(arg) > 1:
             for index, letter in enumerate(arg[1:], 1):
@@ -508,6 +532,21 @@ def _parse_grep(
         result.raw_patterns.append(raw_pattern)
     result.files.extend(word for word, _ in operands)
     return result
+
+
+def _full_long_option(
+    name: str, options: frozenset[str], same: dict[str, str] | None = None
+) -> str:
+    """Complete a long option the way getopt_long does: any unique start counts.
+
+    An ambiguous or unknown name is returned as it is; the program refuses it.
+    ``same`` maps second names of an option to the first one.
+    """
+    same = same or {}
+    if name in options:
+        return same.get(name, name)
+    found = {same.get(option, option) for option in options if option.startswith(name)}
+    return found.pop() if len(found) == 1 else name
 
 
 def _raw_option_value(raw: str, prefix_length: int) -> str:

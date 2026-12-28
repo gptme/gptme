@@ -100,6 +100,36 @@ def test_ordinary_ag_still_runs_unasked(project: Path, command: str) -> None:
     assert is_allowlisted(command)
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ag --hid api_key",
+        "ag --unres api_key",
+        "ag --foll api_key",
+        "ag --cont 'API note' .env",
+        "ag --max 1 client_secret",
+        "ag --file-s env client_secret",
+        "ag --filename-p x prod.env",
+        # Two names for one option are not ambiguous.
+        "ag --pass zzz < prod.env",
+        "ag --passthru zzz < prod.env",
+        "echo x | ag --vimg client_secret",
+    ],
+)
+def test_ag_accepts_any_unique_start_of_a_long_option(
+    project: Path, command: str
+) -> None:
+    assert reads_secret(command, project)
+    assert not is_allowlisted(command)
+
+
+def test_ag_shortened_option_that_prints_no_secret(project: Path) -> None:
+    assert not reads_secret("ag --files-witho client_secret", project)
+    assert not reads_secret("ag --cou client_secret", project)
+    # Ambiguous (--heading, --help, --hidden): ag refuses it.
+    assert not reads_secret("ag --h api_key", project)
+
+
 def test_ag_debug_output_asks(project: Path) -> None:
     """It prints every line of the ignore file, here through a glob."""
     assert not is_allowlisted("ag -D -p pr* load")
