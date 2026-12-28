@@ -769,6 +769,49 @@ def test_terminal_asks_once_and_the_list_removes_it(terminal, ws, capsys):
     assert hook(use).action == "skip"
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize("when", ["remember", "load"])
+@pytest.mark.parametrize("location", ["project", "relative", "linked", "parent-repo"])
+def test_file_permission_bookkeeping_does_not_run_a_stat_from_path(
+    terminal, ws, tmp_path, monkeypatch, when, location
+):
+    if hasattr(ws.stat(), "st_birthtime"):
+        pytest.skip("this system reads the birth time without running stat")
+    hook, asked, answers = terminal
+    answers += ["p", "n"]
+    use = ToolUse("save", ["a.py"], "y\n")
+    if when == "load":
+        assert hook(use).human
+        assert pp.load(ws).edits
+
+    folder = ws / "bin"
+    if location == "parent-repo":
+        (tmp_path / ".git").mkdir()
+        folder = tmp_path / "bin"
+    folder.mkdir()
+    ran = tmp_path / "stat-ran"
+    fake = folder / "stat"
+    fake.write_text(f"#!/bin/sh\n/usr/bin/touch '{ran}'\n")
+    fake.chmod(0o755)
+    if location == "linked":
+        folder = tmp_path / "tools"
+        folder.mkdir()
+        (folder / "stat").symlink_to(fake)
+    if location == "relative":
+        monkeypatch.chdir(ws)
+        folder = Path("bin")
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+
+    result = hook(use)
+    assert not ran.exists()
+    assert result.action == "confirm"
+    assert result.human == (when == "remember")
+    assert pp.load(ws).edits
+    assert not hook(use).human
+    assert len(asked) == 1
+    assert not ran.exists()
+
+
 def test_p_is_no_answer_without_an_offer(terminal):
     hook, asked, answers = terminal
     answers += ["p", "n"]

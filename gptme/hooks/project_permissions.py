@@ -150,11 +150,13 @@ def _created(root: Path) -> str:
     birth = getattr(root.stat(), "st_birthtime", None)
     if birth is not None or os.name == "nt":  # NTFS doesn't reuse its file numbers
         return str(birth)
-    if shutil.which("stat") is None:
+    # Bookkeeping must not execute a program supplied on the project's PATH.
+    stat = shutil.which("stat", path=os.defpath)
+    if stat is None:
         return ""
     try:  # Python has no name for it on Linux
         return subprocess.run(
-            ["stat", "-c", "%w", str(root.resolve())],
+            [stat, "-c", "%w", str(root.resolve())],
             cwd=root.anchor or "/",
             env={**os.environ, "TZ": "UTC", "LC_ALL": "C"},
             capture_output=True,
