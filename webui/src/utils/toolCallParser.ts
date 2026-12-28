@@ -153,6 +153,10 @@ export function parseToolCalls(content: string, knownCallIds?: ReadonlySet<strin
   return results;
 }
 
+// Tools that run `command`. The others run `code`, and a call can carry both
+// (the same list as `_COMMAND_TOOLS` in gptme/tui/app.py).
+const COMMAND_TOOLS = new Set(['shell', 'tmux', 'gh', 'mcp', 'todo']);
+
 const KWARGS_SUMMARY_KEYS = [
   'command',
   'path',
@@ -176,14 +180,13 @@ function shortSummary(value: string, limit = 80): string {
  * - For shell: the command itself (first 80 chars)
  * - For save/append: the filename
  * - For patch: the target file
- * - For ipython: the code, also when the call carries another argument
- * - For native/MCP kwargs: command/path/code/query, then url/input/content
+ * - For native/MCP kwargs: `command` for the tools that run it, otherwise `code`
+ *   if there is any; then command/path/query, then url/input/content
  */
 export function getToolSummary(toolUse: ToolUse): string {
   const { tool, args, content, kwargs } = toolUse;
   if (kwargs) {
-    // ipython runs `code`; a `command` next to it does nothing.
-    const keys = tool === 'ipython' ? ['code', ...KWARGS_SUMMARY_KEYS] : KWARGS_SUMMARY_KEYS;
+    const keys = COMMAND_TOOLS.has(tool) ? KWARGS_SUMMARY_KEYS : ['code', ...KWARGS_SUMMARY_KEYS];
     for (const key of keys) {
       const summary = kwargs[key];
       if (typeof summary === 'string' && summary.trim()) return shortSummary(summary);

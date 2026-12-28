@@ -70,6 +70,8 @@ describe('toolCallParser', () => {
 
     it.each([
       ['ipython', 'x()'],
+      ['py', 'x()'],
+      ['browser', 'x()'],
       ['shell', 'ls'],
       ['tmux', 'ls'],
     ])('shows the argument %s runs when a call has command and code', (tool, runs) => {
