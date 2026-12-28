@@ -316,3 +316,14 @@ def test_placeholder_does_not_hide_the_real_outcome(tmp_path):
     set_subagent_result_if_absent("a", ReturnType("success", "144"), attempt=run)
     _mark_delivered(run, "timeout")
     assert not run.result_delivered
+
+
+def test_task_that_never_started_leaves_an_older_run_alone(tmp_path):
+    """Both runs are called "a". The batch may only collect the one it spawned."""
+    old = Subagent("a", "x", None, tmp_path / "a", None)
+    _subagents.append(old)
+    set_subagent_result_if_absent("a", ReturnType("timeout", "too slow"), attempt=old)
+    hooks.notify_completion("a", "timeout", "too slow", run=old)
+    result = subagent_parallel([("a", "x")], timeout=0, max_concurrent=1)
+    assert result[0]["status"] == "timeout"
+    assert len(_notices()) == 1

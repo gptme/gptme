@@ -354,7 +354,7 @@ def notify_completion(
     """Deliver to the owning server session or queue for the parent to consume.
 
     Pass the originating ``run`` so the notice is dropped when the parent already
-    read the result (see :func:`mark_result_delivered`). The agent ID can't tell:
+    read the result (see ``mark_result_delivered``). The agent ID can't tell:
     a continuation reuses it.
     """
     if run is not None and run.result_delivered:

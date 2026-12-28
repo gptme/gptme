@@ -958,6 +958,9 @@ def _subagent_parallel_capped(
     deadline = time.monotonic() + timeout
     results_map: dict[str, dict] = {}
     results_lock = threading.Lock()
+    # The runs spawned here. An ID alone could also name an older run, or another
+    # conversation's.
+    runs: dict[str, Subagent | None] = {}
     cancel_event = threading.Event()
     # Track agents currently blocked in subagent_wait() so we can cancel them
     # immediately when cancel_on_failure fires, rather than waiting for their
@@ -1009,7 +1012,7 @@ def _subagent_parallel_capped(
             )
 
         try:
-            subagent(
+            runs[agent_id] = subagent(
                 agent_id=agent_id,
                 prompt=prompt,
                 use_subprocess=use_subprocess,
@@ -1166,9 +1169,7 @@ def _subagent_parallel_capped(
         pool.shutdown(wait=not _timed_out, cancel_futures=_timed_out)
 
     for aid, result in results_map.items():
-        _mark_delivered(
-            _find_subagent(aid, newest=True), result.get("status", "failure")
-        )
+        _mark_delivered(runs.get(aid), result.get("status", "failure"))
     raw_results = [
         results_map.get(
             aid, asdict(ReturnType("failure", "No result (timeout or missing)"))

@@ -380,6 +380,7 @@ nitpick_ignore = [
     ("py:class", "Path"),
     ("py:class", "PIL.Image.Image"),
     ("py:class", "gptme.tools.subagent.SubtaskDef"),
+    ("py:class", "gptme.tools.subagent.types.Subagent"),
     ("py:class", "gptme.tools.shell.BackgroundJob"),
     ("py:class", "gptme.tools.shell.ShellSession"),
     # TeeIO.__init__ takes the internal per-cell output scope, which has no API page.
