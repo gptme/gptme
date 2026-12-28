@@ -478,10 +478,18 @@ class SubagentBudget:
 
 def clarification_result_from_content(content: str) -> ReturnType | None:
     """Return a clarification result if content calls ``clarify`` in any format."""
-    from ..yield_checkpoint import find_signal_payload
+    from ..yield_checkpoint import find_signal_payload, iter_xml_signal_calls
 
     question = find_signal_payload(content, "clarify", "question")
     if question is None:
+        return None
+    # A finished report can quote a clarify block. ``complete`` ends the child's
+    # session before ``clarify`` does (see the hook priorities), so it wins here.
+    # Within markdown the fences already tell a quoted block from a call.
+    native = ToolUse.iter_from_content(content, tool_format_override="tool")
+    if any(c.tool == "complete" and c.kwargs is not None for c in native) or any(
+        c.tool == "complete" for c in iter_xml_signal_calls(content)
+    ):
         return None
     return ReturnType(
         "clarification_needed",

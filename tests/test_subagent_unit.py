@@ -2737,10 +2737,18 @@ class TestClarifyBlock:
         result = sa._read_log()
         assert (result.status, result.result) == ("clarification_needed", "Which?")
 
-    def test_report_that_quotes_a_clarify_block_is_not_a_question(self, tmp_path):
+    @pytest.mark.parametrize("tool_format", ["markdown", "xml", "tool", "prose"])
+    def test_report_that_quotes_a_clarify_block_is_not_a_question(
+        self, tmp_path, tool_format
+    ):
         report = "Ask like this:\n```clarify\nYour question\n```\nThe docs are done."
-        sa = self._make_subagent(tmp_path, f"````complete\n{report}\n````")
-        result = sa._read_log()
+        call = {
+            "markdown": f"````complete\n{report}\n````",
+            "xml": f"<tool-use>\n<complete>\n{report}\n</complete>\n</tool-use>",
+            "tool": f"@complete(call_1): {json.dumps({'result': report})}",
+            "prose": f"{report}\n@complete(call_1): {{}}",
+        }[tool_format]
+        result = self._make_subagent(tmp_path, call)._read_log()
         assert result.status == "success"
         assert report in (result.result or "")
 
