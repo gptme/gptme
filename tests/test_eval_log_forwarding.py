@@ -285,7 +285,8 @@ def test_repeated_ctrl_c_while_closing_loses_neither_results_nor_logs():
         children = set(multiprocessing.active_children()) - before
     finally:
         release.set()
-        presser.join()
+        if presser.ident is not None:  # started
+            presser.join()
         signal.signal(signal.SIGINT, saved_sigint)
         root.handlers[:] = saved_handlers
     assert exc_info.value is interrupted
