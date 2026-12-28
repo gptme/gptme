@@ -31,6 +31,7 @@ warnings.filterwarnings(
 import fnmatch
 import glob
 import importlib
+import inspect
 import io
 import json
 import locale
@@ -43,7 +44,8 @@ from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePath
-from typing import TYPE_CHECKING, NamedTuple, TypeVar, cast
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar, cast, get_type_hints
 
 import click
 
@@ -1647,6 +1649,43 @@ def tools_info(
     )
 
 
+def _parse_call_arg(fn: Callable[..., Any], key: str, value: str) -> Any:
+    """Convert a ``key=value`` string to the type ``fn`` declares for ``key``.
+
+    Lists, tuples and dicts are given as JSON. A value stays a string when the
+    parameter accepts one, or when its type is unknown.
+
+    Raises:
+        ValueError: the value does not fit the declared type.
+    """
+    from pydantic import TypeAdapter, ValidationError  # fmt: skip
+    from pydantic.errors import PydanticUserError  # fmt: skip
+
+    fn = inspect.unwrap(fn)
+    annotation = getattr(fn, "__annotations__", {}).get(key)
+    if annotation is None:
+        return value
+    try:
+        # One parameter at a time: another annotation may name a type that is
+        # only imported for type checking.
+        hint = get_type_hints(
+            SimpleNamespace(__annotations__={key: annotation}),
+            globalns=getattr(fn, "__globals__", {}),
+        )[key]
+        adapter = TypeAdapter(hint)
+    except (NameError, TypeError, PydanticUserError):
+        return value
+
+    try:
+        return adapter.validate_python(value)
+    except ValidationError as e:
+        error = e
+    try:
+        return adapter.validate_json(value)
+    except ValidationError:
+        raise ValueError(f"{error.errors()[0]['msg']}, got: {value}") from None
+
+
 @tools.command("call")
 @click.argument("tool_name")
 @click.argument("function_name")
@@ -1654,7 +1693,8 @@ def tools_info(
     "--arg",
     "-a",
     multiple=True,
-    help="Arguments to pass to the function. Format: key=value",
+    help="Arguments to pass to the function. Format: key=value "
+    "(lists and dicts as JSON)",
 )
 def tools_call(tool_name: str, function_name: str, arg: list[str]):
     """Call a tool with the given arguments."""
@@ -1727,12 +1767,20 @@ def tools_call(tool_name: str, function_name: str, arg: list[str]):
                 )
                 sys.exit(1)
             key, value = arg_str.split("=", 1)
-            kwargs[key] = value
+            try:
+                kwargs[key] = _parse_call_arg(function[0].fn, key, value)
+            except ValueError as e:
+                click.echo(f"Error: Argument '{key}': {e}", err=True)
+                sys.exit(1)
         try:
             return_val = function[0].fn(**kwargs)
-            print(return_val)
-        except TypeError as e:
-            click.echo(f"Error calling function: {e}", err=True)
+            # Functions that print their result themselves return nothing.
+            if return_val is not None:
+                print(return_val)
+        except Exception as e:
+            # A refused URL or a missing file is the caller's to fix.
+            logging.getLogger(__name__).debug("Tool function failed", exc_info=True)
+            click.echo(f"Error calling function: {e or type(e).__name__}", err=True)
             sys.exit(1)
 
 

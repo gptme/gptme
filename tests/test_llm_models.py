@@ -1306,3 +1306,10 @@ def test_dated_gpt4o_snapshots_keep_vision():
         "gpt-4o-mini-2024-07-18",
     ):
         assert get_model(f"openai/{name}").supports_vision is True, name
+
+
+@patch("gptme.llm.models.listing._get_configured_providers", return_value=set())
+def test_list_models_available_says_when_nothing_is_set_up(mock_configured, capsys):
+    """A heading with nothing below it looked like a broken command."""
+    list_models(available_only=True, dynamic_fetch=False)
+    assert "gptme-onboard" in capsys.readouterr().out

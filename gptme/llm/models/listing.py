@@ -429,6 +429,8 @@ def list_models(
             if (not provider_filter or provider == provider_filter)
             and (not available_only or provider in configured_set)
         ]
+        if available_only and not selected:
+            print("  None. Run `gptme-onboard` to set up a provider.")
 
         for provider, models in zip(
             selected, _fetch_models_parallel(selected, dynamic_fetch), strict=True

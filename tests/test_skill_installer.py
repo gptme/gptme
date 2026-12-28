@@ -1,5 +1,6 @@
 """Tests for the skill installer module."""
 
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -412,6 +413,24 @@ class TestPublishSkill:
         assert success
         assert "gptme-contrib" in msg
         assert "gptme-util skills install" in msg
+
+    def test_publish_instructions_work_for_someone_else(
+        self, skill_dir: Path, tmp_path: Path
+    ):
+        """The steps name the archive, not a path on the author's computer."""
+        success, msg, archive = publish_skill(skill_dir)
+        assert success and archive is not None
+        share_steps = msg.split("To share this skill:")[1]
+        assert str(skill_dir) not in share_steps
+        assert f"tar -xzf {archive.name}" in share_steps
+
+        # Unpacked as told, the folder that `skills install` is given is there.
+        other = tmp_path / "other-computer"
+        other.mkdir()
+        with tarfile.open(archive) as tar:
+            tar.extractall(other, filter="data")
+        folder = share_steps.split("gptme-util skills install ")[1].split()[0]
+        assert (other / folder / "SKILL.md").is_file()
 
     def test_publish_minimal_has_warnings(self, skill_dir_minimal: Path):
         success, msg, archive = publish_skill(skill_dir_minimal)

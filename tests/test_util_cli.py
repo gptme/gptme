@@ -1024,6 +1024,93 @@ def test_tools_call_non_default_tool():
     assert "Available tools" in result.output
 
 
+def _call_with_args(monkeypatch: pytest.MonkeyPatch, fn, *args: str):
+    tool = SimpleNamespace(
+        name="t", is_available=True, functions=[SimpleNamespace(name="f", fn=fn)]
+    )
+    monkeypatch.setattr("gptme.tools.get_available_tools", lambda **kw: [tool])
+    monkeypatch.setattr("gptme.tools.get_tool", lambda name: tool)
+    monkeypatch.setattr("gptme.tools.init_tools", lambda **kw: None)
+    monkeypatch.setattr("gptme.init._init_plugins", lambda: None)
+    flags = [part for arg in args for part in ("--arg", arg)]
+    return CliRunner().invoke(main, ["tools", "call", "t", "f", *flags])
+
+
+def test_tools_call_converts_arguments_to_declared_types(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Every value arrived as a string: numbers failed and "false" was true."""
+    got: dict = {}
+
+    def fn(
+        n: int,
+        flag: bool,
+        name: str,
+        ratio: float | None = None,
+        ids: list[str] | None = None,
+        size: tuple[int, int] | None = None,
+        either: str | float | None = None,
+        untyped=None,
+        hidden: "NotImportedHere | None" = None,  # type: ignore[name-defined]  # noqa: F821
+    ):
+        got.update({k: v for k, v in locals().items() if k != "got"})
+
+    result = _call_with_args(
+        monkeypatch,
+        fn,
+        "n=5",
+        "flag=false",
+        "name=007",
+        "ratio=1.5",
+        'ids=["a", "b"]',
+        "size=[1, 2]",
+        "either=3",
+        "untyped=4",
+        "hidden=x",
+    )
+
+    assert result.exit_code == 0, result.output
+    assert got == {
+        "n": 5,
+        "flag": False,
+        "name": "007",
+        "ratio": 1.5,
+        "ids": ["a", "b"],
+        "size": (1, 2),
+        "either": "3",
+        "untyped": "4",
+        "hidden": "x",
+    }
+    # Nothing returned, nothing printed.
+    assert result.output == ""
+
+
+def test_tools_call_names_the_argument_that_does_not_fit(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    def fn(n: int):
+        raise AssertionError("must not run")
+
+    result = _call_with_args(monkeypatch, fn, "n=many")
+
+    assert result.exit_code == 1
+    assert "Argument 'n'" in result.output
+    assert "valid integer" in result.output
+    assert "got: many" in result.output
+
+
+def test_tools_call_reports_a_failing_function_in_one_line(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    def fn(url: str):
+        raise ValueError(f"not a URL: {url}")
+
+    result = _call_with_args(monkeypatch, fn, "url=nope")
+
+    assert result.exit_code == 1
+    assert result.output == "Error calling function: not a URL: nope\n"
+
+
 def test_tools_call_execute_only_tool_message():
     """Tools with an execute entrypoint but no discrete functions get a clear
     message, not the misleading "No functions available for this tool".
