@@ -216,9 +216,8 @@ def _without_sent_key(text: str, provider: str) -> str:
         llm_anthropic._anthropic_gptme if provider == "gptme" else None,
     ):
         key = getattr(client, "api_key", None)
-        # Public stand-ins are words of the text. 1-3 character keys would
-        # rewrite the message if replaced as a substring.
-        if not isinstance(key, str) or key in _PUBLIC_PLACEHOLDERS or len(key) < 4:
+        # Only known public stand-ins are exempt, not short secrets.
+        if not isinstance(key, str) or not key or key in _PUBLIC_PLACEHOLDERS:
             continue
         text = text.replace(key, "[REDACTED]")
         # ``_reason_in_body`` cuts a long text, which can leave the start of the key

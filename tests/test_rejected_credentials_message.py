@@ -368,11 +368,11 @@ def test_a_stand_in_key_does_not_change_the_text(
     assert "(401: Bad key Bearer ollama)" in text
 
 
+@pytest.mark.parametrize("key", ["Q", "Z9", "abc", "hunter2"])
 def test_a_short_secret_repeated_by_the_server_is_not_printed(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, key: str
 ) -> None:
-    # A local/compatible server can accept a secret shorter than eight characters.
-    key = "hunter2"
+    # A local/compatible server can accept a secret of any length.
     client = SimpleNamespace(api_key=key)
     monkeypatch.setattr(llm_openai, "clients", {"local": client})
     text, _ = _message(monkeypatch, "local/some-model", _401_that_repeats(key))
