@@ -1144,8 +1144,8 @@ returns <code class="docutils literal notranslate"><span class="pre">Confirmatio
 result (see <a class="reference internal" href="hooks.html#confirmation-hooks-and-deny-decisions"><span class="std std-ref">Confirmation Hooks and Deny Decisions</span></a>). The example uses
 priority <code class="docutils literal notranslate"><span class="pre">250</span></code>, which out-ranks <code class="docutils literal notranslate"><span class="pre">guardrails</span></code> (200),
 <code class="docutils literal notranslate"><span class="pre">watch.sleep_poll_guard</span></code> (150),
-<code class="docutils literal notranslate"><span class="pre">server_confirm</span></code> / <code class="docutils literal notranslate"><span class="pre">tui_confirm</span></code> (100), <code class="docutils literal notranslate"><span class="pre">shell.allowlist</span></code> /
-<code class="docutils literal notranslate"><span class="pre">watch.allowlist</span></code> (10), and <code class="docutils literal notranslate"><span class="pre">cli_confirm</span></code> / <code class="docutils literal notranslate"><span class="pre">auto_confirm</span></code> (0). Verify
+<code class="docutils literal notranslate"><span class="pre">server_confirm</span></code> (100), <code class="docutils literal notranslate"><span class="pre">shell.allowlist</span></code> / <code class="docutils literal notranslate"><span class="pre">watch.allowlist</span></code> (10),
+<code class="docutils literal notranslate"><span class="pre">tui_confirm</span></code> (5), and <code class="docutils literal notranslate"><span class="pre">cli_confirm</span></code> / <code class="docutils literal notranslate"><span class="pre">auto_confirm</span></code> (0). Verify
 those priorities against the built-ins in your gptme version rather than
 assuming the hook runs first.</p>
 <p>The tested copy of this example is <code class="docutils literal notranslate"><span class="pre">tests/fixtures/hol_guard_shell_hook.py</span></code>.</p>
@@ -1191,8 +1191,9 @@ assuming the hook runs first.</p>
 <span class="c1">#   guardrails                 200</span>
 <span class="c1">#   anomaly_watchdog.confirm   150</span>
 <span class="c1">#   watch.sleep_poll_guard     150</span>
-<span class="c1">#   server_confirm / tui_confirm 100</span>
+<span class="c1">#   server_confirm             100</span>
 <span class="c1">#   shell.allowlist / watch.allowlist 10  (these auto-confirm)</span>
+<span class="c1">#   tui_confirm                5</span>
 <span class="c1">#   cli_confirm / auto_confirm 0</span>
 <span class="c1"># Returning None for a benign classification still lets those hooks run.</span>
 <span class="n">HOOK_PRIORITY</span> <span class="o">=</span> <span class="mi">250</span>
