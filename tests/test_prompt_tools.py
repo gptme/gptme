@@ -456,10 +456,14 @@ def test_shell_prompt_native_tool_format_unchanged():
 )
 def test_text_format_without_examples_shows_runnable_calls(tool_format, allowlist):
     """Without examples nothing else shows the syntax, so models use their own."""
+    if "browser" in allowlist:
+        from gptme.tools.browser import tool as browser_tool
+
+        # init_tools raises for a named tool whose optional dependency is missing.
+        if not browser_tool.is_available:
+            pytest.skip("browser tool is not available")
     clear_tools()
     tools = init_tools(allowlist=allowlist)
-    if len(tools) != len(allowlist):
-        pytest.skip(f"{allowlist} needs optional dependencies that are not installed")
     prompt = next(prompt_tools(tools, tool_format, examples=False)).content
 
     assert "### Examples" not in prompt
