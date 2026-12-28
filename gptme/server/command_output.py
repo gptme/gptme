@@ -21,6 +21,13 @@ if TYPE_CHECKING:
 _MAX_CHARS = 20_000
 
 
+class _Nowhere(io.TextIOBase):
+    """Where print() goes in a process without a console (`sys.stdout` is None)."""
+
+    def write(self, text: str) -> int:
+        return len(text)
+
+
 class _PerThreadStdout:
     """Keeps what registered threads print; the others print as before.
 
@@ -28,12 +35,13 @@ class _PerThreadStdout:
     conversation would collect what another conversation prints.
     """
 
-    def __init__(self, stdout: TextIO) -> None:
+    def __init__(self, stdout: TextIO | None) -> None:
         self.stdout = stdout
+        self._others = cast("TextIO", _Nowhere()) if stdout is None else stdout
         self.buffers: dict[int, io.StringIO] = {}
 
     def _target(self) -> TextIO:
-        return self.buffers.get(threading.get_ident(), self.stdout)
+        return self.buffers.get(threading.get_ident(), self._others)
 
     def write(self, text: str) -> int:
         return self._target().write(text)
@@ -69,7 +77,7 @@ def capture_printed() -> Generator[io.StringIO, None, None]:
             else:
                 proxy.buffers[thread] = outer
             if not proxy.buffers and sys.stdout is cast("TextIO", proxy):
-                sys.stdout = proxy.stdout
+                sys.stdout = cast("TextIO", proxy.stdout)
 
 
 def printed_note(name: str, printed: str) -> Message | None:

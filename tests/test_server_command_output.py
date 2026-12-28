@@ -121,6 +121,27 @@ def test_two_threads_do_not_mix_their_output(capsys):
     assert sys.stdout is stdout
 
 
+def test_without_a_stdout_other_threads_still_print_nothing(monkeypatch):
+    """A desktop app has no console: `sys.stdout` is None and print() does nothing."""
+    monkeypatch.setattr(sys, "stdout", None)
+    errors: list[Exception] = []
+
+    def other() -> None:
+        try:
+            print("other", flush=True)
+        except Exception as e:
+            errors.append(e)
+
+    with capture_printed() as buffer:
+        print("mine")
+        thread = threading.Thread(target=other)
+        thread.start()
+        thread.join(10)
+    assert errors == []
+    assert buffer.getvalue() == "mine\n"
+    assert sys.stdout is None
+
+
 def test_a_note_has_no_colour_codes_and_a_limit():
     note = printed_note("x", "\x1b[1mbold\x1b[0m   \n" + "y" * 30_000)
     assert note is not None

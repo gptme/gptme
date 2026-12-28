@@ -3662,9 +3662,10 @@ def api_conversation_post(conversation_id: str):
                 pass
             text = f"Command error: {e}"
             if isinstance(e, EOFError) and str(e) in {"", "EOF when reading a line"}:
-                line = msg.content.strip()
-                text = f"`{line}` asks a question, which can't be answered here. "
-                if line in _COMMANDS_TAKING_THE_ANSWER:
+                # Only the name: the arguments may hold a secret, and the line
+                # that held them is removed below.
+                text = f"`/{_cmd_name}` asks a question, which can't be answered here. "
+                if (line := msg.content.strip()) in _COMMANDS_TAKING_THE_ANSWER:
                     text += f"Put the answer after the command: `{line} <answer>`."
                 else:
                     text += "Use it in the terminal."

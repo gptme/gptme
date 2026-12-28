@@ -55,8 +55,26 @@ def test_a_command_with_several_questions_gets_no_answer_hint(
     line = "/account setup"
     client.post(conversation, json={"role": "user", "content": line})
     note = _log(client, conversation)[-1]
-    assert note.startswith(f"`{line}` asks a question")
+    assert note.startswith("`/account` asks a question")
     assert note.endswith("Use it in the terminal.")
+
+
+def test_the_note_does_not_repeat_the_arguments(client, conversation):
+    """The command's own line is removed; what it held must not come back."""
+
+    @command("testask")
+    def cmd_ask(ctx):
+        raise EOFError
+        yield
+
+    try:
+        line = "/testask my-secret"
+        client.post(conversation, json={"role": "user", "content": line})
+    finally:
+        unregister_command("testask")
+    log = _log(client, conversation)
+    assert log[-1].startswith("`/testask` asks a question")
+    assert not any("my-secret" in content for content in log)
 
 
 @pytest.mark.parametrize(
