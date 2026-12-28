@@ -1309,6 +1309,21 @@ class TestRunRunner:
             _run_runner(cmd, timeout=2)
         self._assert_stops(self._wait_for_hook(pid_file))
 
+    def test_hooks_stay_in_our_process_group(self, runner, monkeypatch):
+        """Closing the terminal must still reach them."""
+        cmd, pid_file = runner
+        groups: list[int] = []
+
+        def end_early(*_args, **_kwargs):
+            if not groups:
+                groups.append(os.getpgid(self._wait_for_hook(pid_file)))
+            raise subprocess.TimeoutExpired(cmd, 1)
+
+        monkeypatch.setattr(subprocess.Popen, "communicate", end_early)
+        with pytest.raises(subprocess.TimeoutExpired):
+            _run_runner(cmd, timeout=30)
+        assert groups == [os.getpgrp()]
+
     def test_output_and_exit_code(self, tmp_path: Path):
         script = tmp_path / "pre-commit"
         script.write_text("#!/bin/sh\npwd\necho err >&2\nexit 3\n", encoding="utf-8")

@@ -49,6 +49,7 @@ from ..logmanager import check_for_modifications
 from ..message import Message
 from ..util.context import md_codeblock
 from ..util.git_cmd import GIT_CMD, git_inspect_cmd, git_inspect_env
+from ..util.processes import list_descendants
 from ..util.win_pipe import kill_process_tree
 from ..util.workspace import current_workspace
 from .base import (
@@ -76,25 +77,39 @@ def _stop_runner(process: subprocess.Popen[str]) -> None:
         kill_process_tree(process)
         return
 
-    def signal_group(sig: int) -> bool:
+    def find(roots: set[int]) -> set[int]:
         try:
-            os.killpg(process.pid, sig)
-        except (ProcessLookupError, PermissionError):
-            return False  # everything has exited
-        return True
+            return list_descendants(roots)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            logger.warning("Could not list the running hooks", exc_info=True)
+            return roots
 
-    # The runner leads its own process group, and hooks stay in it. Ask first,
-    # so that a formatter can finish the file it is writing.
-    running = signal_group(signal.SIGTERM)
+    def signal_all(pids: set[int], sig: int) -> set[int]:
+        """Signal the processes and return those that were still there."""
+        found = set()
+        for pid in pids:
+            try:
+                os.kill(pid, sig)
+                found.add(pid)
+            except (ProcessLookupError, PermissionError):
+                pass
+        return found
+
+    if process.poll() is not None:
+        return
+    # Hooks stay in gptme's own process group, so that closing the terminal or
+    # Ctrl-Z still reaches them. That is why they are looked up by parent here.
+    # Ask first, so that a formatter can finish the file it is writing.
+    running = signal_all(find({process.pid}), signal.SIGTERM)
     deadline = time.monotonic() + _STOP_GRACE_SECONDS
     try:
         while running and time.monotonic() < deadline:
             time.sleep(0.05)
-            process.poll()  # reap the runner, or it keeps the group alive
-            running = signal_group(0)
+            process.poll()  # reap the runner, or it looks alive
+            running = signal_all(running, 0)
     finally:  # also on a second Ctrl-C
         if running:
-            signal_group(signal.SIGKILL)
+            signal_all(find(running), signal.SIGKILL)
 
 
 def _run_runner(
@@ -111,14 +126,13 @@ def _run_runner(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
-        start_new_session=sys.platform != "win32",
     )
     try:
         stdout, stderr = process.communicate(timeout=timeout)
-    except BaseException:  # timeout, or Ctrl-C, which no longer reaches the group
+    except BaseException:  # timeout or Ctrl-C
         _stop_runner(process)
         try:
-            # Bounded: a process that left the group can hold the pipes open.
+            # Bounded: a hook that was not found can hold the pipes open.
             process.communicate(timeout=5)
         except subprocess.TimeoutExpired:
             pass
