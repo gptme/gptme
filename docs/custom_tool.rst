@@ -63,7 +63,7 @@ The ``ToolSpec`` class requires these parameters:
 - **desc**: A description of what the tool does.
 - **instructions**: Instructions on how to use the tool.
 - **examples**: Example usage of the tool.
-- **execute**: A function that defines the tool's behavior when executed.
+- **execute**: A function that defines the tool's behavior when executed. See :ref:`what it returns <custom-tool-result>`.
 - **block_types**: The block types to detects.
 - **parameters**: A list of parameters that the tool accepts.
 
@@ -118,6 +118,36 @@ Here's a minimal example of a custom tool:
             ),
         ],
     )
+
+.. _custom-tool-result:
+
+What ``execute`` returns
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Return or ``yield`` what the assistant should read: plain text, or a ``Message`` when you need more, such as attached files. Turn numbers, lists and other values into text first.
+
+``print()`` only shows up in your terminal. The assistant doesn't see it, and is told that the tool returned nothing.
+
+If something goes wrong, raise an exception that says what: ``raise ValueError("No price for 'lemon'. Known: carrot, chocolate")``. The assistant gets that text and can try again.
+
+Ask before it acts
+~~~~~~~~~~~~~~~~~~
+
+gptme runs a custom tool without asking, also when it asks before shell commands. If yours sends, buys or deletes something, let it ask first:
+
+.. code-block:: python
+
+    from gptme.hooks import ConfirmAction, get_confirmation
+
+    def execute(code, args, kwargs):
+        cake = (kwargs or {}).get("cake") or (code or "").strip()
+        answer = get_confirmation(preview=f"Order one {cake}")
+        if answer.action != ConfirmAction.CONFIRM:
+            return answer.message or "The user said no."
+        place_order(cake)  # your own function
+        return f"Ordered: {cake}"
+
+With ``--no-confirm``, and in runs without a terminal, the answer is always yes.
 
 Command Registration
 --------------------

@@ -1134,8 +1134,14 @@ class TestToolUseFormatting:
 
         assert "post hook broke" in yielded[-1].content
         assert yielded[-1].metadata == {"tool": "test_tool"}
-        assert yielded[-1].call_id == (call_id if result_kind == "empty" else None)
-        assert streamed == ([] if result_kind == "empty" else [actual_output])
+        # The result, even that there was none, already answered the call.
+        assert yielded[-1].call_id is None
+        if result_kind == "empty":
+            assert [m.content for m in streamed] == [
+                "Tool 'test_tool' ran and returned nothing."
+            ]
+        else:
+            assert streamed == [actual_output]
 
     def test_execute_adds_tool_provenance_to_identified_result(self, monkeypatch):
         actual_output = Message(
