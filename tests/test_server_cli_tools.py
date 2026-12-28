@@ -68,12 +68,29 @@ def test_minus_removes_from_the_defaults(defaults):
     assert _parse_tools_allowlist("-browser,-shell,-read") == []
 
 
-def test_tool_file_becomes_absolute(defaults, tmp_path, monkeypatch):
-    # The server changes its working directory while it runs.
-    monkeypatch.chdir(tmp_path)
-    mine = os.path.abspath("mine.py")
-    assert _parse_tools_allowlist("./mine.py") == [mine]
-    assert _parse_tools_allowlist("+./mine.py")[-1] == mine
+def test_tool_file_is_kept_as_typed(defaults):
+    # Clients and saved conversations name the file as the operator typed it.
+    assert _parse_tools_allowlist("read,./mine.py") == ["read", "./mine.py"]
+    assert _parse_tools_allowlist("+./mine.py")[-1] == "./mine.py"
+
+
+@pytest.mark.parametrize("value", ["+", "-", "+,"])
+def test_a_lone_sign_is_still_a_limit(defaults, value):
+    # `--tools "-$DENY"` with an empty variable: None would mean "no limit".
+    assert _parse_tools_allowlist(value) == ["read", "shell", "browser"]
+
+
+@pytest.mark.parametrize("value", ["-shel", "-shell,-shel", "-shell*", "-./mine.py"])
+def test_an_exclusion_that_names_no_tool_is_an_error(defaults, value):
+    # A warning would leave the tool it was meant for allowed.
+    import click
+
+    with pytest.raises(click.UsageError, match="cannot exclude"):
+        _parse_tools_allowlist(value)
+
+
+def test_a_known_tool_that_is_no_default_can_be_excluded(defaults):
+    assert _parse_tools_allowlist("-subagent,-shell") == ["read", "browser"]
 
 
 @pytest.mark.parametrize(
@@ -161,4 +178,13 @@ def test_a_wrong_tool_ends_the_start_with_one_line(tmp_path, key, value, message
 
     assert result.returncode == 1
     assert message in result.stderr
+    assert "Traceback" not in result.stdout + result.stderr
+
+
+def test_a_repeated_option_adds_up(tmp_path):
+    # The last one alone would drop the first exclusion without a word.
+    result = _serve(tmp_path, "--tools=-shel", "--tools=-ipython")
+
+    assert result.returncode == 2
+    assert "cannot exclude shel" in result.stderr
     assert "Traceback" not in result.stdout + result.stderr

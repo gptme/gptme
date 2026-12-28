@@ -108,17 +108,18 @@ def _parse_tools_allowlist(tools: str | None) -> list[str] | None:
     """Parse the --tools value into an allowlist for init() and create_app().
 
     Takes the same syntax as the main `gptme` CLI:
-    - ``None`` (flag not passed) or a lone ``+``/``-`` -> ``None`` ("use default
-      tools", no limit).
+    - ``None`` (flag not passed) -> ``None`` ("use default tools", no limit).
     - ``"none"`` -> ``[]`` (disable all tools).
-    - ``"+a,b"``/``"-a,-b"`` -> the default tools with or without these.
+    - ``"+a,b"``/``"-a,-b"`` -> the default tools with or without these; a lone
+      sign, e.g. from an empty variable, -> the default tools as the limit.
     - otherwise -> the comma-separated list of tool names.
 
-    Tool files become absolute paths: the server's working directory can change
-    while it runs.
+    An exclusion that names no tool is an error: the tool it was meant for would
+    stay allowed.
     """
     from ..config.cli_setup import _resolve_relative_allowlist, parse_tool_specs
-    from ..tools._allowlist import expand_tool_allowlist_presets, is_tool_file_path
+    from ..tools import get_available_tools
+    from ..tools._allowlist import expand_tool_allowlist_presets
 
     if tools is None:
         return None
@@ -126,21 +127,24 @@ def _parse_tools_allowlist(tools: str | None) -> list[str] | None:
         return []  # only separators: selects nothing
     try:
         spec = parse_tool_specs([tools])
-        if spec is None:
-            return None
-        if spec.startswith(("+", "-")):
-            names, _ = _resolve_relative_allowlist(
-                spec, _default_tool_names(), interactive=False
-            )
-        else:
+        if spec is None:  # a lone sign
+            return _default_tool_names()
+        if not spec.startswith(("+", "-")):
             names = [t for t in spec.split(",") if t]
+        else:
+            defaults = _default_tool_names()
+            if spec.startswith("-"):
+                known = {t.name for t in get_available_tools()}
+                if unknown := [t for t in spec[1:].split(",") if t not in known]:
+                    raise ValueError(
+                        f"cannot exclude {', '.join(unknown)}: no such tool "
+                        "(patterns and tool files cannot be excluded)"
+                    )
+            names, _ = _resolve_relative_allowlist(spec, defaults, interactive=False)
         expand_tool_allowlist_presets(names)  # rejects a preset mixed with tools
     except ValueError as e:
         raise click.UsageError(f"Invalid --tools {tools!r}: {e}") from e
-    return [
-        os.path.abspath(os.path.expanduser(t)) if is_tool_file_path(t) else t
-        for t in names
-    ]
+    return names
 
 
 def _is_reloader_parent(debug: bool) -> bool:
@@ -327,7 +331,7 @@ def main():
 )
 @click.option(
     "--tools",
-    default=None,
+    multiple=True,
     help="Tools to enable (comma separated). '+name' adds to the default tools, "
     "'-name' removes from them, 'none' disables all. A name can be the path of "
     "your own tool file. Conversations cannot use any other tools.",
@@ -426,7 +430,7 @@ def serve(
     model: str | None,
     host: str,
     port: int,
-    tools: str | None,
+    tools: tuple[str, ...],
     cors_origin: str | None,
     allowed_hosts: str | None,
     webui_dir: Path | None,
@@ -476,7 +480,7 @@ def serve(
         configured_model = resolution[0]
 
     # Once, for init() and as the limit that create_app() sets on conversations.
-    tool_allowlist = _parse_tools_allowlist(tools)
+    tool_allowlist = _parse_tools_allowlist(",".join(tools) if tools else None)
 
     def init_server(model: str | None, require_llm: bool = True) -> None:
         from ..tools import UnknownToolError  # fmt: skip
