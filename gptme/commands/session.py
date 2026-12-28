@@ -224,6 +224,15 @@ def cmd_undo(ctx: CommandContext) -> None:
     from ..util.content import is_message_command  # fmt: skip
 
     messages = ctx.manager.log.messages
+    # What a command printed in the web UI is not a step to take back by itself.
+    n += next(
+        (
+            i
+            for i, m in enumerate(reversed(messages))
+            if not (m.ui_only and (m.metadata or {}).get("command_output"))
+        ),
+        0,
+    )
     cut = len(messages) - n
     # A list printed by /skills, /mcp, ... goes together with the command.
     if (

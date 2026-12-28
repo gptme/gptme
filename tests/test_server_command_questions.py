@@ -59,7 +59,9 @@ def test_a_command_with_several_questions_gets_no_answer_hint(
     assert note.endswith("Use it in the terminal.")
 
 
-@pytest.mark.parametrize("line", ["/rename", "/impersonate"])
+@pytest.mark.parametrize(
+    "line", ["/rename", "/impersonate", "/tools", "/rename newname", "/undo", "/nosuch"]
+)
 def test_an_open_page_learns_that_the_line_is_gone(
     client, conversation, monkeypatch, line
 ):

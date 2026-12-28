@@ -157,6 +157,7 @@ from .api_v2_common import (
 from .api_v2_sessions import SessionManager, _publish_tool_state, sessions_api
 from .approval_policy import clear_approval_policy
 from .auth import is_authenticated, require_auth
+from .command_output import capture_printed, printed_note
 from .conversation_listing import ConversationListing
 from .external_sessions import (
     CLIExternalSessionProvider,
@@ -3593,6 +3594,7 @@ def api_conversation_post(conversation_id: str):
                 return chat_config
             if error := _init_request_tools(chat_config):
                 return error
+        shown = list(log.log.messages)  # what an open page shows
         msg = log.append(msg)
         _remember_client_id(conversation_id, client_id, branch, None)
         running = True
@@ -3601,6 +3603,7 @@ def api_conversation_post(conversation_id: str):
         def _emit(m: Message) -> None:
             m = log.append(m)
             responses.append(m)
+            shown.append(m)
             SessionManager.add_event(
                 conversation_id,
                 {
@@ -3618,17 +3621,22 @@ def api_conversation_post(conversation_id: str):
         _cmd_name = msg.content.strip().split()[0].lstrip("/")
         _is_skill = is_skill_command(_cmd_name)
         if not _is_skill:
+            shown.append(msg)
             SessionManager.add_event(
                 conversation_id,
                 message_added(msg, log),
             )
 
+        note: Message | None = None
+        failed = False
         try:
-            for resp in handle_cmd(msg.content, log, from_user=True):
-                _emit(resp)
+            with capture_printed() as printed:
+                for resp in handle_cmd(msg.content, log, from_user=True):
+                    _emit(resp)
             # For skill commands: emit only when the handler did not undo the
             # message (log length stayed at or above the pre-responses baseline).
             if _is_skill and len(log.log.messages) >= _len_after_cmd_append:
+                shown.append(msg)
                 SessionManager.add_event(
                     conversation_id,
                     message_added(msg, log),
@@ -3639,6 +3647,10 @@ def api_conversation_post(conversation_id: str):
             # here so the next /step sees the prompt as a normal user message.
             for queued in drain_prompt_queue(log.logdir, branch=log.current_branch):
                 _emit(queued)
+            # A command that answers with messages prints only its progress, or
+            # the same text once more (`/shell`).
+            if not responses:
+                note = printed_note(_cmd_name, printed.getvalue())
         except Exception as e:
             logger.exception("Error executing command: %s", msg.content)
             # Discard any prompt queued by a handler that raised, so stale
@@ -3660,30 +3672,9 @@ def api_conversation_post(conversation_id: str):
             # the command's own line.
             if log.log.messages[-1:] == [msg]:
                 log.undo(1, quiet=True)
-            # An open page has shown the line already: without this, it counts every
-            # later message one too high. Most commands remove it before they run.
-            if len(log.log.messages) < _len_after_cmd_append:
-                log_dict = log.to_dict(branches=True)
-                SessionManager.add_event(
-                    conversation_id,
-                    {
-                        "type": "conversation_edited",
-                        "index": len(log.log.messages),
-                        "truncated": True,
-                        "log": log_dict.get("log", []),
-                        "branches": log_dict.get("branches", {}),
-                    },
-                )
-            error_msg = as_command_output(Message("system", text))
-            log.append(error_msg)
-            responses.append(error_msg)
-            SessionManager.add_event(
-                conversation_id,
-                {
-                    "type": "message_added",
-                    "message": msg2dict(error_msg, log.workspace, log.logdir),
-                },
-            )
+            note = as_command_output(Message("system", text, ui_only=True))
+            responses.append(note)
+            failed = True
         from ..chat import _should_prompt_for_input  # fmt: skip
 
         answer = {
@@ -3694,13 +3685,42 @@ def api_conversation_post(conversation_id: str):
             # model to answer. The terminal's decision is not enough alone:
             # /commit and /pre-commit remove their own line, so their work
             # may be in a log with no user message left.
-            "awaiting_reply": not _should_prompt_for_input(log.log)
-            or bool(
-                responses
-                and responses[-1].role == "system"
-                and not (responses[-1].metadata or {}).get("command_output")
+            "awaiting_reply": not failed
+            and (
+                not _should_prompt_for_input(log.log)
+                or bool(
+                    responses
+                    and responses[-1].role == "system"
+                    and not (responses[-1].metadata or {}).get("command_output")
+                )
             ),
         }
+        if log.logdir != logdir:  # `/fork` went on in the copy
+            log = LogManager.load(logdir, branch=branch, lock=False)
+        # The page has shown the command's line, but most commands remove it, and
+        # `/undo` removes more. Without this, the page would count its messages
+        # differently from the server, and an edit could hit the wrong one.
+        if shown != log.log.messages:
+            log_dict = log.to_dict(branches=True)
+            SessionManager.add_event(
+                conversation_id,
+                {
+                    "type": "conversation_edited",
+                    "index": len(log.log.messages),
+                    "truncated": True,
+                    "log": log_dict.get("log", []),
+                    "branches": log_dict.get("branches", {}),
+                },
+            )
+        if note:
+            note = log.append(note)
+            SessionManager.add_event(
+                conversation_id,
+                {
+                    "type": "message_added",
+                    "message": msg2dict(note, log.workspace, log.logdir),
+                },
+            )
         return flask.jsonify(answer)
     finally:
         if running:
