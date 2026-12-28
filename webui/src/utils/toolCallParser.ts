@@ -186,7 +186,9 @@ function shortSummary(value: string, limit = 80): string {
 export function getToolSummary(toolUse: ToolUse): string {
   const { tool, args, content, kwargs } = toolUse;
   if (kwargs) {
-    const keys = COMMAND_TOOLS.has(tool) ? KWARGS_SUMMARY_KEYS : ['code', ...KWARGS_SUMMARY_KEYS];
+    const keys = COMMAND_TOOLS.has(tool.toLowerCase())
+      ? KWARGS_SUMMARY_KEYS
+      : ['code', ...KWARGS_SUMMARY_KEYS];
     for (const key of keys) {
       const summary = kwargs[key];
       if (typeof summary === 'string' && summary.trim()) return shortSummary(summary);

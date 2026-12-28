@@ -74,6 +74,7 @@ describe('toolCallParser', () => {
       ['browser', 'x()'],
       ['shell', 'ls'],
       ['tmux', 'ls'],
+      ['Shell', 'ls'],
     ])('shows the argument %s runs when a call has command and code', (tool, runs) => {
       const kwargs = { command: 'ls', code: 'x()' };
       expect(getToolSummary({ tool, args: null, content: null, kwargs })).toBe(runs);
