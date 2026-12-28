@@ -26,7 +26,10 @@ def machine(monkeypatch):
         state["checks"] += 1
         started = state["starts_on"] and state["checks"] >= state["starts_on"]
         return subprocess.CompletedProcess(
-            command, 0 if started else 1, "", "libnss3.so: cannot open"
+            command,
+            0 if started else 1,
+            "",
+            "The browser needs system libraries that are not installed (libnss3.so)",
         )
 
     monkeypatch.delenv("GPTME_BROWSER_ENGINE", raising=False)
@@ -142,10 +145,17 @@ def test_the_check_starts_the_browser_that_gptme_is_set_to_use(monkeypatch):
     assert "Custom browser executable not found: /missing/browser" in check.stderr
 
 
-def test_a_wrong_browser_path_is_not_answered_with_system_libraries(
-    machine, monkeypatch, capsys
+@pytest.mark.parametrize(
+    "message",
+    [
+        "RuntimeError: Custom browser executable not found: /missing/browser.",
+        "connect ECONNREFUSED 127.0.0.1:9222",
+        "no start in 120 s",
+    ],
+)
+def test_only_missing_libraries_are_a_reason_for_sudo(
+    machine, monkeypatch, capsys, message
 ):
-    message = "RuntimeError: Custom browser executable not found: /missing/browser."
     monkeypatch.setattr(
         install,
         "_browser_starts",
@@ -153,4 +163,4 @@ def test_a_wrong_browser_path_is_not_answered_with_system_libraries(
     )
     assert not install.setup_browser()
     assert not any("install-deps" in command for command in machine["shell"])
-    assert "/missing/browser" in capsys.readouterr().out
+    assert message in capsys.readouterr().out

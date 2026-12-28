@@ -337,6 +337,9 @@ def get_browser_setup_commands(browser: str = "chromium-headless-shell") -> str:
 _BROWSER_CHECK = (
     "from gptme.tools._browser_thread import BrowserThread; BrowserThread().stop()"
 )
+# What a start says when the system lacks libraries: gptme's message, Playwright's.
+# Anything else (a wrong path, a CDP address) isn't a reason to ask for sudo.
+_MISSING_LIBRARIES = ("needs system libraries", "missing dependencies")
 
 
 def _run(command: str, dry_run: bool) -> bool:
@@ -392,9 +395,8 @@ def setup_browser(dry_run: bool = False) -> bool:
     if (
         check.returncode != 0
         and sys.platform.startswith("linux")
-        and "Custom browser executable not found" not in check.stderr
+        and any(sign in check.stderr for sign in _MISSING_LIBRARIES)
     ):
-        # Most often the system libraries the browser needs are missing.
         deps = _shell_join(
             [sys.executable, "-m", "playwright", "install-deps", browser]
         )

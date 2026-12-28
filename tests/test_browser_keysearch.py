@@ -29,6 +29,19 @@ def test_engines_follow_the_keys_that_are_there(keys):
     assert real_available_key_engines() == ["openai", "gemini"]
 
 
+@pytest.mark.parametrize("name", ["OPENAI_BASE_URL", "OPENAI_API_BASE"])
+def test_a_key_for_another_server_is_not_sent_to_openai(monkeypatch, name):
+    env = {"OPENAI_API_KEY": "gateway-token", name: "https://gateway.example/v1"}
+    config = Mock(get_env=env.get)
+    monkeypatch.setattr("gptme.config.get_config", lambda: config)
+    monkeypatch.setattr("gptme.credentials.get_stored_api_key", lambda engine: None)
+    assert "openai" not in real_available_key_engines()
+    monkeypatch.setattr("gptme.credentials.get_stored_api_key", lambda engine: "own")
+    assert keysearch._key("openai") == "own"
+    env.pop(name)
+    assert keysearch._key("openai") == "gateway-token"
+
+
 @patch("gptme.tools.browser.has_perplexity", True)
 @patch("gptme.tools.browser.browser", "playwright")
 def test_key_engines_come_after_perplexity_and_the_browser(keys):

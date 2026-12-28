@@ -30,7 +30,15 @@ def _key(engine: KeyEngine) -> str | None:
     from ..config import get_config
     from ..credentials import get_stored_api_key
 
-    return get_config().get_env(_ENV[engine]) or get_stored_api_key(engine)
+    config = get_config()
+    stored = get_stored_api_key(engine)
+    if engine == "openai" and (
+        config.get_env("OPENAI_BASE_URL") or config.get_env("OPENAI_API_BASE")
+    ):
+        # The key in the environment may belong to that server, so OpenAI must
+        # not see it. One saved for OpenAI itself is fine.
+        return stored
+    return config.get_env(_ENV[engine]) or stored
 
 
 def available_key_engines() -> list[KeyEngine]:
