@@ -102,6 +102,13 @@ def _iter_model_ids(gptme_src: Path) -> Iterator[ModelOccurrence]:
         for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             for m in _MODEL_RE.finditer(raw):
                 model_id = m.group(1)
+                # '"deepseek": "deepseek/..."' names the provider's own API, not
+                # OpenRouter. scripts/check_default_models.py checks those.
+                provider = model_id.split("/", 1)[0]
+                if provider != "openrouter" and raw[: m.start()].rstrip().endswith(
+                    f'"{provider}":'
+                ):
+                    continue
                 # Strip gptme's "openrouter/" prefix to get the bare OpenRouter ID
                 # e.g. "openrouter/meta-llama/llama-3.3-70b" → "meta-llama/llama-3.3-70b"
                 model_id = model_id.removeprefix("openrouter/")
