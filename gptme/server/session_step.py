@@ -40,8 +40,11 @@ from ..llm.credential_errors import describe_provider_failure, tag_provider
 from ..llm.recovery import (
     RetryNotice,
     describe_failed_attempt,
+    empty_reply_ends_turn,
     generation_gate,
+    recover_generation,
     recovery_notifications,
+    recovery_scope,
 )
 from ..logmanager import LogManager, prepare_messages
 from ..logmanager.locking import held_by_another_process, hold_conversation
@@ -2697,83 +2700,95 @@ def step(
                         with sibling.step_lock:
                             sibling.tool_palette = None
 
-            try:
-                if stream:
-                    stream_wrapper = _stream(
-                        generation_msgs,
-                        model,
-                        tools,
-                        max_tokens=effective_max_tokens,
-                        temperature=effective_temperature,
-                        top_p=effective_top_p,
-                    )
-                    chunks: Iterable[str] = stream_wrapper
-                else:
-                    response, metadata = _chat_complete(
-                        generation_msgs,
-                        model,
-                        tools,
-                        max_tokens=effective_max_tokens,
-                        temperature=effective_temperature,
-                        top_p=effective_top_p,
-                    )
-                    chunks = [response]  # Wrap in list to iterate
-                    stream_wrapper = None
+            stream_wrapper = None
 
-                for token in (char for chunk in chunks for char in chunk):
-                    # check if interrupted
-                    if (
-                        not session.generating
-                        or session.interrupted
-                        or session.step_seq != my_step_seq
-                    ):
-                        output += INTERRUPTED_SUFFIX
-                        break
+            def request() -> None:
+                nonlocal output, tooluses, invented, metadata, stream_wrapper
+                # A replay starts over: the failed attempt's text is not kept.
+                output, tooluses, invented = "", [], False
+                sse_token_batch.clear()
+                try:
+                    if stream:
+                        stream_wrapper = _stream(
+                            generation_msgs,
+                            model,
+                            tools,
+                            max_tokens=effective_max_tokens,
+                            temperature=effective_temperature,
+                            top_p=effective_top_p,
+                        )
+                        chunks: Iterable[str] = stream_wrapper
+                    else:
+                        response, metadata = _chat_complete(
+                            generation_msgs,
+                            model,
+                            tools,
+                            max_tokens=effective_max_tokens,
+                            temperature=effective_temperature,
+                            top_p=effective_top_p,
+                        )
+                        chunks = [response]  # Wrap in list to iterate
+                        stream_wrapper = None
 
-                    output += token
-                    sse_token_batch.append(token)
+                    for token in (char for chunk in chunks for char in chunk):
+                        # check if interrupted
+                        if (
+                            not session.generating
+                            or session.interrupted
+                            or session.step_seq != my_step_seq
+                        ):
+                            output += INTERRUPTED_SUFFIX
+                            break
 
-                    # The model may start writing a tool result itself: stop
-                    # there (gptme/gptme#6520).
-                    if token == "\n" and (
-                        cut := cut_while_streaming(output, generation_msgs, tool_format)
-                    ):
-                        output, invented = cut, True
+                        output += token
+                        sse_token_batch.append(token)
+
+                        # The model may start writing a tool result itself: stop
+                        # there (gptme/gptme#6520).
+                        if token == "\n" and (
+                            cut := cut_while_streaming(
+                                output, generation_msgs, tool_format
+                            )
+                        ):
+                            output, invented = cut, True
+                            tooluses = list(
+                                ToolUse.iter_from_content(
+                                    output, tool_format_override=tool_format
+                                )
+                            )
+                            sse_token_batch.clear()
+                            break
+
+                        # Flush batch: on newline (tool detection needs it) or at batch cap
+                        if token == "\n" or len(sse_token_batch) >= _SSE_BATCH_SIZE:
+                            _flush_sse_batch()
+
+                        # Check for complete tool uses on \n.
+                        # For native "tool" format, multiple calls arrive as separate
+                        # lines in the same turn — skip the early break and let the
+                        # stream finish so iter_from_content sees all of them.
+                        if "\n" in token and tool_format != "tool":
+                            if tooluses := list(
+                                ToolUse.iter_from_content(
+                                    output, tool_format_override=tool_format
+                                )
+                            ):
+                                _flush_sse_batch()  # flush remaining before break
+                                break
+                    else:
                         tooluses = list(
                             ToolUse.iter_from_content(
                                 output, tool_format_override=tool_format
                             )
                         )
-                        sse_token_batch.clear()
-                        break
 
-                    # Flush batch: on newline (tool detection needs it) or at batch cap
-                    if token == "\n" or len(sse_token_batch) >= _SSE_BATCH_SIZE:
-                        _flush_sse_batch()
+                except Exception as error:
+                    mark_llm_reply_origin(error, output_emitted=bool(output))
+                    tag_provider(error, model_meta.full)
+                    raise
 
-                    # Check for complete tool uses on \n.
-                    # For native "tool" format, multiple calls arrive as separate
-                    # lines in the same turn — skip the early break and let the
-                    # stream finish so iter_from_content sees all of them.
-                    if "\n" in token and tool_format != "tool":
-                        if tooluses := list(
-                            ToolUse.iter_from_content(
-                                output, tool_format_override=tool_format
-                            )
-                        ):
-                            _flush_sse_batch()  # flush remaining before break
-                            break
-                else:
-                    tooluses = list(
-                        ToolUse.iter_from_content(
-                            output, tool_format_override=tool_format
-                        )
-                    )
-
-            except Exception as error:
-                mark_llm_reply_origin(error, output_emitted=bool(output))
-                tag_provider(error, model_meta.full)
-                raise
+            # A connection that drops halfway through is asked again, as in reply().
+            recover_generation(request)
 
             # Flush any remaining buffered tokens before completion
             _flush_sse_batch()
@@ -2819,7 +2834,12 @@ def step(
 
         def notify_retry(notice: RetryNotice) -> None:
             # Without this the client only sees a spinner while attempts fail.
-            if retry_allowed():
+            with session.step_lock:
+                if not retry_allowed():
+                    return
+                # Clients drop the half reply now, so a stop must not save it.
+                if session.streamed_reply is not None:
+                    session.streamed_reply.chunks.clear()
                 SessionManager.add_event(
                     conversation_id,
                     {
@@ -2828,6 +2848,7 @@ def step(
                         "max_attempts": notice.max_attempts,
                         "delay": notice.delay,
                         "reason": describe_failed_attempt(notice.error)
+                        or (notice.partial_output and "The reply broke off")
                         or type(notice.error).__name__,
                     },
                 )
@@ -2840,6 +2861,9 @@ def step(
         with (
             recovery_notifications(notify_retry, adapter_retries=True),
             generation_gate(stop_retrying),
+            recovery_scope(),
+            # An empty reply is reported at once: asking again rarely helps.
+            empty_reply_ends_turn(),
         ):
             msg = recover_reply(
                 manager,
