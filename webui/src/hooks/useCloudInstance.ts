@@ -78,7 +78,8 @@ export function useCloudInstance(client: IApiClient, trouble: string | null) {
     if (state !== 'waking') return;
     let current = true;
     let timer: number;
-    const deadline = Date.now() + GIVE_UP_MS;
+    // The limit must also fire while a lookup or connection probe is awaiting a body.
+    const giveUp = window.setTimeout(() => setState('failed'), GIVE_UP_MS);
     const look = async () => {
       const status = await client
         .getCloudInstanceStatus()
@@ -92,13 +93,14 @@ export function useCloudInstance(client: IApiClient, trouble: string | null) {
         return;
       }
       if (!current) return;
-      if (status === 'error' || Date.now() > deadline) setState('failed');
+      if (status === 'error') setState('failed');
       else timer = window.setTimeout(look, POLL_MS);
     };
     timer = window.setTimeout(look, POLL_MS);
     return () => {
       current = false;
       window.clearTimeout(timer);
+      window.clearTimeout(giveUp);
     };
   }, [client, queryClient, state]);
 

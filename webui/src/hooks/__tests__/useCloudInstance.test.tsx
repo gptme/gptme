@@ -367,6 +367,41 @@ describe('an instance that gptme.ai has put to sleep', () => {
     }
   );
 
+  it('gives up while a ready instance stalls its probe body, and ignores a late answer', async () => {
+    const client = newClient();
+    const revive = jest.spyOn(client, 'reviveDeadStreams');
+    const queryClient = new QueryClient();
+    const invalidate = jest.spyOn(queryClient, 'invalidateQueries');
+    render(<View client={client} trouble="unreachable" />, {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      ),
+    });
+    await pass(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Wake it up' }));
+    await pass(0);
+    const online = global.fetch;
+    let finish!: (body: unknown) => void;
+    const body = new Promise((resolve) => (finish = resolve));
+    const readBody = jest.fn(() => body);
+    global.fetch = jest.fn((url, init) =>
+      String(url) === `${INSTANCE}/api/v2`
+        ? Promise.resolve({ ok: true, status: 200, json: readBody })
+        : online(url, init)
+    ) as typeof fetch;
+    status = 'ready';
+    await pass(3_000);
+    expect(readBody).toHaveBeenCalledTimes(1);
+    expect(client.isConnected$.get()).toBe(false);
+    await pass(177_000);
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+    finish({});
+    await pass(0);
+    expect(revive).not.toHaveBeenCalled();
+    expect(invalidate).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+  });
+
   it('leaves the entry of the server alone while it only looks', async () => {
     const client = newClient();
     await show(client);
