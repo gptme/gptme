@@ -2960,6 +2960,33 @@ class TestClarifyBlock:
         assert result.status == "success"
         assert str(result.result).startswith("Done\n")
 
+    @pytest.mark.parametrize("question_format", ["markdown", "tool"])
+    @pytest.mark.parametrize(
+        "completion_kwargs", [{}, {"result": ""}, {"result": None}]
+    )
+    @pytest.mark.parametrize("prose", ["", "Ready report.\n\n"])
+    def test_empty_native_completion_does_not_recover_a_question_as_prose(
+        self, tmp_path, question_format, completion_kwargs, prose
+    ):
+        import json
+
+        question = (
+            "```clarify\nWhich format?\n```"
+            if question_format == "markdown"
+            else '@clarify(call_q): {"question": "Which format?"}'
+        )
+        content = (
+            prose + question + "\n@complete(call_x): " + json.dumps(completion_kwargs)
+        )
+        result = self._make_subagent(tmp_path, content)._read_log()
+        assert result.status == "success"
+        expected = (
+            (prose + question) if prose else "Task completed (no summary provided)"
+        )
+        assert str(result.result).startswith(expected + "\n")
+        if not prose:
+            assert "Which format?" not in str(result.result)
+
     def test_native_completion_does_not_consume_markdown_work_as_prose(
         self, tmp_path, monkeypatch
     ):

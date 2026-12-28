@@ -1196,8 +1196,14 @@ class Subagent:
                     # Reasoning and provider signatures are not a report. Strip
                     # them before deciding whether to recover preceding prose.
                     summary, _ = strip_reasoning(
-                        _strip_think_sig(terminal_msg.content[:first_call_start])
+                        _strip_think_sig(completion_content[:first_call_start])
                     )
+                    if summary:
+                        # A real prose report may quote a clarification example.
+                        # Keep it intact, but a question alone is not a report.
+                        summary, _ = strip_reasoning(
+                            _strip_think_sig(terminal_msg.content[:first_call_start])
+                        )
                     # Only walk back to earlier messages when ``complete`` was
                     # the message's sole call: other calls in this message are
                     # work done after any earlier prose.
