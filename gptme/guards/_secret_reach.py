@@ -899,71 +899,105 @@ def _read_start(path: str) -> str:
         return stream.read(_READ_LIMIT)
 
 
-_NPM_LOGIN_KEY = re.compile(
-    r"auth(?!or|-type)|token|passw|secret|key|cert", re.IGNORECASE
-)
-# ``user:password@host``, or anything in the query or after ``#name=``.
-_URL_LOGIN = re.compile(
-    r"://(?:[^/\s]*[^/\s:@][^/\s]*@|[^\s?#]*(?:\?\S|#[^\s=?]*[=?]\S))"
-)
-# A token as a folder of the address, ``https://npm.example/<token>/account/``:
-# long with a digit in it, or very long without any separator.
-_URL_PATH_LOGIN = re.compile(
-    r"//[^/\s]+/(?:[^/\s]*/)*(?:(?=[\w.~%-]*\d)[\w.~%-]{12,}|[^\W_]{20,})"
-)
-# Line ends for some readers of the file only: not for grep, or not for npm.
-_ODD_LINE_END = re.compile(r"\r(?!\n)|[\v\f\x1c-\x1e\x85\u2028\u2029]")
-_LOGIN_WORD = rf"(?:{_NPM_LOGIN_KEY.pattern})\w*[\"']?"
-# A login written without ``=``: ``token: value``, ``_authToken value``.
-_LOGIN_AFTER_COLON = re.compile(rf"{_LOGIN_WORD}\s*:\s*[\"']*[^\s\"']", re.IGNORECASE)
-_LOGIN_AFTER_SPACE = re.compile(rf"{_LOGIN_WORD}\s+[\"']*[^\s\"']", re.IGNORECASE)
-# In a comment, "ask for a token before you publish" is prose. A word with a digit
-# after ``token``, a token's prefix or a long word with a digit is not.
-_LOGIN_IN_COMMENT = re.compile(
-    rf"{_LOGIN_WORD}\s+\S*\d|\b(?:npm|gh[a-z])_\w|(?=[\w-]*\d)[\w-]{{20,}}",
-    re.IGNORECASE,
+# What an ``.npmrc`` may hold without being a login: known settings with a value that
+# cannot be one. Anything not listed counts as a possible login, comments included.
+_NPM_SWITCHES = """
+    allow-same-version always-auth audit auto-install-peers bin-links color
+    commit-hooks dedupe-peer-dependents depth disallow-workspace-cycles
+    enable-pre-post-scripts engine-strict fetch-retries fetch-retry-factor
+    fetch-retry-maxtimeout fetch-retry-mintimeout fetch-timeout force
+    foreground-scripts format-package-lock frozen-lockfile fund git-tag-version
+    global hoist ignore-scripts ignore-workspace-root-check include-workspace-root
+    install-links json legacy-peer-deps link-workspace-packages lockfile
+    lockfile-version long manage-package-manager-versions maxsockets
+    min-release-age network-concurrency offline omit-lockfile-registry-resolved optional
+    package-lock package-lock-only package-manager-strict prefer-dedupe
+    prefer-frozen-lockfile prefer-offline prefer-online prefer-workspace-packages
+    production progress provenance recursive-install
+    resolve-peers-from-workspace-root save save-bundle save-dev save-exact
+    save-optional save-peer save-prod save-workspace-protocol shamefully-hoist
+    shared-workspace-lockfile shrinkwrap side-effects-cache sign-git-commit
+    sign-git-tag strict-peer-dependencies strict-peer-deps strict-ssl symlink
+    timeout unicode update-notifier verify-store-integrity workspace-concurrency
+    workspaces workspaces-update
+""".split()
+_NPM_WORDS = {
+    "access": "public restricted",
+    "allow-git": "all none root",
+    "audit-level": "info low moderate high critical none",
+    "auth-type": "legacy web",
+    "include": "prod dev optional peer",
+    "install-strategy": "hoisted nested shallow linked",
+    "loglevel": "silent error warn notice http timing info verbose silly",
+    "node-linker": "hoisted isolated pnp",
+    "omit": "dev optional peer",
+    "replace-registry-host": "never always npmjs",
+    "resolution-mode": "highest time-based lowest-direct",
+    "save-prefix": "^ ~",
+    "save-workspace-protocol": "rolling",
+}
+_NPM_VARIABLE = r"\$\{\w+\??\}"
+# Host, port and folders. A longer folder name could be a token,
+# ``https://npm.example/<token>/account/``.
+_NPM_ADDRESS = r"[A-Za-z0-9.-]+(?::\d{1,5})?(?:/[\w.~-]{0,11})*"
+
+
+def _npm_setting(key: str, value: str) -> str:
+    value = rf"(?:{value}|{_NPM_VARIABLE})?"
+    return rf"(?:{key})[ \t]*=[ \t]*(?:{value}|\"{value}\"|'{value}')"
+
+
+_NPM_SWITCH = rf"(?:{'|'.join(_NPM_SWITCHES)})"
+_NPM_LOGIN = r"_auth|_authToken|_password|username|email|certfile|keyfile"
+_NPM_HARMLESS_LINE = re.compile(
+    "|".join(
+        [
+            _NPM_SWITCH,  # without a value: true
+            rf"(?://{_NPM_ADDRESS}/:)?"
+            + _npm_setting(_NPM_SWITCH, r"(?:true|false|null|\d{1,9})"),
+            *(
+                _npm_setting(key, f"(?:{'|'.join(map(re.escape, words.split()))})")
+                for key, words in _NPM_WORDS.items()
+            ),
+            _npm_setting(
+                r"(?:@[\w.~-]+:)?registry",
+                rf"https?://(?:{_NPM_VARIABLE}(?::{_NPM_VARIABLE})?@)?{_NPM_ADDRESS}",
+            ),
+            # A login that is only named: ``_authToken=${NPM_TOKEN}``, or empty.
+            rf"(?://{_NPM_ADDRESS}/:)?" + _npm_setting(_NPM_LOGIN, _NPM_VARIABLE),
+        ]
+    ),
+    re.ASCII,
 )
 
 
-def _is_npmrc_without_login(path: str) -> bool:
-    """Whether ``path`` is an ``.npmrc`` with settings only.
+def _npmrc_other_lines(lines: list[str]) -> list[str]:
+    """Lines of an ``.npmrc`` that are not known to be harmless.
 
-    Many projects check one in, and a search of the project should not ask because
-    of it. ``_authToken=${NPM_TOKEN}`` names a variable and holds no value. Any
-    doubt counts as a login, also in a comment.
+    Many projects check in an ``.npmrc`` with settings only, and a search of the
+    project should not ask because of it.
     """
-    # A link may lead to another secret.
-    if {Path(path).name, Path(os.path.realpath(path)).name} != {".npmrc"}:
-        return False
-    try:
-        text = _read_start(path)
-    except OSError:
-        return False
-    if len(text) >= _READ_LIMIT or "-----BEGIN" in text or _ODD_LINE_END.search(text):
-        return False
-    for line in text.split("\n"):
-        if len(line) > 1000:  # no setting is that long, and the patterns get slow
-            return False
-        line = re.sub(r"\$\{\w+\??\}", "", line).strip()
-        key, _, value = line.partition("=")
-        value = value.strip(" \t\"'")
-        if _URL_LOGIN.search(line) or _URL_PATH_LOGIN.search(line):
-            return False
-        if _NPM_LOGIN_KEY.search(key) and value not in ("", "true", "false"):
-            return False
-        comment = line.startswith(("#", ";"))
-        if (comment or not value) and _LOGIN_AFTER_COLON.search(line):
-            return False
-        if comment and _LOGIN_IN_COMMENT.search(line):
-            return False
-        if not comment and not value and _LOGIN_AFTER_SPACE.search(key):
-            return False
-    return True
+    return [
+        line
+        for line in lines
+        if (setting := line.removesuffix("\r").strip(" \t"))
+        and not _NPM_HARMLESS_LINE.fullmatch(setting)
+    ]
 
 
 def _matches_values(grep: _Grep, path: str) -> bool:
-    if set(grep.flags) & set("qlLc") or _is_npmrc_without_login(path):
+    if set(grep.flags) & set("qlLc"):
         return False
+    npmrc = Path(path).name == ".npmrc"
+    if npmrc:
+        try:
+            text = _read_start(path)
+        except OSError:
+            return False
+        # What a longer file holds after the part that was read is unknown.
+        npmrc = len(text) < _READ_LIMIT
+        if npmrc and not _npmrc_other_lines(text.split("\n")):
+            return False
     # --passthru prints every searched line, including non-matches.
     if grep.passthru:
         return True
@@ -978,6 +1012,9 @@ def _matches_values(grep: _Grep, path: str) -> bool:
         lines = [line.removesuffix("\r") for line in lines]
     if Path(path).name.startswith(".env") and not set(grep.flags) & {"C", "z"}:
         lines = _env_value_lines(lines)
+    # With -C a harmless line can bring its neighbours along.
+    if npmrc and not set(grep.flags) & {"C", "z"}:
+        lines = _npmrc_other_lines(lines)
     # Smart case is selected for the entire pattern set, not each alternative.
     ignore_case = "i" in grep.flags or (
         "S" in grep.flags

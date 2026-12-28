@@ -129,10 +129,6 @@ def test_a_glob_without_a_login_file_does_not_ask(project: Path, glob: str) -> N
         ("engine-strict=true", False),
         ("registry=https://registry.example/", False),
         ("always-auth=true", False),
-        ("init-author-name=Somebody", False),
-        ("# ask for a token before you publish", False),
-        ("# token: ${NPM_TOKEN}", False),
-        ("; see https://docs.example/about-authentication#tokens", False),
         ("always-auth", False),
         ("auth-type=web", False),
         ("registry=https://registry.example/api/npm/npm-virtual/", False),
@@ -142,6 +138,19 @@ def test_a_glob_without_a_login_file_does_not_ask(project: Path, glob: str) -> N
         ("//registry.example/:_authToken=${NPM_TOKEN}", False),
         ('//registry.example/:_authToken = "${NPM_TOKEN}"', False),
         ("registry=https://${NAME}:${PASS}@registry.example/", False),
+        ("fetch-retries=5", False),
+        ("save-prefix='~'", False),
+        ("@scope:registry=https://registry.example:8080/", False),
+        # Not a known setting, so a search too complex to evaluate asks.
+        ("init-author-name=Somebody", True),
+        ("# ask for a token before you publish", True),
+        ("# token: ${NPM_TOKEN}", True),
+        ("; see https://docs.example/about-authentication#tokens", True),
+        # A value alone, or under a name that doesn't say "login".
+        ("npm_synthetic", True),
+        ("00000000-0000-0000-0000-000000000000", True),
+        ("API=synthetic", True),
+        ("save-exact=synthetic", True),
         ("//registry.example/:_authToken=synthetic", True),
         ('"//registry.example/:_authToken"=synthetic', True),
         ("# //registry.example/:_authToken=synthetic", True),
@@ -181,6 +190,35 @@ def test_searching_a_project_asks_only_if_its_npmrc_holds_a_login(
 ) -> None:
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".npmrc").write_text(f"save-exact=true\r\n{line}\r\n", newline="")
+    assert is_allowlisted(search, tmp_path) is not asks
+
+
+def test_bare_token_line_in_the_npmrc_at_home_asks(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    npmrc = Path.home() / ".npmrc"
+    npmrc.write_text("save-exact=true\nnpm_synthetic\n")
+    assert not is_allowlisted("grep -rn npm_ ~", project)
+    assert _find_secret_path_in_cmd("grep -rn npm_ ~", project) is not None
+
+
+@pytest.mark.parametrize(
+    ("search", "asks"),
+    [
+        ("grep -rn TODO .", False),
+        ("grep -rn save-exact .", False),
+        ("grep -rn publish .", True),
+        # The harmless line brings its neighbour along.
+        ("grep -rn -C1 save-exact .", True),
+        ("grep -rn -A1 save-exact .", True),
+        ("grep -rzn save-exact .", True),
+    ],
+)
+def test_other_npmrc_lines_ask_only_if_the_search_prints_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, search: str, asks: bool
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".npmrc").write_text("save-exact=true\n# before you publish\n")
     assert is_allowlisted(search, tmp_path) is not asks
 
 
