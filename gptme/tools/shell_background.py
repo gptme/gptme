@@ -30,7 +30,7 @@ from typing import Any, Literal, cast
 from ..hooks._policy_block import policy_block_message
 from ..hooks.types import StopPropagation
 from ..message import Message
-from ..sandbox import apply_memory_limit, sandbox_shell_cmd
+from ..sandbox import apply_memory_limit, popen_shell, sandbox_shell_cmd
 from ..util.bash_cmd import bash_cmd
 from ..util.context import md_codeblock
 from ..util.output_storage import (
@@ -2038,7 +2038,7 @@ def start_background_job(
     # the pinned session workspace, never ``cwd``: binding the live cwd lets
     # ``cd /home`` widen the sandbox to the host's real /home.
     shell_cmd, env = sandbox_shell_cmd(shell_cmd)
-    process = subprocess.Popen(
+    process = popen_shell(
         shell_cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

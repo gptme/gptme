@@ -90,6 +90,7 @@ from ..sandbox import (
     SandboxConfig,
     _parse_size,
     apply_memory_limit,
+    popen_shell,
     sandbox_shell_cmd,
     verify_memory_limit,
 )
@@ -913,7 +914,7 @@ class ShellSession:
             with suppress(OSError):  # no /proc: every command keeps the timed wait
                 self._cleared_processes = _running_processes()
             try:
-                self.process = subprocess.Popen(
+                self.process = popen_shell(
                     shell_cmd,
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
