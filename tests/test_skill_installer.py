@@ -1,5 +1,6 @@
 """Tests for the skill installer module."""
 
+import subprocess
 import tarfile
 from pathlib import Path
 
@@ -431,6 +432,18 @@ class TestPublishSkill:
             tar.extractall(other, filter="data")
         folder = share_steps.split("gptme-util skills install ")[1].split()[0]
         assert (other / folder / "SKILL.md").is_file()
+
+    def test_publish_instructions_quote_for_windows(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """cmd.exe doesn't know single quotes."""
+        skill = tmp_path / "s"
+        assert init_skill(skill, name="My Skill")[0]
+        monkeypatch.setattr(
+            "gptme.lessons.installer._shell_join", subprocess.list2cmdline
+        )
+        msg = publish_skill(skill)[1]
+        assert 'gptme-util skills install "./My Skill"' in msg
 
     def test_publish_instructions_quote_the_name(self, tmp_path: Path):
         skill = tmp_path / "s"

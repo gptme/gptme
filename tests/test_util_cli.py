@@ -1,6 +1,7 @@
 """Tests for the gptme-util CLI."""
 
 import json
+import logging
 import os
 import re
 import time
@@ -1024,7 +1025,9 @@ def test_tools_call_non_default_tool():
     assert "Available tools" in result.output
 
 
-def _call_with_args(monkeypatch: pytest.MonkeyPatch, fn, *args: str):
+def _call_with_args(
+    monkeypatch: pytest.MonkeyPatch, fn, *args: str, verbose: bool = False
+):
     tool = SimpleNamespace(
         name="t", is_available=True, functions=[SimpleNamespace(name="f", fn=fn)]
     )
@@ -1033,7 +1036,8 @@ def _call_with_args(monkeypatch: pytest.MonkeyPatch, fn, *args: str):
     monkeypatch.setattr("gptme.tools.init_tools", lambda **kw: None)
     monkeypatch.setattr("gptme.init._init_plugins", lambda: None)
     flags = [part for arg in args for part in ("--arg", arg)]
-    return CliRunner().invoke(main, ["tools", "call", "t", "f", *flags])
+    top = ["--verbose"] if verbose else []
+    return CliRunner().invoke(main, [*top, "tools", "call", "t", "f", *flags])
 
 
 def test_tools_call_converts_arguments_to_declared_types(
@@ -1114,6 +1118,18 @@ def test_tools_call_reports_a_failing_function_in_one_line(
 
     assert result.exit_code == 1
     assert result.output == f"Error calling function: {shown}\n"
+
+
+def test_tools_call_verbose_shows_the_traceback(monkeypatch: pytest.MonkeyPatch):
+    def fn(url: str):
+        raise AttributeError("a bug in the tool")
+
+    monkeypatch.setattr(logging.getLogger(), "level", logging.getLogger().level)
+    result = _call_with_args(monkeypatch, fn, "url=nope", verbose=True)
+
+    assert result.exit_code == 1
+    assert "Traceback (most recent call last)" in result.output
+    assert "Error calling function: a bug in the tool" in result.output
 
 
 def test_tools_call_execute_only_tool_message():

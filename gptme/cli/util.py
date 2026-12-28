@@ -40,6 +40,7 @@ import os
 import subprocess
 import sys
 import time
+import traceback
 from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
@@ -1779,7 +1780,8 @@ def tools_call(tool_name: str, function_name: str, arg: list[str]):
                 print(return_val)
         except Exception as e:
             # A refused URL or a missing file is the caller's to fix.
-            logging.getLogger(__name__).debug("Tool function failed", exc_info=True)
+            if click.get_current_context().find_root().params.get("verbose"):
+                traceback.print_exc()
             click.echo(
                 f"Error calling function: {str(e) or type(e).__name__}", err=True
             )
