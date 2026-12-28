@@ -442,6 +442,19 @@ def test_a_key_with_whitespace_repeated_by_the_server_is_not_printed(
     assert "[REDACTED]" in text
     for spelling in (SPACED, " ".join(SPACED.split()), repr(SPACED)[1:-1]):
         assert spelling not in text
+    assert " ".join(repr(SPACED)[1:-1].split()) not in text
+
+
+def test_a_json_text_body_with_an_escaped_whitespace_key_is_not_printed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # LM Studio-style plain-text body: JSON as text, collapsed after escaping
+    _install_client(monkeypatch, "local", SPACED)
+    error = _echoing_401(SPACED)
+    error.body = json.dumps({"message": f"Bad key {SPACED}"})
+    text, _ = _message(monkeypatch, "local/some-model", error)
+    assert "(401: " in text
+    assert "sk-a" not in text
 
 
 def _swap_while_in_flight(
@@ -496,14 +509,16 @@ def test_keys_of_one_generation_do_not_reach_the_next(
         llm.reply([Message("user", "hi")], "openai/some-model", stream=False)
 
     def other(*args, **kwargs):
+        llm_openai.get_client("openai")  # sends with the second key
         error = _echoing_401("sk-first")
         mark_llm_reply_origin(error)
         raise error
 
+    _install_client(monkeypatch, "openai", "sk-second")
     monkeypatch.setattr(llm, "_reply_after_hooks", other)
     with pytest.raises(openai.APIStatusError) as exc:
         llm.reply([Message("user", "hi")], "openai/some-model", stream=False)
-    assert not getattr(exc.value, "_gptme_sent_keys", ())
+    assert exc.value._gptme_sent_keys == ("sk-second",)  # type: ignore[attr-defined]
 
 
 def test_no_credit_reads_as_a_sentence() -> None:

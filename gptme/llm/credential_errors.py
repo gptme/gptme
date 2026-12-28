@@ -212,12 +212,10 @@ def _spellings(key: str) -> set[str]:
     into its message writes the key as Python or JSON does: a key with a tab, a
     line break or repeated spaces then no longer matches as it was sent.
     """
-    spellings = {
-        key,
-        " ".join(key.split()),
-        repr(key)[1:-1],
-        json.dumps(key)[1:-1],
-    }
+    escaped = {key, repr(key)[1:-1], json.dumps(key)[1:-1]}
+    # The collapse can follow the escaping: the text then has one space and a
+    # literal backslash-t where the key has two spaces and a tab.
+    spellings = escaped | {" ".join(spelling.split()) for spelling in escaped}
     return {spelling for spelling in spellings if spelling}
 
 
