@@ -240,7 +240,7 @@ def missing_module_help(error: Exception, tool_file: Path | None = None) -> str:
     if tool_file and _is_beside(module, tool_file):
         return (
             f"\n{module} is next to {tool_file.name}, but gptme doesn't look there. "
-            f"Set PYTHONPATH to {_quote(str(tool_file.parent))} before you start gptme."
+            f"Add {_quote(str(tool_file.parent))} to PYTHONPATH before you start gptme."
         )
     if detect_install_environment() in ("uvx", "pipx"):
         where = "has a Python of its own, without the packages you installed elsewhere"

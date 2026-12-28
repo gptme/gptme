@@ -388,7 +388,7 @@ def test_the_tools_own_second_file_is_not_on_pypi(tmp_path, own_code):
     (tmp_path / own_code).touch()
     error = ModuleNotFoundError("No module named 'nosuch'", name="nosuch")
     text = missing_module_help(error, tmp_path / "tool.py")
-    assert f'PYTHONPATH to "{tmp_path}"' in text
+    assert f'Add "{tmp_path}" to PYTHONPATH' in text
     assert "install" not in text.replace(str(tmp_path), "")
 
 

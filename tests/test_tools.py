@@ -1002,7 +1002,7 @@ def test_discover_tools_knows_the_users_own_second_file(
 
     assert _discover_tools([f"{package.name}.tool"]) == []
     assert f"nosuch_helper is next to {importer}" in caplog.text
-    assert f'PYTHONPATH to "{package}"' in caplog.text
+    assert f'Add "{package}" to PYTHONPATH' in caplog.text
     assert "To add nosuch_helper" not in caplog.text
 
 
