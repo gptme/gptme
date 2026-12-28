@@ -3768,6 +3768,95 @@ describe('useConversation', () => {
     }
   );
 
+  it.each([
+    [
+      'input box',
+      "openai-subscription may have retired gpt-5.4, or your account can't use it.\nCodex API error 400: {}",
+    ],
+    ['chat settings', 'Error code: 429 - Rate limit reached'],
+  ])('retries after the provider answered, with the model from the %s', async (from, text) => {
+    const conv$ = conversations$.get('chat-placeholder')!;
+    conv$.needsInitialStep.set(false);
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    step.mockRejectedValueOnce(new ApiClientError(text, 500));
+    await act(async () => {
+      await result.current.sendMessage({ message: 'Hello', options: { model: 'mock/refused' } });
+    });
+    const prompt = () => conv$.data.log.get().find((message) => message.content === 'Hello')!;
+    expect(prompt()._status).toBe('failed');
+    act(() => {
+      eventHandlers!.onMessageAdded!({
+        role: 'system',
+        content: '<budget:token_budget>1000000</budget:token_budget>',
+        hide: true,
+        timestamp: 'budget',
+      });
+      eventHandlers!.onMessageAdded!({
+        role: 'system',
+        content: `Error: ${text}`,
+        timestamp: 'error',
+      });
+      eventHandlers!.onError!(text);
+      if (from === 'chat settings')
+        conv$.chatConfig.set({ chat: { model: 'mock/picked-since' } } as never);
+    });
+    const picked = from === 'input box' ? { model: 'mock/picked-since' } : undefined;
+    await act(async () => {
+      await result.current.retryMessage(prompt(), picked);
+    });
+    expect(step).toHaveBeenCalledTimes(2);
+    expect(step.mock.calls[1][1]).toBe('mock/picked-since');
+    expect(sendMessageApi).toHaveBeenCalledTimes(1);
+
+    // Something newer still withholds it.
+    act(() => {
+      conv$.data.log.push({ role: 'user', content: 'Another window', timestamp: 'newer' });
+    });
+    await act(async () => {
+      await result.current.retryMessage(prompt());
+    });
+    expect(step).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['no model was picked', undefined, undefined, undefined, 'high'],
+    [
+      'only the model was picked since',
+      'mock/refused',
+      { model: 'mock/picked', reasoningEffort: undefined },
+      'mock/picked',
+      'high',
+    ],
+    [
+      'the effort was reset too',
+      'mock/refused',
+      { model: 'mock/picked', reasoningEffort: '' },
+      'mock/picked',
+      '',
+    ],
+  ])('retries with the right effort when %s', async (_case, sent, picked, model, effort) => {
+    const conv$ = conversations$.get('chat-placeholder')!;
+    conv$.needsInitialStep.set(false);
+    conv$.chatConfig.set({ chat: { model: 'mock/refused' } } as never);
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    step.mockRejectedValueOnce(new ApiClientError('Error code: 429 - Rate limit reached', 500));
+    await act(async () => {
+      await result.current.sendMessage({
+        message: 'Hello',
+        options: { model: sent, reasoningEffort: 'high' },
+      });
+    });
+    const prompt = conv$.data.log.get().find((message) => message.content === 'Hello')!;
+    await act(async () => {
+      await result.current.retryMessage(prompt, picked);
+    });
+    expect(step).toHaveBeenCalledTimes(2);
+    expect(step.mock.calls[1][1]).toBe(model);
+    expect(step.mock.calls[1]).toContain(effort);
+  });
+
   it.each(['edit', 'rerun', 'regenerate'])('owns refusals from %s generation', async (action) => {
     const conv$ = conversations$.get('chat-placeholder')!;
     conv$.needsInitialStep.set(false);
@@ -4063,6 +4152,12 @@ describe('useConversation', () => {
         timestamp: 'refusal',
       });
       eventHandlers!.onError!('Error code: 402 - Payment required');
+      eventHandlers!.onMessageAdded!({
+        role: 'system',
+        content: '<budget:token_budget>1000000</budget:token_budget>',
+        hide: true,
+        timestamp: 'budget',
+      });
     });
     const history = log$
       .get()

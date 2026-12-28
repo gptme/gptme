@@ -305,17 +305,23 @@ def test_old_fork_with_invalid_config_keeps_its_files(client, how, config_kind):
         config = "[chat]\ntools = 42\n"
     config_path.write_text(config)
 
+    can_save = config_kind == "unknown-key"
     if how == "server":
-        assert client.delete(f"/api/v2/conversations/{_SRC}").status_code == 200
-    else:
+        assert client.delete(f"/api/v2/conversations/{_SRC}").status_code == (
+            200 if can_save else 500
+        )
+    elif can_save:
         assert delete_conversation(_SRC)
+    else:
+        with pytest.raises(OSError, match="repair the fork config"):
+            delete_conversation(_SRC)
 
-    assert not (get_logs_dir() / _SRC).exists()
+    assert (get_logs_dir() / _SRC).exists() == (not can_save)
     own = fork / "workspace"
-    assert not own.is_symlink()
+    assert own.is_symlink() == (not can_save)
     assert (own / "report.txt").read_text() == "work"
     assert not list(fork.glob(".workspace-*"))
-    if config_kind == "unknown-key":
+    if can_save:
         assert "future_key = 1" in config_path.read_text()
         assert ChatConfig.from_logdir(fork).workspace == own.resolve()
     else:
@@ -409,3 +415,47 @@ def test_a_looping_workspace_link_elsewhere_does_not_block_deleting(client):
     assert client.delete(f"/api/v2/conversations/{_SRC}").status_code == 200
     assert not (get_logs_dir() / _SRC).exists()
     assert (other / "workspace").is_symlink()
+
+
+@pytest.mark.parametrize("how", ["server", "cli"])
+def test_old_fork_whose_config_the_loader_rejects_keeps_its_files(
+    client, monkeypatch, how
+):
+    _create(client)
+    workspace = get_logs_dir() / _SRC / "workspace"
+    (workspace / "report.txt").write_text("work")
+    fork = _fork(client)
+    _link_like_an_old_fork(fork, workspace)
+    real = ChatConfig.from_logdir.__func__  # type: ignore[attr-defined]
+
+    def rejects_the_fork(cls, path, **kwargs):
+        if Path(path) == fork:
+            raise ValueError("chat.name must be a string")
+        return real(cls, path, **kwargs)
+
+    monkeypatch.setattr(ChatConfig, "from_logdir", classmethod(rejects_the_fork))
+    if how == "server":
+        assert client.delete(f"/api/v2/conversations/{_SRC}").status_code == 500
+    else:
+        with pytest.raises(OSError, match="Cannot update workspace"):
+            delete_conversation(_SRC)
+
+    assert (get_logs_dir() / _SRC).exists()
+    assert (fork / "workspace").is_symlink()
+    assert (fork / "workspace" / "report.txt").read_text() == "work"
+    assert not list(fork.glob(".workspace-*"))
+
+
+def test_a_link_that_vanished_leaves_no_copy_folder_behind(client, monkeypatch):
+    _create(client)
+    workspace = get_logs_dir() / _SRC / "workspace"
+    fork = _fork(client)
+    _link_like_an_old_fork(fork, workspace)
+
+    def gone(path):
+        raise FileNotFoundError(errno.ENOENT, "link removed meanwhile")
+
+    monkeypatch.setattr(fork_module.os, "readlink", gone)
+    with pytest.raises(OSError, match="removed meanwhile"):
+        fork_module._detach_fork(fork, fork / "workspace", workspace, workspace)
+    assert not list(fork.glob(".workspace-*"))

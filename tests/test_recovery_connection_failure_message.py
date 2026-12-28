@@ -8,7 +8,9 @@ import openai
 import pytest
 
 from gptme.cli.fatal_error import _format_fatal_error
+from gptme.config import Config, ProviderConfig, UserConfig
 from gptme.llm import mark_llm_reply_origin, recovery
+from gptme.llm.models.types import ProviderPlugin
 
 
 @pytest.fixture(autouse=True)
@@ -47,6 +49,56 @@ def test_refused_local_server_is_named(closed_port: int) -> None:
     message = _format_fatal_error(error)
     assert f"http://127.0.0.1:{closed_port} (" in message
     assert "refused" in message.lower()
+    assert message.endswith("Is the local server running?")
+
+
+@pytest.mark.parametrize("address", [None, "http://127.0.0.1:11434/v1"])
+def test_nothing_at_the_default_local_address(
+    monkeypatch: pytest.MonkeyPatch, address: str | None
+) -> None:
+    """Without OPENAI_BASE_URL, local/ looks for Ollama: the setting may be what's missing."""
+    monkeypatch.delenv("OPENAI_API_BASE", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    if address:
+        monkeypatch.setenv("OPENAI_BASE_URL", address)
+    monkeypatch.setattr("gptme.config.get_config", lambda: Config(user=UserConfig()))
+    error = openai.APIConnectionError(
+        request=httpx2.Request("POST", "http://127.0.0.1:11434/v1/chat/completions")
+    )
+    error.__cause__ = httpx2.ConnectError("[Errno 111] Connection refused")
+    mark_llm_reply_origin(error)
+    message = _format_fatal_error(error)
+    assert message.startswith("Could not connect to http://127.0.0.1:11434 (")
+    # A server the user named may be starting; one that nobody named is not waited for.
+    assert recovery.is_transient_provider_error(error) is bool(address)
+    assert ("set OPENAI_BASE_URL" in message) is not bool(address)
+
+
+@pytest.mark.parametrize("source", ["plugin", "user provider"])
+def test_a_provider_that_names_the_default_address_is_retried(
+    monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    """Its address comes from the provider, so OPENAI_BASE_URL is not what's missing."""
+    address = "http://127.0.0.1:11434/v1"
+    monkeypatch.delenv("OPENAI_API_BASE", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    user = UserConfig()
+    plugins: tuple[ProviderPlugin, ...] = ()
+    if source == "plugin":
+        plugins = (ProviderPlugin(name="mine", api_key_env=None, base_url=address),)
+    else:
+        user = UserConfig(providers=[ProviderConfig(name="mine", base_url=address)])
+    monkeypatch.setattr("gptme.config.get_config", lambda: Config(user=user))
+    monkeypatch.setattr(
+        "gptme.llm.provider_plugins.discover_provider_plugins", lambda: plugins
+    )
+    error = openai.APIConnectionError(
+        request=httpx2.Request("POST", f"{address}/chat/completions")
+    )
+    error.__cause__ = httpx2.ConnectError("[Errno 111] Connection refused")
+    mark_llm_reply_origin(error)
+    assert recovery.is_transient_provider_error(error)
+    message = _format_fatal_error(error)
     assert message.endswith("Is the local server running?")
 
 

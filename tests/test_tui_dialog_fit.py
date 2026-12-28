@@ -9,6 +9,7 @@ import pytest
 
 pytest.importorskip("textual")
 
+from textual import events
 from textual.widget import Widget
 from textual.widgets import OptionList
 
@@ -79,6 +80,24 @@ async def test_end_of_a_command_can_be_reached(tmp_path, lines):
         await pilot.press("end")
         await pilot.wait_for_scheduled_animations()
         assert preview.scroll_offset.y == preview.max_scroll_y
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("height", "words"), [(24, 10), (24, 200), (15, 10)])
+async def test_end_of_a_command_can_be_reached_below_a_warning(tmp_path, height, words):
+    """The warning quotes a path that the model chose, however long it is."""
+    app = _app(tmp_path)
+    async with app.run_test(size=(80, height)) as pilot:
+        screen = ConfirmScreen(None, _command(12), warning="long/path " * words)
+        preview = await _open(pilot, screen, "#confirm-preview")
+        await _until(pilot, lambda: "more lines [pgdn]" in _edge(screen))
+        for _ in range(12):
+            await pilot.press("pagedown")
+        await _until(pilot, lambda: preview.scroll_offset.y == preview.max_scroll_y > 0)
+        command = preview.children[-1]
+        assert command.region.bottom <= preview.region.bottom
+        assert _is_inside(preview, screen)
+        await _until(pilot, lambda: _edge(screen) == "")
 
 
 @pytest.mark.asyncio
@@ -334,3 +353,230 @@ async def test_lower_edge_of_a_list(tmp_path, rows, edge):
         )
         await app.push_screen(screen)
         await _until(pilot, lambda: _edge(screen).endswith(edge))
+
+
+def _shown(screen: DialogScreen) -> bool:
+    """Every part of the dialog has at least a line inside its border."""
+    dialog = screen.query_one("#confirm-dialog")
+    return all(
+        area.scrollable_content_region.height
+        and area.region.bottom <= dialog.content_region.bottom
+        for area in screen.query("#confirm-help, #elicit-input, " + screen.SCROLL_AREAS)
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("question", "text", "answers"),
+    [
+        (
+            {"type": "choice", "prompt": "Which?", "options": list("abcde")},
+            "#confirm-header",
+            "#elicit-choice",
+        ),
+        (
+            {"type": "multi_choice", "prompt": "Which?", "options": list("abcde")},
+            "#confirm-header",
+            "#elicit-multi",
+        ),
+        ({"type": "text", "prompt": "Name?"}, "#confirm-header", "#elicit-input"),
+        (
+            {"type": "choice", "options": list("abcde")},
+            "#confirm-title",
+            "#elicit-choice",
+        ),
+        ({"type": "confirmation"}, "#confirm-title", "#confirm-help"),
+    ],
+)
+async def test_long_question_leaves_room_for_its_answers(
+    tmp_path, question, text, answers
+):
+    """The answers were pushed out of the dialog, and PgDn crashed the app."""
+    long = _command(30)
+    key = "description" if "prompt" in question else "prompt"
+    screen = ElicitScreen(ElicitationRequest(**{**question, key: long}))
+    app = _app(tmp_path)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        await app.push_screen(screen)
+        await _until(pilot, lambda: _shown(screen))
+        answer = screen.query_one(answers)
+        await _until(pilot, lambda: answer.max_scroll_y == 0)  # all of them
+        part = screen.query_one(text).parent
+        assert isinstance(part, Widget)
+        assert part.region.height >= 3
+        await _until(pilot, lambda: _edge(screen).endswith("more lines [pgdn]"))
+        for _ in range(30):
+            if part.scroll_offset.y == part.max_scroll_y:
+                break
+            await pilot.press("pagedown")
+            await pilot.wait_for_scheduled_animations()
+        assert part.scroll_offset.y == part.max_scroll_y > 0
+        await _until(pilot, lambda: _edge(screen) == "")
+        if isinstance(answer, OptionList):
+            assert answer.highlighted == 0
+            await pilot.press("down", "pagedown", "pagedown", "up", "down")
+            assert answer.highlighted == 1  # one too many marks no other answer
+        await pilot.press("pageup")
+        await _until(pilot, lambda: part.scroll_offset.y < part.max_scroll_y)
+
+
+@pytest.mark.asyncio
+async def test_long_question_can_be_read_while_a_message_is_written(tmp_path):
+    app = _app(tmp_path)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        app.query_one("#input", ChatInput).text = "a message"
+        request = ElicitationRequest(
+            type="choice", prompt=_command(30), options=["a", "b"]
+        )
+        screen = ElicitScreen(request)
+        await app.push_screen(screen)
+        await _until(pilot, lambda: _shown(screen))
+        part = screen.query_one("#confirm-title").parent
+        assert isinstance(part, Widget)
+        await pilot.press("pagedown")
+        await _until(pilot, lambda: part.scroll_offset.y > 0)
+        assert screen.drafting
+        assert not screen.answering
+
+
+@pytest.mark.asyncio
+async def test_long_question_comes_back_when_the_window_grows(tmp_path):
+    """A part that was wholly cut off gets its rows again."""
+    app = _app(tmp_path)
+    async with app.run_test(size=(80, 40)) as pilot:
+        await pilot.pause()
+        request = ElicitationRequest(
+            type="choice",
+            prompt="Which?",
+            description=_command(30),
+            options=[f"option {i}" for i in range(10)],
+        )
+        screen = ElicitScreen(request)
+        await app.push_screen(screen)
+        await _until(pilot, lambda: _shown(screen))
+        await pilot.resize_terminal(80, 8)
+        await _until(pilot, lambda: "window is too small" in _edge(screen))
+        await pilot.press("pagedown", "pagedown")  # crashed
+        await pilot.resize_terminal(80, 24)
+        await _until(pilot, lambda: _shown(screen))
+        choice = screen.query_one("#elicit-choice")
+        assert choice.scrollable_content_region.height >= 5
+
+
+@pytest.mark.asyncio
+async def test_long_header_leaves_room_for_the_command(tmp_path):
+    screen = ConfirmScreen(None, _command(10))
+    screen.confirmation_header = _command(20)
+    app = _app(tmp_path)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        await app.push_screen(screen)
+        await _until(pilot, lambda: _shown(screen))
+        preview = screen.query_one("#confirm-preview")
+        assert preview.has_focus
+        assert preview.region.height >= 4
+
+
+def _press_at_once(app: GptmeApp, *keys: str) -> None:
+    """Press keys faster than a busy app handles them."""
+    for key in keys:
+        app.post_message(events.Key(key, key if len(key) == 1 else None))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("letter", ["y", "a", "n"])
+async def test_page_down_takes_back_a_letter_pressed_just_before(
+    tmp_path, monkeypatch, letter
+):
+    """However busy the app is: this letter would run the command."""
+    monkeypatch.setattr(DialogScreen, "ANSWER_DELAY", 0.5)
+    app = _app(tmp_path)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        screen = ConfirmScreen(None, _command(40))
+        preview = await _open(pilot, screen, "#confirm-preview")
+        _press_at_once(app, letter, "pagedown")
+        await _until(pilot, lambda: preview.scroll_offset.y > 0)
+        await asyncio.sleep(screen.ANSWER_DELAY + 0.2)
+        assert app.screen is screen
+        assert screen._held is None
+        assert not app.auto_confirm
+
+
+@pytest.mark.asyncio
+async def test_page_keys_keep_their_place_among_other_keys(tmp_path):
+    """Enter would pick another option than the one people see marked."""
+    app = _app(tmp_path)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        options = [f"option {i}" for i in range(30)]
+        request = ElicitationRequest(type="choice", prompt="Which?", options=options)
+        screen = ElicitScreen(request)
+        choice = await _open(pilot, screen, "#elicit-choice")
+        assert isinstance(choice, OptionList)
+        _press_at_once(app, "end", "pageup")
+        await _until(pilot, lambda: choice.highlighted not in (0, 29))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rows", [13, 16])
+async def test_low_window_shows_the_header_of_a_command(tmp_path, rows):
+    """Its only row was the empty one above it."""
+    screen = ConfirmScreen(None, _command(12))
+    screen.confirmation_header = "Destination: memory.md"
+    app = _app(tmp_path)
+    async with app.run_test(size=(80, rows)) as pilot:
+        await pilot.pause()
+        await app.push_screen(screen)
+        header = screen.query_one("#confirm-header")
+        part = header.parent
+        assert isinstance(part, Widget)
+        await _until(pilot, lambda: part.region.height > 0 and _edge(screen) != "")
+        assert header.region.y == part.region.y
+        dialog = screen.query_one("#confirm-dialog")
+        assert header.region.bottom <= dialog.content_region.bottom
+
+
+@pytest.mark.asyncio
+async def test_page_down_works_at_once_after_the_window_grew(tmp_path):
+    screen = ConfirmScreen(None, _command(60))
+    screen.confirmation_header = _command(12)
+    app = _app(tmp_path)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        await app.push_screen(screen)
+        await _until(pilot, lambda: _shown(screen))
+        header = screen.query_one("#confirm-header").parent
+        assert isinstance(header, Widget)
+        header.scroll_end(animate=False)
+        await _until(pilot, lambda: header.scroll_offset.y > 0)
+        await pilot.resize_terminal(80, 50)
+        await _until(pilot, lambda: header.max_scroll_y == 0)
+        await pilot.press("pagedown")
+        preview = screen.query_one("#confirm-preview")
+        await _until(pilot, lambda: preview.scroll_offset.y > 0)
+
+
+@pytest.mark.asyncio
+async def test_page_down_finds_a_header_that_went_back_to_its_start(tmp_path):
+    """After a larger window it counted as read, and stayed out of reach."""
+    screen = ConfirmScreen(None, _command(60))
+    screen.confirmation_header = _command(12)
+    app = _app(tmp_path)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        await app.push_screen(screen)
+        await _until(pilot, lambda: _shown(screen))
+        header = screen.query_one("#confirm-header").parent
+        assert isinstance(header, Widget)
+        header.scroll_end(animate=False)
+        await _until(pilot, lambda: header.scroll_offset.y > 0)
+        await pilot.resize_terminal(80, 50)
+        await _until(pilot, lambda: header.max_scroll_y == 0)
+        await pilot.resize_terminal(80, 24)
+        await _until(pilot, lambda: header.max_scroll_y > 0 and _shown(screen))
+        assert header.scroll_offset.y == 0
+        await pilot.press("pagedown")
+        await _until(pilot, lambda: header.scroll_offset.y > 0)

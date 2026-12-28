@@ -12,6 +12,7 @@ import {
   useImperativeHandle,
   useLayoutEffect,
   type Ref,
+  type RefObject,
   type FC,
   type Dispatch,
   type FormEvent,
@@ -98,8 +99,13 @@ export interface ChatInputHandle {
   submitSeed: (expectedMessage: string) => void;
 }
 
+/** A model picked in the composer that nothing was sent with yet. */
+export type PickedModel = Pick<ChatOptions, 'model' | 'reasoningEffort'>;
+
 interface Props {
   ref?: Ref<ChatInputHandle>;
+  /** Holds this composer's picked model, so Retry in the same pane can use it. */
+  pickedModelRef?: RefObject<PickedModel | undefined>;
   conversationId?: string;
   /** Server that owns the conversation; defaults to the primary server. */
   serverId?: string;
@@ -475,6 +481,7 @@ export const ChatInput: FC<Props> = ({
   isReadOnly,
   defaultModel = '',
   ref,
+  pickedModelRef,
   autoFocus$,
   value,
   onChange,
@@ -640,6 +647,14 @@ export const ChatInput: FC<Props> = ({
       setTopPStore(conversationId, topP);
     }
   }, [topP, conversationId]);
+
+  useEffect(() => {
+    if (!pickedModelRef || !hasExplicitModelSelection) return;
+    pickedModelRef.current = { model: selectedModel, reasoningEffort };
+    return () => {
+      pickedModelRef.current = undefined;
+    };
+  }, [pickedModelRef, hasExplicitModelSelection, selectedModel, reasoningEffort, conversationId]);
 
   const [selectedWorkspace, setSelectedWorkspace] = useState<string>(
     // For new conversations, use the selected workspace from sidebar, otherwise default to '.'

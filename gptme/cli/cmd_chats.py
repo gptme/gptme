@@ -604,6 +604,7 @@ def chats_clean(max_messages: int, include_test: bool, delete: bool, json_output
         gptme-util chats clean --include-test   # Include test/eval conversations
     """
     from ..logmanager.cleanup import delete_empty_conversation
+    from ..logmanager.fork import read_workspace_links_once
 
     _ensure_tools()
 
@@ -635,18 +636,19 @@ def chats_clean(max_messages: int, include_test: bool, delete: bool, json_output
         deleted_count = 0
         freed_bytes = 0
         if delete:
-            for r in results:
-                try:
-                    if delete_empty_conversation(
-                        r["conversation"].id, max_messages=max_messages
-                    ):
-                        deleted_count += 1
-                        freed_bytes += r["size_bytes"]
-                except OSError as e:
-                    click.echo(
-                        f"Warning: could not delete {r['conversation'].id}: {e}",
-                        err=True,
-                    )
+            with read_workspace_links_once():
+                for r in results:
+                    try:
+                        if delete_empty_conversation(
+                            r["conversation"].id, max_messages=max_messages
+                        ):
+                            deleted_count += 1
+                            freed_bytes += r["size_bytes"]
+                    except OSError as e:
+                        click.echo(
+                            f"Warning: could not delete {r['conversation'].id}: {e}",
+                            err=True,
+                        )
 
         output = {
             "found": len(results),
@@ -680,14 +682,15 @@ def chats_clean(max_messages: int, include_test: bool, delete: bool, json_output
         click.echo()
         deleted = 0
         freed_bytes = 0
-        for r in results:
-            conv_id = r["conversation"].id
-            try:
-                if delete_empty_conversation(conv_id, max_messages=max_messages):
-                    deleted += 1
-                    freed_bytes += r["size_bytes"]
-            except OSError as e:
-                click.echo(f"Warning: could not delete {conv_id}: {e}", err=True)
+        with read_workspace_links_once():
+            for r in results:
+                conv_id = r["conversation"].id
+                try:
+                    if delete_empty_conversation(conv_id, max_messages=max_messages):
+                        deleted += 1
+                        freed_bytes += r["size_bytes"]
+                except OSError as e:
+                    click.echo(f"Warning: could not delete {conv_id}: {e}", err=True)
 
         click.echo(
             f"Deleted {deleted} conversation(s), freed {_format_size(freed_bytes)}."

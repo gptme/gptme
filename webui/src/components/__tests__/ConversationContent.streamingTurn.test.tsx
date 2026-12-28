@@ -68,6 +68,7 @@ const client = {
     return Promise.resolve();
   }),
   closeEventStream: jest.fn(),
+  retryConversationCreation: jest.fn(() => false),
   step: jest.fn().mockResolvedValue(undefined),
   getChatConfig: jest.fn().mockResolvedValue(null),
   getConversation: jest.fn(),
@@ -114,7 +115,14 @@ jest.mock('react-router-dom', () => ({
   useNavigate: () => mockNavigate,
   useSearchParams: () => [new URLSearchParams(), jest.fn()],
 }));
-jest.mock('../ChatInput', () => ({ ChatInput: () => <div data-testid="chat-input" /> }));
+jest.mock('../ChatInput', () => ({
+  ChatInput: ({ pickedModelRef }: { pickedModelRef: { current: unknown } }) => (
+    <button
+      data-testid="chat-input"
+      onClick={() => (pickedModelRef.current = { model: 'mock/picked' })}
+    />
+  ),
+}));
 jest.mock('../OpenConversationPathButton', () => ({ OpenConversationPathButton: () => null }));
 jest.mock('../BranchIndicator', () => ({ BranchIndicator: () => null }));
 jest.mock('@/components/ui/use-toast', () => ({ useToast: () => ({ toast: jest.fn() }) }));
@@ -737,4 +745,35 @@ describe('a phone keyboard resizing the message viewport', () => {
     resizeViewport(200);
     expect(state.scrollTop).toBe(50);
   });
+});
+
+it("retries with the model picked in its own pane, not the other pane's", async () => {
+  const id = 'retry-in-two-panes';
+  const failed = (): Message => ({
+    role: 'user',
+    content: 'Hello',
+    timestamp: '2026-12-07T10:00:00Z',
+    _status: 'failed',
+    _retry: { persistence: 'saved', options: { model: 'mock/refused' } },
+  });
+  initConversation(id, {
+    id,
+    name: id,
+    log: [failed()],
+    logfile: id,
+    branches: {},
+    workspace: '/',
+  });
+  const panes = [0, 1].map(() => render(<ConversationContent conversationId={id} />));
+  fireEvent.click(within(panes[0].container).getByTestId('chat-input'));
+  for (const [pane, model] of [
+    [panes[1], 'mock/refused'],
+    [panes[0], 'mock/picked'],
+  ] as const) {
+    act(() => conversations$.get(id)!.data.log.set([failed()]));
+    client.step.mockClear();
+    fireEvent.click(await within(pane.container).findByRole('button', { name: /retry/i }));
+    await waitFor(() => expect(client.step).toHaveBeenCalledTimes(1));
+    expect(client.step.mock.calls[0]).toContain(model);
+  }
 });

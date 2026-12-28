@@ -614,6 +614,46 @@ def test_a_value_printed_as_text_is_not_an_invented_object():
     assert correction_after_step(chat(reply, *history)) is None
 
 
+def test_a_number_before_a_full_stop_is_not_an_invented_object():
+    # The output says `side set to 55.`: the period ends the sentence, so 55 was
+    # printed. `55.3` is a different number and still does not count.
+    boards = [board(50, 70, 100), board(0, 0, 85)]
+    reply = "# Result\n\n```json\n" + board(50, 55, 85) + "\n```"
+    sentence = ran("python desk.py --step 4", "front is 50, side set to 55.")
+    assert (
+        correction_after_step(
+            chat(reply, ran("python desk.py", "\n".join(boards)), sentence)
+        )
+        is None
+    )
+    decimal = ran("python desk.py --step 4", "side set to 55.3")
+    note = correction_after_step(
+        chat(reply, ran("python desk.py", "\n".join(boards)), decimal)
+    )
+    assert note is not None
+    # A file name that starts with 55 does not print the number 55 either.
+    listing = ran("ls out", "55.json")
+    note = correction_after_step(
+        chat(reply, ran("python desk.py", "\n".join(boards)), listing)
+    )
+    assert note is not None
+
+
+def test_a_numbered_list_does_not_print_its_numbers():
+    # `55.` or `55)` starts a list item here: nothing printed the value 55.
+    boards = [board(50, 70, 100), board(0, 0, 85)]
+    reply = "# Result\n\n```json\n" + board(50, 55, 85) + "\n```"
+    real = ran("python desk.py", "\n".join(boards))
+    for mark in ".)":
+        steps = f"54{mark} Fix the desk\n  55{mark} Run the tests"
+        listing = ran("cat steps.md", steps)
+        assert correction_after_step(chat(reply, real, listing)) is not None
+    # A value inside a list item was printed, and so was one alone on its line.
+    for printed in ("1. side set to 55.", "55. ", "55) \nDone"):
+        item = ran("cat steps.md", printed)
+        assert correction_after_step(chat(reply, real, item)) is None
+
+
 def test_a_boolean_printed_by_python_is_not_an_invented_object():
     # A Python tool prints `ok=True`, not JSON `true`. Only the boolean differs from
     # the real objects, and the output names it, so no correction is due.

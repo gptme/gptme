@@ -263,7 +263,8 @@ turn ends, and so does everything queued after it.
 
 When a tool is about to execute, a confirmation dialog shows a preview;
 press :kbd:`y` to execute, :kbd:`n` to skip, or :kbd:`a` to auto-confirm for
-the rest of the session. These letters answer after half a second. If you go on
+the rest of the session. If the call looks risky, for example because it
+can show a password, the dialog says so. These letters answer after half a second. If you go on
 typing or paste text in that time, or begin with any other letter, you are
 writing a message, and nothing is answered. :kbd:`Backspace`, or
 scrolling the preview with a key, takes the letter back. :kbd:`Enter`, or the
@@ -276,7 +277,9 @@ skips it. Your message is kept.
 
 When a command is longer than the dialog, its lower edge says how many lines are
 still below, as shown there: a long line that wraps counts once for each row.
-:kbd:`PageUp` and :kbd:`PageDown` scroll the preview.
+:kbd:`PageUp` and :kbd:`PageDown` scroll the preview. A long question or
+description scrolls with the same keys, and its answers stay in view below it.
+The arrow keys move through the answers.
 
 If the agent asks for a secret, such as an API key, pasted text goes to that
 question and not to your message, and :kbd:`Enter` doesn't send your message

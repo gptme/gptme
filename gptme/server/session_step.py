@@ -2391,6 +2391,10 @@ def step(
     model_meta = get_model(model)
     set_default_model(model_meta)
     record_runtime_selection(model, "api_request")
+    if "/" not in model:
+        # `gptme -m claude-sonnet-5-5` or `-m openai-subscription` is saved in the
+        # chat as typed, but everything below needs to know the provider.
+        model = model_meta.full
 
     # Trigger SESSION_START hook for new conversations
     assistant_messages = [m for m in manager.log.messages if m.role == "assistant"]

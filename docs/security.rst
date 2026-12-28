@@ -168,8 +168,9 @@ your model provider, and tools like the shell and browser can send it anywhere e
   fine-grained tokens and a dedicated account for agent work.
 - ``GPTME_GUARDRAILS=enforce`` blocks reads of common secret paths such as
   ``~/.ssh`` and ``.env``, and commands that print credentials (``env``,
-  ``set -x``). By default gptme only warns about them: in the terminal, and in the
-  web UI and the browser extension on the card that asks you to approve the call.
+  ``set -x``). By default gptme only warns about them: in the terminal, and in
+  ``gptme-tui``, the web UI and the browser extension where they ask you to approve
+  the call.
 - Clearly destructive commands (``rm -rf /``, ``curl … | bash``) are refused by the
   shell tool in every mode. Sent through tmux, watch or ipython, they are only
   blocked with ``enforce``, and get a warning by default.
