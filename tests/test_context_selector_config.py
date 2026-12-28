@@ -20,6 +20,8 @@ from gptme.context.selector.file_config import FileSelectorConfig
         ("max_input_bytes", -1),
         ("max_provider_requests", "1"),
         ("strategy", "rules"),
+        ("enabled", "false"),
+        ("lesson_use_yaml_metadata", "false"),
         ("llm_model", 4),
         ("lesson_priority_boost", "bad"),
         ("lesson_priority_boost", {"high": "2.0"}),
