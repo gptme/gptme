@@ -479,8 +479,9 @@ def test_tool_without_a_sample_shows_its_own_example_call(tool_format):
     (call,) = ToolUse.iter_from_content(prompt, tool_format_override=tool_format)
     assert call.tool == "patch"
     assert call.args and "src/hello.py" in call.args[0]
-    assert "<<<<<<< ORIGINAL" in call.content
-    assert ">>>>>>> UPDATED" in call.content
+    body = call.content or ""
+    assert "<<<<<<< ORIGINAL" in body
+    assert ">>>>>>> UPDATED" in body
 
 
 @pytest.mark.parametrize(
