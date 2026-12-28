@@ -241,6 +241,23 @@ def test_never_offered(ws, command):
     assert verdict == pp.Verdict()
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd sub; python3 test_a.py",
+        "cd sub | python3 test_a.py",
+        "cd sub || python3 test_a.py",
+        "cd sub; pytest",
+        "pytest && cd sub && python3 test_a.py",
+    ],
+)
+def test_a_cd_without_a_leading_and_never_uses_the_root_script_rule(ws, command):
+    (ws / "sub" / "test_a.py").write_text("different program\n")
+    allow(ws, ("python3", "test_a.py"), ("pytest",))
+    assert shell(ws, "python3 test_a.py").reason
+    assert shell(ws, command) == pp.Verdict()
+
+
 # ------------------------------------------------------------------- files
 
 
