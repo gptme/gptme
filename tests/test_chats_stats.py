@@ -533,6 +533,24 @@ def test_cli_stats_real_mixed_model_usage(usage_histories):
     assert "1 convs" in b_line and "22 tok" in b_line and "$0.25" in b_line
 
 
+def test_metadata_without_usage_is_not_an_unknown_model(usage_histories):
+    """Every new conversation starts with a system message that has metadata."""
+    first = {"checkout_trust": "trusted", "prompt_model": "provider/model-a"}
+    usage_histories(
+        "answered", [first, {"model": "provider/model-a", "input_tokens": 10}]
+    )
+    usage_histories("failed", [first])
+
+    result = CliRunner().invoke(main, ["chats", "stats", "--json"])
+
+    assert result.exit_code == 0, result.output
+    by_model = json.loads(result.output)["by_model"]
+    assert {model: row["conversations"] for model, row in by_model.items()} == {
+        "provider/model-a": 1,
+        "unknown": 1,
+    }
+
+
 @pytest.mark.parametrize("since", [None, "7d"])
 def test_cli_stats_unknown_zero_and_filtered_usage(usage_histories, since):
     # Usage before any model is known stays unknown; metadata without a model
