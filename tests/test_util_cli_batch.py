@@ -551,6 +551,11 @@ NO_PROVIDER = """\
             "ValueError: boom\n",
             "ValueError: boom",
         ),
+        (
+            "· ERROR    Fatal error occurred\n"
+            "· ERROR    attempt to bind 127.0.0.1:8080 in use\n",
+            "attempt to bind 127.0.0.1:8080 in use",
+        ),
         ("\n \n", None),
     ],
 )
