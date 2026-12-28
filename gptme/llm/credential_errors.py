@@ -4,6 +4,7 @@ A mistyped or expired key is a common first-run failure. The SDKs report it as
 a bare 401 with a serialized body, which names neither the key nor its source.
 """
 
+import json
 import os
 import re
 import traceback
@@ -14,6 +15,7 @@ from .recovery import (
     describe_connection_failure,
     is_out_of_memory_error,
 )
+from .sent_keys import sent_keys
 
 if TYPE_CHECKING:
     from ..config import Config
@@ -203,10 +205,32 @@ def _describe_serialized_body(error: BaseException) -> str | None:
 _PUBLIC_PLACEHOLDERS = frozenset({"ollama"})
 
 
-def _without_sent_key(text: str, provider: str) -> str:
-    """*text* with the key of ``provider``'s client taken out.
+def _spellings(key: str) -> set[str]:
+    """The ways a server or an SDK can write *key* back into a message.
 
-    From the client, because the SDK leaves the key out of ``error.request``.
+    ``_reason_in_body`` collapses whitespace, and an SDK that puts the whole body
+    into its message writes the key as Python or JSON does: a key with a tab, a
+    line break or repeated spaces then no longer matches as it was sent.
+    """
+    python_repr = repr(key)
+    escaped = {key, python_repr[1:-1], json.dumps(key)[1:-1]}
+    if python_repr.startswith('"'):
+        # repr(message) can use single quotes even when repr(key) uses double
+        # quotes: surrounding text containing a double quote changes the choice.
+        escaped.add(python_repr[1:-1].replace("'", "\\'"))
+    # The collapse can follow the escaping: the text then has one space and a
+    # literal backslash-t where the key has two spaces and a tab.
+    spellings = escaped | {" ".join(spelling.split()) for spelling in escaped}
+    return {spelling for spelling in spellings if spelling}
+
+
+def _without_sent_key(text: str, provider: str, error: BaseException) -> str:
+    """*text* with the key of ``provider``'s request taken out.
+
+    The key is the one the request carried (``sent_keys``), because the cached
+    client may hold another one by now. The client is read too, for an error that
+    did not pass through ``recover_generation``. Not from ``error.request``:
+    the SDK leaves the key out of it.
     """
     from . import llm_anthropic, llm_openai
 
@@ -217,13 +241,12 @@ def _without_sent_key(text: str, provider: str) -> str:
     )
     keys = {
         key
-        for client in clients
-        if isinstance(key := getattr(client, "api_key", None), str)
-        and key
-        and key not in _PUBLIC_PLACEHOLDERS
+        for key in (*sent_keys(error), *(getattr(c, "api_key", None) for c in clients))
+        if isinstance(key, str) and key and key not in _PUBLIC_PLACEHOLDERS
     }
     # Redact longer keys first so an overlapping shorter key cannot expose a suffix.
-    for key in sorted(keys, key=len, reverse=True):
+    spellings = {spelling for key in keys for spelling in _spellings(key)}
+    for key in sorted(spellings, key=len, reverse=True):
         text = text.replace(key, "[REDACTED]")
         # ``_reason_in_body`` cuts a long text, which can leave the start of the key
         for length in range(len(key) - 1, 0, -1):
@@ -244,7 +267,7 @@ def describe_rejected_credentials(error: BaseException) -> str | None:
 
     # Some servers repeat the key they refused
     reason = _without_sent_key(
-        _reason_in_body(getattr(error, "body", None)) or str(error), provider
+        _reason_in_body(getattr(error, "body", None)) or str(error), provider, error
     )
     sign_in = _SIGN_IN_COMMANDS[provider] if _is_sign_in(provider, error) else None
     credential = "sign-in" if sign_in else "API key"

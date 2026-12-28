@@ -91,6 +91,7 @@ from .retry_policy import (
     outlasts_retries,
     retry_delay_for_error,
 )
+from .sent_keys import record_sent_key
 from .subagent_deadline import (
     remaining_subagent_timeout,
     subagent_request_timeout,
@@ -1079,7 +1080,7 @@ def get_client(provider: Provider) -> OpenAI:
     """Get client for specific provider, initializing if needed."""
     if provider not in clients:
         init(provider, get_config())
-    return clients[provider]
+    return record_sent_key(clients[provider])
 
 
 def has_client(provider: Provider) -> bool:
