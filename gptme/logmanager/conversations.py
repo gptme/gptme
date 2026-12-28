@@ -918,6 +918,7 @@ def _iter_metas_with_cache(
     Lazy: a caller that stops early (``list_conversations``) only builds the
     metadata it consumed. Unreadable entries are skipped, never cut the page.
     """
+    conv_index.clean_up_once(logs_dir)
     batch_size = 64
     pending: list[tuple[str, ConversationMeta]] = []
     try:

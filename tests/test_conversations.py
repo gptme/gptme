@@ -1452,9 +1452,10 @@ def test_conv_index_does_not_pin_agent_fields(
     assert list_conversations(10, detail=detail)[0].agent_name == "Ada"
 
 
+@pytest.mark.parametrize("others", [["kept"], []], ids=["one left", "none left"])
 @pytest.mark.parametrize("through_gptme", [True, False])
 def test_conv_index_forgets_deleted_conversations(
-    indexed_logs: Path, tmp_path: Path, through_gptme: bool
+    indexed_logs: Path, tmp_path: Path, through_gptme: bool, others: list[str]
 ) -> None:
     """A deleted conversation's last message does not stay in the index."""
     import shutil
@@ -1464,7 +1465,8 @@ def test_conv_index_forgets_deleted_conversations(
     secret = {**_HELLO, "content": "my secret plan"}
     conv_dir = _make_conversation(indexed_logs, "gone", [secret])
     _settle(conv_dir)
-    _settle(_make_conversation(indexed_logs, "kept", [_HELLO]))
+    for name in others:
+        _settle(_make_conversation(indexed_logs, name, [_HELLO]))
     list_conversations(10)
     assert b"my secret plan" in _index_bytes(tmp_path)
 
@@ -1474,20 +1476,39 @@ def test_conv_index_forgets_deleted_conversations(
         shutil.rmtree(conv_dir)
         # The next process cleans up, even if it only reads from the index.
         conv_index._cleaned_logs_dirs.clear()
-        assert [c.id for c in list_conversations(10)] == ["kept"]
+        assert [c.id for c in list_conversations(10)] == others
     assert b"my secret plan" not in _index_bytes(tmp_path)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
 def test_conv_index_is_made_private(indexed_logs: Path, tmp_path: Path) -> None:
-    """An index others can read is closed to them before it is written to."""
+    """An index that others can open is replaced, with its sidecar files."""
     _settle(_make_conversation(indexed_logs, "conv", [_HELLO]))
     db = tmp_path / "cache" / "gptme" / "conversations-index.sqlite"
     db.parent.mkdir(parents=True)
-    db.touch()
-    db.chmod(0o644)
+    old = [Path(f"{db}{suffix}") for suffix in ("", "-wal", "-shm")]
+    for f in old:
+        f.touch()
+        f.chmod(0o644)
     list_conversations(10)
-    assert db.stat().st_mode & 0o777 == 0o600
+    assert db.stat().st_size
+    assert all(f.stat().st_mode & 0o077 == 0 for f in old if f.exists())
+
+
+@pytest.mark.parametrize(
+    ("raw", "query"), [(r"\u0061bc", "abc"), (r"a\/b", "a/b"), ("xyz", "abc")]
+)
+def test_search_finds_escaped_plain_characters(
+    indexed_logs: Path, raw: str, query: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """JSON may escape plain characters, though gptme itself does not."""
+    from gptme.tools.chats import search_chats
+
+    conv_dir = _make_conversation(indexed_logs, "escaped", [_HELLO])
+    path = conv_dir / "conversation.jsonl"
+    path.write_text(path.read_text().replace("hello", raw))
+    search_chats(query)
+    assert ("escaped" in capsys.readouterr().out) == (raw != "xyz")
 
 
 def test_scan_orders_same_time_conversations_by_id(indexed_logs: Path) -> None:

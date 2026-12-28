@@ -24,8 +24,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sqlite3
-import stat
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -45,6 +45,7 @@ _RACY_WINDOW_NS = 2_000_000_000
 # (U+0130 -> 'i', U+212A KELVIN SIGN -> 'k'): bytes.lower() cannot fold them.
 _RAW_PREFILTER_UNFOLDABLE = frozenset({"i", "k"})
 _RAW_PREFILTER_FORBIDDEN = frozenset({"\\", '"', "\n", "\r", "\t"})
+_ESCAPED_PLAIN_CHAR = re.compile(rb"\\u00[2-7]|\\/")
 _SYNC_SEARCH_HEAD = 32
 _PARALLEL_SEARCH_BATCH = 128
 # Logs dirs whose rows this process has already compared with the disk.
@@ -76,18 +77,16 @@ def _open_db() -> sqlite3.Connection | None:
         return None
     try:
         db_path.parent.mkdir(parents=True, exist_ok=True)
-        if db_path.exists():
+        if os.name == "posix" and db_path.exists():
             st = os.stat(db_path)
-            if os.name == "posix" and (
-                st.st_uid != os.getuid() or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
-            ):
-                logger.debug(
-                    "Ignoring conversations index not private to this user: %s", db_path
-                )
+            if st.st_uid != os.getuid():
+                logger.debug("Ignoring another user's conversations index: %s", db_path)
                 return None
-            if os.name == "posix" and st.st_mode & (stat.S_IRGRP | stat.S_IROTH):
-                os.chmod(db_path, 0o600)
-        else:
+            if st.st_mode & 0o077:
+                # Others could open it, or its sidecars: start a private one.
+                for suffix in ("", "-wal", "-shm"):
+                    Path(f"{db_path}{suffix}").unlink(missing_ok=True)
+        if not db_path.exists():
             # Create with 0o600 before SQLite opens it so other users cannot read it.
             fd = os.open(db_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             os.close(fd)
@@ -233,10 +232,6 @@ def get_cached_metas(
     hits: dict[str, ConversationMeta] = {}
     agents: dict[str, dict[str, Any]] = {}
     try:
-        if logs_key not in _cleaned_logs_dirs:
-            _cleaned_logs_dirs.add(logs_key)
-            _drop_rows_of_deleted(conn, logs_key)
-            conn.commit()
         # Query in chunks to stay well under SQLite's parameter limit (999).
         rows_by_id: dict[str, tuple[Any, ...]] = {}
         chunk_size = 500
@@ -331,12 +326,32 @@ def _drop_rows_of_deleted(conn: sqlite3.Connection, logs_key: str) -> None:
     )
 
 
+def _open_existing_db() -> sqlite3.Connection | None:
+    db_path = _index_db_path()
+    return _open_db() if db_path is not None and db_path.exists() else None
+
+
+def clean_up_once(logs_dir: Path) -> None:
+    """Drop rows of conversations that are gone, once per process and logs dir."""
+    logs_key = str(logs_dir.resolve())
+    if logs_key in _cleaned_logs_dirs:
+        return
+    _cleaned_logs_dirs.add(logs_key)
+    conn = _open_existing_db()
+    if conn is None:
+        return
+    try:
+        _drop_rows_of_deleted(conn, logs_key)
+        conn.commit()
+    except sqlite3.Error as exc:
+        logger.debug("Conversations meta cache clean-up failed: %s", exc)
+    finally:
+        conn.close()
+
+
 def forget_conversation(conv_dir: Path) -> None:
     """Drop a deleted conversation's rows, which quote its last message."""
-    db_path = _index_db_path()
-    if db_path is None or not db_path.exists():
-        return
-    conn = _open_db()
+    conn = _open_existing_db()
     if conn is None:
         return
     try:
@@ -429,7 +444,11 @@ def _file_matches_query(
     except OSError:
         return False
     if use_raw_prefilter:
-        return needle_bytes in raw.lower()
+        if needle_bytes in raw.lower():
+            return True
+        # gptme never escapes plain characters, but another writer may.
+        if not _ESCAPED_PLAIN_CHAR.search(raw):
+            return False
     return query_lower in _extract_searchable_text_from_bytes(raw).lower()
 
 
