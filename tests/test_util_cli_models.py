@@ -1,15 +1,16 @@
 """Tests for the models-related gptme-util CLI commands."""
 
 import json
+import threading
 import types
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import Mock, patch
 
 from click.testing import CliRunner
 
 from gptme.cli.util import main
 from gptme.config import ProviderConfig
-from gptme.llm import PROVIDER_DEFAULT_MODELS
-from gptme.llm.retry_policy import get_max_retries
+from gptme.llm import PROVIDER_DEFAULT_MODELS, llm_openai
 
 
 class TestModelsTest:
@@ -189,24 +190,40 @@ class TestModelsTest:
         assert result.exit_code == 0, result.output
         assert complete.call_args[0][1] == "mine/m1"
 
-    def test_does_not_wait_out_an_outage(self):
+    def test_does_not_wait_out_an_outage(self, monkeypatch):
         """A server that was down kept the test retrying for five minutes."""
-        attempts = []
+        requests = []
 
-        def complete(*args, **kwargs):
-            attempts.append(get_max_retries())
-            raise ConnectionError("Connection refused")
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                requests.append(self.path)
+                self.send_response(503)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
 
-        with (
-            patch("gptme.llm.get_provider_from_model", return_value="fake"),
-            patch("gptme.llm.init_llm"),
-            patch("gptme.llm._chat_complete", side_effect=complete),
-        ):
-            result = CliRunner().invoke(main, ["models", "test", "fake/m"])
-        assert result.exit_code == 1
-        assert "Connection refused" in result.output
-        assert attempts == [2]
-        assert get_max_retries() > 2
+            def log_message(self, *args):
+                pass
+
+        for name in ("GPTME_TEST_MAX_RETRIES", "GPTME_LLM_MAX_RETRIES"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv("OPENAI_API_BASE", raising=False)
+        # A proxy in the environment must not answer for the server.
+        monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+        monkeypatch.setenv("no_proxy", "127.0.0.1")
+        # Only the waiting is faked: the request and the retry loop are real.
+        monkeypatch.setattr(llm_openai, "backoff_wait", lambda *a, **kw: False)
+        monkeypatch.setattr(llm_openai, "clients", {})
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            monkeypatch.setenv(
+                "OPENAI_BASE_URL", f"http://127.0.0.1:{server.server_port}/v1"
+            )
+            result = CliRunner().invoke(main, ["models", "test", "local/m"])
+            server.shutdown()
+
+        assert result.exit_code == 1, result.output
+        assert "Request failed" in result.output
+        assert len(requests) == 2
 
     def test_bare_provider_no_default(self):
         """Test that providers without a default model (e.g. azure) give a clear error."""

@@ -488,12 +488,13 @@ def providers_test(provider_name: str):
         start = time.monotonic()
         try:
             models_response = client.models.list()
-        except (NotFoundError, AttributeError):
+        except (NotFoundError, AttributeError) as e:
             # Not found, or a web page, which the SDK trips over (AttributeError).
-            click.echo(
-                "   ❌ The server answers, but not with a list of models.\n"
-                "      Check the base URL: it usually ends in /v1."
-            )
+            click.echo("   ❌ The server answers, but not with a list of models.")
+            if isinstance(e, NotFoundError):
+                click.echo(f"      It says: {e}")
+            if not provider_cfg.base_url.rstrip("/").endswith("/v1"):
+                click.echo("      Check the base URL: it usually ends in /v1.")
             sys.exit(1)
         elapsed = time.monotonic() - start
         model_list = list(models_response)
