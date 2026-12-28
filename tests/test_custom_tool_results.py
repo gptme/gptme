@@ -59,6 +59,12 @@ def test_yielded_text_and_messages_can_be_mixed(run):
     assert [r.content for r in results] == ["one", "two", "three"]
 
 
+def test_empty_text_is_said_to_be_empty(run):
+    for execute in (lambda code, args, kwargs: "", _yields(" \n")):
+        [result] = run(execute)
+        assert result.content == "(empty text)"
+
+
 @pytest.mark.parametrize(
     "execute", [lambda code, args, kwargs: None, _yields()], ids=["none", "generator"]
 )

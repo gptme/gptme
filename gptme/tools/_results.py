@@ -8,7 +8,8 @@ def tool_result_message(result: object) -> Message:
     if isinstance(result, Message):
         return result
     if isinstance(result, str):
-        return Message("system", result)
+        # An empty answer says as little as none, e.g. "\n".join(matches) without any.
+        return Message("system", result if result.strip() else "(empty text)")
     raise TypeError(
         f"a tool must return or yield text or a Message, not {type(result).__name__}"
     )

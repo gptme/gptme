@@ -130,6 +130,25 @@ Return or ``yield`` what the assistant should read: plain text, or a ``Message``
 
 If something goes wrong, raise an exception that says what: ``raise ValueError("No price for 'lemon'. Known: carrot, chocolate")``. The assistant gets that text and can try again.
 
+Ask before it acts
+~~~~~~~~~~~~~~~~~~
+
+gptme runs a custom tool without asking, also when it asks before shell commands. If yours sends, buys or deletes something, let it ask first:
+
+.. code-block:: python
+
+    from gptme.hooks import ConfirmAction, get_confirmation
+
+    def execute(code, args, kwargs):
+        cake = (kwargs or {}).get("cake") or (code or "").strip()
+        answer = get_confirmation(preview=f"Order one {cake}")
+        if answer.action != ConfirmAction.CONFIRM:
+            return answer.message or "The user said no."
+        place_order(cake)  # your own function
+        return f"Ordered: {cake}"
+
+With ``--no-confirm``, and in runs without a terminal, the answer is always yes.
+
 Command Registration
 --------------------
 

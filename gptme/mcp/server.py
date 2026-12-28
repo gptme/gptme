@@ -24,6 +24,7 @@ import asyncio
 import logging
 import os
 import threading
+from collections.abc import Generator
 from io import TextIOWrapper
 from typing import IO, TYPE_CHECKING, Any
 
@@ -44,7 +45,7 @@ from ..util.interrupt import (
 from .agent_tools import AGENT_TOOLS
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator
+    from collections.abc import Callable
 
     from ..tools.base import ToolSpec
     from ..tools.shell import ShellSession
@@ -326,10 +327,8 @@ class GptmeMCPServer:
                         result = tool.execute(None, None, kwargs)  # type: ignore[misc]
                         if result is None:
                             output = ""
-                        elif hasattr(result, "__iter__") and not isinstance(
-                            result, str
-                        ):
-                            output = _collect_tool_output(result)  # type: ignore[arg-type]
+                        elif isinstance(result, Generator):
+                            output = _collect_tool_output(result)
                         else:
                             output = tool_result_message(result).content
 
