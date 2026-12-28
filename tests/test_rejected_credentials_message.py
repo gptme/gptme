@@ -28,7 +28,7 @@ from gptme.llm import (
     llm_openai,
     mark_llm_reply_origin,
 )
-from gptme.llm.credential_errors import _env_key_source
+from gptme.llm.credential_errors import _env_key_source, describe_provider_failure
 from gptme.message import Message
 
 SECRET = "sk-very-secret"
@@ -398,6 +398,112 @@ def test_a_short_secret_repeated_by_the_server_is_not_printed(
     text, _ = _message(monkeypatch, "local/some-model", _401_that_repeats(key))
     assert key not in text
     assert "(401: Bad key Bearer [REDACTED])" in text
+
+
+SPACED = "sk-a  b\tc\nd"
+
+
+def _echoing_401(key: str, *, body_has_reason: bool = True) -> openai.APIStatusError:
+    """OpenAI's own wording for a refused key, as a compatible server repeats it."""
+    message = f"Incorrect API key provided: {key}. You can find your API key at x."
+    body = {"message": message, "code": "invalid_api_key"}
+    return openai.APIStatusError(
+        f"Error code: 401 - {body}",
+        response=httpx2.Response(
+            401, request=httpx2.Request("POST", "https://example.com/v1")
+        ),
+        body=body if body_has_reason else None,
+    )
+
+
+def _install_client(
+    monkeypatch: pytest.MonkeyPatch, provider: str, key: str | None
+) -> None:
+    client = SimpleNamespace(api_key=key) if key else None
+    if provider == "anthropic":
+        monkeypatch.setattr(llm_anthropic, "_anthropic", client)
+    elif provider == "gptme":
+        monkeypatch.setattr(llm_anthropic, "_anthropic_gptme", client)
+        monkeypatch.setattr(llm_anthropic, "_anthropic_gptme_key", key)
+    else:
+        monkeypatch.setattr(llm_openai, "clients", {provider: client})
+
+
+@pytest.mark.parametrize("provider", ["openai", "local", "anthropic", "gptme"])
+@pytest.mark.parametrize("body_has_reason", [True, False])
+def test_a_key_with_whitespace_repeated_by_the_server_is_not_printed(
+    monkeypatch: pytest.MonkeyPatch, provider: str, body_has_reason: bool
+) -> None:
+    # ``_reason_in_body`` collapses whitespace, and the SDK's own text spells
+    # tabs and line breaks the way Python does.
+    _install_client(monkeypatch, provider, SPACED)
+    error = _echoing_401(SPACED, body_has_reason=body_has_reason)
+    text, _ = _message(monkeypatch, f"{provider}/some-model", error)
+    assert "[REDACTED]" in text
+    for spelling in (SPACED, " ".join(SPACED.split()), repr(SPACED)[1:-1]):
+        assert spelling not in text
+
+
+def _swap_while_in_flight(
+    monkeypatch: pytest.MonkeyPatch, provider: str, sent: str, later: str
+) -> None:
+    """A generation that sends with ``sent``, then the cache is given ``later``."""
+    _install_client(monkeypatch, provider, sent)
+    if provider == "gptme":
+        monkeypatch.setattr(llm_gptme, "get_api_key", lambda config: sent)
+        monkeypatch.setattr(
+            llm_anthropic, "_anthropic_gptme", SimpleNamespace(api_key=sent)
+        )
+        monkeypatch.setattr(llm_anthropic, "_anthropic_gptme_key", sent)
+
+    def request(*args, **kwargs):
+        # what ``chat``/``stream`` do at the start of a request
+        if provider in ("anthropic", "gptme"):
+            llm_anthropic._request_client(provider == "gptme")
+        else:
+            llm_openai.get_client(provider)  # type: ignore[arg-type]
+        _install_client(monkeypatch, provider, later)  # ``/account`` replaced it
+        error = _echoing_401(sent)
+        mark_llm_reply_origin(error)
+        raise error
+
+    monkeypatch.setattr(llm, "_reply_after_hooks", request)
+
+
+@pytest.mark.parametrize("provider", ["openai", "local", "anthropic", "gptme"])
+def test_a_key_replaced_while_the_request_was_in_flight_is_not_printed(
+    monkeypatch: pytest.MonkeyPatch, provider: str
+) -> None:
+    sent, later = "sk-sent-key-A", "sk-new-key-B"
+    _swap_while_in_flight(monkeypatch, provider, sent, later)
+    with pytest.raises(openai.APIStatusError) as exc:
+        llm.reply([Message("user", "hi")], f"{provider}/some-model", stream=False)
+    shown = _format_fatal_error(exc.value)
+    assert sent not in shown
+    assert "[REDACTED]" in shown
+    # The same text is what the server and the TUI store and show
+    assert sent not in describe_provider_failure(exc.value)
+    # What we noted is on the object only: it is not part of its text
+    assert exc.value._gptme_sent_keys == (sent,)
+    assert later not in shown
+
+
+def test_keys_of_one_generation_do_not_reach_the_next(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _swap_while_in_flight(monkeypatch, "openai", "sk-first", "sk-second")
+    with pytest.raises(openai.APIStatusError):
+        llm.reply([Message("user", "hi")], "openai/some-model", stream=False)
+
+    def other(*args, **kwargs):
+        error = _echoing_401("sk-first")
+        mark_llm_reply_origin(error)
+        raise error
+
+    monkeypatch.setattr(llm, "_reply_after_hooks", other)
+    with pytest.raises(openai.APIStatusError) as exc:
+        llm.reply([Message("user", "hi")], "openai/some-model", stream=False)
+    assert not getattr(exc.value, "_gptme_sent_keys", ())
 
 
 def test_no_credit_reads_as_a_sentence() -> None:
