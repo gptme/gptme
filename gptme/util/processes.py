@@ -3,7 +3,9 @@
 import os
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
+from typing import IO
 
 
 def list_processes() -> list[tuple[int, int, int]]:
@@ -54,3 +56,36 @@ def list_descendants(roots: set[int]) -> set[int]:
                 found.add(child)
                 todo.append(child)
     return found
+
+
+def list_pipe_holders(files: Sequence[IO[str] | None]) -> set[int]:
+    """Return the other processes that hold the same pipes open as ``files``.
+
+    Finds a process whose parent already exited, which parentage cannot. Linux
+    only: elsewhere there is no cheap exact lookup, so nothing is found.
+    """
+    if sys.platform != "linux":
+        return set()
+    wanted = set()
+    for file in files:
+        if file is None:
+            continue
+        try:
+            wanted.add(os.readlink(f"/proc/self/fd/{file.fileno()}"))
+        except (OSError, ValueError):  # closed already
+            pass
+    holders: set[int] = set()
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit() or int(entry) == os.getpid():
+            continue
+        try:
+            for fd in os.listdir(f"/proc/{entry}/fd"):
+                try:
+                    if os.readlink(f"/proc/{entry}/fd/{fd}") in wanted:
+                        holders.add(int(entry))
+                        break
+                except OSError:
+                    continue
+        except OSError:  # exited since the listing, or hidden from us
+            continue
+    return holders

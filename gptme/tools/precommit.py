@@ -50,7 +50,7 @@ from ..logmanager import check_for_modifications
 from ..message import Message
 from ..util.context import md_codeblock
 from ..util.git_cmd import GIT_CMD, git_inspect_cmd, git_inspect_env
-from ..util.processes import list_descendants
+from ..util.processes import list_descendants, list_pipe_holders
 from ..util.win_pipe import kill_process_tree
 from ..util.workspace import current_workspace
 from .base import (
@@ -96,12 +96,19 @@ def _stop_runner(process: subprocess.Popen[str]) -> None:
                 pass
         return found
 
-    if process.poll() is not None:
+    # A hook can outlive the runner and still hold its output open, which is
+    # what keeps ``communicate`` waiting. Parentage no longer finds it then.
+    holders = {
+        pid
+        for pid in list_pipe_holders([process.stdout, process.stderr])
+        if pid != process.pid
+    }
+    if process.poll() is not None and not holders:
         return
     # Hooks stay in gptme's own process group, so that closing the terminal or
     # Ctrl-Z still reaches them. That is why they are looked up by parent here.
     # Ask first, so that a formatter can finish the file it is writing.
-    running = signal_all(find({process.pid}), signal.SIGTERM)
+    running = signal_all(find({process.pid}) | holders, signal.SIGTERM)
     deadline = time.monotonic() + _STOP_GRACE_SECONDS
     try:
         while running and time.monotonic() < deadline:

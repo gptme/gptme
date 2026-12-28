@@ -1316,6 +1316,28 @@ class TestRunRunner:
             _run_runner(cmd, timeout=2)
         self._assert_stops(self._wait_for_hook(pid_file))
 
+    @pytest.mark.skipif(sys.platform != "linux", reason="needs procfs")
+    def test_hook_left_behind_by_an_exited_runner_is_stopped(self, tmp_path: Path):
+        """The runner is gone, a hook holds its output open and ``communicate`` times out."""
+        pid_file = tmp_path / "hook.pid"
+        script = tmp_path / "pre-commit"
+        script.write_text(
+            "#!/bin/sh\n"
+            f'sh -c "echo \\$\\$ > {pid_file}.tmp; mv {pid_file}.tmp {pid_file}; '
+            'while :; do sleep 0.1; done" &\nexit 0\n',
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+        try:
+            with pytest.raises(subprocess.TimeoutExpired):
+                _run_runner([str(script)], timeout=2)
+            self._assert_stops(self._wait_for_hook(pid_file))
+        finally:
+            if pid_file.exists() and _is_running(
+                pid := int(pid_file.read_text(encoding="utf-8"))
+            ):
+                os.kill(pid, 9)  # only when the test failed
+
     def test_hooks_stay_in_our_process_group(self, runner, monkeypatch):
         """Closing the terminal must still reach them."""
         cmd, pid_file = runner
