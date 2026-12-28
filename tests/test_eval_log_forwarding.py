@@ -238,7 +238,9 @@ def test_second_ctrl_c_while_closing_does_not_discard_interrupted_results():
     stopped = []
 
     def stop_during_ctrl_c(self):
-        signal.pthread_kill(threading.main_thread().ident, signal.SIGINT)
+        main = threading.main_thread().ident
+        assert main is not None
+        signal.pthread_kill(main, signal.SIGINT)
         time.sleep(0.2)
         real_stop(self)
         stopped.append(True)
