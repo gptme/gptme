@@ -1304,6 +1304,7 @@ class ToolUse:
                                 )
                             else:
                                 yield own(single_result)
+                        tool_output = tuple(result_msgs)  # for the hooks
                         if not result_msgs:
                             nothing = no_result_message(self.tool, self.call_id)
                             result_msgs = [nothing]
@@ -1333,7 +1334,7 @@ class ToolUse:
                         log=log,
                         workspace=workspace,
                         tool_use=self,
-                        result_msgs=tuple(result_msgs)
+                        result_msgs=tool_output
                         if generator_result is not None
                         else None,
                     )

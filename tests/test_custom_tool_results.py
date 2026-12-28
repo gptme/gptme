@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from gptme.hooks import clear_hooks
+from gptme.hooks import HookType, clear_hooks
 from gptme.mcp.server import _collect_tool_output
 from gptme.message import Message
 from gptme.tools.base import ToolSpec, ToolUse
@@ -72,6 +72,22 @@ def test_a_tool_without_a_result_says_that_it_ran(run, execute):
     """The model took a missing result for a skipped call and ran the tool again."""
     [result] = run(execute)
     assert result.content == "Tool 'price' ran and returned nothing."
+
+
+def test_hooks_see_only_what_the_tool_returned(run, monkeypatch):
+    seen = []
+
+    def hook(hook_type, data):
+        if hook_type == HookType.TOOL_EXECUTE_POST:
+            seen.append(data.result_msgs)
+        return []
+
+    monkeypatch.setattr("gptme.hooks.trigger_hook", hook)
+    run(_yields())
+    run(_yields("42 EUR"))
+    nothing, [text] = seen
+    assert nothing == ()
+    assert text.content == "42 EUR"
 
 
 @pytest.mark.parametrize("wrong", [42, ["42 EUR"], {"price": 42}])
