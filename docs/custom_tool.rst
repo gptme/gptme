@@ -271,7 +271,7 @@ This lets Python locate your module during development and testing without requi
 Packages Your Tool Needs
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-gptme has a Python environment of its own, without the packages you installed elsewhere. If your tool imports one that is missing, gptme prints the command that adds it. How it looks depends on how you installed gptme, here for ``pandas``:
+Installed with the one-line installer, uv or pipx, gptme has a Python environment of its own, without the packages you installed elsewhere. If your tool imports one that is missing, gptme prints the command that adds it. How it looks depends on how you installed gptme, here for ``pandas``:
 
 .. code-block:: bash
 

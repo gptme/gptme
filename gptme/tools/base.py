@@ -1956,7 +1956,7 @@ def load_from_file(path: Path) -> list[ToolSpec]:
         where = f" (line {lines[-1]})" if lines else ""
         raise ValueError(
             f"Could not load tool file {path}: {type(err).__name__}: {err}{where}"
-            f"{missing_module_help(err, resolved_path.parent)}"
+            f"{missing_module_help(err, resolved_path)}"
         ) from err
 
     # Discover ToolSpec instances in the imported module

@@ -363,18 +363,41 @@ def test_a_package_with_uvx_comes_with_the_start_command(run_with_uvx, monkeypat
     assert start == 'uvx --with "pandas" --from "gptme[browser]" gptme'
 
 
-def test_a_missing_module_says_how_to_add_it(installed_with, tmp_path):
+def test_a_missing_module_says_how_to_add_it(installed_with, tmp_path, monkeypatch):
     installed_with("pipx")
     error = ModuleNotFoundError("No module named 'nosuch'", name="nosuch.part")
-    text = missing_module_help(error, tmp_path / "tools")
-    assert text.endswith('\npipx inject gptme "nosuch"')
+    command = 'pipx inject gptme "nosuch"'
+    text = missing_module_help(error, tmp_path / "tool.py")
+    assert "a Python of its own" in text
+    assert text.endswith(f"\n{command}")
 
-    # Its own second file is not on PyPI.
+    # The tool is named like the package it needs, or a folder without Python is.
     (tmp_path / "nosuch.py").touch()
-    text = missing_module_help(error, tmp_path)
-    assert "PYTHONPATH" in text
-    assert str(tmp_path) in text
-    assert "pipx" not in text
+    assert command in missing_module_help(error, tmp_path / "nosuch.py")
+    (tmp_path / "docker").mkdir()
+    (tmp_path / "docker" / "Dockerfile").touch()
+    docker = ModuleNotFoundError("No module named 'docker'", name="docker")
+    monkeypatch.setattr("importlib.util.find_spec", lambda name: None)
+    monkeypatch.delitem(sys.modules, "docker", raising=False)
+    assert "PYTHONPATH" not in missing_module_help(docker, tmp_path / "tool.py")
+
+
+@pytest.mark.parametrize("own_code", ["nosuch.py", "nosuch/__init__.py"])
+def test_the_tools_own_second_file_is_not_on_pypi(tmp_path, own_code):
+    (tmp_path / own_code).parent.mkdir(exist_ok=True)
+    (tmp_path / own_code).touch()
+    error = ModuleNotFoundError("No module named 'nosuch'", name="nosuch")
+    text = missing_module_help(error, tmp_path / "tool.py")
+    assert f'PYTHONPATH to "{tmp_path}"' in text
+    assert "install" not in text.replace(str(tmp_path), "")
+
+
+def test_pip_shares_its_python(installed_with, tmp_path):
+    installed_with("pip in a venv")
+    error = ModuleNotFoundError("No module named 'nosuch'", name="nosuch")
+    text = missing_module_help(error)
+    assert "of its own" not in text
+    assert sys.executable in text
 
 
 @pytest.mark.parametrize(

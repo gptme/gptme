@@ -203,10 +203,20 @@ def get_package_install_command(package: str) -> str:
     return f"{_pip_install_command(env)} {name}"
 
 
-def missing_module_help(error: Exception, folder: Path | None = None) -> str:
+def _is_beside(module: str, tool_file: Path) -> bool:
+    """Whether the module is Python code of the user's own, next to the tool's file."""
+    folder = tool_file.parent
+    # wikipedia.py with `import wikipedia` wants the package, not itself.
+    sibling = folder / f"{module}.py"
+    return (sibling != tool_file and sibling.is_file()) or any(
+        (folder / module).glob("*.py")
+    )
+
+
+def missing_module_help(error: Exception, tool_file: Path | None = None) -> str:
     """What to do when a tool imports a module that gptme doesn't have.
 
-    ``folder`` is where the tool's file is, if it was loaded by its path.
+    ``tool_file`` is the tool's own file, if it was loaded by its path.
     Starts with a new line, or is empty if the error is a different one.
     """
     if not isinstance(error, ModuleNotFoundError) or not error.name:
@@ -214,13 +224,17 @@ def missing_module_help(error: Exception, folder: Path | None = None) -> str:
     module = error.name.partition(".")[0]
     if module in sys.modules or importlib.util.find_spec(module):
         return ""  # the package is there, a part of it isn't
-    if folder and ((folder / f"{module}.py").exists() or (folder / module).is_dir()):
+    if tool_file and _is_beside(module, tool_file):
         return (
             f"\n{module} is next to that file, but gptme doesn't look there. "
-            f"Set PYTHONPATH to {_quote(str(folder))} before you start gptme."
+            f"Set PYTHONPATH to {_quote(str(tool_file.parent))} before you start gptme."
         )
+    if detect_install_environment() in ("uvx", "pipx"):
+        where = "has a Python of its own, without the packages you installed elsewhere"
+    else:
+        where = f"runs with {sys.executable}"
     return (
-        "\ngptme has a Python of its own, without the packages you installed elsewhere. "
+        f"\ngptme {where}. "
         f"To add {module} (check its name on PyPI, it can differ):\n"
         f"{get_package_install_command(module)}"
     )
