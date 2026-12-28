@@ -272,21 +272,25 @@ def _execute_with_retry(
     raise last_error
 
 
-# Seconds to wait for a PDF inside the browser. Must stay well under the browser
-# thread's TIMEOUT; a slower file is fetched outside the browser instead.
+# Navigation and PDF fetching share a budget below the browser thread's 20s
+# TIMEOUT, leaving time to close the page and return the outside-browser fallback.
+_PDF_LOAD_BUDGET = 15
 _PDF_WAIT = 8
 
 
-def _pdf_bytes(page: Page, url: str) -> bytes | None:
+def _pdf_bytes(page: Page, url: str, deadline: float) -> bytes | None:
     """Fetch a PDF with the page's cookies and user agent; None if that fails.
 
     The page load itself can't be used: depending on the browser it ends in a
     download or in a PDF viewer, and the viewer doesn't hand out the file.
     """
+    remaining = min(_PDF_WAIT, deadline - _monotonic())
+    if remaining <= 0:
+        return None
     try:
         # No redirects: only this address was checked against the allowlist.
         answer = page.context.request.get(
-            url, max_redirects=0, timeout=_PDF_WAIT * 1000
+            url, max_redirects=0, timeout=remaining * 1000
         )
         return answer.body() if answer.ok else None
     except Exception as e:
@@ -302,6 +306,7 @@ def _load_page(browser: Browser, url: str) -> tuple[str, bool]:
     """
     global _last_logs
 
+    pdf_deadline = _monotonic() + _PDF_LOAD_BUDGET
     managed = _create_page(
         browser,
         **get_context_options(),
@@ -399,7 +404,7 @@ def _load_page(browser: Browser, url: str) -> tuple[str, bool]:
             _last_logs.pop(next(iter(_last_logs)))
 
         if pdf_url:
-            raise PdfResponse(url, _pdf_bytes(page, pdf_url))
+            raise PdfResponse(url, _pdf_bytes(page, pdf_url, pdf_deadline))
 
         # Server returned markdown directly — preserve source whitespace and skip HTML extraction
         if is_markdown:

@@ -73,7 +73,8 @@ def test_read_url_pdf(local_pdf_url):
     ), "PDF doesn't contain typical academic paper structure"
 
 
-def test_pdf_url_detection():
+@pytest.mark.slow
+def test_pdf_url_detection(local_text_page):
     """Test PDF URL detection."""
     # noreorder
     from gptme.tools.browser import _is_pdf_url  # fmt: skip
@@ -84,8 +85,7 @@ def test_pdf_url_detection():
     assert _is_pdf_url("https://arxiv.org/pdf/2410.12361v2.pdf")
 
     # Should not detect non-PDFs
-    assert not _is_pdf_url("https://example.com/page.html")
-    assert not _is_pdf_url("https://example.com/")
+    assert not _is_pdf_url(local_text_page)
 
 
 def test_search_auto_selects_perplexity(monkeypatch):
@@ -320,12 +320,9 @@ def test_read_url_pdf_only_browsers_may_read(local_browsers_only_pdf_url):
 
 @pytest.mark.slow
 def test_read_url_slow_pdf_does_not_block_the_browser(
-    local_slow_pdf_url, local_text_page, monkeypatch
+    local_slow_pdf_url, local_text_page
 ):
-    """A PDF that stalls in the browser is fetched outside it instead."""
-    from gptme.tools import _browser_playwright
-
-    monkeypatch.setattr(_browser_playwright, "_PDF_WAIT", 0.5)
+    """Production timeouts must leave enough time to fall back and keep browsing."""
     assert "--- Page 3 ---" in read_url(local_slow_pdf_url)
     assert "Example Domain" in read_url(local_text_page)
 

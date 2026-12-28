@@ -1401,6 +1401,7 @@ def _serve_local_resource(
     browsers_only: bool = False,
     works_once: bool = False,
     stall_browsers: bool = False,
+    browser_header_delay: float = 0,
 ):
     """Serve one fixed resource; HEAD answers ``head_status`` (with no body).
 
@@ -1434,6 +1435,8 @@ def _serve_local_resource(
                 if len(gets) > 1:
                     self.send_error(410)
                     return
+            if browser_header_delay and "python-requests" not in agent:
+                closing.wait(browser_header_delay)
             self.send_response(200)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
@@ -1484,11 +1487,24 @@ def local_browsers_only_pdf_url():
         yield url
 
 
-@pytest.fixture()
-def local_slow_pdf_url():
-    """A PDF that never finishes in a browser; HEAD gets a 405."""
+@pytest.fixture(params=[0, 11.7], ids=["immediate-headers", "slow-headers"])
+def local_slow_pdf_url(request):
+    """A PDF that stalls in a browser, optionally using up its navigation budget."""
     with _serve_local_resource(
-        make_text_pdf(3), "application/pdf", head_status=405, stall_browsers=True
+        make_text_pdf(3),
+        "application/pdf",
+        head_status=405,
+        stall_browsers=True,
+        browser_header_delay=request.param,
+    ) as url:
+        yield url
+
+
+@pytest.fixture()
+def local_one_time_pdf_url():
+    """A PDF behind a link that works once; HEAD gets a 405."""
+    with _serve_local_resource(
+        make_text_pdf(3), "application/pdf", head_status=405, works_once=True
     ) as url:
         yield url
 

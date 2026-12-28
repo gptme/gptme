@@ -142,9 +142,7 @@ else:
 _MAX_REDIRECT_HOPS = 10
 
 
-def _request_allowlisted(
-    method: str, url: str, timeout: int, stream: bool = False
-) -> "requests.Response":
+def _request_allowlisted(method: str, url: str, timeout: int) -> "requests.Response":
     """Issue an HTTP request following redirects manually, so every hop is
     allowlist-checked *before* the request is made.
 
@@ -159,11 +157,10 @@ def _request_allowlisted(
     """
     method = method.upper()
     session = requests.Session()
-    # Only name the option when set: the default is what requests does anyway.
-    options: dict[str, Any] = {"stream": True} if stream else {}
+
     try:
         response: requests.Response = session.request(
-            method, url, timeout=timeout, allow_redirects=False, **options
+            method, url, timeout=timeout, allow_redirects=False
         )
         for hop in range(_MAX_REDIRECT_HOPS + 1):
             if response.status_code not in (301, 302, 303, 307, 308) or not (
@@ -176,7 +173,7 @@ def _request_allowlisted(
             next_url = urljoin(response.url, response.headers["Location"])
             _validate_url_scheme(next_url)
             response = session.request(
-                method, next_url, timeout=timeout, allow_redirects=False, **options
+                method, next_url, timeout=timeout, allow_redirects=False
             )
         raise RuntimeError(f"Too many redirects fetching {url}")
     finally:
@@ -875,21 +872,11 @@ def _is_pdf_url(url: str) -> bool:
         # Manual redirect following: every hop is allowlist-checked
         # before the request is made.
         response = _request_allowlisted("HEAD", url, timeout=10)
-        if not response.ok and browser == "playwright":
-            # Many servers refuse HEAD (403, 405, 429, 503) but serve GET. The
-            # page load finds out (PdfResponse). A GET here could use up a link
-            # that works only once.
-            return False
         if not response.ok:
-            # lynx would return a PDF's raw bytes, so ask with GET.
-            # Read only the headers of the answer, not the body.
-            response = _request_allowlisted("GET", url, timeout=10, stream=True)
-            try:
-                content_type = response.headers.get("Content-Type", "").lower()
-            finally:
-                response.close()
-        else:
-            content_type = response.headers.get("Content-Type", "").lower()
+            # Both backends can discover a PDF during the real load. A probe GET
+            # here could use up a link that works only once.
+            return False
+        content_type = response.headers.get("Content-Type", "").lower()
         return "application/pdf" in content_type
     except requests.RequestException:
         # If we can't check headers, rely on URL extension
