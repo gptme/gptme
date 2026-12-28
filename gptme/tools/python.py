@@ -37,6 +37,7 @@ import tempfile
 import threading
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from logging import getLogger
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -685,14 +686,25 @@ class _ShowMessages(ast.NodeTransformer):
     def visit_Module(self, node: ast.Module) -> ast.Module:
         for line in node.body[:-1]:
             if isinstance(line, ast.Expr) and isinstance(line.value, ast.Call):
-                show = ast.Name(_SHOW_NAME, ast.Load())
-                line.value = ast.copy_location(
-                    ast.Call(ast.copy_location(show, line), [line.value], []), line
+                # Reached through the import system, not a name in the user's
+                # namespace: `%reset` or a `del` in the cell would drop that.
+                show = ast.parse(_SHOW_EXPR, mode="eval").body
+                line.value = ast.fix_missing_locations(
+                    ast.copy_location(ast.Call(show, [line.value], []), line)
                 )
         return node
 
 
-_SHOW_NAME = "_gptme_show"
+_SHOW_EXPR = '__import__("gptme.tools.python", fromlist=["_"])._show_message'
+# Where the cell being run collects them, see _ShowMessages.
+_shown_messages: ContextVar[list[Message] | None] = ContextVar(
+    "gptme_shown_messages", default=None
+)
+
+
+def _show_message(value: Any) -> None:
+    if (shown := _shown_messages.get()) is not None:
+        shown.extend(_messages_in(value))
 
 
 def _messages_in(value: Any) -> list[Message]:
@@ -740,8 +752,6 @@ def _new_ipython():
     shell.colors = "NoColor"
     shell.push(registered_functions)
     shell.gptme_messages = []
-    shell.gptme_show = lambda value: shell.gptme_messages.extend(_messages_in(value))
-    shell.push({_SHOW_NAME: shell.gptme_show}, interactive=False)
     shell.ast_transformers.append(_ShowMessages())
     return shell
 
@@ -1376,9 +1386,7 @@ def execute_python(
         ):
             # Execute the code (output will be displayed in real-time)
             _ipython.gptme_messages.clear()
-            # `%reset` or a `del` in an earlier cell drops the hook the
-            # transformer calls; without it every cell with two lines fails.
-            _ipython.push({_SHOW_NAME: _ipython.gptme_show}, interactive=False)
+            _shown_messages.set(_ipython.gptme_messages)
             result = _ipython.run_cell(code, silent=False, store_history=False)
         timed_out_fired = timed_out()
         captured_stdout = stdout_capture.get_captured()

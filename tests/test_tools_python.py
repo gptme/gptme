@@ -542,6 +542,17 @@ def test_messages_survive_a_reset_of_the_shell(in_process):
     list(execute_python("%reset -f", [], None))
     msgs = list(execute_python(_TWO_PICTURES + 'look("a")\nlook("b")', [], None))
     assert [m.content for m in msgs] == ["picture a", "picture b"]
+    # Also a reset in the middle of a cell.
+    msgs = list(
+        execute_python(
+            _TWO_PICTURES
+            + '%reset -f\nprint("ok")\nfrom gptme.message import Message\n'
+            'Message("system", "last")',
+            [],
+            None,
+        )
+    )
+    assert any("ok" in m.content for m in msgs)
 
 
 def test_messages_kept_when_the_cell_times_out(in_process, monkeypatch):
