@@ -451,6 +451,8 @@ def _parse_grep(
                 if record:
                     result.filters.append((False, os.fsdecode(record)))
         elif flag == "d":
+            # The value may be shortened too: `-d rec`.
+            value = _full_long_option(value, _GREP_DIRECTORY_ACTIONS)
             if value == "recurse":
                 add_flag("r")
             elif value in {"skip", "read"}:
@@ -464,6 +466,9 @@ def _parse_grep(
             break
         if arg.startswith("--"):
             name, eq, value = arg.partition("=")
+            name_length = len(name)
+            if not ripgrep:  # rg accepts full names only
+                name = _full_long_option(name, _GREP_LONG_OPTIONS, _GREP_SAME_OPTION)
             # --crlf has no short option; -N is ripgrep --no-line-number.
             if ripgrep and name == "--crlf":
                 result.crlf = True
@@ -494,7 +499,7 @@ def _parse_grep(
                 continue
             if name in value_flags:
                 if eq:
-                    raw_value = _raw_option_value(raw, len(name) + 1)
+                    raw_value = _raw_option_value(raw, name_length + 1)
                 else:
                     value, raw_value = next(args_iter, ("", ""))
                 if value_flags[name] in {
@@ -535,6 +540,25 @@ def _parse_grep(
         result.raw_patterns.append(raw_pattern)
     result.files.extend(word for word, _ in operands)
     return result
+
+
+# GNU grep's long options, all of them: which short forms are unique depends on it.
+_GREP_LONG_OPTIONS = frozenset(
+    f"--{name}"
+    for name in (
+        "after-context basic-regexp before-context binary binary-files byte-offset "
+        "color colour context count dereference-recursive devices directories "
+        "exclude exclude-dir exclude-from extended-regexp file files-with-matches "
+        "files-without-match fixed-regexp fixed-strings group-separator help "
+        "ignore-case include initial-tab invert-match label line-buffered "
+        "line-number line-regexp max-count no-filename no-group-separator "
+        "no-ignore-case no-messages null null-data only-matching perl-regexp quiet "
+        "recursive regexp silent text unix-byte-offsets version with-filename "
+        "word-regexp"
+    ).split()
+)
+_GREP_DIRECTORY_ACTIONS = frozenset({"read", "recurse", "skip"})
+_GREP_SAME_OPTION = {"--fixed-regexp": "--fixed-strings", "--colour": "--color"}
 
 
 def _full_long_option(
