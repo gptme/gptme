@@ -16,6 +16,7 @@ from ..constants import INTERRUPT_CONTENT
 from ..message import Message
 from ..plugins import get_plugin_tool_modules
 from ..telemetry import trace_function
+from ..util.install import missing_module_help
 from ..util.interrupt import (
     clear_interruptible,
     enter_tool_window,
@@ -159,6 +160,11 @@ def _set_available_tools_cache(tools: list[ToolSpec] | None) -> None:
     _available_tools_var.set(tools)
 
 
+def _missing_module_help(tool_module: str, error: ModuleNotFoundError) -> str:
+    """What to do about it, but not for gptme's own tools: their packages are extras."""
+    return "" if tool_module.startswith("gptme.") else missing_module_help(error)
+
+
 def _collect_tool_modules(
     module_name: str,
     module: ModuleType,
@@ -176,9 +182,10 @@ def _collect_tool_modules(
             submodule = importlib.import_module(full_submodule_name)
         except ModuleNotFoundError as e:
             logger.warning(
-                "Missing dependency '%s' for module %s",
+                "Missing dependency '%s' for module %s%s",
                 e.name,
                 full_submodule_name,
+                _missing_module_help(full_submodule_name, e),
             )
             continue
         except Exception:
@@ -201,8 +208,16 @@ def _discover_tools(module_names: list[str]) -> list[ToolSpec]:
         try:
             # Dynamically import the package or module
             module = importlib.import_module(module_name)
-        except ModuleNotFoundError:
-            logger.warning("Module or package %s not found", module_name)
+        except ModuleNotFoundError as err:
+            if f"{module_name}.".startswith(f"{err.name}."):
+                logger.warning("Module or package %s not found", module_name)
+            else:  # it is there, but something it imports isn't
+                logger.warning(
+                    "Could not load tool module %s: %s%s",
+                    module_name,
+                    err,
+                    _missing_module_help(module_name, err),
+                )
             continue
         except Exception:
             logger.exception("Failed to import tool module %s", module_name)
