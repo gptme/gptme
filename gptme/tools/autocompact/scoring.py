@@ -394,16 +394,22 @@ _RECOVERY_REFERENCES_RE = re.compile(
     r"(?:\nPreview: [^\n]*)?\nTo recover: [^\n]+)+\Z"
 )
 
+# Whitespace between two sentences, or before a list item: items often have no
+# full stop, and a whole list must not count as one sentence.
+_SENTENCE_GAP_RE = re.compile(
+    r"((?<=[.!?])\s+|\n\s{0,80}(?=(?:[-*+]|\d{1,9}[.)])[ \t]))"
+)
+
 # The number of an ordered-list item, alone on its line.
 _LIST_NUMBER_RE = re.compile(r"(?:^|\n)[ \t]*\d+\.$")
 
 
 def _split_sentences(text: str) -> tuple[list[str], list[str]]:
-    """Split text into sentences, and return the whitespace before each one.
+    """Split text into sentences and list items, with the whitespace before each.
 
     The number of a list item ("2.") stays with the item's text.
     """
-    parts = re.split(r"(?<=[.!?])(\s+)", text)
+    parts = _SENTENCE_GAP_RE.split(text)
     sentences = [parts[0]]
     separators = [""]
     for separator, sentence in zip(parts[1::2], parts[2::2]):

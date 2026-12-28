@@ -6551,3 +6551,31 @@ def test_compress_content_treats_a_quoted_pointer_as_text():
 
     assert block in compressed
     assert len(compressed) < len(content)
+
+
+def test_split_sentences_makes_every_list_item_its_own_unit():
+    from gptme.tools.autocompact.scoring import _split_sentences
+
+    text = "Steps:\n\n1. Install deps\n2. Run it. Twice.\n   - with a flag\n3) Deploy\n\nDone"
+    sentences, separators = _split_sentences(text)
+
+    assert sentences == [
+        "Steps:",
+        "1. Install deps",
+        "2. Run it.",
+        "Twice.",
+        "- with a flag",
+        "3) Deploy\n\nDone",
+    ]
+    pairs = zip(separators, sentences, strict=True)
+    assert "".join(sep + sentence for sep, sentence in pairs) == text
+
+
+def test_compress_content_drops_single_items_of_a_list_without_full_stops():
+    from gptme.tools.autocompact import compress_content
+
+    lines = [f"{i}. Item {i} is one step of the plan" for i in range(1, 21)]
+    compressed = compress_content("Here is the plan:\n" + "\n".join(lines))
+
+    kept = [line for line in lines if line in compressed.split("\n")]
+    assert 10 < len(kept) < len(lines)
