@@ -704,7 +704,8 @@ def _streaming_tool_stub(tool_body: str) -> str:
             keys = ("command",)
         elif tool_name in ("ipython", "py"):
             keys = ("code",)
-        args = dict(_NATIVE_ARG_RE.findall(first_line))
+        # the whole call, not its first line: the JSON can be spread over several
+        args = dict(_NATIVE_ARG_RE.findall(tool_body))
         raw = next((args[key] for key in keys if args.get(key)), "")
         summary = ""
         if raw:

@@ -3501,6 +3501,15 @@ def test_streaming_tool_call_shows_the_key_that_runs(tool, args, runs):
     assert _streaming_tool_stub(only_first_key) == f"▶ {tool}…"
 
 
+def test_streaming_tool_call_spread_over_lines_shows_what_runs():
+    args = json.dumps({"command": "ls", "code": "x()\ny()"}, indent=2)
+    call = f"@ipython(c1): {args}"
+    for arrived in (call, call[: call.index("y()")]):
+        ((kind, text),) = _streaming_all_segments(arrived)
+        assert kind == "tool_call"
+        assert _streaming_tool_stub(text) == "▶ ipython: x()…"
+
+
 def test_streaming_direct_call_shows_the_code_once_it_arrives():
     call = '@browser(c1): {"command": "ls", "code": "read_url(1)"}'
     assert _streaming_tool_stub(call) == "▶ browser: read_url(1)…"
