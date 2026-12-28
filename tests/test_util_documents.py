@@ -681,6 +681,42 @@ def test_odt_spaces_breaks_and_deleted_text(tmp_path):
     assert document_to_text(path).text == "a  b\tc\nd\n"
 
 
+def test_odt_header_footer_and_notes(tmp_path):
+    def note(kind, number, text):
+        return (
+            f'<x:note x:note-class="{kind}"><x:note-citation>{number}</x:note-citation>'
+            f"<x:note-body><x:p>{text}</x:p></x:note-body></x:note>"
+        )
+
+    s = 'xmlns:s="urn:oasis:names:tc:opendocument:xmlns:style:1.0"'
+    body = (
+        f"<x:p>Total 625{note('footnote', 1, 'Excluding VAT.')} SEK</x:p>"
+        f'<x:p {s} s:master-page-name="Last">End{note("endnote", "i", "Valid 30 days.")}</x:p>'
+    )
+    masters = (
+        '<s:master-page s:name="Standard"><s:header><x:p>Tea AB</x:p></s:header>'
+        "<s:footer><x:p><x:page-number>1</x:page-number></x:p></s:footer>"
+        '<s:footer-first s:display="false"><x:p>Switched off</x:p></s:footer-first>'
+        "</s:master-page>"
+        '<s:master-page s:name="Last"><s:header><x:p>Tea AB</x:p></s:header>'
+        "<s:footer><x:p>IBAN SE45 5000</x:p></s:footer></s:master-page>"
+        '<s:master-page s:name="Envelope"><s:footer><x:p>Unused</x:p></s:footer></s:master-page>'
+    )
+    path = _zip(
+        tmp_path / "offer.odt",
+        {
+            "content.xml": f"<o:c {OD}><o:body><o:text>{body}</o:text></o:body></o:c>",
+            "styles.xml": f"<o:s {OD} {s}>{masters}</o:s>",
+        },
+    )
+    doc = document_to_text(path)
+    assert doc.summary == "2 paragraphs"
+    assert doc.text == (
+        "[Page header]\nTea AB\nTotal 625[^1] SEK\nEnd[^e1]\n"
+        "[^1]: Excluding VAT.\n[^e1]: Valid 30 days.\n[Page footer]\nIBAN SE45 5000\n"
+    )
+
+
 def _scan(path: Path, pages: int = 2) -> Path:
     from PIL import Image
 

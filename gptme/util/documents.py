@@ -769,13 +769,15 @@ def _docx_sections(body: ET.Element) -> Iterator[ET.Element]:
 
 
 def _docx_only_page_number(root: ET.Element, text: str) -> bool:
-    if re.search(r"[^\W\d]|\d{5}", text):
-        return False
-    return any(
+    return _is_page_number(text) and any(
         "PAGE" in (_attr(e, "instr") or e.text or "").upper()
         for e in root.iter()
         if _local(e.tag) in ("instrText", "fldSimple")
     )
+
+
+def _is_page_number(text: str) -> bool:
+    return not re.search(r"[^\W\d]|\d{5}", text)
 
 
 def _ooxml_text(el: ET.Element) -> str:
@@ -1205,6 +1207,74 @@ def _odf_row(row: ET.Element) -> list[str]:
     return values
 
 
+def _odf_take_notes(root: ET.Element) -> list[str]:
+    """Move foot- and endnotes out of the text they interrupt.
+
+    A note stands inside its paragraph, right behind the word or the amount it
+    belongs to. Leaves a mark like ``[^1]`` there and returns the notes.
+    """
+    found: list[ET.Element] = []
+
+    def find(el: ET.Element) -> None:
+        for child in el:
+            tag = _local(child.tag)
+            if tag == "note":
+                found.append(child)
+            elif tag != "tracked-changes":
+                find(child)
+
+    find(root)
+    texts: dict[str, list[str]] = {"": [], "e": []}
+    for note in found:
+        kind = "e" if _attr(note, "note-class") == "endnote" else ""
+        mark = f"[^{kind}{len(texts[kind]) + 1}]"
+        body = next((e for e in note if _local(e.tag) == "note-body"), None)
+        text = _odf_text(body).strip() if body is not None else ""
+        texts[kind].append(f"{mark}: {text}")
+        tail = note.tail
+        note.clear()
+        note.text, note.tail = mark, tail
+    return texts[""] + texts["e"]
+
+
+def _odf_headers_footers(
+    r: _ZipReader, root: ET.Element
+) -> tuple[list[ET.Element], list[ET.Element]]:
+    """The page headers and footers of a text document, each text once."""
+    if not r.has("styles.xml"):
+        return [], []
+    masters = {
+        _attr(el, "name"): el
+        for el in r.xml("styles.xml").iter()
+        if _local(el.tag) == "master-page"
+    }
+    # The file also holds page styles that no page has.
+    used = ["Standard" if "Standard" in masters else next(iter(masters), None)]
+    used += [_attr(el, "master-page-name") for el in root.iter()]
+    found: dict[str, list[ET.Element]] = {"header": [], "footer": []}
+    seen: set[str | None] = {None, ""}
+    i = 0
+    while i < len(used):
+        name = used[i]
+        i += 1
+        if name in seen or name not in masters:
+            continue
+        seen.add(name)
+        used.append(_attr(masters[name], "next-style-name"))
+        for part in masters[name]:
+            where = _local(part.tag).split("-")[0]
+            if where not in found or _attr(part, "display") == "false":
+                continue
+            text = _odf_text(part).strip()
+            number = any(_local(e.tag) == "page-number" for e in part.iter())
+            key = f"{where}:{text}"
+            if key in seen or not text or (number and _is_page_number(text)):
+                continue
+            seen.add(key)
+            found[where].append(part)
+    return found["header"], found["footer"]
+
+
 def _odf(r: _ZipReader) -> DocumentText:
     if r.has("META-INF/manifest.xml") and b"encryption-data" in r.raw(
         "META-INF/manifest.xml"
@@ -1247,9 +1317,27 @@ def _odf(r: _ZipReader) -> DocumentText:
             elif tag != "tracked-changes":  # text that was deleted
                 walk(child)
 
+    def add_parts(label: str, parts: list[ET.Element]) -> None:
+        for part in parts:
+            out.add(label)
+            walk(part)
+
+    notes: list[str] = []
+    headers: list[ET.Element] = []
+    footers: list[ET.Element] = []
+    if any(_local(el.tag) == "text" for body in root for el in body):
+        notes = _odf_take_notes(root)
+        headers, footers = _odf_headers_footers(r, root)
+    add_parts("[Page header]", headers)
+    before, tables = len(out.parts), 0
     walk(root)
     if slides:
         summary = _n(slides, "slide")
+    elif tables:
+        summary = _n(tables, "table")
     else:
-        summary = _n(tables, "table") if tables else _n(len(out.parts), "paragraph")
+        summary = _n(len(out.parts) - before, "paragraph")
+    for note in notes:
+        out.add(note)
+    add_parts("[Page footer]", footers)
     return DocumentText(out.text(), summary, out.truncated)
