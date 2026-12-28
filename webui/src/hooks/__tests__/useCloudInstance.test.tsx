@@ -198,6 +198,43 @@ describe('an instance that gptme.ai has put to sleep', () => {
     expect(wakes).toBe(0);
   });
 
+  it.each([400, 401, 403, 404])(
+    'does not repeat a status lookup refused with HTTP %s',
+    async (httpStatus) => {
+      const fetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: httpStatus,
+        json: async () => ({ error: httpStatus === 403 ? 'insufficient_scope' : 'not_found' }),
+      });
+      global.fetch = fetch;
+      const client = newClient();
+      await show(client);
+      expect(client.signInEnded$.get()).toBe(false);
+      await pass(30_000);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(screen.getByText('nothing to say')).toBeInTheDocument();
+    }
+  );
+
+  it.each([408, 429, 503])(
+    'retries a transient HTTP %s status lookup without waking',
+    async (httpStatus) => {
+      const online = global.fetch;
+      global.fetch = jest
+        .fn()
+        .mockResolvedValueOnce({
+          ok: false,
+          status: httpStatus,
+          json: async () => ({ error: 'temporarily_unavailable' }),
+        })
+        .mockImplementation(online);
+      await show(newClient());
+      await pass(3_000);
+      expect(screen.getByRole('button', { name: 'Wake it up' })).toBeInTheDocument();
+      expect(wakes).toBe(0);
+    }
+  );
+
   it('does not retry the lookup once its sign-in has ended', async () => {
     const fetch = jest.fn().mockResolvedValue({
       ok: false,
@@ -221,6 +258,53 @@ describe('an instance that gptme.ai has put to sleep', () => {
     await pass(30_000);
     expect(fetch).toHaveBeenCalledTimes(1);
   });
+
+  it.each(['unmount', 'change servers', 'clear trouble'])(
+    'does not revive streams or invalidate queries after %s during a connection probe',
+    async (change) => {
+      const client = newClient();
+      const revive = jest.spyOn(client, 'reviveDeadStreams');
+      const queryClient = new QueryClient();
+      const invalidate = jest.spyOn(queryClient, 'invalidateQueries');
+      const { rerender, unmount } = render(<View client={client} trouble="unreachable" />, {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+        ),
+      });
+      await pass(0);
+      fireEvent.click(screen.getByRole('button', { name: 'Wake it up' }));
+      await pass(0);
+
+      const online = global.fetch;
+      let finish!: (response: unknown) => void;
+      const probe = new Promise((resolve) => (finish = resolve));
+      global.fetch = jest.fn((url, init) =>
+        String(url) === `${INSTANCE}/api/v2` ? probe : online(url, init)
+      ) as typeof fetch;
+      status = 'ready';
+      await pass(3_000);
+      expect(global.fetch).toHaveBeenCalledWith(
+        `${INSTANCE}/api/v2`,
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      );
+      expect(client.isConnected$.get()).toBe(false);
+
+      if (change === 'unmount') unmount();
+      else
+        rerender(
+          <View
+            client={change === 'change servers' ? newClient('gptme_pat_def') : client}
+            trouble={change === 'clear trouble' ? null : 'unreachable'}
+          />
+        );
+      await pass(0);
+      finish({ ok: true, status: 200, json: async () => ({}) });
+      await pass(0);
+      expect(client.isConnected$.get()).toBe(true);
+      expect(revive).not.toHaveBeenCalled();
+      expect(invalidate).not.toHaveBeenCalled();
+    }
+  );
 
   it('leaves the entry of the server alone while it only looks', async () => {
     const client = newClient();

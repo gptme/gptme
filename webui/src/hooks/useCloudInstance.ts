@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import type { IApiClient } from '@/utils/api';
+import { ApiClientError, type IApiClient } from '@/utils/api';
 import { streamTokenUrl } from '@/utils/cloudSession';
 
 const POLL_MS = 3000;
@@ -51,7 +51,17 @@ export function useCloudInstance(client: IApiClient, trouble: string | null) {
           if (isAsleep(status)) setState((now) => now ?? 'asleep');
           else if (status === 'creating') setState('waking');
         },
-        () => {
+        (err) => {
+          // A permanent refusal needs changed credentials or an instance, not polling.
+          if (
+            err instanceof ApiClientError &&
+            err.status !== undefined &&
+            err.status >= 400 &&
+            err.status < 500 &&
+            err.status !== 408 &&
+            err.status !== 429
+          )
+            return;
           // The operator may have been unreachable when the app started. Keep
           // looking without waking it, even when `trouble` stays unchanged.
           if (current && !client.signInEnded$.get()) timer = window.setTimeout(look, POLL_MS);
@@ -74,6 +84,7 @@ export function useCloudInstance(client: IApiClient, trouble: string | null) {
       const status = await client.getCloudInstanceStatus().catch(() => null);
       if (!current) return;
       if (status === 'ready' && (await client.checkConnection())) {
+        if (!current) return;
         client.reviveDeadStreams();
         await queryClient.invalidateQueries();
         if (current) setState(null);
