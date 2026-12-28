@@ -990,7 +990,8 @@ def unavailable_tools(
     ``todo``, or a plugin tool whose plugin is not installed) is included too: it
     is as little use to the conversation as an unavailable one. So are a tool file
     that was deleted and, once MCP servers were asked, an MCP tool that none of them
-    has. Presets, hint patterns and globs are left out.
+    has. So is a glob that matches no available tool (``gone*``). Presets and hint
+    patterns are left out.
     """
     available = get_available_tools(include_mcp=include_mcp)
     by_name = {tool.name: tool for tool in available}
