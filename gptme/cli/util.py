@@ -480,13 +480,21 @@ def providers_test(provider_name: str):
 
     # Try to connect and list models
     try:
-        from openai import OpenAI  # fmt: skip
+        from openai import NotFoundError, OpenAI  # fmt: skip
 
         client = OpenAI(api_key=api_key, base_url=provider_cfg.base_url, timeout=10)
 
         click.echo("   Connecting...")
         start = time.monotonic()
-        models_response = client.models.list()
+        try:
+            models_response = client.models.list()
+        except (NotFoundError, AttributeError):
+            # Not found, or a web page, which the SDK trips over (AttributeError).
+            click.echo(
+                "   ❌ The server answers, but not with a list of models.\n"
+                "      Check the base URL: it usually ends in /v1."
+            )
+            sys.exit(1)
         elapsed = time.monotonic() - start
         model_list = list(models_response)
 
@@ -2155,6 +2163,12 @@ def models_test(model_name: str | None, as_json: bool):
         model_name = _PROVIDER_DEFAULT_MODELS[provider]
         if not as_json:
             click.echo(f"Using default model for {provider}: {model_name}")
+    elif "/" not in model_name:
+        custom = {p.name: p for p in get_config().user.providers}.get(model_name)
+        if custom and custom.default_model:
+            model_name = f"{custom.name}/{custom.default_model}"
+            if not as_json:
+                click.echo(f"Using default model for {custom.name}: {model_name}")
 
     result: dict = {"model": model_name, "success": False}
 
@@ -2199,19 +2213,22 @@ def models_test(model_name: str | None, as_json: bool):
     try:
         init_llm(provider)
         from ..llm import _chat_complete  # fmt: skip
+        from ..llm.retry_policy import limit_attempts  # fmt: skip
 
         start = time.monotonic()
-        response, metadata = _chat_complete(
-            [
-                Message("system", "You are a test assistant."),
-                Message("user", "Reply with exactly: OK"),
-            ],
-            model_name,
-            tools=None,
-            # Thinking counts as output: a tight limit can use it all up
-            # before the answer, and a working model looks broken.
-            max_tokens=2048,
-        )
+        # A chat waits out an outage for minutes. A test has to say what's wrong.
+        with limit_attempts(2):
+            response, metadata = _chat_complete(
+                [
+                    Message("system", "You are a test assistant."),
+                    Message("user", "Reply with exactly: OK"),
+                ],
+                model_name,
+                tools=None,
+                # Thinking counts as output: a tight limit can use it all up
+                # before the answer, and a working model looks broken.
+                max_tokens=2048,
+            )
         elapsed = time.monotonic() - start
 
         result["success"] = True

@@ -4,6 +4,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -213,6 +215,44 @@ class TestProvidersTest:
         assert result.exit_code == 1
         assert "Connection failed" in result.output
         assert "Connection refused" in result.output
+
+    @pytest.mark.parametrize(
+        ("status", "content_type", "body"),
+        [
+            (200, "text/html", b"<html>LM Studio</html>"),
+            (404, "text/plain", b"404 page not found"),
+        ],
+        ids=["web-page", "not-found"],
+    )
+    def test_base_url_without_v1(
+        self, mock_config, make_provider, status, content_type, body
+    ):
+        """A server's root answers with a page or a 404, not a list of models."""
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            mock_config.user.providers = [
+                make_provider(
+                    base_url=f"http://127.0.0.1:{server.server_port}", api_key="k"
+                )
+            ]
+            result = CliRunner().invoke(main, ["providers", "test", "test-provider"])
+            server.shutdown()
+
+        assert result.exit_code == 1
+        assert "usually ends in /v1" in result.output
+        assert "_set_private_attributes" not in result.output
 
     def test_many_models_truncated(self, mock_config, make_provider):
         """Test that model list is truncated after 10 entries."""

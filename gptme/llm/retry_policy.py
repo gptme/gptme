@@ -21,6 +21,9 @@ autonomous session. Override with ``GPTME_LLM_MAX_RETRIES``.
 import json
 import logging
 import math
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -77,8 +80,27 @@ def is_quota_exhausted(error: BaseException) -> bool:
     )
 
 
+_attempt_limit: ContextVar[int | None] = ContextVar("attempt_limit", default=None)
+
+
+@contextmanager
+def limit_attempts(attempts: int) -> Iterator[None]:
+    """Make at most *attempts* per LLM call, for a caller who waits for an answer."""
+    token = _attempt_limit.set(attempts)
+    try:
+        yield
+    finally:
+        _attempt_limit.reset(token)
+
+
 def get_max_retries(default: int = DEFAULT_MAX_RETRIES) -> int:
     """Number of attempts for LLM calls, overridable via GPTME_LLM_MAX_RETRIES."""
+    attempts = _configured_max_retries(default)
+    limit = _attempt_limit.get()
+    return attempts if limit is None else min(attempts, limit)
+
+
+def _configured_max_retries(default: int) -> int:
     from ..config import get_config  # fmt: skip
 
     raw = get_config().get_env("GPTME_LLM_MAX_RETRIES")

@@ -19,6 +19,7 @@ from gptme.llm.retry_policy import (
     MAX_RETRY_DELAY,
     SDK_MAX_RETRIES,
     get_max_retries,
+    limit_attempts,
     outlasts_retries,
     retry_delay,
     retry_delay_for_error,
@@ -500,3 +501,12 @@ def test_is_quota_exhausted_tolerates_unread_httpx_stream():
 def test_outlasts_retries(headers, retries_left, outlasts):
     error = SimpleNamespace(response=SimpleNamespace(headers=headers))
     assert outlasts_retries(error, retries_left) is outlasts
+
+
+def test_limit_attempts_only_lowers(monkeypatch):
+    monkeypatch.setenv("GPTME_LLM_MAX_RETRIES", "3")
+    with limit_attempts(2):
+        assert get_max_retries() == 2
+    with limit_attempts(5):
+        assert get_max_retries() == 3
+    assert get_max_retries() == 3

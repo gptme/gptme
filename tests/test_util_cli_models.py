@@ -7,7 +7,9 @@ from unittest.mock import Mock, patch
 from click.testing import CliRunner
 
 from gptme.cli.util import main
+from gptme.config import ProviderConfig
 from gptme.llm import PROVIDER_DEFAULT_MODELS
+from gptme.llm.retry_policy import get_max_retries
 
 
 class TestModelsTest:
@@ -171,6 +173,40 @@ class TestModelsTest:
         default = PROVIDER_DEFAULT_MODELS["anthropic"]
         assert f"No model specified, using: {default}" in result.output
         assert complete.call_args[0][1] == default
+
+    def test_bare_custom_provider_uses_its_default_model(self):
+        mock_config = Mock()
+        mock_config.user.providers = [
+            ProviderConfig(name="mine", base_url="http://x/v1", default_model="m1")
+        ]
+        with (
+            patch("gptme.cli.util.get_config", return_value=mock_config),
+            patch("gptme.llm.get_provider_from_model", return_value="mine"),
+            patch("gptme.llm.init_llm"),
+            patch("gptme.llm._chat_complete", return_value=("OK", {})) as complete,
+        ):
+            result = CliRunner().invoke(main, ["models", "test", "mine"])
+        assert result.exit_code == 0, result.output
+        assert complete.call_args[0][1] == "mine/m1"
+
+    def test_does_not_wait_out_an_outage(self):
+        """A server that was down kept the test retrying for five minutes."""
+        attempts = []
+
+        def complete(*args, **kwargs):
+            attempts.append(get_max_retries())
+            raise ConnectionError("Connection refused")
+
+        with (
+            patch("gptme.llm.get_provider_from_model", return_value="fake"),
+            patch("gptme.llm.init_llm"),
+            patch("gptme.llm._chat_complete", side_effect=complete),
+        ):
+            result = CliRunner().invoke(main, ["models", "test", "fake/m"])
+        assert result.exit_code == 1
+        assert "Connection refused" in result.output
+        assert attempts == [2]
+        assert get_max_retries() > 2
 
     def test_bare_provider_no_default(self):
         """Test that providers without a default model (e.g. azure) give a clear error."""
