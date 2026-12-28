@@ -616,6 +616,23 @@ export function reportDownloadOutcome(
 }
 
 /**
+ * Filename without extension for an exported conversation. Letters and digits of every script
+ * stay, unsafe and invisible characters become dashes.
+ */
+function exportFileStem(conversationId: string, name: string): string {
+  const title = name && /[\p{L}\p{N}]/u.test(name) ? name : conversationId;
+  const safe = title
+    .replace(/[^\p{L}\p{Mn}\p{Mc}\p{N}_\-. ]|\p{Default_Ignorable_Code_Point}/gu, '-')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-');
+  const short = [...safe].slice(0, 100).join('');
+  // Most file systems allow 255 bytes, and a Chinese character takes 3. Leave room for the
+  // extension, " (1)" and the suffix that browsers add while they save.
+  const { read } = new TextEncoder().encodeInto(short, new Uint8Array(230));
+  return short.slice(0, read);
+}
+
+/**
  * Export a conversation as a Markdown file download.
  */
 export function exportConversationAsMarkdown(
@@ -625,13 +642,7 @@ export function exportConversationAsMarkdown(
   options?: ExportMarkdownOptions
 ): DownloadOutcome | Promise<DownloadOutcome> {
   const markdown = formatConversationAsMarkdown(name, messages, options);
-  // Sanitize filename: replace unsafe characters with dashes
-  const safeName = (name || conversationId)
-    .replace(/[^a-zA-Z0-9_\-. ]/g, '-')
-    .replace(/\s+/g, '-')
-    .replace(/-+/g, '-')
-    .slice(0, 100);
-  return downloadAsFile(markdown, `${safeName}.md`);
+  return downloadAsFile(markdown, `${exportFileStem(conversationId, name)}.md`);
 }
 
 /**
@@ -649,12 +660,7 @@ export function exportConversationAsJSON(
     messages: getImportableMessages(messages),
   };
   const json = JSON.stringify(data, null, 2);
-  const safeName = (name || conversationId)
-    .replace(/[^a-zA-Z0-9_\-. ]/g, '-')
-    .replace(/\s+/g, '-')
-    .replace(/-+/g, '-')
-    .slice(0, 100);
-  return downloadAsFile(json, `${safeName}.json`, 'application/json');
+  return downloadAsFile(json, `${exportFileStem(conversationId, name)}.json`, 'application/json');
 }
 
 export function parseConversationImportJSON(json: string): ImportedConversationData {
