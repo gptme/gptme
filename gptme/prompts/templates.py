@@ -549,11 +549,19 @@ def _call_format_note(tools: list[ToolSpec], tool_format: ToolFormat) -> str:
         if name in names
     )
     if not calls:
-        # None of the sampled tools: show the bare form with one that is loaded.
-        name = next((tool.name for tool in tools if tool.block_types), None)
-        if name is None:
+        # None of the sampled tools: the loaded tool's own example is the only
+        # source of its real arguments and body (a bare block would not run).
+        calls = next(
+            (
+                example
+                for tool in tools
+                if tool.block_types
+                and (example := tool.get_examples(tool_format).strip())
+            ),
+            "",
+        )
+        if not calls:
             return ""
-        calls = ToolUse(name, [], "(input for the tool)").to_output(tool_format)
     if tool_format == "xml":
         return (
             "\n<call-format>\nCall tools by writing them in your reply, "

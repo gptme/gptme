@@ -466,6 +466,21 @@ def test_text_format_without_examples_shows_runnable_calls(tool_format, allowlis
     assert all(call.content for call in calls)
 
 
+@pytest.mark.parametrize("tool_format", ["markdown", "xml"])
+def test_tool_without_a_sample_shows_its_own_example_call(tool_format):
+    """A bare block with no path or body would not run: patch needs both."""
+    clear_tools()
+    tools = init_tools(allowlist=["patch"])
+    prompt = next(prompt_tools(tools, tool_format, examples=False)).content
+
+    assert "(input for the tool)" not in prompt
+    (call,) = ToolUse.iter_from_content(prompt, tool_format_override=tool_format)
+    assert call.tool == "patch"
+    assert call.args and "src/hello.py" in call.args[0]
+    assert "<<<<<<< ORIGINAL" in call.content
+    assert ">>>>>>> UPDATED" in call.content
+
+
 @pytest.mark.parametrize(
     ("tool_format", "examples"), [("tool", False), ("markdown", True)]
 )
