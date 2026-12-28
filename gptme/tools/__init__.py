@@ -1634,23 +1634,23 @@ def load_tools_from_file(path: Path) -> list[ToolSpec]:
     with _tools_init_lock:
         if is_read_only_session():  # reading the file already runs its code
             raise ValueError("A tool file can't be loaded in a read-only session")
-        # `alias = tool` in the file gives the same tool twice.
-        specs = list({spec.name: spec for spec in load_from_file(path)}.values())
-        if not specs:
-            raise ValueError(f"No tools found in {path}")
-        for spec in specs:
-            if has_tool(spec.name):
-                raise ValueError(f"Tool '{spec.name}' is already loaded")
-            if not spec.is_available:
-                raise ValueError(_unavailable_message(spec.name, [spec]))
-        # A file's own companion wins over one of ours with the same name.
-        own = {spec.name for spec in specs}
-        others = [t for t in get_available_tools() if t.name not in own]
         hooks, commands = _copy_hook_registry(), _copy_command_registry()
         try:
+            # `alias = tool` in the file gives the same tool twice.
+            specs = list({spec.name: spec for spec in load_from_file(path)}.values())
+            if not specs:
+                raise ValueError(f"No tools found in {path}")
+            for spec in specs:
+                if has_tool(spec.name):
+                    raise ValueError(f"Tool '{spec.name}' is already loaded")
+                if not spec.is_available:
+                    raise ValueError(_unavailable_message(spec.name, [spec]))
+            # A file's own companion wins over one of ours with the same name.
+            own = {spec.name for spec in specs}
+            others = [t for t in get_available_tools() if t.name not in own]
             return _load_with_companions(specs, [*specs, *others], allowlist=None)
         except Exception as err:
-            # A bug in the user's init() is theirs to fix, not the end of the chat.
+            # Both module execution and init() can register hooks and commands.
             _restore_hook_registry(hooks)
             _restore_command_registry(commands)
             if isinstance(err, ValueError):

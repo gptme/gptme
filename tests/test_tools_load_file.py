@@ -8,9 +8,12 @@ import pytest
 from gptme.commands.base import _command_registry
 from gptme.commands.llm import cmd_tools
 from gptme.config import ChatConfig, get_config
+from gptme.hooks import get_hooks
 from gptme.tools import (
     _copy_command_registry,
+    _copy_hook_registry,
     _restore_command_registry,
+    _restore_hook_registry,
     clear_tools,
     get_tools,
     init_tools,
@@ -164,6 +167,49 @@ def test_a_bug_in_init_does_not_end_the_chat(chat, tmp_path, capsys):
     assert {t.name for t in get_tools()} == {"read"}
     assert "fine" not in _command_registry
     assert chat.saved() == ["read"]
+
+
+@pytest.mark.parametrize(
+    ("ending", "message"),
+    [
+        (
+            "def init():\n    raise KeyError('broken init')\n"
+            "broken = ToolSpec(name='broken', desc='x', init=init)\n",
+            "broken init",
+        ),
+        ("raise KeyError('broken import')\n", "broken import"),
+        ("", "No tools found"),
+        ("duplicate = ToolSpec(name='read', desc='x')\n", "already loaded"),
+    ],
+)
+def test_failed_file_load_rolls_back_import_registrations(
+    chat, tmp_path, capsys, ending, message
+):
+    """Import-time registrations must roll back, not only those made by init()."""
+    path = tmp_path / "registered.py"
+    path.write_text(
+        "from gptme.tools.base import ToolSpec\n"
+        "from gptme.commands.base import register_command\n"
+        "from gptme.hooks import register_hook\n"
+        "def handler(*args, **kwargs):\n    yield from ()\n"
+        "register_command('imported_command', handler)\n"
+        "register_hook('imported_hook', 'session.start', handler)\n" + ending,
+        encoding="utf-8",
+    )
+    chat.start(["read"])
+    hooks, commands = _copy_hook_registry(), _copy_command_registry()
+    before_hooks = get_hooks()
+    before_commands = dict(_command_registry)
+    try:
+        chat.load("./registered.py")
+        assert message in capsys.readouterr().out
+        assert _command_registry == before_commands
+        assert get_hooks() == before_hooks
+        assert {t.name for t in get_tools()} == {"read"}
+        assert chat.saved() == ["read"]
+    finally:
+        _restore_hook_registry(hooks)
+        _restore_command_registry(commands)
 
 
 def test_a_read_only_session_does_not_run_the_file(chat, tmp_path, capsys):
