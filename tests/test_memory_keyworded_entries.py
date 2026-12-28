@@ -43,6 +43,7 @@ NAMES = [
     "{name: shared, description: x}",
     "name: other\nname: shared",
     "name: other\nmetadata:\n  name: shared",
+    'description: "a\nname: shared\nb"',
     "name: true",
     "name: Null",
     "name: 1234",

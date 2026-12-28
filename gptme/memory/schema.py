@@ -242,9 +242,10 @@ def split_frontmatter(text: str) -> tuple[str, str] | None:
 
 
 _NAME_KEY_RE = re.compile(r"name[\"']?\s*:")
-# A one-word string, quoted or not: no comment, continuation line, or YAML constant.
+# A one-word name, quoted or not: no comment, continuation line, or YAML constant.
+# Only on the first line, since a later one can be inside a quoted string.
 _PLAIN_NAME_RE = re.compile(
-    r"^name: (?!(?i:true|false|null)$)([\"']?)([A-Za-z][\w-]{3,})\1$(?!\n[ \t\n#])",
+    r"\Aname: (?!(?i:true|false|null)$)([\"']?)([A-Za-z][\w-]{3,})\1$(?!\n[ \t\n#])",
     re.MULTILINE | re.ASCII,
 )
 # Escapes that can spell a letter, and so hide a ``keywords`` or ``name`` key.
@@ -267,7 +268,7 @@ def name_if_no_keywords(text: str) -> str | None:
         or len(_NAME_KEY_RE.findall(raw)) != 1
     ):
         return None
-    m = _PLAIN_NAME_RE.search(raw)
+    m = _PLAIN_NAME_RE.match(raw)
     return m.group(2) if m else None
 
 
