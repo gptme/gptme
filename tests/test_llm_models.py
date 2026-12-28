@@ -1322,3 +1322,18 @@ def test_list_models_available_names_the_provider_not_set_up(mock_configured, ca
     output = capsys.readouterr().out
     assert "'openai' is not set up" in output
     assert "gptme-onboard" not in output
+
+
+@pytest.mark.parametrize(
+    "configured", ["local", "broken-plugin"], ids=["server-down", "plugin-not-loaded"]
+)
+@patch("gptme.llm.models.listing._get_models_for_provider", return_value=[])
+@patch("gptme.llm.models.listing._get_configured_providers")
+def test_list_models_available_says_when_a_provider_has_no_models(
+    mock_configured, _mock_models, capsys, configured
+):
+    mock_configured.return_value = {configured}
+    list_models(available_only=True)
+    out = capsys.readouterr().out
+    assert f"None: no matching models from {configured}." in out
+    assert "onboard" not in out
