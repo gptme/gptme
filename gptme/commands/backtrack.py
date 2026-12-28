@@ -72,7 +72,7 @@ def cmd_backtrack(ctx: CommandContext) -> Generator[Message, None, None]:
       /backtrack list                  List checkpoints
       /backtrack <label|N> [--reason]  Rewind to checkpoint/index
     """
-    from ..message import Message  # fmt: skip
+    from ..message import Message, conversation_start  # fmt: skip
 
     args = list(ctx.args)
     if not args or args[0] in {"help", "-h", "--help"}:
@@ -172,6 +172,7 @@ def cmd_backtrack(ctx: CommandContext) -> Generator[Message, None, None]:
                 "conversation prefix; switch to the original branch/view or re-mark it."
             )
             return
+    rewind_to = max(rewind_to, conversation_start(ctx.manager.log.messages))
     if rewind_to == current_len:
         print(f"backtrack: already at message index {current_len} — nothing to rewind.")
         return

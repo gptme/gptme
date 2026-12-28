@@ -6,7 +6,7 @@ import shutil
 import sys
 import textwrap
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -1379,6 +1379,17 @@ def _transparent_system_notice(msg: Message) -> bool:
         or meta.get("idle_notification") is True
         or (msg.ui_only and msg.content.startswith("<!-- gptme:session-end "))
     )
+
+
+def conversation_start(msgs: Sequence[Message]) -> int:
+    """The index after the system prompt, the earliest point to go back to.
+
+    Without those messages the model has neither its instructions nor its tools.
+    """
+    for i, msg in enumerate(msgs):
+        if msg.role != "system" or (msg.metadata or {}).get("command_output"):
+            return i
+    return len(msgs)
 
 
 def turn_messages(msgs: Iterable[Message]) -> list[Message]:
