@@ -234,7 +234,7 @@ def test_execute_invalid_type():
 @pytest.mark.parametrize("secret_type", ["secret", "Secret", "password"])
 def test_form_with_secret_is_refused_before_asking(monkeypatch, secret_type):
     """Nobody types a password that the agent then doesn't get."""
-    asked = []
+    asked: list = []
     monkeypatch.setattr("gptme.tools.elicit.elicit", asked.append)
     fields = [
         {"name": "user", "prompt": "User name?"},
