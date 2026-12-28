@@ -451,7 +451,9 @@ def test_shell_prompt_native_tool_format_unchanged():
 
 
 @pytest.mark.parametrize("tool_format", ["markdown", "xml"])
-@pytest.mark.parametrize("allowlist", [["read", "save", "shell"], ["shell"]])
+@pytest.mark.parametrize(
+    "allowlist", [["read", "save", "shell"], ["shell"], ["patch"], ["browser"]]
+)
 def test_text_format_without_examples_shows_runnable_calls(tool_format, allowlist):
     """Without examples nothing else shows the syntax, so models use their own."""
     clear_tools()
