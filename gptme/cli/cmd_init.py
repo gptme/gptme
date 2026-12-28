@@ -25,6 +25,7 @@ import click
 import tomlkit
 
 from ..util.git_cmd import GIT_CMD
+from ..util.stdio import allow_unencodable_stdout
 
 logger = logging.getLogger(__name__)
 
@@ -635,7 +636,7 @@ def _scaffold_from_template(
     "template_repo",
     type=str,
     default=None,
-    help="Custom template repository (org/repo).",
+    help="Custom template repository (org/repo). Not with --ci/--makefile/--lessons/--skills.",
 )
 @click.option(
     "--name",
@@ -701,6 +702,20 @@ def main(
         gptme init --interactive       # Interactive prompts
         gptme init --template gptme/gptme-agent-template my-agent
     """
+    allow_unencodable_stdout()
+    # A template is copied as it is, so these options would be ignored.
+    extras = {
+        "--ci": ci,
+        "--makefile": makefile,
+        "--lessons": lessons,
+        "--skills": skills,
+    }
+    ignored = [flag for flag, enabled in extras.items() if enabled]
+    if template_repo and ignored:
+        raise click.UsageError(
+            f"--template cannot be combined with {', '.join(ignored)}"
+        )
+
     # Resolve target directory
     if path is not None:
         target = path.expanduser().resolve()
@@ -711,10 +726,11 @@ def main(
     if interactive:
         name = _prompt_name(target=target, default=name)
         description = _prompt_description(description)
-        ci = _confirm("Include GitHub Actions CI workflow?", default=ci)
-        makefile = _confirm("Include Makefile?", default=makefile)
-        lessons = _confirm("Include lessons/ directory?", default=lessons)
-        skills = _confirm("Include skills/ directory?", default=skills)
+        if not template_repo:
+            ci = _confirm("Include GitHub Actions CI workflow?", default=ci)
+            makefile = _confirm("Include Makefile?", default=makefile)
+            lessons = _confirm("Include lessons/ directory?", default=lessons)
+            skills = _confirm("Include skills/ directory?", default=skills)
     else:
         name = name or target.name
         description = description or f"{name} — a gptme-powered project"

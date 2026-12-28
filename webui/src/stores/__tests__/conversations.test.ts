@@ -8,8 +8,12 @@ import {
   setCurrentBranch,
   setConnected,
   setConnectionStatus,
+  setGenerating,
+  setGenerationRetry,
   toAbsoluteIndex,
   toLocalIndex,
+  markAnswered,
+  takeStartingTool,
 } from '../conversations';
 import type { ConversationResponse } from '@/types/api';
 import type { Message } from '@/types/conversation';
@@ -263,5 +267,43 @@ describe('connection status transitions', () => {
     expect(conv?.connectionStatus.get()).toBe('reconnecting');
     expect(conv?.reconnectAttempt.get()).toBe(2);
     expect(conv?.reconnectMaxAttempts.get()).toBe(5);
+  });
+});
+
+describe('answered tools', () => {
+  it('keeps only the latest, since a skipped tool never starts', () => {
+    const tooluse = { tool: 'shell', args: [], content: 'pwd' };
+    for (let i = 0; i < 30; i++) markAnswered('answered-conv', `tool-${i}`, tooluse);
+    expect(takeStartingTool('answered-conv', 'tool-0')).toBeUndefined();
+    expect(takeStartingTool('answered-conv', 'tool-29')).toEqual(tooluse);
+  });
+});
+
+describe('generation retry notice', () => {
+  const retry = { attempt: 1, maxAttempts: 5, delay: 8, reason: 'Provider overloaded' };
+
+  it('survives a reconnect snapshot that confirms the running generation', () => {
+    const id = 'retry-reconnect';
+    initConversation(id);
+    setGenerating(id, true);
+    setGenerationRetry(id, retry);
+
+    setGenerating(id, true);
+
+    expect(conversations$.get(id).generationRetry.get()).toEqual(retry);
+  });
+
+  it('is dropped when the generation ends or a new one starts', () => {
+    const id = 'retry-transition';
+    initConversation(id);
+    setGenerating(id, true);
+    setGenerationRetry(id, retry);
+
+    setGenerating(id, false);
+    expect(conversations$.get(id).generationRetry.get()).toBeNull();
+
+    setGenerationRetry(id, retry);
+    setGenerating(id, true);
+    expect(conversations$.get(id).generationRetry.get()).toBeNull();
   });
 });

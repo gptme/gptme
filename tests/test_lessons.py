@@ -11,6 +11,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
+import yaml
 
 from gptme.lessons.matcher import LessonMatcher, MatchContext, MatchResult
 from gptme.lessons.parser import (
@@ -142,7 +143,7 @@ class TestGlobToKeywords:
 class TestFixUnquotedGlobs:
     def test_unquoted_glob(self):
         result = _fix_unquoted_globs("globs: *,**/*")
-        assert '"*,**/*"' in result
+        assert yaml.safe_load(result) == {"globs": "*,**/*"}
 
     def test_already_quoted_glob(self):
         result = _fix_unquoted_globs('globs: "**/*.py"')
@@ -155,7 +156,7 @@ class TestFixUnquotedGlobs:
 
     def test_indented_globs(self):
         result = _fix_unquoted_globs("  globs: **/*.ts")
-        assert '"**/*.ts"' in result
+        assert yaml.safe_load(result) == {"globs": "**/*.ts"}
 
 
 # ──────────────────────────────────────────────

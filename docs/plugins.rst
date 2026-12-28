@@ -64,7 +64,10 @@ Plugins can be configured at two levels:
    lines, remove ``enabled`` to keep loading all plugins. While both lines are
    present, gptme names the plugins it doesn't load at startup.
 
-Project-level plugin paths are relative to the workspace root.
+Project-level plugin paths are relative to the workspace root. gptme
+asks once, in an interactive session, before it loads plugins from a project's
+``gptme.toml``. Until you approve the project, ``gptme-util tools list`` does not
+show them.
 
 Plugin-owned config lives under ``[plugin.<name>]``. For example:
 
@@ -148,7 +151,15 @@ Creating a Plugin
 3. Use Your Plugin
 ^^^^^^^^^^^^^^^^^^
 
-Start gptme and your plugin tools will be automatically discovered and available:
+Add the plugin directory to ``~/.config/gptme/config.toml``. gptme does not search it
+by default:
+
+.. code-block:: toml
+
+   [plugins]
+   paths = ["~/.config/gptme/plugins"]
+
+Check that gptme finds the tool with ``gptme-util tools list``, then use it:
 
 .. code-block:: bash
 
@@ -247,12 +258,12 @@ Create individual hook modules without ``hooks/__init__.py``:
 
    # my_plugin/hooks/logging_hook.py
    from gptme.hooks import HookType, register_hook
-   from gptme.message import Message
+   from gptme.hooks.types import ToolExecutePreData
 
-   def log_tool_execution(log, workspace, tool_use):
+   def log_tool_execution(data: ToolExecutePreData):
        """Log tool executions."""
-       print(f"Executing tool: {tool_use.tool}")
-       yield  # Hooks must be generators
+       if data.tool_use:
+           print(f"Executing tool: {data.tool_use.tool}")
 
    def register():
        """Register hooks from this module."""
@@ -374,19 +385,20 @@ A complete example of a plugin that logs tool executions:
 
    # my_logging_plugin/hooks/tool_logger.py
    from gptme.hooks import HookType, register_hook
+   from gptme.hooks.types import ToolExecutePostData, ToolExecutePreData
    import logging
 
    logger = logging.getLogger(__name__)
 
-   def log_tool_pre(log, workspace, tool_use):
+   def log_tool_pre(data: ToolExecutePreData):
        """Log before tool execution."""
-       logger.info(f"Executing tool: {tool_use.tool} with args: {tool_use.args}")
-       yield  # Hooks must be generators
+       if data.tool_use:
+           logger.info(f"Executing tool: {data.tool_use.tool} with args: {data.tool_use.args}")
 
-   def log_tool_post(log, workspace, tool_use, result):
+   def log_tool_post(data: ToolExecutePostData):
        """Log after tool execution."""
-       logger.info(f"Tool {tool_use.tool} completed")
-       yield
+       if data.tool_use:
+           logger.info(f"Tool {data.tool_use.tool} completed")
 
    def register():
        register_hook("tool_logger.pre", HookType.TOOL_EXECUTE_PRE, log_tool_pre)
@@ -511,8 +523,7 @@ A complete example of a weather information plugin:
 
 .. code-block:: python
 
-   from gptme.tools.base import ToolSpec, ToolUse
-   import requests
+   from gptme.tools.base import ToolSpec
 
    def get_weather(location: str) -> str:
        """Get weather for a location."""

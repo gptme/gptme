@@ -7,19 +7,34 @@ secret-path shell command checks without importing ``gptme.hooks`` or
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 import shlex
 import sys
+from collections.abc import Callable
+from contextvars import ContextVar
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
+from urllib.parse import unquote, urlsplit
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+from ._bash_parse import _split_lines
 from ._secret_reach import find_secret_reach
 
 RULE = "secret-path"
+
+# Where gptme keeps its own logins inside its config directory. ``auth``,
+# ``oauth`` and ``mcp-oauth`` hold one token file per account or server.
+GPTME_LOGIN_FILES = (
+    "config.toml",
+    "config.local.toml",
+    "config.runtime.toml",
+    "credentials.toml",
+)
+GPTME_LOGIN_DIRS = ("credentials", "auth", "oauth", "mcp-oauth")
 
 # Sensitive home-relative directory prefixes (resolved against "~").
 # If a tool reads a path under one of these, it's a secret-path access.
@@ -36,14 +51,97 @@ _SECRET_HOME_DIRS: tuple[str, ...] = (
     "~/.npmrc",
     "~/.pypirc",
     "~/.git-credentials",
+    "~/.pgpass",
+    "~/.my.cnf",
+    "~/.vault-token",
+    "~/.claude/.credentials.json",
+    "~/.codex/auth.json",
     "~/.config/gh",  # gh stores oauth_token in hosts.yml without a keyring
     "~/.config/hub",
     "~/.cargo/credentials.toml",
     "~/.cargo/credentials",
-    "~/.config/gptme/config.toml",
-    "~/.config/gptme/config.local.toml",
+    # Agent login tokens: only the file, the directory also holds settings.
+    "~/.grok/auth.json",
     "~/.config/gptme",
+    "~/.local/share/gptme/server-token",
+    # macOS keeps what goes through ``gptme.dirs`` in one folder of its own.
+    "~/Library/Application Support/gptme/server-token",
+    "~/Library/Application Support/gptme/mcp-oauth",
 )
+
+# Agent CLIs that keep a login file under a directory an environment variable can
+# move: (variable, credential file or directory in it). The default spellings are in
+# ``_SECRET_HOME_DIRS``.
+_AGENT_CREDENTIAL_ENV: tuple[tuple[str, str], ...] = (
+    ("CLAUDE_CONFIG_DIR", ".credentials.json"),
+    ("CODEX_HOME", "auth.json"),
+    ("XDG_CONFIG_HOME", "gptme"),
+    ("XDG_DATA_HOME", "gptme/server-token"),
+)
+
+
+# Result of ``_agent_credential_files`` shared by every spelling check of one
+# scan (see ``_credential_files_scoped``); ``None`` outside a scan.
+_credential_files_scan: ContextVar[list[str] | None] = ContextVar(
+    "_credential_files_scan", default=None
+)
+
+_F = TypeVar("_F", bound=Callable[..., object])
+
+
+def _credential_files_scoped(func: _F) -> _F:
+    """Compute ``_agent_credential_files`` once per call of ``func``.
+
+    A scan checks thousands of spellings, and each lookup costs a ``realpath``
+    per file. The list is not kept past the call: the environment, the cwd and
+    the symlinks it resolves can all change between two tool calls.
+    """
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        if _credential_files_scan.get() is not None:
+            return func(*args, **kwargs)
+        token = _credential_files_scan.set(_agent_credential_files())
+        try:
+            return func(*args, **kwargs)
+        finally:
+            _credential_files_scan.reset(token)
+
+    return wrapper  # type: ignore[return-value]
+
+
+def _agent_credential_files() -> list[str]:
+    """Login files of agent CLIs, at the directory the environment points them to.
+
+    The variables in ``_AGENT_CREDENTIAL_ENV`` move the file, so the default entries
+    alone leave the login file of a relocated profile readable. Claude ignores
+    relative config dirs; Codex resolves them against the process cwd, not the
+    tool workspace. Each file is listed as spelled, ``..``-collapsed and
+    symlink-resolved, because targets are compared in their resolved form too.
+    """
+    scanned = _credential_files_scan.get()
+    if scanned is not None:
+        return scanned
+    files: list[str] = []
+    for var, name in _AGENT_CREDENTIAL_ENV:
+        raw = os.environ.get(var, "")
+        if var.startswith("XDG_"):
+            raw = raw.strip()  # as ``gptme.dirs`` reads them
+        if not raw:
+            continue
+        directory = os.path.expanduser(raw)
+        if var == "CODEX_HOME" and not os.path.isabs(directory):
+            try:
+                directory = os.path.join(os.getcwd(), directory)
+            except OSError:
+                continue  # no relative home can be resolved from a deleted cwd
+        if os.path.isabs(directory):
+            path = os.path.join(directory, name)
+            for spelling in (path, os.path.abspath(path), os.path.realpath(path)):
+                if spelling not in files:
+                    files.append(spelling)
+    return files
+
 
 # Absolute path prefixes that are always sensitive.
 _SECRET_ABS_PREFIXES: tuple[str, ...] = (
@@ -56,6 +154,51 @@ _SECRET_ABS_PREFIXES: tuple[str, ...] = (
     "/boot/",
     "/etc/ssh/",
 )
+# Statistics under /proc and /sys: counters, limits and a program's name or file.
+# Whole paths, so ``/proc/1/environ``, ``cmdline``, ``fd``, ``root``, globs and
+# ``..`` stay refused. The process is often a shell variable (``/proc/$pid/io``),
+# which the reader-reach scan drops if it is unset.
+#
+# Nothing here can change anything when written, because the guard cannot tell
+# a write (``tee``, ``cp``, ``sed -i``, ``ln -s`` then ``>``) from a read. So
+# ``oom_score_adj`` and ``comm`` (the process name) are out, and so are the
+# counters a write resets (``memory.peak``, ``memory.max_usage_in_bytes``). In a
+# control group only files known to be read-only are let through
+# (:data:`_CGROUP_READ_ONLY_FILE`). A directory is not let through either: after ``cd /sys/fs/cgroup`` a bare ``echo 1 > cgroup.kill``
+# names no path the guard could check.
+_STATISTICS_FILE = re.compile(
+    r"/proc/(?:cpuinfo|diskstats|filesystems|loadavg|meminfo|swaps|uptime|version"
+    r"|vmstat|pressure/(?:cpu|io|memory))"
+    r"|/proc/(?:(?:\d+|self|\$\w+|\$\{\w+\})/)?"
+    r"(?:cgroup|exe|io|limits|oom_score|schedstat|stat|statm|status)"
+    r"|/sys/fs/cgroup(?:/(?!\.\.?(?:/|\Z))[\w.@:,\\-]+)+",
+    re.ASCII,
+)
+_CGROUP_READ_ONLY_FILE = re.compile(
+    r"cgroup\.(?:controllers|events|stat)"
+    r"|cpu\.stat|cpuacct\.(?:stat|usage_all)|io\.stat"
+    r"|memory\.(?:current|events|events\.local|stat|numa_stat|swap\.current"
+    r"|swap\.events|usage_in_bytes)"
+    r"|pids\.(?:current|events|peak)"
+    r"|blkio\.(?:throttle\.io_service_bytes|throttle\.io_serviced|io_service_bytes"
+    r"|io_serviced)",
+    re.ASCII,
+)
+
+
+def _is_statistics_file(expanded: str) -> bool:
+    """True for a path :data:`_STATISTICS_FILE` names that cannot be written to control.
+
+    A file of a control group is named ``<controller>.<name>``: ``cgroup.kill``,
+    ``cgroup.procs`` and ``memory.max`` kill, move or limit processes when written.
+    """
+    if not _STATISTICS_FILE.fullmatch(expanded):
+        return False
+    if not expanded.startswith("/sys/fs/cgroup"):
+        return True
+    name = expanded.rstrip("/").rpartition("/")[2]
+    return bool(_CGROUP_READ_ONLY_FILE.fullmatch(name))
+
 
 # File extension patterns that typically contain secrets.
 _SECRET_EXTENSIONS: tuple[str, ...] = (
@@ -71,8 +214,8 @@ _SECRET_EXTENSIONS: tuple[str, ...] = (
 )
 
 
-def _normalize_path_token(path: str) -> str:
-    """Expand ``~``, ``$HOME``, ``${HOME}``, and env vars; collapse no-op separators.
+def _normalize_path_token(path: str, *, decode_file_uri: bool = True) -> str:
+    """Normalize file URIs or expand shell paths; collapse no-op separators.
 
     Shell commands reach this scanner *before* the shell expands them, so a
     literal ``$HOME/.ssh/id_rsa`` token must be treated as the same path as
@@ -81,18 +224,41 @@ def _normalize_path_token(path: str) -> str:
     spellings against ``Path.home()``.
     """
     token = path.strip().strip("'\"")
-    home = str(Path.home())
-    if token.startswith("${HOME}"):
-        token = home + token[len("${HOME}") :]
-    elif token.startswith("$HOME"):
-        token = home + token[len("$HOME") :]
-    token = os.path.expandvars(token)
-    token = os.path.expanduser(token)
+    if decode_file_uri and token.lower().startswith("file:"):
+        try:
+            uri = urlsplit(token)
+        except ValueError:
+            return token
+        # Any authority may name this machine (its hostname or an address), so
+        # check the path whatever the authority says.
+        if not uri.path.startswith("/"):
+            return token
+        # URI paths are literal: decode once, without expanding filenames
+        # that happen to contain environment-variable or home syntax.
+        token = unquote(uri.path)
+    else:
+        home = str(Path.home())
+        if token.startswith("${HOME}"):
+            token = home + token[len("${HOME}") :]
+        elif token.startswith("$HOME"):
+            token = home + token[len("$HOME") :]
+        token = os.path.expandvars(token)
+        token = os.path.expanduser(token)
     while "//" in token:
         token = token.replace("//", "/")
     while "/./" in token:
         token = token.replace("/./", "/")
     return token
+
+
+def _path_token_interpretations(path: str) -> set[str]:
+    literal = _normalize_path_token(path, decode_file_uri=False)
+    return {
+        path,
+        literal,
+        _normalize_path_token(path),
+        _normalize_path_token(os.path.expandvars(path)),
+    }
 
 
 def _path_has_prefix(path: str, prefix: str) -> bool:
@@ -142,12 +308,16 @@ def _is_secret_path(
     system prefixes (see :func:`_is_secret_spelling`) is ``exempt`` if given,
     otherwise ``workspace``.
     """
-    expanded = _normalize_path_token(path)
+    # URI-aware and filesystem consumers interpret the same token differently.
+    # Keep both interpretations: decoding must not replace the literal path.
+    expanded = _path_token_interpretations(path)
     root = exempt if exempt is not None else workspace
     exempt_under = str(root) if root is not None else None
+    # A quoted shell operand may name a literal '$' rather than an expansion.
     return any(
         _is_secret_spelling(s, exempt_under)
-        for s in _path_spellings(expanded, workspace)
+        for token in expanded
+        for s in _path_spellings(token, workspace)
     )
 
 
@@ -155,10 +325,15 @@ def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
     for secret_dir in _SECRET_HOME_DIRS:
         if _path_has_prefix(expanded, _normalize_path_token(secret_dir)):
             return True
+    for secret_file in _agent_credential_files():
+        if _path_has_prefix(expanded, secret_file):
+            return True
 
     for prefix in _SECRET_ABS_PREFIXES:
         normalized = _normalize_path_token(prefix)
         if not _path_has_prefix(expanded, normalized):
+            continue
+        if _is_statistics_file(expanded):
             continue
         # ``exempt_under`` is the workspace the tool operates in. Only the
         # user's own home directory is exempt: a container running as root has
@@ -179,13 +354,25 @@ def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
             continue
         return True
 
-    # Check for secret file extensions (basename only to avoid false positives)
-    basename = Path(expanded).name.lower()
+    # Secret file names (basename only to avoid false positives)
+    return _is_secret_basename(Path(expanded).name)
+
+
+def _is_secret_basename(name: str) -> bool:
+    """Whether a bare file name is a secret by name alone.
+
+    Shared with the shell allowlist (``shell_validation._token_is_sensitive``)
+    so ``cat .env`` is not auto-approved while guardrails would block it.
+    """
+    basename = name.lower()
     for ext in _SECRET_EXTENSIONS:
         if basename.endswith(ext):
             return True
     # Common literal filenames without extensions
-    if basename in ("id_rsa", "id_ecdsa", "id_ed25519", "id_dsa", "credentials"):
+    if basename in _SECRET_LITERAL_NAMES:
+        return True
+    # gptme's own secrets file, also next to a project's gptme.toml.
+    if basename == "config.local.toml":
         return True
 
     # .env and its environment variants (.env.production, .env.test.local,
@@ -202,6 +389,187 @@ def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
         # underscore-separated: .env.example, .env-example and .env_sample are
         # all checked-in placeholders, not live secrets.
         return re.split(r"[._-]", basename)[-1] not in _ENV_TEMPLATE_WORDS
+    return False
+
+
+_SECRET_LITERAL_NAMES = ("id_rsa", "id_ecdsa", "id_ed25519", "id_dsa", "credentials")
+# What a secret name looks like, as globs. :func:`_globs_overlap` decides exactly
+# whether a command's glob can match one, so no wildcard spelling needs its own
+# rule. Only common ``.env`` qualifiers are listed: with any qualifier, ``*.py``
+# would prompt because it matches ``prod.env.py``.
+_ENV_QUALIFIERS = (
+    "local",
+    "production",
+    "prod",
+    "test",
+    "staging",
+    "dev",
+    "development",
+    "secret",
+)
+_SECRET_NAME_GLOBS: tuple[str, ...] = (
+    *_SECRET_LITERAL_NAMES,
+    *(f"*{ext}" for ext in _SECRET_EXTENSIONS),
+    "*.env",
+    *(f"*.env[._-]{qualifier}" for qualifier in _ENV_QUALIFIERS),
+)
+# Any qualifier (``.env.docker``) counts once the pattern itself supplies part of
+# the ``.env`` marker (``.e*docker``, ``*v.qa``).
+_ENV_ANY_QUALIFIER_GLOB = "*.env[._-]*"
+
+_TEMPLATE_TAILS = tuple(
+    f"{sep}{word}" for sep in "._-" for word in sorted(_ENV_TEMPLATE_WORDS)
+)
+# Total length after brace expansion; bounds the work on a hostile token.
+_GLOB_MAX_LENGTH = 1024
+
+# One pattern element: a set of characters, its complement, or ``*``.
+_GlobElement = tuple[str, bool] | None
+
+
+def _parse_glob(pattern: str) -> list[_GlobElement]:
+    """Split a bash glob into elements; ``None`` stands for ``*``."""
+    elements: list[_GlobElement] = []
+    for part in re.findall(r"\*+|\[[^\]]+\]|.", pattern, re.DOTALL):
+        if part[0] == "*":
+            elements.append(None)
+        elif part == "?":
+            elements.append(("", True))
+        elif part[0] == "[" and len(part) > 2:
+            negated = part[1] in "!^"
+            body = part[2:-1] if negated else part[1:-1]
+            # Secret names are ASCII, so a range is cut there; ``[a-\uffff]``
+            # would otherwise expand to 65k characters.
+            chars = re.sub(
+                r"(.)-(.)",
+                lambda m: "".join(map(chr, range(ord(m[1]), min(ord(m[2]), 127) + 1))),
+                body,
+                flags=re.DOTALL,
+            )
+            # ``_is_secret_basename`` ignores case, so ``ID_RS[A]`` counts. A
+            # negated class only excludes a letter if it excludes both cases.
+            if negated:
+                excluded = set(chars)
+                chars = "".join(
+                    c for c in excluded if {c.lower(), c.upper()} <= excluded
+                )
+            elements.append((chars.lower(), negated))
+        else:
+            elements.append((part.lower(), False))
+    return elements
+
+
+def _elements_meet(a: tuple[str, bool], b: tuple[str, bool]) -> bool:
+    """Whether some character satisfies both elements."""
+    (a_chars, a_not), (b_chars, b_not) = a, b
+    if a_not and b_not:
+        return True
+    if a_not:
+        return any(c not in a_chars for c in b_chars)
+    if b_not:
+        return any(c not in b_chars for c in a_chars)
+    return any(c in b_chars for c in a_chars)
+
+
+def _globs_overlap(
+    pattern: list[_GlobElement], name: list[_GlobElement], *, anchor_env: bool = False
+) -> bool:
+    """Whether some file name matches both ``pattern`` and ``name``.
+
+    A trailing ``*`` in ``pattern`` does not supply a dot: ``log*`` could match
+    ``log.pem``, but prompting for every prefix glob is noise (maintainer
+    review, 2026-12-23). With ``anchor_env``, ``*`` alone may not supply the
+    whole ``.env`` marker of ``name`` (``_ENV_ANY_QUALIFIER_GLOB``).
+    """
+    last = len(pattern) - 1
+    marker = range(1, 5)  # ".env" in "*.env[._-]*"
+    seen: set[tuple[int, int, bool]] = set()
+    todo = [(0, 0, not anchor_env)]
+    while todo:
+        state = todo.pop()
+        if state in seen:
+            continue
+        seen.add(state)
+        i, j, anchored = state
+        if i == len(pattern) and j == len(name):
+            if anchored:
+                return True
+            continue
+        p = pattern[i] if i < len(pattern) else None
+        n = name[j] if j < len(name) else None
+        p_star = i < len(pattern) and p is None
+        n_star = j < len(name) and n is None
+        if p_star:
+            todo.append((i + 1, j, anchored))
+        if n_star:
+            todo.append((i, j + 1, anchored))
+        if p_star and n is not None:
+            if i != last or n[1] or n[0] != ".":
+                todo.append((i, j + 1, anchored))
+        elif n_star and p is not None:
+            todo.append((i + 1, j, anchored))
+        elif p is not None and n is not None and _elements_meet(p, n):
+            todo.append((i + 1, j + 1, anchored or j in marker))
+    return False
+
+
+def _brace_expand(pattern: str, limit: int = 64) -> list[str] | None:
+    """Expand flat ``{a,b}`` groups; ``None`` if unbalanced or over ``limit``.
+
+    A range (``{a..z}``) becomes ``*``, which covers whatever it expands to.
+    """
+    out = [re.sub(r"\{[^{},]*\.\.[^{},]*\}", "*", pattern)]
+    while any("{" in p for p in out):
+        nxt: list[str] = []
+        for p in out:
+            m = re.search(r"\{([^{}]*)\}", p)
+            if m is None:
+                if "{" in p or "}" in p:
+                    return None
+                nxt.append(p)
+                continue
+            nxt.extend(p[: m.start()] + alt + p[m.end() :] for alt in m[1].split(","))
+        if len(nxt) > limit:
+            return None
+        out = nxt
+    return out
+
+
+@functools.lru_cache(maxsize=512)
+def _glob_may_name_secret(pattern: str) -> bool:
+    """Whether a slash-free glob or brace pattern can expand to a secret name.
+
+    The shell expands these after validation, so ``cat .env*`` reads ``.env``
+    even though the literal token is not a secret name. Two trade-offs keep
+    ordinary globs quiet: see :func:`_globs_overlap`.
+    """
+    if not any(char in pattern for char in "*?[{"):
+        return False
+    # Bracket forms ``_parse_glob`` cannot read (``[]n]``, ``[[:alpha:]]``,
+    # ``[.x.]``, ``[=x=]``) fail closed instead of mis-splitting.
+    if re.search(r"\[[!^]?\]|\[:|\[\.[^\]]*\.\]|\[=[^\]]*=\]", pattern):
+        return True
+    expanded = _brace_expand(pattern)
+    if expanded is None or sum(map(len, expanded)) > _GLOB_MAX_LENGTH:
+        return True
+    for alt in expanded:
+        if not any(char in alt for char in "*?["):
+            if _is_secret_basename(alt):
+                return True
+            continue
+        # Everything it matches is a template (``*.env.example``).
+        if alt.lower().endswith(_TEMPLATE_TAILS):
+            continue
+        # Maintainer review (2026-12-23): ``e*``, ``en*`` and ``env*`` ask too.
+        if re.match(r"(e|en|env)[*?\[]", alt.lower()):
+            return True
+        elements = _parse_glob(alt)
+        if any(
+            _globs_overlap(elements, _parse_glob(name)) for name in _SECRET_NAME_GLOBS
+        ) or _globs_overlap(
+            elements, _parse_glob(_ENV_ANY_QUALIFIER_GLOB), anchor_env=True
+        ):
+            return True
     return False
 
 
@@ -242,7 +610,7 @@ def _links_to_secret(operand: str, workspace: Path | None = None) -> bool:
     # ``$``); an unquoted one is expanded first. Check both spellings.
     return any(
         _spelling_links_to_secret(spelling, workspace)
-        for spelling in {operand, _normalize_path_token(operand)}
+        for spelling in _path_token_interpretations(operand)
         if spelling
     )
 
@@ -335,6 +703,75 @@ def _substitution_read_secret(
     return None
 
 
+# `dd if=.env`, `curl -d @.env`, `curl -F f=@.env`, `-F 'f=<.env'`: the file name
+# sits behind a `key=` and/or a `@`/`<` that makes the program read the file.
+_FILE_MARKERS = "@<"
+_FILE_KEYS = frozenset({"if", "of"})  # dd's file operands
+# `name@file` as curl's `--data-urlencode` reads it, with any name (`q[]@.env`)
+# except one with a space, which is prose far more often. The file must be
+# path-shaped or a dotfile, so `user@host` and `a@b.com` are not read as files.
+_NAMED_FILE = re.compile(r"[^\s=@]+@([/~.$][^@]*)")
+
+
+def _decorated_files(word: str) -> Iterator[str]:
+    """Yield the file names ``word`` can carry behind ``key=``, ``@`` or ``<``.
+
+    Not ``word`` itself. A `;type=...` suffix (curl's form options) is cut off
+    from names behind a marker, and both readings are yielded.
+    """
+    seen = {word}
+    pending = [word]
+    for _ in range(3):
+        nxt: list[str] = []
+        for item in pending:
+            options = []
+            if "=" in item:
+                key, value = item.split("=", 1)
+                # Only `dd if=`/`of=` reads a bare `key=file`. Elsewhere a `=`
+                # is prose, a sed delimiter or a URL query (`?path=/proc/..`),
+                # so a path after it is read only behind a `@`/`<` marker.
+                if key in _FILE_KEYS or (value and value[0] in _FILE_MARKERS):
+                    options.append(value)
+            if item[:1] and item[0] in _FILE_MARKERS:
+                rest = item[1:].strip("'\"")
+                options.extend((rest, rest.split(";", 1)[0]))
+            elif named := _NAMED_FILE.fullmatch(item):
+                # `curl --data-urlencode name@file`: the marker sits mid-word.
+                options.append(named.group(1))
+            for option in options:
+                if option and option not in seen:
+                    seen.add(option)
+                    nxt.append(option)
+                    yield option
+        pending = nxt
+
+
+def _path_shaped(value: str) -> bool:
+    return (
+        "/" in value
+        or "~" in value
+        or "$HOME" in value
+        or "${HOME}" in value
+        or value.startswith(".")
+    )
+
+
+def _decorated_secret(
+    word: str, workspace: Path | None, exempt: Path | None
+) -> str | None:
+    """The file name behind a ``key=``/``@``/``<`` in ``word`` if it is a secret."""
+    for value in _decorated_files(word):
+        if _links_to_secret(value, workspace) or (
+            _path_shaped(value) and _is_secret_path(value, workspace, exempt)
+        ):
+            return value
+    # `name@notes`: without a path shape only a link shows what it reads.
+    name, marker, file = word.partition("@")
+    if name and marker and "=" not in name and _links_to_secret(file, workspace):
+        return file
+    return None
+
+
 _SHORT_CLUSTER = re.compile(r"-[A-Za-z0-9]+(-.+)\Z", re.DOTALL)
 # Option letters whose attached value is a pattern, delimiter or replace
 # string, not a file: grep/sed -e, xargs -d/-I. Not -i (`ssh -i~/.ssh/key`) and
@@ -364,14 +801,19 @@ def _attached_short_values(word: str) -> Iterator[str]:
         letter = word[i - 1]
         if not _OPTION_LETTER.match(letter):
             break
-        if letter in _SHORT_NON_PATH_OPTIONS:
+        # `curl -d@file` is an exempt letter, but `@` and `<` mark a file read.
+        # Behind an `-e` they belong to a script (`sed -es@/root/@x@`).
+        if word[i] in _FILE_MARKERS:
+            if "e" in word[1:i]:
+                continue
+        elif letter in _SHORT_NON_PATH_OPTIONS:
             continue
         # `/`, `~` and `$` start a path anywhere. A `.` is also a file
         # extension, so it only counts after a short cluster (`-0rta.env`),
         # unless it is unmistakably a path (`./x`) or an env file (`.env*`),
         # which a longer cluster must not hide (`xargs -0prta.env`).
         first = word[i]
-        if first in "/~$" or (
+        if first in "/~$" + _FILE_MARKERS or (
             first == "."
             and (
                 i <= 5 or word.startswith("./", i) or word[i : i + 4].lower() == ".env"
@@ -387,6 +829,23 @@ def _attached_short_values(word: str) -> Iterator[str]:
         yield glued
 
 
+def _command_readings(cmd: str) -> list[str]:
+    """``cmd`` as written, plus its readings with line continuations joined.
+
+    ``shlex`` keeps a backslash-newline inside the word: ``cat .env\\`` plus a
+    newline lexes to ``".env\\ncat"``, so the raw text alone hides the name. But
+    no join is right everywhere (quotes, heredocs, comments ending in a
+    backslash), so each one is scanned *in addition to* the original. A wrong
+    join can then only add a match, never hide one. ``_split_lines`` drops what
+    it takes for a comment, which the plain replacement keeps.
+    """
+    if "\\\n" not in cmd:
+        return [cmd]
+    joined = (cmd.replace("\\\n", ""), "\n".join(_split_lines(cmd)))
+    return list(dict.fromkeys((cmd, *joined)))
+
+
+@_credential_files_scoped
 def _find_secret_path_in_cmd(
     cmd: str, workspace: Path | None = None, exempt: Path | None = None
 ) -> str | None:
@@ -395,6 +854,16 @@ def _find_secret_path_in_cmd(
     ``workspace`` anchors relative operands; ``exempt`` (default ``workspace``)
     is the directory exempted from broad system prefixes.
     """
+    for reading in _command_readings(cmd):
+        if secret := _scan_for_secret_path(reading, workspace, exempt):
+            return secret
+    return None
+
+
+def _scan_for_secret_path(
+    cmd: str, workspace: Path | None, exempt: Path | None
+) -> str | None:
+    """Scan one reading of a command (see :func:`_command_readings`)."""
     if read := _substitution_read_secret(cmd, workspace, exempt):
         return read
 
@@ -422,7 +891,8 @@ def _find_secret_path_in_cmd(
             if len(words) == 1:
                 tokens[index] = words[0]
 
-    for operand, is_operand, after_option in _shell_words(tokens):
+    # A word is judged from this tuple alone, so check each distinct one once.
+    for operand, is_operand, after_option in dict.fromkeys(_shell_words(tokens)):
         token = operand.strip("'\"")
         # Option flags: check a value carried after '='
         # (`python script.py --aws_key=~/.aws/credentials`).
@@ -434,6 +904,10 @@ def _find_secret_path_in_cmd(
                 linked = operand.split("=", 1)[1]
                 if _links_to_secret(linked, workspace):
                     return linked
+                if decorated := _decorated_secret(
+                    operand.split("=", 1)[1], workspace, exempt
+                ):
+                    return decorated
             # A short option can carry a dash-named value without a separator
             # (`ssh -F-notes`, `xargs -a-notes`), including after other
             # switches in a cluster (`xargs -ra-notes`, `tar -xf-notes`).
@@ -450,8 +924,10 @@ def _find_secret_path_in_cmd(
             # spaced one (`xargs -a.env`, `grep -f.env`, gptme#5954).
             if not is_operand and token.startswith("-") and not token.startswith("--"):
                 for value in _attached_short_values(token):
-                    if _is_secret_path(value, workspace, exempt) or _links_to_secret(
-                        value, workspace
+                    if (
+                        _is_secret_path(value, workspace, exempt)
+                        or _links_to_secret(value, workspace)
+                        or _decorated_secret(value, workspace, exempt)
                     ):
                         return value
             # After `--` or a redirect, a leading dash is part of a file name.
@@ -466,6 +942,8 @@ def _find_secret_path_in_cmd(
         # before the path-shape heuristic below.
         if _links_to_secret(operand, workspace):
             return operand
+        if decorated := _decorated_secret(operand, workspace, exempt):
+            return decorated
         # Skip command names (heuristic: no path separators and no home marker)
         if (
             "/" not in token
@@ -485,9 +963,28 @@ def _find_secret_path_in_cmd(
     return find_secret_reach(
         cmd,
         lambda path: _is_secret_path(path, workspace, exempt),
-        _normalize_path_token,
+        lambda path: _normalize_path_token(path, decode_file_uri=False),
         links_to_secret=lambda path: _spelling_links_to_secret(path, base),
         workspace=base,
+    )
+
+
+@_credential_files_scoped
+def reads_secret(cmd: str, cwd: Path | None = None) -> bool:
+    """Whether a reader in ``cmd`` reaches a secret file through its operands.
+
+    Narrower than :func:`detect`: a secret name that is only listed (``ls .env``)
+    or searched for (``grep .env src``) does not count.
+    """
+    return any(
+        find_secret_reach(
+            reading,
+            lambda path: _is_secret_path(path, cwd, cwd),
+            lambda path: _normalize_path_token(path, decode_file_uri=False),
+            links_to_secret=lambda path: _spelling_links_to_secret(path, cwd),
+            workspace=cwd,
+        )
+        for reading in _command_readings(cmd)
     )
 
 

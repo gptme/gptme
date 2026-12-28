@@ -7,6 +7,7 @@ short to outlast a brief upstream rate-limit.
 """
 
 from email.utils import format_datetime
+from types import SimpleNamespace
 
 import httpx
 import httpx2
@@ -18,6 +19,7 @@ from gptme.llm.retry_policy import (
     MAX_RETRY_DELAY,
     SDK_MAX_RETRIES,
     get_max_retries,
+    outlasts_retries,
     retry_delay,
     retry_delay_for_error,
 )
@@ -370,6 +372,76 @@ def test_is_context_length_error_requires_provider_origin():
     assert is_context_length_error(anthropic_overflow)
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        pytest.param(
+            "request (11214 tokens) exceeds the available context size "
+            "(8192 tokens), try increasing it",
+            id="llama.cpp",
+        ),
+        pytest.param(
+            "The number of tokens to keep from the initial prompt is greater "
+            "than the context length.",
+            id="lm-studio",
+        ),
+        pytest.param(
+            "prompt too long; exceeded max context length by 3022 tokens", id="ollama"
+        ),
+        pytest.param(
+            "The decoder prompt (length 9000) is longer than the maximum model "
+            "length of 8192.",
+            id="vllm",
+        ),
+        pytest.param(
+            "The input (9000 tokens) is longer than the model's context length "
+            "(8192 tokens).",
+            id="together",
+        ),
+        pytest.param(
+            "Your input exceeds the context window of this model.", id="openai"
+        ),
+        pytest.param(
+            "The input token count (1196265) exceeds the maximum number of "
+            "tokens allowed (1048575).",
+            id="gemini",
+        ),
+        pytest.param(
+            "This model's maximum prompt length is 131072 but the request "
+            "contains 537812 tokens.",
+            id="xai",
+        ),
+        pytest.param(
+            "Please reduce the length of the messages or completion.", id="groq"
+        ),
+        pytest.param("Input is too long for requested model.", id="bedrock"),
+        pytest.param(
+            "Your request exceeded model token limit: 262144 (requested: 291351)",
+            id="kimi",
+        ),
+        pytest.param("invalid params, context window exceeds limit", id="minimax"),
+        pytest.param("Prompt exceeds max length", id="z.ai"),
+    ],
+)
+def test_is_context_length_error_knows_each_servers_wording(message):
+    """An unrecognised overflow ends the session instead of being compacted."""
+    from unittest.mock import MagicMock
+
+    from openai import BadRequestError
+
+    from gptme.llm import is_context_length_error, mark_llm_reply_origin
+
+    response = MagicMock()
+    response.status_code = 400
+    overflow = BadRequestError(
+        f"Error code: 400 - {message}",
+        response=response,
+        body={"code": 400, "message": message},
+    )
+    mark_llm_reply_origin(overflow)
+    assert is_context_length_error(overflow)
+
+
 def test_anthropic_clients_have_sdk_retries_disabled():
     """The Anthropic clients are constructed with SDK retries disabled."""
     import inspect
@@ -413,3 +485,18 @@ def test_is_quota_exhausted_tolerates_unread_httpx_stream():
     from gptme.llm.retry_policy import is_quota_exhausted
 
     assert not is_quota_exhausted(error)
+
+
+@pytest.mark.parametrize(
+    ("headers", "retries_left", "outlasts"),
+    [
+        ({}, 10, False),
+        ({"Retry-After": "30"}, 10, False),
+        ({"Retry-After": "600"}, 10, False),
+        ({"Retry-After": "28800"}, 10, True),  # a daily limit, hours from reset
+        ({"Retry-After": "90"}, 1, True),
+    ],
+)
+def test_outlasts_retries(headers, retries_left, outlasts):
+    error = SimpleNamespace(response=SimpleNamespace(headers=headers))
+    assert outlasts_retries(error, retries_left) is outlasts

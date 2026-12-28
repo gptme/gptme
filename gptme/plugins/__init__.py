@@ -15,6 +15,7 @@ custom tools currently work via TOOL_MODULES.
 
 from __future__ import annotations
 
+import ast
 import errno
 import logging
 import os
@@ -26,6 +27,7 @@ from typing import TYPE_CHECKING
 # Use the global console from gptme.util (redirected to stderr in ACP mode)
 # instead of creating a separate instance that would default to stdout.
 from gptme.util import console
+from gptme.util.install import detect_install_environment, get_plugin_install_command
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -45,6 +47,7 @@ from .plugin import GptmePlugin, normalize_plugin_name
 from .registry import (
     discover_all_plugins,
     get_all_plugins,
+    register_component,
 )
 
 __all__ = [
@@ -365,6 +368,21 @@ def _load_src_layout_plugin(
     return plugin
 
 
+def _has_code(path: Path) -> bool:
+    """Whether a Python file holds more than comments and a docstring.
+
+    A file that cannot be parsed counts as code, so importing it reports why.
+    """
+    try:
+        body = ast.parse(path.read_bytes()).body
+    except (SyntaxError, ValueError):
+        return True
+    return any(
+        not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant))
+        for node in body
+    )
+
+
 def _component_modules(plugin_path: Path, kind: str) -> list[str]:
     """Module names of a plugin's ``tools/``, ``hooks/`` or ``commands/`` dir.
 
@@ -375,13 +393,13 @@ def _component_modules(plugin_path: Path, kind: str) -> list[str]:
     if not _is_dir(component_dir):
         return []
     if _exists(component_dir / "__init__.py"):
-        # A package: register it only if it contains actual files.
+        # A package: register it only if it contains actual files or code.
         files = [
             f
             for f in _py_files(component_dir)
             if f.name != "__init__.py" and not f.name.startswith("_")
         ]
-        if not files:
+        if not files and not _has_code(component_dir / "__init__.py"):
             logger.debug(f"  Skipping empty {kind} package: {plugin_name}.{kind}")
             return []
         logger.debug(f"  Found {kind} package: {plugin_name}.{kind}")
@@ -548,22 +566,8 @@ def register_plugin_hooks(
 
         # Register hooks from each module
         for module_name in plugin.hook_modules:
-            try:
-                # Import the hook module
-                module = __import__(module_name, fromlist=["register"])
-
-                # Call the module's register() function if it exists
-                if hasattr(module, "register"):
-                    module.register()
-                    hooks_registered += 1
-                    logger.debug(f"Registered hooks from {module_name}")
-                else:
-                    logger.warning(
-                        f"Hook module {module_name} has no register() function"
-                    )
-
-            except Exception as e:
-                logger.error(f"Failed to register hooks from {module_name}: {e}")
+            if register_component(module_name, "hook"):
+                hooks_registered += 1
 
     if hooks_registered:
         logger.debug(f"Registered {hooks_registered} hook modules from plugins")
@@ -599,82 +603,16 @@ def register_plugin_commands(
 
         # Register commands from each module
         for module_name in plugin.command_modules:
-            try:
-                # Import the command module
-                module = __import__(module_name, fromlist=["register"])
-
-                # Call the module's register() function if it exists
-                if hasattr(module, "register"):
-                    module.register()
-                    commands_registered += 1
-                    logger.debug(f"Registered commands from {module_name}")
-                else:
-                    logger.warning(
-                        f"Command module {module_name} has no register() function"
-                    )
-
-            except Exception as e:
-                logger.error(f"Failed to register commands from {module_name}: {e}")
+            if register_component(module_name, "command"):
+                commands_registered += 1
 
     if commands_registered:
         logger.debug(f"Registered {commands_registered} command modules from plugins")
 
 
-def detect_install_environment() -> str:
-    """
-    Detect how gptme is installed.
-
-    Returns:
-        Environment type: 'pipx', 'uvx', 'venv', or 'system'
-    """
-    import os
-
-    # Check for pipx
-    if os.environ.get("PIPX_HOME") or "pipx/venvs" in sys.prefix:
-        return "pipx"
-
-    # Check for uvx (comprehensive cross-platform detection to avoid false positives)
-    if (
-        "/.uv/" in sys.prefix
-        or "\\.uv\\" in sys.prefix
-        or "/uv/" in sys.prefix
-        or "\\uv\\" in sys.prefix
-        or sys.prefix.endswith("/.uv")
-        or sys.prefix.endswith("\\.uv")
-        or sys.prefix.endswith("/uv")
-        or sys.prefix.endswith("\\uv")
-        or os.environ.get("UV_HOME")
-    ):
-        return "uvx"
-
-    # Check for virtualenv
-    if sys.prefix != sys.base_prefix:
-        return "venv"
-
-    return "system"
-
-
 def get_install_instructions(plugin_path: Path, env_type: str | None = None) -> str:
+    """Old name of `gptme.util.install.get_plugin_install_command`, kept for plugins.
+
+    ``env_type`` is ignored: the command is for the environment gptme runs in.
     """
-    Get installation instructions for a plugin based on the environment.
-
-    Args:
-        plugin_path: Path to the plugin directory (with pyproject.toml)
-        env_type: Environment type ('pipx', 'uvx', 'venv', 'system').
-                  If None, auto-detects using detect_install_environment()
-
-    Returns:
-        Installation command string
-    """
-    if env_type is None:
-        env_type = detect_install_environment()
-
-    if env_type == "pipx":
-        return f"pipx inject gptme {plugin_path}"
-    if env_type == "uvx":
-        # Note: uvx doesn't have inject yet, may need different approach
-        return f"uv pip install --system -e {plugin_path}"
-    if env_type == "venv":
-        return f"pip install -e {plugin_path}"
-    # system
-    return f"pip install --user -e {plugin_path}"
+    return get_plugin_install_command(plugin_path)

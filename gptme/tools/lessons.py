@@ -764,27 +764,9 @@ tool = ToolSpec(
     name="lessons",
     desc="Lesson system for structured guidance",
     instructions="""
-### When to use the lessons tool
-
-Lessons are auto-injected on keyword and tool matches. Use `/lesson` only to
-search for missing guidance (`/lesson search <topic>`), browse patterns
-(`/lesson list`), or refresh after lesson files change (`/lesson refresh`).
-
-Do not re-read or "apply" lessons explicitly; follow the ones already in
-context.
-
-Use lessons to remember useful patterns and avoid known failure modes.
-
-How lessons help:
-- Auto-included when relevant keywords or tools match
-- Extracted from user and assistant messages
-- Session limit (default 20) prevents context bloat
-
-For self-improvement:
-- Pay attention to included lessons
-- Apply patterns and avoid anti-patterns
-- Reference lessons in decisions
-- Learn from past failures documented in lessons
+Lessons are auto-injected when keywords or tools match; follow the ones already
+in context without re-reading them. Use `/lesson search <topic>`, `/lesson list`,
+or `/lesson refresh` only when needed.
 """.strip(),
     examples="",
     functions=[],

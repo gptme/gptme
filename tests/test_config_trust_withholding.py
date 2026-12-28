@@ -103,7 +103,7 @@ def test_approved_without_empty_allowlist_requires_real_prior_approval(
     assert project is not None
     orig = trust_mod.trust_source(project)
 
-    assert trust_mod._approved_without_empty_allowlist(orig, ws) is None
+    assert trust_mod._approved_earlier_version(orig, ws) is None
     with caplog.at_level(logging.WARNING, logger="gptme.config.trust"):
         assert trust_mod.check_project_trust(orig, ws, interactive=False) is False
     assert "has not been approved" in caplog.text
@@ -120,7 +120,7 @@ def test_approved_without_empty_allowlist_with_mcp_disable_requires_prior_approv
     assert project is not None
     orig = trust_mod.trust_source(project)
 
-    assert trust_mod._approved_without_empty_allowlist(orig, ws) is None
+    assert trust_mod._approved_earlier_version(orig, ws) is None
     assert trust_mod.check_project_trust(orig, ws, interactive=False) is False
 
 

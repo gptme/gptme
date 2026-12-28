@@ -790,3 +790,22 @@ def test_record_selection_trace_init_path_with_registry(monkeypatch):
     assert lookup_keys == ["anthropic/claude-sonnet-4-6"], (
         f"lookup_model was called with {lookup_keys!r}; expected canonical backend model"
     )
+
+
+@pytest.mark.parametrize("source_kind", ["api_request", "acp_runtime"])
+def test_runtime_selection_of_a_model_without_its_provider(source_kind):
+    """A chat saves `-m NAME` as typed; recording it must not end the turn."""
+    from gptme.model_attestation import record_runtime_selection
+
+    bare = record_runtime_selection("claude-sonnet-5-5", source_kind)
+    full = record_runtime_selection("anthropic/claude-sonnet-5-5", source_kind)
+    assert bare.selection and full.selection
+    assert bare.selection.resolved_model == full.selection.resolved_model
+    assert bare.selection.backend_provider == "anthropic"
+    # The record keeps what was typed, and says what it became.
+    assert bare.selection.requested_model == "claude-sonnet-5-5"
+    assert bare.selection.source.value == "claude-sonnet-5-5"
+    assert bare.selection.resolution_notes == [
+        "resolved 'claude-sonnet-5-5' to 'anthropic/claude-sonnet-5-5'"
+    ]
+    assert full.selection.resolution_notes == []

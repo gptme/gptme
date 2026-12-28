@@ -61,11 +61,9 @@ def test_choose_first_run_auth_defaults_to_subscription(monkeypatch):
 
 def test_setup_openai_subscription_persists_default_model(monkeypatch):
     authenticate = MagicMock()
-    set_value = MagicMock()
-    monkeypatch.setattr(
-        "gptme.llm.llm_openai_subscription.oauth_authenticate", authenticate
-    )
-    monkeypatch.setattr("gptme.cli.setup.set_config_value", set_value)
+    save_model = MagicMock()
+    monkeypatch.setattr("gptme.cli.auth.openai_subscription_login", authenticate)
+    monkeypatch.setattr("gptme.cli.setup.save_default_model", save_model)
     monkeypatch.setattr(
         "gptme.cli.setup.get_recommended_model", lambda _provider: "gpt-5.6-sol"
     )
@@ -73,20 +71,55 @@ def test_setup_openai_subscription_persists_default_model(monkeypatch):
     provider, credential = _setup_openai_subscription()
 
     authenticate.assert_called_once_with()
-    set_value.assert_called_once_with(
-        "models.default", "openai-subscription/gpt-5.6-sol"
-    )
+    save_model.assert_called_once_with("openai-subscription/gpt-5.6-sol")
     assert provider == "openai-subscription"
     assert credential == "oauth"
 
 
+def test_setup_openai_subscription_uses_device_login_over_ssh(monkeypatch):
+    """The first-run menu's default entry must not launch a terminal browser over SSH."""
+    device_login = MagicMock()
+    browser_login = MagicMock()
+    monkeypatch.setattr("gptme.util.headless.is_headless", lambda: True)
+    monkeypatch.setattr(
+        "gptme.cli.auth._openai_subscription_device_login", device_login
+    )
+    monkeypatch.setattr(
+        "gptme.llm.llm_openai_subscription.oauth_authenticate", browser_login
+    )
+    monkeypatch.setattr("gptme.cli.setup.save_default_model", MagicMock())
+    monkeypatch.setattr(
+        "gptme.cli.setup.get_recommended_model", lambda _provider: "gpt-5.6-sol"
+    )
+
+    _setup_openai_subscription()
+
+    device_login.assert_called_once_with(False)
+    browser_login.assert_not_called()
+
+
+def test_setup_openai_subscription_survives_a_failed_device_login(monkeypatch):
+    """The command exits on an expired code; setup must report it and go on."""
+
+    def expired(no_browser):
+        raise SystemExit(1)
+
+    monkeypatch.setattr("gptme.cli.auth._is_headless", lambda: True)
+    monkeypatch.setattr("gptme.cli.auth._openai_subscription_device_login", expired)
+    save = MagicMock()
+    monkeypatch.setattr("gptme.cli.setup.save_default_model", save)
+    with pytest.raises(RuntimeError, match="did not finish"):
+        _setup_openai_subscription()
+    save.assert_not_called()
+
+
 def test_setup_grok_subscription_persists_default_model(monkeypatch):
     authenticate = MagicMock()
-    set_value = MagicMock()
+    save_model = MagicMock()
     monkeypatch.setattr(
         "gptme.llm.llm_grok_subscription.oauth_authenticate", authenticate
     )
-    monkeypatch.setattr("gptme.cli.setup.set_config_value", set_value)
+    monkeypatch.setattr("gptme.cli.setup.save_default_model", save_model)
     monkeypatch.setattr(
         "gptme.cli.setup.get_recommended_model", lambda _provider: "grok-4.5"
     )
@@ -94,7 +127,7 @@ def test_setup_grok_subscription_persists_default_model(monkeypatch):
     provider, credential = _setup_grok_subscription()
 
     authenticate.assert_called_once_with()
-    set_value.assert_called_once_with("models.default", "grok-subscription/grok-4.5")
+    save_model.assert_called_once_with("grok-subscription/grok-4.5")
     assert provider == "grok-subscription"
     assert credential == "oauth"
 

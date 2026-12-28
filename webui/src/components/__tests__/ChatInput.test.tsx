@@ -3,9 +3,11 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { observable } from '@legendapp/state';
 import { serverRegistry$ } from '@/stores/servers';
 import { TooltipProvider } from '@/components/ui/tooltip';
-import { ChatInput } from '../ChatInput';
+import { ChatInput, type PickedModel } from '../ChatInput';
 import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
-import { AttachmentUploadError } from '@/utils/api';
+import { ApiClientError, AttachmentUploadError, type IApiClient } from '@/utils/api';
+import { conversationTurnActions } from '@/utils/conversationTurnActions';
+import type { Message } from '@/types/conversation';
 import type { ModelInfo } from '@/hooks/useModels';
 import type { PendingElicitation } from '@/stores/conversations';
 import { composerDraftKey } from '@/utils/composerDraft';
@@ -20,11 +22,14 @@ let mockBaseUrl = 'http://localhost:5700';
 //   ChatConfig = successfully fetched
 type MockChatConfig = { chat: { model?: string; reasoning_effort?: string } } | null | undefined;
 const mockConversation$ = observable<{
+  data?: { log: Message[] };
   isGenerating: boolean;
   executingTool: { toolId: string; tooluse: { tool: string } } | null;
+  toolTurnOpen?: boolean;
   chatConfig: MockChatConfig;
   pendingModel?: string;
   pendingElicitation?: PendingElicitation | null;
+  pendingTool?: { id: string; tooluse: { tool: string } } | null;
 }>({
   isGenerating: false,
   executingTool: null,
@@ -61,6 +66,10 @@ jest.mock('@/contexts/SettingsContext', () => ({
   }),
 }));
 
+jest.mock('@/hooks/useServerDefaultWorkspace', () => ({
+  useServerDefaultWorkspaceLabel: () => undefined,
+}));
+
 jest.mock('@/contexts/ApiContext', () => {
   return {
     useApi: () => ({
@@ -88,11 +97,19 @@ jest.mock('@/stores/conversations', () => {
     conversations$: {
       get: jest.fn(() => mockConversation$),
     },
+    addPendingSteer: jest.fn(),
+    removePendingSteer: jest.fn(),
     setMaxTokens: jest.fn(),
     setTemperature: jest.fn(),
     setTopP: jest.fn(),
   };
 });
+
+// The server's provider status; the badge only reacts to a definite `false`.
+const mockFetchProviderConfigured = jest.fn();
+jest.mock('@/utils/providerStatus', () => ({
+  fetchProviderConfigured: (...args: unknown[]) => mockFetchProviderConfigured(...args),
+}));
 
 const mockSaveDefaultModel = jest.fn();
 let mockDefaultModel = '';
@@ -100,6 +117,9 @@ let mockModelsLoading = false;
 let mockModels: ModelInfo[] = [];
 
 beforeEach(() => {
+  mockFetchProviderConfigured.mockReset();
+  // Unresolved: other tests see an unknown provider status, as before it was read.
+  mockFetchProviderConfigured.mockReturnValue(new Promise(() => {}));
   mockDefaultModel = '';
   mockModelsLoading = false;
   mockModels = [];
@@ -119,8 +139,13 @@ jest.mock('@/hooks/useModels', () => ({
   }),
 }));
 
-jest.mock('@/hooks/useWorkspaces', () => ({
-  useWorkspaces: () => ({ workspaces: [], addCustomWorkspace: jest.fn() }),
+const mockProject = { path: '/home/me/proj', name: 'proj', conversationCount: 0, lastUsed: '' };
+jest.mock('@/hooks/useNewChatWorkspaces', () => ({
+  useNewChatWorkspaces: () => ({
+    workspaces: [mockProject],
+    serverDirectory: mockProject,
+    addCustomWorkspace: jest.fn(),
+  }),
 }));
 
 jest.mock('@/hooks/useFileAutocomplete', () => ({
@@ -139,7 +164,9 @@ jest.mock('@/hooks/useFileAutocomplete', () => ({
 }));
 
 jest.mock('@/components/ModelPicker', () => ({
-  ModelPicker: () => null,
+  ModelPicker: ({ onSelect }: { onSelect: (id: string) => void }) => (
+    <button data-testid="pick-model" onClick={() => onSelect('openai/picked')} />
+  ),
   ModelPickerField: () => null,
 }));
 
@@ -160,6 +187,32 @@ jest.mock('sonner', () => ({
     error: jest.fn(),
   },
 }));
+
+describe('typing while the connection is renewed', () => {
+  it('keeps every letter and the focus, and sends only once connected', async () => {
+    const onSend = jest.fn().mockResolvedValue(undefined);
+    render(
+      <TooltipProvider>
+        <ChatInput conversationId="c1" onSend={onSend} autoFocus$={observable(false)} />
+      </TooltipProvider>
+    );
+    const box = screen.getByRole('textbox');
+    box.focus();
+    fireEvent.change(box, { target: { value: 'hel' } });
+    act(() => mockConnected$.set(false));
+    expect(box).toHaveFocus();
+    expect(box).not.toBeDisabled();
+    fireEvent.change(box, { target: { value: 'hello there' } });
+    expect(box).toHaveValue('hello there');
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(box).toHaveValue('hello there');
+
+    act(() => mockConnected$.set(true));
+    fireEvent.keyDown(box, { key: 'Enter' });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+  });
+});
 
 describe('ChatInput', () => {
   beforeEach(() => {
@@ -409,6 +462,23 @@ describe('ChatInput', () => {
       expect(onSend).not.toHaveBeenCalled();
     });
 
+    it('holds the queue between the steps of a turn, and steers there', async () => {
+      const onSteer = jest.fn().mockResolvedValue(true);
+      const onSend = renderBusy(onSteer);
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'after you finish' } });
+      fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter', altKey: true });
+      // The server refuses a send here, although nothing is generating.
+      act(() => mockConversation$.assign({ isGenerating: false, toolTurnOpen: true }));
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'use tabs' } });
+      fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+      await waitFor(() => expect(onSteer).toHaveBeenCalledTimes(1));
+      expect(onSend).not.toHaveBeenCalled();
+
+      act(() => mockConversation$.toolTurnOpen.set(false));
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+      expect(onSend.mock.calls[0][0]).toBe('after you finish');
+    });
+
     it('queues the message when the server cannot steer it', async () => {
       const onSteer = jest.fn().mockResolvedValue(false);
       renderBusy(onSteer);
@@ -605,6 +675,188 @@ describe('ChatInput', () => {
       await waitFor(() => expect(onSteer).toHaveBeenCalled());
       expect(screen.getByRole('textbox')).toHaveValue('maybe sent');
       expect(screen.queryByText(/^Queued:/)).not.toBeInTheDocument();
+    });
+
+    const restoreSteer = (steerConversation: jest.Mock, source: string) => {
+      const [, content, id] = steerConversation.mock.calls[0];
+      const row: Message = { role: 'user', content };
+      if (source === 'metadata' || source === 'reset') row.metadata = { client_id: id };
+      if (source === 'echo') row._sendId = id;
+      if (source === 'another') row.metadata = { client_id: 'other' };
+      mockConversation$.assign({ data: { log: [row] } });
+    };
+
+    it.each([
+      { reply: 'accepted', altKey: false },
+      { reply: 'missing', altKey: false },
+      { reply: 'accepted', altKey: true },
+      { reply: 'missing', altKey: true },
+      { reply: 'metadata', altKey: false },
+      { reply: 'echo', altKey: true },
+      { reply: 'another', altKey: false },
+      { reply: 'no ID', altKey: true },
+      { reply: 'reset', altKey: false },
+    ])(
+      'retries an unconfirmed steer while idle ($reply, Alt+Enter: $altKey)',
+      async ({ reply, altKey }) => {
+        const delivered = ['accepted', 'metadata', 'echo', 'reset'].includes(reply);
+        const steerConversation = jest.fn().mockRejectedValueOnce(new TypeError('lost response'));
+        steerConversation.mockImplementationOnce(async () => {
+          if (reply === 'accepted') return;
+          if (reply !== 'missing') {
+            // A refresh can fill in the ID and clear the row again before the 409.
+            if (reply === 'reset') restoreSteer(steerConversation, 'no ID');
+            restoreSteer(steerConversation, reply);
+            if (reply === 'reset') mockConversation$.assign({ data: { log: [] } });
+          }
+          throw new ApiClientError('no turn', 409);
+        });
+        const { steerMessage } = conversationTurnActions(
+          { baseUrl: mockBaseUrl, steerConversation } as unknown as IApiClient,
+          'conv-a'
+        );
+        const onSend = renderBusy(jest.fn(steerMessage));
+        const input = screen.getByRole('textbox');
+        const enter = () => fireEvent.keyDown(input, { key: 'Enter' });
+        fireEvent.change(input, { target: { value: 'try again' } });
+        await act(async () => {
+          enter();
+        });
+        expect(input).toHaveValue('try again');
+
+        act(() => mockConversation$.isGenerating.set(false));
+        fireEvent.keyDown(input, { key: 'Enter', altKey });
+        await waitFor(() => expect(input).toHaveValue(''));
+        expect(steerConversation).toHaveBeenCalledTimes(2);
+        expect(steerConversation.mock.calls[1]).toEqual(steerConversation.mock.calls[0]);
+        await waitFor(() => expect(onSend).toHaveBeenCalledTimes(delivered ? 0 : 1));
+        if (!delivered) expect(onSend).toHaveBeenCalledWith('try again', expect.any(Object));
+
+        // A later, deliberate repeat is a new message.
+        fireEvent.change(input, { target: { value: 'try again' } });
+        enter();
+        await waitFor(() => expect(onSend).toHaveBeenCalledTimes(delivered ? 1 : 2));
+        expect(steerConversation).toHaveBeenCalledTimes(2);
+      }
+    );
+
+    const queueLostSteer = async (altKey: boolean) => {
+      const steerConversation = jest.fn().mockRejectedValueOnce(new TypeError('lost response'));
+      const { steerMessage } = conversationTurnActions(
+        { baseUrl: mockBaseUrl, steerConversation } as unknown as IApiClient,
+        'conv-a'
+      );
+      const onSend = renderBusy(jest.fn(steerMessage));
+      const input = screen.getByRole('textbox');
+      fireEvent.change(input, { target: { value: 'use tabs' } });
+      await act(async () => {
+        fireEvent.keyDown(input, { key: 'Enter' });
+      });
+      if (!altKey) {
+        act(() => mockConversation$.pendingTool.set({ id: 'tool-1', tooluse: { tool: 'shell' } }));
+      }
+      fireEvent.keyDown(input, { key: 'Enter', altKey });
+      expect(screen.getByText('Queued: use tabs')).toBeInTheDocument();
+      expect(steerConversation).toHaveBeenCalledTimes(1);
+      expect(onSend).not.toHaveBeenCalled();
+      return { steerConversation, steerMessage, onSend, input };
+    };
+
+    it.each([
+      [true, true],
+      [true, false],
+      [false, true],
+      [false, false],
+    ])(
+      'retries a queued steer when idle (Alt+Enter: %s, already delivered: %s)',
+      async (altKey, delivered) => {
+        const { steerConversation, onSend } = await queueLostSteer(altKey);
+        if (delivered) steerConversation.mockResolvedValueOnce(undefined);
+        else steerConversation.mockRejectedValueOnce(new ApiClientError('no turn', 409));
+        act(() => mockConversation$.assign({ isGenerating: false, pendingTool: null }));
+        await waitFor(() => expect(screen.queryByText(/^Queued:/)).not.toBeInTheDocument());
+        expect(steerConversation).toHaveBeenCalledTimes(2);
+        expect(steerConversation.mock.calls[1]).toEqual(steerConversation.mock.calls[0]);
+        expect(onSend).toHaveBeenCalledTimes(delivered ? 0 : 1);
+        if (!delivered) {
+          expect(onSend).toHaveBeenCalledWith(
+            'use tabs',
+            expect.objectContaining({ sendSource: 'queue' })
+          );
+        }
+      }
+    );
+
+    it.each(['metadata', 'echo', 'another', 'no ID', 'reset'])(
+      'checks the queued steer ID before falling back on 409 (%s)',
+      async (source) => {
+        const { steerConversation, onSend, input } = await queueLostSteer(true);
+        act(() => restoreSteer(steerConversation, source));
+        steerConversation.mockImplementationOnce(async () => {
+          if (source === 'reset') mockConversation$.assign({ data: { log: [] } });
+          throw new ApiClientError('no turn', 409);
+        });
+        fireEvent.change(input, { target: { value: 'next task' } });
+        fireEvent.keyDown(input, { key: 'Enter', altKey: true });
+        act(() => mockConversation$.isGenerating.set(false));
+
+        const expected = ['metadata', 'echo', 'reset'].includes(source) ? 'next task' : 'use tabs';
+        await waitFor(() => expect(onSend).toHaveBeenCalledWith(expected, expect.any(Object)));
+        expect(onSend.mock.calls[0][0]).toBe(expected);
+        expect(steerConversation.mock.calls[1]).toEqual(steerConversation.mock.calls[0]);
+      }
+    );
+
+    it('keeps a queued steer ID after another pane confirms it and flushes the next item', async () => {
+      const { steerConversation, steerMessage, onSend, input } = await queueLostSteer(true);
+      steerConversation.mockResolvedValue(undefined);
+      await act(async () => {
+        await steerMessage('use tabs');
+      });
+      fireEvent.change(input, { target: { value: 'next task' } });
+      fireEvent.keyDown(input, { key: 'Enter', altKey: true });
+      act(() => mockConversation$.isGenerating.set(false));
+      await waitFor(() => expect(onSend).toHaveBeenCalledWith('next task', expect.any(Object)));
+      expect(onSend).toHaveBeenCalledTimes(1);
+      expect(steerConversation.mock.calls[2]).toEqual(steerConversation.mock.calls[0]);
+    });
+
+    it('keeps a queued steer distinct from the same text queued a second time', async () => {
+      const { steerConversation, onSend, input } = await queueLostSteer(true);
+      steerConversation.mockResolvedValue(undefined);
+      fireEvent.change(input, { target: { value: 'use tabs' } });
+      fireEvent.keyDown(input, { key: 'Enter', altKey: true });
+      act(() => mockConversation$.isGenerating.set(false));
+      await waitFor(() => expect(screen.queryByText(/^Queued:/)).not.toBeInTheDocument());
+      expect(steerConversation).toHaveBeenCalledTimes(2);
+      expect(steerConversation.mock.calls[1]).toEqual(steerConversation.mock.calls[0]);
+      expect(onSend).toHaveBeenCalledTimes(1);
+      expect(onSend).toHaveBeenCalledWith('use tabs', expect.any(Object));
+    });
+
+    it('keeps a queued retry after an auth error instead of sending a duplicate', async () => {
+      const { steerConversation, onSend } = await queueLostSteer(true);
+      steerConversation.mockRejectedValueOnce(new ApiClientError('unauthorized', 401));
+      act(() => mockConversation$.isGenerating.set(false));
+      const retry = await screen.findByRole('button', { name: 'Retry send' });
+      expect(onSend).not.toHaveBeenCalled();
+      steerConversation.mockResolvedValueOnce(undefined);
+      fireEvent.click(retry);
+      await waitFor(() => expect(screen.queryByText(/^Queued:/)).not.toBeInTheDocument());
+      expect(steerConversation.mock.calls[2]).toEqual(steerConversation.mock.calls[0]);
+      expect(onSend).not.toHaveBeenCalled();
+    });
+
+    it('sends an edited queued steer as a new message', async () => {
+      const { steerConversation, onSend } = await queueLostSteer(true);
+      fireEvent.click(screen.getByRole('button', { name: 'Edit queued message' }));
+      fireEvent.change(screen.getByRole('textbox', { name: 'Edit queued message' }), {
+        target: { value: 'use spaces' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Save queued message' }));
+      act(() => mockConversation$.isGenerating.set(false));
+      await waitFor(() => expect(onSend).toHaveBeenCalledWith('use spaces', expect.any(Object)));
+      expect(steerConversation).toHaveBeenCalledTimes(1);
     });
 
     it('queues commands rather than steering them', async () => {
@@ -947,6 +1199,31 @@ describe('ChatInput', () => {
     expect(screen.getByText('Queued: needs reattach')).toBeInTheDocument();
   });
 
+  it('sends a new chat to the project chosen under the message box', async () => {
+    const onSend = jest.fn();
+    render(<ChatInput onSend={onSend} autoFocus$={observable(false)} />);
+
+    fireEvent.keyDown(screen.getByRole('button', { name: /^Folder for this chat/ }), {
+      key: 'Enter',
+    });
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^proj/ }));
+    const badge = await screen.findByRole('button', { name: 'Remove workspace proj' });
+
+    const input = screen.getByRole('textbox', { name: 'Chat message' });
+    fireEvent.change(input, { target: { value: 'Explore my project' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() =>
+      expect(onSend).toHaveBeenCalledWith(
+        'Explore my project',
+        expect.objectContaining({ workspace: '/home/me/proj' })
+      )
+    );
+
+    // The choice is shared between composers; leave none behind.
+    fireEvent.click(badge);
+    expect(screen.getByRole('button', { name: /^Folder for this chat/ })).toBeInTheDocument();
+  });
+
   it('labels the composer and disables empty sends', async () => {
     const autoFocus$ = observable(false);
     const onSend = jest.fn();
@@ -995,6 +1272,47 @@ describe('ChatInput', () => {
     const stopButton = screen.getByRole('button', { name: 'Stop generation' });
     expect(stopButton).toBeEnabled();
     expect(stopButton).toHaveTextContent('Stop');
+  });
+
+  it('does not stop the turn on Enter in an empty composer', () => {
+    mockConversation$.set({ isGenerating: true, executingTool: null, chatConfig: { chat: {} } });
+    const onInterrupt = jest.fn().mockResolvedValue(undefined);
+    render(
+      <ChatInput
+        conversationId="conv-a"
+        onSend={jest.fn()}
+        onInterrupt={onInterrupt}
+        autoFocus$={observable(false)}
+      />
+    );
+    const textarea = screen.getByRole('textbox', { name: 'Chat message' });
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+    expect(onInterrupt).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Stop generation' }));
+    expect(onInterrupt).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes Enter on to the approval card, but not a held key', () => {
+    mockConversation$.set({
+      isGenerating: false,
+      executingTool: null,
+      chatConfig: { chat: {} },
+      pendingTool: { id: 'tool-1', tooluse: { tool: 'shell' } },
+    });
+    const onInterrupt = jest.fn().mockResolvedValue(undefined);
+    render(
+      <ChatInput
+        conversationId="conv-a"
+        onSend={jest.fn()}
+        onInterrupt={onInterrupt}
+        autoFocus$={observable(false)}
+      />
+    );
+    const textarea = screen.getByRole('textbox', { name: 'Chat message' });
+    // fireEvent returns false when the default (the keypress) was prevented.
+    expect(fireEvent.keyDown(textarea, { key: 'Enter' })).toBe(true);
+    expect(fireEvent.keyDown(textarea, { key: 'Enter', repeat: true })).toBe(false);
+    expect(onInterrupt).not.toHaveBeenCalled();
   });
 
   it('focuses the textarea on mount when autoFocus$ is true and resets the observable', async () => {
@@ -1136,6 +1454,11 @@ describe('Model selector (gptme#3440)', () => {
       'aria-label',
       'Loading model...'
     );
+  });
+
+  it('is big enough for a finger on a touch screen', () => {
+    render(<ChatInput onSend={jest.fn()} autoFocus$={observable(false)} />);
+    expect(screen.getByTestId('model-selector')).toHaveClass('coarse:h-11', 'coarse:min-w-11');
   });
 
   it('does not offer effort levels from the fallback when a new chat inherits an unknown model', () => {
@@ -1312,6 +1635,47 @@ describe('Model selector (gptme#3440)', () => {
     expect(badge).toHaveTextContent('gpt-4o');
     // Must NOT show any variant of the legacy hardcoded fallback
     expect(badge).not.toHaveTextContent('claude-sonnet');
+  });
+
+  it('says there is no provider instead of showing a fallback model that cannot answer', async () => {
+    mockFetchProviderConfigured.mockResolvedValue(false);
+    mockConversation$.set({ isGenerating: false, executingTool: null, chatConfig: null });
+
+    render(<ChatInput conversationId="conv-a" onSend={jest.fn()} autoFocus$={observable(false)} />);
+
+    await waitFor(() =>
+      expect(screen.getByTestId('model-selector')).toHaveTextContent('No provider')
+    );
+    expect(screen.getByTestId('model-selector')).not.toHaveTextContent('claude-sonnet');
+  });
+
+  it("does not apply the active server's provider status to another server's conversation", async () => {
+    mockFetchProviderConfigured.mockResolvedValue(false);
+    mockConversation$.set({ isGenerating: false, executingTool: null, chatConfig: null });
+
+    render(
+      <ChatInput
+        conversationId="conv-a"
+        serverId="secondary"
+        onSend={jest.fn()}
+        autoFocus$={observable(false)}
+      />
+    );
+
+    await act(async () => {});
+    expect(mockFetchProviderConfigured).not.toHaveBeenCalled();
+    expect(screen.getByTestId('model-selector')).not.toHaveTextContent('No provider');
+  });
+
+  it('keeps the fallback model when the server cannot say whether it has a provider', async () => {
+    mockFetchProviderConfigured.mockRejectedValue(new Error('Failed to verify provider status'));
+    mockConversation$.set({ isGenerating: false, executingTool: null, chatConfig: null });
+
+    render(<ChatInput conversationId="conv-a" onSend={jest.fn()} autoFocus$={observable(false)} />);
+
+    await waitFor(() => expect(mockFetchProviderConfigured).toHaveBeenCalled());
+    await act(async () => {}); // let the rejection settle
+    expect(screen.getByTestId('model-selector')).toHaveTextContent('claude-sonnet-4-6');
   });
 
   it('shows a loading skeleton before chatConfig loads (not the wrong fallback model)', () => {
@@ -1515,7 +1879,44 @@ describe('Model selector (gptme#3440)', () => {
 
 // Regression suite for gptme/gptme#3768 — set-default footer must not reuse the
 // Star icon (that's the per-model favorites toggle in ModelPicker).
+describe('focus of the message field', () => {
+  const field = () => screen.getByTestId('chat-input');
+
+  it('comes back when the server is back, but not from another control', () => {
+    render(
+      <>
+        <ChatInput onSend={jest.fn()} autoFocus$={observable(false)} />
+        <button>other</button>
+      </>
+    );
+    act(() => field().focus());
+    act(() => mockConnected$.set(false));
+    // Browsers drop the focus of a disabled field; jsdom keeps it.
+    act(() => field().blur());
+    act(() => mockConnected$.set(true));
+    expect(field()).toHaveFocus();
+
+    act(() => mockConnected$.set(false));
+    act(() => screen.getByText('other').focus());
+    act(() => mockConnected$.set(true));
+    expect(screen.getByText('other')).toHaveFocus();
+  });
+
+  it('goes to the field that replaces it', () => {
+    const autoFocus$ = observable(false);
+    const ui = (key: string) => <ChatInput key={key} onSend={jest.fn()} autoFocus$={autoFocus$} />;
+    const { rerender } = render(ui('a'));
+    act(() => field().focus());
+    const old = field();
+    rerender(ui('b'));
+    expect(field()).not.toBe(old);
+    expect(field()).toHaveFocus();
+  });
+});
+
 describe('Set-default footer (gptme#3768)', () => {
+  let unmountInput: () => void;
+
   beforeEach(() => {
     mockSaveDefaultModel.mockReset();
     mockSaveDefaultModel.mockResolvedValue({ ok: true, restartRequired: false });
@@ -1527,12 +1928,30 @@ describe('Set-default footer (gptme#3768)', () => {
     });
   });
 
-  async function openModelPicker() {
+  async function openModelPicker(pickedModelRef?: { current: PickedModel | undefined }) {
     const autoFocus$ = observable(false);
-    render(<ChatInput conversationId="conv-a" onSend={jest.fn()} autoFocus$={autoFocus$} />);
+    const { unmount } = render(
+      <ChatInput
+        pickedModelRef={pickedModelRef}
+        conversationId="conv-a"
+        onSend={jest.fn()}
+        autoFocus$={autoFocus$}
+      />
+    );
+    unmountInput = unmount;
     fireEvent.click(screen.getByTestId('model-selector'));
     return waitFor(() => screen.getByTestId('set-default-model'));
   }
+
+  it('shares a picked model before it is sent with, so Retry can use it', async () => {
+    const picked: { current: PickedModel | undefined } = { current: undefined };
+    await openModelPicker(picked);
+    expect(picked.current).toBeUndefined();
+    fireEvent.click(screen.getByTestId('pick-model'));
+    expect(picked.current).toMatchObject({ model: 'openai/picked' });
+    unmountInput();
+    expect(picked.current).toBeUndefined();
+  });
 
   it('uses a Bookmark icon, not Star, for set-default', async () => {
     const footer = await openModelPicker();

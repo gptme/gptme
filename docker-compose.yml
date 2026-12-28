@@ -27,6 +27,9 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      REQUESTY_API_KEY: ${REQUESTY_API_KEY:-}
+      # Default model; left unset unless MODEL is set in .env.
+      MODEL:
       # Auth token (the server enables auth by default on 0.0.0.0). Set this and
       # configure the web UI with the same value; if blank, one is auto-generated
       # at startup — see `docker compose logs`.

@@ -8,6 +8,9 @@ import mimetypes
 import os
 import re
 import shutil
+import tempfile
+import time
+import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,8 +22,10 @@ from flask import request
 from pydantic import BaseModel, Field
 from werkzeug.exceptions import HTTPException
 
-from ..logmanager import LogManager
+from ..dirs import get_logs_dir
+from ..logmanager.manager import workspace_for_logdir
 from ..util.file_storage import get_stored_path
+from .api_v2_agents import INITIAL_WORKING_DIRECTORY
 from .api_v2_common import (
     _validate_conversation_id,
     server_error,
@@ -36,6 +41,27 @@ logger = logging.getLogger(__name__)
 
 # Maximum bytes returned for text-file preview to avoid OOM on huge files.
 MAX_PREVIEW_BYTES = 10 * 1024 * 1024  # 10 MB
+MAX_MEDIA_PREVIEW_BYTES = 50 * 1024 * 1024  # the browser holds all of it in memory
+# "Download all as ZIP": the archive is built before it is sent.
+MAX_ZIP_BYTES = 200 * 1024 * 1024
+MAX_ZIP_FILES = 5000
+
+# Files the web UI plays or pages through. By extension, not mimetypes: that
+# calls a TypeScript file (.ts) video, and differs between platforms.
+_MEDIA_MIME = {
+    ".pdf": "application/pdf",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".m4a": "audio/mp4",
+    ".flac": "audio/flac",
+    ".aac": "audio/aac",
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
+}
 
 # MIME types for 3D model extensions — Python's mimetypes doesn't know these.
 _MODEL3D_MIME: dict[str, str] = {
@@ -45,6 +71,11 @@ _MODEL3D_MIME: dict[str, str] = {
     ".stl": "model/stl",
     ".usdz": "model/vnd.usdz+zip",
 }
+
+
+class _ZipTooLarge(Exception):
+    """The files grew past MAX_ZIP_BYTES while being zipped."""
+
 
 workspace_api = flask.Blueprint("workspace_api", __name__)
 
@@ -204,6 +235,31 @@ _DIR_OPEN_FLAGS = (
 )
 
 
+@dataclass(frozen=True)
+class _ConversationDirs:
+    """The paths a file endpoint needs from a conversation."""
+
+    logdir: Path
+
+    @property
+    def workspace(self) -> Path:
+        return workspace_for_logdir(self.logdir)
+
+
+def _find_conversation(conversation_id: str) -> _ConversationDirs:
+    """Locate a conversation as ``LogManager.load(id, lock=False)`` would.
+
+    The file endpoints only need the log and workspace directories, so this
+    skips parsing every message of the transcript and its branches. Raises
+    ``FileNotFoundError`` when the main transcript is missing, as ``load`` does.
+    """
+    logdir = get_logs_dir() / conversation_id
+    logfile = logdir / "conversation.jsonl"
+    if not logfile.exists():
+        raise FileNotFoundError(f"Could not find logfile {logfile}")
+    return _ConversationDirs(logdir.resolve())
+
+
 def _raise_swapped(path: Path, e: OSError) -> NoReturn:
     """Re-raise a swapped-component error as FileNotFoundError, keep real faults."""
     if e.errno not in _SWAP_ERRNOS:
@@ -341,6 +397,54 @@ def _send_raw(
     return response
 
 
+_SERVED_LOGDIR_DIRS = {"attachments", "files", "workspace"}
+
+
+def _is_internal_logdir_file(path: Path, logdir: Path) -> bool:
+    """True for a resolved path inside *logdir* outside the served subtrees."""
+    try:
+        rel = path.relative_to(logdir.resolve())
+    except ValueError:
+        return False  # resolved elsewhere (e.g. the symlinked workspace)
+    return bool(rel.parts) and rel.parts[0] not in _SERVED_LOGDIR_DIRS
+
+
+# Files gptme itself keeps at the top of a conversation's log folder.
+_LOGDIR_STATE_FILES = {
+    "config.toml",
+    "conversation.jsonl",
+    "lossless.jsonl",
+    "prompt-queue.jsonl",
+    "prompt-queue-closed",
+    "control.jsonl",
+    "progress.jsonl",
+}
+_LOGDIR_STATE_DIRS = {"branches", "branch-archives"}
+
+
+def _is_logdir_state_file(path: Path, logdir: Path) -> bool:
+    """True for gptme's own state in *logdir*: config, log, branches, locks.
+
+    Narrower than `_is_internal_logdir_file`: it leaves ordinary files alone,
+    for a conversation whose workspace is its log folder.
+    """
+    try:
+        rel = path.relative_to(logdir.resolve())
+    except ValueError:
+        return False
+    if not rel.parts:
+        return False
+    # Case-folded: on a case-insensitive filesystem `CONFIG.TOML` is config.toml.
+    first = rel.parts[0].casefold()
+    if len(rel.parts) == 1:
+        return (
+            first in _LOGDIR_STATE_FILES
+            or first in _LOGDIR_STATE_DIRS
+            or (first.startswith(".") and first.endswith(".lock"))
+        )
+    return first in _LOGDIR_STATE_DIRS
+
+
 def safe_workspace_path(workspace: Path, path: str | None = None) -> Path:
     """
     Safely resolve a path within a workspace.
@@ -441,6 +545,144 @@ def allocate_attachment_path(
     raise ValueError(f"Could not allocate unique name for {filename}")
 
 
+@workspace_api.route("/api/v2/conversations/<string:conversation_id>/workspace-zip")
+@require_auth
+@api_doc_simple(
+    responses={
+        200: None,  # application/zip
+        400: ErrorResponse,
+        404: ErrorResponse,
+        413: ErrorResponse,
+        500: ErrorResponse,
+    },
+    tags=["workspace"],
+)
+def download_zip(conversation_id: str):
+    """Download a workspace folder as a ZIP archive.
+
+    ``?path=`` names the folder (default: the workspace itself), ``?root=``
+    and ``?show_hidden=`` work as for browsing. Symlinks and special files are
+    left out. Above MAX_ZIP_FILES files or MAX_ZIP_BYTES the answer is 413.
+    """
+    if error := _validate_conversation_id(conversation_id):
+        return error
+    try:
+        try:
+            manager = _find_conversation(conversation_id)
+        except FileNotFoundError:
+            return flask.jsonify({"error": "Conversation not found"}), 404
+        root_param = request.args.get("root", "workspace")
+        if root_param not in ("workspace", "attachments"):
+            return flask.jsonify(
+                {"error": "root must be 'workspace' or 'attachments'"}
+            ), 400
+        if root_param == "attachments":
+            workspace = manager.logdir / "attachments"
+            workspace.mkdir(parents=True, exist_ok=True)
+        else:
+            workspace = manager.workspace
+        if not workspace.is_dir():
+            return flask.jsonify({"error": "Workspace not found"}), 404
+
+        folder = safe_workspace_path(workspace, request.args.get("path") or None)
+        if not folder.is_dir():
+            return flask.jsonify({"error": "Folder not found"}), 404
+        show_hidden = request.args.get("show_hidden", "").lower() == "true"
+
+        def too_much():
+            return flask.jsonify(
+                {
+                    "error": (
+                        f"This folder has more than {MAX_ZIP_FILES} files or "
+                        f"{MAX_ZIP_BYTES // (1024 * 1024)} MB, too much for one "
+                        "ZIP. Open a smaller folder and download that."
+                    )
+                }
+            ), 413
+
+        def unlistable(e: OSError):
+            # os.walk skips such a folder without a word; only a removed one may go.
+            if not isinstance(e, FileNotFoundError | NotADirectoryError):
+                raise e
+
+        files: list[Path] = []
+        total = 0
+        # os.walk does not descend into symlinked folders.
+        for dirpath, dirnames, filenames in os.walk(folder, onerror=unlistable):
+            if not show_hidden:
+                dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+            dirnames.sort()
+            for name in sorted(filenames):
+                if not show_hidden and name.startswith("."):
+                    continue
+                fp = Path(dirpath) / name
+                try:
+                    st = fp.lstat()
+                except (FileNotFoundError, NotADirectoryError):  # removed since
+                    continue
+                if not S_ISREG(st.st_mode):
+                    continue
+                files.append(fp)
+                total += st.st_size
+                if len(files) > MAX_ZIP_FILES or total > MAX_ZIP_BYTES:
+                    return too_much()
+
+        buf = tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024)
+        written = 0
+        try:
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+                for fp in files:
+                    try:
+                        # Without following symlinks: a file swapped since the walk is skipped.
+                        fobj = _open_preview(workspace, fp)
+                    except FileNotFoundError:
+                        continue
+                    st = os.fstat(fobj.fileno())
+                    # The file's own date (ZIP DOS timestamps span 1980..2107).
+                    stamp = min(
+                        max(time.localtime(st.st_mtime)[:6], (1980, 1, 1, 0, 0, 0)),
+                        (2107, 12, 31, 23, 59, 58),
+                    )
+                    info = zipfile.ZipInfo(fp.relative_to(folder).as_posix(), stamp)
+                    info.compress_type = zipfile.ZIP_DEFLATED
+                    with fobj, zf.open(info, "w", force_zip64=True) as out:
+                        # Count again while copying: a file may grow after the walk.
+                        while chunk := fobj.read(1024 * 1024):
+                            written += len(chunk)
+                            if written > MAX_ZIP_BYTES:
+                                raise _ZipTooLarge
+                            out.write(chunk)
+        except _ZipTooLarge:
+            buf.close()
+            return too_much()
+        buf.seek(0)
+        name = folder.name if folder != workspace.resolve() else root_param
+        response = flask.send_file(
+            buf,
+            mimetype="application/zip",
+            as_attachment=True,
+            download_name=f"{name}.zip",
+        )
+        response.headers["Content-Security-Policy"] = "sandbox"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
+    except ValueError as e:
+        return flask.jsonify({"error": str(e)}), 400
+    except FileNotFoundError:
+        return flask.jsonify({"error": "Folder not found"}), 404
+    except OSError as e:
+        if e.errno == errno.ENAMETOOLONG:
+            return flask.jsonify({"error": str(e)}), 400
+        logger.exception("Error zipping folder")
+        return flask.jsonify(
+            {"error": "Something in this folder can't be read, so there is no ZIP."}
+        ), 500
+    except Exception as e:
+        logger.exception("Error zipping folder")
+        return server_error(e)
+
+
 def list_directory(
     path: Path, workspace: Path, show_hidden: bool = False
 ) -> list[FileType]:
@@ -471,6 +713,33 @@ def list_directory(
             continue
 
     return sorted(files, key=lambda f: (f["type"] == "file", f["name"].lower()))
+
+
+class ServerDirectoryResponse(BaseModel):
+    """The folder the server was started in."""
+
+    path: str | None = Field(
+        None,
+        description="Absolute path, or null when there is none worth offering: the filesystem root (e.g. an app started by the desktop) or a folder that no longer exists.",
+    )
+
+
+@workspace_api.route("/api/v2/server/directory")
+@require_auth
+@api_doc_simple(
+    responses={200: ServerDirectoryResponse, 401: ErrorResponse}, tags=["workspace"]
+)
+def server_directory():
+    """Get the folder the server was started in.
+
+    New conversations don't work there unless the client asks for it: without an
+    explicit workspace they get an empty folder of their own ("@log"). Clients use
+    this path to offer the folder as a choice. It needs authentication, unlike
+    ``/api/v2``, because the path tells about the machine.
+    """
+    path = INITIAL_WORKING_DIRECTORY
+    usable = path != Path(path.anchor) and path.is_dir()
+    return flask.jsonify({"path": str(path) if usable else None})
 
 
 @workspace_api.route("/api/v2/conversations/<string:conversation_id>/workspace")
@@ -527,9 +796,9 @@ def browse_workspace(
     if error := _validate_conversation_id(conversation_id):
         return error
     try:
-        # Load the conversation to get its workspace
+        # Find the conversation to get its workspace
         try:
-            manager = LogManager.load(conversation_id, lock=False)
+            manager = _find_conversation(conversation_id)
         except FileNotFoundError:
             return flask.jsonify({"error": "Conversation not found"}), 404
 
@@ -619,7 +888,7 @@ def upload_files(conversation_id: str):
         return error
     try:
         try:
-            manager = LogManager.load(conversation_id, lock=False)
+            manager = _find_conversation(conversation_id)
         except FileNotFoundError:
             return flask.jsonify({"error": "Conversation not found"}), 404
         attachments_dir = manager.logdir / "attachments"
@@ -776,7 +1045,7 @@ def serve_conversation_file(conversation_id: str, filepath: str):
         return error
     try:
         try:
-            manager = LogManager.load(conversation_id, lock=False)
+            manager = _find_conversation(conversation_id)
         except FileNotFoundError:
             return flask.jsonify({"error": "Conversation not found"}), 404
         logdir = manager.logdir
@@ -802,7 +1071,10 @@ def serve_conversation_file(conversation_id: str, filepath: str):
                     {"error": "Path escapes conversation directory"}
                 ), 400
 
-        if not path.exists():
+        # The logdir also holds config.toml (per-conversation MCP secrets that
+        # the config API masks), the conversation log and lock files. Only the
+        # attachment and snapshot subtrees are meant to be served from it.
+        if _is_internal_logdir_file(path, logdir) or not path.exists():
             # Fallback: try workspace-relative (for backwards compat)
             try:
                 path = safe_workspace_path(workspace, filepath)
@@ -810,6 +1082,16 @@ def serve_conversation_file(conversation_id: str, filepath: str):
                 # filepath is valid within logdir but escapes workspace
                 # (unusual config); fall through to 404
                 pass
+            # The logdir can be the workspace (no `workspace` link in it):
+            # then serve its ordinary files, but never gptme's own state.
+            # With a separate workspace, only the served subtrees stay open.
+            refuse = (
+                _is_logdir_state_file
+                if workspace.resolve() == logdir.resolve()
+                else _is_internal_logdir_file
+            )
+            if refuse(path, logdir):
+                return flask.jsonify({"error": "File not found"}), 404
 
         # An attachment snapshot is stored under its attach-time suffix, which
         # for a symlinked file differs from the suffix of the path clients see.
@@ -862,15 +1144,15 @@ def preview_file(conversation_id: str, filepath: str):
 
     Currently supports:
     - Text files: returned as JSON with content
-    - Images: returned as binary data with appropriate MIME type
+    - Images, PDF, sound and film: returned as bytes with their MIME type
     - Binary files: returns metadata only
     """
     if error := _validate_conversation_id(conversation_id):
         return error
     try:
-        # Load the conversation to get its workspace
+        # Find the conversation to get its workspace
         try:
-            manager = LogManager.load(conversation_id, lock=False)
+            manager = _find_conversation(conversation_id)
         except FileNotFoundError:
             return flask.jsonify({"error": "Conversation not found"}), 404
         root_param = flask.request.args.get("root", "workspace")
@@ -905,6 +1187,15 @@ def preview_file(conversation_id: str, filepath: str):
                 mimetype=_MODEL3D_MIME[ext],
             )
 
+        # Before text sniffing: a small uncompressed PDF looks like text.
+        if ext in _MEDIA_MIME:
+            fobj = _open_preview(workspace, path)
+            st = os.fstat(fobj.fileno())
+            if st.st_size <= MAX_MEDIA_PREVIEW_BYTES:
+                return _send_raw(path, workspace, fobj=fobj, mimetype=_MEDIA_MIME[ext])
+            fobj.close()
+            return flask.jsonify({"type": "binary", "metadata": wfile.to_dict(st)})
+
         # Open once, without following symlinks: the text/binary decision and
         # the bytes returned then come from the file that passed containment.
         # A swapped symlink or a FIFO is a 404 instead of an escape or a hang.
@@ -914,10 +1205,14 @@ def preview_file(conversation_id: str, filepath: str):
                 # Text files — cap preview to avoid OOM on huge files.
                 # Read in binary mode so MAX_PREVIEW_BYTES is a hard byte limit,
                 # not a character limit (which would be up to 4× larger for UTF-8).
-                raw = fb.read(MAX_PREVIEW_BYTES)
+                # ?max_bytes asks for a shorter start ("Show more" asks again).
+                limit = MAX_PREVIEW_BYTES
+                if (wanted := request.args.get("max_bytes", type=int)) and wanted > 0:
+                    limit = min(wanted, MAX_PREVIEW_BYTES)
+                raw = fb.read(limit)
                 content = raw.decode("utf-8", errors="replace")
                 resp: dict = {"type": "text", "content": content}
-                if st.st_size > MAX_PREVIEW_BYTES:
+                if st.st_size > limit:
                     resp["truncated"] = True
                     resp["total_size"] = st.st_size
                 return flask.jsonify(resp)
@@ -966,7 +1261,7 @@ def download_file(conversation_id: str, filepath: str):
         return error
     try:
         try:
-            manager = LogManager.load(conversation_id, lock=False)
+            manager = _find_conversation(conversation_id)
         except FileNotFoundError:
             return flask.jsonify({"error": "Conversation not found"}), 404
         root_param = flask.request.args.get("root", "workspace")

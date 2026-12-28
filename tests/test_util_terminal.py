@@ -252,3 +252,108 @@ class TestFlushStdin:
     def test_flush_stdin_no_exception(self):
         """flush_stdin completes without exception."""
         flush_stdin()  # Should not raise
+
+
+def _bar(n: int) -> str:
+    return "".join(f"\r{i}%|{'#' * i}| {i}/{n} [512.3it/s]" for i in range(n + 1))
+
+
+def test_collapse_progress_keeps_the_last_repaint():
+    from gptme.util.terminal import collapse_progress
+
+    assert collapse_progress(f"start\n{_bar(9)}\ndone\n") == (
+        "start\n[9 progress updates omitted] 9%|#########| 9/9 [512.3it/s]\ndone\n"
+    )
+
+
+def test_collapse_progress_keeps_a_message_between_repaints():
+    from gptme.util.terminal import collapse_progress
+
+    out = collapse_progress(_bar(9) + "\rerror: disk full" + _bar(9))
+    assert "error: disk full" in out
+    assert out.count("it/s") == 2
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a\r\nb\r\nc\r\nd\r\ne\r\nf\r\n",  # CRLF file
+        "one\rtwo\rthree\rfour\rfive\rsix\rseven\n",  # CR-only file
+        "x,y\r" + "".join(f"{i},{i * 2}\r" for i in range(50)),  # its number rows
+        "Rebasing (1/2)\rRebasing (2/2)\rdone\n",  # a few repaints
+        "a,b\r" + "".join(f"{i},{i}%\r" for i in range(10)),  # percent column
+        "".join(f"12:00:{i:02} 12:01:{i:02}\r" for i in range(10)),  # two stamps
+        "".join(f"[12:00:{i:02}, 7] ok\r" for i in range(10)),  # stamped rows
+        "".join(f"[12:00:{i:02}, 200 GET /health]\r" for i in range(10)),
+        "".join(f"{i} bytes copied\r" for i in range(10)),
+        "\rone\rtwo\rthree\rfour\rfive\n",  # leading CR
+        "a\r\r \r\r\rb",  # empty and blank rows
+        "",
+    ],
+)
+def test_collapse_progress_leaves_other_carriage_returns(text):
+    from gptme.util.terminal import collapse_progress
+
+    assert collapse_progress(text) == text
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [
+        "{i:3}% [=====>      ] {i}K",  # wget
+        "{i}%[=====>      ]",  # wget, narrow
+        "Receiving objects: {i:3}% ({i}/100)",  # git --progress
+        "[=====>      ] {i}%",
+        "Working... ━━╸ {i}% 0:00:12",  # rich
+        "#####            {i}.0%",  # curl -#
+        "{i}it [00:0{i}, 326.80it/s]",  # tqdm without a total
+        "Loading: {i} files [1:02:0{i},  1.50s/ files]",
+        "{i}.1MB [00:0{i}, 4.00MB/s, loss=0.{i}]",
+        "    167,510,01{i}  55%   39.09MB/s    0:00:0{i}  ",  # rsync
+        "54215783219{i} bytes (542 GB, 505 GiB) copied, {i} s, 136 GB/s",  # dd
+        "frame= 338{i} fps=338 q=-0.0 size=N/A time=00:01:52.8{i} bitrate=N/A speed= 113x    ",
+        "size=    25{i}kB time=00:00:1{i}.05 bitrate= 128.{i}kbits/s dup=0 drop=0 speed=20.1x",
+    ],
+)
+def test_collapse_progress_reads_common_bars(frame):
+    from gptme.util.terminal import collapse_progress
+
+    out = collapse_progress("".join(f"\r{frame.format(i=i)}" for i in range(10)))
+    assert out.startswith("[9 progress updates omitted]")
+
+
+def test_collapse_progress_reads_a_rate_that_changes_its_unit():
+    from gptme.util.terminal import collapse_progress
+
+    rates = ["998.12kB/s", "1.02MB/s", "0.00B/s"] * 3
+    text = "".join(f"\r  {i},510 {i}%  {r}  0:00:0{i}" for i, r in enumerate(rates))
+    assert collapse_progress(text).startswith("[8 progress updates omitted]")
+
+
+def test_collapse_progress_reads_the_curl_meter():
+    from gptme.util.terminal import collapse_progress
+
+    frames = "".join(
+        f"\r {i} 1666k   {i}  {i * 16}k    0     0  40953      0  "
+        f"0:00:41  0:00:{i:02} {'--:--:--' if i < 2 else ' 0:00:33'} 40955"
+        for i in range(20)
+    )
+    out = collapse_progress(f"  % Total    % Received{frames}\n")
+    assert out.startswith("  % Total    % Received\r")
+    assert out.count("1666k") == 1
+    assert "0:00:19" in out
+
+
+@pytest.mark.parametrize(
+    ("os_name", "expected"),
+    [
+        ("posix", "export OPENAI_API_KEY='sk-...'"),
+        # Windows terminals open PowerShell, which has no `export`.
+        ("nt", "$env:OPENAI_API_KEY = 'sk-...'"),
+    ],
+)
+def test_set_env_hint_matches_the_shell(monkeypatch, os_name, expected):
+    from gptme.util import terminal
+
+    monkeypatch.setattr(terminal.os, "name", os_name)
+    assert terminal.set_env_hint("OPENAI_API_KEY", "sk-...") == expected

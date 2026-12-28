@@ -8,7 +8,7 @@ Supported conversions:
   - PDF → PNG/JPEG (Poppler/pdftoppm, ImageMagick fallback)
   - Image → Image: PNG ↔ JPEG ↔ WebP (FFmpeg primary, ImageMagick fallback).
     PNG/JPEG output selects the first frame of animated input.
-  - DOCX → text/markdown (python-docx, LibreOffice headless fallback)
+  - DOCX → text/markdown (built in, LibreOffice headless fallback)
   - MP4/video → JPEG thumbnail (FFmpeg)
   - PDF → text (pypdf, Poppler/pdftotext fallback)
 """
@@ -18,10 +18,12 @@ from __future__ import annotations
 import glob as _glob
 import html
 import importlib.util
+import inspect
 import logging
 import mimetypes
 import os
 import re
+import shlex
 import shutil
 import stat
 import string
@@ -35,6 +37,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
 from ..message import Message
+from ..util.documents import (
+    DocumentError,
+    DocxParagraph,
+    attached_scan_note,
+    document_to_text,
+    is_document,
+    is_scanned_pdf,
+    read_docx,
+    read_pdf,
+)
 from ..util.workspace import current_workspace
 from .base import Parameter, ToolSpec
 
@@ -141,54 +153,22 @@ def _is_multi_frame(path: Path) -> bool:
         return True
 
 
-def _para_to_md(para: object) -> str:
-    """Convert a python-docx paragraph to a Markdown line.
+def _para_to_md(para: DocxParagraph) -> str:
+    """One Word paragraph as Markdown in which only Word's formatting is syntax.
 
-    Respects Heading 1/2/3 styles (→ ``#``/``##``/``###``) and list
-    paragraphs (→ ``-``).  Inline bold and italic are rendered as
-    ``**text**`` and ``*text*`` respectively via the paragraph's runs.
-    Hyperlinks contribute their display runs in inline order, without emitting
-    or fetching targets. Like ordinary runs, labels use the existing Markdown
-    formatting policy rather than a separate escaping policy.
-    Paragraphs with no text become empty lines (blank-line separators).
+    Headings become ``#``, list paragraphs ``-``, bold and italic runs
+    ``**text**`` and ``*text*``; every other character stays literal. Links
+    contribute their label, not their target. A paragraph without text becomes
+    an empty line.
     """
-    style_name: str = getattr(getattr(para, "style", None), "name", "") or ""
-    runs = getattr(para, "runs", [])
-    element = getattr(para, "_p", None)
-    if element is not None:
-        from docx.text.paragraph import Paragraph
-        from docx.text.run import Run
-
-        # Paragraph.runs excludes hyperlink children. Walk both kinds in XML
-        # order, using APIs available before iter_inner_content() was added.
-        if isinstance(para, Paragraph):
-            runs = [
-                Run(run, para) for run in element.xpath("./w:r | ./w:hyperlink/w:r")
-            ]
-
-    # Build inline text with bold/italic from runs; fall back to para.text.
-    if runs:
-        parts: list[str] = []
-        for run in runs:
-            text = run.text
-            if not text:
-                continue
-            text = re.sub(r"([" + re.escape(string.punctuation) + r"])", r"\\\1", text)
-            if getattr(run, "bold", False):
-                text = f"**{text}**"
-            elif getattr(run, "italic", False):
-                text = f"*{text}*"
-            parts.append(text)
-        inline = "".join(parts)
-    else:
-        inline = re.sub(
-            r"([" + re.escape(string.punctuation) + r"])",
-            r"\\\1",
-            getattr(para, "text", ""),
-        )
-
-    if not inline.strip():
+    if not para.text.strip():
         return ""
+    parts: list[str] = []
+    for text, bold, italic in para.runs:
+        text = re.sub(r"([" + re.escape(string.punctuation) + r"])", r"\\\1", text)
+        mark = "**" if bold else "*" if italic else ""
+        parts.append(mark + text + mark)
+    inline = "".join(parts)
 
     # Protect every line, including lines after manual Word breaks, from code blocks.
     inline = re.sub(
@@ -197,13 +177,9 @@ def _para_to_md(para: object) -> str:
         inline,
         flags=re.MULTILINE,
     )
-    if style_name.startswith("Heading 1"):
-        return f"# {inline}"
-    if style_name.startswith("Heading 2"):
-        return f"## {inline}"
-    if style_name.startswith("Heading 3"):
-        return f"### {inline}"
-    if "List" in style_name:
+    if para.heading:
+        return "#" * para.heading + " " + inline
+    if para.is_list:
         # Structural indentation keeps every continuation block in this item;
         # the character references above preserve its literal Word whitespace.
         return "- " + inline.replace("\n", "\n  ")
@@ -232,7 +208,6 @@ class ToolAvailability:
     libreoffice: bool = field(default_factory=lambda: _has_cmd("libreoffice"))
     tesseract: bool = field(default_factory=lambda: _has_cmd("tesseract"))
     python_magic: bool = field(default_factory=lambda: _has_py("magic"))
-    python_docx: bool = field(default_factory=lambda: _has_py("docx"))
     pypdf: bool = field(default_factory=lambda: _has_py("pypdf"))
 
     def report(self) -> str:
@@ -245,7 +220,6 @@ class ToolAvailability:
             ("libreoffice", "LibreOffice headless", self.libreoffice),
             ("tesseract", "Tesseract OCR", self.tesseract),
             ("python-magic", "python-magic", self.python_magic),
-            ("python-docx", "python-docx", self.python_docx),
             ("pypdf", "pypdf", self.pypdf),
         ]
         for _key, label, available in checks:
@@ -322,6 +296,48 @@ def _check_destination(dest: Path, converter_used: str = "") -> ConversionResult
     )
 
 
+@dataclass(frozen=True)
+class _DestinationBaseline:
+    """Bind the destination approved at the prompt to the path actually written.
+
+    The destination is resolved once, before the confirmation prompt, and the
+    resolved path is what the conversion publishes to. Re-resolving after the
+    prompt would let a concurrent swap (for example, ``out.md`` replaced by a
+    symlink to ``~/.bashrc`` while the prompt is open) redirect the write the
+    user approved. ``validate`` re-resolves immediately before publishing and
+    aborts if the target moved, mirroring ``save._SaveBaseline``.
+    """
+
+    requested: Path
+    resolved: Path
+    identity: tuple[int, int] | None
+
+    @classmethod
+    def capture(cls, dest: Path) -> _DestinationBaseline:
+        try:
+            resolved = dest.resolve()
+        except RuntimeError as exc:
+            # Python <3.13 reports symlink loops as RuntimeError, not OSError.
+            raise ValueError(f"Cannot resolve destination {dest}: {exc}") from exc
+        try:
+            stat_result = resolved.stat()
+        except FileNotFoundError:
+            return cls(dest, resolved, None)
+        except OSError as exc:
+            raise ValueError(f"Cannot inspect destination {dest}: {exc}") from exc
+        if not stat.S_ISREG(stat_result.st_mode):
+            raise ValueError(f"Destination is not a regular file: {dest}")
+        return cls(dest, resolved, (stat_result.st_dev, stat_result.st_ino))
+
+    def validate(self) -> None:
+        current = self.capture(self.requested)
+        if current.resolved != self.resolved or current.identity != self.identity:
+            raise ValueError(
+                f"Conversion aborted: {self.requested} changed since confirmation; "
+                "re-run the conversion."
+            )
+
+
 # ---------------------------------------------------------------------------
 # Abstract converter base
 # ---------------------------------------------------------------------------
@@ -347,6 +363,8 @@ class Converter(ABC):
     name: ClassVar[str] = "base"
     # Supported (source_mime_prefix, target_ext) pairs
     supported: ClassVar[list[tuple[str, str]]] = []
+    # What to install when `is_available` is false, for the error message
+    requires: ClassVar[str] = ""
 
     @abstractmethod
     def is_available(self, avail: ToolAvailability) -> bool: ...
@@ -356,6 +374,8 @@ class Converter(ABC):
         src: Path,
         dest: Path,
         quality: str = "medium",
+        *,
+        baseline: _DestinationBaseline | None = None,
         **kwargs,
     ) -> ConversionResult:
         """Publish a completed single output, never a backend's partial writes.
@@ -363,18 +383,22 @@ class Converter(ABC):
         Resolve the destination separately from its staging filename: existing
         symlinks keep pointing to their target, while the requested extension
         still selects the output format. Replacement is on the same filesystem.
-        This is not a durability or concurrent-path-mutation guarantee.
+        When a ``baseline`` was captured before the confirmation prompt, its
+        resolved path is the target and it is re-validated before publishing.
         """
         result = ConversionResult(
             success=False, output_path=None, converter_used=self.name
         )
         published = False
         try:
-            try:
-                target = dest.resolve()
-            except RuntimeError as exc:
-                # Python <3.13 reports symlink loops as RuntimeError, not OSError.
-                raise OSError(str(exc)) from exc
+            if baseline is not None:
+                target = baseline.resolved
+            else:
+                try:
+                    target = dest.resolve()
+                except RuntimeError as exc:
+                    # Python <3.13 reports symlink loops as RuntimeError, not OSError.
+                    raise OSError(str(exc)) from exc
             # Non-strict resolve on Python >=3.13 can leave a loop unresolved.
             if target.is_symlink():
                 target.stat()
@@ -397,12 +421,20 @@ class Converter(ABC):
                     else:
                         if target.exists():
                             shutil.copymode(target, staged)
+                        if baseline is not None:
+                            baseline.validate()
                         staged.replace(target)
                         published = True
                         result.output_path = dest
                 if not result.success:
                     result.output_path = None
                 return result
+        except ValueError as exc:
+            # A destination that moved since confirmation, or a symlink loop.
+            result.success = False
+            result.output_path = None
+            result.error = str(exc)
+            return result
         except OSError as exc:
             if published:
                 result.warnings.append(
@@ -441,6 +473,7 @@ class PDFToImageConverter(Converter):
     """PDF first page → one raster image (PNG/JPEG) via pdftoppm or ImageMagick."""
 
     name = "pdf-to-image"
+    requires = "Poppler (`pdftoppm`) or ImageMagick"
     supported = [
         ("application/pdf", "png"),
         ("application/pdf", "jpg"),
@@ -583,6 +616,7 @@ class ImageConverter(Converter):
     """Image ↔ image format conversion via FFmpeg (primary) or ImageMagick."""
 
     name = "image"
+    requires = "FFmpeg or ImageMagick"
     supported = [
         ("image/", "png"),
         ("image/", "jpg"),
@@ -783,10 +817,43 @@ class ImageConverter(Converter):
         )
 
 
+_PDFTOTEXT_SECONDS = 120
+
+
+def _complete_with_pdftotext(src: Path, dest: Path, warnings: list[str]) -> None:
+    """Replace the part of a PDF's text that pypdf read with all of it.
+
+    Keeps ``dest`` as it is, and says so in ``warnings``, if pdftotext fails.
+    """
+    try:
+        with tempfile.TemporaryDirectory(dir=dest.parent) as stage:
+            staged = Path(stage) / "output.txt"
+            result = subprocess.run(
+                ["pdftotext", _arg(src), _arg(staged)],
+                capture_output=True,
+                check=False,
+                timeout=_PDFTOTEXT_SECONDS,
+            )
+            if result.returncode == 0 and staged.exists():
+                staged.replace(dest)
+                # Replaces "Read N of M pages", which no longer holds.
+                warnings[:] = ["pypdf stopped early; pdftotext wrote all the text"]
+                return
+            reason = _diagnostic_preview(result.stderr, "pdftotext", 200)
+    except subprocess.TimeoutExpired:
+        reason = f"pdftotext took over {_PDFTOTEXT_SECONDS} s"
+    except OSError as e:
+        reason = str(e)
+    warnings.append(
+        f"the output file holds only the pages pypdf read; pdftotext could not read the rest ({reason})"
+    )
+
+
 class PDFToTextConverter(Converter):
     """PDF → plain text via pypdf or pdftotext (Poppler)."""
 
     name = "pdf-to-text"
+    requires = "the `pypdf` Python package or Poppler (`pdftotext`)"
     supported = [
         ("application/pdf", "txt"),
         ("application/pdf", "text"),
@@ -812,11 +879,10 @@ class PDFToTextConverter(Converter):
 
         if avail.pypdf:
             try:
-                from pypdf import PdfReader
-
-                reader = PdfReader(str(src))
-                text_parts = [page.extract_text() or "" for page in reader.pages]
-                extracted = "\n\n".join(text_parts)
+                pages, total, stopped = read_pdf(src)
+                extracted = "\n\n".join(pages)
+                if stopped:
+                    warnings.append(f"Read {len(pages)} of {total} pages: {stopped}")
                 if extracted.strip():
                     try:
                         dest.write_text(extracted, encoding="utf-8")
@@ -828,16 +894,24 @@ class PDFToTextConverter(Converter):
                             error=f"Could not write {dest}: {e}",
                             warnings=warnings,
                         )
+                    if stopped and avail.pdftotext:
+                        # pypdf's limits protect the conversation from a huge
+                        # file; pdftotext writes the rest to a file instead.
+                        _complete_with_pdftotext(src, dest, warnings)
                     return ConversionResult(
                         success=True,
                         output_path=dest,
                         converter_used="pypdf",
-                        metadata={"pages": len(reader.pages)},
+                        metadata={"pages": total},
+                        warnings=warnings,
                     )
                 warnings.append(
                     "pypdf extracted no text (scanned PDF?); trying pdftotext"
+                    if avail.pdftotext
+                    else "pypdf extracted no text (scanned PDF?), and pdftotext "
+                    "(poppler-utils) is not installed to try another reader"
                 )
-            except Exception as e:
+            except (DocumentError, OSError) as e:
                 warnings.append(f"pypdf failed: {e}")
 
         if avail.pdftotext:
@@ -862,7 +936,10 @@ class PDFToTextConverter(Converter):
             success=False,
             output_path=None,
             converter_used=self.name,
-            error="No PDF→text converter available. Install: pypdf (pip) or poppler-utils (pdftotext)",
+            error=warnings.pop()
+            if warnings
+            else "No PDF→text converter available. Install: pypdf (pip) or poppler-utils (pdftotext)",
+            warnings=warnings,
         )
 
 
@@ -875,6 +952,22 @@ def _markdown_table_row(cells: list[str]) -> str:
             text = text.replace(character, "\\" + character)
         escaped.append(text.replace("\n", "<br>"))
     return "| " + " | ".join(escaped) + " |"
+
+
+def _docx_to_text(src: Path, *, markdown: bool) -> str:
+    lines: list[str] = []
+    for block in read_docx(src):
+        if markdown and lines:
+            lines.append("")
+        if isinstance(block, DocxParagraph):
+            lines.append(_para_to_md(block) if markdown else block.text)
+        elif markdown and block:
+            rows = [_markdown_table_row(row) for row in block]
+            separator = "| " + " | ".join(["---"] * len(block[0])) + " |"
+            lines.extend([rows[0], separator, *rows[1:]])
+        else:
+            lines.extend("\t".join(row) for row in block)
+    return "\n".join(lines)
 
 
 #: Maximum total expanded package size before document conversion refuses it.
@@ -916,7 +1009,7 @@ def _docx_expanded_size_error(src: Path) -> str | None:
 
 
 class DocumentToTextConverter(Converter):
-    """DOCX/ODT/etc. → plain text or markdown via python-docx or LibreOffice."""
+    """Word, Excel, PowerPoint and OpenDocument → text; DOC via LibreOffice."""
 
     name = "document-to-text"
     supported = [
@@ -927,15 +1020,16 @@ class DocumentToTextConverter(Converter):
     ]
 
     def is_available(self, avail: ToolAvailability) -> bool:
-        return avail.python_docx or avail.libreoffice
+        return True  # DOCX needs nothing installed
 
     def can_handle(self, src_mime: str, dest_ext: str) -> bool:
         doc_mimes = (
-            "application/vnd.openxmlformats-officedocument.wordprocessingml",
+            "application/vnd.openxmlformats-officedocument.",
+            "application/vnd.ms-excel.sheet.macroenabled",
             "application/msword",
-            "application/vnd.oasis.opendocument.text",
+            "application/vnd.oasis.opendocument.",
         )
-        return any(src_mime.startswith(m) for m in doc_mimes) and dest_ext.lstrip(
+        return src_mime.lower().startswith(doc_mimes) and dest_ext.lstrip(
             "."
         ).lower() in ("txt", "md")
 
@@ -951,85 +1045,53 @@ class DocumentToTextConverter(Converter):
 
         if error := _source_error(src):
             return ConversionResult(False, None, self.name, error=error)
-        if error := _docx_expanded_size_error(src):
-            return ConversionResult(False, None, self.name, error=error)
         avail = get_availability()
         warnings: list[str] = []
+        suffix = src.suffix.lower()
+        # LibreOffice keeps more of a text document than our reader does.
+        built_in = is_document(src) and not (suffix == ".odt" and avail.libreoffice)
+        if (suffix == ".docx" or not built_in) and (
+            error := _docx_expanded_size_error(src)
+        ):
+            return ConversionResult(False, None, self.name, error=error)
 
-        if avail.python_docx and src.suffix.lower() == ".docx":
+        if built_in:
             try:
-                import docx
-                from docx.oxml.ns import qn
-                from docx.table import Table, _Cell
-                from docx.text.paragraph import Paragraph
-
-                doc = docx.Document(str(src))
-                markdown = dest.suffix.lower() == ".md"
-                lines: list[str] = []
-                # Walk the body, not doc.paragraphs, which omits all tables.
-                for element in doc.element.body.iterchildren():
-                    if element.tag == qn("w:p"):
-                        para = Paragraph(element, doc)
-                        if markdown and lines:
-                            lines.append("")
-                        lines.append(_para_to_md(para) if markdown else para.text)
-                    elif element.tag == qn("w:tbl"):
-                        table = Table(element, doc)
-                        rows: list[list[str]] = []
-                        # Read each XML row directly: older python-docx releases
-                        # lack grid_cols_before/after and flatten row.cells across
-                        # omitted positions, potentially borrowing the next row.
-                        for row in table.rows:
-                            before = row._tr.xpath("./w:trPr/w:gridBefore/@w:val")
-                            after = row._tr.xpath("./w:trPr/w:gridAfter/@w:val")
-                            cells = [""] * (int(before[0]) if before else 0)
-                            for tc in row._tr.tc_lst:
-                                column = len(cells)
-                                if tc.vMerge == "continue" and rows:
-                                    cells.extend(
-                                        rows[-1][column : column + tc.grid_span]
-                                    )
-                                else:
-                                    cells.extend([_Cell(tc, table).text] * tc.grid_span)
-                            cells.extend([""] * (int(after[0]) if after else 0))
-                            rows.append(cells)
-                        # Omitted cells still occupy grid positions. Normalize
-                        # widths so a short header cannot hide later values.
-                        width = max(len(table.columns), max(map(len, rows), default=0))
-                        for cells in rows:
-                            cells.extend([""] * (width - len(cells)))
-                        if markdown and rows:
-                            # Markdown has no spans: repeat merged cells in each
-                            # grid position.
-                            if lines:
-                                lines.append("")
-                            lines.extend(
-                                [
-                                    _markdown_table_row(rows[0]),
-                                    "| " + " | ".join(["---"] * len(rows[0])) + " |",
-                                ]
-                                + [_markdown_table_row(row) for row in rows[1:]]
-                            )
-                        else:
-                            lines.extend("\t".join(row) for row in rows)
-
+                if suffix == ".docx":
+                    text = _docx_to_text(src, markdown=dest.suffix.lower() == ".md")
+                else:
+                    doc = document_to_text(src)
+                    text = doc.text
+                    if doc.truncated:
+                        # The text stops at a marker; `success` alone would
+                        # read as the whole document.
+                        warnings.append(
+                            f"{src.name} was too large to convert whole ({doc.summary}): "
+                            "the text in the output file is cut off."
+                        )
+            except (DocumentError, OSError) as e:
+                if suffix != ".docx":
+                    # LibreOffice writes only text documents to text, and it
+                    # has none of our limits on what a package may expand to.
+                    return ConversionResult(False, None, self.name, error=str(e))
+                warnings.append(str(e))
+            else:
                 try:
-                    dest.write_text("\n".join(lines), encoding="utf-8")
+                    dest.write_text(text, encoding="utf-8")
                 except OSError as e:
                     return ConversionResult(
                         success=False,
                         output_path=None,
-                        converter_used="python-docx",
+                        converter_used="built-in",
                         error=f"Could not write {dest}: {e}",
                         warnings=warnings,
                     )
                 return ConversionResult(
                     success=True,
                     output_path=dest,
-                    converter_used="python-docx",
+                    converter_used="built-in",
+                    warnings=warnings,
                 )
-            except Exception as e:
-                warnings.append(f"python-docx failed: {e}")
 
         if avail.libreoffice:
             with tempfile.TemporaryDirectory() as tmpdir:
@@ -1080,23 +1142,13 @@ class DocumentToTextConverter(Converter):
                     warnings=warnings,
                 )
 
-        if (
-            avail.python_docx
-            and not avail.libreoffice
-            and src.suffix.lower() != ".docx"
-        ):
-            return ConversionResult(
-                success=False,
-                output_path=None,
-                converter_used="python-docx",
-                error=f"python-docx only supports .docx files; {src.suffix!r} requires LibreOffice (not installed)",
-                warnings=warnings,
-            )
         return ConversionResult(
             success=False,
             output_path=None,
             converter_used=self.name,
-            error="No document→text converter available. Install: python-docx (pip) or libreoffice",
+            error=warnings.pop()
+            if built_in
+            else f"Converting {src.suffix!r} files requires LibreOffice (not installed)",
             warnings=warnings,
         )
 
@@ -1105,6 +1157,7 @@ class VideoThumbnailConverter(Converter):
     """Video → JPEG thumbnail via FFmpeg."""
 
     name = "video-thumbnail"
+    requires = "FFmpeg"
     supported = [
         ("video/", "jpg"),
         ("video/", "jpeg"),
@@ -1185,8 +1238,8 @@ _CONVERTERS: list[Converter] = [
 ]
 
 
-def _detect_mime(path: Path) -> str:
-    """Detect MIME type via python-magic or mimetypes fallback."""
+def _content_mime(path: Path) -> str | None:
+    """MIME type from the content; None without a working python-magic."""
     if get_availability().python_magic:
         try:
             import magic
@@ -1194,6 +1247,13 @@ def _detect_mime(path: Path) -> str:
             return magic.from_file(str(path), mime=True) or ""
         except Exception:
             pass
+    return None
+
+
+def _detect_mime(path: Path) -> str:
+    """Detect MIME type via python-magic or mimetypes fallback."""
+    if (content_mime := _content_mime(path)) is not None:
+        return content_mime
     mime, _ = mimetypes.guess_type(str(path))
     return mime or "application/octet-stream"
 
@@ -1213,6 +1273,28 @@ def find_converter(
     return None
 
 
+def _no_converter_error(src: Path, src_mime: str, dest_ext: str) -> str:
+    """Say why nothing can do this conversion, and what would."""
+    ext = dest_ext.lower()
+    prefix = f"No converter found for {src_mime} → {dest_ext}."
+    needed = [conv.requires for conv in _CONVERTERS if conv.can_handle(src_mime, ext)]
+    if needed:
+        return f"{prefix} Install {' or '.join(needed)}."
+    text_exts = ("txt", "text", "md", "csv", "tsv", "json", "html", "docx", "xlsx")
+    if src_mime.startswith("image/") and ext in text_exts:
+        return (
+            f"{prefix} convert does no OCR, so it cannot read text from a picture: "
+            "look at it with `view_image` (vision tool) instead."
+        )
+    if not src.suffix and _content_mime(src) is None:
+        return (
+            f"{prefix} The type of {src.name} is unknown. Give it its usual file "
+            "extension; to detect types without one, `python-magic` and libmagic "
+            "must be installed."
+        )
+    return f"{prefix} This conversion is not supported."
+
+
 def _is_same_existing_file(src: Path, dest: Path) -> bool:
     """True when src and dest name the same existing inode.
 
@@ -1230,6 +1312,8 @@ def convert_file(
     dest: Path,
     quality: str = "medium",
     dry_run: bool = False,
+    *,
+    baseline: _DestinationBaseline | None = None,
     **kwargs,
 ) -> ConversionResult:
     """Main entry point for file conversion.
@@ -1239,6 +1323,8 @@ def convert_file(
         dest: Destination file path (extension determines target format).
         quality: One of 'low', 'medium', 'high'.
         dry_run: If True, return converter plan without executing.
+        baseline: Destination captured before the confirmation prompt; its
+            resolved path is written and it is re-validated before publishing.
     """
     if error := _source_error(src):
         return ConversionResult(False, None, "none", error=error)
@@ -1255,10 +1341,7 @@ def convert_file(
             success=False,
             output_path=None,
             converter_used="none",
-            error=(
-                f"No converter found for {src_mime} → {dest_ext}. "
-                f"Run `gptme-convert check-tools` to see available converters."
-            ),
+            error=_no_converter_error(src, src_mime, dest_ext),
         )
 
     if _is_same_existing_file(src, dest):
@@ -1280,21 +1363,59 @@ def convert_file(
             metadata={"dry_run": True, "src_mime": src_mime, "dest_ext": dest_ext},
         )
 
+    output = baseline.resolved if baseline is not None else dest
     try:
-        dest.parent.mkdir(parents=True, exist_ok=True)
+        output.parent.mkdir(parents=True, exist_ok=True)
     except OSError as e:
         return ConversionResult(
             success=False,
             output_path=None,
             converter_used="none",
-            error=f"Could not create output directory {dest.parent}: {e}",
+            error=f"Could not create output directory {output.parent}: {e}",
         )
+    # A legacy converter overrides ``convert`` with its own publication path and
+    # must keep receiving exactly the caller's kwargs; only pass the baseline
+    # when that signature accepts it.
+    if (
+        baseline is not None
+        and "baseline" in inspect.signature(conv.convert).parameters
+    ):
+        return conv.convert(src, dest, quality=quality, baseline=baseline, **kwargs)
     return conv.convert(src, dest, quality=quality, **kwargs)
 
 
 # ---------------------------------------------------------------------------
 # Structured tool surface (auto-discovered ToolSpec)
 # ---------------------------------------------------------------------------
+
+
+def _show_document(src: Path) -> Message:
+    # Loads gptme.config, which `gptme-convert --help` has no use for.
+    from ..util.context import document_as_codeblock
+
+    if error := _source_error(src):
+        return Message("system", f"Error: {error}")
+    if not is_document(src):
+        return Message(
+            "system",
+            "Error: `output_path` is required, except to read the text of a PDF, "
+            "Word, Excel, PowerPoint or OpenDocument file.",
+        )
+    if is_scanned_pdf(src):
+        # Attached, its pages reach a model that can see as pictures.
+        return Message(
+            "system", attached_scan_note(src, document_to_text(src)), files=[src]
+        )
+    text = document_as_codeblock(src)
+    if "[Content truncated from " in text[-200:]:
+        text += "\n\nFor the rest, pass an `output_path` ending in `.txt` and read that file."
+    return Message("system", text)
+
+
+def _is_plain_text(src: Path) -> bool:
+    """Whether the shell shows this file as it is: Markdown, CSV, code, notes."""
+    mime = _detect_mime(src)
+    return mime.startswith("text/") and mime not in ("text/html", "text/rtf")
 
 
 def _execute_convert(
@@ -1305,28 +1426,51 @@ def _execute_convert(
     """Execute a file conversion from a structured tool call.
 
     Accepts keyword arguments ``input_path`` (required) and ``output_path``
-    (required; extension selects the target format). Optional ``quality``
-    (low/medium/high) and ``dry_run``.
+    (extension selects the target format). Optional ``quality``
+    (low/medium/high) and ``dry_run``. Without ``output_path`` the text of a
+    document is the answer and nothing is written.
     """
     kwargs = kwargs or {}
     src_raw = kwargs.get("input_path")
     dest_raw = kwargs.get("output_path")
-    if not src_raw or not dest_raw:
-        return Message(
-            "system",
-            "Error: both `input_path` and `output_path` are required.",
-        )
+    if not src_raw:
+        return Message("system", "Error: `input_path` is required.")
 
     # Anchor relative paths at the session cwd, not the host process cwd. No
     # resolve(): symlinked names keep their spelling (see _is_same_existing_file).
     src = Path(src_raw).expanduser()
-    dest = Path(dest_raw).expanduser()
     if not src.is_absolute():
         src = current_workspace() / src
-    if not dest.is_absolute():
-        dest = current_workspace() / dest
     if not src.exists():
         return Message("system", f"Error: input file not found: {src}")
+    # A model that reads notes.md with this tool repeats the call when it only
+    # hears "not supported"; say what works.
+    if (
+        src.is_file()
+        and _is_plain_text(src)
+        and (ext := Path(dest_raw or "").suffix.lstrip(".").lower())
+        in ("", "txt", "text", "md", "markdown")
+        and not (ext and find_converter(src, ext))
+    ):
+        return Message(
+            "system",
+            f"Error: {src.name} is a plain text file, so there is nothing to convert. "
+            f"Read it with `cat -- {shlex.quote(str(src))}` in the shell.",
+        )
+    if not dest_raw:
+        return _show_document(src)
+    dest = Path(dest_raw).expanduser()
+    if not dest.is_absolute():
+        # Relative paths must not traverse out of the workspace; absolute ones
+        # are intentional (same intent as the save tool). Lexical, not
+        # resolved, so a symlinked directory inside the workspace keeps working.
+        relative = os.path.normpath(dest_raw)
+        if relative == ".." or relative.startswith(f"..{os.sep}"):
+            return Message(
+                "system",
+                f"Error: output path escapes the workspace: {dest_raw}",
+            )
+        dest = current_workspace() / dest
 
     quality = kwargs.get("quality", "medium")
     # `dry_run` may arrive as a JSON boolean or a string; normalize defensively.
@@ -1336,21 +1480,22 @@ def _execute_convert(
         "yes",
     )
 
+    baseline = None
     if not dry_run:
         # convert writes `dest`, so ask first, like `save` does. A dry run
         # writes nothing and needs no confirmation.
         from ..hooks import ConfirmAction, get_confirmation
 
-        # The write lands on the resolved target (Converter.convert resolves
-        # `dest`), so name that, not a symlink that points elsewhere.
+        # Resolve before the prompt and write to this exact path afterwards, so
+        # a destination swapped for a symlink while the prompt is open cannot
+        # redirect the approved write.
         try:
-            target = dest.resolve()
-            exists = target.exists()
-        except (OSError, RuntimeError):
-            # Symlink loop or an unreadable parent: let convert_file report it
-            # as a normal tool message rather than crashing here.
-            target, exists = dest, False
-        action = "Overwrite" if exists else "Write"
+            baseline = _DestinationBaseline.capture(dest)
+        except ValueError as exc:
+            return Message("system", f"Conversion error: {exc}")
+        # Name the path that is written, not a symlink that points elsewhere.
+        target = baseline.resolved
+        action = "Overwrite" if baseline.identity else "Write"
         where = f"{dest} -> {target}" if target != dest else f"{dest}"
         confirm = get_confirmation(
             preview=f"Convert {src}\n{action} {where}",
@@ -1365,7 +1510,9 @@ def _execute_convert(
             )
 
     try:
-        result = convert_file(src, dest, quality=quality, dry_run=dry_run)
+        result = convert_file(
+            src, dest, quality=quality, dry_run=dry_run, baseline=baseline
+        )
     except OSError as exc:
         return Message("system", f"Conversion error: {exc}")
     return Message("system", result.summary())
@@ -1373,13 +1520,18 @@ def _execute_convert(
 
 tool = ToolSpec(
     name="convert",
-    desc="Convert a file to another format using offline system tools",
+    desc="Read PDF and office files, or convert a file to another format, offline",
     instructions=(
+        "Read a PDF, Word, Excel, PowerPoint or OpenDocument file: pass only "
+        "`input_path`, and its text is the answer. This writes no file and needs "
+        "nothing installed. Not for text files such as .txt, .md, .csv or code: "
+        "read those with `cat` in the shell.\n\n"
         "Convert files offline: render PDFs as images, extract document text, "
         "make video thumbnails, or reformat images. Falls back to available "
-        "converters.\n\n"
-        "The `output_path` extension selects the format (e.g. `.png`, `.jpg`, "
-        "`.txt`, `.md`). Use `quality` low/medium/high where supported. "
+        "converters. It does no OCR, so it cannot read text from a picture"
+        "{% if tools: vision %}: use `view_image` for that{% endif %}.\n\n"
+        "To convert, pass `output_path`: its extension selects the format (e.g. "
+        "`.png`, `.jpg`, `.txt`, `.md`). Use `quality` low/medium/high where supported. "
         "For each new conversion, first pass `dry_run` = true to inspect "
         "the plan and confirm an available conversion chain."
     ),
@@ -1388,7 +1540,7 @@ tool = ToolSpec(
         Parameter(
             name="input_path",
             type="string",
-            description="Path to the source file to convert",
+            description="Path to the file to read or convert",
             required=True,
         ),
         Parameter(
@@ -1396,9 +1548,8 @@ tool = ToolSpec(
             type="string",
             description=(
                 "Path of the output file; its extension selects the target "
-                "format (e.g. .png, .jpg, .txt, .md)"
+                "format (e.g. .png, .jpg, .txt, .md). Leave it out to read a document"
             ),
-            required=True,
         ),
         Parameter(
             name="quality",

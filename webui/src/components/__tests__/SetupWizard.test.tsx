@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { observable } from '@legendapp/state';
+import { takeCloudSignInStarted } from '@/utils/cloudSignIn';
 import { SetupWizard } from '../SetupWizard';
 import { SettingsProvider } from '@/contexts/SettingsContext';
 import { setupWizard$ } from '@/stores/setupWizard';
@@ -189,7 +190,7 @@ jest.mock('lucide-react', () => ({
 }));
 
 jest.mock('sonner', () => ({
-  toast: { success: jest.fn(), error: jest.fn(), warning: jest.fn() },
+  toast: { success: jest.fn(), error: jest.fn(), info: jest.fn(), warning: jest.fn() },
 }));
 
 describe('SetupWizard', () => {
@@ -320,7 +321,7 @@ describe('SetupWizard', () => {
       ok: false,
       status: 401,
       reason: 'http_error',
-      url: `${window.location.origin}/api/v2/conversations?limit=1`,
+      url: `${window.location.origin}/api/v2/user`,
     });
     mockConnect.mockImplementationOnce(async () => {
       lastConnectionResult$.set({
@@ -1227,7 +1228,8 @@ describe('SetupWizard', () => {
     expect(
       screen.queryByRole('heading', { name: /configure a provider/i })
     ).not.toBeInTheDocument();
-    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const statusChecks = mockFetch.mock.calls.filter(([url]) => String(url).endsWith('/api/v2'));
+    expect(statusChecks).toHaveLength(1);
   });
 
   it('supports cloud setup on remote-only tauri builds', async () => {
@@ -1268,6 +1270,12 @@ describe('SetupWizard', () => {
     );
     expect(mockOpen).not.toHaveBeenCalled();
     expect(screen.getByText(/waiting for sign-in to complete/i)).toBeInTheDocument();
+    // Lets the returning auth code connect without a confirmation prompt.
+    expect(takeCloudSignInStarted()).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: /sign in to gptme.ai/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^back$/i }));
+    expect(takeCloudSignInStarted()).toBe(false);
   });
 
   it('surfaces a recoverable error when the tauri opener plugin fails', async () => {
@@ -1371,6 +1379,32 @@ describe('SetupWizard', () => {
     });
   });
 
+  it('names no particular agent in the remote-only setup copy', () => {
+    mockIsTauriEnvironment.mockReturnValue(true);
+    mockUseTauriServerStatus.mockReturnValue({
+      isLoading: false,
+      managesLocalServer: false,
+      serverStatus: {
+        running: false,
+        port: 5700,
+        port_available: false,
+        manages_local_server: false,
+      },
+    });
+
+    render(
+      <SettingsProvider>
+        <SetupWizard />
+      </SettingsProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /get started/i }));
+    expect(document.body.textContent).not.toMatch(/\bBob\b/);
+    fireEvent.click(screen.getByRole('button', { name: /remote server/i }));
+    expect(document.body.textContent).not.toMatch(/\bBob\b/);
+    expect(screen.getByPlaceholderText('https://gptme.example.com')).toBeInTheDocument();
+  });
+
   it('connects to a remote server during tauri mobile setup', async () => {
     mockIsTauriEnvironment.mockReturnValue(true);
     mockUseTauriServerStatus.mockReturnValue({
@@ -1393,21 +1427,57 @@ describe('SetupWizard', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /get started/i }));
     fireEvent.click(screen.getByRole('button', { name: /remote server/i }));
-    fireEvent.change(screen.getByPlaceholderText('https://bob.example.com'), {
-      target: { value: 'https://bob.example.com/' },
+    fireEvent.change(screen.getByPlaceholderText('https://gptme.example.com'), {
+      target: { value: 'https://gptme.example.com/' },
     });
-    fireEvent.change(screen.getByPlaceholderText('Optional API token'), {
+    fireEvent.change(screen.getByPlaceholderText('API token'), {
       target: { value: 'secret-token' },
     });
     fireEvent.click(screen.getByRole('button', { name: /connect/i }));
 
     await waitFor(() => {
       expect(mockConnect).toHaveBeenCalledWith({
-        baseUrl: 'https://bob.example.com',
+        baseUrl: 'https://gptme.example.com',
         authToken: 'secret-token',
         useAuthToken: true,
       });
     });
+  });
+
+  it('explains a malformed server address instead of showing the browser URL error', async () => {
+    mockIsTauriEnvironment.mockReturnValue(true);
+    mockUseTauriServerStatus.mockReturnValue({
+      isLoading: false,
+      managesLocalServer: false,
+      serverStatus: {
+        running: false,
+        port: 5700,
+        port_available: false,
+        manages_local_server: false,
+      },
+    });
+
+    render(
+      <SettingsProvider>
+        <SetupWizard />
+      </SettingsProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /get started/i }));
+    fireEvent.click(screen.getByRole('button', { name: /remote server/i }));
+    // What a phone keyboard left behind in the 0.40.1 walk: the old address with the new one appended.
+    fireEvent.change(screen.getByPlaceholderText('https://gptme.example.com'), {
+      target: { value: 'http://10.10.10.20:5799https://10.0.2.2:5899' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /connect/i }));
+
+    expect(
+      await screen.findByText(
+        'That is not a server address. It looks like https://gptme.example.com'
+      )
+    ).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/Failed to construct/);
+    expect(mockConnect).not.toHaveBeenCalled();
   });
 
   it('submits remote server form when pressing Enter in the URL field', async () => {
@@ -1432,13 +1502,13 @@ describe('SetupWizard', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /get started/i }));
     fireEvent.click(screen.getByRole('button', { name: /remote server/i }));
-    const urlInput = screen.getByPlaceholderText('https://bob.example.com');
-    fireEvent.change(urlInput, { target: { value: 'https://bob.example.com/' } });
+    const urlInput = screen.getByPlaceholderText('https://gptme.example.com');
+    fireEvent.change(urlInput, { target: { value: 'https://gptme.example.com/' } });
     fireEvent.keyDown(urlInput, { key: 'Enter' });
 
     await waitFor(() => {
       expect(mockConnect).toHaveBeenCalledWith({
-        baseUrl: 'https://bob.example.com',
+        baseUrl: 'https://gptme.example.com',
         authToken: null,
         useAuthToken: false,
       });
@@ -1664,6 +1734,90 @@ describe('SetupWizard', () => {
     });
   });
 
+  it.each([
+    { name: 'finishes when the server uses the key at once', configured: true, restart: false },
+    { name: 'asks for a restart when an older server does not', configured: false, restart: false },
+    { name: 'asks for a restart when the server says so', configured: true, restart: true },
+  ])('saves an API key from the browser and $name', async ({ configured, restart }) => {
+    let saved = false;
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url.endsWith('/api/v2/user/api-key')) saved = true;
+      return {
+        ok: true,
+        status: 200,
+        json: async () =>
+          url.endsWith('/api/v2/models')
+            ? { models: [], recommended: [] }
+            : {
+                status: 'ok',
+                provider_configured: saved && configured,
+                restart_required: restart,
+              },
+      };
+    });
+    isConnected$.set(true);
+    setupWizard$.step.set('provider');
+    setupWizard$.open.set(true);
+    render(
+      <SettingsProvider>
+        <SetupWizard />
+      </SettingsProvider>
+    );
+
+    fireEvent.change(await screen.findByLabelText(/api key/i), {
+      target: { value: 'sk-ant-test-key' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^save api key$/i }));
+
+    if (configured && !restart) {
+      expect(await screen.findByRole('heading', { name: /you're all set/i })).toBeInTheDocument();
+    } else {
+      expect(await screen.findByText(/restart gptme-server/i)).toBeInTheDocument();
+    }
+    expect(saved).toBe(true);
+    expect(mockInvokeTauri).not.toHaveBeenCalled();
+  });
+
+  it('does not ask for a restart when the check after saving gets no answer', async () => {
+    let saved = false;
+    let answers = false;
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url.endsWith('/api/v2/user/api-key')) {
+        saved = true;
+      } else if (saved && !answers && !url.endsWith('/api/v2/models')) {
+        throw new TypeError('Failed to fetch');
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () =>
+          url.endsWith('/api/v2/models')
+            ? { models: [], recommended: [] }
+            : { status: 'ok', provider_configured: saved, restart_required: false },
+      };
+    });
+    isConnected$.set(true);
+    setupWizard$.step.set('provider');
+    setupWizard$.open.set(true);
+    render(
+      <SettingsProvider>
+        <SetupWizard />
+      </SettingsProvider>
+    );
+
+    fireEvent.change(await screen.findByLabelText(/api key/i), {
+      target: { value: 'sk-ant-test-key' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^save api key$/i }));
+
+    expect(await screen.findByText(/did not answer the check/i)).toBeInTheDocument();
+    expect(screen.queryByText(/restart gptme-server/i)).not.toBeInTheDocument();
+
+    answers = true;
+    fireEvent.click(screen.getByRole('button', { name: /i configured a provider/i }));
+    expect(await screen.findByRole('heading', { name: /you're all set/i })).toBeInTheDocument();
+  });
+
   it('saves an API key when pressing Enter in the API key field', async () => {
     mockIsTauriEnvironment.mockReturnValue(true);
     mockUseTauriServerStatus.mockReturnValue({
@@ -1853,6 +2007,140 @@ describe('SetupWizard', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it.each([
+    { name: 'finishes when the restarted server finds the provider', found: true },
+    { name: 'says so when it still finds none', found: false },
+  ])('"I configured a provider" restarts the server and $name', async ({ found }) => {
+    let restarted = false;
+    mockFetch.mockImplementation(async (url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () =>
+        url.endsWith('/api/v2/models')
+          ? { models: [], recommended: [] }
+          : { provider_configured: found && restarted },
+    }));
+    mockInvokeTauri.mockImplementation(async (command: string) => {
+      if (command === 'start_server') restarted = true;
+    });
+    await reachProviderStep();
+    fireEvent.click(screen.getByRole('button', { name: /i configured a provider/i }));
+
+    if (found) {
+      expect(await screen.findByRole('heading', { name: /you're all set/i })).toBeInTheDocument();
+    } else {
+      expect(await screen.findByRole('alert')).toHaveTextContent(/still finds no provider/i);
+      expect(screen.getByRole('button', { name: /i configured a provider/i })).toBeEnabled();
+    }
+    expect(mockInvokeTauri).toHaveBeenCalledWith('stop_server');
+    expect(restarted).toBe(true);
+  });
+
+  it('does not claim a restart when the running server was not started by the app', async () => {
+    mockFetch.mockImplementation(async (url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () =>
+        url.endsWith('/api/v2/models')
+          ? { models: [], recommended: [] }
+          : { provider_configured: false },
+    }));
+    mockInvokeTauri.mockImplementation(async (command: string) => {
+      if (command === 'stop_server') throw new Error('No server process running');
+    });
+    await reachProviderStep();
+    fireEvent.click(screen.getByRole('button', { name: /i configured a provider/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/quit gptme, start it again/i);
+    expect(screen.queryByText(/restarted the server/i)).not.toBeInTheDocument();
+  });
+
+  it('blocks saving a key while the provider check restarts the server', async () => {
+    mockFetch.mockImplementation(async (url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () =>
+        url.endsWith('/api/v2/models')
+          ? { models: [], recommended: [] }
+          : { provider_configured: false },
+    }));
+    let finishStop = () => {};
+    mockInvokeTauri.mockImplementation((command: string) =>
+      command === 'stop_server'
+        ? new Promise<void>((resolve) => (finishStop = resolve))
+        : Promise.resolve()
+    );
+    await reachProviderStep();
+    fireEvent.change(screen.getByLabelText(/^api key$/i), { target: { value: 'sk-test' } });
+    const save = screen.getByRole('button', { name: /save and restart server/i });
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: /i configured a provider/i }));
+
+    await waitFor(() => expect(mockInvokeTauri).toHaveBeenCalledWith('stop_server'));
+    expect(save).toBeDisabled();
+    expect(screen.getByRole('button', { name: /use gptme.ai instead/i })).toBeDisabled();
+    await act(async () => finishStop());
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(save).toBeEnabled();
+  });
+
+  it('says why nothing happens on a server the app does not manage', async () => {
+    mockFetch.mockImplementation(async (url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () =>
+        url.endsWith('/api/v2/models')
+          ? { models: [], recommended: [] }
+          : { provider_configured: false },
+    }));
+    isConnected$.set(true);
+    setupWizard$.step.set('provider');
+    setupWizard$.open.set(true);
+    const { rerender } = render(
+      <SettingsProvider>
+        <SetupWizard />
+      </SettingsProvider>
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /i configured a provider/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/restart it and try again/i);
+    expect(mockInvokeTauri).not.toHaveBeenCalled();
+
+    // Opened again later, the old answer is gone.
+    fireEvent.click(screen.getByRole('button', { name: /skip for now/i }));
+    act(() => {
+      setupWizard$.step.set('provider');
+      setupWizard$.open.set(true);
+    });
+    rerender(
+      <SettingsProvider>
+        <SetupWizard />
+      </SettingsProvider>
+    );
+    await screen.findByRole('button', { name: /i configured a provider/i });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('does not restart the server while a subscription sign-in is waiting', async () => {
+    mockFetch.mockImplementation(async (url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () => {
+        if (url.endsWith('/api/v2/models')) return { models: [], recommended: [] };
+        if (url.includes('/subscription-connect')) return { task_id: 't1', status: 'pending' };
+        return { provider_configured: false };
+      },
+    }));
+    await reachProviderStep();
+    fireEvent.click(screen.getByRole('button', { name: /connect with subscription/i }));
+    expect(await screen.findByText(/waiting for sign-in/i)).toBeInTheDocument();
+    mockInvokeTauri.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: /i configured a provider/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/finish the sign-in first/i);
+    expect(mockInvokeTauri).not.toHaveBeenCalledWith('stop_server');
   });
 
   it('surfaces API key save errors without advancing', async () => {
@@ -2346,6 +2634,188 @@ describe('SetupWizard', () => {
     );
   });
 
+  // Every sign-in stays pending; `start` and `cancel` answer POST and DELETE.
+  function mockPendingSignIn(
+    cancel: () => Promise<unknown> = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ status: 'cancelled' }),
+    }),
+    start: (n: number) => Promise<void> = async () => {}
+  ) {
+    let started = 0;
+    mockFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      const href = String(url);
+      const method = init?.method ?? 'GET';
+      if (href.includes('/api/v2/user/subscription-connect')) {
+        if (method === 'DELETE') return cancel();
+        if (method === 'POST') {
+          started += 1;
+          const n = started;
+          await start(n);
+          return { ok: true, status: 202, json: async () => ({ task_id: `task-${n}` }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ status: 'pending' }) };
+      }
+      if (href.endsWith('/api/v2/models')) {
+        return { ok: true, status: 200, json: async () => ({ models: [], recommended: [] }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ provider_configured: false }) };
+    });
+  }
+  const signInCalls = (method: string) =>
+    mockFetch.mock.calls
+      .filter(
+        ([url, init]) =>
+          String(url).includes('/subscription-connect') && (init?.method ?? 'GET') === method
+      )
+      .map(([url]) => String(url).split('/subscription-connect')[1]);
+  const connectButton = () => screen.getByTestId('setup-wizard-subscription-connect');
+
+  it('cancels the sign-in on the server and lets the user start another', async () => {
+    mockPendingSignIn();
+    await reachProviderStep();
+    fireEvent.click(connectButton());
+    await screen.findByText(/sign in with your browser/i);
+
+    fireEvent.click(screen.getByTestId('setup-wizard-subscription-cancel'));
+    await waitFor(() => expect(connectButton()).not.toBeDisabled());
+    expect(signInCalls('DELETE')).toEqual(['/task-1']);
+    expect(screen.queryByText(/sign in with your browser/i)).not.toBeInTheDocument();
+
+    fireEvent.click(connectButton());
+    await screen.findByText(/sign in with your browser/i);
+    expect(signInCalls('POST')).toHaveLength(2);
+    expect(signInCalls('DELETE')).toEqual(['/task-1']);
+  });
+
+  it.each([/skip for now/i, /use gptme\.ai instead/i])(
+    'cancels the sign-in when the user leaves with %s',
+    async (name) => {
+      mockPendingSignIn();
+      await reachProviderStep();
+      fireEvent.click(connectButton());
+      await screen.findByText(/sign in with your browser/i);
+      fireEvent.click(screen.getByRole('button', { name }));
+      await waitFor(() => expect(signInCalls('DELETE')).toEqual(['/task-1']));
+    }
+  );
+
+  it('cancels the sign-in when the wizard unmounts', async () => {
+    mockPendingSignIn();
+    await reachProviderStep();
+    fireEvent.click(connectButton());
+    await screen.findByText(/sign in with your browser/i);
+    cleanup();
+    await waitFor(() => expect(signInCalls('DELETE')).toEqual(['/task-1']));
+  });
+
+  it('cancels a sign-in that was still starting, before another may start', async () => {
+    let answer = () => {};
+    mockPendingSignIn(undefined, () => new Promise<void>((resolve) => (answer = resolve)));
+    await reachProviderStep();
+    fireEvent.click(connectButton());
+    fireEvent.click(screen.getByTestId('setup-wizard-subscription-cancel'));
+    expect(connectButton()).toBeDisabled();
+    expect(signInCalls('DELETE')).toEqual([]);
+
+    answer();
+    await waitFor(() => expect(connectButton()).not.toBeDisabled());
+    expect(signInCalls('DELETE')).toEqual(['/task-1']);
+    expect(signInCalls('GET')).toEqual([]);
+  });
+
+  it.each([
+    ['info', /already gone through/i, async () => ({ ok: false, status: 409 })],
+    ['warning', /could not cancel/i, () => Promise.reject(new TypeError('Failed to fetch'))],
+  ] as const)('says so when a cancel did not happen (%s)', async (kind, text, cancel) => {
+    mockPendingSignIn(cancel);
+    await reachProviderStep();
+    fireEvent.click(connectButton());
+    await screen.findByText(/sign in with your browser/i);
+    fireEvent.click(screen.getByTestId('setup-wizard-subscription-cancel'));
+    await waitFor(() => expect(toast[kind]).toHaveBeenCalledWith(expect.stringMatching(text)));
+    if (kind === 'info') {
+      // Connected after all, so there is nothing left to set up.
+      await screen.findByRole('heading', { name: /you're all set/i });
+    } else {
+      expect(connectButton()).not.toBeDisabled();
+    }
+  });
+
+  it('shows the error when the cancel finds that storing the credentials failed', async () => {
+    mockPendingSignIn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ status: 'error', error: 'Read-only file system' }),
+    }));
+    await reachProviderStep();
+    fireEvent.click(connectButton());
+    await screen.findByText(/sign in with your browser/i);
+    fireEvent.click(screen.getByTestId('setup-wizard-subscription-cancel'));
+    await screen.findByText(/read-only file system/i);
+    expect(connectButton()).not.toBeDisabled();
+    expect(toast.warning).not.toHaveBeenCalled();
+  });
+
+  it('asks again while the server is still storing the credentials', async () => {
+    const answers = [
+      { ok: false, status: 503 },
+      { ok: false, status: 409 },
+    ];
+    mockPendingSignIn(async () => answers.shift());
+    await reachProviderStep();
+    fireEvent.click(connectButton());
+    await screen.findByText(/sign in with your browser/i);
+    fireEvent.click(screen.getByTestId('setup-wizard-subscription-cancel'));
+    await screen.findByRole('heading', { name: /you're all set/i });
+    expect(signInCalls('DELETE')).toEqual(['/task-1', '/task-1']);
+    expect(toast.warning).not.toHaveBeenCalled();
+  });
+
+  it('allows no new sign-in after a timeout until the server has ended the old one', async () => {
+    let answer = (_: unknown) => {};
+    mockPendingSignIn(() => new Promise((resolve) => (answer = resolve)));
+    await reachProviderStep();
+    const now = jest.spyOn(Date, 'now');
+    try {
+      const start = Date.now();
+      fireEvent.click(connectButton());
+      await screen.findByText(/sign in with your browser/i);
+      now.mockReturnValue(start + 6 * 60 * 1000);
+      await waitFor(() => expect(signInCalls('DELETE')).toEqual(['/task-1']), { timeout: 4000 });
+      expect(connectButton()).toBeDisabled();
+      answer({ ok: true, status: 200 });
+      await screen.findByText(/sign-in timed out/i);
+      expect(connectButton()).not.toBeDisabled();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('keeps the storing error when the timeout cancel finds one', async () => {
+    let answer = (_: unknown) => {};
+    mockPendingSignIn(() => new Promise((resolve) => (answer = resolve)));
+    await reachProviderStep();
+    const now = jest.spyOn(Date, 'now');
+    try {
+      const start = Date.now();
+      fireEvent.click(connectButton());
+      await screen.findByText(/sign in with your browser/i);
+      now.mockReturnValue(start + 6 * 60 * 1000);
+      await waitFor(() => expect(signInCalls('DELETE')).toEqual(['/task-1']), { timeout: 4000 });
+      answer({
+        ok: true,
+        status: 200,
+        json: async () => ({ status: 'error', error: 'Read-only file system' }),
+      });
+      await screen.findByText(/read-only file system/i);
+      expect(screen.queryByText(/sign-in timed out/i)).not.toBeInTheDocument();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('renders a clickable OAuth URL while subscription sign-in is pending', async () => {
     const oauthUrl = 'https://auth.openai.com/oauth/authorize?code_challenge=abc';
     mockFetch.mockImplementation(async (url: string, init?: RequestInit) => {
@@ -2524,7 +2994,11 @@ describe('SetupWizard', () => {
         jest.runAllTicks();
       });
 
-      expect(mockFetch.mock.calls.length).toBe(fetchCountAfterStart);
+      // No poll any more: the one request left is the cancel.
+      const afterUnmount = mockFetch.mock.calls.slice(fetchCountAfterStart);
+      expect(afterUnmount.map(([url, init]) => [init?.method, String(url)])).toEqual([
+        ['DELETE', expect.stringMatching(/\/subscription-connect\/pending-task$/)],
+      ]);
     } finally {
       jest.useRealTimers();
     }

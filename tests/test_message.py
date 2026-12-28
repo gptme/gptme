@@ -227,6 +227,8 @@ def test_print_msg_highlight_path_like_bracket_is_escaped(monkeypatch):
         ("stdout", r"\[0-9] \[A-Z] \\[red] \["),
         ("stdout", r"\[link=https://example.org/]visit\[/link]"),
         ("stdout", "[bold]literal[/bold]\\"),
+        (r"save C:\new\[0]", "x = 1"),
+        (r"txt \[0-9]", "plain"),
     ],
 )
 def test_print_msg_highlight_preserves_codeblocks(
@@ -251,6 +253,43 @@ def test_print_msg_highlight_preserves_codeblocks(
     rendered = Text.from_ansi(captured.getvalue())
     assert block in rendered.plain
     assert rendered.get_style_at_offset(console, rendered.plain.index(lang)).underline
+
+
+@pytest.mark.parametrize("oneline", [False, True])
+@pytest.mark.parametrize(
+    "text",
+    [
+        r"C:\new\[0]",
+        r"\[0-9] \[A-Z] \\[red] \[",
+        r"keep \[red]tags\[/red] literal",
+        "[bold]literal[/bold]",
+        "save to C:\\",
+    ],
+)
+def test_print_msg_highlight_preserves_prose(
+    monkeypatch: pytest.MonkeyPatch, text: str, oneline: bool
+) -> None:
+    """Replayed prose must equal the stored text, backslashes included."""
+    from rich.console import Console
+    from rich.text import Text
+
+    from gptme.message import print_msg
+
+    # One-line mode shortens to the terminal width, which is not the console's.
+    monkeypatch.setenv("COLUMNS", "200")
+    captured = StringIO()
+    console = Console(file=captured, force_terminal=True, no_color=False, width=200)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    monkeypatch.setattr("gptme.message.console", console)
+
+    print_msg(Message("assistant", f"see {text} here"), oneline=oneline, highlight=True)
+    assert f"see {text} here" in Text.from_ansi(captured.getvalue()).plain
+
+    # Also when the text ends the message.
+    captured.truncate(0)
+    captured.seek(0)
+    print_msg(Message("assistant", f"see {text}"), oneline=oneline, highlight=True)
+    assert Text.from_ansi(captured.getvalue()).plain.rstrip().endswith(f"see {text}")
 
 
 def test_format_msgs_strips_think_sig():
@@ -1262,6 +1301,35 @@ def test_format_max_length_all_blank_keeps_sender(monkeypatch, content: str) -> 
     assert preview.endswith("...")
 
 
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("a<!-- think-sig: S1 -->\n  b", "ab"),
+        ("<!--think-sig: x\ny-->z<!-- think-sig: w -->", "z"),
+        ("keep <!-- other --> comment", "keep <!-- other --> comment"),
+        # an opener with no closer is left untouched
+        ("a<!-- think-sig: S1 --> b <!-- think-sig: tail", "ab <!-- think-sig: tail"),
+    ],
+)
+def test_strip_think_sig_cases(content: str, expected: str) -> None:
+    from gptme.message import _strip_think_sig
+
+    assert _strip_think_sig(content) == expected
+
+
+def test_strip_think_sig_unterminated_openers_are_linear() -> None:
+    """Pasted text with many ``<!-- think-sig:`` openers and no closer
+    (240 KB took ~10 s with the lazy regex)."""
+    import time
+
+    from gptme.message import _strip_think_sig
+
+    content = "<!-- think-sig:" * 20000
+    start = time.perf_counter()
+    assert _strip_think_sig(content) == content
+    assert time.perf_counter() - start < 2.0
+
+
 @pytest.mark.parametrize("projection", [False, True])
 @pytest.mark.timeout(3)
 def test_print_msg_bounds_large_console_echo(monkeypatch, projection: bool) -> None:
@@ -1502,3 +1570,65 @@ def test_init_logging_keeps_surrogateescape_on_utf8_stdout(
     init_logging(verbose=False)
     print("\u2705 \udcff", end="")
     assert raw.getvalue() == "\u2705 ".encode() + b"\xff"
+
+
+def test_echo_clipping_preserves_highlighting_for_multiline_tool_args(
+    monkeypatch,
+) -> None:
+    """Multi-line tool arguments >4 KB but within budget keep Syntax highlighting."""
+    from gptme.message import _ECHO_MAX_LINE, format_msgs
+    from gptme.util.tool_display import ToolCodeDisplay
+
+    arguments = {f"key_{i:03d}": f"value_{i:03d}" for i in range(400)}
+    assert len(json.dumps(arguments, indent=2)) > 10_000
+    assert len(json.dumps(arguments)) > _ECHO_MAX_LINE
+
+    raw = "@mcp_tool(call_multi): " + json.dumps(arguments)
+    msg = Message("assistant", raw)
+
+    orig_render = ToolCodeDisplay.render
+    render_calls: list[bool] = []
+
+    def spy_render(self, highlight: bool = True):
+        render_calls.append(highlight)
+        return orig_render(self, highlight=highlight)
+
+    monkeypatch.setattr(ToolCodeDisplay, "render", spy_render)
+
+    highlighted_limited = format_msgs([msg], highlight=True, echo_limits=True)[0]
+    assert render_calls == [True]
+
+    highlighted_unlimited = format_msgs([msg], highlight=True, echo_limits=False)[0]
+    assert highlighted_limited == highlighted_unlimited
+    assert "more chars]" not in highlighted_limited
+    assert "output truncated for display" not in highlighted_limited
+
+
+def test_echo_clipping_falls_back_for_single_long_line_tool_args() -> None:
+    """Tool arguments with a single line > _ECHO_MAX_LINE still fall back and clip."""
+    from gptme.message import _ECHO_MAX_LINE, format_msgs
+
+    raw = "@mcp_tool(call_long_line): " + json.dumps(
+        {"value": "x" * (_ECHO_MAX_LINE + 500)}
+    )
+    msg = Message("assistant", raw)
+    output = format_msgs([msg], highlight=True, echo_limits=True)[0]
+
+    assert "more chars]" in output
+    assert "x" * (_ECHO_MAX_LINE + 100) not in output
+
+
+def test_echo_clipping_falls_back_for_multiline_tool_args_over_budget() -> None:
+    """Multi-line tool arguments exceeding total budget still fall back and truncate."""
+    from gptme.message import _ECHO_MAX_CHARS, _ECHO_TRUNCATED, format_msgs
+
+    arguments = {f"key_{i:05d}": "value_" * 5 for i in range(5_000)}
+    assert len(json.dumps(arguments, indent=2)) > _ECHO_MAX_CHARS
+
+    raw = "@mcp_tool(call_over_budget): " + json.dumps(arguments)
+    msg = Message("assistant", raw)
+    output = format_msgs([msg], echo_limits=True)[0]
+    body = output.removeprefix("Assistant: ")
+
+    assert len(body) <= _ECHO_MAX_CHARS
+    assert _ECHO_TRUNCATED.strip() in body

@@ -11,42 +11,39 @@ from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 import tomllib
 
+# On a line of its own: zsh hands a comment after a command to that command, and gptme
+# would take it as the first message.
+_START_NOTE = "# From now on, start gptme like this:"
+
 
 def detect_install_environment() -> str:
     """
     Detect how gptme is installed.
 
+    pipx and uv each leave a file in the environments they make. Variables such as
+    PIPX_HOME or a "uv" in the path only say that the tool is used on this computer.
+
     Returns:
-        Environment type: 'pipx', 'uvx', 'venv', or 'system'
+        Environment type: 'pipx', 'uvx' (also for `uv tool install`), 'venv', or 'system'
     """
-    # Check for pipx
-    if os.environ.get("PIPX_HOME") or "pipx/venvs" in sys.prefix:
+    prefix = Path(sys.prefix)
+    if (prefix / "pipx_metadata.json").exists():
         return "pipx"
-
-    # Check for uvx (comprehensive cross-platform detection to avoid false positives)
-    if (
-        "/.uv/" in sys.prefix
-        or "\\.uv\\" in sys.prefix
-        or "/uv/" in sys.prefix
-        or "\\uv\\" in sys.prefix
-        or sys.prefix.endswith("/.uv")
-        or sys.prefix.endswith("\\.uv")
-        or sys.prefix.endswith("/uv")
-        or sys.prefix.endswith("\\uv")
-        or os.environ.get("UV_HOME")
-    ):
+    if (prefix / "uv-receipt.toml").exists() or _runs_from_uv_cache():
         return "uvx"
-
-    # Check for virtualenv
     if sys.prefix != sys.base_prefix:
         return "venv"
-
     return "system"
 
 
 def _runs_from_uv_cache() -> bool:
     """Whether gptme was started with `uvx`, so there is no installed tool to change."""
-    return "archive-v" in sys.prefix
+    # uv marks its cache with CACHEDIR.TAG and keeps each environment in archive-v0/<id>.
+    archive = Path(sys.prefix).parent
+    return (
+        archive.name.startswith("archive-v")
+        and (archive.parent / "CACHEDIR.TAG").exists()
+    )
 
 
 def _uvx_package(*extras: str) -> str:
@@ -60,7 +57,9 @@ def _uvx_package(*extras: str) -> str:
 def _uv_tool_requirements() -> list[dict[str, Any]]:
     """What gptme was installed with, from the receipt that `uv tool` keeps."""
     try:
-        receipt = tomllib.loads((Path(sys.prefix) / "uv-receipt.toml").read_text())
+        receipt = tomllib.loads(
+            (Path(sys.prefix) / "uv-receipt.toml").read_text(encoding="utf-8")
+        )
         requirements = receipt["tool"]["requirements"]
         return [r for r in requirements if isinstance(r["name"], str)]
     except (OSError, ValueError, KeyError, TypeError):
@@ -98,19 +97,35 @@ def _uv_requirement(requirement: dict[str, Any]) -> str:
     return f"{name}{requirement.get('specifier', '')}"
 
 
-def _uv_install_command(extras: tuple[str, ...], upgrade: bool = False) -> str:
+def _is_folder(requirement: dict[str, Any], folder: Path) -> bool:
+    """Whether a requirement from the receipt was installed from this folder."""
+    source = requirement.get("editable") or requirement.get("directory")
+    # Unlike Path.resolve(), realpath doesn't raise on a loop of links.
+    return source is not None and os.path.realpath(source) == os.path.realpath(folder)
+
+
+def _uv_install_command(
+    extras: tuple[str, ...] = (), upgrade: bool = False, plugin: Path | None = None
+) -> str:
     """`uv tool install` replaces everything, so repeat what is there already.
 
     With ``upgrade``, a pinned version of gptme is the one thing left out.
+    ``plugin`` is a folder to install next to gptme.
     """
     gptme: dict[str, Any] = {"name": "gptme"}
+    plugin_extras: set[str] = set()
     command = "uv tool install" + (" --upgrade" if upgrade else "")
     for requirement in _uv_tool_requirements():
         if requirement["name"] == "gptme":
             gptme = requirement
+        elif plugin and _is_folder(requirement, plugin):
+            plugin_extras.update(requirement.get("extras", []))  # added below
         else:
             option = "--with-editable" if "editable" in requirement else "--with"
             command += f" {option} {_quote(_uv_requirement(requirement))}"
+    if plugin:
+        folder = {"editable": plugin, "extras": plugin_extras}
+        command += f" --with-editable {_quote(_uv_requirement(folder))}"
     if "editable" in gptme:
         command += " --editable"
     gptme = {**gptme, "extras": {*extras, *gptme.get("extras", [])}}
@@ -143,6 +158,27 @@ def get_extras_install_command(*extras: str) -> str:
         # Without --force, some versions of pipx (1.7) skip a package that is there.
         return f"pipx inject --force gptme {package}"
     return f"{_pip_install_command(env)} {package}"
+
+
+def get_plugin_install_command(plugin: Path) -> str:
+    """The command that installs a plugin's folder next to this installation of gptme.
+
+    With `uvx` there is a line before it that says to start gptme like this.
+    """
+    folder = _quote(str(plugin))
+    env = detect_install_environment()
+    if env == "uvx":
+        if _runs_from_uv_cache():
+            # Nothing to install into: the plugin comes with the command that starts gptme.
+            command = f'uvx --with-editable {folder} --from "{_uvx_package()}" gptme'
+            return f"{_START_NOTE}\n{command}"
+        try:
+            return _uv_install_command(plugin=plugin)
+        except (TypeError, ValueError, AttributeError):  # a receipt we can't read
+            return f'uv tool install --with-editable {folder} "gptme"'
+    if env == "pipx":
+        return f"pipx inject --force --editable gptme {folder}"
+    return f"{_pip_install_command(env)} -e {folder}"
 
 
 def _is_pinned(requirement: dict[str, Any]) -> bool:
@@ -186,6 +222,11 @@ def get_browser_install_command(browser: str = "chromium-headless-shell") -> str
     return _shell_join([sys.executable, "-m", "playwright", "install", browser])
 
 
+def get_browser_deps_command(browser: str = "chromium-headless-shell") -> str:
+    """The command that installs a browser's system libraries (Debian and Ubuntu)."""
+    return _shell_join([sys.executable, "-m", "playwright", "install-deps", browser])
+
+
 def get_browser_setup_commands(browser: str = "chromium-headless-shell") -> str:
     """The commands, one a line, that add the browser extra and download a browser."""
     extra = get_extras_install_command("browser")
@@ -194,6 +235,6 @@ def get_browser_setup_commands(browser: str = "chromium-headless-shell") -> str:
         # and this Python never gets Playwright, so the download needs its own uvx.
         return (
             'uvx --from "gptme[browser]" python -m playwright install '
-            f"{browser}\n{extra}  # start gptme like this from now on"
+            f"{browser}\n{_START_NOTE}\n{extra}"
         )
     return f"{extra}\n{get_browser_install_command(browser)}"

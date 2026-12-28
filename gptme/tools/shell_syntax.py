@@ -9,7 +9,6 @@ example ``_bash_syntax_error`` under ``split_commands``) must patch this module.
 
 import os
 import re
-import shutil
 import subprocess
 from typing import TYPE_CHECKING
 
@@ -18,6 +17,7 @@ if TYPE_CHECKING:
 
 
 from ..guards._bash_parse import _parse_bash
+from ..util.bash_cmd import find_bash
 
 _HEREDOC_EOF_WARNING_RE = re.compile(
     r"here-document at line \d+ delimited by end-of-file"
@@ -40,6 +40,9 @@ def _heredoc_swallows_trailer(bash: str, script: str, env: dict[str, str]) -> bo
             input=script + "\n}\n",
             capture_output=True,
             text=True,
+            # not the locale default: cp1252 on Windows rejects most of Unicode
+            encoding="utf-8",
+            errors="replace",
             timeout=10,
             check=False,
             env=env,
@@ -62,7 +65,7 @@ def _bash_syntax_error(
 
     Returns None when bash accepts the script, bash's own error message when it
     rejects it, and ``fallback`` when bash is unavailable. Bash is resolved
-    the same way :class:`ShellSession` launches it (via PATH), so the split
+    the same way :class:`ShellSession` launches it (``util.bash_cmd``), so the split
     boundary validation also applies on Windows/Msys2-Git-Bash — otherwise the
     new splitter would be silently disabled on that supported path and lose
     stop-on-failure for extended-syntax scripts.
@@ -72,7 +75,7 @@ def _bash_syntax_error(
     (OSError/timeout; with ``strict=True`` this raises instead of silently
     treating the script as validated).
     """
-    bash = shutil.which("bash")
+    bash = find_bash()
     if bash is None:
         return fallback
     try:
@@ -87,6 +90,9 @@ def _bash_syntax_error(
             input=script,
             capture_output=True,
             text=True,
+            # not the locale default: cp1252 on Windows rejects most of Unicode
+            encoding="utf-8",
+            errors="replace",
             timeout=10,
             check=False,
             env=check_env,

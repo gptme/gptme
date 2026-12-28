@@ -60,6 +60,23 @@ class TestIsSecretPath:
         monkeypatch.chdir(home)
         return home
 
+    @pytest.mark.parametrize(
+        ("path", "secret"),
+        [
+            ("~/.pgpass", True),
+            ("~/.my.cnf", True),
+            ("~/.vault-token", True),
+            ("~/.claude/.credentials.json", True),
+            ("~/.codex/auth.json", True),
+            ("~/.grok/auth.json", True),
+            # Only the token files, not the directories they live in
+            ("~/.claude/CLAUDE.md", False),
+            ("~/.codex/config.toml", False),
+        ],
+    )
+    def test_token_files_in_home(self, fake_home, path, secret):
+        assert _is_secret_path(path) is secret
+
     def test_dotdot_into_secret_dir(self, fake_home):
         assert _is_secret_path("~/work/../.ssh/config")
         assert _is_secret_path(f"{fake_home}/work/../.ssh/config")
@@ -321,11 +338,24 @@ class TestGuardrailHookShadowMode:
         result = guardrail_hook(tool_use, preview="cat ~/.ssh/id_rsa")
         assert result is None
 
-    def test_secret_read_tool_returns_none(self, monkeypatch):
+    def test_secret_read_tool_is_blocked(self, monkeypatch):
+        """``read`` has no confirmation step, so shadow mode still blocks it."""
         monkeypatch.setenv("GPTME_GUARDRAILS", "shadow")
         tool_use = _make_tool_use("read", "~/.ssh/id_rsa")
         result = guardrail_hook(tool_use)
-        assert result is None
+        assert result is not None
+        assert result.action == ConfirmAction.SKIP
+        assert "Secret path access blocked" in (result.message or "")
+
+    @pytest.mark.parametrize("bad_path", [["a.py", "b.py"], 3])
+    def test_read_with_non_string_path_is_not_a_guardrail_block(
+        self, monkeypatch, bad_path
+    ):
+        """``read`` rejects a non-string ``path`` itself; the guardrail must not
+        turn that into a "guardrail check failed internally" denial."""
+        monkeypatch.setenv("GPTME_GUARDRAILS", "shadow")
+        tool_use = _make_tool_use("read", "", kwargs={"path": bad_path})
+        assert guardrail_hook(tool_use) is None
 
     def test_safe_command_returns_none(self, monkeypatch):
         monkeypatch.setenv("GPTME_GUARDRAILS", "shadow")
@@ -1079,11 +1109,9 @@ class TestReadSecretPathSeam:
 
         assert not data.denied
 
-    def test_shadow_logs_but_does_not_deny(self, monkeypatch, caplog):
-        """Shadow mode must not change behavior for reads either."""
+    def test_shadow_denies_secret_read(self, monkeypatch):
+        """``read`` never prompts, so shadow mode denies it like enforce does."""
         monkeypatch.setenv("GPTME_GUARDRAILS", "shadow")
-        import logging
-
         from ...tools.base import ToolUse
         from .. import clear_hooks
 
@@ -1092,11 +1120,10 @@ class TestReadSecretPathSeam:
         data = self._pre_data(
             ToolUse(tool="read", args=["~/.ssh/id_rsa"], content=None)
         )
-        with caplog.at_level(logging.WARNING):
-            self._fire(data)
+        self._fire(data)
 
-        assert not data.denied
-        assert "would block" in caplog.text
+        assert data.denied
+        assert "Secret path access blocked" in data.denials[0]
 
     def test_off_does_not_deny(self, monkeypatch):
         monkeypatch.setenv("GPTME_GUARDRAILS", "off")

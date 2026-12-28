@@ -16,7 +16,11 @@ from ..llm import _chat_complete, list_available_providers
 from ..message import Message
 from ..util.ask_execute import execute_with_confirmation
 from ..util.file_write import write_text_preserving_original
-from ..util.workspace import current_workspace, resolve_in_workspace
+from ..util.workspace import (
+    check_not_conversation_config,
+    current_workspace,
+    resolve_in_workspace,
+)
 from .base import (
     Parameter,
     ToolSpec,
@@ -122,6 +126,7 @@ def execute_morph(
     # (matches the same pattern used by save/patch/append tools)
     path_display = file_path
     file_path = resolve_in_workspace(file_path)
+    check_not_conversation_config(file_path)
     if not path_display.is_absolute():
         cwd = current_workspace()
         try:
@@ -308,6 +313,7 @@ tool = ToolSpec(
     execute=execute_morph,
     block_types=["morph"],
     available=is_openrouter_available,
+    available_hint="morph needs an OpenRouter API key (OPENROUTER_API_KEY)",
     parameters=[
         Parameter(
             name="path",

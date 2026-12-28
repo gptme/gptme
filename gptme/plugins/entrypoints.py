@@ -125,6 +125,7 @@ def _discover_entrypoint_plugins_cached(
 
         plugin = _coerce_to_plugin(ep.name, obj, errors=failures)
         if plugin is not None:
+            plugin._entrypoint_names = frozenset(ep_names)
             plugins.append(plugin)
             logger.debug("Loaded entry-point plugin: %s", plugin.name)
 

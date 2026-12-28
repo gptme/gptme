@@ -132,6 +132,8 @@ def _get_pr_diff(owner: str, repo: str, pr_number: int) -> str | None:
             ["gh", "pr", "diff", str(pr_number), "--repo", f"{owner}/{repo}"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
             check=False,
         )
@@ -151,7 +153,8 @@ def _get_pr_diff(owner: str, repo: str, pr_number: int) -> str | None:
 # ---------------------------------------------------------------------------
 
 #: Maximum diff characters to include in the review prompt.  Diffs larger than
-#: this are truncated with a notice.  Kept generous (≈200k chars) so most PRs
+#: this are truncated and the artifact is marked INCOMPLETE (see
+#: :func:`_describe_unreviewed_diff`).  Kept generous (≈200k chars) so most PRs
 #: fit without truncation, while preventing context-window exhaustion on very
 #: large diffs.
 _MAX_DIFF_CHARS = 200_000
@@ -174,6 +177,40 @@ _FINDINGS_JSON_SCHEMA = """\
 }"""
 _REVIEW_OUTPUT_MARKER = "GPTME_REVIEW_FINDINGS_V1"
 _REVIEW_OUTPUT_NONCE_PLACEHOLDER = "__GPTME_REVIEW_OUTPUT_NONCE__"
+
+
+#: Maximum file names listed when a truncated diff is reported.
+_MAX_UNREVIEWED_FILES_LISTED = 20
+
+_DIFF_FILE_HEADER_RE = re.compile(r"^diff --git (.+)$", re.MULTILINE)
+
+
+def _describe_unreviewed_diff(diff: str) -> str | None:
+    """Describe what :func:`_build_review_prompt` cuts from *diff*, or ``None``.
+
+    A review of a truncated diff must not look complete.  Names every file whose
+    section ends beyond the cut, including the one the cut falls in.
+    """
+    if len(diff) <= _MAX_DIFF_CHARS:
+        return None
+    headers = list(_DIFF_FILE_HEADER_RE.finditer(diff))
+    ends = [h.start() for h in headers[1:]] + [len(diff)]
+    files = [
+        header.group(1).rpartition(" b/")[2]
+        for header, end in zip(headers, ends)
+        if end > _MAX_DIFF_CHARS
+    ]
+    message = (
+        f"diff truncated: only the first {_MAX_DIFF_CHARS:,} of {len(diff):,} "
+        "characters were reviewed"
+    )
+    if files:
+        message += "; not fully reviewed: " + ", ".join(
+            files[:_MAX_UNREVIEWED_FILES_LISTED]
+        )
+        if len(files) > _MAX_UNREVIEWED_FILES_LISTED:
+            message += f" and {len(files) - _MAX_UNREVIEWED_FILES_LISTED} more"
+    return message
 
 
 def _build_review_prompt(
@@ -1292,6 +1329,10 @@ def review_pr(
         _emit_artifact(artifact, save_path)
         return
 
+    unreviewed = _describe_unreviewed_diff(diff)
+    if unreviewed:
+        click.echo(f"  ⚠️  {unreviewed}", err=True)
+
     # ------------------------------------------------------------------
     # Build prompt and run review session
     # ------------------------------------------------------------------
@@ -1384,12 +1425,16 @@ def review_pr(
     # ------------------------------------------------------------------
     # Build and emit artifact
     # ------------------------------------------------------------------
-    # Determine review_status: COMPLETE only if session succeeded AND no validation errors
+    # COMPLETE only if the session saw the whole diff, succeeded, and produced no
+    # validation errors
     review_status = (
         ReviewStatus.COMPLETE
-        if (not session_failed and validation_errors == 0)
+        if (not session_failed and validation_errors == 0 and not unreviewed)
         else ReviewStatus.INCOMPLETE
     )
+
+    if unreviewed:
+        session_error = "; ".join(filter(None, [session_error, unreviewed]))
 
     artifact = ReviewArtifact(
         pr_owner=owner,

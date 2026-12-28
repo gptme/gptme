@@ -95,8 +95,13 @@ test('reconnect retains running A after sibling B starts and finishes (#5764)', 
   await expect(preview).not.toContainText('sibling-tool-B');
   await page.screenshot({ path: 'test-results/reconnect-retains-tool-a.png', fullPage: true });
   complete();
-  // The idle snapshot must not mask a dropped completion event.
-  await expect(preview).toHaveCount(0);
+  // The idle snapshot must not mask a dropped completion event. The turn is
+  // still open, so the card stays and must say A completed: a missed
+  // completion would read "ended" instead.
+  const card = page.getByTestId('tool-execution-card');
+  await expect(card).toContainText('shell completed');
+  await expect(card).not.toContainText('Running');
+  await expect(preview).toContainText('retained-tool-A');
   const idleResponse = page.waitForResponse((response) =>
     new URL(response.url()).pathname.endsWith('/events')
   );

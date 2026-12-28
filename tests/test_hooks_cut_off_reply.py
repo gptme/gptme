@@ -170,7 +170,10 @@ def test_registered_by_default(monkeypatch):
     monkeypatch.delenv("GPTME_HOOK_ALLOWLIST", raising=False)
     monkeypatch.setattr(
         "gptme.config.get_config",
-        lambda: SimpleNamespace(get_env=lambda key, default=None: default),
+        lambda: SimpleNamespace(
+            get_env=lambda key, default=None: default,
+            get_plugin_config=lambda: ([], None),
+        ),
     )
 
     clear_hooks()

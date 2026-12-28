@@ -42,6 +42,8 @@ def run_gh_json(
             args,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
             timeout=timeout,
         )
@@ -184,6 +186,8 @@ def _get_commit_check_runs(owner: str, repo: str, sha: str) -> list[dict]:
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
             timeout=30,
         )
@@ -524,6 +528,8 @@ def get_github_pr_diff(
             ["gh", "pr", "diff", number, "--repo", repo_ref, "--stat"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
             timeout=30,
         )
@@ -533,6 +539,8 @@ def get_github_pr_diff(
             ["gh", "pr", "diff", number, "--repo", repo_ref],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
             timeout=60,
         )
@@ -614,7 +622,13 @@ def get_github_issue_list(
 
     try:
         result = subprocess.run(
-            cmd, capture_output=True, text=True, check=True, timeout=30
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=True,
+            timeout=30,
         )
         issues = json.loads(result.stdout)
 
@@ -696,7 +710,13 @@ def get_github_pr_list(
 
     try:
         result = subprocess.run(
-            cmd, capture_output=True, text=True, check=True, timeout=30
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=True,
+            timeout=30,
         )
         prs = json.loads(result.stdout)
 
@@ -765,6 +785,8 @@ def get_github_issue_content(owner: str, repo: str, number: str) -> str | None:
             ["gh", "issue", "view", number, "--repo", f"{owner}/{repo}"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
             timeout=30,
         )
@@ -774,6 +796,8 @@ def get_github_issue_content(owner: str, repo: str, number: str) -> str | None:
             ["gh", "issue", "view", number, "--repo", f"{owner}/{repo}", "--comments"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
             timeout=60,
         )
@@ -818,6 +842,8 @@ def _get_linked_prs(owner: str, repo: str, issue_number: str) -> str | None:
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=15,
             check=False,
         )
@@ -874,6 +900,8 @@ def get_github_pr_content(url: str) -> str | None:
             ["gh", "pr", "view", number, "--repo", f"{owner}/{repo}"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
             timeout=30,
         )
@@ -883,6 +911,8 @@ def get_github_pr_content(url: str) -> str | None:
             ["gh", "pr", "view", number, "--repo", f"{owner}/{repo}", "--comments"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
             timeout=60,
         )
@@ -892,6 +922,8 @@ def get_github_pr_content(url: str) -> str | None:
             ["gh", "api", f"/repos/{owner}/{repo}/pulls/{number}"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
             timeout=30,
         )
@@ -901,6 +933,8 @@ def get_github_pr_content(url: str) -> str | None:
             ["gh", "api", f"/repos/{owner}/{repo}/pulls/{number}/comments"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,  # Don't fail if this doesn't work
             timeout=60,
         )
@@ -941,6 +975,8 @@ def get_github_pr_content(url: str) -> str | None:
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
             timeout=30,
         )
@@ -958,6 +994,8 @@ def get_github_pr_content(url: str) -> str | None:
         ):
             try:
                 review_comments = json.loads(review_comments_result.stdout)
+                if not isinstance(review_comments, list):
+                    review_comments = []
 
                 # Get resolved thread IDs if available
                 resolved_thread_ids = set()
@@ -967,48 +1005,56 @@ def get_github_pr_content(url: str) -> str | None:
                 ):
                     try:
                         graphql_response = json.loads(review_threads_result.stdout)
+                        if not isinstance(graphql_response, dict):
+                            graphql_response = {}
                         review_threads_data = (
-                            graphql_response.get("data", {})
-                            .get("repository", {})
-                            .get("pullRequest", {})
-                            .get("reviewThreads", {})
-                        )
-                        review_threads = review_threads_data.get("nodes", [])
+                            (
+                                (graphql_response.get("data") or {}).get("repository")
+                                or {}
+                            ).get("pullRequest")
+                            or {}
+                        ).get("reviewThreads") or {}
+                        review_threads = review_threads_data.get("nodes") or []
 
                         for thread in review_threads:
+                            if not isinstance(thread, dict):
+                                continue
                             if thread.get("isResolved", False):
                                 # Add all comment IDs from this resolved thread
-                                thread_comments = thread.get("comments", {}).get(
-                                    "nodes", []
-                                )
+                                thread_comments = (thread.get("comments") or {}).get(
+                                    "nodes"
+                                ) or []
                                 for comment in thread_comments:
+                                    if not isinstance(comment, dict):
+                                        continue
                                     comment_id = comment.get("databaseId")
                                     if comment_id:
                                         resolved_thread_ids.add(comment_id)
-                    except (json.JSONDecodeError, KeyError):
+                    except (json.JSONDecodeError, KeyError, AttributeError, TypeError):
                         logger.debug("Failed to parse review threads GraphQL response")
 
                 # Filter out resolved comments
                 unresolved_comments = [
                     comment
                     for comment in review_comments
-                    if comment.get("id") not in resolved_thread_ids
+                    if isinstance(comment, dict)
+                    and comment.get("id") not in resolved_thread_ids
                 ]
 
                 if unresolved_comments:
                     content += "\n\n## Review Comments (Unresolved)\n"
                     for comment in unresolved_comments:
                         user = (comment.get("user") or {}).get("login") or "unknown"
-                        original_body = comment.get("body", "")
+                        original_body = comment.get("body") or ""
                         body = _truncate_body(original_body)
-                        path = comment.get("path", "")
+                        path = comment.get("path") or ""
                         comment_id = comment.get("id")
                         # Get line numbers (prefer current, fallback to original)
                         line = comment.get("line") or comment.get("original_line")
                         start_line = comment.get("start_line") or comment.get(
                             "original_start_line"
                         )
-                        diff_hunk = comment.get("diff_hunk", "")
+                        diff_hunk = comment.get("diff_hunk") or ""
 
                         # Format line reference (handle multi-line comments)
                         if line and start_line and start_line != line:
@@ -1067,19 +1113,23 @@ def get_github_pr_content(url: str) -> str | None:
                                     in_suggestion = False
                                 elif in_suggestion:
                                     suggestion_lines.append(line)
-            except (json.JSONDecodeError, KeyError):
+            except (json.JSONDecodeError, KeyError, AttributeError, TypeError):
                 logger.debug("Failed to parse review comments JSON")
 
         # Add GitHub Actions status last (chronologically latest)
         if pr_details_result.returncode == 0 and pr_details_result.stdout.strip():
             try:
                 pr_details = json.loads(pr_details_result.stdout)
-                head_sha = pr_details.get("head", {}).get("sha")
+                head_sha = (
+                    (pr_details.get("head") or {}).get("sha")
+                    if isinstance(pr_details, dict)
+                    else None
+                )
                 if head_sha:
                     status_content = _get_github_actions_status(owner, repo, head_sha)
                     if status_content:
                         content += f"\n\n## GitHub Actions Status\n{status_content}"
-            except (json.JSONDecodeError, KeyError):
+            except (json.JSONDecodeError, KeyError, AttributeError, TypeError):
                 logger.debug("Failed to parse PR details JSON")
 
         return content
@@ -1283,6 +1333,8 @@ def get_github_run_logs(
             cwd=cwd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
             timeout=30,
         )
@@ -1344,6 +1396,8 @@ def get_github_run_logs(
             cwd=cwd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
             timeout=60,
         )
@@ -1419,6 +1473,8 @@ def get_github_run_logs(
                     cwd=cwd,
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     check=False,
                     timeout=60,
                 )
@@ -1494,7 +1550,13 @@ def search_github_issues(
 
     try:
         result = subprocess.run(
-            cmd, capture_output=True, text=True, check=True, timeout=30
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=True,
+            timeout=30,
         )
         issues = json.loads(result.stdout)
 
@@ -1596,7 +1658,13 @@ def search_github_prs(
 
     try:
         result = subprocess.run(
-            cmd, capture_output=True, text=True, check=True, timeout=30
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=True,
+            timeout=30,
         )
         prs = json.loads(result.stdout)
 
@@ -1704,6 +1772,8 @@ def merge_github_pr(
             cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
             timeout=30,
         )
@@ -1733,6 +1803,8 @@ def merge_github_pr(
                     ],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     check=True,
                     timeout=30,
                 )
@@ -1816,6 +1888,8 @@ def create_github_issue(
             cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
             timeout=30,
         )
@@ -1883,6 +1957,8 @@ def comment_on_github(
             cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
             timeout=30,
         )

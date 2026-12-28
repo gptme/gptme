@@ -1,5 +1,8 @@
 """Malformed config files must name the offending file and tolerate a UTF-8 BOM."""
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -179,3 +182,32 @@ def test_local_models_table_does_not_steal_context_budget_blame(tmp_path: Path):
     (tmp_path / "config.local.toml").write_text('[models]\ndefault = "openai/gpt-4o"\n')
     with pytest.raises(InvalidConfigError, match=r"Invalid config .*config\.toml: "):
         load_user_config(str(p))
+
+
+@pytest.mark.parametrize("module", ["gptme.cli.main", "gptme.tui.main"])
+def test_starting_with_a_broken_config_is_one_line(tmp_path: Path, module: str):
+    if module == "gptme.tui.main":
+        pytest.importorskip("textual")
+    # A real process: here the test session has already loaded a config, which
+    # hides whatever the command does after it failed to load one.
+    config = tmp_path / "config" / "gptme" / "config.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text("[env\n")
+    env = os.environ | {
+        "HOME": str(tmp_path),
+        "XDG_CONFIG_HOME": str(tmp_path / "config"),
+        "GPTME_LOGS_HOME": str(tmp_path / "logs"),
+    }
+    result = subprocess.run(
+        [sys.executable, "-c", f"from {module} import main; main()", "hi"],
+        cwd=tmp_path,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert f"Invalid config {config}: " in result.stderr
+    assert "Traceback" not in result.stderr

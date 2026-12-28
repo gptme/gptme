@@ -44,6 +44,7 @@ from .._providers import PROVIDERS
 from ..context.config import parse_context_budget as _parse_context_budget
 from ..util import path_with_tilde, resolve_path
 from ._plugins_migration import note_generated_empty_enabled
+from .mcp_flags import InvalidConfigError, _validate_mcp_server_flags
 from .models import (
     ContextConfig,
     HooksConfig,
@@ -206,14 +207,6 @@ def _back_up_before_reencoding(path: str | Path) -> None:
         f"confirmed. The original bytes are saved at {backup} in case any "
         "non-ASCII values were misread."
     )
-
-
-class InvalidConfigError(ValueError, tomlkit.exceptions.TOMLKitError):
-    """A config file failed to parse or validate; the message names the file.
-
-    Subclasses both ValueError and TOMLKitError so existing handlers for either
-    (onboard recovery, ChatConfig.from_logdir, ...) keep working.
-    """
 
 
 def _read_config_text(path: str | Path) -> str:
@@ -676,20 +669,6 @@ def _drop_malformed_config_env(config: dict, source: str | Path) -> None:
     env = config.get("env")
     if isinstance(env, dict):
         _drop_malformed_env_entries(env, source)
-
-
-def _validate_mcp_server_flags(config: dict, source: str | Path) -> None:
-    """Reject invalid activation flags before merge can discard an override."""
-    mcp = config.get("mcp")
-    servers = mcp.get("servers") if isinstance(mcp, dict) else None
-    if not isinstance(servers, list):
-        return
-    for server in servers:
-        if isinstance(server, dict) and "enabled" in server:
-            try:
-                _require_bool("mcp.servers.enabled", server["enabled"])
-            except ValueError as exc:
-                raise InvalidConfigError(f"Invalid config {source}: {exc}") from exc
 
 
 def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> UserConfig:
@@ -1585,7 +1564,7 @@ def _load_config_doc(path: str | None = None) -> tomlkit.TOMLDocument:
         # explicit user overrides (notably empty lists).
         toml = tomlkit.dumps(_initial_config_data(path))
         try:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
             created = _write_config_text(path, toml, exclusive=True)
         except OSError as e:
             # Read-only HOME / XDG_CONFIG_HOME that is a file: run with the
@@ -1909,10 +1888,8 @@ def _merge_config_data(
                     continue
                 server_name = local_server.get("name")
                 if server_name and server_name in main_servers_by_name:
-                    # Merge env vars from local into main server. A malformed
-                    # same-name override must not poison (and then drop) an
-                    # otherwise valid existing server — e.g. an unexpected
-                    # key in local config deleting a main entry.
+                    # Merge local env into the main server. A malformed override
+                    # must not drop a valid entry, or undo `enabled = false`.
                     main_server = main_servers_by_name[server_name]
                     candidate = dict(main_server)
                     local_env = local_server.get("env")
@@ -1936,6 +1913,8 @@ def _merge_config_data(
                             f"Skipping malformed override for MCP server "
                             f"{server_name!r}; keeping the existing entry"
                         )
+                        if local_server.get("enabled") is False:
+                            main_server["enabled"] = False
                         continue
                     main_server.clear()
                     main_server.update(candidate)

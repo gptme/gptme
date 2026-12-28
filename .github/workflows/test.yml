@@ -40,6 +40,8 @@ jobs:
     # required check for the merge queue (a failed changes job would otherwise
     # skip the test jobs, and skipped satisfies a required check).
     name: Test / detect changes
+    # On a draft every job below skips anyway.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -60,9 +62,17 @@ jobs:
       server-shell: ${{ steps.filter.outputs.server-shell }}
       # JSON list of test files the PR adds or modifies (their slow tests run on the PR)
       changed-tests: ${{ steps.filter.outputs.changed-tests_files }}
+      # PR test selection (gptme/gptme#7033): whether the no-API tests run, on
+      # which shards, and which files ("ALL", or a JSON list).
+      no-api-run: ${{ steps.affected.outputs.run }}
+      no-api-shards: ${{ steps.affected.outputs.shards }}
+      no-api-files: ${{ steps.affected.outputs.files }}
     steps:
     - uses: actions/checkout@v7
       if: github.event_name == 'pull_request'
+      with:
+        # The PR merge commit and its first parent (the base), for the test selection.
+        fetch-depth: 2
     - uses: dorny/paths-filter@v4
       id: filter
       # Only PRs are path-filtered; merge_group/schedule/dispatch run unconditionally.
@@ -117,6 +127,7 @@ jobs:
             - 'gptme/**'
             # conftest and the shared helpers it loads
             - 'tests/!(test_)*.py'
+            - 'tests/test_bash_cmd.py'
             - 'tests/test_dirs.py'
             - 'tests/test_cmd_init_junctions.py'
             - 'tests/test_logmanager_locking.py'
@@ -142,6 +153,8 @@ jobs:
             - 'pyproject.toml'
             - 'Makefile'
             - '.github/workflows/test.yml'
+            # Splits the tests of the no-extras job (gptme/gptme#7030).
+            - 'scripts/ci_shard_tests.py'
           # Slow server/shell tests otherwise first run in the merge queue
           # (gptme/gptme#5837: #5785 broke three there).
           server-shell:
@@ -165,6 +178,36 @@ jobs:
           if [ -n "$f" ] && [ -f "$f" ] && grep -q 'requires_api' "$f"; then hit=true; fi
         done < <(jq -r '.[]?' <<<"${CHANGED_TESTS:-[]}")
         echo "hit=$hit" >> "$GITHUB_OUTPUT"
+    # PRs run only the tests their change can affect; the merge queue, nightly and
+    # manual runs still run all of them. ALL (any doubt, a change that reaches every
+    # test, or the full-tests label) keeps the four shards. The label counts from the
+    # next push: a `labeled` trigger would cancel the PR's running tests on every label.
+    - name: Select affected tests
+      id: affected
+      if: github.event_name == 'pull_request' && (steps.filter.outputs.code == 'true' || contains(github.event.pull_request.labels.*.name, 'full-tests'))
+      env:
+        FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'full-tests') }}
+      run: |
+        if [ "$FULL_LABEL" = "true" ]; then
+          echo "full-tests label: running all tests"
+          sel=ALL
+        else
+          sel=$(python3 scripts/ci_affected_tests.py --base HEAD^1) || sel=ALL
+        fi
+        if [ "$sel" = "ALL" ]; then
+          { echo "run=true"; echo "shards=[1, 2, 3, 4]"; echo "files=ALL"; } >> "$GITHUB_OUTPUT"
+        elif [ -z "$sel" ]; then
+          echo "No test can be affected by this change; the merge queue runs them all."
+          { echo "run=false"; echo "shards=[1]"; echo "files=[]"; } >> "$GITHUB_OUTPUT"
+        else
+          printf '%s\n' "$sel" > selected-tests.txt
+          frac=$(python3 -c 'import sys; sys.path.insert(0, "scripts"); from ci_affected_tests import selected_fraction; print(selected_fraction(open("selected-tests.txt").read().split()))') || frac=1.0
+          # One job unless the selection is over half the suite (about 10 minutes).
+          shards="[1]"
+          if awk -v f="$frac" 'BEGIN { exit !(f > 0.5) }'; then shards="[1, 2]"; fi
+          echo "Selected share of suite weight: $frac -> shards $shards"
+          { echo "run=true"; echo "shards=$shards"; echo "files=$(jq -R -s -c 'split("\n") | map(select(length > 0))' selected-tests.txt)"; } >> "$GITHUB_OUTPUT"
+        fi
 
   # Core tests: no API keys needed, sharded across 4 runners to cut PR and
   # merge_group wall time ~3x. A lightweight aggregator job below preserves the
@@ -172,10 +215,11 @@ jobs:
   # combined coverage.xml so Codecov gates never flicker on partial shards.
   test-no-api-shard:
     needs: changes
-    # Always run in the merge queue and nightly; on PRs, only when code changed.
+    # Always run everything in the merge queue and nightly; on PRs, only the tests
+    # the change can affect (changes job, "Select affected tests").
     # Skip draft PRs so review-round pushes do not occupy the 20-job org pool.
-    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || needs.changes.outputs.code == 'true')
-    name: Test without API keys (${{ matrix.shard }}/4)
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || needs.changes.outputs.no-api-run == 'true')
+    name: Test without API keys (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
     # About 3x p95 per shard (~4-5 min PR, ~8-9 min with SLOW=true); catches
     # hung xdist workers faster than the old 75m unsharded cap while leaving
@@ -184,7 +228,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        # PRs: one or two shards over the selected tests; everything else: all four.
+        shard: ${{ fromJSON(github.event_name == 'pull_request' && needs.changes.outputs.no-api-shards || '[1, 2, 3, 4]') }}
     env:
       RELEASE: false
       # Use Python 3.12's PEP 669 sys.monitoring core instead of CTracer (~2.4x
@@ -214,8 +259,10 @@ jobs:
         Xvfb :99 -screen 0 1024x768x24 > /dev/null 2>&1 &
         echo "DISPLAY=:99" >> $GITHUB_ENV
 
-    - uses: astral-sh/setup-uv@v7
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
+        version: latest-known
+        prune-cache: true
         python-version: '3.12'
 
     - name: Install dependencies
@@ -241,31 +288,46 @@ jobs:
         SHARD: ${{ matrix.shard }}
         TOTAL_SHARDS: ${{ strategy.job-total }}
         IS_SLOW: ${{ github.event_name != 'pull_request' }}
+        SELECTED: ${{ github.event_name == 'pull_request' && needs.changes.outputs.no-api-files || 'ALL' }}
       run: |
         slow_flag=()
         if [ "$IS_SLOW" = "true" ]; then
           slow_flag=(--slow)
         fi
+        only=()
+        if [ -n "$SELECTED" ] && [ "$SELECTED" != "ALL" ]; then
+          jq -r '.[]' <<< "$SELECTED" > selected-tests.txt
+          only=(--only selected-tests.txt)
+          echo "PR selection: $(wc -l < selected-tests.txt) test files (see 'Select affected tests' in Test / detect changes for why)"
+        fi
         # Reserve 6% of total suite weight on shard 1 so it finishes alongside
         # shards 2-4 after also running the serial performance suite below.
         shard_output=$(python3 scripts/ci_shard_tests.py \
           --shard "$SHARD" --total "$TOTAL_SHARDS" \
-          "${slow_flag[@]}" --reserve 1=0.06)
+          "${slow_flag[@]}" "${only[@]}" --reserve 1=0.06)
         mapfile -t shard_files <<< "$shard_output"
         if [ "${#shard_files[@]}" -eq 0 ] || [ -z "${shard_files[0]}" ]; then
           echo "ERROR: ci_shard_tests.py produced no test files for shard ${SHARD}/${TOTAL_SHARDS}" >&2
           exit 1
         fi
         echo "Shard ${SHARD}/${TOTAL_SHARDS}: ${#shard_files[@]} test files"
+        rc=0
         make test ${{ github.event_name != 'pull_request' && 'SLOW=true' || '' }} \
           NO_COV_REPORT=1 \
           JUNIT_XML="junit-shard${SHARD}.xml" \
-          PYTEST_TARGETS="${shard_files[*]}"
+          PYTEST_TARGETS="${shard_files[*]}" || rc=$?
+        # Selected files can hold nothing but slow tests, which this step leaves out.
+        if [ "$rc" -ne 0 ] && [ "${#only[@]}" -gt 0 ] \
+          && python3 scripts/ci_affected_tests.py --ran-nothing "junit-shard${SHARD}.xml"; then
+          echo "Only slow tests in this selection: a later step or the merge queue runs them."
+          rc=0
+        fi
+        exit "$rc"
 
     # PRs skip slow tests above; run the server/shell ones once (on shard 2 so
     # they don't stack with shard 1's perf step) when those paths change.
     - name: Run slow server/shell tests (PRs touching them)
-      if: matrix.shard == 2 && github.event_name == 'pull_request' && needs.changes.outputs.server-shell == 'true'
+      if: matrix.shard == (strategy.job-total > 1 && 2 || 1) && github.event_name == 'pull_request' && needs.changes.outputs.server-shell == 'true'
       env:
         TERM: xterm
         MODEL: local/test
@@ -275,9 +337,10 @@ jobs:
         --timeout 60 --retries 2 --retry-delay 5
 
     # Same idea for the slow tests in test files the PR adds or modifies, on
-    # shard 3. Exit 5 means those files have no slow tests.
+    # shard 3 (the last shard when a PR runs fewer). Exit 5 means those files have
+    # no slow tests.
     - name: Run slow tests in changed test files (PRs)
-      if: matrix.shard == 3 && github.event_name == 'pull_request' && needs.changes.outputs.changed-tests != '' && needs.changes.outputs.changed-tests != '[]'
+      if: matrix.shard == (strategy.job-total > 2 && 3 || strategy.job-total) && github.event_name == 'pull_request' && needs.changes.outputs.changed-tests != '' && needs.changes.outputs.changed-tests != '[]'
       env:
         TERM: xterm
         MODEL: local/test
@@ -322,7 +385,7 @@ jobs:
   # behavior; runs and fails if `changes` failed or any shard failed.
   test-no-api:
     needs: [changes, test-no-api-shard]
-    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (!cancelled() && (needs.changes.result != 'success' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || needs.changes.outputs.code == 'true'))
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (!cancelled() && (needs.changes.result != 'success' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || needs.changes.outputs.no-api-run == 'true'))
     name: Test without API keys
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -339,9 +402,11 @@ jobs:
         path: shard-artifacts
         merge-multiple: true
 
-    - uses: astral-sh/setup-uv@v7
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       if: needs.test-no-api-shard.result != 'skipped'
       with:
+        version: latest-known
+        prune-cache: true
         python-version: '3.12'
 
     - name: Combine shard coverage reports
@@ -352,6 +417,8 @@ jobs:
       run: |
         shopt -s nullglob
         cov_files=(shard-artifacts/coverage.shard*)
+        # A PR that ran only its selected tests has fewer than four files, so its
+        # partial coverage is never uploaded as a drop.
         if [ "$SHARD_RESULT" = "success" ] && [ "${#cov_files[@]}" -eq 4 ]; then
           uvx --from 'coverage[toml]' coverage combine \
             --rcfile=scripts/coveragerc-sysmon.ini \
@@ -401,9 +468,11 @@ jobs:
   # 4-way test-no-api shards (~5m instead of ~10m) at only +1 runner slot.
   test-minimal-shard:
     needs: changes
-    # Always run in the merge queue and nightly; on PRs, only when code changed.
+    # Always run in the merge queue and nightly. On PRs, only when dependencies or
+    # the interpreter setup change: a code PR mostly repeats the full suite here for
+    # ~15 of ~48 runner-minutes, and the queue still blocks what only this one finds.
     # Skip draft PRs so review-round pushes do not occupy the 20-job org pool.
-    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || needs.changes.outputs.code == 'true')
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || needs.changes.outputs.deps == 'true')
     name: Test without API keys or extras (${{ matrix.shard }}/2)
     runs-on: ubuntu-latest
     # Nightly/dispatch also run the slow-marked tests; PRs keep the fast budget.
@@ -433,8 +502,10 @@ jobs:
         Xvfb :99 -screen 0 1024x768x24 > /dev/null 2>&1 &
         echo "DISPLAY=:99" >> $GITHUB_ENV
 
-    - uses: astral-sh/setup-uv@v7
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
+        version: latest-known
+        prune-cache: true
         python-version: '3.11'
 
     - name: Install dependencies (no extras)
@@ -482,7 +553,7 @@ jobs:
   # Aggregator for the required "Test without API keys or extras" check.
   test-minimal:
     needs: [changes, test-minimal-shard]
-    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (!cancelled() && (needs.changes.result != 'success' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || needs.changes.outputs.code == 'true'))
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (!cancelled() && (needs.changes.result != 'success' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || needs.changes.outputs.deps == 'true'))
     name: Test without API keys or extras
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -497,7 +568,7 @@ jobs:
 
   # Newest supported Python: the minimal install on 3.15, without coverage uploads.
   # Runs nightly and on dispatch. On PRs it runs only when dependencies or the
-  # interpreter setup change: for a code-only PR it repeats test-minimal's
+  # interpreter setup change: for a code-only PR it mostly repeats the full
   # suite (3.11) at ~18 runner-minutes, the second-largest job in this workflow.
   # A 3.15-only regression from a code PR surfaces on the nightly instead, and
   # release.yml's pre-flight check reads that result before releasing.
@@ -529,8 +600,10 @@ jobs:
         Xvfb :99 -screen 0 1024x768x24 > /dev/null 2>&1 &
         echo "DISPLAY=:99" >> $GITHUB_ENV
 
-    - uses: astral-sh/setup-uv@v7
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
+        version: latest-known
+        prune-cache: true
         python-version: '3.15'
 
     - name: Install dependencies (no extras)
@@ -568,8 +641,10 @@ jobs:
       with:
         submodules: 'recursive'
 
-    - uses: astral-sh/setup-uv@v7
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
+        version: latest-known
+        prune-cache: true
         python-version: '3.12'
 
     - name: Install dependencies
@@ -581,6 +656,7 @@ jobs:
         MODEL: local/test
       run: |
         uv run pytest -v `
+          tests/test_bash_cmd.py `
           tests/test_dirs.py `
           tests/test_cmd_init_junctions.py `
           tests/test_logmanager_locking.py `
@@ -614,8 +690,10 @@ jobs:
       with:
         submodules: 'recursive'
 
-    - uses: astral-sh/setup-uv@v7
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
+        version: latest-known
+        prune-cache: true
         python-version: '3.12'
 
     - name: Install dependencies
@@ -635,8 +713,8 @@ jobs:
   test-uv:
     needs: changes
     # Skip draft PRs so review-round pushes do not occupy the 20-job org pool.
-    # On PRs only when deps change: test-minimal already runs the same `uv sync --frozen` (and the
-    # whole suite) on every code change, so this adds signal only for the lockfile.
+    # On PRs only when deps change, like test-minimal: a code change can't break the lockfile, and
+    # the merge queue runs both on everything.
     if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || needs.changes.outputs.deps == 'true')
     name: Test with uv (lockfile smoke)
     runs-on: ubuntu-latest
@@ -652,8 +730,10 @@ jobs:
       with:
         submodules: 'recursive'
 
-    - uses: astral-sh/setup-uv@v7
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
+        version: latest-known
+        prune-cache: true
         python-version: '3.12'
 
     - name: Install project + dev group (frozen)
@@ -695,7 +775,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - model: 'openai/gpt-4o-mini'
+          - model: 'openai/gpt-6-luna'
           - model: 'openrouter/anthropic/claude-haiku-4-5'
           # - model: 'openrouter/minimax/minimax-m2.5'  # disabled: too brittle (SSL errors, inconsistent stop reasons)
           #   experimental: true
@@ -714,8 +794,10 @@ jobs:
         Xvfb :99 -screen 0 1024x768x24 > /dev/null 2>&1 &
         echo "DISPLAY=:99" >> $GITHUB_ENV
 
-    - uses: astral-sh/setup-uv@v7
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
+        version: latest-known
+        prune-cache: true
         python-version: '3.11'
 
     - name: Install dependencies

@@ -36,7 +36,7 @@ import os
 import threading
 import time
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar
@@ -180,47 +180,16 @@ def canonical_workspace(path: str | None) -> str | None:
         return os.path.normpath(path)
 
 
-def _apply_workspace_override(
-    workspace: str, overrides: Mapping[str, str] | None
-) -> str | None:
-    """Map ``workspace`` through the longest matching override prefix."""
-    if not overrides:
-        return None
-    ws = Path(workspace)
-    best: tuple[int, str] | None = None
-    for prefix, target in overrides.items():
-        canon_prefix = canonical_workspace(prefix)
-        if not canon_prefix:
-            continue
-        if ws == Path(canon_prefix) or ws.is_relative_to(canon_prefix):
-            if best is None or len(canon_prefix) > best[0]:
-                best = (len(canon_prefix), target)
-    if best is None:
-        return None
-    return canonical_workspace(best[1])
-
-
-def _resolve_workspace(
-    raw: str | None, attribution: AttributionConfig
-) -> tuple[str | None, AttributionSource]:
-    canon = canonical_workspace(raw)
-    if canon is None:
-        return None, "unknown"
-    overridden = _apply_workspace_override(canon, attribution.workspace_overrides)
-    if overridden is not None:
-        return overridden, "override"
-    return canon, "metadata"
-
-
 def _iso(ts: float) -> str:
     return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
 
 
-def _sort_key(summary: SessionSummary) -> float:
+def _parse_iso_ts(*values: str | None) -> float:
+    """Parse the first valid ISO-8601 timestamp to a UTC POSIX float."""
     # Compare instants, not ISO strings with potentially different offsets.
     # Older transcripts may omit the offset; interpret those as UTC rather
     # than letting the server's local timezone change pagination order.
-    for value in (summary.last_activity, summary.started_at):
+    for value in values:
         if value:
             try:
                 parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
@@ -230,6 +199,28 @@ def _sort_key(summary: SessionSummary) -> float:
             except (ValueError, OverflowError, OSError):
                 continue
     return float("-inf")
+
+
+def _compile_workspace_overrides(
+    overrides: Mapping[str, str] | None,
+) -> list[tuple[int, Path, str | None]]:
+    """Pre-canonicalize override prefixes and targets once per catalog build.
+
+    Longest prefix first. An empty target stays in the list as ``None``: it keeps
+    the recorded workspace and shields it from a shorter prefix.
+    """
+    if not overrides:
+        return []
+    compiled: list[tuple[int, Path, str | None]] = []
+    for prefix, target in overrides.items():
+        canon_prefix = canonical_workspace(prefix)
+        if not canon_prefix:
+            continue
+        compiled.append(
+            (len(canon_prefix), Path(canon_prefix), canonical_workspace(target))
+        )
+    compiled.sort(key=lambda item: item[0], reverse=True)
+    return compiled
 
 
 def build_catalog(
@@ -252,33 +243,62 @@ def build_catalog(
     attribution = attribution or AttributionConfig()
     live_states = live_states or {}
     external_live_states = external_live_states or {}
-    rows: list[SessionSummary] = []
+    compiled_overrides = _compile_workspace_overrides(attribution.workspace_overrides)
+    ws_cache: dict[str | None, tuple[str | None, AttributionSource]] = {}
+
+    def resolve_ws(raw: str | None) -> tuple[str | None, AttributionSource]:
+        cached = ws_cache.get(raw)
+        if cached is not None:
+            return cached
+        canon = canonical_workspace(raw)
+        if canon is None:
+            res: tuple[str | None, AttributionSource] = (None, "unknown")
+        else:
+            overridden: str | None = None
+            if compiled_overrides:
+                ws = Path(canon)
+                for _plen, prefix_path, canon_target in compiled_overrides:
+                    if ws == prefix_path or ws.is_relative_to(prefix_path):
+                        overridden = canon_target
+                        break
+            res = (
+                (overridden, "override")
+                if overridden is not None
+                else (canon, "metadata")
+            )
+        ws_cache[raw] = res
+        return res
+
+    keyed_rows: list[tuple[float, SessionSummary]] = []
     native_ids: set[str] = set()
 
     for conv in native:
         native_ids.add(conv.id)
-        workspace, ws_source = _resolve_workspace(conv.workspace, attribution)
+        workspace, ws_source = resolve_ws(conv.workspace)
         agent_name, agent_path = conv.agent_name, conv.agent_path
         agent_source: AttributionSource = "metadata"
         if not (agent_name or agent_path):
             agent_name = attribution.default_agent
             agent_source = "default" if agent_name else "unknown"
-        rows.append(
-            SessionSummary(
-                kind="native",
-                route_id=conv.id,
-                harness="gptme",
-                source_session_id=conv.id,
-                name=conv.name,
-                model=conv.model,
-                started_at=_iso(conv.created),
-                last_activity=_iso(conv.modified),
-                workspace=workspace,
-                workspace_source=ws_source,
-                agent_name=agent_name,
-                agent_path=agent_path,
-                agent_source=agent_source,
-                runtime_state=live_states.get(conv.id, "unknown"),
+        keyed_rows.append(
+            (
+                conv.modified,
+                SessionSummary(
+                    kind="native",
+                    route_id=conv.id,
+                    harness="gptme",
+                    source_session_id=conv.id,
+                    name=conv.name,
+                    model=conv.model,
+                    started_at=_iso(conv.created),
+                    last_activity=_iso(conv.modified),
+                    workspace=workspace,
+                    workspace_source=ws_source,
+                    agent_name=agent_name,
+                    agent_path=agent_path,
+                    agent_source=agent_source,
+                    runtime_state=live_states.get(conv.id, "unknown"),
+                ),
             )
         )
 
@@ -293,29 +313,32 @@ def build_catalog(
         if key in seen_external:
             continue
         seen_external.add(key)
-        workspace, ws_source = _resolve_workspace(item.project, attribution)
+        workspace, ws_source = resolve_ws(item.project)
         agent_name = attribution.default_agent
-        rows.append(
-            SessionSummary(
-                kind="external",
-                route_id=item.id,
-                harness=item.harness,
-                source_session_id=item.session_id,
-                name=item.session_name,
-                model=item.model,
-                started_at=item.started_at,
-                last_activity=item.last_activity,
-                workspace=workspace,
-                workspace_source=ws_source,
-                agent_name=agent_name,
-                agent_path=None,
-                agent_source="default" if agent_name else "unknown",
-                runtime_state=external_live_states.get(key, "unknown"),
+        keyed_rows.append(
+            (
+                _parse_iso_ts(item.last_activity, item.started_at),
+                SessionSummary(
+                    kind="external",
+                    route_id=item.id,
+                    harness=item.harness,
+                    source_session_id=item.session_id,
+                    name=item.session_name,
+                    model=item.model,
+                    started_at=item.started_at,
+                    last_activity=item.last_activity,
+                    workspace=workspace,
+                    workspace_source=ws_source,
+                    agent_name=agent_name,
+                    agent_path=None,
+                    agent_source="default" if agent_name else "unknown",
+                    runtime_state=external_live_states.get(key, "unknown"),
+                ),
             )
         )
 
-    rows.sort(key=_sort_key, reverse=True)
-    return rows
+    keyed_rows.sort(key=lambda pair: pair[0], reverse=True)
+    return [row for _, row in keyed_rows]
 
 
 @dataclass(frozen=True)
@@ -324,15 +347,23 @@ class CatalogFilters:
     agent: str | None = None
     harness: str | None = None
     kind: str | None = None
+    _canonical_workspace: str | None = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        want = (
+            UNKNOWN
+            if self.workspace == UNKNOWN
+            else (
+                canonical_workspace(self.workspace)
+                if self.workspace is not None
+                else None
+            )
+        )
+        object.__setattr__(self, "_canonical_workspace", want)
 
     def matches(self, row: SessionSummary, *, skip: str | None = None) -> bool:
         if skip != "workspace" and self.workspace is not None:
-            want = (
-                UNKNOWN
-                if self.workspace == UNKNOWN
-                else canonical_workspace(self.workspace)
-            )
-            if row.workspace_key != want:
+            if row.workspace_key != self._canonical_workspace:
                 return False
         if skip != "agent" and self.agent is not None:
             if self.agent == UNKNOWN:

@@ -206,7 +206,7 @@ gptme runs in scripts, cron jobs, and CI/CD pipelines with ``--non-interactive``
 .. code-block:: bash
 
     git diff | gptme --non-interactive 'review this diff for bugs and security issues'
-    gptme --non-interactive --model 'sonnet' 'generate a changelog to CHANGELOG.md from these commits' <<< "$(git log --oneline v1.0..HEAD)"
+    gptme --non-interactive --model anthropic/claude-sonnet-5-5 'generate a changelog to CHANGELOG.md from these commits' <<< "$(git log --oneline v1.0..HEAD)"
 
 See :doc:`automation` for code review bots, scheduled summaries, and composable shell pipelines, and :doc:`bot` to run gptme from GitHub issues and pull requests.
 

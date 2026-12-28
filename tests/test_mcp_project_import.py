@@ -377,9 +377,11 @@ def test_trusted_project_load_requires_explicit_yes(inert, answer, started):
     script = inert.parent / "server.py"
     script.write_text(script.read_text() + "# changed by a pull\n")
     cli_confirm.register()
-    with patch.object(cli_confirm, "prompt_alert", return_value=answer) as prompt:
+    # "a" is not offered here, so it is asked again; Enter then declines.
+    answers = ["a", ""] if answer == "a" else [answer]
+    with patch.object(cli_confirm, "prompt_alert", side_effect=answers) as prompt:
         model_load()
-    assert prompt.call_count == 1
+    assert prompt.call_count == len(answers)
     assert "does not cover files it launches" in prompt.call_args.args[0]
     assert "[y/N" in prompt.call_args.args[0]
     assert inert.exists() is started
@@ -831,8 +833,11 @@ def test_cli_repository_trust_requires_explicit_yes(inert, answer):
     from gptme.hooks import cli_confirm
 
     cli_confirm.register()
-    with patch.object(cli_confirm, "prompt_alert", return_value=answer) as prompt:
+    # "a" is not offered here, so it is asked again; Enter then declines.
+    answers = ["a", ""] if answer == "a" else [answer]
+    with patch.object(cli_confirm, "prompt_alert", side_effect=answers) as prompt:
         model_load()
+    assert prompt.call_count == len(answers)
     assert "Trust this repository definition" in prompt.call_args.args[0]
     assert "[y/N" in prompt.call_args.args[0]
     assert not inert.exists()
@@ -932,7 +937,9 @@ async def test_tui_repository_trust_requires_explicit_yes(inert, answer):
         if answer == "a":
             assert not app.auto_confirm
             assert isinstance(app.screen, tui.ConfirmScreen)
-            await pilot.press("n")
+            # no answer here, so it began a message; Esc turns to the dialog
+            assert app.query_one("#input", tui.ChatInput).text == "a"
+            await pilot.press("escape", "n")
         await asyncio.wait_for(loading, timeout=10)
         assert inert.exists() is (answer == "y")
         imported = imports.find_imported_server(get_config(), "project")

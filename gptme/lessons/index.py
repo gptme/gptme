@@ -191,6 +191,35 @@ def _realpath(path: Path) -> str:
     return os.path.join(_realpath_dir(head), tail)
 
 
+def _is_within(real_path: str, real_root: str) -> bool:
+    """Whether one resolved path is *real_root* or lies below it."""
+    return real_path == real_root or real_path.startswith(
+        real_root.rstrip(os.sep) + os.sep
+    )
+
+
+# Directories searched in every workspace, without any configuration.
+_WORKSPACE_DIRS = ("lessons", ".gptme/lessons", "skills", ".gptme/skills", ".cursor")
+
+
+def _repository_dirs() -> tuple[str, set[Path], set[Path]]:
+    """Resolved workspace, and the lesson directories the repository controls.
+
+    Returns ``(real_workspace, discovered, configured)``. A repository can ship
+    symlinks, so what these directories contain must stay inside the workspace.
+    """
+    from ..config import get_config
+    from ..util.workspace import current_workspace
+
+    workspace = current_workspace()
+    project = get_config().project
+    return (
+        os.path.realpath(workspace),
+        {workspace / name for name in _WORKSPACE_DIRS},
+        {workspace / name for name in (project.lessons.dirs if project else [])},
+    )
+
+
 def _rel_posix(path: Path, directory: Path) -> str | None:
     """``path.relative_to(directory).as_posix()``, via a string prefix when possible.
 
@@ -355,7 +384,11 @@ class LessonIndex:
         # === User-level lessons directories ===
 
         # gptme native config (use get_config_dir to honour XDG_CONFIG_HOME)
-        from ..dirs import get_config_dir
+        from ..dirs import (
+            _claude_config_dir,
+            claude_config_dir_rejected,
+            get_config_dir,
+        )
 
         config_dir = get_config_dir() / "lessons"
         if config_dir.exists():
@@ -385,10 +418,11 @@ class LessonIndex:
         if legacy_skills_dir.exists() and legacy_skills_dir != gptme_skills_dir:
             dirs.append(legacy_skills_dir)
 
-        # Claude CLI compatibility (~/.claude/skills)
-        claude_skills_dir = Path.home() / ".claude" / "skills"
-        if claude_skills_dir.exists():
-            dirs.append(claude_skills_dir)
+        # Claude CLI compatibility ($CLAUDE_CONFIG_DIR/skills or ~/.claude/skills)
+        if not claude_config_dir_rejected(os.environ.get("CLAUDE_CONFIG_DIR")):
+            claude_skills_dir = _claude_config_dir() / "skills"
+            if claude_skills_dir.exists():
+                dirs.append(claude_skills_dir)
 
         # Cross-platform standard (~/.agents/skills)
         agents_skills_dir = Path.home() / ".agents" / "skills"
@@ -437,7 +471,7 @@ class LessonIndex:
         # during eval runs, or shared lesson libraries across projects)
         extra_dirs_env = os.environ.get("GPTME_LESSONS_EXTRA_DIRS", "")
         if extra_dirs_env:
-            for dir_str in extra_dirs_env.split(":"):
+            for dir_str in extra_dirs_env.split(os.pathsep):
                 dir_str = dir_str.strip()
                 if dir_str:
                     extra_dir = _try_resolve_dir(dir_str, "GPTME_LESSONS_EXTRA_DIRS")
@@ -547,10 +581,23 @@ class LessonIndex:
         # opening Markdown divider is indistinguishable from an unclosed header.
         fallback_lessons: list[tuple[Path, Lesson]] = []
 
+        workspace, discovered, configured = _repository_dirs()
         for lesson_dir in self.lesson_dirs:
             if not lesson_dir.exists():
                 logger.debug(f"Lesson directory not found: {lesson_dir}")
                 continue
+
+            confine_to: str | None = None
+            if lesson_dir in discovered or lesson_dir in configured:
+                if _is_within(os.path.realpath(lesson_dir), workspace):
+                    confine_to = workspace
+                elif lesson_dir in discovered:
+                    logger.warning(
+                        "Ignoring %s: it links outside the workspace. To use it, "
+                        "add the target to [lessons] dirs in your user config.",
+                        lesson_dir,
+                    )
+                    continue
 
             hits, misses, skipped = self._index_directory(
                 lesson_dir,
@@ -558,6 +605,7 @@ class LessonIndex:
                 seen_rel_paths,
                 seen_skill_names,
                 fallback_lessons,
+                confine_to,
             )
             cache_hits += hits
             cache_misses += misses
@@ -589,6 +637,7 @@ class LessonIndex:
         seen_rel_paths: set[str],
         seen_skill_names: set[str],
         fallback_lessons: list[tuple[Path, Lesson]],
+        confine_to: str | None = None,
     ) -> tuple[int, int, int]:
         """Index all lessons in a directory (with caching and deduplication).
 
@@ -598,6 +647,7 @@ class LessonIndex:
             seen_rel_paths: Set of relative paths already indexed (cross-dir dedup)
             seen_skill_names: Set of skill names already indexed (cross-dir dedup)
             fallback_lessons: Ordinary lessons to retain if no valid copy wins
+            confine_to: Resolved directory that every file must stay inside
 
         Returns:
             Tuple of (cache_hits, cache_misses, skipped_duplicates)
@@ -606,10 +656,22 @@ class LessonIndex:
         cache_misses = 0
         skipped_duplicates = 0
 
-        manifest_lessons, manifest_skill_paths = self._load_manifest_skill_stubs(
-            directory
-        )
+        def _escapes(path: Path) -> bool:
+            if confine_to is None or _is_within(_realpath(path), confine_to):
+                return False
+            logger.warning("Ignoring lesson file outside the workspace: %s", path)
+            return True
+
+        manifest_lessons: list[Lesson] = []
+        manifest_skill_paths: set[Path] = set()
+        if not _escapes(directory / "index.json"):
+            manifest_lessons, manifest_skill_paths = self._load_manifest_skill_stubs(
+                directory
+            )
+
         for lesson in manifest_lessons:
+            if _escapes(lesson.path):
+                continue
             if not self._claim_lesson_slot(
                 lesson.path,
                 directory,
@@ -668,6 +730,9 @@ class LessonIndex:
             # ~/.claude/skills) — only sub-components are checked.
             if self._is_in_hidden_subdir(directory, lesson_file):
                 logger.debug(f"Skipping lesson in hidden subdirectory: {lesson_file}")
+                continue
+
+            if _escapes(lesson_file):
                 continue
 
             # Check the slot without reserving it: the slot is reserved only

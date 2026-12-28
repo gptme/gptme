@@ -309,6 +309,20 @@ def test_stats_json_by_day_includes_zeros(mock_get_convs):
             assert count == 0, f"Expected 0 for {day}, got {count}"
 
 
+def test_stats_includes_start_date_in_daily_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conv = _make_conv("yesterday", days_ago=1)
+    since = datetime.fromtimestamp(conv.modified, tz=timezone.utc).date().isoformat()
+    monkeypatch.setattr("gptme.logmanager.get_user_conversations", lambda: iter([conv]))
+
+    result = CliRunner().invoke(main, ["chats", "stats", "--since", since, "--json"])
+    assert result.exit_code == 0, result.output
+    stats = json.loads(result.output)
+    assert stats["total_conversations"] == 1
+    assert stats["by_day"][since] == 1
+
+
 @patch("gptme.logmanager.get_user_conversations")
 def test_stats_hist_days_capped_at_365(mock_get_convs):
     """hist_days should be capped at 365 even for very old --since dates."""

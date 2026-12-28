@@ -17,6 +17,7 @@ import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from unittest.mock import call as mock_call
 
 import pytest
 
@@ -136,6 +137,163 @@ def test_perplexity_links_native_api_sources(monkeypatch, fields, line):
     assert result == f"Alpha.[1]\n\nSources:\n{line}"
 
 
+def test_perplexity_ignores_indexing_inside_code(monkeypatch):
+    """``xs[3]`` in code is not a citation; ``France[1][2]`` outside code is."""
+    content = "Paris is in France[1][2]. Use `xs[3]`:\n\n```python\nm[4] = xs[3]\n```"
+    result = _perplexity_answer(
+        monkeypatch,
+        content,
+        citations=[f"https://{c}.example" for c in "abcd"],
+    )
+    assert result == (
+        f"{content}\n\nSources:\n[1] https://a.example\n[2] https://b.example"
+    )
+
+
+def test_perplexity_prose_mention_of_a_fence_hides_no_citation(monkeypatch):
+    """A mid-sentence triple backtick opens no code block."""
+    content = "Open a block with ``` and a language.[1] Then render it.[2]"
+    result = _perplexity_answer(
+        monkeypatch,
+        content,
+        citations=[f"https://{c}.example" for c in "abc"],
+    )
+    assert result == (
+        f"{content}\n\nSources:\n[1] https://a.example\n[2] https://b.example"
+    )
+
+
+def test_perplexity_inline_span_cannot_start_inside_a_longer_backtick_run(
+    monkeypatch,
+):
+    """A mid-sentence triple backtick plus a later lone backtick is no span."""
+    content = "Open a block with ``` and a language.[1] Use `x`."
+    result = _perplexity_answer(
+        monkeypatch,
+        content,
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result == f"{content}\n\nSources:\n[1] https://a.example"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "> ~~~python\n> arr[1]\n> ~~~",
+        "- Example:\n  ```python\n  arr[1]\n  ```",
+        "1. ```py\n   arr[1]\n   ```",
+    ],
+)
+def test_perplexity_ignores_indexing_in_fences_inside_quotes_and_lists(
+    monkeypatch, content
+):
+    """Fences behind a blockquote marker or list bullet are still code."""
+    result = _perplexity_answer(
+        monkeypatch,
+        content,
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result.endswith("[1] https://a.example\n[2] https://b.example")
+
+
+def test_perplexity_unclosed_fence_in_a_quote_ends_with_the_quote(monkeypatch):
+    """The quote ends before ``Second``, so ``[2]`` there is still a citation."""
+    content = "First.[1]\n\n> ~~~python\n> arr[1]\n\nSecond.[2]"
+    result = _perplexity_answer(
+        monkeypatch,
+        content,
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result == (
+        f"{content}\n\nSources:\n[1] https://a.example\n[2] https://b.example"
+    )
+
+
+def test_perplexity_fence_text_after_backticks_is_not_a_close(monkeypatch):
+    """``` followed by text inside a block is code, not its closing fence."""
+    content = "```\ncode\n``` not a close\nAfter[1]\n```\nEnd.[2]"
+    result = _perplexity_answer(
+        monkeypatch,
+        content,
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result == f"{content}\n\nSources:\n[2] https://b.example"
+
+
+def test_perplexity_quoted_fence_line_does_not_close_a_plain_fence(monkeypatch):
+    """A ``> ```` line inside a plain fenced block is code content."""
+    content = "```python\n> ```\narr[1]\n```\ntext.[2]"
+    result = _perplexity_answer(
+        monkeypatch,
+        content,
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result == f"{content}\n\nSources:\n[2] https://b.example"
+
+
+def test_perplexity_crlf_fence_close_keeps_later_citations(monkeypatch):
+    """A CRLF answer's closing fence line ends in ``\\r`` and still closes."""
+    content = "First.[1]\r\n\r\n~~~python\r\nx = 1\r\n~~~\r\nSecond.[2]"
+    result = _perplexity_answer(
+        monkeypatch,
+        content,
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result == (
+        f"{content}\n\nSources:\n[1] https://a.example\n[2] https://b.example"
+    )
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "````\nx\n````\nParis.[2]",
+        "````md\n```py\nx[1]\n```\n````\nParis.[2]",
+        "~~~~\nx[1]\n~~~~~\nParis.[2]",
+        "```\nx\n```~\ny[1]\n```\nParis.[2]",
+        "> ```\n> x\n> ```~\n> y[1]\n> ```\nParis.[2]",
+    ],
+)
+def test_perplexity_longer_fence_closes_on_a_run_at_least_as_long(monkeypatch, content):
+    """Only a run of the opener's character, at least as long, closes a block."""
+    result = _perplexity_answer(
+        monkeypatch,
+        content,
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result == f"{content}\n\nSources:\n[2] https://b.example"
+
+
+def test_perplexity_triple_backtick_span_at_line_start_is_not_a_fence(monkeypatch):
+    """```` ```x``` ```` on one line is inline code, so later markers still count."""
+    content = "```x[1]``` is inline.\nParis.[2]"
+    result = _perplexity_answer(
+        monkeypatch,
+        content,
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result == f"{content}\n\nSources:\n[2] https://b.example"
+
+
+def test_perplexity_deleting_code_does_not_join_a_marker(monkeypatch):
+    """``[`x`2]`` is not the citation ``[2]`` once the span is removed."""
+    result = _perplexity_answer(
+        monkeypatch,
+        "See [`x`2] for details.[1]",
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result.endswith("\n\nSources:\n[1] https://a.example")
+
+
+def test_perplexity_code_index_alone_falls_back_to_all_sources(monkeypatch):
+    result = _perplexity_answer(
+        monkeypatch,
+        "Write `arr[1]` for the second item.",
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result.endswith("[1] https://a.example\n[2] https://b.example")
+
+
 def test_perplexity_lists_all_sources_without_usable_markers(monkeypatch):
     result = _perplexity_answer(
         monkeypatch,
@@ -147,6 +305,17 @@ def test_perplexity_lists_all_sources_without_usable_markers(monkeypatch):
 
 def test_perplexity_answer_without_sources_is_unchanged(monkeypatch):
     assert _perplexity_answer(monkeypatch, "Alpha.[1]") == "Alpha.[1]"
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"search_results": ["https://a.example"]},
+        {"search_results": [{"title": 123, "url": "https://a.example"}]},
+    ],
+)
+def test_perplexity_odd_source_shape_keeps_the_answer(monkeypatch, fields):
+    assert _perplexity_answer(monkeypatch, "Alpha.[1]", **fields) == "Alpha.[1]"
 
 
 # ── URL type detection ────────────────────────────────────────────────
@@ -1894,10 +2063,15 @@ class TestOpenPageSessionReuse:
         assert bp._current_context is ctx
 
     @pytest.mark.parametrize(
-        ("commit_finished", "remaining_ms"), [(110.0, 6000.0), (116.5, 1.0)]
+        ("commit_finished", "load_finished", "remaining_ms", "idle_ms"),
+        [
+            (110.0, 111.0, 6000.0, 3000),
+            (110.0, 115.0, 6000.0, 1000.0),
+            (116.5, 116.5, 1.0, None),
+        ],
     )
-    def test_commit_and_load_share_navigation_budget(
-        self, commit_finished, remaining_ms
+    def test_navigation_waits_share_one_budget(
+        self, commit_finished, load_finished, remaining_ms, idle_ms
     ):
         from gptme.tools import _browser_playwright as bp
 
@@ -1907,7 +2081,9 @@ class TestOpenPageSessionReuse:
         with (
             # Patch the module's local alias, not the stdlib module: replacing
             # time.monotonic globally would affect every thread in the process.
-            patch.object(bp, "_monotonic", side_effect=[100.0, commit_finished]),
+            patch.object(
+                bp, "_monotonic", side_effect=[100.0, commit_finished, load_finished]
+            ),
             patch.object(bp, "_page_snapshot", return_value="snapshot"),
         ):
             assert bp._goto_and_snapshot(page.url) == "snapshot"
@@ -1915,7 +2091,78 @@ class TestOpenPageSessionReuse:
         page.goto.assert_called_once_with(
             page.url, wait_until="commit", timeout=bp.INTERACTIVE_NAVIGATION_TIMEOUT_MS
         )
-        page.wait_for_load_state.assert_called_once_with("load", timeout=remaining_ms)
+        waits = [mock_call("load", timeout=remaining_ms)]
+        if idle_ms is not None:
+            waits.append(mock_call("networkidle", timeout=idle_ms))
+        assert page.wait_for_load_state.call_args_list == waits
+
+    def test_blocked_redirect_is_rejected_before_the_network_idle_wait(self):
+        """A landing page outside the allowlist must not get seconds of extra scripts."""
+        from gptme.tools import _browser_playwright as bp
+
+        page = MagicMock()
+        page.is_closed.return_value = False
+        page.url = "http://internal.example/admin"
+        bp._current_page = page
+
+        def validate(url: str) -> None:
+            if "internal" in url:
+                raise ValueError("blocked host")
+
+        with (
+            patch.object(bp, "_validate_page_url", side_effect=validate),
+            pytest.raises(ValueError, match="blocked host"),
+        ):
+            bp._goto_and_snapshot("https://allowed.example/")
+
+        assert page.wait_for_load_state.call_args_list == [
+            mock_call("load", timeout=pytest.approx(16_000, rel=0.5))
+        ]
+
+    def test_aria_snapshot_rejects_a_blocked_redirect_before_the_network_idle_wait(
+        self,
+    ):
+        from gptme.tools import _browser_playwright as bp
+
+        page = MagicMock()
+        page.url = "http://internal.example/admin"
+        managed = MagicMock(page=page)
+
+        def validate(url: str) -> None:
+            if "internal" in url:
+                raise ValueError("blocked host")
+
+        with (
+            patch.object(bp, "_create_page", return_value=managed),
+            patch.object(bp, "_validate_page_url", side_effect=validate),
+            pytest.raises(ValueError, match="blocked host"),
+        ):
+            bp._get_aria_snapshot(MagicMock(), "https://allowed.example/")
+
+        page.wait_for_load_state.assert_not_called()
+        managed.close.assert_called_once_with()
+
+    def test_read_url_rejects_a_blocked_redirect_before_the_network_idle_wait(self):
+        from gptme.tools import _browser_playwright as bp
+
+        page = MagicMock()
+        page.url = "http://internal.example/admin"
+        managed = MagicMock(page=page)
+
+        def validate(url: str) -> None:
+            if "internal" in url:
+                raise ValueError("blocked host")
+
+        with (
+            patch.object(bp, "_create_page", return_value=managed),
+            patch.object(bp, "get_context_options", return_value={}),
+            patch.object(bp, "_validate_page_url", side_effect=validate),
+            pytest.raises(ValueError, match="blocked host"),
+        ):
+            bp._load_page(MagicMock(), "https://allowed.example/")
+
+        page.wait_for_load_state.assert_not_called()
+        managed.close.assert_called_once_with()
 
     def test_load_timeout_before_commit_drops_tab_and_keeps_session(self):
         """A stalled commit must not leave an ambiguous tab live for later actions.
@@ -2508,3 +2755,10 @@ def test_search_duckduckgo_url_encodes_query(monkeypatch):
         "https://html.duckduckgo.com/html?q=c%2B%2B+%26+python+%231%3Fa%3Db"
     )
     managed.close.assert_called_once()
+
+
+def test_browser_tool_has_available_hint():
+    from gptme.tools.browser import tool
+
+    assert tool.available_hint
+    assert "gptme[browser]" in tool.available_hint

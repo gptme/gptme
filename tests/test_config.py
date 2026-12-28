@@ -24,6 +24,7 @@ from gptme.config import (
     load_user_config,
     setup_config_from_cli,
 )
+from gptme.config.project import get_project_config
 from gptme.config.user import (
     USER_CONFIG_SOURCE_ENV,
     USER_CONFIG_SOURCE_LOCAL,
@@ -411,7 +412,7 @@ def test_env_vars_loaded_in_correct_priority(monkeypatch, tmp_path):
     temp_project_config = str(tmp_path / "gptme.toml")
 
     # Create a temporary user config file with env vars and check that they are loaded
-    with open(temp_user_config, "w") as temp_file:
+    with open(temp_user_config, "w", encoding="utf-8") as temp_file:
         temp_file.write(default_user_config)
         temp_file.write('TEST_KEY = "file_test_key"\nANOTHER_KEY = "file_value"')
         temp_file.flush()
@@ -423,7 +424,7 @@ def test_env_vars_loaded_in_correct_priority(monkeypatch, tmp_path):
     project_config = (
         """[env]\nTEST_KEY = \"project_test_key\"\nANOTHER_KEY = \"project_value\""""
     )
-    with open(temp_project_config, "w") as temp_file:
+    with open(temp_project_config, "w", encoding="utf-8") as temp_file:
         temp_file.write(project_config)
         temp_file.flush()
     config = Config.from_workspace(tmp_path)
@@ -443,7 +444,7 @@ def test_mcp_config_loaded_in_correct_priority(tmp_path):
     temp_project_config = str(tmp_path / "gptme.toml")
 
     # Create a temporary user config file with MCP config
-    with open(temp_user_config, "w") as temp_file:
+    with open(temp_user_config, "w", encoding="utf-8") as temp_file:
         temp_file.write(default_user_config)
         temp_file.write("\n" + default_mcp_config)
         temp_file.write("\n" + test_mcp_server_1_enabled)
@@ -468,7 +469,7 @@ def test_mcp_config_loaded_in_correct_priority(tmp_path):
 
     # Check that the MCP config is overridden by the project config
     project_config = """[mcp]\nenabled = false\nauto_start = false"""
-    with open(temp_project_config, "w") as temp_file:
+    with open(temp_project_config, "w", encoding="utf-8") as temp_file:
         temp_file.write(project_config)
         temp_file.write("\n" + test_mcp_server_1_disabled)
         temp_file.write("\n" + test_mcp_server_3)
@@ -1232,7 +1233,9 @@ command = "server-command"
 
 [env]
 """
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".toml", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".toml", delete=False
+    ) as f:
         f.write(config_toml)
     try:
         config = load_user_config(f.name)
@@ -1252,7 +1255,9 @@ mcp = "not-a-table"
 
 [env]
 """
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".toml", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".toml", delete=False
+    ) as f:
         f.write(config_toml)
     try:
         config = load_user_config(f.name)
@@ -1309,8 +1314,10 @@ def test_malformed_main_mcp_does_not_crash_local_merge(tmp_path: Path) -> None:
     assert [s.name for s in config.mcp.servers] == ["from-local"]
 
 
-def test_non_list_mcp_servers_does_not_crash_local_merge(tmp_path: Path) -> None:
-    """A non-list mcp.servers in main must not crash when local defines servers."""
+def test_non_list_mcp_servers_is_rejected_before_local_merge(tmp_path: Path) -> None:
+    """A non-list mcp.servers in main is a named config error, not a silent drop."""
+    from gptme.config.user import InvalidConfigError
+
     main = tmp_path / "config.toml"
     main.write_text('[mcp]\nenabled = true\nservers = "invalid"\n', encoding="utf-8")
     (tmp_path / "config.local.toml").write_text(
@@ -1318,9 +1325,8 @@ def test_non_list_mcp_servers_does_not_crash_local_merge(tmp_path: Path) -> None
         encoding="utf-8",
     )
 
-    config = load_user_config(str(main))
-    assert config.mcp is not None
-    assert [s.name for s in config.mcp.servers] == ["from-local"]
+    with pytest.raises(InvalidConfigError, match="mcp.servers must be a list"):
+        load_user_config(str(main))
 
 
 def test_malformed_local_mcp_override_keeps_valid_server(tmp_path: Path) -> None:
@@ -1515,7 +1521,7 @@ def test_from_logdir_malformed_config_cannot_overwrite_source(tmp_path):
 
     assert config.workspace == logdir.resolve()
     assert config._logdir is None
-    with pytest.raises(ValueError, match="no logdir"):
+    with pytest.raises(ValueError, match="could not read"):
         config.save()
     assert config_path.read_bytes() == malformed
 
@@ -2153,7 +2159,9 @@ myproject = "A cool project."
 
 [env]
 """
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".toml", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".toml", delete=False
+    ) as f:
         f.write(config_toml)
     try:
         config = load_user_config(f.name)
@@ -2177,7 +2185,9 @@ response_preference = "Keep it short."
 
 [env]
 """
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".toml", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".toml", delete=False
+    ) as f:
         f.write(config_toml)
     try:
         config = load_user_config(f.name)
@@ -2203,7 +2213,9 @@ response_preference = "Old preference."
 
 [env]
 """
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".toml", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".toml", delete=False
+    ) as f:
         f.write(config_toml)
     try:
         config = load_user_config(f.name)
@@ -2241,7 +2253,9 @@ some_future_user_key = 42
 
 [env]
 """
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".toml", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".toml", delete=False
+    ) as f:
         f.write(config_toml)
     try:
         config = load_user_config(f.name)
@@ -2263,7 +2277,9 @@ response_preference = "Fallback preference."
 
 [env]
 """
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".toml", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".toml", delete=False
+    ) as f:
         f.write(config_toml)
     try:
         config = load_user_config(f.name)
@@ -3148,6 +3164,42 @@ EXISTING = "1"
     assert config.chat is not None
     assert config.chat.env["EXISTING"] == "1"
     assert config.chat.env["PRUNE_TOOL_OUTPUT"] == "1"
+
+
+@pytest.mark.parametrize(
+    ("env_var", "env_val", "flag", "expected"),
+    [
+        ("PRUNE_TOOL_OUTPUT", "1", False, False),
+        ("PRUNE_TOOL_OUTPUT", "0", True, True),
+        ("GPTME_PRUNE_TOOL_OUTPUT", "1", False, False),
+        ("GPTME_PRUNE_TOOL_OUTPUT", "0", True, True),
+    ],
+)
+def test_setup_config_from_cli_prune_tool_output_overrides_env(
+    tmp_path, monkeypatch, env_var, env_val, flag, expected
+):
+    monkeypatch.delenv("PRUNE_TOOL_OUTPUT", raising=False)
+    monkeypatch.delenv("GPTME_PRUNE_TOOL_OUTPUT", raising=False)
+    monkeypatch.setenv(env_var, env_val)
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    logdir = tmp_path / "logs"
+    logdir.mkdir()
+
+    config = setup_config_from_cli(
+        workspace=workspace,
+        logdir=logdir,
+        model=None,
+        tool_allowlist=None,
+        tool_format=None,
+        prune_tool_output=flag,
+        stream=True,
+        interactive=False,
+        agent_path=None,
+    )
+
+    assert config.get_env_bool("PRUNE_TOOL_OUTPUT") is expected
 
 
 def test_tool_exclusion_config(tmp_path):
@@ -4204,7 +4256,7 @@ def test_chat_config_load_or_create_server_explicit_log_workspace(
 def test_user_config_plugins_parsed(tmp_path):
     """[plugins] in the user config is parsed (not an 'unknown key')."""
     temp_user_config = str(tmp_path / "config.toml")
-    with open(temp_user_config, "w") as f:
+    with open(temp_user_config, "w", encoding="utf-8") as f:
         f.write(default_user_config)
         f.write('\n[plugins]\npaths = ["~/plugins"]\nenabled = ["gptme-tts"]\n')
     user = load_user_config(temp_user_config)
@@ -4220,13 +4272,13 @@ def test_get_plugin_config_layers_user_and_project(tmp_path):
     project_plugins.mkdir()
 
     temp_user_config = str(tmp_path / "config.toml")
-    with open(temp_user_config, "w") as f:
+    with open(temp_user_config, "w", encoding="utf-8") as f:
         f.write(default_user_config)
         f.write(
             f'\n[plugins]\npaths = ["{user_plugins.as_posix()}"]\nenabled = ["user-plugin"]\n'
         )
 
-    with open(tmp_path / "gptme.toml", "w") as f:
+    with open(tmp_path / "gptme.toml", "w", encoding="utf-8") as f:
         f.write(
             f'[plugins]\npaths = ["{project_plugins.as_posix()}"]\nenabled = ["project-plugin"]\n'
         )
@@ -4245,7 +4297,7 @@ def test_get_plugin_config_layers_user_and_project(tmp_path):
 def test_get_plugin_config_omitted_enabled_is_none(tmp_path):
     """No enabled allowlist anywhere => None (all plugins enabled)."""
     temp_user_config = str(tmp_path / "config.toml")
-    with open(temp_user_config, "w") as f:
+    with open(temp_user_config, "w", encoding="utf-8") as f:
         f.write(default_user_config)
 
     config = Config.from_workspace(tmp_path)
@@ -4842,3 +4894,92 @@ def test_malformed_mcp_flag_helper_still_disables_a_null_flag(tmp_path, caplog):
         _disable_malformed_mcp_flags(mcp, tmp_path / "config.toml")
     assert mcp == {"enabled": False, "auto_start": False}
     assert "must be true or false" in caplog.text
+
+
+def test_chat_config_default_implicit_watch_is_not_saved(tmp_path):
+    """Releases without the key refuse the whole conversation config, so only
+    write it when it says something (rolling back after an upgrade)."""
+    from gptme.config import ChatConfig
+
+    logdir = tmp_path / "conv"
+    ChatConfig(_logdir=logdir).save()
+    assert "implicit_watch" not in (logdir / "config.toml").read_text()
+
+    ChatConfig(_logdir=logdir, implicit_watch=True).save()
+    assert ChatConfig.from_logdir(logdir).implicit_watch is True
+
+
+def test_run_kind_is_recorded_when_the_conversation_starts(
+    tmp_path, monkeypatch, caplog
+):
+    from gptme.config import ChatConfig
+
+    def saved(logdir):
+        return ChatConfig.from_logdir(logdir).run_kind
+
+    monkeypatch.setenv("GPTME_RUN_KIND", "eval")
+    ChatConfig(_logdir=tmp_path / "eval").save()
+    assert saved(tmp_path / "eval") == "eval"
+
+    # A later run in the same conversation doesn't change what it was started for.
+    monkeypatch.setenv("GPTME_RUN_KIND", "test")
+    ChatConfig.load_or_create(tmp_path / "eval").save()
+    assert saved(tmp_path / "eval") == "eval"
+
+    # Nothing is claimed for a run whose starter said nothing, now or later.
+    monkeypatch.delenv("GPTME_RUN_KIND")
+    ChatConfig(_logdir=tmp_path / "plain").save()
+    assert "run_kind" not in (tmp_path / "plain" / "config.toml").read_text()
+    monkeypatch.setenv("GPTME_RUN_KIND", "test")
+    ChatConfig.load_or_create(tmp_path / "plain").save()
+    assert saved(tmp_path / "plain") is None
+
+    # An older conversation without a config wasn't started by whoever opens it.
+    (tmp_path / "old").mkdir()
+    (tmp_path / "old" / "conversation.jsonl").touch()
+    ChatConfig.load_or_create(tmp_path / "old").save()
+    assert saved(tmp_path / "old") is None
+
+    monkeypatch.setenv("GPTME_RUN_KIND", "nope")
+    ChatConfig(_logdir=tmp_path / "typo").save()
+    assert saved(tmp_path / "typo") is None
+    assert "GPTME_RUN_KIND='nope'" in caplog.text
+
+
+def test_unknown_saved_run_kind_leaves_the_conversation_usable(tmp_path):
+    """For example one that a newer gptme added."""
+    from gptme.config import ChatConfig
+
+    path = tmp_path / "config.toml"
+    path.write_text('[chat]\nmodel = "a/b"\nrun_kind = "demo"\n')
+    config = ChatConfig.from_logdir(tmp_path)
+    assert (config.run_kind, config.model) == (None, "a/b")
+    config.save()
+    assert 'run_kind = "demo"' in path.read_text()
+
+
+@pytest.mark.parametrize("extra", ['type = "stdio"', "args = 1"])
+@pytest.mark.parametrize("layer", ["user", "project"])
+def test_rejected_mcp_override_still_disables_the_server(
+    tmp_path: Path, layer: str, extra: str
+) -> None:
+    """A key gptme rejects must not undo ``enabled = false`` beside it."""
+    stem = "config" if layer == "user" else "gptme"
+    main = tmp_path / f"{stem}.toml"
+    main.write_text(
+        '[mcp]\nenabled = true\n\n[[mcp.servers]]\nname = "a"\ncommand = "true"\n'
+    )
+    main.with_name(f"{stem}.local.toml").write_text(
+        f'[[mcp.servers]]\nname = "a"\nenabled = false\n{extra}\n'
+    )
+
+    config: UserConfig | ProjectConfig | None
+    if layer == "user":
+        config = load_user_config(str(main))
+    else:
+        config = get_project_config(tmp_path, quiet=True)
+
+    assert config is not None and config.mcp is not None
+    (server,) = config.mcp.servers
+    assert server.enabled is False
+    assert server.args == []

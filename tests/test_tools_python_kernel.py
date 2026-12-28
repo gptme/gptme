@@ -7,7 +7,7 @@ therefore slower than the in-process tests.
 """
 
 import os
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -191,6 +191,30 @@ def test_kernel_interrupt_via_timeout(backend):
 # ---------------------------------------------------------------------------
 # Shutdown / restart
 # ---------------------------------------------------------------------------
+
+
+def test_drain_keeps_text_printed_before_an_interrupt(backend):
+    """The kernel flushes prints with a delay, so they can arrive after the stop."""
+    backend._active_execute_msg_id = "cell"
+    parent = {"msg_id": "cell"}
+    messages = [
+        ("stream", parent, {"name": "stdout", "text": "late\n"}),
+        ("stream", {"msg_id": "other"}, {"name": "stdout", "text": "foreign\n"}),
+        ("stream", parent, {"name": "stderr", "text": "warning\n"}),
+        ("status", parent, {"execution_state": "idle"}),
+    ]
+    backend._kc = Mock()
+    backend._kc.get_iopub_msg.side_effect = [
+        {"msg_type": kind, "parent_header": header, "content": content}
+        for kind, header, content in messages
+    ]
+    try:
+        backend._drain_until_idle()
+        partial = backend.partial_output()
+    finally:
+        backend._kc = None
+    assert partial.stdout == "late\n"
+    assert partial.stderr == "warning\n"
 
 
 @pytest.mark.slow

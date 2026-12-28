@@ -59,12 +59,31 @@ remove it from that backup.
 /undo
 ^^^^^
 
-Undo the last action(s).
+Remove the last message(s) from the conversation, then wait for your next message.
+Your messages, the assistant's and tool results each count as one. Files changed by
+tools stay changed unless you take them back when asked.
 
 .. code-block:: text
 
    /undo      # Undo last message
    /undo 3    # Undo last 3 messages
+
+If the undone turns changed files with gptme's own file tools (save, append,
+patch, patch_many, morph, hashline edit), ``/undo`` names them and offers to take
+them back too; without a terminal it only names them. Files go back only with a
+whole turn: a plain ``/undo`` that removes only its last message says which
+``/undo N`` takes all of it back. A file you changed since is not overwritten
+unless you say so, and a file gptme created is removed. Commands and MCP tools
+that may have changed files are named, because they can't be taken back. So are
+edits from before a ``/fork``, whose earlier versions stay with the original
+conversation.
+
+In the web UI and the desktop app, the line under an answer says how many files
+it changed, shows the differences, and has "Take back" and "Put back".
+
+Which one to use: ``/undo`` takes back one turn's file edits in any folder;
+``/checkpoint`` returns a clean git repository to a commit; ``/snapshot`` (a
+plugin) records the whole folder, including what commands changed.
 
 /rename
 ^^^^^^^
@@ -74,6 +93,7 @@ Rename the conversation.
 .. code-block:: text
 
    /rename new-name    # Rename to specific name
+   /rename My budget   # The name may contain spaces
    /rename             # Interactive mode, enter empty for auto-generate
    /rename auto        # Auto-generate name using LLM
 
@@ -162,6 +182,7 @@ is not available in server mode; use the Web UI's conversation export instead.
 
    /export                   # Export to <conversation-name>.html
    /export my-chat.html      # Export to specific filename
+   /export ~/my chat.html    # ~ and spaces work, without quotes
 
 
 Model & Token Management
@@ -319,6 +340,10 @@ Browse and read the skills and lessons available in the current workspace.
    /skills list                # List available skills
    /skills all                 # List skills and lessons together
    /skills read <name>         # Read a skill or lesson without invoking it
+
+The output of ``/skills``, ``/lesson``, ``/mcp`` and ``/compact`` stays in the
+conversation, but the model does not reply to it. Your next
+message can refer to it.
 
 /skill:<name>
 ^^^^^^^^^^^^^
@@ -619,7 +644,8 @@ For more on lessons, see :doc:`lessons`.
 /pre-commit (precommit)
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-Manually run pre-commit checks on the repository.
+Manually run pre-commit checks on the repository. Needs ``pre-commit`` or
+``prek`` on your ``PATH``; without either, the command does not exist.
 
 .. code-block:: text
 
@@ -695,6 +721,7 @@ These shortcuts work in the interactive prompt:
      - Insert a newline without executing (for multi-line input)
    * - ``Ctrl+C``
      - Cancel current input or interrupt running operation
+       (the text of a stopped reply stays in the conversation)
    * - ``Ctrl+D``
      - Exit gptme (same as ``/exit``)
    * - ``Tab``

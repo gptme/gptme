@@ -49,32 +49,7 @@ copy_static_assets() {
   mkdir -p "$OUT_DIR/options" "$OUT_DIR/icons"
   cp "$EXT_DIR/manifest.json" "$OUT_DIR/"
   cp "$EXT_DIR/options/options.html" "$OUT_DIR/options/"
-  if [ -d "$WEBUI_DIR/public/icons" ]; then
-    cp -R "$WEBUI_DIR/public/icons/." "$OUT_DIR/icons/"
-  fi
-
-  # Generate placeholder icons if none exist (Chrome rejects extensions with missing icon paths)
-  for size in 16 48 128; do
-    if [ ! -f "$OUT_DIR/icons/icon${size}.png" ]; then
-      echo "⚠ No icon${size}.png — creating ${size}×${size} placeholder (replace with real icons)"
-      python3 - "$size" "$OUT_DIR/icons/icon${size}.png" <<'PYEOF'
-import struct, zlib, sys
-
-def make_png(w, h, color=(100, 100, 200)):
-    def chunk(tag, data):
-        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
-        return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', crc)
-    ihdr = struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)
-    row = b'\x00' + bytes(color) * w
-    idat = zlib.compress(row * h)
-    return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', ihdr) + chunk(b'IDAT', idat) + chunk(b'IEND', b'')
-
-size = int(sys.argv[1])
-with open(sys.argv[2], 'wb') as f:
-    f.write(make_png(size, size))
-PYEOF
-    fi
-  done
+  cp "$EXT_DIR"/icons/*.png "$OUT_DIR/icons/"
 }
 
 build_esbuild_once() {

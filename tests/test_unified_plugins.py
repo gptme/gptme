@@ -928,3 +928,28 @@ class TestProviderBackwardCompat:
 
         # Clean up
         _discover_provider_plugins_raw.cache_clear()
+
+
+def test_util_tools_list_and_info_show_plugin_tools(monkeypatch):
+    """`gptme-util tools` is how the plugin how-to checks that a plugin loaded."""
+    from click.testing import CliRunner
+
+    from gptme.cli.util import main
+    from gptme.plugins.entrypoints import clear_entrypoint_cache
+    from gptme.tools import ToolSpec, clear_tools
+
+    plugin = GptmePlugin(
+        name="sqlite", tools=[ToolSpec(name="query_db", desc="Run a query")]
+    )
+    ep = _entry_point("sqlite", "sqlite_plugin", MagicMock(return_value=plugin))
+    monkeypatch.setattr("gptme.plugins.entrypoints.entry_points", lambda **kw: [ep])
+    clear_entrypoint_cache()
+    clear_tools()
+    try:
+        listed = CliRunner().invoke(main, ["tools", "list"])
+        info = CliRunner().invoke(main, ["tools", "info", "query_db"])
+    finally:
+        clear_entrypoint_cache()
+        clear_tools()
+    assert "query_db" in listed.output
+    assert info.exit_code == 0, info.output

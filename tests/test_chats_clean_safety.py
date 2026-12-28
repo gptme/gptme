@@ -1,5 +1,6 @@
 """Cleanup must not discard owned histories or pending user work."""
 
+import errno
 import json
 import os
 import subprocess
@@ -11,7 +12,7 @@ import pytest
 from click.testing import CliRunner
 
 from gptme.cli.cmd_chats import chats_clean
-from gptme.logmanager import LogManager
+from gptme.logmanager import LogManager, fork
 from gptme.prompt_queue import get_prompt_queue_path, queue_prompt
 from gptme.tools.chats import find_empty_conversations
 
@@ -342,6 +343,35 @@ def test_cleanup_wins_queue_publication_race(
     assert not directory.exists()
 
 
+@pytest.mark.parametrize("json_output", [False, True])
+def test_one_failed_deletion_does_not_stop_the_rest(
+    histories: Path, json_output: bool
+) -> None:
+    from gptme.logmanager.cleanup import remove_conversation_dir
+
+    stuck = make_history(histories, "stuck")
+    others = [make_history(histories, "a"), make_history(histories, "z")]
+
+    def remove(logdir: Path) -> None:
+        if logdir.name == "stuck":
+            raise OSError(errno.EBUSY, "Device or resource busy")
+        remove_conversation_dir(logdir)
+
+    args = ["--include-test", "--delete", *(["--json"] if json_output else [])]
+    with patch("gptme.logmanager.cleanup.remove_conversation_dir", side_effect=remove):
+        result = CliRunner().invoke(chats_clean, args)
+    assert result.exit_code == 0, result.output
+    assert "could not delete stuck" in result.output
+    assert stuck.exists()
+    assert not any(other.exists() for other in others)
+
+
+def test_listed_chat_with_dots_in_its_name_is_deleted(histories: Path) -> None:
+    dotted = make_history(histories, "draft..notes")
+    assert clean("--delete")["deleted"] == 1
+    assert not dotted.exists()
+
+
 def test_deletion_permission_failure_is_observable(histories: Path) -> None:
     directory = make_history(histories)
     with patch(
@@ -553,3 +583,137 @@ def test_delete_conversation_removes_symlinked_history_link_only(
     assert delete_conversation(link.name)
     assert not link.is_symlink()
     assert (target / "conversation.jsonl").exists()
+
+
+def test_clean_reads_the_workspace_links_once_for_all_deletions(
+    histories: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for i in range(5):
+        make_history(histories, f"empty-{i}")
+    scans: list[Path] = []
+    real_iterdir = Path.iterdir
+
+    def counting_iterdir(self: Path):
+        if self == histories:
+            scans.append(self)
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", counting_iterdir)
+    # find_empty_conversations lists the folder too; count only after discovery.
+    results = find_empty_conversations(max_messages=1, include_test=True)
+    assert len(results) == 5
+    scans.clear()
+    assert clean("--delete")["deleted"] == 5
+    # One scan to find the chats, one to find the links; not one per deleted chat.
+    assert len(scans) <= 3
+
+
+def test_clean_resolves_each_workspace_link_once_for_all_deletions(
+    histories: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = tmp_path_factory.mktemp("project")
+    linked = 12
+    for i in range(linked):
+        d = make_history(histories, f"linked-{i}")
+        (d / "workspace").symlink_to(project, target_is_directory=True)
+        with (d / "conversation.jsonl").open("a") as f:
+            f.write(json.dumps({"role": "user", "content": "hi"}) + "\n")
+    for i in range(3):
+        make_history(histories, f"empty-{i}")
+    resolved: list[Path] = []
+    real = fork.resolve_path
+
+    def counting(path):
+        if Path(path).name == "workspace":
+            resolved.append(Path(path))
+        return real(path)
+
+    monkeypatch.setattr(fork, "resolve_path", counting)
+    assert clean("--delete")["deleted"] == 3
+    # Each link is resolved once while reading them; three deletions don't repeat it.
+    assert len(resolved) <= linked + 3
+
+
+def test_a_link_moved_to_another_folder_of_the_same_chat_is_followed(
+    histories: Path,
+) -> None:
+    """A kept link is resolved again at the deletion, not compared with the scan."""
+    from gptme.logmanager.fork import detach_linked_forks, read_workspace_links_once
+
+    source = make_history(histories, "empty-source")
+    for name in ("first", "second"):
+        (source / name).mkdir()
+        (source / name / "report.txt").write_text(name)
+    other = make_history(histories, "empty-other")
+    fork = make_history(histories, "fork-of-it")
+    link = fork / "workspace"
+    link.symlink_to(source / "first", target_is_directory=True)
+    with read_workspace_links_once():
+        detach_linked_forks(other)  # reads the links; this chat has no fork
+        link.unlink()
+        link.symlink_to(source / "second", target_is_directory=True)
+        detach_linked_forks(source)
+    assert link.is_dir() and not link.is_symlink()
+    assert (link / "report.txt").read_text() == "second"
+
+
+def test_clean_still_keeps_the_files_of_an_old_fork_of_a_deleted_chat(
+    histories: Path,
+) -> None:
+    source = make_history(histories, "empty-source")
+    (source / "workspace").mkdir()
+    (source / "workspace" / "report.txt").write_text("work")
+    fork = make_history(histories, "fork-of-it")
+    (fork / "workspace").symlink_to(source / "workspace", target_is_directory=True)
+    for i in range(3):
+        make_history(histories, f"empty-{i}")
+    # The fork has a message more than the limit, so only the others are empty.
+    with (fork / "conversation.jsonl").open("a") as f:
+        f.write(json.dumps({"role": "user", "content": "hi"}) + "\n")
+    assert clean("--delete")["deleted"] == 4
+    assert not source.exists()
+    assert (fork / "workspace").is_dir() and not (fork / "workspace").is_symlink()
+    assert (fork / "workspace" / "report.txt").read_text() == "work"
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+@pytest.mark.parametrize("config_kind", ["wrong-type", "malformed"])
+def test_clean_keeps_source_when_legacy_fork_config_cannot_be_updated(
+    histories: Path, json_output: bool, config_kind: str
+) -> None:
+    from gptme.config import ChatConfig
+
+    source = make_history(histories, "empty-source")
+    workspace = source / "workspace"
+    workspace.mkdir()
+    (workspace / "report.txt").write_text("work")
+    fork = make_history(histories, "fork-of-it")
+    (fork / "workspace").symlink_to(workspace, target_is_directory=True)
+    with (fork / "conversation.jsonl").open("a") as file:
+        file.write(json.dumps({"role": "user", "content": "Keep this fork"}) + "\n")
+    valid_config = f'[chat]\nname = "fork"\nworkspace = "{workspace.as_posix()}"\n'
+    broken_config = (
+        valid_config + "system_prompt = 42\n"
+        if config_kind == "wrong-type"
+        else valid_config + "unfinished = [\n"
+    )
+    (fork / "config.toml").write_text(broken_config)
+    abandoned = make_history(histories, "unrelated-empty")
+
+    result = CliRunner().invoke(
+        chats_clean,
+        ["--include-test", "--delete", *(["--json"] if json_output else [])],
+    )
+    assert result.exit_code == 0, result.output + repr(result.exception)
+    assert source.exists(), result.output
+    assert not abandoned.exists()
+    assert "could not delete empty-source" in result.output
+    assert (fork / "config.toml").read_text() == broken_config
+    assert (fork / "workspace").is_symlink()
+    assert not list(fork.glob(".workspace-*"))
+    # Repairing just the invalid field must still reach the original files.
+    (fork / "config.toml").write_text(valid_config)
+    loaded = ChatConfig.from_logdir(fork, create_workspace=False)
+    assert (loaded.workspace / "report.txt").read_text() == "work"

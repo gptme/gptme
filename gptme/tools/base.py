@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import shlex
+import traceback
 import types
 import xml.etree.ElementTree as _ElementTree
 from collections.abc import Callable, Collection, Generator, Sequence
@@ -52,6 +53,8 @@ from ..util.workspace import (
 from ..util.workspace import (
     resolve_in_workspace as resolve_in_workspace,
 )
+from ._required_args import missing_required, missing_required_error
+from ._xml_calls import iter_xml_blocks
 
 if TYPE_CHECKING:
     from ..hooks import HookFunc
@@ -87,30 +90,35 @@ toolcall_re = re.compile(
 )
 
 
+# Outside a string only escapes, quotes and braces change the scan state.
+_json_scan_re = re.compile(r'\\.|["{}]', re.DOTALL)
+# The rest of a string after its opening quote, escapes included, through the
+# closing quote. Consuming it in one match keeps long string values at C speed.
+_json_string_re = re.compile(r'[^"\\]*(?:\\.[^"\\]*)*"', re.DOTALL)
+
+
 def find_json_end(s: str, start: int) -> int | None:
     """Find the end of a JSON object by counting braces"""
-    stack = []
-    in_string = False
-    escape = False
+    depth = 0
+    pos = start
 
-    for i, c in enumerate(s[start:], start):
-        if escape:
-            escape = False
+    while m := _json_scan_re.search(s, pos):
+        c = m.group()
+        pos = m.end()
+        if c == '"':
+            if not (m := _json_string_re.match(s, pos)):
+                return None  # still inside a string (or a dangling backslash)
+            pos = m.end()
+        elif len(c) == 2:
             continue
-
-        if c == "\\":
-            escape = True
-        elif c == '"' and not escape:
-            in_string = not in_string
-        elif not in_string:
-            if c == "{":
-                stack.append(c)
-            elif c == "}":
-                if not stack:
-                    return None
-                stack.pop()
-                if not stack:
-                    return i + 1
+        elif c == "{":
+            depth += 1
+        else:
+            if not depth:
+                return None
+            depth -= 1
+            if not depth:
+                return pos
     return None
 
 
@@ -1109,6 +1117,14 @@ class ToolUse:
         from ..telemetry import record_tool_call, trace_function  # fmt: skip
         from . import get_tool  # fmt: skip
 
+        # A call built or parsed before its tool was loaded can still say ``py``.
+        # Hooks and the approval must see the tool that runs.
+        if (spec := get_tool(self.tool)) and spec.name != self.tool:
+            yield from dataclasses.replace(self, tool=spec.name).execute(
+                log, workspace, on_result_message, call_index
+            )
+            return
+
         def own(msg: Message) -> Message:
             """Mark a message as this call's output (not a hook's)."""
             if call_index is None:
@@ -1158,6 +1174,35 @@ class ToolUse:
                         if on_result_message:
                             on_result_message(denial)
                         yield denial
+                        return
+
+                    missing = (
+                        missing_required(tool.parameters, self.kwargs)
+                        if self.kwargs is not None and self.content is None
+                        else []
+                    )
+                    if missing:
+                        error = own(
+                            Message(
+                                "system",
+                                missing_required_error(
+                                    self.tool, missing, self.kwargs or {}
+                                ),
+                                call_id=self.call_id,
+                                metadata={"tool": self.tool, "tool_status": "failed"},
+                            )
+                        )
+                        if on_result_message:
+                            on_result_message(error)
+                        record_tool_call(
+                            self.tool,
+                            duration=0.0,
+                            success=False,
+                            error_type="MissingArgument",
+                            error_message=f"missing {', '.join(p.name for p in missing)}",
+                            tool_format=self._format,
+                        )
+                        yield error
                         return
 
                     # IPython resolves the owning tool of registered helpers
@@ -1385,14 +1430,18 @@ class ToolUse:
 
         Tool-format calls (``@ipython(id): {...}``) carry their arguments in
         ``kwargs`` and have no ``content``: show what the tool will run
-        (``command`` before ``code``, as shell/tmux run ``command``), else
-        all arguments. Non-string values fall through to the full dump.
+        (``ipython`` runs ``code``, shell and tmux run ``command``, and a call can
+        carry both), else all arguments. Non-string values fall through to the
+        full dump.
         """
         if self.content:
             return self.content
         if not self.kwargs:
             return None
-        for key in ("command", "code", "content"):
+        keys = ("command", "code", "content")
+        if self.tool == "ipython":
+            keys = ("code", "command", "content")
+        for key in keys:
             value = self.kwargs.get(key)
             if isinstance(value, str) and value:
                 return value
@@ -1445,6 +1494,13 @@ class ToolUse:
             tool_format_override: Optional tool format override
             streaming: If True, requires blank line after code blocks for completion
         """
+        from . import get_tool  # fmt: skip
+
+        def tool_name_of(name: str) -> str:
+            """``py`` is ``ipython``: approval and guardrails go by the tool's name."""
+            tool = get_tool(name)
+            return tool.name if tool else name
+
         # Use override if provided, otherwise the current context's format
         active_format = tool_format_override or get_tool_format()
 
@@ -1467,7 +1523,9 @@ class ToolUse:
         # sort by position; tools with unknown position (None) go last
         tool_uses.sort(key=lambda x: x.start if x.start is not None else len(content))
         for call in tool_uses:
-            yield dataclasses.replace(call, _source_content=content)
+            yield dataclasses.replace(
+                call, tool=tool_name_of(call.tool), _source_content=content
+            )
 
         # don't continue unless tool format (or override allows it)
         if active_format != "tool":
@@ -1494,7 +1552,7 @@ class ToolUse:
                 continue
             from .native_names import canonical_tool_name
 
-            tool_name = canonical_tool_name(match.group(1))
+            tool_name = tool_name_of(canonical_tool_name(match.group(1)))
             call_id = match.group(2)
             json_start = match.start(3)
             json_end = find_json_end(content, json_start)
@@ -1536,6 +1594,10 @@ class ToolUse:
           print("Hello, world!")
           ```
         """
+        # No codeblock without two fences, i.e. six backticks (reasoning
+        # stripping only deletes text): skip the fence scans for such replies.
+        if content.count("`") < 6:
+            return
         for codeblock in Codeblock.iter_from_markdown(content, streaming=streaming):
             if tool_use := cls._from_codeblock(codeblock):
                 yield tool_use
@@ -1559,19 +1621,30 @@ class ToolUse:
           </invoke>
           </function_calls>
         """
-        # Check for either format
-        has_tool_use = "<tool-use>" in content and "</tool-use>" in content
-        has_function_calls = (
-            "<function_calls>" in content and "</function_calls>" in content
-        )
+        from . import get_tool  # fmt: skip
 
-        if not (has_tool_use or has_function_calls):
-            return
+        parse = cls._iter_from_xml_lxml if _LXML_AVAILABLE else cls._iter_from_xml_etree
+        for offset, block, calls in iter_xml_blocks(content):
+            if calls is None:
+                for use in parse(block):
+                    start = None if use.start is None else offset + use.start
+                    yield dataclasses.replace(use, start=start)
+                continue
+            for call in calls:
+                # Models write <Shell> too, but an MCP tool may have capitals.
+                name = call.tool if get_tool(call.tool) else call.tool.lower()
+                yield ToolUse(
+                    name, call.args, call.content, start=call.start, _format="xml"
+                )
 
-        if _LXML_AVAILABLE:
-            yield from cls._iter_from_xml_lxml(content)
-        else:
-            yield from cls._iter_from_xml_etree(content)
+    @staticmethod
+    def _find_tag(content: str, tag: str, after: int) -> int | None:
+        """Where the next ``<tag`` begins, so that repeated calls keep their order.
+
+        HTMLParser lowercases tag names, so the case is ignored.
+        """
+        found = re.compile(re.escape(f"<{tag}"), re.IGNORECASE).search(content, after)
+        return found.start() if found else None
 
     @classmethod
     def _iter_from_xml_lxml(cls, content: str) -> Generator[ToolUse, None, None]:
@@ -1588,7 +1661,9 @@ class ToolUse:
                 return fc.xpath(".//invoke")
 
             # Handle gptme format: <tool-use><toolname>...</toolname></tool-use>
+            after = 0
             for tooluse in tool_use_nodes:
+                after = cls._find_tag(content, "tool-use", after) or after
                 for child in tooluse:
                     tool_name = child.tag
                     args = list(child.attrib.values())
@@ -1596,23 +1671,26 @@ class ToolUse:
                     # (handles <, > in code and angle-bracket tokens like <filename>)
                     tool_content = "".join(child.itertext()).strip()
 
-                    # Find the start position of the tool in the original content
-                    # HTMLParser lowercases tag names, so try case-insensitive
-                    start_pos = content.find(f"<{tool_name}")
-                    if start_pos == -1:
-                        start_pos = content.lower().find(f"<{tool_name.lower()}")
+                    start_pos = cls._find_tag(content, tool_name, after)
+                    if start_pos is not None:
+                        after = start_pos + 1
 
                     yield ToolUse(
                         tool_name,
                         args,
                         tool_content,
-                        start=start_pos if start_pos >= 0 else None,
+                        start=start_pos,
                         _format="xml",
                     )
 
             # Handle Haiku format: <function_calls><invoke name="toolname">...</invoke></function_calls>
+            after = 0
             for function_calls in function_call_nodes:
                 for invoke in _invoke_nodes(function_calls):
+                    # Before the name check: a skipped invoke has a tag too.
+                    start_pos = cls._find_tag(content, "invoke", after)
+                    if start_pos is not None:
+                        after = start_pos + 1
                     # Get tool name from 'name' attribute
                     tool_name = invoke.get("name")
                     if not tool_name:
@@ -1624,14 +1702,11 @@ class ToolUse:
                     # (handles <, > in code and angle-bracket tokens like <filename>)
                     tool_content = "".join(invoke.itertext()).strip()
 
-                    # Find the start position of the invoke in the original content
-                    start_pos = content.find(f'<invoke name="{tool_name}"')
-
                     yield ToolUse(
                         tool_name,
                         args,
                         tool_content,
-                        start=start_pos if start_pos >= 0 else None,
+                        start=start_pos,
                         _format="xml",
                     )
         except _XML_PARSE_ERRORS as e:
@@ -1649,35 +1724,42 @@ class ToolUse:
             tree = _ElementTree.fromstring(f"<root>{content}</root>")
 
             # Handle gptme format: <tool-use><toolname>...</toolname></tool-use>
+            after = 0
             for tooluse in tree.findall(".//tool-use"):
+                after = cls._find_tag(content, "tool-use", after) or after
                 for child in tooluse:
                     tool_name = child.tag
                     args = list(child.attrib.values())
                     tool_content = "".join(child.itertext()).strip()
-                    start_pos = content.find(f"<{tool_name}")
+                    start_pos = cls._find_tag(content, tool_name, after)
+                    if start_pos is not None:
+                        after = start_pos + 1
                     yield ToolUse(
                         tool_name,
                         args,
                         tool_content,
-                        start=start_pos if start_pos >= 0 else None,
+                        start=start_pos,
                         _format="xml",
                     )
 
             # Handle Haiku format: <function_calls><invoke name="toolname">...</invoke></function_calls>
+            after = 0
             for function_calls in tree.findall(".//function_calls"):
                 for invoke in function_calls.findall(".//invoke"):
+                    start_pos = cls._find_tag(content, "invoke", after)
+                    if start_pos is not None:
+                        after = start_pos + 1
                     invoke_name = invoke.get("name")
                     if not invoke_name:
                         continue
                     tool_name = invoke_name
                     args = [v for k, v in invoke.attrib.items() if k != "name"]
                     tool_content = "".join(invoke.itertext()).strip()
-                    start_pos = content.find(f'<invoke name="{tool_name}"')
                     yield ToolUse(
                         tool_name,
                         args,
                         tool_content,
-                        start=start_pos if start_pos >= 0 else None,
+                        start=start_pos,
                         _format="xml",
                     )
         except _ElementTree.ParseError as e:
@@ -1861,7 +1943,19 @@ def load_from_file(path: Path) -> list[ToolSpec]:
     if spec is None or spec.loader is None:
         raise ValueError(f"Could not load spec for tool file: {path}")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    try:
+        spec.loader.exec_module(module)
+    except Exception as err:
+        # The user's own file is broken: say where, without gptme's stack.
+        lines = [
+            frame.lineno
+            for frame in traceback.extract_tb(err.__traceback__)
+            if frame.filename == str(resolved_path)
+        ]
+        where = f" (line {lines[-1]})" if lines else ""
+        raise ValueError(
+            f"Could not load tool file {path}: {type(err).__name__}: {err}{where}"
+        ) from err
 
     # Discover ToolSpec instances in the imported module
     tools = list(_iter_tool_specs(module))

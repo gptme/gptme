@@ -1,4 +1,5 @@
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -314,6 +315,36 @@ def test_relaxed_match_edits_the_matched_lines_not_an_earlier_substring():
     assert result == (
         "def f():\n    if c:\n        return 1\n    \ndef g():\n    return 2\n\nh()\n"
     )
+
+
+@pytest.mark.parametrize(
+    ("content", "original", "expected"),
+    [
+        # Text follows the match: the line end after the match stays.
+        ("a\n  \nb\nc\n", "a\n\nb", "X\nc\n"),
+        ("a\n  \nb\n", "a\n\nb", "X\n"),
+        # The other way round: the spaces are in ORIGINAL.
+        ("a\n\nb\nc\n", "a\n  \nb", "X\nc\n"),
+        # The match ends the file, without a final newline.
+        ("a\n  \nb", "a\n\nb", "X"),
+        # ORIGINAL ends in a whitespace-only line.
+        ("a\n\nc\n", "a\n  ", "X\nc\n"),
+    ],
+)
+def test_relaxed_match_keeps_the_text_after_it(content, original, expected):
+    """ORIGINAL's last line has no line end, but the file's line usually does."""
+    assert Patch(original, "X").apply(content) == expected
+
+
+@pytest.mark.parametrize("content", ["a\n  \nbc\n", "a\n  \n  b\n"])
+def test_relaxed_match_needs_the_whole_last_line(content):
+    with pytest.raises(ValueError, match="original chunk not found"):
+        Patch("a\n\nb", "X").apply(content)
+
+
+def test_relaxed_match_in_two_places_is_refused_when_text_follows():
+    with pytest.raises(ValueError, match="2 matches with relaxed whitespace"):
+        Patch("a\n\nb", "X").apply("a\n  \nb\nc\na\n\t\nb\nd\n")
 
 
 def test_relaxed_ambiguous_match_does_not_rescan_character_offsets(monkeypatch):
@@ -655,3 +686,34 @@ def test_execute_patch_drops_cr_from_closing_marker(
 
     assert any("successfully" in msg.content for msg in messages)
     assert target.read_bytes() == b"new" + ending + b"untouched" + ending
+
+
+def test_execute_patch_single_line_typo_shows_closest_lines(tmp_path: Path) -> None:
+    target = tmp_path / "target.py"
+    target.write_text(
+        "def alpha():\n    return 1\n\ndef compute_total(items):\n    return sum(items)\n",
+        encoding="utf-8",
+    )
+    patch = (
+        "<<<<<<< ORIGINAL\n"
+        "def compute_totals(items):\n"
+        "=======\n"
+        "def compute_total(items, tax=0):\n"
+        ">>>>>>> UPDATED\n"
+    )
+
+    messages = list(execute_patch(patch, [str(target)], None))
+    assert any("The closest match is lines" in msg.content for msg in messages)
+    assert any("def compute_total(items):" in msg.content for msg in messages)
+
+
+@pytest.mark.parametrize(("lines", "wanted", "width"), [(30_000, 40, 1), (500, 40, 60)])
+def test_similar_line_search_does_not_make_a_failed_patch_wait(lines, wanted, width):
+    from gptme.tools.patch import _closest_lines
+
+    pad = "x" * width
+    content = "\n".join(f"value_{i} = compute({i}, {pad})" for i in range(lines))
+    original = "\n".join(f"valve_{i} := compute[{i}, {pad}]" for i in range(wanted))
+    start = time.monotonic()
+    assert _closest_lines(content, original) == ""
+    assert time.monotonic() - start < 5

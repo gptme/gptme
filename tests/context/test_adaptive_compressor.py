@@ -191,6 +191,19 @@ class TestScoreSentence:
 # ──────────────────── extractive_compress ────────────────────
 
 
+def test_literal_markers_survive_compression():
+    first = "```python\nprint('__CODE_BLOCK_1__')\n```"
+    second = "```text\noutput\n```"
+    content = (
+        f"Literal __CODE_BLOCK_0__. Here is code: {first}. "
+        f"Next: {second}. Another sentence. Final notes."
+    )
+
+    compressed = extractive_compress(content, target_ratio=1.0)
+    assert compressed == content
+    assert extractive_compress(content, target_ratio=0.1).count(second) == 1
+
+
 class TestExtractiveCompress:
     def test_short_content_unchanged(self):
         """Content with <=3 sentences should not be compressed."""

@@ -275,7 +275,7 @@ class TestBrowserThreadInit:
         finally:
             bt.stop()
 
-    def test_init_error_missing_executable(self, mock_playwright):
+    def test_init_error_missing_executable(self, mock_playwright, caplog):
         mock_pw, _ = mock_playwright
         mock_pw.chromium.launch.side_effect = RuntimeError(
             "Executable doesn't exist at /path/to/chromium"
@@ -283,6 +283,25 @@ class TestBrowserThreadInit:
         with pytest.raises(RuntimeError, match="Browser executable not found") as e:
             BrowserThread()
         assert str(e.value).endswith(f"Run: {get_browser_install_command()}")
+
+        records = [r for r in caplog.records if "Failed to launch" in r.message]
+        assert len(records) == 1
+        assert "Browser executable not found. Run: " in records[0].message
+        assert not records[0].exc_info
+
+    def test_init_error_missing_system_libraries(self, mock_playwright, caplog):
+        """A server without desktop libraries: Playwright prints 60 lines of logs."""
+        mock_pw, _ = mock_playwright
+        mock_pw.chromium.launch.side_effect = RuntimeError(
+            "BrowserType.launch: Target page, context or browser has been closed\n"
+            "Browser logs:\n<launching> /x/chrome-headless-shell --headless\n"
+            "[pid=1][err] /x/chrome-headless-shell: error while loading shared "
+            "libraries: libnspr4.so: cannot open shared object file: No such file"
+        )
+        with pytest.raises(RuntimeError, match=r"libnspr4\.so") as e:
+            BrowserThread()
+        assert "playwright install-deps chromium-headless-shell" in str(e.value)
+        assert "<launching>" not in str(e.value) + caplog.text
 
     def test_init_error_generic(self, mock_playwright):
         mock_pw, _ = mock_playwright

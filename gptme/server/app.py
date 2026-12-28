@@ -3,6 +3,7 @@ Flask application factory for gptme server.
 """
 
 import atexit
+import errno
 import logging
 import os
 from importlib import resources
@@ -11,15 +12,17 @@ from pathlib import Path
 import flask
 from flask_compress import Compress
 from flask_cors import CORS
+from werkzeug.security import safe_join
 
 from ..config.trust import disable_prompts
+from ..dirs import get_logs_dir
 
 logger = logging.getLogger(__name__)
 
 # Resolve static/media paths from the gptme package
 _gptme_path_ctx = resources.as_file(resources.files("gptme"))
 _root_path = _gptme_path_ctx.__enter__()
-# The computer-use VNC view, served when no modern web UI provides its own.
+# The computer-use page: the chat next to the live desktop.
 _computer_view_path = _root_path / "server" / "computer_view"
 # Bundled modern webui (populated by `make bundle-webui` or the release workflow)
 _bundled_webui_path = _root_path / "server" / "webui-dist"
@@ -42,6 +45,28 @@ MULTIPART_ENDPOINTS = frozenset(
         "workspace_api.upload_files",
     }
 )
+
+_DISK_FULL = (errno.ENOSPC, errno.EDQUOT)
+
+
+def _storage_error_message(e: OSError) -> str | None:
+    """What a user can do about a failed write, or None for any other error."""
+    # A failed write() has no filename, so which disk it was is unknown: chats and
+    # the project can be on different ones.
+    path = e.filename
+    if e.errno in _DISK_FULL:
+        if path:
+            return f"The disk is full. Free some space for {path} and try again."
+        logs = get_logs_dir(create=False)
+        return (
+            "The disk is full. Free some space and try again. "
+            f"gptme saves chats in {logs}; files go to the project folder."
+        )
+    if e.errno == errno.EROFS:
+        return f"Cannot write to {path or 'the disk'}: it is read-only."
+    if e.errno in (errno.EACCES, errno.EPERM) and path:
+        return f"No permission to access {path}."
+    return None
 
 
 def max_json_request_bytes() -> int:
@@ -150,6 +175,7 @@ def create_app(
     default_profile: str | None = None,
     allowed_hosts: list[str] | None = None,
     tool_allowlist: list[str] | None = None,
+    default_workspace: str | Path | None = None,
 ) -> flask.Flask:
     """Create the Flask app.
 
@@ -171,6 +197,10 @@ def create_app(
             created. Useful for specialized deployments (e.g. the computer-use
             Docker container) where every session should use a specific
             backend-selection policy without requiring the client to set it.
+        default_workspace: Optional directory used as the workspace of new
+            conversations whose request names none. Without it they get an
+            isolated per-conversation workspace (``@log``). An explicit client
+            workspace, including ``@log``, always wins.
     """
     # Fail startup on an invalid operator-set A2A public URL instead of
     # advertising an unsafe endpoint on the agent card.
@@ -183,6 +213,11 @@ def create_app(
 
     static_folder = _resolve_static_folder(webui_dir)
     app = flask.Flask(__name__, static_folder=static_folder)
+
+    # The deprecated ?token= fallback and preview tickets must not reach the logs.
+    from ..util.url_redaction import install_werkzeug_token_redaction
+
+    install_werkzeug_token_redaction(app.logger)
     app.config["MAX_CONTENT_LENGTH"] = MAX_REQUEST_BYTES
     json_cap = max_json_request_bytes()
 
@@ -219,12 +254,29 @@ def create_app(
     if default_profile is not None:
         app.config["SERVER_DEFAULT_PROFILE"] = default_profile
 
+    # Workspace for new conversations that don't name one (see the conversation
+    # PUT endpoint); advertised on /api/v2 so clients can show it before send.
+    if default_workspace is not None:
+        workspace_dir = Path(default_workspace).expanduser().resolve()
+        if not workspace_dir.is_dir():
+            raise ValueError(
+                f"default workspace is not a directory: {default_workspace}"
+            )
+        app.config["SERVER_DEFAULT_WORKSPACE"] = str(workspace_dir)
+
     # Server-level tool allowlist (``--tools``). init() stores it in a
     # ContextVar that request threads don't see, so keep it on the app and use
     # it as the default (and upper bound) for new conversations. ``[]`` means
     # "no tools"; ``None`` means unrestricted.
     if tool_allowlist is not None:
         app.config["SERVER_TOOL_ALLOWLIST"] = list(tool_allowlist)
+    # Step threads have no app context. Always refresh, so a later create_app()
+    # in the same process doesn't inherit a previous app's allowlist.
+    from .session_models import SessionManager
+
+    SessionManager.set_server_tool_allowlist(
+        None if tool_allowlist is None else list(tool_allowlist)
+    )
 
     # Capture the server's default model from the startup context
     # This is needed because ContextVar doesn't propagate across request contexts
@@ -259,6 +311,7 @@ def create_app(
     from .artifacts_api import artifacts_api  # fmt: skip
     from .auth import auth_api  # fmt: skip
     from .computer_api import computer_api  # fmt: skip
+    from .file_history_api import file_history_api  # fmt: skip
     from .gptodo_api import gptodo_api  # fmt: skip
     from .panels_api import panels_api  # fmt: skip
     from .preview_proxy_api import preview_proxy_api  # fmt: skip
@@ -278,6 +331,7 @@ def create_app(
     app.register_blueprint(gptodo_api)
     app.register_blueprint(skills_api)
     app.register_blueprint(artifacts_api)
+    app.register_blueprint(file_history_api)
     app.register_blueprint(subagents_api)
     app.register_blueprint(panels_api)
     app.register_blueprint(tools_api)
@@ -391,11 +445,8 @@ def create_app(
 
     @app.route("/computer")
     def computer():
-        # A modern build ships its own computer-use view behind client-side
-        # routing; without one, serve the standalone VNC page directly so the
-        # computer-use container keeps working.
-        if webui_available:
-            return app.send_static_file("index.html")
+        # The web UI has no route for this: the page is standalone and shows the
+        # chat (/chat) next to the desktop.
         return flask.send_from_directory(_computer_view_path, "computer.html")
 
     @app.route("/favicon.png")
@@ -418,8 +469,11 @@ def create_app(
                     content_type="application/json",
                 )
             assert static_folder is not None  # guarded by webui_available
-            asset = static_folder / path
-            if asset.is_file():
+            # safe_join refuses ``..`` and absolute segments: this route is
+            # unauthenticated, so the status must not reveal files outside the
+            # web UI directory.
+            asset = safe_join(str(static_folder), path)
+            if asset is not None and Path(asset).is_file():
                 return app.send_static_file(path)
             return app.send_static_file("index.html")
 
@@ -428,11 +482,40 @@ def create_app(
     # which breaks webui clients that expect JSON from every /api/* response.
     from werkzeug.exceptions import HTTPException  # fmt: skip
 
+    from ..logmanager.manager import ConversationLockedError  # fmt: skip
+
     @app.errorhandler(HTTPException)
     def handle_http_exception(e: HTTPException) -> flask.Response:
         return flask.Response(
             response=flask.json.dumps({"error": e.description}),
             status=e.code,
+            content_type="application/json",
+        )
+
+    @app.errorhandler(ConversationLockedError)
+    def handle_conversation_locked(e: ConversationLockedError) -> flask.Response:
+        logger.warning("%s", e)
+        return flask.Response(
+            response=flask.json.dumps(
+                {
+                    "error": "This conversation is in use. If it is open in another "
+                    "gptme process, for example in a terminal, close it there. "
+                    "Then try again."
+                }
+            ),
+            status=409,
+            content_type="application/json",
+        )
+
+    @app.errorhandler(OSError)
+    def handle_storage_error(e: OSError) -> flask.Response:
+        reason = _storage_error_message(e)
+        if reason is None:
+            raise e  # logged and answered as a plain 500
+        logger.error("%s %s: %s", flask.request.method, flask.request.path, e)
+        return flask.Response(
+            response=flask.json.dumps({"error": reason}),
+            status=507 if e.errno in _DISK_FULL else 500,
             content_type="application/json",
         )
 

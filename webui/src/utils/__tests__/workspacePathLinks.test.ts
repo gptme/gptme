@@ -126,6 +126,26 @@ describe('linkWorkspacePaths', () => {
     expect(root.querySelector(`.${WORKSPACE_PATH_LINK_CLASS}`)?.textContent).toBe('out/a.md');
   });
 
+  it('keeps the streamed text nodes of a run without a link', async () => {
+    const root = document.createElement('div');
+    root.innerHTML = '<p></p><p></p>';
+    const [plain, linked] = Array.from(root.children);
+    plain.append('nothing here, ', 'not even gone.md', ' to link');
+    linked.append('see out/a.md', ' and out/b', '.html now');
+    const nodes = Array.from(plain.childNodes);
+    await linkWorkspacePaths(root, {
+      listDirectory: (dir) => Promise.resolve(listings[dir]),
+      getWorkspaceRoots: () => Promise.reject(new Error('unused')),
+      onOpen: jest.fn(),
+      isCurrent: () => true,
+    });
+    expect(Array.from(plain.childNodes)).toEqual(nodes);
+    expect(plain.childNodes[0]).toBe(nodes[0]);
+    const links = Array.from(root.querySelectorAll(`.${WORKSPACE_PATH_LINK_CLASS}`));
+    expect(links.map((l) => l.textContent)).toEqual(['out/a.md', 'out/b.html']);
+    expect(linked.textContent).toBe('see out/a.md and out/b.html now');
+  });
+
   it('leaves missing files, directories and outside paths as they were', async () => {
     const html =
       '<p><code>gone.md</code> <code>out/dir.d</code> <code>nodir/a.md</code> <code>/etc/a.md</code></p>';

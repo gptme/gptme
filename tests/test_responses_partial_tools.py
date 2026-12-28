@@ -40,6 +40,31 @@ def _tools(content: str) -> list[ToolUse]:
     return list(ToolUse.iter_from_content(content, "tool"))
 
 
+@pytest.mark.parametrize(
+    ("prefix", "terminal", "sdk"),
+    [("reasoning.delta", "done", False), ("reasoning_text.delta", "completed", True)],
+)
+@pytest.mark.parametrize(
+    "part",
+    [
+        {"type": "output_text", "text": "Answer."},
+        {"type": "refusal", "refusal": "Answer."},
+    ],
+)
+def test_reasoning_alone_does_not_hide_terminal_message(
+    prefix: str, terminal: str, sdk: bool, part: dict[str, str]
+) -> None:
+    message = {"type": "message", "content": [part]}
+    output = _render(
+        [
+            _event(prefix, delta="Checking."),
+            _event(terminal, response={"output": [message]}),
+        ],
+        sdk,
+    )
+    assert output == "<think>\nChecking.\n</think>\nAnswer."
+
+
 @pytest.mark.parametrize("terminal", ["done", "completed"])
 @pytest.mark.parametrize("sdk", [False, True])
 @pytest.mark.parametrize(
@@ -255,6 +280,32 @@ def test_truncated_or_nonobject_arguments_never_become_tools(
             _event(terminal, response={"output": [_call(arguments=arguments)]})
         )
         assert not _tools(_render(events))
+
+
+@pytest.mark.parametrize("sdk", [False, True])
+@pytest.mark.parametrize("kind", ["delta", "done"])
+@pytest.mark.parametrize("terminal_output", [False, True])
+def test_unrouted_arguments_never_default_to_first_parallel_call(
+    sdk: bool, kind: str, terminal_output: bool
+) -> None:
+    first, second = _call(), _call(2, '{"command":"pwd"}')
+    # An older provider may omit routing fields. With two calls the fragment
+    # cannot be attributed, even if it is a complete JSON object.
+    payload = {"delta" if kind == "delta" else "arguments": second["arguments"]}
+    events = [
+        _event("output_item.added", output_index=0, item={**first, "arguments": ""}),
+        _event("output_item.added", output_index=1, item={**second, "arguments": ""}),
+        _event(f"function_call_arguments.{kind}", **payload),
+        _event(
+            "function_call_arguments.delta", item_id="item_2", delta=second["arguments"]
+        ),
+        _event("done", response={"output": [first, second]} if terminal_output else {}),
+    ]
+    tools = _tools(_render(events, sdk))
+    expected = [("call_2", {"command": "pwd"})]
+    if terminal_output:
+        expected.insert(0, ("call_1", {"command": "ls"}))
+    assert [(tool.call_id, tool.kwargs) for tool in tools] == expected
 
 
 def test_complete_call_without_terminal_output_retains_legacy_support() -> None:

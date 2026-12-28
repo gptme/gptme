@@ -22,6 +22,7 @@ from gptme.util.gh import (
     merge_github_pr,
     parse_github_ref,
     parse_github_url,
+    run_gh_json,
     search_github_issues,
     search_github_prs,
     transform_github_url,
@@ -365,8 +366,9 @@ def test_get_github_pr_content_real():
     # so the unresolved section should NOT appear
     assert "Review Comments (Unresolved)" not in content
 
-    # Check for GitHub Actions status
-    assert "GitHub Actions Status" in content
+    # The "GitHub Actions Status" section is not asserted here: GitHub no longer
+    # returns check runs for this old PR's head commit.  Stubbed coverage lives
+    # in ``test_util_gh_mocked.py::test_pr_content_includes_actions_status``.
 
 
 @pytest.mark.slow
@@ -1902,3 +1904,41 @@ class TestSubprocessTimeouts:
         msg = str(result["message"])
         assert "timed out" in msg
         assert "gh issue comment" not in msg
+
+
+def _gh_bytes_on_cp1252(payload: bytes):
+    """Fake ``subprocess.run`` that decodes like a pipe on a cp1252 locale.
+
+    ``gh`` always writes UTF-8, but ``text=True`` alone decodes with the locale
+    encoding, which is cp1252 on many Windows installs.
+    """
+
+    def run(cmd, **kwargs):
+        encoding = kwargs.get("encoding") or "cp1252"
+        stdout = payload.decode(encoding, kwargs.get("errors") or "strict")
+        return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+
+    return run
+
+
+# The right quote's UTF-8 form contains 0x9d, which cp1252 cannot decode at all.
+@pytest.mark.parametrize("title", ["café — fix", "a “quoted” title", "修复 🐛"])
+def test_gh_json_output_is_read_as_utf8(title: str):
+    payload = json.dumps([{"number": 1, "title": title}], ensure_ascii=False).encode()
+    with patch(
+        "gptme.util.gh.subprocess.run", side_effect=_gh_bytes_on_cp1252(payload)
+    ):
+        assert run_gh_json(["gh", "issue", "list"]) == [{"number": 1, "title": title}]
+
+
+def test_pr_diff_is_read_as_utf8_and_tolerates_other_bytes():
+    # A diff can touch files in any encoding, so one stray byte must not lose it.
+    payload = "+café 🐛\n".encode() + b"+latin-1: \xe9\n"
+    with (
+        patch("gptme.util.gh.shutil.which", return_value="/usr/bin/gh"),
+        patch("gptme.util.gh.subprocess.run", side_effect=_gh_bytes_on_cp1252(payload)),
+    ):
+        diff = get_github_pr_diff("owner", "repo", "1")
+    assert diff is not None
+    assert "+café 🐛" in diff
+    assert "+latin-1: \ufffd" in diff

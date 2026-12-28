@@ -233,7 +233,8 @@ def test_clipboard_handler_emits_working_attachment(
     buffer = Buffer()
     event = MagicMock(spec=KeyPressEvent)
     event.current_buffer = buffer
-    event.data = str(picture)
+    # A terminal sends an empty paste when the clipboard holds only an image.
+    event.data = "" if native_image else str(picture)
     keys = (Keys.ControlV if key == "control-v" else Keys.BracketedPaste,)
     assert session.key_bindings is not None
     bindings = session.key_bindings.get_bindings_for_keys(keys)
@@ -572,12 +573,14 @@ async def test_cli_aborted_directory_completion_does_not_authorize_next_prompt(
     prompt.clear_path_cache()
 
 
+@pytest.mark.parametrize("picture_too", [False, True])
 @pytest.mark.parametrize("key", ["control-v", "bracketed-paste"])
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
         ("ordinary clipboard text", "ordinary clipboard text"),
         ("first\r\nsecond\rthird", "first\r\nsecond\rthird"),
+        ("\t\t\n", "\t\t\n"),  # blank cells
         (
             "https://example.com/image.png",
             "View this image: https://example.com/image.png",
@@ -585,8 +588,10 @@ async def test_cli_aborted_directory_completion_does_not_authorize_next_prompt(
     ],
 )
 def test_clipboard_image_rejection_preserves_text_and_urls(
-    tmp_path, monkeypatch, key: str, text: str, expected: str
+    tmp_path, monkeypatch, key: str, text: str, expected: str, picture_too: bool
 ) -> None:
+    if picture_too and key == "control-v":
+        pytest.skip("Ctrl+V is the image paste key: an image wins there")
     from types import SimpleNamespace
 
     from prompt_toolkit.buffer import Buffer
@@ -604,7 +609,11 @@ def test_clipboard_image_rejection_preserves_text_and_urls(
             app=SimpleNamespace(on_reset=MagicMock()), **kwargs
         ),
     )
-    monkeypatch.setattr(clipboard, "paste_image", lambda: None)
+    # Excel and Numbers copy a picture of the cells along with their text.
+    picture = tmp_path / "cells.png"
+    monkeypatch.setattr(
+        clipboard, "paste_image", lambda: picture if picture_too else None
+    )
     monkeypatch.setattr(clipboard, "paste_text", lambda: text)
     session = prompt.get_prompt_session()
     buffer = Buffer()
@@ -617,6 +626,52 @@ def test_clipboard_image_rejection_preserves_text_and_urls(
     if key == "bracketed-paste":
         expected = expected.replace("\r\n", "\n").replace("\r", "\n")
     assert buffer.text == expected
+
+
+@pytest.mark.parametrize("quote", ["macos", "linux", "two files", "text"])
+def test_image_dropped_on_the_terminal_is_attached(
+    tmp_path, monkeypatch, quote: str
+) -> None:
+    """Terminals insert a dropped file the way a shell would need it."""
+    from types import SimpleNamespace
+
+    from prompt_toolkit.buffer import Buffer
+    from prompt_toolkit.key_binding.key_processor import KeyPressEvent
+    from prompt_toolkit.keys import Keys
+
+    from gptme.util import prompt
+
+    # macOS puts a narrow no-break space before AM/PM in screenshot names
+    shot = tmp_path / "Screenshot 2026-12-24 at 3.11.12\u202fPM.png"
+    other = tmp_path / "other.png"
+    for picture in (shot, other):
+        Image.new("RGB", (2, 2), "blue").save(picture)
+    escaped = str(shot).replace(" ", "\\ ")
+    text, files = {
+        "macos": (f"{escaped} ", [shot]),
+        "linux": (f"'{shot}' ", [shot]),
+        "two files": (f"{escaped} {other} ", [shot, other]),
+        "text": (f"compare {escaped} ", []),
+    }[quote]
+    monkeypatch.setattr(prompt, "_prompt_session", None)
+    monkeypatch.setattr(prompt, "get_pt_history_file", lambda: tmp_path / "history")
+    monkeypatch.setattr(
+        prompt,
+        "PromptSession",
+        lambda **kwargs: SimpleNamespace(
+            app=SimpleNamespace(on_reset=MagicMock()), **kwargs
+        ),
+    )
+    session = prompt.get_prompt_session()
+    buffer = Buffer()
+    event = MagicMock(spec=KeyPressEvent)
+    event.current_buffer = buffer
+    event.data = text
+    assert session.key_bindings is not None
+    session.key_bindings.get_bindings_for_keys((Keys.BracketedPaste,))[0].handler(event)
+    if quote == "text":
+        assert buffer.text == text
+    assert context._include_paths(Message("user", buffer.text)).files == files
 
 
 @pytest.mark.parametrize("first_name", ["first.txt", "first file.txt"])

@@ -38,7 +38,10 @@ There are three distinct ways for work to continue in the background:
   sessions, so specify the directory inside every explicit background call.
 - **Automatic foreground promotion** leaves the already-running command in its
   existing shell when it exceeds the soft timeout. It does not relaunch that
-  command using the explicit-background inheritance rules.
+  command using the explicit-background inheritance rules. It keeps the hard
+  timeout (``GPTME_SHELL_TIMEOUT``, 1200 seconds per command by default); the
+  promotion message reports the current command's remaining time. For longer
+  work, use ``background: true`` from the start, which has no shell timeout.
 - **Bash job control** (``command &``) launches from the current shell and inherits
   its state at launch. It is not the structured ``background`` parameter.
   When a server tool worker ends with Bash jobs still running, their shell is
@@ -68,7 +71,9 @@ running a build/test command. For a disposable worktree, a harmless check is:
 
 Do not set a path variable in one foreground call and assume it exists in a
 later explicit background call. Files remain shared; shell process state does
-not. Managed jobs report their completion automatically. Control them with the
+not. Managed jobs report their completion automatically, and are stopped when
+the gptme session ends: start an app that should outlive it in another terminal.
+Control them with the
 :doc:`jobs <jobs>` tool (``job_output``, ``job_wait``, ``job_stop``,
 ``jobs_list``): typed calls with nothing to parse. The shell runs everything as
 Bash, so ``kill``, ``jobs``, ``wait`` and ``output`` are Bash's own, where ``N``

@@ -71,7 +71,7 @@ Installation
 
 The TUI requires the ``tui`` extra::
 
-    pipx install 'gptme[tui]'
+    pipx install --force 'gptme[tui]'
 
 Usage
 -----
@@ -92,7 +92,9 @@ a specific one by name::
 
 Conversations are stored in the same format and location as CLI conversations,
 so they can be opened interchangeably: start in the TUI, resume in the CLI
-(``gptme --resume``), or vice versa (``gptme-tui -n <name>``).
+(``gptme --resume``), or vice versa (``gptme-tui -n <name>``). A resumed
+conversation continues in its saved workspace, wherever you start the TUI from;
+pass ``-w .`` to move it to the current directory.
 
 To switch without leaving the conversation, use ``/restart cli`` in the TUI or
 ``/restart tui`` in the CLI. ``/restart web`` opens the conversation in the
@@ -105,7 +107,7 @@ Run an ACP agent
 Use ``--acp`` to run the TUI as an :doc:`ACP client <acp>`. Install both
 extras and start a session with gptme or another installed agent::
 
-    pipx install 'gptme[tui,acp]'
+    pipx install --force 'gptme[tui,acp]'
     gptme-tui --acp
     gptme-tui --acp -- "Explain the project structure"
     gptme-tui --acp "opencode acp" -w ~/project
@@ -261,7 +263,27 @@ turn ends, and so does everything queued after it.
 
 When a tool is about to execute, a confirmation dialog shows a preview;
 press :kbd:`y` to execute, :kbd:`n` to skip, or :kbd:`a` to auto-confirm for
-the rest of the session.
+the rest of the session. If the call looks risky, for example because it
+can show a password, the dialog says so. These letters answer after half a second. If you go on
+typing or paste text in that time, or begin with any other letter, you are
+writing a message, and nothing is answered. :kbd:`Backspace`, or
+scrolling the preview with a key, takes the letter back. :kbd:`Enter`, or the
+same letter twice, answers at once.
+
+If you are writing a message when a dialog opens, the keys you type still go to
+that message, :kbd:`Enter` and :kbd:`Tab` included. Press :kbd:`Esc` to move the
+keyboard to the dialog; then its own keys answer it, and a second :kbd:`Esc`
+skips it. Your message is kept.
+
+When a command is longer than the dialog, its lower edge says how many lines are
+still below, as shown there: a long line that wraps counts once for each row.
+:kbd:`PageUp` and :kbd:`PageDown` scroll the preview. A long question or
+description scrolls with the same keys, and its answers stay in view below it.
+The arrow keys move through the answers.
+
+If the agent asks for a secret, such as an API key, pasted text goes to that
+question and not to your message, and :kbd:`Enter` doesn't send your message
+until you have answered.
 
 Commands
 --------

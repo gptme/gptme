@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib
 import logging
+import pkgutil
 from typing import TYPE_CHECKING
 
 from .entrypoints import discover_entrypoint_plugins
@@ -17,6 +18,8 @@ from .plugin import GptmePlugin, normalize_plugin_name
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from ..config import Config
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +34,55 @@ def get_all_plugins() -> list[GptmePlugin]:
     Returns an empty list if :func:`discover_all_plugins` has not been called.
     """
     return list(_all_plugins)
+
+
+def get_active_plugins(config: Config | None = None) -> list[GptmePlugin]:
+    """Return plugins active for *config* (defaults to the current context config).
+
+    Folder-based plugins are resolved from ``config.get_plugin_config()`` so
+    revoking a project's trust or switching workspaces in a long-running server
+    never leaks startup-cwd or revoked project plugins into later steps.
+    Entry-point plugins come from :func:`get_all_plugins` and are filtered by
+    the current allowlist.
+    """
+    if config is None:
+        from ..config import get_config
+
+        config = get_config()
+
+    folder_paths, enabled = config.get_plugin_config()
+    enabled_norm = (
+        frozenset(normalize_plugin_name(name) for name in enabled)
+        if enabled is not None
+        else None
+    )
+
+    plugins: list[GptmePlugin] = []
+    if folder_paths:
+        from . import discover_plugins
+
+        plugins.extend(
+            _folder_plugin_to_gptme_plugin(fp)
+            for fp in discover_plugins(folder_paths)
+            if enabled_norm is None or normalize_plugin_name(fp.name) in enabled_norm
+        )
+
+    folder_names = {p.name for p in plugins}
+    for plugin in get_all_plugins():
+        if plugin._folder_path is not None:
+            continue
+        if plugin.name in folder_names:
+            continue
+        # An entry-point plugin may be enabled by its manifest name, entry-point
+        # name or package name (see discover_entrypoint_plugins).
+        if enabled_norm is not None and not (
+            {normalize_plugin_name(plugin.name), *plugin._entrypoint_names}
+            & enabled_norm
+        ):
+            continue
+        plugins.append(plugin)
+
+    return plugins
 
 
 def discover_all_plugins(
@@ -146,6 +198,7 @@ def _folder_plugin_to_gptme_plugin(plugin: Plugin) -> GptmePlugin:
     """Adapt a folder-based Plugin to the unified GptmePlugin interface."""
     return GptmePlugin(
         name=plugin.name,
+        _folder_path=plugin.path,
         tool_modules=list(plugin.tool_modules),
         register_hooks=_make_hook_registrar(plugin.hook_modules)
         if plugin.hook_modules
@@ -156,23 +209,57 @@ def _folder_plugin_to_gptme_plugin(plugin: Plugin) -> GptmePlugin:
     )
 
 
+def register_component(module_name: str, kind: str) -> bool:
+    """Import a plugin's hook or command module and call its ``register()``.
+
+    A package without its own ``register()`` (e.g. an empty ``__init__.py``) has
+    the ``register()`` of each of its modules called instead. Returns whether
+    anything was registered; problems are logged, not raised.
+    """
+    try:
+        module = importlib.import_module(module_name)
+    except Exception as e:
+        logger.error("Failed to register %ss from %s: %s", kind, module_name, e)
+        return False
+
+    if hasattr(module, "register"):
+        try:
+            module.register()
+        except Exception as e:
+            logger.error("Failed to register %ss from %s: %s", kind, module_name, e)
+            return False
+        logger.debug("Registered %ss from %s", kind, module_name)
+        return True
+
+    registered = False
+    failed = False
+    for info in pkgutil.iter_modules(getattr(module, "__path__", [])):
+        if info.name.startswith("_"):
+            continue
+        name = f"{module_name}.{info.name}"
+        try:
+            submodule = importlib.import_module(name)
+            if hasattr(submodule, "register"):
+                submodule.register()
+                registered = True
+                logger.debug("Registered %ss from %s", kind, name)
+        except Exception as e:
+            failed = True
+            logger.error("Failed to register %ss from %s: %s", kind, name, e)
+    if not registered and not failed:
+        logger.warning(
+            "%s module %s has no register() function", kind.capitalize(), module_name
+        )
+    return registered
+
+
 def _make_hook_registrar(hook_modules: list[str]):
     """Create a callable that registers hooks from the given module names."""
     hook_modules = list(hook_modules)  # defensive copy
 
     def registrar():
         for module_name in hook_modules:
-            try:
-                module = importlib.import_module(module_name)
-                if hasattr(module, "register"):
-                    module.register()
-                    logger.debug("Registered hooks from %s", module_name)
-                else:
-                    logger.warning(
-                        "Hook module %s has no register() function", module_name
-                    )
-            except Exception as exc:
-                logger.error("Failed to register hooks from %s: %s", module_name, exc)
+            register_component(module_name, "hook")
 
     return registrar
 
@@ -183,19 +270,7 @@ def _make_command_registrar(command_modules: list[str]):
 
     def registrar():
         for module_name in command_modules:
-            try:
-                module = importlib.import_module(module_name)
-                if hasattr(module, "register"):
-                    module.register()
-                    logger.debug("Registered commands from %s", module_name)
-                else:
-                    logger.warning(
-                        "Command module %s has no register() function", module_name
-                    )
-            except Exception as exc:
-                logger.error(
-                    "Failed to register commands from %s: %s", module_name, exc
-                )
+            register_component(module_name, "command")
 
     return registrar
 

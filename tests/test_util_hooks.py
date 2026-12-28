@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import textwrap
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
@@ -16,10 +16,6 @@ from gptme.cli.cmd_hooks import (
     _is_hook_installed,
 )
 from gptme.cli.util import main
-
-if TYPE_CHECKING:
-    from pathlib import Path
-
 
 # ---------------------------------------------------------------------------
 # Helper fixtures
@@ -239,6 +235,75 @@ def test_status_shows_installed(runner: CliRunner, workspace: Path) -> None:
     result = runner.invoke(main, ["hooks", "status", "--workspace", str(workspace)])
     assert result.exit_code == 0, result.output
     assert "✅" in result.output
+
+
+# ---------------------------------------------------------------------------
+# --codex
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def codex_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path / "codex-home"
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    return home
+
+
+def test_codex_lifecycle_keeps_other_hooks(
+    runner: CliRunner, tmp_path: Path, codex_home: Path
+) -> None:
+    """Install, status and uninstall edit only gptme's entries in hooks.json."""
+    codex_home.mkdir()
+    hooks_file = codex_home / "hooks.json"
+    other = {"hooks": [{"type": "command", "command": "other_hook.py"}]}
+    hooks_file.write_text(json.dumps({"hooks": {"UserPromptSubmit": [other]}}))
+    # User-level, like --global: a directory without gptme.toml is fine.
+    where = ["--workspace", str(tmp_path)]
+
+    result = runner.invoke(main, ["hooks", "install", "--codex", *where])
+    assert result.exit_code == 0, result.output
+    assert "/hooks" in result.output  # Codex skips hooks that are not approved
+    cfg = json.loads(hooks_file.read_text())["hooks"]
+    assert cfg["UserPromptSubmit"][0] == other
+    assert _is_hook_installed(cfg, "UserPromptSubmit")
+    assert _is_hook_installed(cfg, "PreToolUse")
+    assert not (tmp_path / ".claude").exists()
+
+    # Installing again changes nothing, but still says what Codex needs.
+    result = runner.invoke(main, ["hooks", "install", "--codex", *where])
+    assert "already present" in result.output
+    assert "/hooks" in result.output
+
+    result = runner.invoke(main, ["hooks", "status", *where])
+    codex_status = result.output.split("[codex]")[1]
+    assert str(hooks_file) in codex_status
+    assert codex_status.count("✅") == 2
+
+    result = runner.invoke(main, ["hooks", "uninstall", "--codex", *where])
+    assert result.exit_code == 0, result.output
+    cfg = json.loads(hooks_file.read_text())["hooks"]
+    assert cfg == {"UserPromptSubmit": [other], "PreToolUse": []}
+
+
+@pytest.mark.parametrize("command", ["install", "uninstall"])
+def test_codex_with_global_is_refused(
+    runner: CliRunner, codex_home: Path, command: str
+) -> None:
+    """Not silently one of the two."""
+    result = runner.invoke(main, ["hooks", command, "--codex", "--global"])
+    assert result.exit_code == 2
+    assert "one at a time" in result.output
+    assert not codex_home.exists()
+
+
+def test_codex_defaults_to_home(
+    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+    result = runner.invoke(main, ["hooks", "install", "--codex"])
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / ".codex" / "hooks.json").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -781,3 +846,93 @@ def test_run_memory_and_lesson_together(
     ]
     assert "Trajectory Persistence" in ctx
     assert "Never disable session persistence" in ctx
+
+
+# ---------------------------------------------------------------------------
+# CLAUDE_CONFIG_DIR policy for hooks install / status / uninstall
+# ---------------------------------------------------------------------------
+
+
+def test_global_hooks_respect_claude_config_dir(
+    runner: CliRunner,
+    workspace: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home_dir = tmp_path / "home"
+    custom_dir = tmp_path / "custom-claude"
+    monkeypatch.setattr(Path, "home", lambda: home_dir)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(custom_dir))
+
+    install_res = runner.invoke(
+        main, ["hooks", "install", "--workspace", str(workspace), "--global"]
+    )
+    assert install_res.exit_code == 0, install_res.output
+    assert (custom_dir / "settings.json").exists()
+    assert not (home_dir / ".claude" / "settings.json").exists()
+
+    status_res = runner.invoke(main, ["hooks", "status", "--workspace", str(workspace)])
+    assert status_res.exit_code == 0, status_res.output
+    assert str(custom_dir / "settings.json") in status_res.output
+    assert "✅ UserPromptSubmit" in status_res.output
+
+    uninstall_res = runner.invoke(
+        main, ["hooks", "uninstall", "--workspace", str(workspace), "--global"]
+    )
+    assert uninstall_res.exit_code == 0, uninstall_res.output
+    settings = json.loads((custom_dir / "settings.json").read_text())
+    assert not _is_hook_installed(settings.get("hooks", {}), "UserPromptSubmit")
+
+
+def test_global_hooks_reject_invalid_claude_config_dir(
+    runner: CliRunner,
+    workspace: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home_dir = tmp_path / "home"
+    default_settings = home_dir / ".claude" / "settings.json"
+    default_settings.parent.mkdir(parents=True)
+    default_settings.write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "UserPromptSubmit": [
+                        {
+                            "hooks": [
+                                {"type": "command", "command": "gptme-util hooks run"}
+                            ]
+                        }
+                    ],
+                    "PreToolUse": [
+                        {
+                            "matcher": "*",
+                            "hooks": [
+                                {"type": "command", "command": "gptme-util hooks run"}
+                            ],
+                        }
+                    ],
+                }
+            }
+        )
+    )
+    before = default_settings.read_text()
+
+    monkeypatch.setattr(Path, "home", lambda: home_dir)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "relative/claude-dir")
+
+    install_res = runner.invoke(
+        main, ["hooks", "install", "--workspace", str(workspace), "--global"]
+    )
+    assert install_res.exit_code != 0
+    assert default_settings.read_text() == before
+
+    uninstall_res = runner.invoke(
+        main, ["hooks", "uninstall", "--workspace", str(workspace), "--global"]
+    )
+    assert uninstall_res.exit_code != 0
+    assert default_settings.read_text() == before
+
+    status_res = runner.invoke(main, ["hooks", "status", "--workspace", str(workspace)])
+    assert status_res.exit_code == 0, status_res.output
+    assert str(default_settings) not in status_res.output

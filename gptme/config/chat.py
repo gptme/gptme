@@ -166,10 +166,18 @@ def require_workspace_exists(workspace: Path) -> None:
             "It may have been moved or deleted. Restore the directory, or update "
             "the conversation's workspace (chat.workspace in its config.toml)."
         )
+    if not workspace.is_dir():
+        raise NotADirectoryError(
+            f"Configured workspace is not a directory: {workspace}\n"
+            "Restore the directory, or update "
+            "the conversation's workspace (chat.workspace in its config.toml)."
+        )
 
 
 # Stand-in marking a saved value from_logdir removed (see ChatConfig._preserved).
 _DROPPED = object()
+# Highest accepted value of the sampling settings; the lowest is 0.
+_SAMPLING_MAX = {"temperature": 2.0, "top_p": 1.0}
 # Top-level config.toml sections ChatConfig serializes (and may delete).
 _OWNED_SECTIONS = frozenset({"chat", "env", "mcp"})
 
@@ -214,6 +222,20 @@ def _restore_unowned(
                 table = doc[key]
                 assert isinstance(table, dict)
                 table[k] = v
+
+
+RUN_KINDS = ("eval", "test", "work")
+
+
+def declared_run_kind() -> str | None:
+    """The kind of run its starter declared in GPTME_RUN_KIND."""
+    kind = os.environ.get("GPTME_RUN_KIND") or None
+    if kind is not None and kind not in RUN_KINDS:
+        logger.warning(
+            "Ignoring GPTME_RUN_KIND=%r; use one of %s", kind, ", ".join(RUN_KINDS)
+        )
+        return None
+    return kind
 
 
 @dataclass
@@ -263,8 +285,14 @@ class ChatConfig:
     # system prompt even when the flag is not passed again.
     agent_profile: str | None = None
 
+    # What the conversation was started for: "eval", "test" or "work". Set from
+    # GPTME_RUN_KIND by the first save; None when the starter didn't say.
+    run_kind: str | None = None
+
     # A lenient read may serve metadata, but must never persist its defaults.
     _degraded: bool = False
+    # Why config.toml could not be read (path and parse error); named by save().
+    _load_failure: str | None = None
     env: dict = field(default_factory=dict)
     mcp: MCPConfig | None = None
     # Hostname allowlist for web tool access. None = unrestricted (default).
@@ -277,6 +305,10 @@ class ChatConfig:
     # removed). save() leaves those raw values on disk unless the caller changed
     # the stand-in, so a read-then-save never deletes what it could not parse.
     _preserved: dict = field(default_factory=dict, repr=False, compare=False)
+
+    # The ``tools`` list as read from disk. An entry from it that cannot run on
+    # this machine is skipped at tool init; a newly requested one is an error.
+    _saved_tools: tuple[str, ...] = field(default=(), repr=False, compare=False)
 
     @property
     def agent_config(self) -> AgentConfig | None:
@@ -355,6 +387,23 @@ class ChatConfig:
         if agent_profile is not None and not isinstance(agent_profile, str):
             raise ValueError("chat.agent_profile must be a string")
 
+        name = chat_data.get("name")
+        if name is not None and not isinstance(name, str):
+            if tolerate_malformed_env:
+                # Saved configs are user-editable; a non-string name must not
+                # make the conversation unloadable. Degrade to the default (None)
+                # so the chat can still be opened and repaired via the API.
+                logger.warning(
+                    "chat.name in %s is not a string (%s); ignoring and using default",
+                    path_with_tilde(_logdir / "config.toml")
+                    if _logdir
+                    else "chat config",
+                    type(name).__name__,
+                )
+                chat_data["name"] = None
+            else:
+                raise ValueError("chat.name must be a string")
+
         env = config_data.pop("env", {})
         if not isinstance(env, dict):
             raise ValueError("env must be an object")
@@ -374,7 +423,7 @@ class ChatConfig:
 
         # Type-validate numeric fields so wrong-type values raise ValueError here
         # (at the API boundary) instead of silently storing bad types that crash later.
-        for field_name in ("temperature", "top_p"):
+        for field_name in _SAMPLING_MAX:
             val = chat_data.get(field_name)
             # bool is an int subclass, and NaN/inf pass isinstance: both used to
             # save with 200 and only fail later in the provider call.
@@ -391,6 +440,11 @@ class ChatConfig:
                     finite = False
                 if not finite:
                     raise ValueError(f"chat.{field_name} must be finite")
+                upper = _SAMPLING_MAX[field_name]
+                if val < 0.0 or val > upper:
+                    raise ValueError(
+                        f"chat.{field_name} must be in [0.0, {upper}], got {val}"
+                    )
         # Same for non-numeric scalars: a hand-edited `tools = "shell"` or
         # `model = 5` used to load as-is and then crash later (iterating the
         # string as tool names "s", "h", ...; AttributeError on an int model).
@@ -400,6 +454,8 @@ class ChatConfig:
             or not all(isinstance(t, str) for t in tools_val)
         ):
             raise ValueError("chat.tools must be a list of strings")
+        if chat_data.get("run_kind") not in (None, *RUN_KINDS):
+            raise ValueError(f"chat.run_kind must be one of {', '.join(RUN_KINDS)}")
         for field_name in ("name", "model"):
             val = chat_data.get(field_name)
             if val is not None and not isinstance(val, str):
@@ -489,6 +545,8 @@ class ChatConfig:
             "_logdir",
             "_preserved",
             "_degraded",
+            "_saved_tools",
+            "_load_failure",
             "agent",
             "env",
             "mcp",
@@ -630,6 +688,23 @@ class ChatConfig:
                     )
                     chat.pop("tool_format", None)
                     preserved[("chat", "tool_format")] = _DROPPED
+                # A label must not make the conversation read-only.
+                if chat.get("run_kind") not in (None, *RUN_KINDS):
+                    logger.warning("Ignoring unknown saved run_kind in %s", path)
+                    del chat["run_kind"]
+                    preserved[("chat", "run_kind")] = _DROPPED
+                # The settings used to save any number here. Use the default, so
+                # that the conversation still runs and its settings can be saved.
+                for key, upper in _SAMPLING_MAX.items():
+                    val = chat.get(key)
+                    if type(val) in (int, float) and not 0 <= val <= upper:
+                        logger.warning(
+                            "Saved %s in %s is out of range; using the default",
+                            key,
+                            path,
+                        )
+                        del chat[key]
+                        preserved[("chat", key)] = _DROPPED
             # Not preserved: a later save writes the boolean in effect. Keeping
             # the bad string would also keep it after an explicit ``false``.
             _disable_malformed_mcp_flags(
@@ -664,12 +739,15 @@ class ChatConfig:
                 if dropped_values:
                     config._degraded = True
             config._preserved = preserved
+            config._saved_tools = tuple(config.tools or ())
             return config
         except (*_CHAT_CONFIG_LOAD_ERRORS, *_CHAT_CONFIG_VALUE_ERRORS) as e:
             logger.warning(f"Failed to load chat config from {chat_config_path}: {e}")
             # Keep _logdir unset so save() cannot overwrite an unreadable config
             # with defaults. The workspace is still safe for read-only recovery.
-            return cls(workspace=path.resolve())
+            config = cls(workspace=path.resolve())
+            config._load_failure = f"{path_with_tilde(chat_config_path)}: {e}"
+            return config
 
     @contextmanager
     def _workspace_transition(self) -> Iterator[None]:
@@ -777,6 +855,19 @@ class ChatConfig:
                     "Could not clean workspace staging dir %s: %s", tmp, error
                 )
 
+    def _declare_run_kind(self) -> None:
+        """Take GPTME_RUN_KIND for a conversation that is only now starting.
+
+        One without a config can still be old: whoever opens it didn't start it.
+        """
+        if (
+            self.run_kind is None
+            and self._logdir is not None
+            and not (self._logdir / "config.toml").exists()
+            and not (self._logdir / "conversation.jsonl").exists()
+        ):
+            self.run_kind = declared_run_kind()
+
     def save(self) -> Self:
         """Save the chat config to the log directory.
 
@@ -799,9 +890,15 @@ class ChatConfig:
                 "or changing settings"
             )
         if not self._logdir:
+            if self._load_failure:
+                raise ValueError(
+                    f"Cannot save chat config; could not read {self._load_failure}. "
+                    "Repair config.toml before resuming or changing settings"
+                )
             raise ValueError("ChatConfig has no logdir set")
         self._logdir.mkdir(parents=True, exist_ok=True)
         chat_config_path = self._logdir / "config.toml"
+        self._declare_run_kind()
 
         config_dict = self.to_dict()
         mcp_dict = config_dict.get("mcp")
@@ -963,6 +1060,10 @@ class ChatConfig:
         }
         if self.mcp is not None:
             config_dict["mcp"] = self.mcp.to_dict()
+        # Releases without this key refuse the whole config, which would strand
+        # conversations after a rollback. Missing already means False.
+        if not self.implicit_watch:
+            config_dict.pop("implicit_watch", None)
 
         # Save chat-specific settings into [chat] table
         for k in list(config_dict):
@@ -1085,4 +1186,5 @@ class ChatConfig:
         if config.system_prompt == "":
             config = replace(config, system_prompt=None)
 
+        config._declare_run_kind()  # here too: some callers write the log before save()
         return config

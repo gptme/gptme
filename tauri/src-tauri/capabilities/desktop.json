@@ -24,6 +24,7 @@
       ]
     },
     "shell:allow-open",
+    "dialog:allow-open",
     "updater:default",
     "updater:allow-check",
     "updater:allow-download-and-install"
