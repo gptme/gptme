@@ -3048,6 +3048,64 @@ class TestClarifyBlock:
         assert result.status == "clarification_needed"
         assert result.result == "Which?"
 
+    def test_native_question_draft_in_reasoning_is_not_the_question(self, tmp_path):
+        draft = '@clarify(call_x): {"question": "Draft?"}'
+        content = f"<think>\n{draft}\n</think>\n```clarify\nWhich?\n```"
+        result = self._make_subagent(tmp_path, content)._read_log()
+        assert result.status == "clarification_needed"
+        assert result.result == "Which?"
+
+    @pytest.mark.parametrize(
+        "report",
+        [
+            "```complete\nFinal report\n```",
+            "<tool-use><complete>Final report</complete></tool-use>",
+            '@complete(call_y): {"result": "Final report"}',
+            "Final report\n@complete(call_y): {}",
+        ],
+        ids=["markdown", "xml", "tool", "tool-prose"],
+    )
+    def test_native_completion_draft_in_reasoning_is_not_the_report(
+        self, tmp_path, report
+    ):
+        draft = '@complete(call_x): {"result": "draft"}'
+        content = f"<think>\n{draft}\n</think>\n{report}"
+        result = self._make_subagent(tmp_path, content)._read_log()
+        assert result.status == "success"
+        assert str(result.result).startswith("Final report\n")
+
+    def test_native_completion_only_in_reasoning_still_ends_the_run(self, tmp_path):
+        """A native child stops on it, so the parent must not report a failure."""
+        content = '<think>\n@complete(call_x): {"result": "Done"}\n</think>'
+        result = self._make_subagent(tmp_path, content)._read_log()
+        assert result.status == "success"
+        assert str(result.result).startswith("Done\n")
+
+    @pytest.mark.parametrize("wrapper", ["tool-use", "function_calls"])
+    @pytest.mark.parametrize(
+        ("before", "answer"),
+        [
+            ("<think>\nplan\n", "Kept </think> too"),
+            ("<think>\nI could use <{w}> here\n</think>\n", "Kept"),
+        ],
+        ids=["payload-closes-reasoning", "opener-mentioned"],
+    )
+    def test_xml_completion_after_reasoning_is_found(
+        self, tmp_path, wrapper, before, answer
+    ):
+        call = (
+            f"<complete>{answer}</complete>"
+            if wrapper == "tool-use"
+            else f'<invoke name="complete">{answer}</invoke>'
+        )
+        content = f"{before.format(w=wrapper)}<{wrapper}>{call}</{wrapper}>"
+        result = self._make_subagent(tmp_path, content)._read_log()
+        if wrapper == "function_calls":
+            # The shared parser drops a stray closing tag here, for the child too.
+            answer = answer.replace("</think>", "")
+        assert result.status == "success"
+        assert str(result.result).startswith(f"{answer}\n")
+
     @pytest.mark.parametrize(
         "before",
         ["<think>\nplan\n</think>\n", "<think>\nplan\n", "The <think> tag stays.\n"],

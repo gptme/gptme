@@ -482,15 +482,17 @@ def clarification_result_from_content(content: str) -> ReturnType | None:
     """Return a clarification result if content calls ``clarify`` in any format."""
     from ..yield_checkpoint import find_signal_payloads, without_signal_calls
 
-    questions = find_signal_payloads(content, "clarify", "question")
+    # A native child also stops on a call it only wrote in its reasoning, so such
+    # a call counts, but never ahead of a real one.
+    real = find_signal_payloads(content, "clarify", "question", skip_reasoning=True)
+    questions = real or find_signal_payloads(content, "clarify", "question")
     if not questions:
         return None
     # ``complete`` ends the child's session before ``clarify`` does (see the hook
     # priorities), so it wins, unless it is only quoted in the question. Mask
     # the question calls by source span, never by globally replacing their text.
-    # A completion the child only considered in its reasoning doesn't win either.
     rest = without_signal_calls(content, "clarify")
-    if find_signal_payloads(rest, "complete", "result", skip_reasoning=True):
+    if find_signal_payloads(rest, "complete", "result", skip_reasoning=bool(real)):
         return None
     return ReturnType(
         "clarification_needed",
@@ -1125,6 +1127,7 @@ class Subagent:
         from ..yield_checkpoint import (
             _markdown_blocks_with_ranges,
             iter_xml_signal_calls,
+            native_call_in_reasoning,
             without_signal_calls,
         )
 
@@ -1166,6 +1169,14 @@ class Subagent:
         # Skip XML groups quoted in fences, but preserve fences inside real
         # completion answers. Yield recognition shares the same boundary rule.
         xml_tools = list(iter_xml_signal_calls(completion_content))
+        # A call written in the reasoning is a draft if a real completion exists.
+        real_tools = [
+            tu
+            for tu in native_tools
+            if tu.kwargs is None or not native_call_in_reasoning(completion_content, tu)
+        ]
+        if any(tu.tool == "complete" for tu in tool_uses + real_tools + xml_tools):
+            native_tools = real_tools
         complete_tool = min(
             (
                 tu

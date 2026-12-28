@@ -70,6 +70,19 @@ def _reasoning_ranges(content: str) -> list[tuple[int, int]]:
     return ranges
 
 
+def native_call_in_reasoning(content: str, call: ToolUse) -> bool:
+    """True if a native call lies entirely inside a reasoning block.
+
+    Only a whole call is an example: a real call's payload may hold the
+    ``</think>`` that closes a tag mentioned before it.
+    """
+    start = call.start or 0
+    end = find_json_end(content, content.index("{", start))
+    return end is not None and any(
+        left <= start and end <= right for left, right in _reasoning_ranges(content)
+    )
+
+
 def iter_xml_signal_calls(content: str) -> Generator[ToolUse, None, None]:
     """Parse unfenced XML call groups without modifying their payloads.
 
@@ -81,11 +94,24 @@ def iter_xml_signal_calls(content: str) -> Generator[ToolUse, None, None]:
     # Reasoning is not a call, with or without a fence around the example. The
     # Markdown parser drops it from ``fences``, so exclude its spans here.
     reasoning = _reasoning_ranges(content)
+    tags = [
+        tag
+        for tag in re.finditer(r"<(/?)(tool-use|function_calls)>", content)
+        if not any(start <= tag.start() < end for start, end in fences)
+    ]
     group_start: int | None = None
     wrapper: str | None = None
-    for tag in re.finditer(r"<(/?)(tool-use|function_calls)>", content):
-        if any(start <= tag.start() < end for start, end in fences + reasoning):
-            continue
+    for i, tag in enumerate(tags):
+        reasoning_end = next(
+            (end for start, end in reasoning if start <= tag.start() < end), None
+        )
+        if group_start is None and reasoning_end is not None:
+            # As for native calls, only a whole group is an example. One that
+            # closes after the reasoning has a literal ``</think>`` in its
+            # payload, unless another opener shows that this was a mention.
+            following = next((t for t in tags[i + 1 :] if t[2] == tag[2]), None)
+            if not following or not following[1] or following.start() < reasoning_end:
+                continue
         if group_start is None:
             if not tag.group(1):
                 group_start, wrapper = tag.start(), tag.group(2)
@@ -141,7 +167,6 @@ def find_signal_payloads(
     formats.
     """
     blocks = list(_markdown_blocks_with_ranges(content))
-    reasoning = _reasoning_ranges(content) if skip_reasoning else []
     calls: list[tuple[int, str]] = [
         (start, block.content)
         for block, start, _ in blocks
@@ -161,15 +186,12 @@ def find_signal_payloads(
                 start <= (call.start or 0) < end for _, start, end in blocks
             ):
                 continue
-            if fmt == "tool" and reasoning:
-                # Only a whole call is an example: a real call's payload may
-                # hold the ``</think>`` that closes a tag mentioned before it.
-                start = call.start or 0
-                end = find_json_end(content, content.index("{", start))
-                if end is not None and any(
-                    left <= start and end <= right for left, right in reasoning
-                ):
-                    continue
+            if (
+                fmt == "tool"
+                and skip_reasoning
+                and native_call_in_reasoning(content, call)
+            ):
+                continue
             payload = (
                 call.kwargs.get(parameter, "")
                 if call.kwargs is not None
