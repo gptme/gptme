@@ -74,6 +74,19 @@ def test_a_tool_without_a_result_says_that_it_ran(run, execute):
     assert result.content == "Tool 'price' ran and returned nothing."
 
 
+def test_the_call_is_answered_when_the_note_cannot_be_streamed(monkeypatch):
+    spec = ToolSpec(name="price", desc="for tests", execute=_yields())
+    monkeypatch.setattr("gptme.tools.get_tool", lambda name: spec)
+
+    def disconnected(message):
+        raise RuntimeError("stream disconnected")
+
+    use = ToolUse("price", [], "", call_id="call-1")
+    [result] = use.execute(on_result_message=disconnected)
+    assert result.call_id == "call-1"
+    assert "stream disconnected" in result.content
+
+
 def test_hooks_see_only_what_the_tool_returned(run, monkeypatch):
     seen = []
 
