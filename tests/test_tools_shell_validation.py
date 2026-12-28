@@ -7,6 +7,7 @@ and redirection detection in gptme/tools/shell_validation.py.
 import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -2068,6 +2069,39 @@ class TestSensitiveArgs:
     def test_tilde_username_benign_allowlisted(self):
         """`~alice/repos/project/README.md` is not a sensitive path — should be auto-approved."""
         assert is_allowlisted("cat ~alice/repos/project/README.md")
+
+    @pytest.mark.parametrize(
+        ("command", "allowed"),
+        [
+            ("cat ~svc/etc/hostname", False),
+            ("head ~svc/proc/self/environ", False),
+            ("cat < ~svc/etc/hostname", False),
+            ("ls ~svc", False),
+            ("cat ~carol/.ssh/id_rsa", False),
+            ("cat ~carol/notes.txt", True),
+            ("cat ~+/notes.txt", False),
+            ("cat ~-/notes.txt", False),
+            ("cat ~1/notes.txt", False),
+            ("grep ~- notes.txt", True),
+            ("grep '~=' notes.txt", True),
+        ],
+    )
+    def test_tilde_username_is_expanded(self, monkeypatch, tmp_path, command, allowed):
+        """`~svc/etc` is `/etc` when the home of that account is `/`."""
+        pwd = pytest.importorskip("pwd")
+        homes = {"svc": "/", "carol": "/home/carol"}
+        monkeypatch.setattr(
+            pwd, "getpwnam", lambda name: SimpleNamespace(pw_dir=homes[name])
+        )
+        assert is_allowlisted(command, tmp_path) is allowed
+
+    @pytest.mark.parametrize("name", ["~", "~nobody-here"])
+    def test_file_named_like_a_home_asks(self, tmp_path, name):
+        """Quoted, `~/x` is a path in the current folder, which may hold a link."""
+        assert is_allowlisted(f"cat '{name}/etc/hostname'", tmp_path)
+        (tmp_path / name).symlink_to("/")
+        assert not is_allowlisted(f"cat '{name}/etc/hostname'", tmp_path)
+        assert not is_allowlisted(f"cd '{name}/etc' && cat hostname", tmp_path)
 
 
 # ── P2: Unquoted backtick detection ─────────────────────────────────────────

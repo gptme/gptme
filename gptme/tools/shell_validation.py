@@ -680,6 +680,23 @@ def _token_is_sensitive(
     """
     if token and all(char in ";&|><()" for char in token):
         return False
+    if token.startswith("~") and not is_pattern:
+        prefix = token.split("/", 1)[0]
+        # ``~+``, ``~-`` and ``~1`` are folders of the shell that nobody has looked at.
+        if re.fullmatch(r"~[+-]?\d+|~[+-]", prefix):
+            return True
+        # Quoted, or without such a user, it is a name like any other, and may be a
+        # link to anywhere.
+        if cwd is not None and os.path.lexists(cwd / prefix):
+            return True
+        # Another user's home is ``/`` for some system accounts. If this spelling is
+        # harmless, the checks below still look for ``~name/.ssh``.
+        if prefix != "~":
+            expanded = os.path.expanduser(token)
+            if expanded != token and _token_is_sensitive(
+                expanded, cwd, skip_name_rule=skip_name_rule
+            ):
+                return True
     # Bare root directory — e.g. `find /` or `ls /`
     if token == "/":
         return True
