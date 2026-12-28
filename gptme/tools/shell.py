@@ -256,6 +256,15 @@ def trim_blank_lines(text: str) -> str:
     return "\n".join(lines[start:end])
 
 
+def _skipped_commands_notice(command: str, skipped: int) -> str:
+    """Say where a script stopped, and that the rest of it did not run."""
+    first, *more = command.split("\n")
+    if len(first) > 80 or more:
+        first = first[:80] + " ..."
+    rest = "command after it" if skipped == 1 else f"{skipped} commands after it"
+    return f"Stopped at `{first}`: the {rest} did not run."
+
+
 logger = logging.getLogger(__name__)
 
 # Default token budgets for shell output truncation (overridable via env vars).
@@ -782,6 +791,7 @@ class ShellSession:
     _memory_limit: int | None  # Address-space ceiling in bytes (None = off)
     _state_path: str | None  # cwd + exported-env snapshot, restored on restart
     _restart_notice: str | None  # pending note for the model about a restart
+    _skipped_notice: str | None  # the same about commands that did not run
     _restarting: bool
     _starting: bool
     _closed: bool
@@ -808,6 +818,7 @@ class ShellSession:
         pin_sandbox_root(cwd or get_sandbox_root())
         self._memory_limit = _get_memory_limit()
         self._restart_notice = None
+        self._skipped_notice = None
         self._restarting = False
         self._starting = False
         # Set when a replacement shell could not be started during a call.
@@ -1069,6 +1080,11 @@ class ShellSession:
         notice, self._restart_notice = getattr(self, "_restart_notice", None), None
         return notice
 
+    def consume_skipped_notice(self) -> str | None:
+        """Return (and clear) the note about commands that did not run, if any."""
+        notice, self._skipped_notice = getattr(self, "_skipped_notice", None), None
+        return notice
+
     def _queue_restart_notice(self, notice: str) -> None:
         existing = getattr(self, "_restart_notice", None)
         self._restart_notice = notice if not existing else existing + "\n" + notice
@@ -1225,6 +1241,7 @@ class ShellSession:
         res_code: int | None = None
         res_stdout, res_stderr = "", ""
         self._restart_failed = False
+        self._skipped_notice = None
         for i, cmd in enumerate(commands):
             res_cur = self._run(
                 cmd,
@@ -1246,6 +1263,12 @@ class ShellSession:
                 # A closed session still raises: that is a cancellation.
                 res_stderr += "\n[gptme] The remaining commands were not run.\n"
                 res_code = res_code or -1
+            elif res_code != 0 and i + 1 < len(commands):
+                # The result shows the whole script as run. Without this, a grep
+                # that finds nothing reads as a failure of the tests after it.
+                self._skipped_notice = _skipped_commands_notice(
+                    cmd, len(commands) - i - 1
+                )
             if res_code != 0:
                 break
         # Trim presentation-only blank lines after concatenation: each command's
@@ -4261,6 +4284,11 @@ def execute_shell_impl(
     restart_notice = shell.consume_restart_notice()
     if isinstance(restart_notice, str) and restart_notice:
         workspace_hint_content += "\n\n" + restart_notice
+
+    # The same for a call that stopped before its last command.
+    skipped_notice = shell.consume_skipped_notice()
+    if isinstance(skipped_notice, str) and skipped_notice:
+        workspace_hint_content += "\n\n" + skipped_notice
 
     # stdout/stderr were already streamed live by ShellSession (both the
     # persistent-pipe and the TTY path stream as bytes arrive), so the

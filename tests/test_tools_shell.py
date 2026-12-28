@@ -3957,3 +3957,33 @@ def test_description_fits_openai_limit_with_every_program_installed(tools):
     assert listed in description
     every_program = "\n".join(f"- {prog}" for prog in shell_module.candidates)
     assert len(description.replace(listed, every_program, 1)) <= 1024
+
+
+@pytest.mark.parametrize(
+    ("cmd", "notice"),
+    [
+        # grep without a match returns 1, so the tests after it never ran.
+        (
+            "echo x | grep y\necho tests passed",
+            "Stopped at `echo x | grep y`: the command after it did not run.",
+        ),
+        (
+            "echo a\ncat <<'EOF' | grep c\nb\nEOF\necho d\necho e",
+            "Stopped at `cat <<'EOF' | grep c ...`: the 2 commands after it did not run.",
+        ),
+        ("echo a\nfalse", None),
+        ("false; echo a\necho b", None),
+        ("false\n# only a comment", None),
+    ],
+)
+def test_shell_says_which_commands_did_not_run(cmd, notice):
+    """The result names the whole call, so it must say where the call stopped."""
+    (msg,) = list(execute_shell_impl(cmd, None))
+    if notice is None:
+        assert "did not run" not in msg.content
+    else:
+        assert msg.content.endswith(notice)
+        assert msg.terminal_display_content is not None
+        assert notice in msg.terminal_display_content
+    (msg,) = list(execute_shell_impl("echo next", None))
+    assert "did not run" not in msg.content
