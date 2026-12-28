@@ -925,3 +925,27 @@ def test_subagent_result_read_while_its_notice_is_sent_does_not_wake(
         assert all(item[0] != parent for item in _completion_queue.queue)
     finally:
         SessionManager.remove_session(session.id)
+
+
+@pytest.mark.parametrize("read_first", [True, False])
+def test_clients_see_a_completion_the_parent_already_read(
+    read_first, logs_dir, armed, tmp_path
+) -> None:
+    from gptme.tools.subagent.hooks import mark_result_delivered, notify_completion
+    from gptme.tools.subagent.types import Subagent
+
+    _, started = armed
+    parent = logs_dir / f"matrix-subagent-event-{read_first}"
+    run = Subagent("a", "x", None, tmp_path / "a", None, parent_logdir=parent)
+    session = SessionManager.create_session(parent.name)
+    session._executing_tools.add("wait-call")
+    try:
+        if read_first:
+            mark_result_delivered(run)
+            session._executing_tools.clear()
+        notify_completion("a", "success", "144", parent_logdir=parent, run=run)
+        mark_result_delivered(run)
+        assert [event["type"] for event in session.events] == ["watch_event"]
+        started.assert_not_called()
+    finally:
+        SessionManager.remove_session(session.id)

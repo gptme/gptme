@@ -355,7 +355,7 @@ def notify_completion(
 
     Pass the originating ``run`` so the notice is dropped when the parent already
     read the result (see ``mark_result_delivered``). The agent ID can't tell:
-    a continuation reuses it.
+    a continuation reuses it. Server clients get their event either way.
     """
     parent_logdir = _notification_parent(agent_id, parent_logdir=parent_logdir)
     parent_branch = _notification_branch(agent_id, parent_logdir, parent_branch)
@@ -364,13 +364,16 @@ def notify_completion(
     # its tool call until the lock is free, so the wake finds it busy and the
     # notice is queued, where the read then drops it.
     with run._delivery_lock if run is not None else nullcontext():
-        if not (run is not None and run.result_delivered) and not _notify_server(
+        delivered = run is not None and run.result_delivered
+        woken = _notify_server(
             parent_logdir,
             agent_id,
             status,
             summary,
+            wake=not delivered,
             branch=parent_branch,
-        ):
+        )
+        if not woken and not delivered:
             notice = (parent_logdir, agent_id, status, summary, parent_branch)
             _completion_queue.put(notice)
             if run is not None:
