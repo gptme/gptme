@@ -29,17 +29,27 @@ def test_engines_follow_the_keys_that_are_there(keys):
     assert real_available_key_engines() == ["openai", "gemini"]
 
 
-@pytest.mark.parametrize("name", ["OPENAI_BASE_URL", "OPENAI_API_BASE"])
-def test_a_key_for_another_server_is_not_sent_to_openai(monkeypatch, name):
-    env = {"OPENAI_API_KEY": "gateway-token", name: "https://gateway.example/v1"}
+@pytest.mark.parametrize(
+    ("engine", "name"),
+    [
+        ("openai", "OPENAI_BASE_URL"),
+        ("openai", "OPENAI_API_BASE"),
+        ("anthropic", "ANTHROPIC_BASE_URL"),
+    ],
+)
+def test_a_key_for_another_server_is_not_sent_to_the_provider(
+    monkeypatch, engine, name
+):
+    key_name = keysearch._ENV[engine]
+    env = {key_name: "gateway-token", name: "https://gateway.example/v1"}
     config = Mock(get_env=env.get)
     monkeypatch.setattr("gptme.config.get_config", lambda: config)
     monkeypatch.setattr("gptme.credentials.get_stored_api_key", lambda engine: None)
-    assert "openai" not in real_available_key_engines()
+    assert engine not in real_available_key_engines()
     monkeypatch.setattr("gptme.credentials.get_stored_api_key", lambda engine: "own")
-    assert keysearch._key("openai") == "own"
+    assert keysearch._key(engine) == "own"
     env.pop(name)
-    assert keysearch._key("openai") == "gateway-token"
+    assert keysearch._key(engine) == "gateway-token"
 
 
 @patch("gptme.tools.browser.has_perplexity", True)
@@ -226,3 +236,14 @@ def test_openai_key_is_not_sent_to_openai_base_url(monkeypatch):
     monkeypatch.setattr(keysearch, "_key", lambda engine: "sk-test")
     keysearch.search_with_key("q", "openai")
     assert client.call_args.kwargs["base_url"] == "https://api.openai.com/v1"
+
+
+def test_anthropic_key_is_not_sent_to_anthropic_base_url(monkeypatch):
+    anthropic = pytest.importorskip("anthropic")
+    client = Mock()
+    client.return_value.messages.create.return_value.model_dump.return_value = {}
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://localhost:1")
+    monkeypatch.setattr(anthropic, "Anthropic", client)
+    monkeypatch.setattr(keysearch, "_key", lambda engine: "sk-test")
+    keysearch.search_with_key("q", "anthropic")
+    assert client.call_args.kwargs["base_url"] == "https://api.anthropic.com"

@@ -22,6 +22,12 @@ _ENV = {
     "openai": "OPENAI_API_KEY",
     "gemini": "GEMINI_API_KEY",
 }
+# Variables that send the provider's SDK to another server.
+_BASE_URL_ENV = {
+    "anthropic": ("ANTHROPIC_BASE_URL",),
+    "openai": ("OPENAI_BASE_URL", "OPENAI_API_BASE"),
+}
+ANTHROPIC_DEFAULT_BASE_URL = "https://api.anthropic.com"
 _TIMEOUT = 120  # seconds; a search answer takes a few searches and a summary
 _PROMPT = "Search the web and answer briefly: "
 
@@ -32,11 +38,9 @@ def _key(engine: KeyEngine) -> str | None:
 
     config = get_config()
     stored = get_stored_api_key(engine)
-    if engine == "openai" and (
-        config.get_env("OPENAI_BASE_URL") or config.get_env("OPENAI_API_BASE")
-    ):
-        # The key in the environment may belong to that server, so OpenAI must
-        # not see it. One saved for OpenAI itself is fine.
+    if any(config.get_env(name) for name in _BASE_URL_ENV.get(engine, ())):
+        # The key in the environment may belong to that server, so the provider
+        # must not see it. One saved for the provider itself is fine.
         return stored
     return config.get_env(_ENV[engine]) or stored
 
@@ -124,7 +128,10 @@ def search_with_key(query: str, engine: KeyEngine) -> str:
         if engine == "anthropic":
             import anthropic
 
-            client = anthropic.Anthropic(api_key=key, timeout=_TIMEOUT)
+            # Explicit, or the SDK sends the Anthropic key to ANTHROPIC_BASE_URL.
+            client = anthropic.Anthropic(
+                api_key=key, base_url=ANTHROPIC_DEFAULT_BASE_URL, timeout=_TIMEOUT
+            )
             response = client.messages.create(
                 model=model,
                 max_tokens=4096,
