@@ -75,8 +75,11 @@ Lynx backend:
 Search with a ChatGPT login:
 
  - When the conversation runs on a ChatGPT login (``openai-subscription``),
-   ``search()`` uses OpenAI's own web search through that login. No key and no
-   setup are needed; searches count towards the plan's usage limits.
+   ``search()`` uses OpenAI's own web search through that login, without a key.
+   Searches count towards the plan's usage limits. One of the two backends above
+   still has to be installed for gptme to offer the browser tool.
+ - Not used while ``--allow-hosts`` limits the sites, since OpenAI's search does
+   not know that list.
 
 Provider Native Search:
 

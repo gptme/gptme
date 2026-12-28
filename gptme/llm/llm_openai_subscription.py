@@ -1074,12 +1074,9 @@ def stream(
     model: str,
     tools: list[Any] | None = None,
     max_tokens: int | None = None,
-    web_search: bool = False,
     **kwargs: Any,
 ) -> Generator[str, None, MessageMetadata | None]:
     """Stream completion from ChatGPT subscription API.
-
-    ``web_search`` lets the model use OpenAI's own web search.
 
     Returns usage metadata dict via generator return value, captured by
     _StreamWithMetadata in the caller.
@@ -1107,8 +1104,6 @@ def stream(
 
     if tools:
         request_body["tools"] = [_tool_spec_to_responses_tool(t) for t in tools]
-    if web_search:
-        request_body.setdefault("tools", []).append({"type": "web_search"})
 
     headers = {
         "Authorization": f"Bearer {auth.access_token}",

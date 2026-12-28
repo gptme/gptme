@@ -1,8 +1,10 @@
 """Web search through the conversation's ChatGPT login."""
 
-from unittest.mock import patch
+import json
+from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 from gptme.llm import llm_openai_subscription as subscription
 from gptme.llm.models import set_default_model
@@ -10,68 +12,120 @@ from gptme.llm.models.resolution import _default_model_var
 from gptme.tools import browser
 from gptme.tools._url_safety import set_session_allow_hosts
 
+SEARCHED = {"type": "web_search_call", "status": "completed"}
+
+
+def message(text, *cited):
+    notes = [{"type": "url_citation", "url": u, "title": t} for u, t in cited]
+    return {
+        "type": "message",
+        "content": [{"type": "output_text", "text": text, "annotations": notes}],
+    }
+
+
+def stream(*items, end="response.completed", status=200):
+    events = [{"type": "response.output_item.done", "item": i} for i in items]
+    if end:
+        events.append({"type": end, "response": {}})
+    response = MagicMock(status_code=status, text="refused")
+    response.__enter__.return_value = response
+    response.iter_lines.return_value = [
+        f"data: {json.dumps(event)}".encode() for event in events
+    ]
+    return response
+
 
 @pytest.fixture(autouse=True)
-def _browser_without_keys(monkeypatch):
+def _lynx_without_keys(monkeypatch):
     monkeypatch.setattr(browser, "browser", "lynx")
     monkeypatch.setattr(browser, "has_perplexity", False)
     monkeypatch.setattr(
         browser, "search_lynx", lambda query, engine: f"{engine} result", raising=False
     )
+    auth = subscription.SubscriptionAuth(
+        access_token="t", refresh_token=None, account_id="a", expires_at=0
+    )
+    monkeypatch.setattr(subscription, "get_auth", lambda: auth)
     token = _default_model_var.set(None)
     yield
     _default_model_var.reset(token)
     set_session_allow_hosts(None)
 
 
-def test_a_chatgpt_conversation_searches_through_its_login():
+@pytest.fixture
+def post():
+    with patch.object(subscription._http_session, "post") as post:
+        yield post
+
+
+def test_a_chatgpt_conversation_searches_through_its_login(post, monkeypatch):
+    monkeypatch.setenv("GPTME_THINKING_EFFORT", "xhigh")
     set_default_model("openai-subscription/gpt-6-astra:high")
-    with patch.object(subscription, "chat", return_value="91 x 55 mm\n") as chat:
-        assert browser.search("meishi size") == "91 x 55 mm"
-    messages, model = chat.call_args.args
-    assert messages[-1].content == "meishi size"
-    assert model == "gpt-6-astra:low"
-    assert chat.call_args.kwargs == {"web_search": True}
+    post.return_value = stream(SEARCHED, message("91 x 55 mm"))
+    assert browser.search("meishi size") == "91 x 55 mm"
+    body = post.call_args.kwargs["json"]
+    assert body["model"] == "gpt-6-astra"
+    assert body["input"][0]["content"][0]["text"] == "meishi size"
+    assert body["tools"] == [{"type": "web_search"}]
+    assert body["tool_choice"] == "required"
+    assert body["reasoning"] == {"effort": "low"}
+
+
+def test_cited_pages_missing_from_the_text_are_listed(post):
+    set_default_model("openai-subscription/gpt-6-astra")
+    post.return_value = stream(
+        SEARCHED,
+        message(
+            "See https://a.example.",
+            ("https://a.example", "A"),
+            ("https://b.example", "B"),
+        ),
+    )
+    assert browser.search("query") == (
+        "See https://a.example.\n\nSources:\n- B: https://b.example"
+    )
 
 
 @pytest.mark.parametrize("model", [None, "openai/gpt-6-luna", "local/llama3.2:3b"])
-def test_other_conversations_never_use_the_login(model):
+def test_other_conversations_never_use_the_login(post, model):
     if model:
         set_default_model(model)
-    with patch.object(subscription, "chat") as chat:
-        assert browser.search("query") == "google result"
-        assert browser.search("query", "chatgpt").startswith("Error:")
-    chat.assert_not_called()
+    assert browser.search("query") == "google result"
+    assert browser.search("query", "chatgpt").startswith("Error:")
+    post.assert_not_called()
 
 
-@pytest.mark.parametrize("reply", [ConnectionError("down"), "", " \n"])
-def test_a_failed_search_asks_the_next_engine(reply):
+@pytest.mark.parametrize(
+    "reply",
+    [
+        pytest.param(requests.ReadTimeout("silent"), id="silent"),
+        pytest.param(stream(status=429), id="refused"),
+        pytest.param(stream(message("From memory.")), id="not-searched"),
+        pytest.param(stream(SEARCHED), id="no-answer"),
+        pytest.param(stream(SEARCHED, message(" \n")), id="empty-answer"),
+        pytest.param(
+            stream(SEARCHED, message("1. Foo, 2."), end="response.incomplete"),
+            id="cut-off",
+        ),
+        pytest.param(stream(SEARCHED, message("1. Foo"), end=None), id="dropped"),
+    ],
+)
+def test_a_failed_search_asks_the_next_engine_at_once(post, reply):
     set_default_model("openai-subscription/gpt-6-astra")
-    with patch.object(subscription, "chat", side_effect=[reply]):
-        assert browser.search("query") == "google result"
+    post.side_effect = [reply]  # a second request would fail the test
+    assert browser.search("query") == "google result"
+    assert max(post.call_args.kwargs["timeout"]) <= 60
 
 
-def test_the_host_allowlist_holds():
+def test_an_answer_that_never_ends_is_given_up(post, monkeypatch):
+    monkeypatch.setattr("gptme.tools._browser_chatgpt._TOTAL_TIMEOUT", -1)
     set_default_model("openai-subscription/gpt-6-astra")
-    set_session_allow_hosts(["example.com"])
-    with patch.object(subscription, "chat") as chat:
-        assert browser.search("query", "chatgpt").startswith("Error:")
-    chat.assert_not_called()
+    post.return_value = stream(SEARCHED, message("late"))
+    assert browser.search("query") == "google result"
 
 
-@pytest.mark.parametrize("web_search", [True, False])
-def test_the_request_offers_web_search_only_when_asked(web_search):
-    class Stop(Exception):
-        pass
-
-    auth = subscription.SubscriptionAuth(
-        access_token="t", refresh_token=None, account_id="a", expires_at=0
-    )
-    with (
-        patch.object(subscription, "get_auth", return_value=auth),
-        patch.object(subscription._http_session, "post", side_effect=Stop) as post,
-        pytest.raises(Stop),
-    ):
-        subscription.chat([], "gpt-6-astra", web_search=web_search)
-    tools = post.call_args.kwargs["json"].get("tools")
-    assert tools == ([{"type": "web_search"}] if web_search else None)
+def test_no_search_past_the_host_allowlist(post):
+    set_default_model("openai-subscription/gpt-6-astra")
+    set_session_allow_hosts(["chatgpt.com"])
+    assert browser.search("query", "chatgpt").startswith("Error:")
+    post.assert_not_called()

@@ -15,7 +15,7 @@ Use browser capabilities to read web pages, PDFs, search, and take screenshots.
 read_url(url: str) -> str
 
 # Search for information
-search(query: str, engine: Literal["google", "duckduckgo", "perplexity"]) -> str
+search(query: str, engine: Literal["google", "duckduckgo", "perplexity", "chatgpt"]) -> str
 
 # Take a screenshot of a webpage
 screenshot_url(url: str, path: Optional[Path]) -> Path
