@@ -1117,6 +1117,14 @@ class ToolUse:
         from ..telemetry import record_tool_call, trace_function  # fmt: skip
         from . import get_tool  # fmt: skip
 
+        # A call built or parsed before its tool was loaded can still say ``py``.
+        # Hooks and the approval must see the tool that runs.
+        if (spec := get_tool(self.tool)) and spec.name != self.tool:
+            yield from dataclasses.replace(self, tool=spec.name).execute(
+                log, workspace, on_result_message, call_index
+            )
+            return
+
         def own(msg: Message) -> Message:
             """Mark a message as this call's output (not a hook's)."""
             if call_index is None:

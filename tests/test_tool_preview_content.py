@@ -70,3 +70,21 @@ def test_py_is_approved_and_checked_like_ipython(monkeypatch, tool_format, call)
     assert tool_use.preview_content.strip() == "open('/x/.ssh/id_rsa')"
     result = guardrails.guardrail_hook(tool_use)
     assert result is not None and result.action == ConfirmAction.SKIP
+
+
+def test_py_call_from_before_ipython_was_loaded_is_checked(monkeypatch):
+    """A reply can enable ipython and then call it: the name was unknown when parsed."""
+    from gptme.hooks import trigger_hook as _trigger_hook
+
+    init_tools(["ipython"])
+    seen = []
+
+    def spy(hook_type, *args, **kwargs):
+        seen.extend(a.tool_use.tool for a in args if hasattr(a, "tool_use"))
+        return _trigger_hook(hook_type, *args, **kwargs)
+
+    monkeypatch.setattr("gptme.hooks.trigger_hook", spy)
+    call = ToolUse("py", None, None, kwargs={"command": "1", "code": "1 + 1"})
+    list(call.execute())
+    assert seen
+    assert set(seen) == {"ipython"}
