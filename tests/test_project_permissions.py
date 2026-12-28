@@ -764,10 +764,14 @@ def test_server_follows_the_same_answers(ws):
 
 def test_web_keeps_only_what_was_shown_lists_and_removes_it(ws, monkeypatch):
     pytest.importorskip("flask")
-    from gptme.server import create_app
+    from gptme.server import auth, create_app
     from gptme.server.session_models import SessionManager, ToolExecution
 
     monkeypatch.setenv("GPTME_SERVER_TOKEN", "test-token")
+    # An earlier test in this process may have cached its own token or turned
+    # authentication off.
+    monkeypatch.setattr(auth, "_server_token", None)
+    monkeypatch.setattr(auth, "_auth_enabled", True)
     call = ToolExecution("t1", ToolUse("shell", [], "pytest -q"), workspace=ws, cwd=ws)
     assert call.to_pending_dict()["tooluse"]["remember"] == "`pytest`"
     risky = ToolExecution(
