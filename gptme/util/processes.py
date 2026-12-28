@@ -3,9 +3,8 @@
 import os
 import subprocess
 import sys
-from collections.abc import Sequence
+import uuid
 from pathlib import Path
-from typing import IO
 
 
 def list_processes() -> list[tuple[int, int, int]]:
@@ -58,34 +57,33 @@ def list_descendants(roots: set[int]) -> set[int]:
     return found
 
 
-def list_pipe_holders(files: Sequence[IO[str] | None]) -> set[int]:
-    """Return the other processes that hold the same pipes open as ``files``.
+def marked_env() -> tuple[dict[str, str], str]:
+    """Return an environment for a child process, and the marker in it.
 
-    Finds a process whose parent already exited, which parentage cannot. Linux
-    only: elsewhere there is no cheap exact lookup, so nothing is found.
+    Every process below that child inherits the marker, so ``list_marked`` finds
+    it after its parent exited, which parentage cannot. The variable has a name
+    of its own, so a marked process that marks its children keeps both.
+    """
+    name = f"GPTME_RUN_{uuid.uuid4().hex}"
+    return {**os.environ, name: "1"}, f"{name}=1"
+
+
+def list_marked(marker: str) -> set[int]:
+    """Return the processes started with ``marker`` in their environment.
+
+    Linux only: elsewhere nothing is found. A process that is just being started
+    has no readable environment for a moment, so one empty result proves nothing.
     """
     if sys.platform != "linux":
         return set()
-    wanted = set()
-    for file in files:
-        if file is None:
-            continue
-        try:
-            wanted.add(os.readlink(f"/proc/self/fd/{file.fileno()}"))
-        except (OSError, ValueError):  # closed already
-            pass
-    holders: set[int] = set()
+    found = set()
     for entry in os.listdir("/proc"):
-        if not entry.isdigit() or int(entry) == os.getpid():
+        if not entry.isdigit():
             continue
         try:
-            for fd in os.listdir(f"/proc/{entry}/fd"):
-                try:
-                    if os.readlink(f"/proc/{entry}/fd/{fd}") in wanted:
-                        holders.add(int(entry))
-                        break
-                except OSError:
-                    continue
-        except OSError:  # exited since the listing, or hidden from us
+            environ = Path(f"/proc/{entry}/environ").read_bytes()
+        except OSError:  # exited since the listing, or not ours
             continue
-    return holders
+        if marker.encode() in environ.split(b"\0"):
+            found.add(int(entry))
+    return found

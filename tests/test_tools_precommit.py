@@ -1466,6 +1466,52 @@ class TestRunRunner:
             ):
                 os.kill(pid, 9)  # only when the test failed
 
+    @pytest.mark.skipif(sys.platform != "linux", reason="needs procfs")
+    @pytest.mark.parametrize("runner_waits", [True, False])
+    def test_process_started_by_a_stopping_hook_is_stopped(
+        self, tmp_path: Path, runner_waits
+    ):
+        """The hook answers SIGTERM by starting a worker, and exits at once."""
+        pid_file = tmp_path / "worker.pid"
+        hook = tmp_path / "hook.py"
+        hook.write_text(
+            f"""
+import os, signal, subprocess, sys, time
+from pathlib import Path
+
+def stop(*_):
+    null = subprocess.DEVNULL
+    worker = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"],
+        stdin=null, stdout=null, stderr=null,
+    )
+    Path({str(pid_file)!r}).write_text(str(worker.pid))
+    os._exit(0)
+
+signal.signal(signal.SIGTERM, stop)
+while True:
+    time.sleep(0.1)
+""",
+            encoding="utf-8",
+        )
+        script = tmp_path / "pre-commit"
+        script.write_text(
+            f"#!/bin/sh\n{shlex.quote(sys.executable)} {shlex.quote(str(hook))} &\n"
+            + ("wait\n" if runner_waits else "exit 0\n"),
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+        try:
+            with pytest.raises(subprocess.TimeoutExpired):
+                _run_runner([str(script)], timeout=2)
+            assert pid_file.exists(), "the hook was not asked to stop"
+            self._assert_stops(int(pid_file.read_text(encoding="utf-8")))
+        finally:
+            if pid_file.exists() and _is_running(
+                pid := int(pid_file.read_text(encoding="utf-8"))
+            ):
+                os.kill(pid, 9)  # only when the test failed
+
     def test_hooks_stay_in_our_process_group(self, runner, monkeypatch):
         """Closing the terminal must still reach them."""
         cmd, pid_file = runner

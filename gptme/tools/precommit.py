@@ -50,7 +50,7 @@ from ..logmanager import check_for_modifications
 from ..message import Message
 from ..util.context import md_codeblock
 from ..util.git_cmd import GIT_CMD, git_inspect_cmd, git_inspect_env
-from ..util.processes import list_descendants, list_pipe_holders
+from ..util.processes import list_descendants, list_marked, marked_env
 from ..util.win_pipe import kill_process_tree
 from ..util.workspace import current_workspace
 from .base import (
@@ -72,8 +72,8 @@ PRECOMMIT_RUNNERS = ("pre-commit", "prek")
 _STOP_GRACE_SECONDS = 1.0
 
 
-def _stop_runner(process: subprocess.Popen[str]) -> None:
-    """Stop a runner and the hooks it started."""
+def _stop_runner(process: subprocess.Popen[str], marker: str) -> None:
+    """Stop a runner and the hooks it started, which carry ``marker``."""
     if sys.platform == "win32":
         kill_process_tree(process)
         return
@@ -82,6 +82,8 @@ def _stop_runner(process: subprocess.Popen[str]) -> None:
         # Once reaped, the runner's PID can belong to an unrelated process.
         if process.poll() is not None:
             roots = roots - {process.pid}
+        # A hook can outlive the runner. Parentage no longer finds it then.
+        roots = roots | list_marked(marker)
         if not roots:
             return set()
         try:
@@ -108,28 +110,29 @@ def _stop_runner(process: subprocess.Popen[str]) -> None:
                 pass
         return found
 
-    # A hook can outlive the runner and still hold its output open, which is
-    # what keeps ``communicate`` waiting. Parentage no longer finds it then.
-    holders = {
-        pid
-        for pid in list_pipe_holders([process.stdout, process.stderr])
-        if pid != process.pid
-    }
-    if process.poll() is not None and not holders:
-        return
     # Hooks stay in gptme's own process group, so that closing the terminal or
-    # Ctrl-Z still reaches them. That is why they are looked up by parent here.
+    # Ctrl-Z still reaches them. That is why they are looked up one by one here.
     # Ask first, so that a formatter can finish the file it is writing.
-    running = signal_all(find({process.pid} | holders), signal.SIGTERM)
+    running = signal_all(find({process.pid}), signal.SIGTERM)
     deadline = time.monotonic() + _STOP_GRACE_SECONDS
     try:
         while running and time.monotonic() < deadline:
             time.sleep(0.05)
             process.poll()  # reap the runner, or it looks alive
-            running = signal_all(running, 0)
+            # A hook can start another process while it shuts down.
+            running = signal_all(running | list_marked(marker), 0)
     finally:  # also on a second Ctrl-C
-        if running:
-            signal_all(find(running), signal.SIGKILL)
+        # Look until nothing is found twice in a row: a process that is just
+        # being started doesn't show its marker yet.
+        empty = 0
+        for _ in range(20):
+            running = find(running)
+            signal_all(running, signal.SIGKILL)
+            empty = 0 if running else empty + 1
+            if empty == 2:
+                break
+            running = set()
+            time.sleep(0.02)
 
 
 def _run_runner(
@@ -140,9 +143,11 @@ def _run_runner(
     ``subprocess.run`` kills only the runner on a timeout. Its hooks would keep
     running, and keep rewriting files, after the user was told the check ended.
     """
+    env, marker = marked_env()
     process = subprocess.Popen(
         cmd,
         cwd=cwd,
+        env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -151,7 +156,7 @@ def _run_runner(
         stdout, stderr = process.communicate(timeout=timeout)
     except BaseException:  # timeout or Ctrl-C
         try:
-            _stop_runner(process)
+            _stop_runner(process, marker)
         finally:  # a second Ctrl-C must not leave a zombie and open pipes
             # Bounded: a hook that was not found can hold the pipes open.
             with contextlib.suppress(subprocess.TimeoutExpired):
