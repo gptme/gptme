@@ -1141,6 +1141,13 @@ def test_sleep_poll_guard_hook_refuses_with_watch_suggestion():
 
 
 @pytest.mark.parametrize("tool_format", ["markdown", "xml", "tool"])
+def test_example_shows_the_command_in_every_format(tool_format):
+    from gptme.tools import watch
+
+    assert "until gh pr checks 42" in watch.tool.get_examples(tool_format)
+
+
+@pytest.mark.parametrize("tool_format", ["markdown", "xml", "tool"])
 def test_sleep_poll_guard_hint_runs_in_the_active_format(monkeypatch, tool_format):
     """The model copies this hint, so it has to be a call that runs."""
     from gptme.tools import ToolFormat, tools_loaded_as, watch

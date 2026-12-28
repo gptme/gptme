@@ -1459,10 +1459,11 @@ def _watch(
 
 def examples(tool_format):
     command = "until gh pr checks 42 --repo gptme/gptme --every 60s --timeout 30m"
+    call = ToolUse("watch", [], command, kwargs={"content": command})
     return f"""
 > User: Wait for CI on PR 42 without blocking
 > Assistant:
-{ToolUse("watch", [], command).to_output(tool_format)}
+{call.to_output(tool_format)}
 > System: Watch w1 (until) fired: condition met: All checks passed
 """.strip()
 
