@@ -718,7 +718,7 @@ def _docx_headers_footers(
     )
     found: dict[str, list[DocxParagraph | DocxTable]] = {"header": [], "footer": []}
     seen: set[str] = set()
-    chars = 0
+    chars = spent = 0
     # A section without its own first-page header takes the one before it.
     first_page: dict[str, str] = {}
     for section in _docx_sections(body):
@@ -756,7 +756,11 @@ def _docx_headers_footers(
             )
             # Sections often repeat a text in a part of their own.
             if not text.strip() or f"{where}:{text}" in seen:
-                # Read to see that it repeats; that is not more of the file.
+                # Read to see that it repeats; that is not more of the file,
+                # but only up to as much again, so that it stays bounded.
+                spent += read
+                if spent > MAX_TOTAL_BYTES:
+                    raise DocumentError("The document is too large to read.")
                 r.total -= read
                 continue
             seen.add(f"{where}:{text}")
@@ -1249,13 +1253,21 @@ def _odf_take_notes(root: ET.Element) -> list[str]:
     return texts[""] + texts["e"]
 
 
-def _odf_first_style(root: ET.Element) -> str | None:
+def _odf_style_of(el: ET.Element) -> tuple[str, str | None]:
+    """A style name means something only with its family: a table can have the
+    name of a paragraph style."""
+    return ("table" if _local(el.tag) == "table" else "paragraph"), _attr(
+        el, "style-name"
+    )
+
+
+def _odf_first_style(root: ET.Element) -> tuple[str, str | None] | None:
     """The style of the first paragraph or table of a text document."""
     for body in root:
         for text in body:
             for el in text.iter() if _local(text.tag) == "text" else ():
                 if _local(el.tag) in ("p", "h", "table"):
-                    return _attr(el, "style-name")
+                    return _odf_style_of(el)
     return None
 
 
@@ -1273,15 +1285,18 @@ def _odf_headers_footers(
     # or the one it builds on, can name the page style to go on with; the pages
     # start with "Standard" unless the first paragraph does.
     styles = {
-        _attr(el, "name"): el
+        (_attr(el, "family"), _attr(el, "name")): el
         for part in (shared, root)
         for el in part.iter()
         if _local(el.tag) == "style"
     }
 
-    def page_style(name: str | None) -> str | None:
+    def page_style(key: tuple[str, str | None] | None) -> str | None:
+        if key is None:
+            return None
+        family, name = key
         for _ in range(20):  # a damaged file can go round in circles
-            style = styles.get(name)
+            style = styles.get((family, name))
             if style is None:
                 return None
             if page := _attr(style, "master-page-name"):
@@ -1290,9 +1305,7 @@ def _odf_headers_footers(
         return None
 
     names = dict.fromkeys(
-        _attr(el, "style-name")
-        for el in root.iter()
-        if _local(el.tag) in ("p", "h", "table")
+        _odf_style_of(el) for el in root.iter() if _local(el.tag) in ("p", "h", "table")
     )
     used = [page_style(name) for name in names]
     if page_style(_odf_first_style(root)) is None:
@@ -1402,7 +1415,7 @@ def _odf(r: _ZipReader) -> DocumentText:
         footer_lines = page_parts("[Page footer]", footers)
     for line in header_lines:
         out.add(line)
-    before, tables = len(out.parts), 0
+    before, tables, cells = len(out.parts), 0, 0
     walk(root)
     if slides:
         summary = _n(slides, "slide")

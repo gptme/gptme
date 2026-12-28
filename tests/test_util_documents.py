@@ -770,14 +770,20 @@ def test_odt_header_footer_and_notes(tmp_path, starts_with_letter):
         )
 
     s = 'xmlns:s="urn:oasis:names:tc:opendocument:xmlns:style:1.0"'
-    styles = '<s:style s:name="P1" s:master-page-name="Last"/>'
-    styles += '<s:style s:name="P9" s:master-page-name="Envelope"/>'
+    styles = '<s:style s:family="paragraph" s:name="P1" s:master-page-name="Last"/>'
+    styles += (
+        '<s:style s:family="paragraph" s:name="P9" s:master-page-name="Envelope"/>'
+    )
     shared = ""
     if starts_with_letter == "own style":  # then no page has the style "Standard"
-        styles += '<s:style s:name="P0" s:master-page-name="Letter"/>'
+        styles += (
+            '<s:style s:family="paragraph" s:name="P0" s:master-page-name="Letter"/>'
+        )
     elif starts_with_letter:
-        styles += '<s:style s:name="P0" s:parent-style-name="Sender"/>'
-        shared = '<s:style s:name="Sender" s:master-page-name="Letter"/>'
+        styles += (
+            '<s:style s:family="paragraph" s:name="P0" s:parent-style-name="Sender"/>'
+        )
+        shared = '<s:style s:family="paragraph" s:name="Sender" s:master-page-name="Letter"/>'
     body = (
         "<x:tracked-changes><x:p x:style-name='P9'>Deleted</x:p></x:tracked-changes>"
         f"<x:p x:style-name='P0'>Total 625{note('footnote', 1, 'Excluding VAT.')} SEK</x:p>"
@@ -829,6 +835,64 @@ def test_odt_many_page_styles_leave_room_for_the_text(tmp_path, monkeypatch):
     assert "Dear Anna" in text
     assert "more page headers and footers not shown" in text
     assert "text truncated" not in text
+
+
+def _odt_with_masters(tmp_path, styles: str, body: str, masters: str) -> Path:
+    s = 'xmlns:s="urn:oasis:names:tc:opendocument:xmlns:style:1.0"'
+    return _zip(
+        tmp_path / "a.odt",
+        {
+            "content.xml": f"<o:c {OD} {s}><o:automatic-styles>{styles}</o:automatic-styles><o:body><o:text>{body}</o:text></o:body></o:c>",
+            "styles.xml": f"<o:s {OD} {s}>{masters}</o:s>",
+        },
+    )
+
+
+def test_odt_a_table_style_with_the_name_of_a_paragraph_style(tmp_path):
+    styles = (
+        '<s:style s:family="paragraph" s:name="Shared" s:master-page-name="Letter"/>'
+        '<s:style s:family="table" s:name="Shared" s:master-page-name="Ledger"/>'
+    )
+    masters = (
+        '<s:master-page s:name="Standard"/>'
+        '<s:master-page s:name="Letter"><s:header><x:p>Letter AB</x:p></s:header></s:master-page>'
+        '<s:master-page s:name="Ledger"><s:header><x:p>Ledger AB</x:p></s:header></s:master-page>'
+    )
+    path = _odt_with_masters(
+        tmp_path, styles, "<x:p x:style-name='Shared'>Dear Anna</x:p>", masters
+    )
+    text = document_to_text(path).text
+    assert "Letter AB" in text
+    assert "Ledger AB" not in text
+
+
+def test_odt_the_cells_of_a_header_are_not_taken_from_the_body(tmp_path, monkeypatch):
+    monkeypatch.setattr(documents, "MAX_CELLS", 10)
+    masters = (
+        '<s:master-page s:name="Standard"><s:header>'
+        f"<t:table>{'<t:table-row><t:table-cell><x:p>h</x:p></t:table-cell></t:table-row>' * 8}</t:table>"
+        "</s:header></s:master-page>"
+    )
+    row = "<t:table-row><t:table-cell><x:p>b</x:p></t:table-cell></t:table-row>"
+    path = _odt_with_masters(tmp_path, "", f"<t:table>{row * 8}</t:table>", masters)
+    assert "stopped after" not in document_to_text(path).text
+
+
+def test_docx_copies_of_the_letterhead_stay_bounded(tmp_path, monkeypatch):
+    """Copies are not more of the file, but reading them all is not free."""
+    monkeypatch.setattr(documents, "MAX_TOTAL_BYTES", 160000)
+    names = [f"header{i}" for i in range(1, 400)]
+    path = _word_with_parts(
+        tmp_path / "a.docx",
+        "".join(f"<w:p><w:pPr>{_section(n)}</w:pPr></w:p>" for n in names)
+        + _p("Dear Anna"),
+        **{
+            n: f'<w:p w:rsidR="{n}{"x" * 1000}"><w:r><w:t>Tea AB</w:t></w:r></w:p>'
+            for n in names
+        },
+    )
+    with pytest.raises(documents.DocumentError, match="too large"):
+        document_to_text(path)
 
 
 def _scan(path: Path, pages: int = 2) -> Path:
