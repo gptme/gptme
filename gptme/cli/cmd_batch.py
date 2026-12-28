@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -80,6 +81,7 @@ def _count_tool_calls(content: str, tool_format: ToolFormat | None = None) -> in
     from ..tools import ToolUse, get_tools, init_tools  # fmt: skip
 
     # Parsing recognises only loaded tools, and gptme-util loads none by itself.
+    # MCP calls are not counted: that would start every MCP server here as well.
     if not get_tools():
         init_tools(include_mcp=False)
     return sum(
@@ -211,10 +213,14 @@ def _run_child(
             try:
                 stdout, stderr = process.communicate(timeout=timeout)
             except subprocess.TimeoutExpired:
-                timed_out = True
+                # Something it left running can hold the pipes of a child that
+                # has long finished: that is no timeout.
+                timed_out = process.poll() is None
                 process.terminate()
                 try:
-                    stdout, stderr = process.communicate(timeout=STOP_GRACE_S)
+                    stdout, stderr = process.communicate(
+                        timeout=STOP_GRACE_S if timed_out else 0
+                    )
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
@@ -226,7 +232,13 @@ def _run_child(
                         stdout = _as_text(expired.stdout)
                         stderr = _as_text(expired.stderr)
         except BaseException:
-            process.kill()
+            # Ctrl-C: it has to end its own commands here too.
+            process.terminate()
+            try:
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=STOP_GRACE_S)
+            finally:
+                process.kill()
             raise
     result = subprocess.CompletedProcess(cmd, process.returncode, stdout, stderr)
     return result, timed_out
