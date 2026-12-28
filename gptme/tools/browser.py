@@ -96,6 +96,7 @@ Provider Native Search:
 
 import base64
 import binascii
+import contextlib
 import importlib
 import importlib.metadata
 import importlib.util
@@ -1011,14 +1012,16 @@ def _read_pdf_url(
                 # Manual redirect following: every hop is allowlist-checked
                 # before the request is made.
                 response = _request_allowlisted("GET", url, timeout=30, stream=True)
-            response.raise_for_status()
 
             from . import _browser_plain as plain
 
             seconds = plain.MAX_PDF_SECONDS
-            data, cut = plain._read_body(
-                response, time.monotonic() + seconds, plain.MAX_PDF_BYTES, seconds
-            )
+            # A body that is cut short leaves the connection open unless it is closed.
+            with contextlib.closing(response):
+                response.raise_for_status()
+                data, cut = plain._read_body(
+                    response, time.monotonic() + seconds, plain.MAX_PDF_BYTES, seconds
+                )
             if cut:
                 return f"Error reading PDF: it stopped {cut}"
 

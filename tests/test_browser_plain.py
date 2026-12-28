@@ -6,6 +6,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+import requests
 
 from gptme.tools import _browser_plain as plain
 from gptme.tools import browser
@@ -268,6 +269,21 @@ def test_a_pdf_has_size_and_time_limits(site, monkeypatch, head_check):
     result = browser.read_url(site + "/endless-pdf")
     assert result == "Error reading PDF: it stopped after 1 seconds"
     assert time.monotonic() - started < 10
+
+
+def test_a_pdf_that_is_cut_short_closes_its_connection(site, monkeypatch):
+    monkeypatch.setattr(browser, "has_pypdf", True)
+    monkeypatch.setattr(plain, "MAX_PDF_BYTES", 4)
+    closed = []
+    close = requests.Response.close
+
+    def record_close(self) -> None:
+        closed.append(self.url)
+        close(self)
+
+    monkeypatch.setattr(requests.Response, "close", record_close)
+    assert "it stopped" in browser._read_pdf_url(site + "/endless-pdf")
+    assert closed == [site + "/endless-pdf"]
 
 
 def test_tool_is_there_without_a_backend_and_offers_only_what_works():

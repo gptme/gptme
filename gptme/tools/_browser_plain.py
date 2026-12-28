@@ -65,6 +65,10 @@ def refuse_redirect_into_local_network(start_url: str, next_url: str) -> None:
     servers. It is the redirect from outside that nobody asked for. A host with
     both a public and a local address counts as outside at the start and as
     local as a target.
+
+    This stops a plain redirect, not DNS rebinding: the connection looks the name
+    up again. A name that can't be looked up here passes, because behind a proxy
+    only the proxy may know it.
     """
     if all(_addresses_are_public(next_url)):
         return
