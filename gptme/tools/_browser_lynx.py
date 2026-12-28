@@ -485,6 +485,26 @@ def read_url(url: str, cookies: dict | None = None) -> str:
             Path(jar.config_path).unlink(missing_ok=True)
 
 
+# What Google and DuckDuckGo say on the page they send instead of results.
+_SEARCH_REFUSALS = {
+    "google": ("browser isn't supported anymore", "unusual traffic", "not a robot"),
+    "duckduckgo": ("bots use duckduckgo too", "complete the following challenge"),
+}
+
+
+def _results_or_error(page: str, engine: str) -> str:
+    """Return ``page``, or an ``Error:`` when the engine refused to search.
+
+    A refusal arrives as an ordinary page. Passed on as a result it would keep
+    the caller from asking the next engine.
+    """
+    text = " ".join(page.split()).replace("\u2019", "'").lower()
+    # Results come with many links; a page about a refusal has hardly any.
+    if len(text) < 2000 and any(m in text for m in _SEARCH_REFUSALS[engine]):
+        return f"Error: {engine} refused the search from lynx: {text[:200]}"
+    return page
+
+
 def search(query: str, engine: str = "duckduckgo") -> str:
     if engine not in {"google", "duckduckgo"}:
         raise ValueError(f"Unknown search engine: {engine}")
@@ -500,18 +520,19 @@ def search(query: str, engine: str = "duckduckgo") -> str:
             raise ValueError(
                 f"Search query URL must be no longer than {_MAX_INPUT_LENGTH} characters."
             )
-        return read_url(
+        page = read_url(
             url,
             cookies={
                 "SOCS": "CAISHAgBEhJnd3NfMjAyMzA4MTAtMF9SQzIaAmVuIAEaBgiA_LyaBg",
                 "CONSENT": "PENDING+987",
             },
         )
+        return _results_or_error(page, engine)
     if engine == "duckduckgo":
         url = f"https://lite.duckduckgo.com/lite/?q={query}"
         if len(url) > _MAX_INPUT_LENGTH:
             raise ValueError(
                 f"Search query URL must be no longer than {_MAX_INPUT_LENGTH} characters."
             )
-        return read_url(url)
+        return _results_or_error(read_url(url), engine)
     raise ValueError(f"Unknown search engine: {engine}")
