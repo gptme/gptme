@@ -1,6 +1,7 @@
 """Tests for conversation metadata, including last message preview."""
 
 import json
+import os
 import sys
 from io import BytesIO
 from pathlib import Path
@@ -1406,7 +1407,11 @@ def _index_bytes(tmp_path: Path) -> bytes:
     return b"".join(f.read_bytes() for f in files)
 
 
-_HELLO = {"role": "user", "content": "hello", "timestamp": "2026-01-01T00:00:00Z"}
+_HELLO: dict[str, object] = {
+    "role": "user",
+    "content": "hello",
+    "timestamp": "2026-01-01T00:00:00Z",
+}
 
 
 def test_conv_index_does_not_cache_a_just_changed_branches_dir(
@@ -1454,9 +1459,12 @@ def test_conv_index_forgets_deleted_conversations(
     """A deleted conversation's last message does not stay in the index."""
     import shutil
 
+    from gptme.logmanager import conv_index
+
     secret = {**_HELLO, "content": "my secret plan"}
     conv_dir = _make_conversation(indexed_logs, "gone", [secret])
     _settle(conv_dir)
+    _settle(_make_conversation(indexed_logs, "kept", [_HELLO]))
     list_conversations(10)
     assert b"my secret plan" in _index_bytes(tmp_path)
 
@@ -1464,10 +1472,22 @@ def test_conv_index_forgets_deleted_conversations(
         assert conversations_mod.delete_conversation("gone")
     else:
         shutil.rmtree(conv_dir)
-        # The next listing that writes to the index cleans up.
-        _settle(_make_conversation(indexed_logs, "kept", [_HELLO]))
+        # The next process cleans up, even if it only reads from the index.
+        conv_index._cleaned_logs_dirs.clear()
         assert [c.id for c in list_conversations(10)] == ["kept"]
     assert b"my secret plan" not in _index_bytes(tmp_path)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+def test_conv_index_is_made_private(indexed_logs: Path, tmp_path: Path) -> None:
+    """An index others can read is closed to them before it is written to."""
+    _settle(_make_conversation(indexed_logs, "conv", [_HELLO]))
+    db = tmp_path / "cache" / "gptme" / "conversations-index.sqlite"
+    db.parent.mkdir(parents=True)
+    db.touch()
+    db.chmod(0o644)
+    list_conversations(10)
+    assert db.stat().st_mode & 0o777 == 0o600
 
 
 def test_scan_orders_same_time_conversations_by_id(indexed_logs: Path) -> None:

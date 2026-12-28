@@ -47,6 +47,8 @@ _RAW_PREFILTER_UNFOLDABLE = frozenset({"i", "k"})
 _RAW_PREFILTER_FORBIDDEN = frozenset({"\\", '"', "\n", "\r", "\t"})
 _SYNC_SEARCH_HEAD = 32
 _PARALLEL_SEARCH_BATCH = 128
+# Logs dirs whose rows this process has already compared with the disk.
+_cleaned_logs_dirs: set[str] = set()
 
 
 def _index_db_path() -> Path | None:
@@ -83,6 +85,8 @@ def _open_db() -> sqlite3.Connection | None:
                     "Ignoring conversations index not private to this user: %s", db_path
                 )
                 return None
+            if os.name == "posix" and st.st_mode & (stat.S_IRGRP | stat.S_IROTH):
+                os.chmod(db_path, 0o600)
         else:
             # Create with 0o600 before SQLite opens it so other users cannot read it.
             fd = os.open(db_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -229,6 +233,10 @@ def get_cached_metas(
     hits: dict[str, ConversationMeta] = {}
     agents: dict[str, dict[str, Any]] = {}
     try:
+        if logs_key not in _cleaned_logs_dirs:
+            _cleaned_logs_dirs.add(logs_key)
+            _drop_rows_of_deleted(conn, logs_key)
+            conn.commit()
         # Query in chunks to stay well under SQLite's parameter limit (999).
         rows_by_id: dict[str, tuple[Any, ...]] = {}
         chunk_size = 500
