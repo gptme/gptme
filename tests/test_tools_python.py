@@ -496,14 +496,20 @@ def look(name):
 """
 
 
+@pytest.fixture
+def in_process(monkeypatch):
+    """Not the Jupyter kernel, which gptme picks where ipykernel is installed."""
+    monkeypatch.setattr("gptme.tools.python._resolve_kernel_backend", lambda: False)
+
+
 @pytest.mark.parametrize("cell", ['look("a")\nlook("b")', '[look("a"), look("b")]'])
-def test_every_message_of_a_cell_is_shown(cell):
+def test_every_message_of_a_cell_is_shown(cell, in_process):
     """Of two view_image() calls the model used to see the second one only."""
     msgs = list(execute_python(_TWO_PICTURES + cell, [], None))
     assert [m.content for m in msgs] == ["picture a", "picture b"]
 
 
-def test_messages_keep_what_the_cell_printed():
+def test_messages_keep_what_the_cell_printed(in_process):
     """Else "page error: ..." before view_image() never reaches the model."""
     cell = _TWO_PICTURES + 'print("page error: x is not defined")\nlook("a")'
     first, second = execute_python(cell, [], None)
@@ -512,7 +518,7 @@ def test_messages_keep_what_the_cell_printed():
     assert "Message" not in second.content
 
 
-def test_messages_before_an_error_or_a_result():
+def test_messages_before_an_error_or_a_result(in_process):
     cell = _TWO_PICTURES + 'look("a")\n'
     first, second = execute_python(cell + "1 / 0", [], None)
     assert first.content == "picture a"
