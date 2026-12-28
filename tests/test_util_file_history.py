@@ -552,6 +552,34 @@ def test_undo_asks_in_a_terminal_but_never_on_the_servers(
     assert file.read_text() == ("after\n" if server else "before\n")
 
 
+def test_undo_shows_the_differences_before_it_asks_again(
+    manager, tmp_path, monkeypatch, capsys
+):
+    from gptme.commands import session
+
+    file, new, binary = (tmp_path / n for n in ("a.txt", "new.txt", "b.bin"))
+    file.write_text("keep\nbefore\n")
+    binary.write_bytes(b"\0old")
+    write_text_preserving_original(file, "keep\nafter \x1b[31mred\n", newline="\n")
+    write_text_preserving_original(
+        new, "".join(f"line {n}\n" for n in range(500)), newline="\n"
+    )
+    write_text_preserving_original(binary, "text\n", newline="\n")
+    answers = iter(["d", "n"])
+    monkeypatch.setattr("gptme.util.prompt.prompt_alert", lambda q: next(answers))
+    monkeypatch.setattr("gptme.config.trust.can_prompt", lambda: True)
+
+    session._offer_take_back(manager.logdir, current_turn(manager))
+
+    out = capsys.readouterr().out
+    assert "-before" in out and "+after" in out
+    assert "\x1b" not in out  # the file's own escape sequences don't reach the terminal
+    assert "+line 0" in out and "+line 499" not in out and "more line(s)" in out
+    assert "cannot be shown" in out
+    assert next(answers, None) is None  # asked again after showing them
+    assert file.read_text().startswith("keep\nafter")  # "n": nothing taken back
+
+
 def test_undoing_several_turns_offers_each_despite_the_age_limit(
     manager, tmp_path, monkeypatch
 ):

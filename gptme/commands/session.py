@@ -297,14 +297,42 @@ def cmd_undo(ctx: CommandContext) -> None:
             )
 
 
-def _agrees(question: str) -> bool:
-    """Ask in the terminal; Ctrl-C and Ctrl-D mean no."""
+def _answer(question: str) -> str:
+    """Ask in the terminal; Ctrl-C and Ctrl-D give an empty answer."""
     from ..util.prompt import prompt_alert
 
     try:
-        return prompt_alert(question) in ("y", "yes")
+        return prompt_alert(question)
     except (KeyboardInterrupt, EOFError):
-        return False
+        return ""
+
+
+def _agrees(question: str) -> bool:
+    return _answer(question) in ("y", "yes")
+
+
+# Per file; a longer diff would push the question and the file list off the screen.
+_MAX_SHOWN_DIFF_LINES = 100
+
+
+def _print_differences(logdir: Path, turn: str, paths: list[Path]) -> None:
+    """Show what taking ``paths`` back would lose: each file before the turn and now."""
+    from ..config.trust import sanitize_for_prompt
+    from ..util import file_history
+
+    for path in paths:
+        print(f"\n{sanitize_for_prompt(str(path))}")
+        lines = file_history.diff_lines(logdir, turn, path)
+        if lines is None:
+            print("  cannot be shown (not text, too large, or not readable)")
+        elif not lines:
+            print("  no difference in its lines")
+        else:
+            for line in lines[:_MAX_SHOWN_DIFF_LINES]:
+                print(f"  {sanitize_for_prompt(line)}")
+            if len(lines) > _MAX_SHOWN_DIFF_LINES:
+                print(f"  ... {len(lines) - _MAX_SHOWN_DIFF_LINES} more line(s)")
+    print()
 
 
 def _offer_take_back(logdir: Path, turn: str, keep: tuple[str, ...] = ()) -> None:
@@ -336,7 +364,10 @@ def _offer_take_back(logdir: Path, turn: str, keep: tuple[str, ...] = ()) -> Non
     if not can_prompt():
         print("Files were not taken back, because there is no terminal to ask in.")
         return
-    if not _agrees("Take the files back too? [y/N]"):
+    question = "Take the files back too? [y/N/d = show differences]"
+    while (answer := _answer(question)) in ("d", "diff"):
+        _print_differences(logdir, turn, found.changed + found.created)
+    if answer not in ("y", "yes"):
         return
     done = file_history.take_back(logdir, turn, keep=keep)
     print(f"Took back {len(done.changed) + len(done.created)} file(s).")
