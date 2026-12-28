@@ -489,6 +489,42 @@ from gptme.message import Message
     assert "not-a-message" in msgs[0].content
 
 
+_TWO_PICTURES = """\
+from gptme.message import Message
+def look(name):
+    return Message("system", f"picture {name}")
+"""
+
+
+@pytest.mark.parametrize("cell", ['look("a")\nlook("b")', '[look("a"), look("b")]'])
+def test_every_message_of_a_cell_is_shown(cell):
+    """Of two view_image() calls the model used to see the second one only."""
+    msgs = list(execute_python(_TWO_PICTURES + cell, [], None))
+    assert [m.content for m in msgs] == ["picture a", "picture b"]
+
+
+def test_messages_keep_what_the_cell_printed():
+    """Else "page error: ..." before view_image() never reaches the model."""
+    cell = _TWO_PICTURES + 'print("page error: x is not defined")\nlook("a")'
+    first, second = execute_python(cell, [], None)
+    assert first.content == "picture a"
+    assert "page error: x is not defined" in second.content
+    assert "Message" not in second.content
+
+
+def test_messages_before_an_error_or_a_result():
+    cell = _TWO_PICTURES + 'look("a")\n'
+    first, second = execute_python(cell + "1 / 0", [], None)
+    assert first.content == "picture a"
+    assert "ZeroDivisionError" in second.content
+    first, second = execute_python(cell + "6 * 7", [], None)
+    assert first.content == "picture a"
+    assert "42" in second.content
+    # Nothing is left over for the next cell, and other calls stay unshown.
+    (only,) = execute_python("len('abcde')\nx = 1", [], None)
+    assert only.content.strip() == "Executed code block."
+
+
 @pytest.mark.slow
 def test_cap_output_large_stdout():
     """Test that huge stdout is truncated with head+tail shown."""
