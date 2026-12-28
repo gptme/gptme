@@ -176,13 +176,15 @@ function shortSummary(value: string, limit = 80): string {
  * - For shell: the command itself (first 80 chars)
  * - For save/append: the filename
  * - For patch: the target file
- * - For ipython: first non-empty line of content
+ * - For ipython: the code, also when the call carries another argument
  * - For native/MCP kwargs: command/path/code/query, then url/input/content
  */
 export function getToolSummary(toolUse: ToolUse): string {
   const { tool, args, content, kwargs } = toolUse;
   if (kwargs) {
-    for (const key of KWARGS_SUMMARY_KEYS) {
+    // ipython runs `code`; a `command` next to it does nothing.
+    const keys = tool === 'ipython' ? ['code', ...KWARGS_SUMMARY_KEYS] : KWARGS_SUMMARY_KEYS;
+    for (const key of keys) {
       const summary = kwargs[key];
       if (typeof summary === 'string' && summary.trim()) return shortSummary(summary);
     }
