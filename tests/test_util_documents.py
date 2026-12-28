@@ -605,6 +605,20 @@ def test_docx_sections_repeat_a_footer_once_and_page_numbers_are_left_out(tmp_pa
     )
 
 
+def test_docx_mail_merge_with_the_same_letterhead_in_every_letter(
+    tmp_path, monkeypatch
+):
+    """Word gives each letter its own copy, which is not a large document."""
+    monkeypatch.setattr(documents, "MAX_CHARS", 1000)
+    names = [f"header{i}" for i in range(1, 9)]
+    path = _word_with_parts(
+        tmp_path / "a.docx",
+        "".join(f"<w:p><w:pPr>{_section(n)}</w:pPr></w:p>" for n in names),
+        **{n: _p("Tea AB " + "x" * 400) for n in names},
+    )
+    assert document_to_text(path).text.count("Tea AB") == 1
+
+
 def test_docx_huge_footers_are_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(documents, "MAX_CHARS", 1000)
     names = [f"footer{i}" for i in range(1, 5)]

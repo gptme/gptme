@@ -743,13 +743,13 @@ def _docx_headers_footers(
                 else b.text
                 for b in blocks
             )
-            chars += len(text)
-            if chars > MAX_CHARS:
-                raise DocumentError("The page headers and footers are too large.")
             # Sections often repeat a text in a part of their own.
             if not text.strip() or f"{where}:{text}" in seen:
                 continue
             seen.add(f"{where}:{text}")
+            chars += len(text)
+            if chars > MAX_CHARS:
+                raise DocumentError("The page headers and footers are too large.")
             if _docx_only_page_number(root, text):
                 continue
             label = DocxParagraph([(f"[Page {where}]", False, False)])
