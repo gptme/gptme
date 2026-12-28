@@ -4,7 +4,7 @@ import importlib
 
 import pytest
 
-from gptme.commands import handle_cmd
+from gptme.commands import execute_cmd, handle_cmd
 from gptme.logmanager import Log, LogManager
 from gptme.message import Message
 from gptme.tools import init_tools
@@ -177,3 +177,16 @@ def test_undo_in_a_new_chat_says_there_is_nothing_to_undo(tmp_path, capsys):
     list(handle_cmd("/undo", manager))
     assert [m.content for m in manager.log] == ["instructions"]
     assert "Nothing to undo" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("line", ["/undo", "/undo 99", "/backtrack 0"])
+def test_the_note_of_an_earlier_backtrack_can_be_taken_back(tmp_path, line):
+    manager = LogManager(list(TURN), logdir=tmp_path / "log", lock=False)
+    msg = Message("user", "/backtrack 0 --reason use tabs")
+    manager.append(msg)
+    assert execute_cmd(msg, manager)
+    assert "use tabs" in manager.log[-1].content
+    manager = LogManager.load(manager.logdir, lock=False)
+    manager.append(Message("user", line))
+    list(handle_cmd(line, manager))
+    assert [m.content for m in manager.log] == ["instructions"]

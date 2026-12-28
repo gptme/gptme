@@ -197,5 +197,7 @@ def cmd_backtrack(ctx: CommandContext) -> Generator[Message, None, None]:
         summary_parts.append(f"\n{reason}")
     summary = "".join(summary_parts)
 
-    summary_msg = Message("system", summary, hide=True)
+    summary_msg = Message(
+        "system", summary, hide=True, metadata={"backtrack_summary": True}
+    )
     yield summary_msg
