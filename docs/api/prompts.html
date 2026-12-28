@@ -835,7 +835,7 @@ helping the assistant understand context across conversation boundaries.</p>
 </dd>
 </dl>
 <p>Example output (interactive=True, model=’claude-sonnet-5-5’):</p>
-<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.41.1+8eaf5cea1, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
+<div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span>You are gptme v0.41.1+e08f85965, a general-purpose AI assistant powered by LLMs. Currently using model: anthropic/claude-sonnet-5-5
 You are designed to help users with programming tasks, such as writing code, debugging, and learning new concepts.
 You can run code, execute terminal commands, and access the filesystem on the local machine.
 You will help the user with writing code, either from scratch or in existing projects.
@@ -879,7 +879,7 @@ If you could only check helper functions, simulate state by hand, or skip a step
 When a code block contains other fenced code blocks (Markdown with code examples, or a file you save or write that has them), fence the outer block with more backticks than any fence inside it: ````markdown around content with ``` blocks, and ````` around content with ```` blocks.
 </pre></div>
 </div>
-<p>Tokens: 816</p>
+<p>Tokens: 815</p>
 </dd></dl>
 
 <dl class="py function">
@@ -949,7 +949,7 @@ providers receive structured JSON tool schemas and text-format examples
 as syntax documentation in the system prompt. With <code class="docutils literal notranslate"><span class="pre">examples=False</span></code> those
 formats still get a few sample calls, since nothing else shows the syntax.</p>
 </div></blockquote>
-<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x7f0eee692520&gt;, tool_format=’markdown’):</p>
+<p>Example output (tools=&lt;function &lt;lambda&gt; at 0x7fe837962520&gt;, tool_format=’markdown’):</p>
 <div class="highlight-markdown notranslate"><div class="highlight"><pre><span></span><span class="gh"># Tools Overview</span>
 
 <span class="gu">## append</span>
@@ -1256,6 +1256,7 @@ Call it in the same message as your final summary. By default, a final message w
 <span class="k">&gt; </span><span class="ge">User: Everything done, just complete</span>
 <span class="k">&gt; </span><span class="ge">Assistant: Fixed the bug and added a regression test; all tests pass.</span>
 <span class="sb">```complete</span>
+
 <span class="sb">```</span>
 
 <span class="gu">## computer</span>
@@ -2156,10 +2157,6 @@ on an earlier one landing.
 <span class="gs">**Instructions:**</span> Use this block to send an intermediate status update to the parent orchestrator
 while your task is still in progress. The session continues after the update.
 
-<span class="sb">```progress</span>
-<span class="nv">Brief</span><span class="w"> </span><span class="nb">status</span><span class="p">:</span><span class="w"> </span><span class="nv">what</span><span class="w"> </span><span class="nv">you</span><span class="w"> </span><span class="nv">have</span><span class="w"> </span><span class="nv">completed</span><span class="w"> </span><span class="nv">so</span><span class="w"> </span><span class="nv">far</span><span class="w"> </span><span class="nb">and</span><span class="w"> </span><span class="nv">what</span><span class="w"> </span><span class="nv">still</span><span class="w"> </span><span class="nv">remains</span><span class="p">.</span>
-<span class="sb">```</span>
-
 Guidelines:
 <span class="k">-</span><span class="w"> </span>Use for meaningful milestones, not every step (too many updates are noise)
 <span class="k">-</span><span class="w"> </span>Keep it brief — one or two sentences summarizing state and next steps
@@ -2170,12 +2167,16 @@ Example milestones worth reporting:
 <span class="k">-</span><span class="w"> </span>Encountered an obstacle, switching approach
 <span class="k">-</span><span class="w"> </span>Completed subtask A, now working on B
 
+<span class="sb">```progress</span>
+<span class="nv">Brief</span><span class="w"> </span><span class="nb">status</span><span class="p">:</span><span class="w"> </span><span class="nv">what</span><span class="w"> </span><span class="nv">you</span><span class="w"> </span><span class="nv">have</span><span class="w"> </span><span class="nv">completed</span><span class="w"> </span><span class="nv">so</span><span class="w"> </span><span class="nv">far</span><span class="w"> </span><span class="nb">and</span><span class="w"> </span><span class="nv">what</span><span class="w"> </span><span class="nv">still</span><span class="w"> </span><span class="nv">remains</span><span class="p">.</span>
+<span class="sb">```</span>
+
 <span class="gu">### Examples</span>
 
-<span class="k">&gt; </span><span class="ge">User: Run a long analysis task using a subagent</span>
-<span class="k">&gt; </span><span class="ge">Assistant: I'll start the analysis subagent.</span>
-<span class="sb">```ipython</span>
-<span class="n">subagent</span><span class="p">(</span><span class="s2">"analysis"</span><span class="p">,</span> <span class="s2">"Analyze the entire codebase for security issues"</span><span class="p">)</span>
+<span class="k">&gt; </span><span class="ge">User: Analyze the codebase for security issues</span>
+<span class="k">&gt; </span><span class="ge">Assistant: The auth module is done, so I'll report that and go on.</span>
+<span class="sb">```progress</span>
+<span class="nv">Scanned</span><span class="w"> </span><span class="nv">the</span><span class="w"> </span><span class="nv">auth</span><span class="w"> </span><span class="nv">module</span><span class="w"> </span><span class="p">(</span><span class="mi">47</span><span class="w"> </span><span class="nv">files</span><span class="p">)</span><span class="nv">,</span><span class="w"> </span><span class="nb">no</span><span class="w"> </span><span class="nv">issues</span><span class="p">.</span><span class="w"> </span><span class="nv">Starting</span><span class="w"> </span><span class="nb">on</span><span class="w"> </span><span class="nv">the</span><span class="w"> </span><span class="nv">API</span><span class="w"> </span><span class="nv">layer</span><span class="p">.</span>
 <span class="sb">```</span>
 
 <span class="gu">## rag</span>
@@ -3113,6 +3114,7 @@ Verb options: --timeout on run/until/stream/timer/tmux (unit required: 30s, 5m �
 <span class="gu">### Examples</span>
 
 <span class="k">&gt; </span><span class="ge">User: Wait for CI on PR 42 without blocking</span>
+<span class="k">&gt; </span><span class="ge">Assistant:</span>
 <span class="sb">```watch</span>
 <span class="s">until gh pr checks 42 --repo gptme/gptme --every 60s --timeout 30m</span>
 <span class="sb">```</span>
@@ -3171,7 +3173,7 @@ state or Python libraries.
 <span class="ge">*End of Tools List.*</span>
 </pre></div>
 </div>
-<p>Tokens: 21982</p>
+<p>Tokens: 21993</p>
 </dd></dl>
 
 <dl class="py function">
