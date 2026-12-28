@@ -1099,16 +1099,21 @@ def test_tools_call_names_the_argument_that_does_not_fit(
     assert "got: many" in result.output
 
 
+@pytest.mark.parametrize(
+    ("error", "shown"),
+    [(ValueError("not a URL: nope"), "not a URL: nope"), (KeyError(), "KeyError")],
+    ids=["with-message", "without-message"],
+)
 def test_tools_call_reports_a_failing_function_in_one_line(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, error: Exception, shown: str
 ):
     def fn(url: str):
-        raise ValueError(f"not a URL: {url}")
+        raise error
 
     result = _call_with_args(monkeypatch, fn, "url=nope")
 
     assert result.exit_code == 1
-    assert result.output == "Error calling function: not a URL: nope\n"
+    assert result.output == f"Error calling function: {shown}\n"
 
 
 def test_tools_call_execute_only_tool_message():

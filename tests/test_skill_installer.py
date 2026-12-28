@@ -432,6 +432,15 @@ class TestPublishSkill:
         folder = share_steps.split("gptme-util skills install ")[1].split()[0]
         assert (other / folder / "SKILL.md").is_file()
 
+    def test_publish_instructions_quote_the_name(self, tmp_path: Path):
+        skill = tmp_path / "s"
+        success, _ = init_skill(skill, name="My $HOME Skill")
+        assert success
+        success, msg, _ = publish_skill(skill)
+        assert success
+        assert "tar -xzf 'My $HOME Skill-0.1.0.tar.gz'" in msg
+        assert "gptme-util skills install './My $HOME Skill'" in msg
+
     def test_publish_minimal_has_warnings(self, skill_dir_minimal: Path):
         success, msg, archive = publish_skill(skill_dir_minimal)
         assert success, msg

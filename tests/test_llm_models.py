@@ -1313,3 +1313,12 @@ def test_list_models_available_says_when_nothing_is_set_up(mock_configured, caps
     """A heading with nothing below it looked like a broken command."""
     list_models(available_only=True, dynamic_fetch=False)
     assert "gptme-onboard" in capsys.readouterr().out
+
+
+@patch("gptme.llm.models.listing._get_configured_providers", return_value={"anthropic"})
+def test_list_models_available_names_the_provider_not_set_up(mock_configured, capsys):
+    """Someone with a working provider is not sent through the setup again."""
+    list_models(available_only=True, provider_filter="openai", dynamic_fetch=False)
+    output = capsys.readouterr().out
+    assert "'openai' is not set up" in output
+    assert "gptme-onboard" not in output

@@ -1780,7 +1780,9 @@ def tools_call(tool_name: str, function_name: str, arg: list[str]):
         except Exception as e:
             # A refused URL or a missing file is the caller's to fix.
             logging.getLogger(__name__).debug("Tool function failed", exc_info=True)
-            click.echo(f"Error calling function: {e or type(e).__name__}", err=True)
+            click.echo(
+                f"Error calling function: {str(e) or type(e).__name__}", err=True
+            )
             sys.exit(1)
 
 
