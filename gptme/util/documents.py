@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import atexit
 import logging
+import posixpath
 import re
 import shutil
 import tempfile
@@ -508,7 +509,10 @@ DocxTable = list[list[str]]
 
 
 def read_docx(path: Path) -> list[DocxParagraph | DocxTable]:
-    """The paragraphs and tables of a Word file, in the order of the document."""
+    """The paragraphs and tables of a Word file, in the order of the document.
+
+    Page headers come first, notes and page footers last.
+    """
 
     def read(r: _ZipReader) -> list[DocxParagraph | DocxTable]:
         blocks = []
@@ -556,6 +560,8 @@ def _docx(r: _ZipReader) -> DocumentText:
 _DOCX_WRAPPERS = {"sdt", "sdtContent", "customXml", "smartTag", "ins", "moveTo"}
 # Properties, deleted text, and the second copy of a text box for old versions.
 _DOCX_SKIP = {"pPr", "rPr", "sdtPr", "del", "moveFrom", "Fallback"}
+# Where a reference to a note keeps the number that is shown for it.
+_DOCX_NOTE_MARK = "gptme-note-mark"
 
 
 def _ooxml_children(el: ET.Element) -> Iterator[ET.Element]:
@@ -577,7 +583,9 @@ def _docx_main_part(r: _ZipReader) -> str:
 
 
 def _docx_blocks(r: _ZipReader) -> Iterator[DocxParagraph | DocxTable]:
-    root = r.xml(_docx_main_part(r))
+    """Page headers, the body, foot- and endnotes, then page footers."""
+    main = _docx_main_part(r)
+    root = r.xml(main)
     body = next((c for c in root if _local(c.tag) == "body"), root)
     # Style ids are translated ("berschrift1"); the names in styles.xml are not.
     styles: dict[str, str] = {}
@@ -586,12 +594,185 @@ def _docx_blocks(r: _ZipReader) -> Iterator[DocxParagraph | DocxTable]:
             name = next((e for e in style if _local(e.tag) == "name"), None)
             if name is not None:
                 styles[_attr(style, "styleId") or ""] = _attr(name, "val") or ""
-    for el in _ooxml_children(body):
-        tag = _local(el.tag)
+    rels = _docx_rels(r, main)
+    notes = [
+        *_docx_notes(r, body, rels, "footnote", ""),
+        *_docx_notes(r, body, rels, "endnote", "e"),
+    ]
+    headers, footers = _docx_headers_footers(r, body, rels, styles)
+    yield from headers
+    yield from _docx_content(body, styles)
+    for mark, note in notes:
+        yield from _docx_note_blocks(mark, note, styles)
+    yield from footers
+
+
+def _docx_content(
+    el: ET.Element, styles: dict[str, str]
+) -> Iterator[DocxParagraph | DocxTable]:
+    for child in _ooxml_children(el):
+        tag = _local(child.tag)
         if tag == "p":
-            yield _docx_paragraph(el, styles)
+            yield _docx_paragraph(child, styles)
         elif tag == "tbl":
-            yield _ooxml_table_rows(el)
+            yield _ooxml_table_rows(child)
+
+
+def _docx_rels(r: _ZipReader, part: str) -> dict[str, tuple[str, str]]:
+    """Relationship id -> (kind, part name) for the parts ``part`` refers to."""
+    folder, _, name = part.rpartition("/")
+    rels_part = f"{folder}/_rels/{name}.rels".lstrip("/")
+    if not r.has(rels_part):
+        return {}
+    rels = {}
+    for rel in r.xml(rels_part):
+        target = rel.get("Target", "")
+        if not target.startswith("/"):
+            target = posixpath.join(folder, target)
+        target = posixpath.normpath(target).lstrip("/")
+        if r.has(target):
+            kind = rel.get("Type", "").rpartition("/")[2]
+            rels[rel.get("Id", "")] = (kind, target)
+    return rels
+
+
+def _docx_live(el: ET.Element) -> Iterator[ET.Element]:
+    """Everything below ``el`` that is shown: not deleted, not a second copy."""
+    for child in el:
+        if _local(child.tag) not in _DOCX_SKIP:
+            yield child
+            yield from _docx_live(child)
+
+
+def _docx_notes(
+    r: _ZipReader,
+    body: ET.Element,
+    rels: dict[str, tuple[str, str]],
+    kind: str,
+    prefix: str,
+) -> list[tuple[str, ET.Element]]:
+    """The notes the body refers to, numbered in that order, as Word shows them.
+
+    Writes the number into each reference, where ``_ooxml_text`` finds it.
+    """
+    part = next((target for k, target in rels.values() if k == f"{kind}s"), None)
+    if part is None:
+        return []
+    by_id = {_attr(note, "id"): note for note in r.xml(part)}
+    marks: dict[str | None, str] = {}
+    for ref in _docx_live(body):
+        if _local(ref.tag) == f"{kind}Reference" and _attr(ref, "id") in by_id:
+            mark = marks.setdefault(_attr(ref, "id"), f"[^{prefix}{len(marks) + 1}]")
+            ref.set(_DOCX_NOTE_MARK, mark)
+    return [(mark, by_id[note_id]) for note_id, mark in marks.items()]
+
+
+def _docx_note_blocks(
+    mark: str, note: ET.Element, styles: dict[str, str]
+) -> Iterator[DocxParagraph | DocxTable]:
+    blocks = _docx_content(note, styles)
+    label = DocxParagraph([(f"{mark}: ", False, False)])
+    first = next(blocks, None)
+    if isinstance(first, DocxParagraph):
+        # Word puts a space between the number and the text.
+        while first.runs and not first.runs[0][0].strip():
+            first.runs.pop(0)
+        if first.runs:
+            text, bold, italic = first.runs[0]
+            first.runs[0] = (text.lstrip(), bold, italic)
+        label.runs += first.runs
+        yield label
+    else:
+        yield label
+        if first is not None:
+            yield first
+    yield from blocks
+
+
+def _docx_headers_footers(
+    r: _ZipReader,
+    body: ET.Element,
+    rels: dict[str, tuple[str, str]],
+    styles: dict[str, str],
+) -> tuple[list[DocxParagraph | DocxTable], list[DocxParagraph | DocxTable]]:
+    """What stands at the top and the bottom of the pages, each text once.
+
+    A file keeps the ones for the first page and for even pages after they are
+    switched off, so those count only while their setting is on.
+    """
+    even = r.has("word/settings.xml") and any(
+        _local(e.tag) == "evenAndOddHeaders" and _docx_on(e)
+        for e in r.xml("word/settings.xml")
+    )
+    found: dict[str, list[DocxParagraph | DocxTable]] = {"header": [], "footer": []}
+    seen: set[str] = set()
+    chars = 0
+    # A section without its own first-page header takes the one before it.
+    first_page: dict[str, str] = {}
+    for section in _docx_sections(body):
+        title_page = any(_local(e.tag) == "titlePg" and _docx_on(e) for e in section)
+        parts: list[tuple[str, str]] = []
+        for ref in section:
+            where = _local(ref.tag).removesuffix("Reference")
+            _, target = rels.get(_attr(ref, "id") or "", ("", ""))
+            if where not in found or not target:
+                continue
+            page = _attr(ref, "type")
+            if page == "first":
+                first_page[where] = target
+            elif page != "even" or even:
+                parts.append((where, target))
+        if title_page:
+            parts = [*first_page.items(), *parts]
+        for where, target in parts:
+            if target in seen:
+                continue
+            seen.add(target)
+            root = r.xml(target)
+            blocks = [
+                block
+                for block in _docx_content(root, styles)
+                if isinstance(block, list) or block.text.strip()
+            ]
+            text = "\n".join(
+                "\t".join("\t".join(row) for row in b)
+                if isinstance(b, list)
+                else b.text
+                for b in blocks
+            )
+            chars += len(text)
+            if chars > MAX_CHARS:
+                raise DocumentError("The page headers and footers are too large.")
+            # Sections often repeat a text in a part of their own.
+            if not text.strip() or f"{where}:{text}" in seen:
+                continue
+            seen.add(f"{where}:{text}")
+            if _docx_only_page_number(root, text):
+                continue
+            label = DocxParagraph([(f"[Page {where}]", False, False)])
+            found[where] += [label, *blocks]
+    return found["header"], found["footer"]
+
+
+def _docx_sections(body: ET.Element) -> Iterator[ET.Element]:
+    """The section properties: in the last paragraph of each, or of the body."""
+    for child in _ooxml_children(body):
+        if _local(child.tag) == "sectPr":
+            yield child
+            continue
+        section = _docx_prop(child, "pPr", "sectPr")
+        if section is not None:
+            yield section
+
+
+def _docx_only_page_number(root: ET.Element, text: str) -> bool:
+    if re.search(r"[^\W\d]|\d{5}", text):
+        return False
+    return any(
+        "PAGE" in (_attr(e, "instr") or e.text or "").upper()
+        for e in root.iter()
+        if _local(e.tag) in ("instrText", "fldSimple")
+    )
 
 
 def _ooxml_text(el: ET.Element) -> str:
@@ -609,6 +790,8 @@ def _ooxml_text(el: ET.Element) -> str:
             parts.append("\n")
         elif tag == "noBreakHyphen":
             parts.append("-")
+        elif tag in ("footnoteReference", "endnoteReference"):
+            parts.append(child.get(_DOCX_NOTE_MARK, ""))
         elif tag == "tbl":
             parts.append(
                 "\n"
@@ -646,7 +829,11 @@ def _docx_runs(el: ET.Element) -> list[tuple[str, bool, bool]]:
 
 def _docx_flag(run: ET.Element, name: str) -> bool:
     prop = _docx_prop(run, "rPr", name)
-    return prop is not None and _attr(prop, "val") not in ("0", "false", "off")
+    return prop is not None and _docx_on(prop)
+
+
+def _docx_on(switch: ET.Element) -> bool:
+    return _attr(switch, "val") not in ("0", "false", "off")
 
 
 def _docx_prop(el: ET.Element, parent: str, name: str) -> ET.Element | None:

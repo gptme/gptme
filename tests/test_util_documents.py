@@ -496,6 +496,125 @@ def test_docx_translated_heading_style(tmp_path):
     assert document_to_text(path).text == "# Rechnung\n"
 
 
+R = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+
+
+def _p(text: str) -> str:
+    return f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>"
+
+
+def _word_with_parts(path: Path, body: str, **parts: str) -> Path:
+    """``footer1="<w:p>…"`` becomes word/footer1.xml with the relationship id footer1."""
+    rels = "".join(
+        f'<Relationship Id="{name}" Type="http://x/{name.rstrip("0123456789")}" '
+        f'Target="{name}.xml"/>'
+        for name in parts
+    )
+    return _word(
+        path,
+        body,
+        **{f"word/{n}.xml": f"<w:x {W}>{xml}</w:x>" for n, xml in parts.items()},
+        **{"word/_rels/document.xml.rels": f"<Relationships>{rels}</Relationships>"},
+    )
+
+
+def _section(*refs: str, extra: str = "") -> str:
+    """``"footer1:first"`` refers to the part footer1 for the first page."""
+    out = ""
+    for ref in refs:
+        name, _, page = ref.partition(":")
+        kind = name.rstrip("0123456789")
+        out += f'<w:{kind}Reference {R} w:type="{page or "default"}" r:id="{name}"/>'
+    return f"<w:sectPr>{out}{extra}</w:sectPr>"
+
+
+def test_docx_header_footer_and_notes(tmp_path):
+    """An offer has its bank account in the footer and its terms in a footnote."""
+
+    def ref(kind, number):
+        return f'<w:r><w:{kind}Reference w:id="{number}"/></w:r>'
+
+    def note(kind, number, text):
+        return (
+            f'<w:{kind} w:id="{number}"><w:p><w:r><w:{kind}Ref/></w:r>'
+            f"<w:r><w:t> </w:t></w:r><w:r><w:t>{text}</w:t></w:r></w:p></w:{kind}>"
+        )
+
+    path = _word_with_parts(
+        tmp_path / "offer.docx",
+        # Ids are not the numbers a reader sees: those follow the text.
+        f"<w:p><w:r><w:t>Total 625 SEK</w:t></w:r>{ref('footnote', 7)}</w:p>"
+        f"<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Tea</w:t></w:r>{ref('footnote', 3)}</w:p>"
+        "</w:tc></w:tr></w:tbl>"
+        f"<w:p><w:del>{ref('footnote', 9)}</w:del>{ref('endnote', 2)}</w:p>"
+        + _section("header1", "footer1"),
+        header1=_p("Tea AB"),
+        footer1=f"<w:tbl><w:tr><w:tc>{_p('IBAN')}</w:tc><w:tc>{_p('SE45 5000')}</w:tc></w:tr></w:tbl>",
+        footnotes='<w:footnote w:type="separator" w:id="-1"><w:p/></w:footnote>'
+        + note("footnote", 3, "Green")
+        + note("footnote", 7, "Excluding VAT of 125 SEK.")
+        + note("footnote", 9, "Dropped"),
+        endnotes=note("endnote", 2, "Valid for 30 days."),
+    )
+    assert document_to_text(path).text == (
+        "[Page header]\n\nTea AB\n\nTotal 625 SEK[^1]\n\n"
+        "| Tea[^2] |\n| --- |\n\n[^e1]\n\n"
+        "[^1]: Excluding VAT of 125 SEK.\n\n[^2]: Green\n\n[^e1]: Valid for 30 days.\n\n"
+        "[Page footer]\n\n| IBAN | SE45 5000 |\n| --- | --- |\n"
+    )
+
+
+@pytest.mark.parametrize(("switch", "shown"), [("", False), ("<w:titlePg/>", True)])
+def test_docx_first_page_footer_counts_only_while_it_is_on(tmp_path, switch, shown):
+    path = _word_with_parts(
+        tmp_path / "a.docx",
+        _p("Hello") + _section("footer1:first", "footer2:even", extra=switch),
+        footer1=_p("Old address"),
+        footer2=_p("Even pages"),
+    )
+    text = document_to_text(path).text
+    assert ("Old address" in text) is shown
+    assert "Even pages" not in text
+
+
+def test_docx_even_page_header(tmp_path):
+    path = _word_with_parts(
+        tmp_path / "a.docx",
+        _p("Hello") + _section("header1:even"),
+        header1=_p("Chapter 2"),
+        settings="<w:evenAndOddHeaders/>",
+    )
+    assert "Chapter 2" in document_to_text(path).text
+
+
+def test_docx_sections_repeat_a_footer_once_and_page_numbers_are_left_out(tmp_path):
+    field = "<w:r><w:instrText> PAGE </w:instrText></w:r>"
+    path = _word_with_parts(
+        tmp_path / "a.docx",
+        f"<w:p><w:pPr>{_section('footer1')}</w:pPr><w:r><w:t>One</w:t></w:r></w:p>"
+        + _p("Two")
+        + _section("footer2", "header1"),
+        footer1=_p("Org. 556677-8899"),
+        footer2=_p("Org. 556677-8899"),
+        header1=f"<w:p>{field}<w:r><w:t>- 1 -</w:t></w:r></w:p>",
+    )
+    assert document_to_text(path).text == (
+        "One\n\nTwo\n\n[Page footer]\n\nOrg. 556677-8899\n"
+    )
+
+
+def test_docx_huge_footers_are_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(documents, "MAX_CHARS", 1000)
+    names = [f"footer{i}" for i in range(1, 5)]
+    path = _word_with_parts(
+        tmp_path / "a.docx",
+        "".join(f"<w:p><w:pPr>{_section(n)}</w:pPr></w:p>" for n in names),
+        **{n: _p(n + "x" * 400) for n in names},
+    )
+    with pytest.raises(DocumentError, match="headers and footers are too large"):
+        document_to_text(path)
+
+
 def test_entity_declarations_refused_in_utf16(tmp_path):
     xml = '<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE d [<!ENTITY x "y">]><d>&x;</d>'
     path = tmp_path / "evil.docx"
