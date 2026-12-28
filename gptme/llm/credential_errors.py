@@ -221,7 +221,7 @@ def _without_sent_key(text: str, provider: str) -> str:
             continue
         text = text.replace(key, "[REDACTED]")
         # ``_reason_in_body`` cuts a long text, which can leave the start of the key
-        for length in range(len(key) - 1, 3, -1):
+        for length in range(len(key) - 1, 0, -1):
             if text.endswith(f"{key[:length]}…"):
                 text = text[: -length - 1] + "[REDACTED]…"
                 break
