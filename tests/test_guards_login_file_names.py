@@ -134,6 +134,9 @@ def test_a_glob_without_a_login_file_does_not_ask(project: Path, glob: str) -> N
         ("# token: ${NPM_TOKEN}", False),
         ("; see https://docs.example/about-authentication#tokens", False),
         ("always-auth", False),
+        ("auth-type=web", False),
+        ("registry=https://registry.example/api/npm/npm-virtual/", False),
+        ("//registry.example/api/npm/npm-virtual/:_authToken=${NPM_TOKEN}", False),
         ("//registry.example/:_authToken=", False),
         ("//my-domain-111122223333.d.example/:_authToken=${NPM_TOKEN}", False),
         ("//registry.example/:_authToken=${NPM_TOKEN}", False),
@@ -160,7 +163,15 @@ def test_a_glob_without_a_login_file_does_not_ask(project: Path, glob: str) -> N
         ("registry=https://registry.example/?token=synthetic", True),
         ("# https://registry.example/?token=synthetic", True),
         ("https://user:synthetic@registry.example/", True),
+        # As a folder of the address.
+        ("registry=https://npm.example/s1ynthet2icto3ken/account/", True),
+        ("registry=https://npm.example/account/s1ynthet2icto3ken", True),
+        ("registry=https://npm.example/synthetictokenwithoutdigits/", True),
+        ("//npm.example/s1ynthet2icto3ken/:always-auth=true", True),
         ("# " + "a" * 1000, True),
+        # Not a line end for grep, which prints all of it.
+        ("save=true\f//registry.example/:_authToken=synthetic", True),
+        ("_authToken\u2028=synthetic", True),
         ('key="-----BEGIN PRIVATE KEY-----"', True),
     ],
 )

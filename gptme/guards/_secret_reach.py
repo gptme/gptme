@@ -899,9 +899,20 @@ def _read_start(path: str) -> str:
         return stream.read(_READ_LIMIT)
 
 
-_NPM_LOGIN_KEY = re.compile(r"auth(?!or)|token|passw|secret|key|cert", re.IGNORECASE)
+_NPM_LOGIN_KEY = re.compile(
+    r"auth(?!or|-type)|token|passw|secret|key|cert", re.IGNORECASE
+)
 # ``user:password@host``, or anything in the query or after ``#name=``.
-_URL_LOGIN = re.compile(r"://(?:[^/\s]*[^/\s:@][^/\s]*@|\S*(?:\?\S|#\S*=\S))")
+_URL_LOGIN = re.compile(
+    r"://(?:[^/\s]*[^/\s:@][^/\s]*@|[^\s?#]*(?:\?\S|#[^\s=?]*[=?]\S))"
+)
+# A token as a folder of the address, ``https://npm.example/<token>/account/``:
+# long with a digit in it, or very long without any separator.
+_URL_PATH_LOGIN = re.compile(
+    r"//[^/\s]+/(?:[^/\s]*/)*(?:(?=[\w.~%-]*\d)[\w.~%-]{12,}|[^\W_]{20,})"
+)
+# Line ends for some readers of the file only: not for grep, or not for npm.
+_ODD_LINE_END = re.compile(r"\r(?!\n)|[\v\f\x1c-\x1e\x85\u2028\u2029]")
 _LOGIN_WORD = rf"(?:{_NPM_LOGIN_KEY.pattern})\w*[\"']?"
 # A login written without ``=``: ``token: value``, ``_authToken value``.
 _LOGIN_AFTER_COLON = re.compile(rf"{_LOGIN_WORD}\s*:\s*[\"']*[^\s\"']", re.IGNORECASE)
@@ -928,15 +939,15 @@ def _is_npmrc_without_login(path: str) -> bool:
         text = _read_start(path)
     except OSError:
         return False
-    if len(text) >= _READ_LIMIT or "-----BEGIN" in text:
+    if len(text) >= _READ_LIMIT or "-----BEGIN" in text or _ODD_LINE_END.search(text):
         return False
-    for line in text.splitlines():
+    for line in text.split("\n"):
         if len(line) > 1000:  # no setting is that long, and the patterns get slow
             return False
         line = re.sub(r"\$\{\w+\??\}", "", line).strip()
         key, _, value = line.partition("=")
         value = value.strip(" \t\"'")
-        if _URL_LOGIN.search(line):
+        if _URL_LOGIN.search(line) or _URL_PATH_LOGIN.search(line):
             return False
         if _NPM_LOGIN_KEY.search(key) and value not in ("", "true", "false"):
             return False
