@@ -600,6 +600,30 @@ def test_get_mcp_server_info_not_found():
         assert "not found" in result
 
 
+@pytest.mark.parametrize(
+    ("asked", "exact"), [("com.example/actionopen", True), ("nope", False)]
+)
+def test_info_says_when_the_server_is_not_the_one_asked_for(asked, exact) -> None:
+    """The registry matches any part of a name, so "nope" finds "actionopen"."""
+    from click.testing import CliRunner
+
+    from gptme.cli.util import main
+
+    response = MagicMock()
+    response.json.return_value = {
+        "servers": [
+            {"server": {"name": "com.example/actionopen", "description": "Poker"}}
+        ]
+    }
+    with patch("gptme.mcp.registry.requests.get", return_value=response):
+        shown = CliRunner().invoke(main, ["mcp", "info", asked]).output
+        told_model = get_mcp_server_info(asked)
+
+    for text in (shown, told_model):
+        assert "# com.example/actionopen" in text
+        assert ("No server has exactly the name you gave" in text) is not exact
+
+
 def test_load_mcp_server_registers_toolspecs(mock_config, mock_mcp_client):
     """load_mcp_server must register ToolSpecs in the available-tools cache.
 

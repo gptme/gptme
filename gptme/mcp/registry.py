@@ -9,7 +9,7 @@ import json
 import logging
 import re
 import shlex
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 from urllib.parse import SplitResult, urlsplit
 
@@ -380,6 +380,8 @@ class MCPServerInfo:
     public_headers: set[str] = field(default_factory=set)
     # The registry's own "server" object, for callers that need input specs.
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
+    # Set when no server had the name asked for and this one only contains it.
+    partial_match: bool = False
 
     def require_pinned_package(self, *, args_overridden: bool = False) -> None:
         """Validate the registry runner and, unless args are replaced, its pin.
@@ -711,7 +713,9 @@ class MCPRegistry:
             name: Server name or ID
 
         Returns:
-            MCPServerInfo object or None if not found
+            MCPServerInfo object or None if not found. Without an exact match
+            it is the first server whose name contains ``name``, with
+            ``partial_match`` set.
         """
         # First try to get by exact name from official registry
         requests = _get_requests()
@@ -756,7 +760,7 @@ class MCPRegistry:
 
         # Return first partial match if no exact match found
         if results:
-            return results[0]
+            return replace(results[0], partial_match=True)
 
         return None
 
@@ -805,6 +809,13 @@ def format_server_details(server: MCPServerInfo) -> str:
         f"**Description:** {server.description}",
         "",
     ]
+    if server.partial_match:
+        # The registry matches any part of a name: "nope" finds "actionopen".
+        output[:0] = [
+            "No server has exactly the name you gave. This is the first one whose "
+            "name contains it; search for the name to see the others.",
+            "",
+        ]
 
     if server.registry:
         output.append(f"**Registry:** {server.registry}")
