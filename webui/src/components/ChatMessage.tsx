@@ -1020,7 +1020,9 @@ const ChatMessageComponent: FC<Props> = ({
                         return (
                           <div className="flex flex-wrap items-center gap-2 px-3 py-1 text-xs text-destructive dark:text-red-400">
                             <AlertCircle className="h-3 w-3 shrink-0" />
-                            <span className="min-w-0 flex-1 basis-48">{message}</span>
+                            <span className="min-w-0 flex-1 basis-48 [overflow-wrap:anywhere]">
+                              {message}
+                            </span>
                             {purchaseUrl && (
                               <Button
                                 asChild
