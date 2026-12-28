@@ -19,18 +19,22 @@ describe('an instance that gptme.ai has put to sleep', () => {
   let wakes: number;
   let looks: number;
   let answersWake: string;
+  let wakeAnswer: Promise<void> | undefined;
 
   beforeEach(() => {
     jest.useFakeTimers();
     window.__TAURI_INTERNALS__ = {} as typeof window.__TAURI_INTERNALS__;
     [status, answersWake, wakes, looks] = ['sleeping', 'creating', 0, 0];
+    wakeAnswer = undefined;
     global.fetch = jest.fn(async (url: string, init: RequestInit) => {
       if (url.includes('/operator/')) {
         const wake = 'x-wake-request' in (init.headers as Record<string, string>);
         if (wake) wakes++;
         else looks++;
         if (wake && status === 'sleeping') status = answersWake;
-        return { ok: true, status: 200, json: async () => ({ status }) };
+        const answer = { status, sseToken: 'new.sig' }; // the server sends one in every state
+        if (wake) await wakeAnswer;
+        return { ok: true, status: 200, json: async () => answer };
       }
       if (status !== 'ready') throw new TypeError('Failed to fetch');
       return { ok: true, status: 200, json: async () => ({}) };
@@ -72,6 +76,29 @@ describe('an instance that gptme.ai has put to sleep', () => {
     expect(revive).toHaveBeenCalledTimes(1);
     expect(screen.getByText('nothing to say')).toBeInTheDocument();
     expect(wakes).toBe(1);
+  });
+
+  it('stays connected when the answer to the wake-up fails after that', async () => {
+    let refuse!: (reason: Error) => void;
+    wakeAnswer = new Promise((_, reject) => (refuse = reject));
+    const client = newClient();
+    await show(client);
+    fireEvent.click(screen.getByRole('button', { name: 'Wake it up' }));
+    status = 'ready';
+    await pass(3_000);
+    expect(client.isConnected$.get()).toBe(true);
+    refuse(new TypeError('Failed to fetch'));
+    await pass(0);
+    expect(screen.getByText('nothing to say')).toBeInTheDocument();
+  });
+
+  it('leaves the entry of the server alone while it only looks', async () => {
+    const client = newClient();
+    await show(client);
+    fireEvent.click(screen.getByRole('button', { name: 'Wake it up' }));
+    await pass(7_000);
+    expect(looks).toBeGreaterThan(1);
+    expect(client.sseToken).toBeNull(); // a changed one makes the app connect anew
   });
 
   it.each([

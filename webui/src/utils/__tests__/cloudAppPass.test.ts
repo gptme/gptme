@@ -74,7 +74,7 @@ describe('the pass of the app for gptme.ai', () => {
     ['is missing', () => null],
   ])('gets a new token first when the old one %s', async (_name, old) => {
     const fresh = sse(7200, 'fresh');
-    answer(200, { status: 'running', sseToken: fresh });
+    answer(200, { status: 'ready', sseToken: fresh });
     await subscribe(newClient(old()));
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0][0]).toBe(STATUS);
@@ -86,7 +86,7 @@ describe('the pass of the app for gptme.ai', () => {
 
   it('gets a new token when a stream was refused although the clock here says it is good', async () => {
     const fresh = sse(7200, 'fresh');
-    answer(200, { sseToken: fresh });
+    answer(200, { status: 'ready', sseToken: fresh });
     await subscribe(newClient(sse(3600)));
     streams()[0].onerror?.();
     await jest.advanceTimersByTimeAsync(1_500);
@@ -94,7 +94,7 @@ describe('the pass of the app for gptme.ai', () => {
   });
 
   it('keeps the token when an open stream only dropped', async () => {
-    answer(200, { sseToken: sse(7200, 'fresh') });
+    answer(200, { status: 'ready', sseToken: sse(7200, 'fresh') });
     await subscribe(newClient(sse(3600)));
     streams()[0].onopen?.();
     streams()[0].onerror?.();
@@ -112,7 +112,7 @@ describe('the pass of the app for gptme.ai', () => {
     expect(client.signInEnded$.get()).toBe(false);
 
     const fresh = sse(7200, 'fresh');
-    answer(200, { sseToken: fresh });
+    answer(200, { status: 'ready', sseToken: fresh });
     streams()[0].onerror?.();
     await jest.advanceTimersByTimeAsync(1_500);
     expect(streams()[1].token).toBe(fresh);
@@ -199,14 +199,14 @@ describe('the pass of the app for gptme.ai', () => {
     ['with the sign-in of a browser', INSTANCE, 'h.e.s', true],
   ])('leaves tokens alone %s', async (_name, url, pass, inApp) => {
     if (!inApp) delete window.__TAURI_INTERNALS__;
-    answer(200, { sseToken: sse(7200) });
+    answer(200, { status: 'ready', sseToken: sse(7200) });
     await subscribe(newClient(sse(30), url, pass));
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('keeps the client, and stores the new token for the next start', async () => {
     const fresh = sse(7200, 'fresh');
-    answer(200, { sseToken: fresh });
+    answer(200, { status: 'ready', sseToken: fresh });
     const { id } = addServer({
       name: 'gptme.ai',
       baseUrl: INSTANCE,

@@ -1542,10 +1542,12 @@ export class ApiClient {
 
   /**
    * How the app's gptme.ai instance is doing (`ready`, `sleeping`, `creating`, …);
-   * null if this server is none. The answer brings a new token for the event stream.
+   * null if this server is none.
    * `wake` starts a sleeping instance, which costs its owner: only when a person asks.
+   * `renew` keeps the new token for the event stream that comes with the answer. That
+   * changes the server's entry, and the app connects anew: not for merely looking.
    */
-  async getCloudInstanceStatus({ wake = false } = {}): Promise<string | null> {
+  async getCloudInstanceStatus({ wake = false, renew = false } = {}): Promise<string | null> {
     const url = streamTokenUrl(this);
     if (!url) return null;
     const abort = new AbortController();
@@ -1555,7 +1557,8 @@ export class ApiClient {
         url,
         { signal: abort.signal, ...(wake && { headers: { 'x-wake-request': '1' } }) }
       );
-      if (sseToken) {
+      // A sleeping instance gets a token too, but there is nothing to open a stream to.
+      if (renew && sseToken && status === 'ready') {
         this.sseToken = sseToken;
         this.streamTokenDoubtful = false;
         storeStreamToken(this);
@@ -2078,7 +2081,7 @@ export class ApiClient {
       // An open stream outlives its token, so this is early enough to renew it. If
       // it fails, the old token stays and the next attempt asks again.
       if (renewsToken) {
-        await this.getCloudInstanceStatus().catch((error) => {
+        await this.getCloudInstanceStatus({ renew: true }).catch((error) => {
           console.warn('[ApiClient] Could not renew the event stream token:', error);
         });
       }
