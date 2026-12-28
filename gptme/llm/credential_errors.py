@@ -213,8 +213,14 @@ def _without_sent_key(text: str, provider: str) -> str:
     ):
         key = getattr(client, "api_key", None)
         # A short one is a stand-in such as "ollama", and may be a word of the text
-        if isinstance(key, str) and len(key) >= 8:
-            text = text.replace(key, "[REDACTED]")
+        if not isinstance(key, str) or len(key) < 8:
+            continue
+        text = text.replace(key, "[REDACTED]")
+        # ``_reason_in_body`` cuts a long text, which can leave the start of the key
+        for length in range(len(key) - 1, 3, -1):
+            if text.endswith(f"{key[:length]}…"):
+                text = text[: -length - 1] + "[REDACTED]…"
+                break
     return text
 
 

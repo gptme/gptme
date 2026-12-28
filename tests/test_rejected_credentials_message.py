@@ -346,6 +346,19 @@ def test_a_key_repeated_by_the_server_is_not_printed(
     assert "(401: Bad key Bearer [REDACTED])" in text
 
 
+@pytest.mark.parametrize("kept", [4, 10, len(SECRET) - 1])
+def test_a_key_cut_off_with_a_long_answer_is_not_printed(
+    monkeypatch: pytest.MonkeyPatch, kept: int
+) -> None:
+    client = SimpleNamespace(api_key=SECRET)
+    monkeypatch.setattr(llm_openai, "clients", {"openai": client})
+    error = _401_that_repeats(SECRET)
+    # the text is cut after 399 characters, here within the key
+    error.body = {"message": "x" * (398 - kept) + f" {SECRET} and more"}
+    text, _ = _message(monkeypatch, "openai/some-model", error)
+    assert "x [REDACTED]…)" in text
+
+
 def test_a_stand_in_key_does_not_change_the_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
