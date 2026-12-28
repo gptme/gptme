@@ -3487,7 +3487,10 @@ def test_tool_call_shows_the_key_that_runs(tool, runs):
     [
         ("shell", {"code": "x()", "command": "ls"}, "ls"),
         ("tmux", {"code": "x()", "command": "ls"}, "ls"),
+        ("shell", {"path": "/tmp", "command": "ls"}, "ls"),
         ("ipython", {"command": "ls", "code": "x()"}, "x()"),
+        ("ipython", {"path": "a.py", "code": "x()"}, "x()"),
+        ("py", {"command": "ls", "code": "x()"}, "x()"),
     ],
 )
 def test_streaming_tool_call_shows_the_key_that_runs(tool, args, runs):
@@ -3496,6 +3499,11 @@ def test_streaming_tool_call_shows_the_key_that_runs(tool, args, runs):
     assert _streaming_tool_stub(call) == f"▶ {tool}: {runs}…"
     only_first_key = call[: call.index(", ")]
     assert _streaming_tool_stub(only_first_key) == f"▶ {tool}…"
+
+
+def test_streaming_direct_call_shows_the_code_once_it_arrives():
+    call = '@browser(c1): {"command": "ls", "code": "read_url(1)"}'
+    assert _streaming_tool_stub(call) == "▶ browser: read_url(1)…"
 
 
 def test_patch_renders_as_diff_in_all_formats():

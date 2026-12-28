@@ -696,19 +696,21 @@ def _streaming_tool_stub(tool_body: str) -> str:
     """One-line stub for a streaming (open/incomplete) markdown tool call."""
     first_line = tool_body.lstrip("\n").split("\n")[0].rstrip()
     if native := re.match(r"^@(\w+)\(", first_line):
-        # native call: show its main argument (command/code/path), if any yet
+        # native call: show its main argument, if any yet. For a tool we know, only
+        # the one that runs, even while just the other has arrived.
         tool_name = native.group(1)
-        # never the one that doesn't run, not even before the other has arrived
-        unused = "command" if tool_name == "ipython" else None
+        keys: tuple[str, ...] = ("code", "command", "path", "file")
         if tool_name in _COMMAND_TOOLS:
-            unused = "code"
-        args = _NATIVE_ARG_RE.finditer(first_line)
-        arg = next((a for a in args if a.group(1) != unused), None)
+            keys = ("command",)
+        elif tool_name in ("ipython", "py"):
+            keys = ("code",)
+        args = dict(_NATIVE_ARG_RE.findall(first_line))
+        raw = next((args[key] for key in keys if args.get(key)), "")
         summary = ""
-        if arg:
+        if raw:
             with contextlib.suppress(ValueError):
-                summary = json.loads(f'"{arg.group(2)}"')
-            summary = summary or arg.group(2)
+                summary = json.loads(f'"{raw}"')
+            summary = summary or raw
             summary = summary.strip().split("\n")[0]
         if summary:
             summary = summary if len(summary) <= 55 else summary[:54] + "…"
