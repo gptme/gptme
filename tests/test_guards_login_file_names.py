@@ -160,6 +160,7 @@ def test_a_glob_without_a_login_file_does_not_ask(project: Path, glob: str) -> N
         ("registry=https://registry.example/?token=synthetic", True),
         ("# https://registry.example/?token=synthetic", True),
         ("https://user:synthetic@registry.example/", True),
+        ("# " + "a" * 1000, True),
         ('key="-----BEGIN PRIVATE KEY-----"', True),
     ],
 )

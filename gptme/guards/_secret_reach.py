@@ -931,6 +931,8 @@ def _is_npmrc_without_login(path: str) -> bool:
     if len(text) >= _READ_LIMIT or "-----BEGIN" in text:
         return False
     for line in text.splitlines():
+        if len(line) > 1000:  # no setting is that long, and the patterns get slow
+            return False
         line = re.sub(r"\$\{\w+\??\}", "", line).strip()
         key, _, value = line.partition("=")
         value = value.strip(" \t\"'")
