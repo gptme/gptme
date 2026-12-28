@@ -68,32 +68,40 @@ def _ask(query: str, model: str) -> list[dict[str, Any]]:
 
     deadline = time.monotonic() + _TOTAL_TIMEOUT
 
-    def check_time() -> None:
+    def time_left() -> float:
         # Raises by itself when the subagent we run in was cancelled.
-        left = subscription._subagent_time_left()
-        if time.monotonic() > deadline or (left is not None and left <= 0):
+        subagent = subscription._subagent_time_left()
+        left = deadline - time.monotonic()
+        if subagent is not None:
+            left = min(left, subagent)
+        if left <= 0:
             raise TimeoutError("the search took too long")
+        return left
 
     auth = subscription.get_auth()
-    check_time()
+    left = time_left()
     items: list[dict[str, Any]] = []
-    with subscription._http_session.post(
-        subscription.CODEX_ENDPOINT,
-        json=_request(query, model),
-        headers={
-            "Authorization": f"Bearer {auth.access_token}",
-            "Content-Type": "application/json",
-            "OpenAI-Beta": "responses=experimental",
-            "chatgpt-account-id": auth.account_id,
-            "originator": "gptme",
-        },
-        stream=True,
-        timeout=(10, _SILENCE_TIMEOUT),
-    ) as response:
+    with (
+        subscription._http_session.post(
+            subscription.CODEX_ENDPOINT,
+            json=_request(query, model),
+            headers={
+                "Authorization": f"Bearer {auth.access_token}",
+                "Content-Type": "application/json",
+                "OpenAI-Beta": "responses=experimental",
+                "chatgpt-account-id": auth.account_id,
+                "originator": "gptme",
+            },
+            stream=True,
+            timeout=(min(10, left), min(_SILENCE_TIMEOUT, left)),
+        ) as response,
+        # Ends a read that is still waiting when the subagent's time is up.
+        subscription._response_deadline(response),
+    ):
         if response.status_code != 200:
             raise RuntimeError(f"HTTP {response.status_code}: {response.text[:300]}")
         for line in response.iter_lines():
-            check_time()
+            time_left()
             event = subscription._parse_sse_response(line) or {}
             kind = event.get("type")
             if kind == "response.output_item.done":

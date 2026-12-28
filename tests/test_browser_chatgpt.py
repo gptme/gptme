@@ -1,7 +1,9 @@
 """Web search through the conversation's ChatGPT login."""
 
 import json
+import socket
 import threading
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -158,6 +160,48 @@ def test_a_subagent_out_of_time_asks_no_other_engine(post, monkeypatch, engine):
     with pytest.raises(TimeoutError, match="deadline"):
         browser.search("query", engine)
     assert asked == []
+
+
+def test_a_search_does_not_outlast_the_subagent(monkeypatch):
+    """A real connection that sends its headers and then goes silent."""
+    server = socket.create_server(("127.0.0.1", 0))
+    done = threading.Event()
+
+    def serve():
+        connection, _ = server.accept()
+        with connection:
+            connection.recv(65536)
+            connection.sendall(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+            )
+            done.wait(20)
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.getsockname()[1]}/"
+    monkeypatch.setattr(subscription, "CODEX_ENDPOINT", url)
+    monkeypatch.setattr("gptme.tools._browser_chatgpt._SILENCE_TIMEOUT", 10)
+    set_default_model("openai-subscription/gpt-6-astra")
+    started = time.time()
+    monkeypatch.setattr(
+        subagent_deadline._deadline, "value", started + 1, raising=False
+    )
+    try:
+        with pytest.raises(TimeoutError, match="deadline"):
+            browser.search("query")
+        assert time.time() - started < 5
+    finally:
+        done.set()
+        thread.join(5)
+        server.close()
+
+
+def test_the_timeouts_shrink_to_the_time_the_subagent_has_left(post, monkeypatch):
+    monkeypatch.setattr(subscription, "_subagent_time_left", lambda: 5.0)
+    set_default_model("openai-subscription/gpt-6-astra")
+    post.return_value = stream(SEARCHED, message("Found."))
+    assert browser.search("query") == "Found."
+    assert post.call_args.kwargs["timeout"] == (5.0, 5.0)
 
 
 @pytest.mark.parametrize("model", [None, "openai/gpt-6-luna", "local/llama3.2:3b"])
