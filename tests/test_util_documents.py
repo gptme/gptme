@@ -895,6 +895,29 @@ def test_docx_copies_of_the_letterhead_stay_bounded(tmp_path, monkeypatch):
         document_to_text(path)
 
 
+def test_docx_a_huge_header_is_not_read_to_the_end(tmp_path, monkeypatch):
+    """The budget stops the reading, not only the output."""
+    monkeypatch.setattr(documents, "MAX_CHARS", 5000)
+    read = []
+    original = documents._docx_content
+
+    def counting(root, styles):
+        for block in original(root, styles):
+            read.append(block)
+            yield block
+
+    monkeypatch.setattr(documents, "_docx_content", counting)
+    path = _word_with_parts(
+        tmp_path / "a.docx",
+        _p("Dear Anna") + _section("header1"),
+        header1=_p("x" * 100) * 2000,
+    )
+    text = document_to_text(path).text
+    assert "Dear Anna" in text
+    assert "more page headers and footers not shown" in text
+    assert len(read) < 100
+
+
 def _scan(path: Path, pages: int = 2) -> Path:
     from PIL import Image
 

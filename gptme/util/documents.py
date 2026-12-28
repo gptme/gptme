@@ -743,37 +743,40 @@ def _docx_headers_footers(
             read = r.total
             root = r.xml(target)
             read = r.total - read
-            blocks = [
-                block
-                for block in _docx_content(root, styles)
-                if isinstance(block, list) or block.text.strip()
-            ]
-            text = "\n".join(
-                "\t".join("\t".join(row) for row in b)
-                if isinstance(b, list)
-                else b.text
-                for b in blocks
-            )
-            # Sections often repeat a text in a part of their own.
-            if not text.strip() or f"{where}:{text}" in seen:
-                # Read to see that it repeats; that is not more of the file,
-                # but only up to as much again, so that it stays bounded.
-                spent += read
-                if spent > MAX_TOTAL_BYTES:
-                    raise DocumentError("The document is too large to read.")
-                r.total -= read
-                continue
-            seen.add(f"{where}:{text}")
-            if _docx_only_page_number(root, text):
-                continue
             label = DocxParagraph([(f"[Page {where}]", False, False)])
-            rendered = _Out()
-            for block in [label, *blocks]:
+            # Count labels, separators and table markup too, exactly as _docx
+            # renders them, and stop reading at the budget: one part can hold
+            # more tables than there is room for.
+            rendered = _Out(scale=10)
+            _docx_add_block(rendered, label)
+            blocks: list[DocxParagraph | DocxTable] = []
+            for block in _docx_content(root, styles):
+                if not (isinstance(block, list) or block.text.strip()):
+                    continue
+                blocks.append(block)
                 _docx_add_block(rendered, block)
                 if rendered.truncated:
                     break
-            # Count labels, separators and table markup too, exactly as _docx
-            # renders them. Many tiny parts must not crowd out the body text.
+            if not rendered.truncated:
+                text = "\n".join(
+                    "\t".join("\t".join(row) for row in b)
+                    if isinstance(b, list)
+                    else b.text
+                    for b in blocks
+                )
+                # Sections often repeat a text in a part of their own.
+                if not text.strip() or f"{where}:{text}" in seen:
+                    # Read to see that it repeats; that is not more of the file,
+                    # but only up to as much again, so that it stays bounded.
+                    spent += read
+                    if spent > MAX_TOTAL_BYTES:
+                        raise DocumentError("The document is too large to read.")
+                    r.total -= read
+                    continue
+                seen.add(f"{where}:{text}")
+                if _docx_only_page_number(root, text):
+                    continue
+            # Many tiny parts must not crowd out the body text either.
             chars += rendered.chars
             if rendered.truncated or chars > MAX_CHARS // 10:
                 note = "[... more page headers and footers not shown]"
