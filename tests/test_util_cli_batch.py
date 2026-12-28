@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import time
+from contextvars import copy_context
 from types import SimpleNamespace
 
 import pytest
@@ -491,6 +492,16 @@ def test_error_is_the_reason_not_the_last_line(stderr, expected):
     assert cmd_batch._error_from_stderr(stderr) == expected
 
 
+def test_error_does_not_depend_on_where_the_location_is_folded():
+    location = "/opt/gptme/llm/llm_openai.py:197 in _get_provider_api_key"
+    for fold in range(1, len(location)):
+        stderr = (
+            "· ERROR    No API key\n· ERROR      at\n"
+            f"           {location[:fold]}\n           {location[fold:]}\n"
+        )
+        assert cmd_batch._error_from_stderr(stderr) == "No API key", fold
+
+
 @pytest.mark.parametrize(
     ("tool_format", "content"),
     [
@@ -501,7 +512,6 @@ def test_error_is_the_reason_not_the_last_line(stderr, expected):
 )
 def test_tool_calls_are_counted_without_loaded_tools(tool_format, content):
     """gptme-util loads no tools, so the count was always 0 outside of pytest."""
-    clear_tools()
     messages = [
         {"role": "user", "content": content},
         {
@@ -512,13 +522,18 @@ def test_tool_calls_are_counted_without_loaded_tools(tool_format, content):
         {"role": "system", "content": f"Ran it. Output:\n\n{content}"},
     ]
 
-    record = cmd_batch._summarize_child_output(
-        index=0,
-        prompt="go",
-        duration_s=1.0,
-        returncode=0,
-        stdout="\n".join(json.dumps({"type": "message", **m}) for m in messages),
-        stderr="",
-    )
+    def summarize() -> dict:
+        clear_tools()
+        return cmd_batch._summarize_child_output(
+            index=0,
+            prompt="go",
+            duration_s=1.0,
+            returncode=0,
+            stdout="\n".join(json.dumps({"type": "message", **m}) for m in messages),
+            stderr="",
+        )
+
+    # The tool registry is context-local: a copy keeps it from later tests.
+    record = copy_context().run(summarize)
 
     assert record["tool_calls"] == 1

@@ -120,7 +120,8 @@ def _error_from_stderr(stderr: str) -> str | None:
     if not records or records[-1][0] not in ("ERROR", "CRITICAL"):
         return last_line
     errors = [text for level, text in records if level in ("ERROR", "CRITICAL")]
-    if len(errors) > 1 and re.match(r"at .+:\d+ in \S+$", errors[-1]):
+    # The path can be folded anywhere, also inside its line number.
+    if len(errors) > 1 and re.match(r"at.+:\d+in\S+$", "".join(errors[-1].split())):
         errors.pop()
     return errors[-1] or last_line
 
