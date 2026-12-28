@@ -619,6 +619,22 @@ def test_docx_mail_merge_with_the_same_letterhead_in_every_letter(
     assert document_to_text(path).text.count("Tea AB") == 1
 
 
+def test_docx_copies_of_the_letterhead_are_not_more_of_the_file(tmp_path, monkeypatch):
+    """Thousands of letters, each with its own copy, are read once in effect."""
+    monkeypatch.setattr(documents, "MAX_TOTAL_BYTES", 15000)
+    names = [f"header{i}" for i in range(1, 41)]
+    path = _word_with_parts(
+        tmp_path / "a.docx",
+        "".join(f"<w:p><w:pPr>{_section(n)}</w:pPr></w:p>" for n in names)
+        + _p("Dear Anna"),
+        # Not byte for byte the same, as with a number of its own in every copy
+        **{n: f'<w:p w:rsidR="{n}"><w:r><w:t>Tea AB</w:t></w:r></w:p>' for n in names},
+    )
+    text = document_to_text(path).text
+    assert text.count("Tea AB") == 1
+    assert "Dear Anna" in text
+
+
 @pytest.mark.parametrize(
     ("text", "shown"),
     [
@@ -791,6 +807,28 @@ def test_odt_header_footer_and_notes(tmp_path, starts_with_letter):
         f"[Page header]\n{header}\nTotal 625[^1] SEK\nEnd[^e1]\n"
         "[^1]: Excluding VAT.\n[^e1]: Valid 30 days.\n[Page footer]\nIBAN SE45 5000\n"
     )
+
+
+def test_odt_many_page_styles_leave_room_for_the_text(tmp_path, monkeypatch):
+    """Page styles that lead to each other can have a long address each."""
+    monkeypatch.setattr(documents, "MAX_CHARS", 5000)
+    s = 'xmlns:s="urn:oasis:names:tc:opendocument:xmlns:style:1.0"'
+    masters = '<s:master-page s:name="Standard" s:next-style-name="M1">'
+    masters += f"<s:header><x:p>{'a' * 400}</x:p></s:header></s:master-page>"
+    for i in range(1, 30):
+        masters += f'<s:master-page s:name="M{i}" s:next-style-name="M{i + 1}">'
+        masters += f"<s:header><x:p>{i} {'a' * 400}</x:p></s:header></s:master-page>"
+    path = _zip(
+        tmp_path / "a.odt",
+        {
+            "content.xml": f"<o:c {OD} {s}><o:body><o:text><x:p>Dear Anna</x:p></o:text></o:body></o:c>",
+            "styles.xml": f"<o:s {OD} {s}>{masters}</o:s>",
+        },
+    )
+    text = document_to_text(path).text
+    assert "Dear Anna" in text
+    assert "more page headers and footers not shown" in text
+    assert "text truncated" not in text
 
 
 def _scan(path: Path, pages: int = 2) -> Path:

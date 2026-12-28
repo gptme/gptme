@@ -220,21 +220,23 @@ def _texts(el: ET.Element) -> str:
 
 
 class _Out:
-    def __init__(self) -> None:
+    def __init__(self, scale: int = 1) -> None:
         self.parts: list[str] = []
         self.chars = 0
         self.truncated = False
+        self.scale = scale  # 10 for a tenth of the size limit
 
     def add_row(self, cells: list[str]) -> bool:
         # Measured before the cells are joined: a tiny file can repeat one long
         # text in every cell of a row.
         size = sum(map(len, cells))
-        return self.add(_md_row(cells) if self.chars + size <= MAX_CHARS else "", size)
+        limit = MAX_CHARS // self.scale
+        return self.add(_md_row(cells) if self.chars + size <= limit else "", size)
 
     def add(self, line: str, size: int = 0) -> bool:
         if self.truncated:
             return False
-        if self.chars + max(size, len(line)) > MAX_CHARS:
+        if self.chars + max(size, len(line)) > MAX_CHARS // self.scale:
             self.truncated = True
             self.parts.append("[... text truncated]")
             return False
@@ -738,7 +740,9 @@ def _docx_headers_footers(
             if target in seen:
                 continue
             seen.add(target)
+            read = r.total
             root = r.xml(target)
+            read = r.total - read
             blocks = [
                 block
                 for block in _docx_content(root, styles)
@@ -752,6 +756,8 @@ def _docx_headers_footers(
             )
             # Sections often repeat a text in a part of their own.
             if not text.strip() or f"{where}:{text}" in seen:
+                # Read to see that it repeats; that is not more of the file.
+                r.total -= read
                 continue
             seen.add(f"{where}:{text}")
             if _docx_only_page_number(root, text):
@@ -1363,18 +1369,39 @@ def _odf(r: _ZipReader) -> DocumentText:
             else:
                 walk(child)
 
-    def add_parts(label: str, parts: list[ET.Element]) -> None:
-        for part in parts:
-            out.add(label)
-            walk(part)
+    # Many page styles, each with an address of its own, must not crowd out the
+    # text: headers and footers share a tenth of the size limit.
+    page = _Out(scale=10)
+
+    def page_parts(label: str, parts: list[ET.Element]) -> list[str]:
+        nonlocal out
+        body, out, start = out, page, len(page.parts)
+        try:
+            for part in parts:
+                if not page.add(label):
+                    break
+                walk(part)
+        finally:
+            out = body
+        lines = page.parts[start:]
+        if page.truncated:
+            note = "[... more page headers and footers not shown]"
+            if lines and lines[-1] == "[... text truncated]":
+                lines[-1] = note
+            elif lines:
+                lines.append(note)
+        return lines
 
     notes: list[str] = []
-    headers: list[ET.Element] = []
-    footers: list[ET.Element] = []
+    header_lines: list[str] = []
+    footer_lines: list[str] = []
     if any(_local(el.tag) == "text" for body in root for el in body):
         notes = _odf_take_notes(root)
         headers, footers = _odf_headers_footers(r, root)
-    add_parts("[Page header]", headers)
+        header_lines = page_parts("[Page header]", headers)
+        footer_lines = page_parts("[Page footer]", footers)
+    for line in header_lines:
+        out.add(line)
     before, tables = len(out.parts), 0
     walk(root)
     if slides:
@@ -1385,5 +1412,6 @@ def _odf(r: _ZipReader) -> DocumentText:
         summary = _n(len(out.parts) - before, "paragraph")
     for note in notes:
         out.add(note)
-    add_parts("[Page footer]", footers)
+    for line in footer_lines:
+        out.add(line)
     return DocumentText(out.text(), summary, out.truncated)
