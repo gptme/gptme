@@ -940,6 +940,39 @@ def _escape_markup_exact(text: str) -> str:
     return escape_markup(text + "\n")[:-1]
 
 
+def _code_markup(code: str, label: str) -> str:
+    """``code`` as Rich markup with syntax colours, every character kept."""
+    lang, _, path = label.strip().partition(" ")
+    if lang in ("save", "append") and path:
+        lang = Syntax.guess_lexer(path.strip())
+    # The terminal's own colours, which stay readable on a light background.
+    spans = Syntax("", lang, theme="ansi_dark").highlight(code).spans
+    # Neighbouring pieces with the same style are joined: a literal "[red]" must
+    # not be split, or its parts would be escaped as if they were no tag.
+    pieces: list[tuple[str, str]] = []
+    end = 0
+    for span in spans:
+        style = str(span.style)
+        for piece, piece_style in (
+            (code[end : span.start], ""),
+            (code[span.start : span.end], "" if style == "none" else style),
+        ):
+            if piece and pieces and pieces[-1][1] == piece_style:
+                pieces[-1] = (pieces[-1][0] + piece, piece_style)
+            elif piece:
+                pieces.append((piece, piece_style))
+        end = max(end, span.end)
+    pieces.append((code[end:], ""))
+
+    markup = ""
+    for piece, style in pieces:
+        escaped = _escape_markup_exact(piece)
+        # A tag follows every piece, and backslashes before a tag would escape it.
+        escaped += "\\" * (len(escaped) - len(escaped.rstrip("\\")))
+        markup += f"[{style or 'default'}]{escaped}[/]" if escaped else ""
+    return markup
+
+
 def format_msgs(
     msgs: list[Message],
     oneline: bool = False,
@@ -1093,13 +1126,8 @@ def format_msgs(
                         # Escape label and newline together: escaping the label
                         # alone doubles a trailing backslash, which then renders.
                         lang_line = _escape_markup_exact(lang + "\n")
-                        # Escape the rendered code, not the source: markup escapes
-                        # must not affect syntax highlighting or line wrapping.
-                        rendered = rich_to_str(
-                            Syntax(content.rstrip(), lang), force_terminal=False
-                        )
-                        block = f"[{fmt}]{lang_line}[/{fmt}]" + _escape_markup_exact(
-                            rendered
+                        block = f"[{fmt}]{lang_line}[/{fmt}]" + _code_markup(
+                            content.rstrip(), lang
                         )
                     output += f"```{block.rstrip()}\n```"
 

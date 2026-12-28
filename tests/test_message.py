@@ -255,6 +255,33 @@ def test_print_msg_highlight_preserves_codeblocks(
     assert rendered.get_style_at_offset(console, rendered.plain.index(lang)).underline
 
 
+@pytest.mark.parametrize("label", ["python", "save a.py", "append a.py"])
+def test_print_msg_colours_code_blocks(
+    monkeypatch: pytest.MonkeyPatch, label: str
+) -> None:
+    """Keywords have a colour of their own, and lines are not padded with spaces."""
+    from rich.console import Console
+    from rich.text import Text
+
+    from gptme.message import print_msg
+
+    captured = StringIO()
+    console = Console(file=captured, force_terminal=True, no_color=False, width=120)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    monkeypatch.setattr("gptme.message.console", console)
+    code = "def f(x):\n    return x  # [red]\\[0-9]"
+
+    print_msg(Message("assistant", f"```{label}\n{code}\n```"), highlight=True)
+
+    shown = Text.from_ansi(captured.getvalue())
+    assert f"```{label}\n{code}\n```" in shown.plain
+    keyword, name = (
+        shown.get_style_at_offset(console, shown.plain.index(word)).color
+        for word in ("return", "x):")
+    )
+    assert keyword is not None and keyword != name
+
+
 @pytest.mark.parametrize("oneline", [False, True])
 @pytest.mark.parametrize(
     "text",
