@@ -1,13 +1,17 @@
 """Log forwarding from eval workers: delivery, sweep safety and logger levels."""
 
 import logging
+import logging.handlers
+import signal
+import threading
+import time
 from concurrent.futures import Future
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
-from gptme.eval.run import run_evals
+from gptme.eval.run import EvalInterrupted, run_evals
 from gptme.eval.types import CaseResult, EvalResult, EvalSpec, ModelConfig
 
 
@@ -197,3 +201,66 @@ def test_forwarded_worker_keeps_parent_logger_levels():
         root.handlers[:] = saved[0]
         root.setLevel(saved[1])
         httpx_logger.setLevel(saved[2])
+
+
+def test_dead_manager_does_not_discard_interrupted_results():
+    """Closing log forwarding must let ``EvalInterrupted`` and its results through."""
+    import multiprocessing
+
+    from gptme.eval.main import _forward_worker_logs
+
+    root = logging.getLogger()
+    saved_handlers = root.handlers[:]
+    root.handlers[:] = [_RecordSink()]
+    before = set(multiprocessing.active_children())
+    interrupted = EvalInterrupted({})
+    try:
+        with pytest.raises(EvalInterrupted) as exc_info, _forward_worker_logs():
+            for process in set(multiprocessing.active_children()) - before:
+                process.kill()
+                process.join()
+            raise interrupted
+    finally:
+        root.handlers[:] = saved_handlers
+    assert exc_info.value is interrupted
+
+
+@pytest.mark.skipif(
+    not hasattr(signal, "pthread_kill"), reason="needs signal.pthread_kill"
+)
+def test_second_ctrl_c_while_closing_does_not_discard_interrupted_results():
+    """Ctrl-C during the last drain must not replace ``EvalInterrupted``."""
+    import multiprocessing
+
+    from gptme.eval.main import _forward_worker_logs
+
+    real_stop = logging.handlers.QueueListener.stop
+    stopped = []
+
+    def stop_during_ctrl_c(self):
+        main = threading.main_thread().ident
+        assert main is not None
+        signal.pthread_kill(main, signal.SIGINT)
+        time.sleep(0.2)
+        real_stop(self)
+        stopped.append(True)
+
+    root = logging.getLogger()
+    saved_handlers = root.handlers[:]
+    root.handlers[:] = [_RecordSink()]
+    saved_sigint = signal.signal(signal.SIGINT, signal.default_int_handler)
+    before = set(multiprocessing.active_children())
+    interrupted = EvalInterrupted({})
+    try:
+        with (
+            patch.object(logging.handlers.QueueListener, "stop", stop_during_ctrl_c),
+            pytest.raises(KeyboardInterrupt) as exc_info,
+            _forward_worker_logs(),
+        ):
+            raise interrupted
+    finally:
+        signal.signal(signal.SIGINT, saved_sigint)
+        root.handlers[:] = saved_handlers
+    assert exc_info.value is interrupted
+    assert stopped == [True]
+    assert set(multiprocessing.active_children()) <= before
