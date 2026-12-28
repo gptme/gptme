@@ -488,8 +488,9 @@ def clarification_result_from_content(content: str) -> ReturnType | None:
     # ``complete`` ends the child's session before ``clarify`` does (see the hook
     # priorities), so it wins, unless it is only quoted in the question. Mask
     # the question calls by source span, never by globally replacing their text.
+    # A completion the child only considered in its reasoning doesn't win either.
     rest = without_signal_calls(content, "clarify")
-    if find_signal_payloads(rest, "complete", "result"):
+    if find_signal_payloads(rest, "complete", "result", skip_reasoning=True):
         return None
     return ReturnType(
         "clarification_needed",

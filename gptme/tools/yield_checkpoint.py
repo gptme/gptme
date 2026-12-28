@@ -57,6 +57,19 @@ def _markdown_blocks_with_ranges(
             yield block, block.source_start, block.source_end
 
 
+def _reasoning_ranges(content: str) -> list[tuple[int, int]]:
+    """Locate closed reasoning blocks in source coordinates."""
+    from ..context.compress import _reasoning_segments
+
+    ranges: list[tuple[int, int]] = []
+    pos = 0
+    for kind, text in _reasoning_segments(content):
+        if kind == "reasoning":
+            ranges.append((pos, pos + len(text)))
+        pos += len(text)
+    return ranges
+
+
 def iter_xml_signal_calls(content: str) -> Generator[ToolUse, None, None]:
     """Parse unfenced XML call groups without modifying their payloads.
 
@@ -67,14 +80,7 @@ def iter_xml_signal_calls(content: str) -> Generator[ToolUse, None, None]:
     fences = [(start, end) for _, start, end in _markdown_blocks_with_ranges(content)]
     # Reasoning is not a call, with or without a fence around the example. The
     # Markdown parser drops it from ``fences``, so exclude its spans here.
-    from ..context.compress import _reasoning_segments
-
-    reasoning: list[tuple[int, int]] = []
-    pos = 0
-    for kind, text in _reasoning_segments(content):
-        if kind == "reasoning":
-            reasoning.append((pos, pos + len(text)))
-        pos += len(text)
+    reasoning = _reasoning_ranges(content)
     group_start: int | None = None
     wrapper: str | None = None
     for tag in re.finditer(r"<(/?)(tool-use|function_calls)>", content):
@@ -120,15 +126,22 @@ def find_yield_block(content: str) -> str | None:
     return payloads[-1] if payloads else None
 
 
-def find_signal_payloads(content: str, tool: str, parameter: str) -> list[str]:
+def find_signal_payloads(
+    content: str, tool: str, parameter: str, *, skip_reasoning: bool = False
+) -> list[str]:
     """Return the payloads of all ``tool`` calls across child formats, in order.
 
     ``parameter`` names the argument that carries it in a native call. Works
     with the tool unloaded. Use the shared parsers so fenced examples are not
     mistaken for calls. Parse markdown blocks directly because ToolUse filters
     those by loaded tools.
+
+    A child using native calls also stops on one written in its reasoning, so
+    those count by default. With ``skip_reasoning`` they don't, as in the other
+    formats.
     """
     blocks = list(_markdown_blocks_with_ranges(content))
+    reasoning = _reasoning_ranges(content) if skip_reasoning else []
     calls: list[tuple[int, str]] = [
         (start, block.content)
         for block, start, _ in blocks
@@ -148,6 +161,15 @@ def find_signal_payloads(content: str, tool: str, parameter: str) -> list[str]:
                 start <= (call.start or 0) < end for _, start, end in blocks
             ):
                 continue
+            if fmt == "tool" and reasoning:
+                # Only a whole call is an example: a real call's payload may
+                # hold the ``</think>`` that closes a tag mentioned before it.
+                start = call.start or 0
+                end = find_json_end(content, content.index("{", start))
+                if end is not None and any(
+                    left <= start and end <= right for left, right in reasoning
+                ):
+                    continue
             payload = (
                 call.kwargs.get(parameter, "")
                 if call.kwargs is not None

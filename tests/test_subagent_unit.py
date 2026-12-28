@@ -3034,6 +3034,32 @@ class TestClarifyBlock:
         assert result.status == "clarification_needed"
         assert result.result == "Which?"
 
+    @pytest.mark.parametrize(
+        "question",
+        ["```clarify\nWhich?\n```", '@clarify(call_q): {"question": "Which?"}'],
+        ids=["markdown", "tool"],
+    )
+    def test_native_completion_example_in_reasoning_does_not_hide_a_question(
+        self, tmp_path, question
+    ):
+        example = '@complete(call_x): {"result": "draft"}'
+        content = f"<think>\n{example}\n</think>\n{question}"
+        result = self._make_subagent(tmp_path, content)._read_log()
+        assert result.status == "clarification_needed"
+        assert result.result == "Which?"
+
+    @pytest.mark.parametrize(
+        "before",
+        ["<think>\nplan\n</think>\n", "<think>\nplan\n", "The <think> tag stays.\n"],
+        ids=["closed", "unclosed", "mentioned"],
+    )
+    def test_native_completion_after_reasoning_still_wins(self, tmp_path, before):
+        done = '@complete(call_x): {"result": "Kept </think> too"}'
+        content = f"{before}```clarify\nWhich?\n```\n{done}"
+        result = self._make_subagent(tmp_path, content)._read_log()
+        assert result.status == "success"
+        assert "Kept </think> too" in str(result.result)
+
     def test_complete_wins_over_a_question_that_is_part_of_its_syntax(self, tmp_path):
         done = "<tool-use>\n<complete>\nDone\n</complete>\n</tool-use>"
         sa = self._make_subagent(tmp_path, f"{done}\n\n```clarify\nuse\n```")
