@@ -3010,6 +3010,18 @@ class TestClarifyBlock:
         assert result.status == "success"
         assert str(result.result).startswith("Task completed (no summary provided)\n")
 
+    def test_native_completion_boundary_does_not_depend_on_parent_toolset(
+        self, tmp_path, monkeypatch
+    ):
+        # The parent has no ``shell`` loaded; the child's shell block is still work.
+        import gptme.tools as tools_module
+
+        monkeypatch.setattr(tools_module, "get_tool_for_langtag", lambda lang: None)
+        content = "```shell\ntrue\n```\n@complete(call_x): {}"
+        result = self._make_subagent(tmp_path, content)._read_log()
+        assert result.status == "success"
+        assert str(result.result).startswith("Task completed (no summary provided)\n")
+
     def test_complete_wins_over_a_question_that_is_part_of_its_syntax(self, tmp_path):
         done = "<tool-use>\n<complete>\nDone\n</complete>\n</tool-use>"
         sa = self._make_subagent(tmp_path, f"{done}\n\n```clarify\nuse\n```")

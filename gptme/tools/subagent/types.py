@@ -1145,12 +1145,23 @@ class Subagent:
             if call.kwargs is not None
             and not any(start <= (call.start or 0) < end for _, start, end in blocks)
         ]
-        # Loaded markdown tools remain prose-recovery boundaries too.
-        native_tools.extend(
-            replace(call, start=start)
-            for block, start, _ in blocks
-            if (call := ToolUse._from_codeblock(block)) is not None
-        )
+        # Markdown tool blocks remain prose-recovery boundaries too. The child's
+        # toolset may differ from the parent's loaded one, so any tool gptme can
+        # discover counts, not only the parent's.
+        from .. import get_available_tools
+
+        known_block_types = {
+            block_type
+            for spec in get_available_tools(include_mcp=False)
+            for block_type in spec.block_types
+        } - {"complete", "clarify"}
+        for block, start, _ in blocks:
+            if (call := ToolUse._from_codeblock(block)) is not None:
+                native_tools.append(replace(call, start=start))
+            elif block.lang.split(" ")[0] in known_block_types:
+                native_tools.append(
+                    ToolUse(block.lang.split(" ")[0], [], block.content, start=start)
+                )
         # Skip XML groups quoted in fences, but preserve fences inside real
         # completion answers. Yield recognition shares the same boundary rule.
         xml_tools = list(iter_xml_signal_calls(completion_content))
