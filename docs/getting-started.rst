@@ -104,7 +104,7 @@ Here are some compelling examples to get you started:
 
     # Development workflows
     git status -vv | gptme 'commit'
-    make test | gptme 'fix the failing tests'
+    make test 2>&1 | gptme 'fix the failing tests'
     gptme 'implement this' https://github.com/gptme/gptme/issues/286
 
     # Chain multiple tasks

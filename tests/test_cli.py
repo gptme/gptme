@@ -1,5 +1,6 @@
 import contextlib
 import importlib
+import inspect
 import json
 import os
 import random
@@ -540,6 +541,87 @@ def test_read_stdin_reads_until_eof_across_long_pause(monkeypatch):
     finally:
         writer.join()
         read_file.close()
+
+
+def test_read_stdin_waits_for_a_command_that_is_quiet_at_first(monkeypatch, capsys):
+    """`make test | gptme 'fix it'`: the first line may take minutes."""
+    monkeypatch.setattr(piped_input, "_STDIN_PIPE_GRACE_PERIOD", 0.05)
+    read_fd, write_fd = os.pipe()
+    read_file = os.fdopen(read_fd)
+    monkeypatch.setattr(piped_input.sys, "stdin", read_file)
+
+    def _writer():
+        time.sleep(0.3)
+        os.write(write_fd, b"1 failed\n")
+        os.close(write_fd)
+
+    writer = threading.Thread(target=_writer)
+    writer.start()
+    try:
+        assert piped_input.read_stdin(wait=True) == "1 failed\n"
+        assert "not waiting" not in capsys.readouterr().err
+    finally:
+        writer.join()
+        read_file.close()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a pseudo-terminal")
+@pytest.mark.parametrize(
+    ("stdin", "stdout", "expected"),
+    [
+        ("pipe", "terminal", True),
+        ("pipe", "pipe", False),  # a script or a CI job
+        ("null", "terminal", False),
+    ],
+)
+def test_piped_at_a_terminal(monkeypatch, stdin, stdout, expected):
+    read_fd, write_fd = os.pipe()
+    controller, terminal = os.openpty()
+    null = os.open(os.devnull, os.O_RDONLY)
+    fds = {"pipe": read_fd, "null": null}
+    outs = {"pipe": write_fd, "terminal": terminal}
+    try:
+        with (
+            os.fdopen(fds[stdin], closefd=False) as in_file,
+            os.fdopen(outs[stdout], "w", closefd=False) as out_file,
+        ):
+            monkeypatch.setattr(piped_input.sys, "stdin", in_file)
+            monkeypatch.setattr(piped_input.sys, "stdout", out_file)
+            assert piped_input.piped_at_a_terminal() is expected
+            monkeypatch.undo()
+    finally:
+        for fd in (read_fd, write_fd, controller, terminal, null):
+            os.close(fd)
+
+
+@pytest.mark.parametrize("typed", [True, False])
+def test_empty_pipe_keeps_asking_somebody_at_a_terminal(monkeypatch, runner, typed):
+    """Only a script loses the questions before commands."""
+    seen: dict[str, Any] = {}
+
+    def fake_chat(*args, **kwargs):
+        seen.update(inspect.signature(real_chat).bind(*args, **kwargs).arguments)
+
+    chat_module = importlib.import_module("gptme.chat")
+    real_chat = chat_module.chat
+    monkeypatch.setattr(chat_module, "chat", fake_chat)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")  # makes gptme non-interactive
+    monkeypatch.setattr("gptme.cli.main.piped_at_a_terminal", lambda: typed)
+    monkeypatch.setattr(
+        "gptme.cli.main.read_stdin", lambda wait=False: seen.update(wait=wait) or ""
+    )
+
+    result = runner.invoke(
+        cli.main,
+        ["--no-workspace", "--name", f"empty-pipe-{typed}", "-m", "local/test", "hi"],
+        env={"OPENAI_BASE_URL": "http://127.0.0.1:9/v1"},
+    )
+
+    assert result.exit_code == 0, result.output
+    assert seen["wait"] is typed
+    assert seen["interactive"] is typed
+    assert seen["no_confirm"] is not typed
+    assert ("wrote nothing into the pipe" in result.output) is typed
 
 
 @pytest.mark.skipif(

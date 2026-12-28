@@ -42,7 +42,11 @@ from .fatal_error import (
 )
 from .named_resume import ensure_new_conversation, warn_named_resume
 from .persist_option import persist_option
-from .piped_input import read_stdin
+from .piped_input import (
+    piped_at_a_terminal,
+    read_stdin,
+    say_nothing_was_piped,
+)
 
 # NOTE: keep module-level imports of the wider gptme package out of this file.
 # Importing gptme.cli.main should stay cheap: `gptme --help`, `--version`, and
@@ -1290,9 +1294,14 @@ def main(
     was_piped = False
     piped_input = None
     if not sys.stdin.isatty():
+        # Somebody who typed `make test | gptme 'fix it'` gets asked before commands
+        # run, however long the other command takes and whatever it writes.
+        typed = interactive and piped_at_a_terminal()
         # fetch prompt from stdin
-        piped_input = read_stdin()
-        if piped_input:
+        piped_input = read_stdin(wait=typed)
+        if typed and not piped_input:
+            say_nothing_was_piped()
+        if piped_input or typed:
             was_piped = True
 
             # Attempt to switch to interactive mode
