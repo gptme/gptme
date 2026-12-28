@@ -6556,15 +6556,19 @@ def test_compress_content_treats_a_quoted_pointer_as_text():
 def test_split_sentences_splits_lists_at_their_top_level_items():
     from gptme.tools.autocompact.scoring import _split_sentences
 
-    text = "Steps:\n\n1. Install deps\n2. Run it. Twice.\n   - with a flag\n3) Deploy\n\nDone"
+    text = (
+        "Steps:\n\n1. Install deps\n2. Run it. Twice.\n   - with a flag\n"
+        "3) Deploy.\n\n   Then wait. Check.\n\nDone. Bye."
+    )
     sentences, separators = _split_sentences(text)
 
     assert sentences == [
         "Steps:",
         "1. Install deps",
-        "2. Run it.",
-        "Twice.\n   - with a flag",
-        "3) Deploy\n\nDone",
+        "2. Run it. Twice.\n   - with a flag",
+        "3) Deploy.\n\n   Then wait. Check.",
+        "Done.",
+        "Bye.",
     ]
     pairs = zip(separators, sentences, strict=True)
     assert "".join(sep + sentence for sep, sentence in pairs) == text
