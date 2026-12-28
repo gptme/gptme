@@ -1296,7 +1296,8 @@ def main(
     if not sys.stdin.isatty():
         # Somebody who typed `make test | gptme 'fix it'` gets asked before commands
         # run, however long the other command takes and whatever it writes.
-        typed = interactive and piped_at_a_terminal()
+        for_a_script = output_format == "json" or stop_on_answer
+        typed = interactive and not for_a_script and piped_at_a_terminal()
         # fetch prompt from stdin
         piped_input = read_stdin(wait=typed)
         if typed and not piped_input:

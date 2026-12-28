@@ -594,8 +594,18 @@ def test_piped_at_a_terminal(monkeypatch, stdin, stdout, expected):
             os.close(fd)
 
 
-@pytest.mark.parametrize("typed", [True, False])
-def test_empty_pipe_keeps_asking_somebody_at_a_terminal(monkeypatch, runner, typed):
+@pytest.mark.parametrize(
+    ("at_a_terminal", "options", "typed"),
+    [
+        (True, [], True),
+        (True, ["--output-format", "json"], False),
+        (True, ["--stop-on-answer"], False),
+        (False, [], False),
+    ],
+)
+def test_empty_pipe_keeps_asking_somebody_at_a_terminal(
+    monkeypatch, runner, at_a_terminal, options, typed
+):
     """Only a script loses the questions before commands."""
     seen: dict[str, Any] = {}
 
@@ -606,14 +616,14 @@ def test_empty_pipe_keeps_asking_somebody_at_a_terminal(monkeypatch, runner, typ
     real_chat = chat_module.chat
     monkeypatch.setattr(chat_module, "chat", fake_chat)
     monkeypatch.delenv("PYTEST_CURRENT_TEST")  # makes gptme non-interactive
-    monkeypatch.setattr("gptme.cli.main.piped_at_a_terminal", lambda: typed)
+    monkeypatch.setattr("gptme.cli.main.piped_at_a_terminal", lambda: at_a_terminal)
     monkeypatch.setattr(
         "gptme.cli.main.read_stdin", lambda wait=False: seen.update(wait=wait) or ""
     )
 
     result = runner.invoke(
         cli.main,
-        ["--no-workspace", "--name", f"empty-pipe-{typed}", "-m", "local/test", "hi"],
+        ["--no-workspace", "--name", "empty-pipe", "-m", "local/test", *options, "hi"],
         env={"OPENAI_BASE_URL": "http://127.0.0.1:9/v1"},
     )
 
