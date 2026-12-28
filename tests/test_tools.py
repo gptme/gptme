@@ -1030,6 +1030,9 @@ def test_discover_tools_gives_no_command_for_gptmes_own_tools(monkeypatch, caplo
     monkeypatch.setattr("gptme.tools.importlib.import_module", missing)
     _collect_tool_modules("gptme.tools", gptme.tools)
     assert "'nosuch_pkg' for module gptme.tools.save" in caplog.text
+
+    assert _discover_tools(["gptme.tools.save"]) == []
+    assert "Could not load tool module gptme.tools.save" in caplog.text
     assert "To add nosuch_pkg" not in caplog.text
 
 

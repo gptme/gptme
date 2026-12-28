@@ -3,6 +3,7 @@
 import subprocess
 import sys
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -380,6 +381,29 @@ def test_a_missing_module_says_how_to_add_it(installed_with, tmp_path, monkeypat
     monkeypatch.setattr("importlib.util.find_spec", lambda name: None)
     monkeypatch.delitem(sys.modules, "docker", raising=False)
     assert "PYTHONPATH" not in missing_module_help(docker, tmp_path / "tool.py")
+
+
+def test_a_package_with_another_name_gets_the_right_command(
+    installed_with, tmp_path, monkeypatch
+):
+    """`docx` on PyPI is a different package from the one `import docx` needs."""
+    installed_with("pipx")
+    monkeypatch.setattr("importlib.util.find_spec", lambda name: None)
+    monkeypatch.delitem(sys.modules, "docx", raising=False)
+    error = ModuleNotFoundError("No module named 'docx'", name="docx")
+    text = missing_module_help(error, tmp_path / "tool.py")
+    assert text.endswith('\npipx inject gptme "python-docx"')
+
+
+@pytest.mark.parametrize("name", ["google", "google.cloud"])
+def test_google_gets_no_ready_command(installed_with, tmp_path, monkeypatch, name):
+    """Many packages share that name, and protobuf alone makes it importable."""
+    installed_with("pipx")
+    monkeypatch.setitem(sys.modules, "google", ModuleType("google"))
+    error = ModuleNotFoundError(f"No module named '{name}'", name=name)
+    text = missing_module_help(error, tmp_path / "tool.py")
+    assert f"the package that has {name} " in text
+    assert text.endswith('\npipx inject gptme "<package>"')
 
 
 @pytest.mark.parametrize("own_code", ["nosuch.py", "nosuch/__init__.py"])

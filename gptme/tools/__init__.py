@@ -160,6 +160,11 @@ def _set_available_tools_cache(tools: list[ToolSpec] | None) -> None:
     _available_tools_var.set(tools)
 
 
+def _missing_module_help(tool_module: str, error: ModuleNotFoundError) -> str:
+    """What to do about it, but not for gptme's own tools: their packages are extras."""
+    return "" if tool_module.startswith("gptme.") else missing_module_help(error)
+
+
 def _collect_tool_modules(
     module_name: str,
     module: ModuleType,
@@ -176,13 +181,11 @@ def _collect_tool_modules(
         try:
             submodule = importlib.import_module(full_submodule_name)
         except ModuleNotFoundError as e:
-            # What gptme's own tools need comes with one of its extras.
-            own = full_submodule_name.startswith("gptme.")
             logger.warning(
                 "Missing dependency '%s' for module %s%s",
                 e.name,
                 full_submodule_name,
-                "" if own else missing_module_help(e),
+                _missing_module_help(full_submodule_name, e),
             )
             continue
         except Exception:
@@ -213,7 +216,7 @@ def _discover_tools(module_names: list[str]) -> list[ToolSpec]:
                     "Could not load tool module %s: %s%s",
                     module_name,
                     err,
-                    missing_module_help(err),
+                    _missing_module_help(module_name, err),
                 )
             continue
         except Exception:

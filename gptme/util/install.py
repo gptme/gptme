@@ -204,6 +204,21 @@ def get_package_install_command(package: str) -> str:
     return f"{_pip_install_command(env)} {name}"
 
 
+# Imports whose package has another name, where the import's own name is a different
+# package on PyPI or none.
+_PYPI_NAMES = {
+    "bs4": "beautifulsoup4",
+    "Crypto": "pycryptodome",
+    "cv2": "opencv-python",
+    "docx": "python-docx",
+    "dotenv": "python-dotenv",
+    "PIL": "pillow",
+    "serial": "pyserial",
+    "sklearn": "scikit-learn",
+    "yaml": "pyyaml",
+}
+
+
 def _is_beside(module: str, tool_file: Path) -> bool:
     """Whether the module is Python code of the user's own, next to the tool's file."""
     folder = tool_file.parent
@@ -234,7 +249,9 @@ def missing_module_help(error: Exception, tool_file: Path | None = None) -> str:
     if not isinstance(error, ModuleNotFoundError) or not error.name:
         return ""
     module = error.name.partition(".")[0]
-    if module in sys.modules or importlib.util.find_spec(module):
+    # Many packages share the name google, so finding it doesn't mean the right one is there.
+    shared = module == "google"
+    if not shared and (module in sys.modules or importlib.util.find_spec(module)):
         return ""  # the package is there, a part of it isn't
     tool_file = tool_file or _importing_file(error)
     if tool_file and _is_beside(module, tool_file):
@@ -246,11 +263,13 @@ def missing_module_help(error: Exception, tool_file: Path | None = None) -> str:
         where = "has a Python of its own, without the packages you installed elsewhere"
     else:
         where = f"runs with {sys.executable}"
-    return (
-        f"\ngptme {where}. "
-        f"To add {module} (check its name on PyPI, it can differ):\n"
-        f"{get_package_install_command(module)}"
-    )
+    if shared:
+        package = "<package>"
+        what = f"the package that has {error.name} (look up its name on PyPI)"
+    else:
+        package = _PYPI_NAMES.get(module, module)
+        what = f"{module} (check its name on PyPI, it can differ)"
+    return f"\ngptme {where}. To add {what}:\n{get_package_install_command(package)}"
 
 
 def _is_pinned(requirement: dict[str, Any]) -> bool:
