@@ -6,6 +6,7 @@ who signed in with ChatGPT and has no search key this is the one that works.
 """
 
 import logging
+import re
 import time
 from typing import Any
 
@@ -60,9 +61,18 @@ def _request(query: str, model: str) -> dict[str, Any]:
 def _ask(query: str, model: str) -> list[dict[str, Any]]:
     """Send the search and return the finished output items."""
     from ..llm import llm_openai_subscription as subscription
+    from ..llm.openai_responses import ResponsesStreamError
+
+    deadline = time.monotonic() + _TOTAL_TIMEOUT
+
+    def check_time() -> None:
+        # Raises by itself when the subagent we run in was cancelled.
+        left = subscription._subagent_time_left()
+        if time.monotonic() > deadline or (left is not None and left <= 0):
+            raise TimeoutError("the search took too long")
 
     auth = subscription.get_auth()
-    deadline = time.monotonic() + _TOTAL_TIMEOUT
+    check_time()
     items: list[dict[str, Any]] = []
     with subscription._http_session.post(
         subscription.CODEX_ENDPOINT,
@@ -80,27 +90,34 @@ def _ask(query: str, model: str) -> list[dict[str, Any]]:
         if response.status_code != 200:
             raise RuntimeError(f"HTTP {response.status_code}: {response.text[:300]}")
         for line in response.iter_lines():
-            if time.monotonic() > deadline:
-                raise TimeoutError(f"no answer after {_TOTAL_TIMEOUT} seconds")
+            check_time()
             event = subscription._parse_sse_response(line) or {}
             kind = event.get("type")
             if kind == "response.output_item.done":
                 items.append(event["item"])
             elif kind in ("response.completed", "response.done"):
                 return items
-            elif kind in ("response.failed", "response.incomplete", "error"):
-                raise RuntimeError(f"the search did not finish ({kind})")
+            elif kind == "response.incomplete":
+                raise RuntimeError("the answer was cut off")
+            elif kind in ("response.failed", "error"):
+                failed = event.get("response") or {}
+                raise ResponsesStreamError.from_error(
+                    kind, failed.get("error") or event.get("error") or event
+                )
     raise RuntimeError("the connection ended before the answer did")
 
 
 def _answer(items: list[dict[str, Any]]) -> str:
     """The text of the reply, with the cited pages it does not link itself."""
-    if not any(item.get("type") == "web_search_call" for item in items):
+    if not any(
+        item.get("type") == "web_search_call" and item.get("status") != "failed"
+        for item in items
+    ):
         raise RuntimeError("the model answered without searching")
     parts = [
         part
         for item in items
-        if item.get("type") == "message"
+        if item.get("type") == "message" and item.get("phase") != "commentary"
         for part in item.get("content") or []
         if part.get("type") == "output_text"
     ]
@@ -113,7 +130,12 @@ def _answer(items: list[dict[str, Any]]) -> str:
         for note in part.get("annotations") or []
         if note.get("type") == "url_citation" and note.get("url")
     }
-    missing = [f"- {title}: {url}" for url, title in cited.items() if url not in text]
+    missing = [
+        f"- {title}: {url}"
+        for url, title in cited.items()
+        # The whole address: a longer one that starts the same is another page.
+        if not re.search(re.escape(url) + r"(?![\w/?#&=%-]|\.\w)", text)
+    ]
     return f"{text}\n\nSources:\n" + "\n".join(missing) if missing else text
 
 

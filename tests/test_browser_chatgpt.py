@@ -15,18 +15,22 @@ from gptme.tools._url_safety import set_session_allow_hosts
 SEARCHED = {"type": "web_search_call", "status": "completed"}
 
 
-def message(text, *cited):
+FAILED = {"type": "web_search_call", "status": "failed"}
+
+
+def message(text, *cited, phase="final_answer"):
     notes = [{"type": "url_citation", "url": u, "title": t} for u, t in cited]
     return {
         "type": "message",
+        "phase": phase,
         "content": [{"type": "output_text", "text": text, "annotations": notes}],
     }
 
 
-def stream(*items, end="response.completed", status=200):
+def stream(*items, end="response.completed", status=200, error=None):
     events = [{"type": "response.output_item.done", "item": i} for i in items]
     if end:
-        events.append({"type": end, "response": {}})
+        events.append({"type": end, "response": {"error": error}})
     response = MagicMock(status_code=status, text="refused")
     response.__enter__.return_value = response
     response.iter_lines.return_value = [
@@ -76,14 +80,40 @@ def test_cited_pages_missing_from_the_text_are_listed(post):
     post.return_value = stream(
         SEARCHED,
         message(
-            "See https://a.example.",
-            ("https://a.example", "A"),
-            ("https://b.example", "B"),
+            "See https://a.example/deep.",
+            ("https://a.example/deep", "Deep"),
+            ("https://a.example/", "Front"),
         ),
     )
     assert browser.search("query") == (
-        "See https://a.example.\n\nSources:\n- B: https://b.example"
+        "See https://a.example/deep.\n\nSources:\n- Front: https://a.example/"
     )
+
+
+def test_what_the_model_says_before_searching_is_left_out(post):
+    set_default_model("openai-subscription/gpt-6-astra")
+    post.return_value = stream(
+        message("Let me look.", phase="commentary"), SEARCHED, message("Found.")
+    )
+    assert browser.search("query") == "Found."
+
+
+def test_the_reason_for_a_failure_is_named(post):
+    set_default_model("openai-subscription/gpt-6-astra")
+    post.return_value = stream(
+        end="response.failed", error={"code": "rate_limit", "message": "Try later"}
+    )
+    assert "rate_limit: Try later" in browser.search("query", "chatgpt")
+
+
+def test_a_cancelled_subagent_sends_no_search(post, monkeypatch):
+    def cancelled():
+        raise subscription.RequestAborted("cancelled")
+
+    monkeypatch.setattr(subscription, "_subagent_time_left", cancelled)
+    set_default_model("openai-subscription/gpt-6-astra")
+    assert browser.search("query", "chatgpt").startswith("Error:")
+    post.assert_not_called()
 
 
 @pytest.mark.parametrize("model", [None, "openai/gpt-6-luna", "local/llama3.2:3b"])
@@ -101,7 +131,12 @@ def test_other_conversations_never_use_the_login(post, model):
         pytest.param(requests.ReadTimeout("silent"), id="silent"),
         pytest.param(stream(status=429), id="refused"),
         pytest.param(stream(message("From memory.")), id="not-searched"),
+        pytest.param(stream(FAILED, message("From memory.")), id="search-failed"),
         pytest.param(stream(SEARCHED), id="no-answer"),
+        pytest.param(
+            stream(message("Let me look.", phase="commentary"), SEARCHED),
+            id="only-commentary",
+        ),
         pytest.param(stream(SEARCHED, message(" \n")), id="empty-answer"),
         pytest.param(
             stream(SEARCHED, message("1. Foo, 2."), end="response.incomplete"),
