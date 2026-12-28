@@ -17,7 +17,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "main.py").write_text("api_key = load()\n")
     (tmp_path / "sub").mkdir()
-    (tmp_path / "sub" / "x.env").write_text("TOKEN=synthetic\n")
+    (tmp_path / "sub" / "x.env").write_text("TOKEN=synthetic\nN=éSECRET=synthetic\n")
     (tmp_path / "link.txt").symlink_to(".env")
     return tmp_path
 
@@ -33,7 +33,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         # Hidden files need one of these; a single -u is enough.
         "ag --hidden api_key",
         "ag -u api_key",
-        "ag -lu api_key .env -g x",
+        "ag -iu API_key",
         # -f follows links to files.
         "ag -f api_key",
         # Context prints the lines around a harmless match.
@@ -47,6 +47,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "ag --context 2 -v",
         # Unlike grep -w, a word boundary is enough.
         "ag -w = prod.env",
+        "ag -w SECRET sub",
         # -g lists a folder, but prints a file it is given, also from stdin.
         "ag -g x prod.env",
         "ag -g x < prod.env",
@@ -97,6 +98,12 @@ def test_ag_that_prints_no_secret_is_not_a_read(project: Path, command: str) -> 
 )
 def test_ordinary_ag_still_runs_unasked(project: Path, command: str) -> None:
     assert is_allowlisted(command)
+
+
+def test_ag_debug_output_asks(project: Path) -> None:
+    """It prints every line of the ignore file, here through a glob."""
+    assert not is_allowlisted("ag -D -p pr* load")
+    assert not is_allowlisted("ag -Dp pr* load")
 
 
 def test_ag_file_name_search_of_home_asks(project: Path) -> None:

@@ -1066,7 +1066,8 @@ def _matches_values(grep: _Grep, path: str) -> bool:
             source = pattern
         if "w" in grep.flags and grep.silver_searcher:
             # ag wants a word boundary: `ag -w =` finds KEY=value, `grep -w =` not.
-            source = rf"(?:^|\b)(?:{source})(?:$|\b)"
+            # Its letters are ASCII only, so é next to a word is a boundary.
+            source = rf"(?:^|(?a:\b))(?:{source})(?:$|(?a:\b))"
         elif "w" in grep.flags:
             source = rf"(?<!\w)(?:{source})(?!\w)"
         if "x" in grep.flags:
@@ -1319,8 +1320,9 @@ def find_secret_reach(
             if expanded_patterns:
                 patterns.setdefault(word, []).extend(expanded_patterns)
         if grep and grep.silver_searcher:
-            # --passthrough prints all of a file on stdin, but only the matches of
-            # files that ag opens itself. Both hold with -l and -c too.
+            # --passthrough prints all of a file on stdin, also with -l or -c, but
+            # only the matches of files that ag opens itself. -g prints all of a
+            # file it is given; with -l or -c it doesn't, which is not evaluated.
             grep.passthru = grep.lists_folders or (
                 grep.passthru and bool(stdin_operands) and not grep.files
             )

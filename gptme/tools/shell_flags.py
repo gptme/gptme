@@ -161,6 +161,7 @@ _RG_LONG_VALUE = _fs(
 
 # ── the silver searcher (ag) ─────────────────────────────────────────
 # Deliberately EXCLUDED: --pager (execs the pager program),
+# -D/--debug (prints every line of the file given to -p),
 # -z/--search-zip (decompression), --print-long-lines is fine but
 # anything spawning a process is not.
 _AG_LONG = _fs(
@@ -247,7 +248,7 @@ PERMITTED_FLAGS: dict[str, FlagSpec] = {
         long_value=_RG_LONG_VALUE,
     ),
     "ag": FlagSpec(
-        short="acDfHiLlnoQrsStuVvw0",
+        short="acfHiLlnoQrsStuVvw0",
         short_value="ABCGgmp",
         long=_AG_LONG,
         long_value=_AG_LONG_VALUE,
