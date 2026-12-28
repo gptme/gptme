@@ -619,6 +619,20 @@ def test_kernel_bridge_preserves_single_message(backend):
     assert not backend._bridge.messages
 
 
+def test_kernel_shows_every_message_of_a_cell(backend):
+    from gptme.message import Message
+
+    def look(name):
+        return Message("system", f"picture {name}")
+
+    backend.register_bridge_function(look)
+    result = backend.execute('look("a")\nlen("abc")\nlook("b")\nprint("saved")')
+    assert result.error is None
+    assert result.result_text is None
+    assert result.stdout.strip() == "saved"
+    assert [m.content for m in backend._bridge.messages] == ["picture a", "picture b"]
+
+
 @pytest.mark.slow
 def test_kernel_helpers_survive_restart(backend):
     def helper():

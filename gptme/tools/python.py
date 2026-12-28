@@ -37,6 +37,7 @@ import tempfile
 import threading
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from logging import getLogger
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -675,6 +676,43 @@ def _load_ipython() -> None:
         raise
 
 
+class _ShowMessages(ast.NodeTransformer):
+    """Pass on what a call returns that is a line of its own before the last one.
+
+    IPython only shows the last line of a cell, so of two ``view_image()`` calls
+    the model saw one picture.
+    """
+
+    def visit_Module(self, node: ast.Module) -> ast.Module:
+        for line in node.body[:-1]:
+            if isinstance(line, ast.Expr) and isinstance(line.value, ast.Call):
+                # Reached through the import system, not a name in the user's
+                # namespace: `%reset` or a `del` in the cell would drop that.
+                show = ast.parse(_SHOW_EXPR, mode="eval").body
+                line.value = ast.fix_missing_locations(
+                    ast.copy_location(ast.Call(show, [line.value], []), line)
+                )
+        return node
+
+
+_SHOW_EXPR = '__import__("gptme.tools.python", fromlist=["_"])._show_message'
+# Where the cell being run collects them, see _ShowMessages.
+_shown_messages: ContextVar[list[Message] | None] = ContextVar(
+    "gptme_shown_messages", default=None
+)
+
+
+def _show_message(value: Any) -> None:
+    if (shown := _shown_messages.get()) is not None:
+        shown.extend(_messages_in(value))
+
+
+def _messages_in(value: Any) -> list[Message]:
+    """``value`` as messages, if it is one or a list of nothing else."""
+    values = value if isinstance(value, list) else [value]
+    return values if all(isinstance(m, Message) for m in values) else []
+
+
 def _new_ipython():
     """Build a fresh in-process IPython shell with the registered functions."""
     _load_ipython()
@@ -696,6 +734,9 @@ def _new_ipython():
             pass
 
     class Shell(InteractiveShell):
+        # What the lines before a cell's last one returned, see _ShowMessages.
+        gptme_messages: list[Message] = []
+
         def init_virtualenv(self) -> None:
             # IPython inserts $VIRTUAL_ENV's site-packages at sys.path[0], which
             # shadows gptme's own dependencies (gptme/gptme#6702).
@@ -710,6 +751,8 @@ def _new_ipython():
     shell = Shell(displayhook_class=ResultDisplayHook)
     shell.colors = "NoColor"
     shell.push(registered_functions)
+    shell.gptme_messages = []
+    shell.ast_transformers.append(_ShowMessages())
     return shell
 
 
@@ -1342,6 +1385,8 @@ def execute_python(
             _cell_timeout(timeout) as timed_out,
         ):
             # Execute the code (output will be displayed in real-time)
+            _ipython.gptme_messages.clear()
+            _shown_messages.set(_ipython.gptme_messages)
             result = _ipython.run_cell(code, silent=False, store_history=False)
         timed_out_fired = timed_out()
         captured_stdout = stdout_capture.get_captured()
@@ -1357,6 +1402,10 @@ def execute_python(
     # It catches the user's stop too. Pass that on, or the turn would go on with
     # the stopped cell as an ordinary error.
     stopped = result is not None and isinstance(result.error_in_exec, UserInterrupt)
+    if stopped or timed_out_fired:
+        # What the lines before it returned is already loaded; losing a picture
+        # would cost the model another step to ask for it again.
+        yield from (_strip_message_controls(m) for m in _ipython.gptme_messages)
     if stopped:
         if partial := strip_terminal_controls(
             _format_cell_output(captured_stdout, captured_stderr)
@@ -1380,18 +1429,21 @@ def execute_python(
     assert result is not None  # A completed cell always returns ExecutionResult.
     output = ""
     terminal_output = ""
-    # TODO: should we include captured stdout with messages like these?
-    # used by vision tool and observe helpers
-    if isinstance(result.result, Message):
-        yield _strip_message_controls(result.result)
+    # Pictures and the like, from the vision tool and the observe helpers. What
+    # the cell printed or raised besides them follows as text.
+    last_messages = _messages_in(result.result)
+    messages = [*_ipython.gptme_messages, *last_messages]
+    yield from (_strip_message_controls(m) for m in messages)
+    if (
+        messages
+        and (last_messages or (result.result is None and post_images == pre_images))
+        and not captured_stdout
+        and not captured_stderr
+        and result.success
+    ):
         return
-    if isinstance(result.result, list):
-        if result.result and all(isinstance(m, Message) for m in result.result):
-            yield from (_strip_message_controls(m) for m in result.result)
-            return
-        # empty list or non-Message list falls through to repr output below
 
-    if result.result is not None:
+    if result.result is not None and not last_messages:
         # show stdout before result if both exist
         if captured_stdout:
             # Cap large stdout
