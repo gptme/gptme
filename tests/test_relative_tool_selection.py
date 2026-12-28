@@ -1300,7 +1300,7 @@ def test_tools_load_keeps_a_watch_that_an_earlier_tool_requires(tmp_path):
     assert not saved.implicit_watch
 
 
-def _resume_under_env(tmp_path, tool_allowlist):
+def _resume_under_env(tmp_path, tool_allowlist, interactive=True):
     """Resume the conversation in ``tmp_path/logs`` as the CLI does for an env limit."""
     workspace = tmp_path / "workspace"
     workspace.mkdir(exist_ok=True)
@@ -1311,7 +1311,7 @@ def _resume_under_env(tmp_path, tool_allowlist):
         tool_allowlist=tool_allowlist,
         tool_format=None,
         stream=True,
-        interactive=True,
+        interactive=interactive,
         agent_path=None,
         tools_for_this_run=True,
     )
@@ -1352,3 +1352,18 @@ def test_env_limited_resume_keeps_a_saved_concrete_list(tmp_path, monkeypatch):
 
     resumed.chat.save()
     assert ChatConfig.from_logdir(tmp_path / "logs").tools == ["shell", "save"]
+
+
+def test_env_limited_noninteractive_resume_keeps_the_saved_tools(tmp_path, monkeypatch):
+    """The non-interactive `complete` adjustment is this run's, not the saved value."""
+    _setup(tmp_path, None, True)
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools is None
+
+    clear_tools()
+    monkeypatch.setenv("TOOL_ALLOWLIST", "+read")
+    resumed = _resume_under_env(tmp_path, "+read", interactive=False)
+    assert resumed.chat
+    assert "complete" in (resumed.chat.tools or [])
+
+    resumed.chat.save()
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools is None

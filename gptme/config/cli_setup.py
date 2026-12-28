@@ -691,9 +691,15 @@ def setup_config_from_cli(
         if config.chat.implicit_watch:
             tools = [name for name in tools if name != "watch"]
         if tools != list(config.chat.tools):
-            # This run's own adjustment, not a caller's replacement.
+            # This run's own adjustment, not a caller's replacement. The saved
+            # tools hint follows it: otherwise save() would see tools it did not
+            # capture and write this run's expansion over the conversation's own
+            # value, which is what the hint exists to prevent.
             config.chat = replace(
-                config.chat, tools=tools, _relative_tools=tuple(tools)
+                config.chat,
+                tools=tools,
+                _relative_tools=tuple(tools),
+                _saved_tools_baseline=tuple(tools),
             )
         logger.debug("Adjusted non-interactive tool allowlist")
     # Runtime-only: a resume that switched models via -m must append a
