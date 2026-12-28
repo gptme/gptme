@@ -1,0 +1,1 @@
+python: can't open file '/home/appuser/.local/share/gptme/logs/2026-12-28-gptme-evals-openai--gpt-6-luna-xml-1f872245/workspace/prime.py': [Errno 2] No such file or directory
