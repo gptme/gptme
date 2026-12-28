@@ -748,7 +748,8 @@ remove it from that backup.</p>
 <section id="undo">
 <h4>/undo<a class="headerlink" href="#undo" title="Link to this heading">#</a></h4>
 <p>Remove the last message(s) from the conversation, then wait for your next message.
-Your messages, the assistant’s and tool results each count as one. Files changed by
+Your messages, the assistant’s and tool results each count as one. A number larger
+than the conversation goes back to its start; gptme’s own instructions stay. Files changed by
 tools stay changed unless you take them back when asked.</p>
 <div class="highlight-text notranslate"><div class="highlight"><pre><span></span>/undo      # Undo last message
 /undo 3    # Undo last 3 messages
@@ -1129,7 +1130,8 @@ dedicated shadow repo.  No clean-tree requirement.</p></li>
 retry with a corrective hint.  Unlike <code class="docutils literal notranslate"><span class="pre">/checkpoint</span></code> and <code class="docutils literal notranslate"><span class="pre">/snapshot</span></code>, this
 does <strong>not</strong> touch filesystem state — only the in-memory message log is
 rewound.  Use <code class="docutils literal notranslate"><span class="pre">/checkpoint</span></code> or <code class="docutils literal notranslate"><span class="pre">/snapshot</span></code> if you also need to restore
-files.</p>
+files.  gptme’s own instructions always stay: <code class="docutils literal notranslate"><span class="pre">/backtrack</span> <span class="pre">0</span></code> goes back to the
+start of the conversation.</p>
 <div class="highlight-text notranslate"><div class="highlight"><pre><span></span>/backtrack mark [label]             # Save current position as a checkpoint (auto-label if omitted)
 /backtrack list                     # List saved checkpoints
 /backtrack &lt;label|N&gt;                # Rewind to checkpoint label or message index N
