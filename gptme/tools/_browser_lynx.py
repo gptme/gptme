@@ -499,12 +499,16 @@ def _results_or_error(page: str, engine: str, query: str) -> str:
     the caller from asking the next engine.
     """
     text = " ".join(page.split()).replace("\u2019", "'").lower()
+    refusals = _SEARCH_REFUSALS[engine]
     # A page repeats the query, plain and in its address; only the engine's own
     # words count.
     text = re.sub(r"https?://\S+", "", text)
-    text = text.replace(" ".join(query.split()).lower(), "")
+    asked = " ".join(query.split()).lower()
+    # Taking out a query like "browser" would break up the refusal itself.
+    if any(m in asked for m in refusals):
+        text = text.replace(asked, "")
     # Results come with many links; a page about a refusal has hardly any.
-    if len(text) < 2000 and any(m in text for m in _SEARCH_REFUSALS[engine]):
+    if len(text) < 2000 and any(m in text for m in refusals):
         return f"Error: {engine} refused the search from lynx: {text[:200]}"
     return page
 

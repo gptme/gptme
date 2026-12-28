@@ -395,6 +395,14 @@ def test_search_reports_a_refusal_as_error(monkeypatch, engine, page):
     assert search("query", engine).startswith("Error:")
 
 
+@pytest.mark.parametrize("query", ["browser", "a"])
+def test_search_reports_a_refusal_that_contains_the_query(monkeypatch, query):
+    monkeypatch.setattr(
+        _browser_lynx, "read_url", lambda url, cookies=None: GOOGLE_REFUSAL
+    )
+    assert search(query, "google").startswith("Error:")
+
+
 def test_search_keeps_results_that_quote_a_refusal(monkeypatch):
     page = "1. Why Google says 'unusual traffic'\n" + "A result. " * 300
     monkeypatch.setattr(_browser_lynx, "read_url", lambda url, cookies=None: page)
