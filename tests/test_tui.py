@@ -3515,6 +3515,14 @@ def test_streaming_direct_call_shows_the_code_once_it_arrives():
     assert _streaming_tool_stub(call) == "▶ browser: read_url(1)…"
 
 
+def test_streaming_patch_many_keeps_the_first_file():
+    """The line doesn't jump to the next file when its patch arrives."""
+    patches = [{"path": "a.py", "patch": "x"}, {"path": "b.py", "patch": "y"}]
+    call = f"@patch_many(c1): {json.dumps({'patches': patches})}"
+    for arrived in (call[: call.index("}, ")], call):
+        assert _streaming_tool_stub(arrived) == "▶ patch_many: a.py…"
+
+
 def test_patch_renders_as_diff_in_all_formats():
     patch = "<<<<<<< ORIGINAL\nold line\n=======\nnew line\n>>>>>>> UPDATED"
     import json

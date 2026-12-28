@@ -705,7 +705,10 @@ def _streaming_tool_stub(tool_body: str) -> str:
         elif tool_name in ("ipython", "py"):
             keys = ("code",)
         # the whole call, not its first line: the JSON can be spread over several
-        args = dict(_NATIVE_ARG_RE.findall(tool_body))
+        # patch_many has a path per patch: the first stays, as in the finished line
+        args: dict[str, str] = {}
+        for key, value in _NATIVE_ARG_RE.findall(tool_body):
+            args.setdefault(key, value)
         raw = next((args[key] for key in keys if args.get(key)), "")
         summary = ""
         if raw:
