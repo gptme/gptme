@@ -599,6 +599,19 @@ class TestExecuteCmd:
         assert f"{line} cancelled." in out
         assert "failed" not in out
 
+    def test_a_file_cut_short_is_a_failure_not_a_cancelled_command(
+        self, clean_registry, mock_manager, capsys
+    ):
+        @command("testfail")
+        def cmd_fail(ctx: CommandContext) -> None:
+            raise EOFError("Compressed file ended early")
+
+        msg = Message("user", "/testfail")
+        assert execute_cmd(msg, mock_manager, report_errors=True)
+        assert (
+            "/testfail failed: Compressed file ended early" in capsys.readouterr().out
+        )
+
     def test_end_of_input_still_reaches_callers_that_cannot_ask(self, tmp_path):
         """A scripted run exits non-zero, and the TUI says to pass arguments."""
         msg = Message("user", "/rename")

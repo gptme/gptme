@@ -260,11 +260,13 @@ def execute_cmd(
                 raise
             logger.debug("Command failed", exc_info=True)
             name = msg.content.split()[0]
-            if isinstance(e, EOFError):
-                # Ctrl-D at the command's own question, like Ctrl-C there.
+            reason = str(e).strip()
+            if isinstance(e, EOFError) and reason in ("", "EOF when reading a line"):
+                # Ctrl-D at the command's own question, like Ctrl-C there. Another
+                # text is a real error, such as a compressed file cut short.
                 notice = f"\n{name} cancelled."
             else:
-                reason = str(e).strip() or f"({type(e).__name__})"
+                reason = reason or f"({type(e).__name__})"
                 notice = f"❌ {name} failed: {reason}"
             if is_output_json():
                 _emit_json_command_output(notice.strip())
