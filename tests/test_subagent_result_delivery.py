@@ -149,29 +149,21 @@ def test_text_without_an_accepted_stop_is_not_an_answer(tmp_path):
     assert sa._read_log().status == "failure"
 
 
-@pytest.mark.parametrize(
-    ("kwargs", "expected"),
-    [
-        ({}, True),
-        ({"output_schema": "mod:Model"}, False),
-        ({"output_schema_dict": {"n": int}}, False),
-        ({"resume": True, "stop_on_answer": False}, False),
-    ],
-)
-def test_subprocess_child_gets_the_flag(monkeypatch, tmp_path, kwargs, expected):
+@pytest.mark.parametrize("schema", [None, {"n": int}, list])
+def test_subprocess_child_stops_on_an_answer_unless_it_has_a_schema(
+    replies, monkeypatch, schema
+):
+    """``list`` is a schema that has no JSON form to put in the child's prompt."""
     seen: list[list[str]] = []
 
     def popen(cmd, **_):
         seen.append(cmd)
-        return SimpleNamespace(pid=1)
+        raise OSError("not started")
 
     monkeypatch.setattr(execution.subprocess, "Popen", popen)
-    logdir = tmp_path / "subagent-x"
-    logdir.mkdir()
-    execution._run_subagent_subprocess(
-        "task", logdir, None, tmp_path, parent_allow_hosts=None, **kwargs
-    )
-    assert ("--stop-on-answer" in seen[0]) is expected
+    _spawn("calc", use_subprocess=True, output_schema=schema)
+    _join("calc")
+    assert ("--stop-on-answer" in seen[0]) is (schema is None)
 
 
 # -- a result the parent has read is not announced again -------------------

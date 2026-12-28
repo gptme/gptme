@@ -1316,6 +1316,8 @@ def _run_subagent_subprocess(
             or context_cmd output). ``N > 0`` is not supported in subprocess
             mode and is ignored with a warning. ``None`` keeps the CLI default.
         resume: Continue the conversation already stored in ``logdir``.
+        stop_on_answer: End the child at a plain-text answer. Turn it off for a
+            run with an output schema, which needs a ``complete`` call.
         writer_lease: Pre-acquired writer lease (see ``acquire_writer_lease``).
             Ownership transfers here: it is handed to the child and closed in
             this process. When None, the lease is acquired here.
@@ -1432,8 +1434,7 @@ def _run_subagent_subprocess(
 
     if output_schema:
         cmd.extend(["--output-schema", output_schema])
-    # A schema needs the structured ``complete`` block, not a text answer.
-    if stop_on_answer and not output_schema and not output_schema_dict:
+    if stop_on_answer:
         cmd.append("--stop-on-answer")
 
     # The initial run snapshots memory and completion instructions into its log.

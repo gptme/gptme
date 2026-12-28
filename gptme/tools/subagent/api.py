@@ -1361,6 +1361,8 @@ def _spawn_subagent(
                         context_include=context_include,
                         output_schema=output_schema_str,
                         output_schema_dict=output_schema_dict,
+                        # A schema needs a `complete` call, not a text answer.
+                        stop_on_answer=output_schema is None,
                         profile=profile,
                         reasoning_effort=reasoning_effort,
                         context_window=context_window,
