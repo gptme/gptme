@@ -56,7 +56,6 @@ dependencies = [
     "pypdf>=7.2.0",  # read and attach PDF files; pure Python, imported only when a PDF is read
 
     # evals
-    "multiprocessing-logging>=0.3.4,<0.4",
 
     # datascience essentials
     "pillow",  # non-optional, needed for image scaling in vision
