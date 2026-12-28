@@ -85,7 +85,9 @@ and output. A rejected call is marked as failed and does not run.
 
 - **Default** asks the client for permission when a tool needs confirmation.
   You can allow or reject the call once, or remember the decision for that
-  kind of tool call in the current session.
+  kind of tool call in the current session. The question contains what
+  will run or be written, the file's name, and a warning when the call looks risky
+  (see :doc:`security`).
 - **Auto** skips permission prompts. Use it only when you trust the agent
   to run the available tools without asking, including file edits and shell
   commands.
