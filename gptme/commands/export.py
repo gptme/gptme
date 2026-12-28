@@ -136,7 +136,7 @@ def _replay_tool(log, tool_name: str) -> None:
         if msg.role != "assistant":
             continue
         for tooluse in ToolUse.iter_from_content(msg.content):
-            if tooluse.tool != tool_name:
+            if tooluse.tool != tool.name:
                 continue
             # A tool can provide its own way to read the operations of a call
             # (e.g. todo, whose native calls carry a single "command" string).

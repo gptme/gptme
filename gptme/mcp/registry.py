@@ -9,7 +9,7 @@ import json
 import logging
 import re
 import shlex
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 from urllib.parse import SplitResult, urlsplit
 
@@ -247,7 +247,12 @@ def select_package(packages: list[dict[str, Any]]) -> dict[str, Any]:
     The first stdio one of a type gptme can run, so that a container image
     listed before an npm package doesn't hide it; else the first stdio one.
     """
-    stdio = [p for p in packages if p.get("transport", {}).get("type") == "stdio"]
+    stdio = [
+        p
+        for p in packages
+        if isinstance(p.get("transport"), dict)
+        and p["transport"].get("type") == "stdio"
+    ]
     runnable = [p for p in stdio if p.get("registryType") in ("npm", "pypi")]
     return (runnable or stdio or packages)[0]
 
@@ -375,6 +380,8 @@ class MCPServerInfo:
     public_headers: set[str] = field(default_factory=set)
     # The registry's own "server" object, for callers that need input specs.
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
+    # Set when no server had the name asked for and this one only contains it.
+    partial_match: bool = False
 
     def require_pinned_package(self, *, args_overridden: bool = False) -> None:
         """Validate the registry runner and, unless args are replaced, its pin.
@@ -706,12 +713,15 @@ class MCPRegistry:
             name: Server name or ID
 
         Returns:
-            MCPServerInfo object or None if not found
+            MCPServerInfo object or None if not found. Without an exact match
+            it is the first server whose name contains ``name``, with
+            ``partial_match`` set.
         """
         # First try to get by exact name from official registry
         requests = _get_requests()
 
-        results = self.search_official_registry(name, limit=50)
+        # Without `latest` the registry lists every version, the oldest first.
+        results = self.search_official_registry(name, limit=100, latest=True)
 
         # Look for exact name match
         for server in results:
@@ -751,7 +761,7 @@ class MCPRegistry:
 
         # Return first partial match if no exact match found
         if results:
-            return results[0]
+            return replace(results[0], partial_match=True)
 
         return None
 
@@ -800,6 +810,13 @@ def format_server_details(server: MCPServerInfo) -> str:
         f"**Description:** {server.description}",
         "",
     ]
+    if server.partial_match:
+        # The registry matches any part of a name: "nope" finds "actionopen".
+        output[:0] = [
+            "Found no server with exactly that name. This is the first one whose "
+            "name contains it; search for the name to see the others.",
+            "",
+        ]
 
     if server.registry:
         output.append(f"**Registry:** {server.registry}")

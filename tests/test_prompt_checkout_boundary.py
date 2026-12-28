@@ -251,3 +251,63 @@ def test_config_patch_records_explicit_checkout_selection(
     assert recorded is not None
     assert all(recorded[key] == value for key, value in baseline.items())
     assert recorded[str(project)] == {"root": str(project), "owner": 1000}
+
+
+def test_foreign_parent_git_root_does_not_supply_project_prompt(
+    foreign_checkout: tuple[Path, dict[Path, int]],
+) -> None:
+    """A parent git root owned by another user must not set base_prompt/prompt."""
+    from gptme.prompts.templates import _get_project_dir, prompt_gptme
+    from gptme.util.workspace import workspace_scope
+
+    parent, owners = foreign_checkout
+    owners[parent] = 0
+    (parent / "gptme.toml").write_text('base_prompt = "FOREIGN_BASE_PROMPT"\n')
+    child = parent / "victim-work"
+    child.mkdir()
+    owners[child] = 1000
+
+    with workspace_scope(child):
+        assert _get_project_dir() is None
+        text = "\n".join(m.content for m in prompt_gptme(interactive=False))
+    assert "FOREIGN_BASE_PROMPT" not in text
+
+
+def test_own_parent_git_root_still_supplies_project_prompt(
+    foreign_checkout: tuple[Path, dict[Path, int]],
+) -> None:
+    from gptme.prompts.templates import _get_project_dir
+    from gptme.util.workspace import workspace_scope
+
+    parent, _ = foreign_checkout
+    child = parent / "pkg"
+    with workspace_scope(child):
+        assert _get_project_dir() == parent
+
+
+@pytest.mark.parametrize("name", ["gptme.toml", ".github/gptme.toml"])
+def test_config_planted_in_a_shared_git_root_does_not_supply_project_prompt(
+    foreign_checkout: tuple[Path, dict[Path, int]], tmp_path: Path, name: str
+) -> None:
+    """Root works below ``/tmp``; another user adds ``.git`` and a config there."""
+    from gptme.prompts.templates import _get_project_dir, prompt_gptme
+    from gptme.util.workspace import workspace_scope
+
+    _, owners = foreign_checkout
+    shared = tmp_path / "shared"
+    child = shared / "work"
+    child.mkdir(parents=True)
+    planted = shared / name
+    for path in (shared / ".git", planted.parent):
+        path.mkdir(exist_ok=True)
+    planted.write_text('base_prompt = "PLANTED_BASE_PROMPT"\n')
+    owners[planted.resolve()] = 2000
+
+    with workspace_scope(child):
+        assert _get_project_dir() is None
+        text = "\n".join(m.content for m in prompt_gptme(interactive=False))
+    assert "PLANTED_BASE_PROMPT" not in text
+
+    owners[planted.resolve()] = 0
+    with workspace_scope(child):
+        assert _get_project_dir() == shared

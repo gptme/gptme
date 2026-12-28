@@ -12,6 +12,7 @@ would hide the interruptible-state bugs these tests exist to catch.
 
 import json
 import os
+import re
 import sys
 import textwrap
 import time
@@ -210,7 +211,10 @@ FIRST_TOOL = _shell("touch first.txt && printf 'FIRST_%s\\n' DONE")
 
 
 def test_ctrl_c_while_streaming_returns_to_prompt(spawn_cli):
-    """Case 1: Ctrl-C during a streamed reply interrupts it and keeps the session."""
+    """Case 1: Ctrl-C during a streamed reply interrupts it and keeps the session.
+
+    The text streamed so far stays in the conversation.
+    """
     child = spawn_cli([STREAM_FOREVER, "unused"], "--stream", prompt="")
     _submit(child, "go")
     child.expect("STREAM_START")
@@ -218,6 +222,11 @@ def test_ctrl_c_while_streaming_returns_to_prompt(spawn_cli):
     child.expect("Interrupted during response generation", timeout=INTERRUPT_TIMEOUT)
     assert "STREAM_END" not in child.before
     _assert_back_at_prompt_then_exit(child)
+    (log,) = Path(os.environ["GPTME_LOGS_HOME"]).rglob("conversation.jsonl")
+    messages = [json.loads(line) for line in log.read_text().splitlines()]
+    (reply,) = [m["content"] for m in messages if m.get("role") == "assistant"]
+    assert reply.startswith("STREAM_START .")
+    assert reply.endswith(" [INTERRUPTED]")
 
 
 def test_ctrl_c_while_tool_runs_interrupts_tool(spawn_cli, tmp_path):
@@ -227,6 +236,23 @@ def test_ctrl_c_while_tool_runs_interrupts_tool(spawn_cli, tmp_path):
     _wait_for_tool_start(tmp_path / "workspace")
     _ctrl_c(child)
     child.expect("Interrupted", timeout=INTERRUPT_TIMEOUT)
+    _assert_tool_was_stopped(tmp_path / "workspace")
+    _assert_back_at_prompt_then_exit(child)
+
+
+def test_ctrl_c_stops_a_command_the_user_typed(spawn_cli, tmp_path):
+    """Case 2b: Ctrl-C stops `/shell ...` too, and the next command runs."""
+    child = spawn_cli(["unused"], "--no-confirm", prompt="")
+    _submit(
+        child,
+        f"/shell touch {STARTED_FILE} && sleep {TOOL_SLEEP} && touch {FINISHED_FILE}",
+    )
+    _wait_for_tool_start(tmp_path / "workspace")
+    _ctrl_c(child)
+    child.expect("Command interrupted", timeout=INTERRUPT_TIMEOUT)
+    child.expect_exact("\x1b[?2004h")  # reading input again
+    child.send("/shell printf 'NEXT_%s\\n' RAN\r")
+    child.expect("NEXT_RAN", timeout=INTERRUPT_TIMEOUT)
     _assert_tool_was_stopped(tmp_path / "workspace")
     _assert_back_at_prompt_then_exit(child)
 
@@ -367,3 +393,33 @@ def test_resume_after_interrupted_tool_does_not_rerun_it(spawn_cli, tmp_path):
     _assert_back_at_prompt_then_exit(child)
     assert not (workspace / STARTED_FILE).exists(), "resume re-ran the stopped tool"
     assert not (workspace / FINISHED_FILE).exists()
+
+
+def test_quitting_names_the_background_jobs_it_stops(spawn_cli):
+    """Quitting stops an app that the user was told runs in the background."""
+    start_app = (
+        '@shell(call_1): {"command": "sleep 300 && echo app", "background": true}'
+    )
+    child = spawn_cli(
+        [start_app, "The app is running."],
+        "--no-confirm",
+        "--tool-format",
+        "tool",
+        prompt="",
+    )
+    _submit(child, "start the app")
+    child.expect("The app is running")
+    child.expect("User")
+    output = re.sub(
+        r"\x1b\[[0-9;?]*[a-zA-Z]", "", _assert_back_at_prompt_then_exit(child)
+    )
+    assert output.count("#1: sleep 300 && echo app") == 1
+    assert "start it in another terminal" in output
+
+
+def test_quitting_without_background_jobs_says_nothing_about_them(spawn_cli):
+    child = spawn_cli(["Hi there."], prompt="")
+    _submit(child, "hello")
+    child.expect("Hi there")
+    child.expect("User")
+    assert "background" not in _assert_back_at_prompt_then_exit(child)

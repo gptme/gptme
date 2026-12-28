@@ -92,10 +92,12 @@ jobs:
       working-directory: webui/extension
       run: npm run build
 
-    - uses: astral-sh/setup-uv@v7
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
       with:
         python-version: '3.12'
+        version: latest-known
+        prune-cache: true
 
     - name: Verify release package includes the built webui
       if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
@@ -164,9 +166,11 @@ jobs:
         cache: 'npm'
         cache-dependency-path: webui/package-lock.json
 
-    - uses: astral-sh/setup-uv@v7
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         python-version: '3.11'
+        version: latest-known
+        prune-cache: true
 
     - name: Install frontend dependencies
       run: npm ci

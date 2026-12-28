@@ -15,7 +15,7 @@ from ..memory.policy import POLICY_FILENAME
 from ..message import CheckoutTrustMetadata, Message
 from ..util.context import md_codeblock
 from ..util.context_dedup import _content_hash
-from ..util.git_cmd import git_inspect_cmd
+from ..util.git_cmd import git_inspect_cmd, git_inspect_env
 from ..util.tree import get_tree_output
 from . import AGENT_FILES, DEFAULT_CONTEXT_FILES, _loaded_agent_files_var
 from .context_cmd import get_project_context_cmd_output
@@ -132,6 +132,7 @@ def _get_git_status(workspace: Path) -> str | None:
             capture_output=True,
             text=True,
             timeout=2,
+            env=git_inspect_env(),
         )
         if result.returncode != 0:
             return None
@@ -144,6 +145,7 @@ def _get_git_status(workspace: Path) -> str | None:
             capture_output=True,
             text=True,
             timeout=2,
+            env=git_inspect_env(),
         )
         branch = (
             branch_result.stdout.strip() if branch_result.returncode == 0 else "unknown"
@@ -151,16 +153,22 @@ def _get_git_status(workspace: Path) -> str | None:
 
         # Get short status (modified/untracked files)
         status_result = subprocess.run(
-            [*git_inspect_cmd(), "status", "--short"],
+            [
+                *git_inspect_cmd(workspace),
+                "status",
+                "--short",
+                "--ignore-submodules=dirty",
+            ],
             check=False,
             cwd=workspace,
             capture_output=True,
             text=True,
             timeout=5,
+            env=git_inspect_env(),
         )
-        status_lines = (
-            status_result.stdout.strip() if status_result.returncode == 0 else ""
-        )
+        if status_result.returncode != 0:
+            return f"**Branch:** `{branch}`"  # unknown is not "clean"
+        status_lines = status_result.stdout.strip()
 
         if status_lines:
             # Truncate if too many changes (keep it concise)
@@ -631,6 +639,26 @@ def _trusted_checkout(workspace: Path) -> CheckoutTrust | None:
         if dir_path == home_dir:
             break
     return root, owner
+
+
+def _has_foreign_config(root: Path, owner: int) -> bool:
+    """Whether another user wrote a project config file in this checkout.
+
+    The owner of the directory does not vouch for it in a shared one: in ``/tmp``
+    any local user can plant a ``.git`` and a ``gptme.toml``, and for a session
+    run by root both ``/tmp`` and the workspace below it belong to root.
+    """
+    getuid = getattr(os, "getuid", None)
+    if getuid is None:
+        return False
+    trusted = {getuid(), 0, owner}
+    return any(
+        # The link and its target separately, as for agent files.
+        _file_owner_uid(folder / name, follow_symlinks=follow) not in {None, *trusted}
+        for folder in (root, root / ".github")
+        for name in ("gptme.toml", "gptme.local.toml")
+        for follow in (False, True)
+    )
 
 
 def _capture_checkout_trust(

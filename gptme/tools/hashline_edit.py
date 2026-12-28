@@ -53,7 +53,7 @@ from ..message import Message
 from ..util.context import md_codeblock
 from ..util.file_write import write_text_preserving_original
 from ..util.git_cmd import GIT_CMD
-from ..util.workspace import resolve_in_workspace
+from ..util.workspace import check_not_conversation_config, resolve_in_workspace
 from ._hashline_snapshot import lookup_snapshot, store_snapshot
 from .base import (
     Parameter,
@@ -543,6 +543,22 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
             i += 1
         elif line.lstrip().startswith("#"):
             i += 1  # comments may separate continuation clauses
+        elif (
+            header_opens_brace
+            and not scan_closed_header
+            and not code[i - start + 1].strip()
+            and not any(
+                c.startswith(header[:header_indent] + "}")
+                for c in code[1 : i - start + 1]
+            )
+        ):
+            # A line of a multi-line `/* ... */` comment before any `}` at the
+            # header's indent: code commented out there does not end the block.
+            # After such a `}` it does, or the indented lines of the next
+            # function's doc comment would join this block. Braces are not counted
+            # here: one inside a quoted string can keep the count open. Not once the
+            # bracket scan closed the header on a body line (`work(); }`).
+            i += 1
         elif (
             python_compound
             and indent == header_indent
@@ -1145,6 +1161,11 @@ def execute_hashline_edit(
 
     # Resolve and read the actual file
     resolved = resolve_in_workspace(path)
+    try:
+        check_not_conversation_config(resolved)
+    except ValueError as e:
+        yield Message("system", f"hashline_edit: {e}")
+        return
     if not resolved.exists():
         yield Message("system", f"hashline_edit: file not found: {resolved}")
         return

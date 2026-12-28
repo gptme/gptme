@@ -111,6 +111,14 @@ def test_helper_behind_a_helper_of_conftest_runs_all(repo: Path) -> None:
     assert "tests/conftest.py" in reasons[0]
 
 
+def test_package_of_a_module_conftest_loads_runs_all(repo: Path) -> None:
+    # `from gptme.pkg.a import X` runs gptme/pkg/__init__.py too (gptme/gptme#7086).
+    _write(repo, "tests/conftest.py", "from gptme.pkg.a import X\n")
+    selected, reasons = cat.select(["gptme/pkg/__init__.py"], repo)
+    assert selected is None
+    assert reasons == ["gptme.pkg: loaded by tests/conftest.py, running all"]
+
+
 def test_module_at_the_top_of_conftest_runs_all_one_in_a_fixture_does_not(
     repo: Path,
 ) -> None:
@@ -145,6 +153,43 @@ def test_tests_that_join_the_folder_onto_the_root_are_selected(
     assert cat.select([changed], repo)[0] == ["tests/test_joins.py"]
     (repo / "tests/test_joins.py").unlink()
     assert cat.select([changed], repo)[0] is None
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'subprocess.run([sys.executable, "-m",\n    "gptme", "hi"])\n',
+        'subprocess.run([sys.executable, "-m" , "gptme", "hi"])\n',
+        'cmd = f"env {env} {sys.executable} -m gptme.tui.main -m mock/echo"\n',
+        'await spawn(sys.executable, "-m", "gptme.acp", cwd=ws)\n',
+    ],
+    ids=["argv", "argv-space-before-comma", "command-line", "positional-args"],
+)
+def test_tests_that_start_gptme_are_selected_for_any_module(
+    repo: Path, source: str
+) -> None:
+    # No import leads from such a test to what it runs (gptme/gptme#7086).
+    _write(repo, "tests/test_cli.py", source)
+    selected, reasons = cat.select(["gptme/other.py"], repo)
+    assert selected == ["tests/test_cli.py", "tests/test_other.py"]
+    assert "tests/test_cli.py: starts gptme in a subprocess" in reasons
+    # A changed test runs nothing but itself, and a module that no other test
+    # reaches still runs all of them.
+    assert cat.select(["tests/test_a.py"], repo)[0] == ["tests/test_a.py"]
+    _write(repo, "gptme/alone.py")
+    assert cat.select(["gptme/alone.py"], repo)[0] is None
+
+
+def test_a_test_that_only_quotes_a_gptme_command_is_not_selected(repo: Path) -> None:
+    # Fixture text is a string constant, not a command the test runs.
+    _write(
+        repo,
+        "tests/test_quotes.py",
+        'FIXTURE = \'subprocess.run([sys.executable, "-m", "gptme"])\'\n'
+        'LINE = "{sys.executable} -m gptme.tui.main"\n',
+    )
+    selected, _ = cat.select(["gptme/other.py"], repo)
+    assert selected == ["tests/test_other.py"]
 
 
 def test_deleted_test_file_selects_nothing(repo: Path) -> None:

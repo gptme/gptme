@@ -7,6 +7,7 @@ short to outlast a brief upstream rate-limit.
 """
 
 from email.utils import format_datetime
+from types import SimpleNamespace
 
 import httpx
 import httpx2
@@ -18,6 +19,7 @@ from gptme.llm.retry_policy import (
     MAX_RETRY_DELAY,
     SDK_MAX_RETRIES,
     get_max_retries,
+    outlasts_retries,
     retry_delay,
     retry_delay_for_error,
 )
@@ -483,3 +485,18 @@ def test_is_quota_exhausted_tolerates_unread_httpx_stream():
     from gptme.llm.retry_policy import is_quota_exhausted
 
     assert not is_quota_exhausted(error)
+
+
+@pytest.mark.parametrize(
+    ("headers", "retries_left", "outlasts"),
+    [
+        ({}, 10, False),
+        ({"Retry-After": "30"}, 10, False),
+        ({"Retry-After": "600"}, 10, False),
+        ({"Retry-After": "28800"}, 10, True),  # a daily limit, hours from reset
+        ({"Retry-After": "90"}, 1, True),
+    ],
+)
+def test_outlasts_retries(headers, retries_left, outlasts):
+    error = SimpleNamespace(response=SimpleNamespace(headers=headers))
+    assert outlasts_retries(error, retries_left) is outlasts

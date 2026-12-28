@@ -504,7 +504,9 @@ def test_incomplete_tool_stream_still_retries(monkeypatch, missing_terminal):
     monkeypatch.setattr(llm_anthropic, "get_max_retries", lambda: 3)
     monkeypatch.delenv("GPTME_TEST_MAX_RETRIES", raising=False)
     monkeypatch.setattr(
-        llm_anthropic, "backoff_wait", lambda *args: backoffs.append(args)
+        llm_anthropic,
+        "backoff_wait",
+        lambda *args, **kwargs: backoffs.append(args),
     )
     text = "".join(
         llm_anthropic.stream(

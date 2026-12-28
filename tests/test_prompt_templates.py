@@ -884,6 +884,10 @@ class TestPromptProject:
                 return_value=project_dir,
             ),
             patch(
+                "gptme.prompts.workspace._trusted_checkout",
+                return_value=(project_dir, 0),
+            ),
+            patch(
                 "gptme.prompts.templates.get_project_config",
                 return_value=mock_config,
             ),
@@ -909,6 +913,10 @@ class TestPromptProject:
             patch(
                 "gptme.prompts.templates.get_project_git_dir",
                 return_value=project_dir,
+            ),
+            patch(
+                "gptme.prompts.workspace._trusted_checkout",
+                return_value=(project_dir, 0),
             ),
             patch(
                 "gptme.prompts.templates.get_project_config",
@@ -1282,8 +1290,8 @@ class TestPromptGptmeEditingGuidance:
                 [
                     "patch tool",
                     "save tool",
-                    "two edit tools",
-                    "DO NOT try to edit cells with patch",
+                    "Code Editing Strategy",
+                    "do not use patch on CSV/Excel/JSON cells",
                 ],
                 ["show the changes clearly"],
             ),
@@ -1292,19 +1300,19 @@ class TestPromptGptmeEditingGuidance:
                 ["patch"],
                 [
                     "patch tool",
-                    "one file-editing tool",
-                    "DO NOT try to edit cells with patch",
+                    "Code Editing Strategy",
+                    "do not use patch on CSV/Excel/JSON cells",
                 ],
                 ["save tool", "show the changes clearly"],
             ),
             # Save only
             (
                 ["save"],
-                ["save tool", "one file-editing tool"],
+                ["save tool", "Code Editing Strategy"],
                 [
                     "patch tool",
                     "show the changes clearly",
-                    "DO NOT try to edit cells with patch",
+                    "do not use patch on CSV/Excel/JSON cells",
                 ],
             ),
             # No editing tools
@@ -1350,12 +1358,15 @@ class TestPromptGptmeEditingGuidance:
         assert "Spreadsheet and Data Editing" not in content
         assert "Editing Multiple Files" not in content
 
-    def test_data_and_multifile_sections_present_with_editing_tools(self):
-        """'Spreadsheet and Data Editing' and 'Editing Multiple Files' appear when editing tools are loaded."""
+    def test_editing_strategy_omits_verbose_step_triggers(self):
+        """Verbose multi-file/spreadsheet sections and mandatory post-edit/pwd triggers are omitted."""
         tools = [self._make_tool("patch"), self._make_tool("save")]
         content = self._prompt_content(tools)
-        assert "Spreadsheet and Data Editing" in content
-        assert "Editing Multiple Files" in content
+        assert "Spreadsheet and Data Editing" not in content
+        assert "Editing Multiple Files" not in content
+        assert "After each edit" not in content
+        assert "exploring the current working directory" not in content
+        assert "You can use `pwd`" not in content
 
     def test_preserve_comments_in_all_branches(self):
         """'Preserve comments' instruction must appear for every tool combination."""

@@ -1,6 +1,6 @@
 """API-key detection and validation in the CLI setup prompt."""
 
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import pytest
 
@@ -16,6 +16,7 @@ from gptme.llm import get_model_from_api_key
         ("sk-ant-test", "anthropic", "ANTHROPIC_API_KEY"),
         ("sk-or-test", "openrouter", "OPENROUTER_API_KEY"),
         ("sk-test", "openai", "OPENAI_API_KEY"),
+        ("gsk_test", "groq", "GROQ_API_KEY"),
     ],
 )
 def test_detect_api_key_provider(api_key: str, provider: str, env_var: str) -> None:
@@ -92,3 +93,30 @@ def test_prompt_unknown_key_shows_both_gemini_formats(capsys) -> None:
     assert "Invalid API key format" in output
     assert "AIza" in output
     assert "AQ." in output
+
+
+def test_setup_retries_rejected_groq_key_and_saves_the_accepted_one(capsys) -> None:
+    rejected = "gsk_rejected"
+    accepted = "gsk_accepted"
+    with (
+        patch("gptme.cli.setup._choose_first_run_auth", return_value="5"),
+        patch("gptme.cli.setup.Prompt.ask", side_effect=[rejected, accepted]),
+        patch(
+            "gptme.llm.validate.requests.get",
+            side_effect=[Mock(status_code=401), Mock(status_code=200)],
+        ) as request,
+        patch("gptme.cli.setup.set_config_value") as save,
+    ):
+        assert ask_for_api_key() == ("groq", accepted)
+
+    assert request.call_args_list == [
+        call(
+            "https://api.groq.com/openai/v1/models",
+            headers={"Authorization": f"Bearer {key}"},
+            timeout=10,
+        )
+        for key in (rejected, accepted)
+    ]
+    save.assert_called_once_with("env.GROQ_API_KEY", accepted, local=True)
+    # A default start nearly fills the free plan's minute, so setup names a smaller one.
+    assert "gptme -m groq --system short -t shell,patch,save" in capsys.readouterr().out

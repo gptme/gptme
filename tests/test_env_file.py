@@ -120,3 +120,16 @@ def test_later_dotenv_fills_keys_the_first_file_left_unset(tmp_path, monkeypatch
     assert os.environ[MARKER] == "repo"
     assert os.environ["OTHER"] == "home"
     assert os.environ["THIRD"] == "config"
+
+
+def test_unreadable_file_is_skipped_with_its_name(tmp_path, monkeypatch, caplog):
+    bad, good = tmp_path / "bad.env", tmp_path / "good.env"
+    bad.write_bytes(b"# cl\xe9 perso\nFOO_BAD=1\n")  # Latin-1 comment
+    good.write_text("FOO_GOOD=1\n", encoding="utf-8")
+    monkeypatch.setattr(env_file, "_candidates", lambda: [bad, good])
+    monkeypatch.delenv("FOO_GOOD", raising=False)
+
+    env_file.load_user_dotenv()
+
+    assert os.environ.pop("FOO_GOOD") == "1"
+    assert str(bad) in caplog.text

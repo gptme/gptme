@@ -14,6 +14,8 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .file_history import HISTORY_DIR
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
@@ -140,3 +142,62 @@ def resolve_in_workspace(path: Path) -> Path:
     if not path.is_absolute():
         path = current_workspace() / path
     return path.resolve()
+
+
+# Files directly in a conversation directory that act for the user: the settings,
+# tool allowlist included, and prompts that run as the user's own, so that a
+# queued ``/tools load shell`` loads the tool.
+_USER_OWNED_FILES = frozenset({"config.toml", "prompt-queue.jsonl"})
+# A folder there that does the same: ``/undo`` and "Take back" write the files
+# that its records name (see :mod:`gptme.util.file_history`).
+_USER_OWNED_DIRS = frozenset({HISTORY_DIR})
+
+
+def _plain_name(path: Path) -> str:
+    # CONFIG.TOML is the same file on case-insensitive filesystems. Windows also
+    # drops dots and spaces at the end, and reads ``x::$DATA`` as ``x``.
+    return path.name.partition(":")[0].rstrip(" .").casefold()
+
+
+def check_not_conversation_config(path: Path, logdir: Path | None = None) -> None:
+    """Raise ValueError if ``path`` is a conversation's own config or prompt queue,
+    or belongs to its record of earlier file versions.
+
+    They decide what the session may do, so the user owns them: file tools must
+    not write them. Only what is directly in a conversation directory counts, so
+    a project's ``config.toml`` under ``<logdir>/workspace/`` stays writable.
+
+    ``path`` must already be resolved (see :func:`resolve_in_workspace`).
+    ``logdir`` is a conversation directory to protect besides the current one and
+    those in the logs directory.
+    """
+    owned = [p for p in (path, *path.parents) if _plain_name(p) in _USER_OWNED_DIRS]
+    if _plain_name(path) in _USER_OWNED_FILES:
+        owned.append(path)
+    if not owned:
+        return
+
+    from ..dirs import get_logs_dir
+    from ..logmanager import LogManager
+
+    log = LogManager.get_current_log()
+    logs_dir = get_logs_dir(create=False)
+    logdirs = [logdir] if logdir is not None else []
+    if log is not None:
+        logdirs.append(log.logdir)
+    if any(
+        _same_path(p.parent.parent, logs_dir)
+        or any(_same_path(p.parent, d) for d in logdirs)
+        for p in owned
+    ):
+        raise ValueError(
+            f"Refusing to modify conversation config {path}: "
+            "its settings can only be changed by the user"
+        )
+
+
+def _same_path(a: Path, b: Path) -> bool:
+    try:
+        return a.samefile(b)
+    except OSError:
+        return a.resolve() == b.resolve()

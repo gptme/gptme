@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ServerApiKeySettings } from '../ServerApiKeySettings';
+import { setupWizard$ } from '@/stores/setupWizard';
 
 const mockSuccess = jest.fn();
 const mockError = jest.fn();
@@ -11,6 +12,7 @@ let mockLlmProxyConfigured = false;
 let mockSettingsLoading = false;
 let mockSettingsError: string | null = null;
 let mockSettingsUnavailable = false;
+let mockDefaultModel: string | null = null;
 
 jest.mock('@/contexts/ApiContext', () => ({
   useApi: () => ({
@@ -54,7 +56,7 @@ jest.mock('@/hooks/useUserSettings', () => ({
             },
           },
           llm_proxy_configured: mockLlmProxyConfigured,
-          default_model: 'anthropic/claude-sonnet-4-7',
+          default_model: mockDefaultModel,
           default_model_source: 'config.toml',
           config_files: {
             config_path: '~/.config/gptme/config.toml',
@@ -107,6 +109,7 @@ describe('ServerApiKeySettings', () => {
     mockSettingsLoading = false;
     mockSettingsError = null;
     mockSettingsUnavailable = false;
+    mockDefaultModel = null;
     Object.defineProperty(window, 'fetch', {
       writable: true,
       value: mockFetch,
@@ -124,6 +127,7 @@ describe('ServerApiKeySettings', () => {
       }),
     });
 
+    const statusVersion = setupWizard$.providerStatusVersion.get();
     render(<ServerApiKeySettings />);
 
     fireEvent.change(screen.getByLabelText(/api key/i), {
@@ -148,6 +152,48 @@ describe('ServerApiKeySettings', () => {
 
     expect(mockSuccess).toHaveBeenCalledWith('API key saved. Restart the server to apply it.');
     expect(mockRefetch).toHaveBeenCalled();
+    // Lets the start page drop "Provider setup required".
+    expect(setupWizard$.providerStatusVersion.get()).toBe(statusVersion + 1);
+  });
+
+  it('keeps the current default model unless the user picks another', async () => {
+    mockDefaultModel = 'openai/gpt-4.1';
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({ restart_required: false }) });
+    render(<ServerApiKeySettings />);
+    const save = async (key: string) => {
+      fireEvent.change(screen.getByLabelText(/api key/i), { target: { value: key } });
+      fireEvent.click(screen.getByRole('button', { name: /save api key/i }));
+      await waitFor(() => expect(screen.getByLabelText(/api key/i)).toHaveValue(''));
+      return JSON.parse(mockFetch.mock.calls.at(-1)[1].body);
+    };
+
+    expect(screen.getByLabelText(/default model/i)).toHaveDisplayValue('Keep openai/gpt-4.1');
+    expect(await save('sk-ant-1')).toEqual({ provider: 'anthropic', api_key: 'sk-ant-1' });
+
+    fireEvent.change(screen.getByLabelText(/default model/i), {
+      target: { value: 'anthropic/claude-sonnet-4-7' },
+    });
+    expect(await save('sk-ant-2')).toMatchObject({ model: 'anthropic/claude-sonnet-4-7' });
+  });
+
+  it('keeps the current default model when the settings arrive after the models', async () => {
+    mockSettingsUnavailable = true;
+    mockSettingsLoading = true;
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({ restart_required: false }) });
+    const { rerender } = render(<ServerApiKeySettings />);
+
+    mockSettingsUnavailable = false;
+    mockSettingsLoading = false;
+    mockDefaultModel = 'openai/gpt-4.1';
+    rerender(<ServerApiKeySettings />);
+    fireEvent.change(screen.getByLabelText(/api key/i), { target: { value: 'sk-ant-1' } });
+    fireEvent.click(screen.getByRole('button', { name: /save api key/i }));
+
+    await waitFor(() => expect(mockFetch).toHaveBeenCalled());
+    expect(JSON.parse(mockFetch.mock.calls[0][1].body)).toEqual({
+      provider: 'anthropic',
+      api_key: 'sk-ant-1',
+    });
   });
 
   it('shows configured provider source details', () => {

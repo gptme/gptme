@@ -22,6 +22,7 @@ from .core import (
     get_config,
     reload_config,
     resolve_model_source,
+    save_default_model,
     set_config,
     set_config_from_workspace,
 )
@@ -128,6 +129,7 @@ __all__ = [
     "get_project_config",
     "setup_config_from_cli",
     "set_config_value",
+    "save_default_model",
     "save_provider_config",
     # Trust / security
     "check_project_shell_trust",

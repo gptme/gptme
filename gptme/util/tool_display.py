@@ -24,6 +24,7 @@ from rich.text import Text
 
 from ..codeblock import Codeblock
 from ..tools.base import ToolUse, find_json_end, toolcall_re
+from .terminal import strip_escape_sequences, strip_terminal_controls
 
 _BODY_KEYS = ("code", "command", "content", "script", "patch", "edit")
 _HIGHLIGHT_LANG = {
@@ -229,6 +230,16 @@ def _highlight_lang(tool_name: str, arguments: dict[str, Any]) -> str:
     return lang
 
 
+def dump_arguments(arguments: dict[str, Any], *, indent: int | None = None) -> str:
+    """Serialize tool arguments for the terminal.
+
+    JSON escapes C0 controls but not DEL and C1, so those are escaped here.
+    Removing them could make two argument names look the same.
+    """
+    dumped = json.dumps(arguments, indent=indent, ensure_ascii=False)
+    return re.sub(r"[\x7f-\x9f]", lambda m: f"\\u{ord(m[0]):04x}", dumped)
+
+
 def _display_from_tooluse(tool_use: ToolUse) -> ToolCodeDisplay:
     params = dict(tool_use._to_params())
     body: str | None = None
@@ -241,7 +252,7 @@ def _display_from_tooluse(tool_use: ToolUse) -> ToolCodeDisplay:
                 body = params.pop(key)
                 break
     lang = _highlight_lang(tool_use.tool, params)
-    block = Codeblock(lang=lang, content=body or "")
+    block = Codeblock(lang=lang, content=strip_terminal_controls(body or ""))
     call_id = tool_use.call_id
     header = f"@{tool_use.tool}({call_id}):" if call_id else f"@{tool_use.tool}:"
     if body is None:
@@ -271,7 +282,7 @@ class ToolCodeDisplay:
     def render(self, highlight: bool = True) -> Group:
         parts: list[Text | Syntax] = [Text(self.header)]
         if self.fallback is not None:
-            dumped = json.dumps(self.fallback, indent=2, ensure_ascii=False)
+            dumped = dump_arguments(self.fallback, indent=2)
             parts.append(
                 Syntax(dumped, "json", background_color="default", word_wrap=True)
                 if highlight
@@ -279,9 +290,7 @@ class ToolCodeDisplay:
             )
             return Group(*parts)
         if self.arguments:
-            parts.append(
-                Text("arguments: " + json.dumps(self.arguments, ensure_ascii=False))
-            )
+            parts.append(Text("arguments: " + dump_arguments(self.arguments)))
         if self.code:
             parts.append(
                 Syntax(self.code, self.lang, background_color="default", word_wrap=True)
@@ -297,7 +306,8 @@ class ToolCallDisplay:
 
     Complete ``@tool(call-id)`` JSON objects are projected. Other text keeps
     streaming, and fenced examples are left alone. ``finish`` returns any
-    incomplete call verbatim, including when generation was interrupted.
+    incomplete call as it is, including when generation was interrupted. No piece
+    contains a terminal control sequence.
     """
 
     _buf: str = field(default="", init=False, repr=False)
@@ -308,7 +318,15 @@ class ToolCallDisplay:
 
     def feed(self, text: str) -> Iterator[str | Text | ToolCodeDisplay]:
         self._buf += text
-        yield from self._drain()
+        # Clean the pieces: cleaning the text before it is parsed could change
+        # argument names. ``ToolCodeDisplay`` cleans its own fields.
+        for part in self._drain():
+            if isinstance(part, str):
+                yield strip_escape_sequences(part)
+            elif isinstance(part, Text):
+                yield Text(strip_escape_sequences(part.plain))
+            else:
+                yield part
         self._compact()
 
     def finish(self) -> str:
@@ -316,7 +334,7 @@ class ToolCallDisplay:
         self._buf = ""
         self._emitted = 0
         self._scan = _FenceScan()
-        return leftover
+        return strip_escape_sequences(leftover)
 
     def _compact(self) -> None:
         """Drop emitted prefix; keep a partial native call or unclosed fence."""

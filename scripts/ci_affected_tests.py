@@ -7,8 +7,10 @@ test, so nothing reaches master without the whole suite (gptme/gptme#7033).
 A test file is selected when it is changed itself, imports a changed (or
 deleted) module, imports a module that imports one (two import hops), or names a
 changed module or file in its source (tests that load scripts, docs or workflows
-by path). A changed data file inside ``gptme/`` or ``tests/`` counts as a change of
-the modules and test helpers that name it.
+by path). A change in ``gptme/`` also selects the tests that start gptme in a
+subprocess, since they have no import to follow. A changed data file inside
+``gptme/`` or ``tests/`` counts as a change of the modules and test helpers that
+name it.
 
 It prints ``ALL`` instead of a list for changes that reach every test
 (``conftest.py`` and what it loads, dependencies, the workflow), for a change in
@@ -24,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -123,22 +126,30 @@ def loaded_for_every_test(
 
     Of ``gptme`` only imports at the top of these files count. With the ones inside
     fixtures too, 26 instead of 8 of 100 master commits would run everything.
+    Each module brings its parent packages: Python runs their ``__init__.py`` first.
     """
     helper_files = {m: f for f in files if (m := module_name(f)) in helpers.values()}
     loaded: dict[str, str] = {}
+
+    def load(mod: str, conftest: str) -> None:
+        loaded.setdefault(mod, conftest)
+        while mod := mod.rpartition(".")[0]:
+            if mod in known:
+                loaded.setdefault(mod, conftest)
+
     for conftest in files:
         if conftest.rsplit("/", 1)[-1] not in FULL_RUN_BASENAMES:
             continue
-        loaded[module_name(conftest) or ""] = conftest
-        queue = [conftest]
+        load(module_name(conftest) or "", conftest)
+        queue, queued = [conftest], set()
         while queue:
             f = queue.pop()
             at_top = imported_modules(f, sources[f], known, helpers, at_top=True)
             for mod in at_top | (imports[f] & set(helpers.values())):
-                if mod not in loaded:
-                    loaded[mod] = conftest
-                    if mod in helper_files:
-                        queue.append(helper_files[mod])
+                load(mod, conftest)
+                if mod in helper_files and mod not in queued:
+                    queued.add(mod)
+                    queue.append(helper_files[mod])
     return loaded
 
 
@@ -213,6 +224,51 @@ def names_for(rel_path: str) -> set[str]:
     return names
 
 
+def _is_gptme_module(node: ast.expr) -> bool:
+    return (
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and re.fullmatch(r"gptme(\.\w+)*", node.value) is not None
+    )
+
+
+def starts_gptme(source: str) -> bool:
+    """Whether the code builds an ``-m gptme`` command: the test runs all of gptme and
+    imports none of it.
+
+    Reads the syntax tree, not the text: a fixture that quotes such a command in a
+    string (this module's own tests) does not start anything.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return False
+    for node in ast.walk(tree):
+        # ["-m", "gptme"] in an argv list or tuple, or f(..., "-m", "gptme", ...).
+        if isinstance(node, (ast.List, ast.Tuple, ast.Call)):
+            elts = node.args if isinstance(node, ast.Call) else node.elts
+            for flag, module in zip(elts, elts[1:]):
+                if (
+                    isinstance(flag, ast.Constant)
+                    and flag.value == "-m"
+                    and _is_gptme_module(module)
+                ):
+                    return True
+        # f"{sys.executable} -m gptme" in a command line.
+        elif isinstance(node, ast.JoinedStr):
+            values = node.values
+            for head, tail in zip(values, values[1:]):
+                if (
+                    isinstance(head, ast.FormattedValue)
+                    and ast.unparse(head.value) == "sys.executable"
+                    and isinstance(tail, ast.Constant)
+                    and isinstance(tail.value, str)
+                    and re.match(r" -m gptme\b", tail.value)
+                ):
+                    return True
+    return False
+
+
 def select(
     changed: Sequence[str], base: Path, roots: Sequence[str] = DEFAULT_ROOTS
 ) -> tuple[list[str] | None, list[str]]:
@@ -227,7 +283,9 @@ def select(
     known = {m for f in [*files, *changed] if (m := module_name(f))}
     helpers = helper_modules([*files, *changed])
     tests = set(discover_test_files(roots))
-    sources = {f: (base / f).read_text(errors="replace") for f in files}
+    sources = {
+        f: (base / f).read_text(encoding="utf-8", errors="replace") for f in files
+    }
     imports = {f: imported_modules(f, sources[f], known, helpers) for f in files}
     importers: dict[str, set[str]] = defaultdict(set)
     for f, mods in imports.items():
@@ -242,6 +300,7 @@ def select(
             below = [m for m in importers if m.startswith(f"{pkg}.")]
             importers[pkg].update(*(importers[m] for m in below))
 
+    starts_gptme_tests = {t for t in tests if starts_gptme(sources.get(t) or "")}
     every = loaded_for_every_test(files, sources, imports, known, helpers)
     why = {path: "changed" for path in changed if path in tests}
     for path in changed:
@@ -280,6 +339,10 @@ def select(
             and not _is_test_filename(path.rsplit("/", 1)[-1])
         ):
             return None, [f"{path}: no test found for it, running all"]
+        # After the check above: these few tests alone are no reason to skip the rest.
+        if path.startswith("gptme/") and path not in tests:
+            for test in starts_gptme_tests:
+                found.setdefault(test, "starts gptme in a subprocess")
         for test, reason in found.items():
             why.setdefault(test, reason)
 

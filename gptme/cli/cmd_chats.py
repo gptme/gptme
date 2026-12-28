@@ -91,6 +91,16 @@ def _format_size(size_bytes: int) -> str:
     return f"{size_bytes / (1024 * 1024 * 1024):.1f} GB"
 
 
+def _init_summary_model() -> None:
+    """Set up the provider in use, whose summary model writes the summaries."""
+    from ..init import NoProviderError, init  # fmt: skip
+
+    try:
+        init(None, interactive=False, tool_allowlist=[], tool_format="markdown")
+    except (NoProviderError, KeyError) as e:  # KeyError: the model's key is missing
+        raise click.ClickException(str(e.args[0] if e.args else e)) from e
+
+
 @click.group()
 def chats():
     """Commands for managing chat logs and queued follow-ups."""
@@ -123,15 +133,7 @@ def chats_list(limit: int, summarize: bool, output_json: bool, metadata: bool):
         return
 
     if summarize:
-        from gptme.init import init  # fmt: skip
-
-        # This isn't the best way to initialize the model for summarization, but it works for now
-        init(
-            "openai/gpt-4o",
-            interactive=False,
-            tool_allowlist=[],
-            tool_format="markdown",
-        )
+        _init_summary_model()
     from ..tools.chats import list_chats
 
     list_chats(max_results=limit, metadata=metadata, include_summary=summarize)
@@ -286,15 +288,7 @@ def chats_search(
         return
 
     if summarize:
-        from gptme.init import init  # fmt: skip
-
-        # This isn't the best way to initialize the model for summarization, but it works for now
-        init(
-            "openai/gpt-4o",
-            interactive=False,
-            tool_allowlist=[],
-            tool_format="markdown",
-        )
+        _init_summary_model()
     from ..tools.chats import search_chats, search_external_chats
 
     search_chats(
@@ -302,9 +296,31 @@ def chats_search(
         max_results=limit,
         context_lines=context,
         max_matches=1 if matches is None else matches,
+        include_summary=summarize,
     )
     if all_agents:
         search_external_chats(query, max_results=limit)
+
+
+# read_chat() arguments and the `chats read` flags that set them. "max_results=1"
+# comes before its bare name so the whole phrase is replaced.
+_READ_FLAGS = {
+    "max_results=1": "--limit 1",
+    "max_results": "--limit",
+    "full=True": "--full",
+    "start_message": "--start",
+    "context_messages": "--context",
+    "content_offset": "--content-offset",
+    "max_chars": "--max-chars",
+    "incl_system": "--system",
+}
+
+
+def _spell_read_flags(message: str) -> str:
+    """Rewrite a read_chat() argument error in terms of the CLI's own flags."""
+    for arg, flag in _READ_FLAGS.items():
+        message = message.replace(arg, flag)
+    return message
 
 
 @chats.command("read")
@@ -401,7 +417,7 @@ def chats_read(
             continuation=continuation,
         )
     except ValueError as e:
-        raise click.UsageError(str(e)) from e
+        raise click.UsageError(_spell_read_flags(str(e))) from e
     except TimeoutError as e:  # a hung harness adapter
         raise click.ClickException(str(e)) from e
 
@@ -626,16 +642,20 @@ def chats_export(
     ext = "md" if fmt == "markdown" else fmt
     output_path = Path(output) if output else Path(f"{id}.{ext}")
 
-    # The default JSONL filename can coincide with conversation.jsonl.
-    if output_path.exists() and output_path.samefile(log.logfile):
-        raise click.ClickException("Cannot overwrite the source conversation log")
+    try:
+        # The default JSONL filename can coincide with conversation.jsonl.
+        if output_path.exists() and output_path.samefile(log.logfile):
+            raise click.ClickException("Cannot overwrite the source conversation log")
 
-    if fmt == "jsonl":
-        export_chat_to_jsonl(log.log, output_path)
-    elif fmt == "html":
-        export_chat_to_html(id, log.log, output_path)
-    else:
-        export_chat_to_markdown(id, log.log, output_path)
+        if fmt == "jsonl":
+            export_chat_to_jsonl(log.log, output_path)
+        elif fmt == "html":
+            export_chat_to_html(id, log.log, output_path)
+        else:
+            export_chat_to_markdown(id, log.log, output_path)
+    except (OSError, RuntimeError) as exc:
+        # RuntimeError: the HTML export could not fetch its display assets.
+        raise click.ClickException(f"Export failed: {exc}") from exc
 
     click.echo(f"Exported conversation to {output_path}")
 
@@ -672,6 +692,7 @@ def chats_clean(max_messages: int, include_test: bool, delete: bool, json_output
         gptme-util chats clean --include-test   # Include test/eval conversations
     """
     from ..logmanager.cleanup import delete_empty_conversation
+    from ..logmanager.fork import read_workspace_links_once
 
     _ensure_tools()
 
@@ -703,18 +724,19 @@ def chats_clean(max_messages: int, include_test: bool, delete: bool, json_output
         deleted_count = 0
         freed_bytes = 0
         if delete:
-            for r in results:
-                try:
-                    if delete_empty_conversation(
-                        r["conversation"].id, max_messages=max_messages
-                    ):
-                        deleted_count += 1
-                        freed_bytes += r["size_bytes"]
-                except PermissionError as e:
-                    click.echo(
-                        f"Warning: could not delete {r['conversation'].id}: {e}",
-                        err=True,
-                    )
+            with read_workspace_links_once():
+                for r in results:
+                    try:
+                        if delete_empty_conversation(
+                            r["conversation"].id, max_messages=max_messages
+                        ):
+                            deleted_count += 1
+                            freed_bytes += r["size_bytes"]
+                    except OSError as e:
+                        click.echo(
+                            f"Warning: could not delete {r['conversation'].id}: {e}",
+                            err=True,
+                        )
 
         output = {
             "found": len(results),
@@ -748,14 +770,15 @@ def chats_clean(max_messages: int, include_test: bool, delete: bool, json_output
         click.echo()
         deleted = 0
         freed_bytes = 0
-        for r in results:
-            conv_id = r["conversation"].id
-            try:
-                if delete_empty_conversation(conv_id, max_messages=max_messages):
-                    deleted += 1
-                    freed_bytes += r["size_bytes"]
-            except PermissionError as e:
-                click.echo(f"Warning: could not delete {conv_id}: {e}", err=True)
+        with read_workspace_links_once():
+            for r in results:
+                conv_id = r["conversation"].id
+                try:
+                    if delete_empty_conversation(conv_id, max_messages=max_messages):
+                        deleted += 1
+                        freed_bytes += r["size_bytes"]
+                except OSError as e:
+                    click.echo(f"Warning: could not delete {conv_id}: {e}", err=True)
 
         click.echo(
             f"Deleted {deleted} conversation(s), freed {_format_size(freed_bytes)}."
@@ -845,7 +868,7 @@ def chats_fork(id: str, at_turn: int, fork_name: str | None):
 
     from ..config.chat import ChatConfig  # fmt: skip
     from ..logmanager import conversation_name_error  # fmt: skip
-    from ..logmanager.fork import copy_messages_for_fork  # fmt: skip
+    from ..logmanager.fork import copy_logdir_tree, copy_messages_for_fork  # fmt: skip
     from ..logmanager.manager import Log  # fmt: skip
 
     if not _is_valid_id(id):
@@ -913,9 +936,7 @@ def chats_fork(id: str, at_turn: int, fork_name: str | None):
             agent_profile=source_config.agent_profile,
         ).save()
         for subdir in ("files", "attachments"):
-            src = source_logdir / subdir
-            if src.exists():
-                shutil.copytree(src, new_logdir / subdir, symlinks=True)
+            copy_logdir_tree(source_logdir / subdir, new_logdir / subdir)
         copied = copy_messages_for_fork(
             sliced, source_logdir, new_logdir, files_already_copied=True
         )

@@ -64,7 +64,7 @@ def write_predictions_jsonl(
     """
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    with output_path.open("w") as f:
+    with output_path.open("w", encoding="utf-8") as f:
         for pred in predictions:
             f.write(json.dumps(pred) + "\n")
     logger.info(f"Wrote {len(predictions)} predictions to {output_path}")
@@ -77,7 +77,7 @@ def append_prediction(
 ) -> None:
     """Append a single prediction to the JSONL file (for incremental writing)."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    with output_path.open("a") as f:
+    with output_path.open("a", encoding="utf-8") as f:
         f.write(json.dumps(prediction) + "\n")
 
 
@@ -91,7 +91,7 @@ def load_existing_predictions(output_path: Path) -> set[str]:
         return set()
 
     existing: set[str] = set()
-    with output_path.open() as f:
+    with output_path.open(encoding="utf-8") as f:
         for lineno, line in enumerate(f, 1):
             line = line.strip()
             if not line:

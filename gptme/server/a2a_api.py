@@ -2,6 +2,7 @@
 
 import json
 import logging
+import math
 import os
 import sqlite3
 import threading
@@ -54,6 +55,7 @@ JSONRPC_INTERNAL_ERROR = -32603
 
 A2A_TASK_NOT_FOUND = -32001
 A2A_CONTENT_TYPE_NOT_SUPPORTED = -32005
+DEFAULT_A2A_BLOCKING_TIMEOUT = 120.0
 
 # Sentinel file written to a task's logdir when its blocking run fails. It lets
 # GetTask report TASK_STATE_FAILED even after the in-memory session is GC'd
@@ -286,11 +288,13 @@ def _create_task_conversation(task_id: str, user_text: str) -> ConversationSessi
     if _tools_unset(chat_config.tools):
         chat_config.tools = _default_conversation_tools()
 
+    from .api_v2 import _effective_model, _resolve_prompt_tool_format
+
     msgs = get_prompt(
         tools=list(get_toolchain(chat_config.tools, strict=False)),
         interactive=chat_config.interactive,
-        tool_format=chat_config.tool_format or "markdown",
-        model=chat_config.model,
+        tool_format=_resolve_prompt_tool_format(chat_config),
+        model=_effective_model(chat_config),
         prompt="full",
         workspace=chat_config.workspace,
         agent_path=chat_config.agent,
@@ -298,8 +302,8 @@ def _create_task_conversation(task_id: str, user_text: str) -> ConversationSessi
     )
     msgs.append(Message("user", user_text))
 
-    manager = LogManager.load(logdir=logdir, initial_msgs=msgs, create=True)
-    manager.write()
+    with LogManager.load(logdir=logdir, initial_msgs=msgs, create=True) as manager:
+        manager.write()
 
     # Omit chat.mcp unless the request set it; do not copy global MCP secrets
     # into the per-task config.toml (#5467).
@@ -411,7 +415,7 @@ def _request_peer() -> str | None:
         return a2a_peers.request_peer()
     except ValueError as exc:
         raise A2AError(
-            JSONRPC_INVALID_PARAMS, "Invalid verified peer grant ID"
+            JSONRPC_INVALID_PARAMS, "Invalid or missing verified A2A identity"
         ) from exc
 
 
@@ -431,7 +435,8 @@ def _write_origin_marker(task_id: str) -> None:
                     "peer_grant_id": _request_peer(),
                     "ts": datetime.now(tz=timezone.utc).isoformat(),
                 }
-            )
+            ),
+            encoding="utf-8",
         )
     except OSError:
         logger.exception("Failed to write A2A origin marker for %s", task_id)
@@ -482,7 +487,8 @@ def _write_failure_sentinel(task_id: str, error: BaseException) -> None:
                     "error": str(error),
                     "ts": datetime.now(tz=timezone.utc).isoformat(),
                 }
-            )
+            ),
+            encoding="utf-8",
         )
     except OSError:
         logger.exception("Failed to write A2A failure sentinel for %s", task_id)
@@ -491,7 +497,7 @@ def _write_failure_sentinel(task_id: str, error: BaseException) -> None:
 def _read_failure_sentinel(task_id: str) -> dict[str, Any] | None:
     path = _failure_sentinel_path(task_id)
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
     except (OSError, json.JSONDecodeError):
@@ -548,6 +554,29 @@ def _start_task(task_id: str, session: ConversationSession) -> int:
     return initial_event_count
 
 
+def _blocking_timeout() -> float:
+    raw = os.environ.get("GPTME_A2A_BLOCKING_TIMEOUT")
+    if raw is None:
+        return DEFAULT_A2A_BLOCKING_TIMEOUT
+    try:
+        value = float(raw)
+    except ValueError:
+        logger.warning(
+            "Invalid GPTME_A2A_BLOCKING_TIMEOUT=%r, falling back to %.0fs",
+            raw,
+            DEFAULT_A2A_BLOCKING_TIMEOUT,
+        )
+        return DEFAULT_A2A_BLOCKING_TIMEOUT
+    if math.isnan(value) or value < 0:
+        logger.warning(
+            "Invalid GPTME_A2A_BLOCKING_TIMEOUT=%r, falling back to %.0fs",
+            raw,
+            DEFAULT_A2A_BLOCKING_TIMEOUT,
+        )
+        return DEFAULT_A2A_BLOCKING_TIMEOUT
+    return value
+
+
 def _run_task_blocking(
     task_id: str,
     session: ConversationSession,
@@ -556,7 +585,7 @@ def _run_task_blocking(
 ) -> None:
     if initial_event_count is None:
         initial_event_count = _start_task(task_id, session)
-    timeout = float(os.environ.get("GPTME_A2A_BLOCKING_TIMEOUT", "120"))
+    timeout = _blocking_timeout()
     deadline = time.monotonic() + timeout
     event_index = initial_event_count
 

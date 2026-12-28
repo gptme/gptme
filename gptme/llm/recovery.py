@@ -24,6 +24,7 @@ from urllib.request import getproxies, proxy_bypass
 
 import httpx
 
+from .constants import OLLAMA_DEFAULT_BASE_URL
 from .retry_abort import backoff_wait, current_generation
 from .retry_policy import (
     _retry_after_seconds,
@@ -31,6 +32,7 @@ from .retry_policy import (
     is_quota_exhausted,
     retry_delay_for_error,
 )
+from .subagent_deadline import remaining_subagent_timeout
 
 if TYPE_CHECKING:
     from ..message import MessageMetadata
@@ -167,6 +169,7 @@ _empty_reply_ends_turn: ContextVar[bool] = ContextVar(
 _notification: ContextVar[Callable[[RetryNotice], None] | None] = ContextVar(
     "llm_recovery_notification", default=None
 )
+_adapter_retries: ContextVar[bool] = ContextVar("llm_adapter_retries", default=False)
 _generation_gate: ContextVar[Callable[[], None] | None] = ContextVar(
     "llm_generation_gate", default=None
 )
@@ -212,6 +215,13 @@ def generation_gate_aborted() -> bool:
     except BaseException:
         return True
     return False
+
+
+def retry_wait_aborted() -> bool:
+    """Whether a retry backoff should end: Stop, or a cancelled provider request."""
+    from .request_cancel import request_aborted
+
+    return request_aborted() or generation_gate_aborted()
 
 
 @contextmanager
@@ -291,7 +301,8 @@ def independent_recovery_scope() -> Iterator[None]:
     counts as one of the main request's attempts, so with
     ``GPTME_LLM_MAX_RETRIES=1`` the main request is never sent. The generation
     gate (Stop) still applies, and the enclosing request's deadline caps the
-    auxiliary reply's own deadline. SDK network phase timeouts use the remaining
+    auxiliary reply's own deadline. Its retries are not reported to the bound
+    consumer, which would show them as failures of the main reply. SDK network phase timeouts use the remaining
     allowance, but the selector can still consume all of that allowance.
     """
     enclosing = get_recovery_budget()
@@ -300,9 +311,11 @@ def independent_recovery_scope() -> Iterator[None]:
     )
     budget_token = _budget.set(None)
     recovering_token = _recovering.set(False)
+    notification_token = _notification.set(None)
     try:
         yield
     finally:
+        _notification.reset(notification_token)
         _recovering.reset(recovering_token)
         _deadline_cap.reset(cap_token)
         _budget.reset(budget_token)
@@ -339,18 +352,38 @@ def reserve_recovery_request() -> None:
 
 
 @contextmanager
-def recovery_notifications(callback: Callable[[RetryNotice], None]) -> Iterator[None]:
+def recovery_notifications(
+    callback: Callable[[RetryNotice], None], *, adapter_retries: bool = False
+) -> Iterator[None]:
     """Bind an attempt-reset consumer for this context (TUI/server/ACP).
 
     Called before waiting/replaying, including nonstreaming retries. Callback
     exceptions propagate, never retry. The binding is restored on every exit.
     A default stderr warning still announces discarding partial output.
+
+    ``adapter_retries`` also reports the adapters' own retry loops. Those run
+    for requests outside ``recover_generation``, so only a caller that sends its
+    main request that way (the server) wants it: elsewhere they belong to a hook
+    or tool, and would look like a failure of the reply.
     """
     token = _notification.set(callback)
+    adapter_token = _adapter_retries.set(adapter_retries)
     try:
         yield
     finally:
+        _adapter_retries.reset(adapter_token)
         _notification.reset(token)
+
+
+def notify_retry(
+    attempt: int, max_attempts: int, error: Exception, delay: float
+) -> None:
+    """Tell the bound consumer that an adapter's own retry loop will try again.
+
+    Adapter loops only retry before any output, so nothing is discarded.
+    """
+    if _adapter_retries.get() and (callback := _notification.get()):
+        callback(RetryNotice(attempt, max_attempts, error, delay, False))
 
 
 def _transient_openai_stream_error(error: BaseException) -> bool:
@@ -406,9 +439,36 @@ _DETERMINISTIC_LOCAL_PROTOCOL_HINTS = ("illegal header name", "illegal header va
 _TRANSPORT_MODULE_ROOTS = frozenset({"httpx", "httpx2", "h11"})
 
 
+# Ollama's words when a model doesn't fit into memory, sent as a 500. Older versions
+# say "llama runner", newer ones "llama-server"; "signal: killed" is Linux ending the
+# process that took the last of the memory.
+_OUT_OF_MEMORY_RE = re.compile(
+    r"llama[ -](?:runner|server) (?:process |reported ).*"
+    r"(?:signal: killed|out[ -]?of[ -]?(?:device[ -]?)?memory"
+    r"|(?:not enough|insufficient) memory|(?:unable|failed) to allocate"
+    r"|allocation failed|malloc failed|failed to reserve graph)"
+    r"|model requires more system memory",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def is_out_of_memory_error(error: BaseException) -> bool:
+    """True if the user's own model server could not fit the model into memory."""
+    return getattr(error, "status_code", None) == 500 and bool(
+        # The text can be just the code, the reason in the body is cut when long.
+        _OUT_OF_MEMORY_RE.search(
+            f"{error} {_reason_in_body(getattr(error, 'body', None))}"
+        )
+    )
+
+
 def is_deterministic_request_error(error: BaseException) -> bool:
-    """True if *error* or a cause is a malformed-URL/header failure (bad scheme,
-    bad base URL, API key containing a newline) that every retry would repeat."""
+    """True if *error* or a cause is a failure that every retry would repeat: a
+    malformed URL or header (bad scheme, bad base URL, API key containing a
+    newline), a certificate that does not verify, a proxy that wants a login, or
+    a model that doesn't fit into the memory of the user's own server."""
+    if is_out_of_memory_error(error):
+        return True
     seen: set[int] = set()
     err: BaseException | None = error
     while err is not None and id(err) not in seen:
@@ -418,12 +478,42 @@ def is_deterministic_request_error(error: BaseException) -> bool:
                 continue
             if cls.__name__ in _DETERMINISTIC_REQUEST_ERRORS:
                 return True
+            if cls.__name__ == "ConnectError" and "CERTIFICATE_VERIFY_FAILED" in str(
+                err
+            ):
+                return True
+            if cls.__name__ == "ConnectError" and _at_default_local_address(error):
+                # A missing setting, or Ollama isn't started: say so at once.
+                return True
+            if cls.__name__ == "ProxyError" and str(err).startswith("407"):
+                return True
             if cls.__name__ == "LocalProtocolError" and any(
                 hint in str(err).lower() for hint in _DETERMINISTIC_LOCAL_PROTOCOL_HINTS
             ):
                 return True
         err = err.__cause__ or err.__context__
     return False
+
+
+def _at_default_local_address(error: BaseException) -> bool:
+    """True if a request went to Ollama's address only because none was set."""
+    from ..config import get_config
+    from .provider_plugins import discover_provider_plugins
+
+    try:
+        url = str(error.request.url)  # type: ignore[attr-defined]
+    except (AttributeError, RuntimeError):  # httpx raises when it has no request
+        return False
+    if not url.startswith(OLLAMA_DEFAULT_BASE_URL):
+        return False
+    config = get_config()
+    named = [p.base_url for p in config.user.providers]
+    named += [p.base_url for p in discover_provider_plugins()]
+    return not (
+        config.get_env("OPENAI_API_BASE")
+        or config.get_env("OPENAI_BASE_URL")
+        or any((u or "").startswith(OLLAMA_DEFAULT_BASE_URL) for u in named)
+    )
 
 
 def _netloc(host: str, port: int | None) -> str:
@@ -446,6 +536,28 @@ def _environment_proxy(scheme: str, host: str) -> str | None:
         return None
 
 
+def _connection_hint(reason: str, host: str, proxy: str | None) -> str:
+    """What to do next about a failed connection, if the reason tells."""
+    if reason.startswith("407"):
+        return (
+            "The proxy wants a login: put it in the proxy URL, "
+            "as in http://user:password@host:port"
+        )
+    if "CERTIFICATE_VERIFY_FAILED" in reason:
+        if "not yet valid" in reason or "has expired" in reason:
+            return "Check that this computer's date and time are right"
+        # OpenSSL 1.1 and LibreSSL write "self signed", OpenSSL 3 "self-signed".
+        if "self signed" in reason.replace("-", " ") or "local issuer" in reason:
+            return (
+                "If you trust this server or your network inspects HTTPS, "
+                "point SSL_CERT_FILE at its CA certificate"
+            )
+        return ""
+    if not proxy and host in ("localhost", "127.0.0.1", "::1"):
+        return "Is the local server running?"
+    return ""
+
+
 def describe_connection_failure(error: BaseException) -> str | None:
     """Say which server could not be reached and why, or None for other errors.
 
@@ -461,7 +573,7 @@ def describe_connection_failure(error: BaseException) -> str | None:
     while err is not None and id(err) not in seen:
         seen.add(id(err))
         if any(
-            c.__name__ == "ConnectError"
+            c.__name__ in ("ConnectError", "ProxyError")
             and (c.__module__ or "").split(".", 1)[0] in _TRANSPORT_MODULE_ROOTS
             for c in type(err).__mro__
         ):
@@ -480,8 +592,13 @@ def describe_connection_failure(error: BaseException) -> str | None:
         text += f" through the proxy {proxy}"
     if reason:
         text += f" ({reason})"
-    if not proxy and host in ("localhost", "127.0.0.1", "::1"):
-        text += ". Is the local server running?"
+    if not proxy and _at_default_local_address(error):
+        text += (
+            ". Is Ollama running? For another server, set OPENAI_BASE_URL to its "
+            "address, as in http://127.0.0.1:1234/v1"
+        )
+    elif hint := _connection_hint(reason, host, proxy):
+        text += f". {hint}"
     return text
 
 
@@ -528,6 +645,9 @@ def describe_failed_attempt(error: BaseException) -> str | None:
     if reason := describe_connection_failure(error):
         return reason
     status = getattr(error, "status_code", None)
+    if status is None:  # requests, e.g. openai-subscription
+        status = getattr(getattr(error, "response", None), "status_code", None)
+        return f"Error code: {status}" if status else None
     reason = _reason_in_body(getattr(error, "body", None))
     return f"Error code: {status} - {reason}" if status and reason else None
 
@@ -678,7 +798,15 @@ def _recover_with_budget(generate: Callable[[], T], budget: RecoveryBudget) -> T
                     _retry_after_seconds(error) or 0.0,
                 )
                 remaining = budget.deadline - time.monotonic()
-                if not math.isfinite(delay) or delay >= remaining:
+                try:
+                    subagent_remaining = remaining_subagent_timeout()
+                except TimeoutError:
+                    raise error from None
+                if (
+                    not math.isfinite(delay)
+                    or delay >= remaining
+                    or (subagent_remaining is not None and delay >= subagent_remaining)
+                ):
                     raise
                 notice = RetryNotice(
                     budget.attempts,

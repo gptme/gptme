@@ -6,9 +6,12 @@ Accelerates conversation listing and content search over large log directories
 - Metadata entries are validated by a signature at least as strong as the
   in-process ``_fast_meta_cached`` key: (mtime_ns, size, inode, mode) of
   conversation.jsonl, config.toml and metadata.toml, the resolved ``workspace``
-  link target, the branches directory mtime (detail rows) and the agent's
-  gptme.toml mtime. Files modified within the last two seconds are not cached,
-  since a same-tick in-place rewrite could keep the whole signature.
+  link target and the branches directory mtime (detail rows). Files modified
+  within the last two seconds are not cached, since a same-tick in-place
+  rewrite could keep the whole signature.
+- The agent's name, avatar and links are not stored: they come from other files
+  (and the project's trust), so each listing reads them.
+- Rows go when their conversation goes: they hold its title and last message.
 - Content search prefilters raw JSONL bytes (single-threaded for the newest
   conversations so common queries pay zero thread-pool overhead, then bounded
   parallel batches for deep/rare scans) before loading ``LogManager`` objects.
@@ -25,6 +28,7 @@ import sqlite3
 import stat
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -35,7 +39,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_INDEX_SCHEMA_VERSION = 3
+_INDEX_SCHEMA_VERSION = 4
 _RACY_WINDOW_NS = 2_000_000_000
 # Non-ASCII code points whose str.lower() contains these ASCII letters
 # (U+0130 -> 'i', U+212A KELVIN SIGN -> 'k'): bytes.lower() cannot fold them.
@@ -94,6 +98,8 @@ def _open_db() -> sqlite3.Connection | None:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA busy_timeout=2000")
+        # Overwrite deleted rows: they quote conversations the user deleted.
+        conn.execute("PRAGMA secure_delete=ON")
         _ensure_schema(conn)
         return conn
     except sqlite3.Error as exc:
@@ -114,8 +120,6 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
                 conv_id TEXT NOT NULL,
                 detail INTEGER NOT NULL,
                 sig TEXT NOT NULL,
-                agent_path TEXT,
-                agent_mtime_ns INTEGER NOT NULL,
                 payload TEXT NOT NULL,
                 PRIMARY KEY (logs_dir, conv_id, detail)
             );
@@ -136,10 +140,7 @@ def _meta_to_json(meta: ConversationMeta) -> str:
             "messages": meta.messages,
             "branches": meta.branches,
             "workspace": meta.workspace,
-            "agent_name": meta.agent_name,
             "agent_path": meta.agent_path,
-            "agent_avatar": meta.agent_avatar,
-            "agent_urls": meta.agent_urls,
             "model": meta.model,
             "total_cost": meta.total_cost,
             "total_input_tokens": meta.total_input_tokens,
@@ -202,8 +203,10 @@ def meta_signature(conv_dir: Path, conv_stat: os.stat_result, *, detail: bool) -
 def _is_racily_clean(sig: str) -> bool:
     """True if any file in ``sig`` was modified within the racy window."""
     cutoff = time.time_ns() - _RACY_WINDOW_NS
-    conv, cfg, meta = json.loads(sig)[:3]
-    return any(key is not None and key[0] > cutoff for key in (conv, cfg, meta))
+    conv, cfg, meta, _, branches_mtime_ns = json.loads(sig)
+    return branches_mtime_ns > cutoff or any(
+        key is not None and key[0] > cutoff for key in (conv, cfg, meta)
+    )
 
 
 def get_cached_metas(
@@ -215,6 +218,8 @@ def get_cached_metas(
     """Batch-fetch valid cached ConversationMeta rows for ``items``."""
     if not items:
         return {}
+    from .conversations import _agent_fields
+
     conn = _open_db()
     if conn is None:
         return {}
@@ -222,6 +227,7 @@ def get_cached_metas(
     detail_int = 1 if detail else 0
     ids = [conv_fn.parent.name for conv_fn, _ in items]
     hits: dict[str, ConversationMeta] = {}
+    agents: dict[str, dict[str, Any]] = {}
     try:
         # Query in chunks to stay well under SQLite's parameter limit (999).
         rows_by_id: dict[str, tuple[Any, ...]] = {}
@@ -230,7 +236,7 @@ def get_cached_metas(
             chunk = ids[i : i + chunk_size]
             placeholders = ",".join("?" for _ in chunk)
             cur = conn.execute(
-                f"SELECT conv_id, sig, agent_path, agent_mtime_ns, payload "
+                f"SELECT conv_id, sig, payload "
                 f"FROM conv_meta WHERE logs_dir = ? AND detail = ? "
                 f"AND conv_id IN ({placeholders})",
                 [logs_key, detail_int, *chunk],
@@ -243,14 +249,16 @@ def get_cached_metas(
             row = rows_by_id.get(conv_id)
             if row is None:
                 continue
-            _, sig, agent_path, ag_mtime, payload = row
+            _, sig, payload = row
             if sig != meta_signature(conv_fn.parent, conv_stat, detail=detail):
                 continue
-            if agent_path:
-                if _stat_mtime_ns(Path(agent_path) / "gptme.toml") != ag_mtime:
-                    continue
             try:
-                hits[conv_id] = _meta_from_json(payload)
+                meta = _meta_from_json(payload)
+                if meta.agent_path:
+                    if meta.agent_path not in agents:
+                        agents[meta.agent_path] = _agent_fields(Path(meta.agent_path))
+                    meta = replace(meta, **agents[meta.agent_path])
+                hits[conv_id] = meta
             except Exception:
                 continue
     except sqlite3.Error as exc:
@@ -272,46 +280,65 @@ def put_cached_metas(
     metadata was read, so a file changed mid-listing leaves a row that no
     longer validates instead of fresh-looking stale content.
     """
-    if not records:
+    logs_key = str(logs_dir.resolve())
+    rows = [
+        (logs_key, meta.id, 1 if detail else 0, sig, _meta_to_json(meta))
+        for sig, meta in records
+        if not _is_racily_clean(sig)
+    ]
+    if not rows:
         return
     conn = _open_db()
     if conn is None:
         return
-    logs_key = str(logs_dir.resolve())
-    detail_int = 1 if detail else 0
-    rows = []
-    cutoff = time.time_ns() - _RACY_WINDOW_NS
-    for sig, meta in records:
-        if _is_racily_clean(sig):
-            continue
-        ag_mtime = (
-            _stat_mtime_ns(Path(meta.agent_path) / "gptme.toml")
-            if meta.agent_path
-            else 0
-        )
-        if ag_mtime > cutoff:
-            continue
-        rows.append(
-            (
-                logs_key,
-                meta.id,
-                detail_int,
-                sig,
-                meta.agent_path,
-                ag_mtime,
-                _meta_to_json(meta),
-            )
-        )
     try:
         conn.executemany(
             "INSERT OR REPLACE INTO conv_meta "
-            "(logs_dir, conv_id, detail, sig, agent_path, agent_mtime_ns, payload) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "(logs_dir, conv_id, detail, sig, payload) VALUES (?, ?, ?, ?, ?)",
             rows,
         )
+        _drop_rows_of_deleted(conn, logs_key)
         conn.commit()
     except sqlite3.Error as exc:
         logger.debug("Conversations meta cache write failed: %s", exc)
+    finally:
+        conn.close()
+
+
+def _drop_rows_of_deleted(conn: sqlite3.Connection, logs_key: str) -> None:
+    """Drop rows of conversations and logs dirs removed without telling us."""
+    for (other,) in conn.execute("SELECT DISTINCT logs_dir FROM conv_meta").fetchall():
+        if not os.path.isdir(other):
+            conn.execute("DELETE FROM conv_meta WHERE logs_dir = ?", (other,))
+    try:
+        existing = set(os.listdir(logs_key))
+    except OSError:
+        return
+    ids = conn.execute(
+        "SELECT DISTINCT conv_id FROM conv_meta WHERE logs_dir = ?", (logs_key,)
+    ).fetchall()
+    conn.executemany(
+        "DELETE FROM conv_meta WHERE logs_dir = ? AND conv_id = ?",
+        [(logs_key, conv_id) for (conv_id,) in ids if conv_id not in existing],
+    )
+
+
+def forget_conversation(conv_dir: Path) -> None:
+    """Drop a deleted conversation's rows, which quote its last message."""
+    db_path = _index_db_path()
+    if db_path is None or not db_path.exists():
+        return
+    conn = _open_db()
+    if conn is None:
+        return
+    try:
+        conn.execute(
+            "DELETE FROM conv_meta WHERE logs_dir = ? AND conv_id = ?",
+            (str(conv_dir.parent.resolve()), conv_dir.name),
+        )
+        conn.commit()
+    except sqlite3.Error as exc:
+        logger.debug("Conversations meta cache delete failed: %s", exc)
     finally:
         conn.close()
 

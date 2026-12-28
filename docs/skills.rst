@@ -222,7 +222,7 @@ Use the utility CLI to see what the current workspace already knows about:
 
     gptme-util skills list
     gptme-util skills list --all
-    gptme-util skills show python-repl
+    gptme-util skills show <name>
     gptme-util skills dirs
 
 ``skills list`` shows skill names and descriptions. ``--all`` includes regular

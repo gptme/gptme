@@ -867,6 +867,8 @@ def test_tools_info():
     result = runner.invoke(main, ["tools", "info", "shell", "--json"])
     assert result.exit_code == 0
     data = json.loads(result.output)
+    assert data["instructions"]
+    assert "{%" not in data["instructions"]
     assert data["name"] == "shell"
     assert data["available"] is True
     assert "instructions" in data
@@ -876,6 +878,55 @@ def test_tools_info():
     assert isinstance(data["examples"], str)
     assert "is_mcp" in data
     assert isinstance(data["is_mcp"], bool)
+
+
+def test_tools_commands_survive_a_broken_plugin(monkeypatch: pytest.MonkeyPatch):
+    """A plugin that crashes on load is reported, and the built-in tools still show."""
+
+    def boom() -> None:
+        print("plugin noise")
+        raise RuntimeError("plugin startup exploded")
+
+    monkeypatch.setattr("gptme.init._init_plugins", boom)
+    runner_cls: Any = CliRunner
+    try:
+        runner = runner_cls(mix_stderr=False)
+    except TypeError:  # click >= 8.2 always keeps them apart
+        runner = runner_cls()
+
+    for args in (["list", "--langtags"], ["info", "shell"], ["list", "--json"]):
+        result = runner.invoke(main, ["tools", *args])
+        assert result.exit_code == 0, result.output
+        assert "shell" in result.stdout
+        assert "plugin noise" not in result.stdout
+        assert "plugin startup exploded" in result.stderr
+
+
+def test_tools_json_ignores_log_handlers_bound_to_stdout(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    """A plugin warning logged to the real stdout must not precede the JSON."""
+    import logging
+    import sys
+
+    log = logging.getLogger("gptme.plugins")
+    monkeypatch.setattr("gptme.init._init_plugins", lambda: log.warning("blocked"))
+    handler = logging.StreamHandler(sys.stdout)
+    log.addHandler(handler)
+    try:
+        for args in (["list", "--json"], ["info", "shell", "--json"]):
+            main(["tools", *args], standalone_mode=False)
+            json.loads(capsys.readouterr().out)
+    finally:
+        log.removeHandler(handler)
+
+
+def test_tools_call_loads_plugins(monkeypatch: pytest.MonkeyPatch):
+    """``tools call`` reaches the plugin tools that ``tools list`` shows."""
+    calls: list[str] = []
+    monkeypatch.setattr("gptme.init._init_plugins", lambda: calls.append("plugins"))
+    CliRunner().invoke(main, ["tools", "call", "subagent", "nosuchfn"])
+    assert calls == ["plugins"]
 
 
 def test_tools_info_json_invalid_tool_stays_machine_readable():
@@ -919,9 +970,10 @@ def test_missing_tool_suggestions_exclude_unavailable(
         SimpleNamespace(name="unavailable-tool", is_available=False),
         SimpleNamespace(name="available-tool", is_available=True),
     ]
-    monkeypatch.setattr("gptme.tools.get_available_tools", lambda: discovered)
+    monkeypatch.setattr("gptme.tools.get_available_tools", lambda **kw: discovered)
     monkeypatch.setattr("gptme.tools.get_tool", lambda name: None)
     monkeypatch.setattr("gptme.tools.init_tools", lambda: None)
+    monkeypatch.setattr("gptme.init._init_plugins", lambda: None)
 
     result = CliRunner().invoke(main, args)
 
@@ -1271,6 +1323,90 @@ def test_profile_show_shows_empty_tools_as_empty_not_all_tools(monkeypatch):
     assert "all tools" not in result.output.lower()
 
 
+def test_profile_list_escapes_rich_markup(monkeypatch):
+    """Profile fields containing Rich closing tags should render literally in profile list."""
+    runner = CliRunner()
+    monkeypatch.setattr(
+        "gptme.profiles.list_profiles",
+        lambda: {
+            "prof[/cyan]": Profile(
+                name="prof[/cyan]",
+                description="desc[/green]",
+                tools=["tool[/yellow]"],
+            )
+        },
+    )
+
+    result = runner.invoke(main, ["profile", "list"])
+
+    assert result.exit_code == 0
+    assert result.exception is None
+    assert "prof[/cyan]" in result.output
+    assert "desc[/green]" in result.output
+    assert "tool[/yellow]" in result.output
+
+
+def test_profile_show_escapes_rich_markup_in_unknown_name(monkeypatch):
+    """Unknown profile name containing Rich closing tags should not raise MarkupError."""
+    runner = CliRunner()
+    monkeypatch.setattr("gptme.profiles.get_profile", lambda _name: None)
+
+    result = runner.invoke(main, ["profile", "show", "bad[/red]name"])
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "Unknown profile: bad[/red]name" in result.output
+
+
+def test_profile_show_escapes_rich_markup_in_profile_fields(monkeypatch):
+    """Profile fields containing Rich closing tags should render literally without MarkupError."""
+    runner = CliRunner()
+    monkeypatch.setattr(
+        "gptme.profiles.get_profile",
+        lambda _name: Profile(
+            name="prof[/cyan]",
+            description="desc[/foo]",
+            tools=["tool[/bar]"],
+            system_prompt="prompt with [/baz] tag",
+        ),
+    )
+
+    result = runner.invoke(main, ["profile", "show", "prof[/cyan]"])
+
+    assert result.exit_code == 0
+    assert result.exception is None
+    assert "prof[/cyan]" in result.output
+    assert "desc[/foo]" in result.output
+    assert "tool[/bar]" in result.output
+    assert "prompt with [/baz] tag" in result.output
+
+
+def test_profile_validate_escapes_rich_markup(mocker):
+    """Profile names and unknown tool names containing Rich closing tags should not raise MarkupError."""
+    runner = CliRunner()
+
+    mocker.patch(
+        "gptme.profiles.list_profiles",
+        return_value={
+            "ok[/green]": Profile(name="ok[/green]", description="OK", tools=["read"]),
+            "bad[/red]": Profile(
+                name="bad[/red]", description="Bad", tools=["missing[/red]"]
+            ),
+        },
+    )
+    mocker.patch(
+        "gptme.tools.get_available_tools",
+        return_value=[SimpleNamespace(name="read")],
+    )
+
+    result = runner.invoke(main, ["profile", "validate"])
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "Profile 'ok[/green]': OK (1 tools)" in result.output
+    assert "Profile 'bad[/red]': unknown tools: missing[/red]" in result.output
+
+
 # ---------------------------------------------------------------------------
 # agents scan tests
 # ---------------------------------------------------------------------------
@@ -1497,7 +1633,7 @@ def test_context_git_in_repo(tmp_path):
             capture_output=True,
             env=git_env,
         )
-        Path("readme.txt").write_text("hello")
+        Path("readme.txt").write_text("hello", encoding="utf-8")
         subprocess.run(
             ["git", "add", "."], check=True, capture_output=True, env=git_env
         )

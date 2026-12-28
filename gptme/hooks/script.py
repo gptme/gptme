@@ -13,6 +13,7 @@ from ..config import ChatConfig, ScriptHookConfig
 from ..llm.models import get_default_model
 from ..logmanager import LogManager
 from ..message import Message
+from ..util.win_pipe import taskkill_path
 from .registry import register_hook
 from .types import HookType
 
@@ -54,7 +55,7 @@ def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
         try:
             result = subprocess.run(
                 [
-                    "taskkill",
+                    taskkill_path(),
                     "/F",
                     "/T",
                     "/PID",
@@ -115,7 +116,9 @@ def _run_script_hook(
         env.pop(key, None)
     if extra_env:
         env.update(extra_env)
-    with tempfile.TemporaryFile(mode="w+t") as output:
+    with tempfile.TemporaryFile(
+        encoding="utf-8", errors="replace", mode="w+t"
+    ) as output:
         process = subprocess.Popen(
             hook.command,
             shell=True,

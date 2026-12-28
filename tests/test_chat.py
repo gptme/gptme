@@ -3,6 +3,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from gptme.constants import IMAGE_EXTS
 from gptme.util.context import _find_potential_paths
 
 
@@ -475,6 +476,21 @@ def test_include_paths_image_auto_attach(tmp_path, monkeypatch):
     assert Path(str(result.files[0])).name == "test.png"
     # Original content should be preserved (not modified)
     assert str(img_file) in result.content
+
+
+@pytest.mark.parametrize("ext", IMAGE_EXTS)
+def test_every_sendable_image_type_can_be_attached(tmp_path, monkeypatch, ext):
+    """An image type the providers accept must not be dropped without a word."""
+    from gptme.message import Message
+    from gptme.util.context import include_paths
+
+    monkeypatch.delenv("GPTME_DISABLE_PATH_INCLUDE", raising=False)
+    img_file = tmp_path / f"picture.{ext}"
+    img_file.write_bytes(b"\xff\xfe\x80\x00" * 20)
+
+    result = include_paths(Message("user", f"what is this? @{img_file}"))
+
+    assert [Path(str(f)).name for f in result.files] == [img_file.name]
 
 
 def test_include_paths_image_in_text(tmp_path, monkeypatch):
@@ -2546,6 +2562,60 @@ def test_should_prompt_for_input_autocontinues_tool_result_under_resume_prompt()
     assert _should_prompt_for_input(saved) is False
     # ...and appending the re-applied profile must not change that.
     assert _should_prompt_for_input(Log(list(saved) + [_profile_resume_msg()])) is False
+
+
+def _run_scoped_profile_msg(scope: str, content: str = "# Agent Profile: explorer"):
+    from gptme.message import Message
+
+    return Message(
+        "system",
+        content,
+        hide=True,
+        pinned=True,
+        metadata={"resume_key": "agent_profile", "run_scope": scope},
+    )
+
+
+def test_hoist_resume_msgs_drops_a_message_for_another_run():
+    """A profile saved for one run's GPTME_AGENT_PROFILE is not sent by a later
+    process, and does not hide the profile the conversation itself has."""
+    from gptme.logmanager.manager import _hoist_resume_msgs
+    from gptme.message import RUN_SCOPE, Message
+
+    own = _profile_resume_msg("# Agent Profile: researcher\n\nOwn.")
+    msgs = [
+        Message("system", "startup prompt"),
+        Message("user", "hello"),
+        own,
+        _run_scoped_profile_msg("another-process"),
+    ]
+    prepared = _hoist_resume_msgs(msgs)
+    assert all("explorer" not in m.content for m in prepared)
+    assert any("Own." in m.content for m in prepared)
+
+    # The same message from this process is still sent.
+    msgs[-1] = _run_scoped_profile_msg(RUN_SCOPE)
+    assert any("explorer" in m.content for m in _hoist_resume_msgs(msgs))
+
+
+def test_apply_resume_msgs_reapplies_over_a_message_for_another_run(tmp_path):
+    """A saved copy for another run, even with the same content, must not make
+    this run skip the profile it should apply."""
+    import importlib
+
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+
+    chat_module = importlib.import_module("gptme.chat")
+    manager = LogManager(
+        [
+            Message("system", "startup prompt"),
+            _run_scoped_profile_msg("another-process"),
+        ],
+        logdir=tmp_path / "conversation",
+    )
+    chat_module._apply_resume_msgs(manager, [_profile_resume_msg()])
+    assert manager.log.messages[-1].metadata == {"resume_key": "agent_profile"}
 
 
 def test_hoist_resume_msgs_drops_old_copies_when_newest_is_embedded():

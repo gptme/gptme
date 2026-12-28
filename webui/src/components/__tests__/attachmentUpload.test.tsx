@@ -15,6 +15,10 @@ import {
 
 let mockClient: ApiClient;
 const mockToast = jest.fn();
+jest.mock('@/hooks/useServerDefaultWorkspace', () => ({
+  useServerDefaultWorkspaceLabel: () => undefined,
+}));
+
 jest.mock('@/contexts/ApiContext', () => ({
   useApi: () => ({
     api: mockClient,
@@ -36,8 +40,8 @@ jest.mock('@/hooks/useModels', () => ({
     isLoading: false,
   }),
 }));
-jest.mock('@/hooks/useWorkspaces', () => ({
-  useWorkspaces: () => ({ workspaces: [], addCustomWorkspace: jest.fn() }),
+jest.mock('@/hooks/useNewChatWorkspaces', () => ({
+  useNewChatWorkspaces: () => ({ workspaces: [], addCustomWorkspace: jest.fn() }),
 }));
 jest.mock('@/hooks/useAgents', () => ({ useAgents: () => ({ agents: [], isLoading: false }) }));
 jest.mock('@/hooks/useFileAutocomplete', () => ({
@@ -78,7 +82,7 @@ function CreatedConversation({ id }: { id: string }) {
   useConversation(id);
   return null;
 }
-it('marks failed text-only creation as unconfirmed instead of permanently pending', async () => {
+it('marks failed text-only creation as failed instead of permanently pending', async () => {
   let rejectCreation!: (error: Error) => void;
   jest.spyOn(mockClient, 'createConversation').mockReturnValueOnce(
     new Promise((_resolve, reject) => {
@@ -95,7 +99,7 @@ it('marks failed text-only creation as unconfirmed instead of permanently pendin
   expect(state.data.log.get()[0]).toMatchObject({
     _status: 'failed',
     _error: 'Creation failed',
-    _retry: { persistence: 'unknown' },
+    _retry: { persistence: 'uncreated' },
   });
   expect(state.needsInitialStep.get()).toBe(false);
   expect(state.isGenerating.get()).toBe(false);
@@ -306,8 +310,8 @@ it('keeps a new-chat attachment draft locked until message persistence finishes'
   let finishPost!: () => void;
   const post = jest.spyOn(mockClient, 'sendMessage').mockImplementation(
     () =>
-      new Promise<void>((resolve) => {
-        finishPost = resolve;
+      new Promise<undefined>((resolve) => {
+        finishPost = () => resolve(undefined);
       })
   );
   const create = jest.spyOn(mockClient, 'createConversationWithPlaceholder');
@@ -344,7 +348,9 @@ it('does not send a canceled composer message after Stop and a fresh send', asyn
   let releaseFirst!: () => void;
   const post = jest
     .spyOn(mockClient, 'sendMessage')
-    .mockImplementationOnce(() => new Promise<void>((resolve) => (releaseFirst = resolve)))
+    .mockImplementationOnce(
+      () => new Promise<undefined>((resolve) => (releaseFirst = () => resolve(undefined)))
+    )
     .mockResolvedValue(undefined);
   const interrupt = jest.spyOn(mockClient, 'interruptGeneration').mockResolvedValue(undefined);
   render(<ExistingComposer />);
@@ -909,7 +915,7 @@ it('uses server order for positional edits/deletes after a late new-chat upload 
   });
   const log = conversations$.get(id)!.data.log.get();
   expect(log.map((entry) => entry.content)).toEqual(serverLog.map((entry) => entry.content));
-  expect(get).toHaveBeenCalledWith(id);
+  expect(get).toHaveBeenCalledWith(id, undefined, expect.anything());
   expect(conversations$.get(id)!.isGenerating.get()).toBe(true);
   const edit = jest.spyOn(mockClient, 'editMessage').mockResolvedValue({
     ...conversations$.get(id)!.data.get(),
@@ -1173,7 +1179,7 @@ it('preserves Retry metadata and sends started during upload-order reconciliatio
   };
   state.data.log.set([original, saved]);
   resolveUpload({ files: [{ path: 'attachments/one.txt' }] });
-  await waitFor(() => expect(get).toHaveBeenCalledWith(id));
+  await waitFor(() => expect(get).toHaveBeenCalledWith(id, undefined, expect.anything()));
   const pending = {
     role: 'user' as const,
     content: 'send started during GET',

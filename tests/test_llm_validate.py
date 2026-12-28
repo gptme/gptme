@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 import pytest
 import requests
 
+from gptme.llm import PROVIDER_DEFAULT_MODELS
 from gptme.llm.validate import (
     PROVIDER_DOCS,
     VALIDATION_PROVIDER_ERROR_PREFIX,
@@ -132,6 +133,25 @@ class TestValidateGoogle:
         mock_get.return_value = mock_response
         with pytest.raises(requests.HTTPError):
             _validate_google("some-key", 10)
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            None,
+            [],
+            "bad request",
+            {"error": None},
+            {"error": "bad"},
+            {"error": {"message": None}},
+        ],
+    )
+    @patch("gptme.llm.validate.requests.get")
+    def test_bad_request_malformed_json_payloads(self, mock_get, payload):
+        """Non-dict JSON bodies or error fields on 400 must not raise AttributeError."""
+        mock_get.return_value = Mock(status_code=400, json=Mock(return_value=payload))
+        is_valid, error = _validate_google("some-key", 10)
+        assert not is_valid
+        assert error == "Unknown error"
 
 
 class TestValidateAnthropic:
@@ -263,6 +283,54 @@ class TestValidateAnthropic:
         is_valid, error = _validate_anthropic("sk-ant-valid-key", 10)
         assert is_valid  # Key itself is valid (will work after reset)
         assert "quota" in error.lower() or "usage limits" in error.lower()
+
+    @patch("gptme.llm.validate.requests.post")
+    def test_retired_probe_model_keeps_key_valid(self, mock_post):
+        """The key is fine when Anthropic no longer has the model we probe with."""
+        mock_post.return_value = Mock(
+            status_code=404,
+            json=Mock(
+                return_value={
+                    "error": {
+                        "type": "not_found_error",
+                        "message": "model: claude-haiku-5-5",
+                    }
+                }
+            ),
+        )
+        is_valid, message = _validate_anthropic("sk-ant-valid-key", 10)
+        assert is_valid
+        assert "default Anthropic model is no longer available" in message
+
+    @patch("gptme.llm.validate.requests.post")
+    def test_probes_with_the_default_model(self, mock_post, monkeypatch):
+        """The warning about our default is only true if that is what we ask for."""
+        monkeypatch.setitem(
+            PROVIDER_DEFAULT_MODELS, "anthropic", "anthropic/some-new-default"
+        )
+        mock_post.return_value = Mock(status_code=200)
+        _validate_anthropic("sk-ant-valid-key", 10)
+        assert mock_post.call_args.kwargs["json"]["model"] == "some-new-default"
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            None,
+            [],
+            "bad request",
+            {"error": None},
+            {"error": "bad"},
+            {"error": {"type": None, "message": None}},
+            {"error": {"type": 123, "message": ["x"]}},
+        ],
+    )
+    @patch("gptme.llm.validate.requests.post")
+    def test_bad_request_malformed_json_payloads(self, mock_post, payload):
+        """Non-dict JSON bodies, error fields, or non-string type/message on 400 must not crash."""
+        mock_post.return_value = Mock(status_code=400, json=Mock(return_value=payload))
+        is_valid, error = _validate_anthropic("sk-ant-valid-key", 10)
+        assert is_valid
+        assert error == ""
 
 
 class TestValidateOpenRouter:

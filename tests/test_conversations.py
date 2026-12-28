@@ -155,6 +155,70 @@ def test_last_message_preview_empty_conversation(logs_dir):
     assert conv.last_message_preview is None
 
 
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        # `gptme -n` runs end on a bare tool call.
+        ('@complete(call_2830051709591742765): {"result":"four"}', "complete: four"),
+        ("@complete(call_1): {}", "complete"),
+        (
+            '@save(call_3332767284901225715): {"path": "fib.py", '
+            '"content": "def fib(n):\\n    return n"}',
+            "save: fib.py",
+        ),
+        # Text around the call stays; only the first line of an argument is shown.
+        (
+            'I will run it.\n@shell(call_9): {"command": "python fib.py\\nls"}\nDone.',
+            "I will run it. shell: python fib.py Done.",
+        ),
+        (
+            '@save(c1): {"path": "a.py", "content": "x"}\n'
+            '@shell(c2): {"command": "python a.py"}',
+            "save: a.py shell: python a.py",
+        ),
+        # An interrupted reply leaves the JSON unterminated.
+        (
+            'Starting.\n@save(call_5): {"path": "b.py", "content": "pri',
+            "Starting. save",
+        ),
+        # An example inside a fenced block is not a call; the text after it stays.
+        (
+            'Try:\n```\n@save(c1): {"path": "a.py"\n```\nWhy does it hang?',
+            'Try: ``` @save(c1): {"path": "a.py" ``` Why does it hang?',
+        ),
+        # A ~~~ fence is a fence too.
+        (
+            'Try:\n~~~\n@save(c1): {"path": "a.py"}\n~~~\nWhy does it hang?',
+            'Try: ~~~ @save(c1): {"path": "a.py"} ~~~ Why does it hang?',
+        ),
+        # Deeply nested JSON must not raise out of the listing.
+        (
+            "@save(c): " + '{"a":' * 100000 + "1" + "}" * 100000,
+            "save",
+        ),
+        # A number past the int-digit limit raises a plain ValueError, not a JSONDecodeError.
+        ('@save(c): {"n": ' + "1" * 5000 + "}", "save"),
+    ],
+)
+def test_last_message_preview_shortens_tool_calls(logs_dir, content, expected):
+    """A preview shows a short form of tool calls, not the raw call text."""
+    _make_conversation(
+        logs_dir,
+        "test-toolcall",
+        [
+            {"role": "user", "content": "go", "timestamp": "2025-01-01T00:00:00Z"},
+            {
+                "role": "assistant",
+                "content": content,
+                "timestamp": "2025-01-01T00:00:01Z",
+            },
+        ],
+    )
+    conv = next(iter(get_conversations()))
+    assert conv.last_message_role == "assistant"
+    assert conv.last_message_preview == expected
+
+
 def test_conversation_meta_defaults():
     """New fields should default to None for backwards compatibility."""
     meta = ConversationMeta(
@@ -1322,6 +1386,98 @@ def test_sqlite_index_does_not_pin_failed_metadata_reads(
     second = list(conv_mod.get_conversations(detail=detail))
     assert len(second) == 1
     assert second[0].starred is True
+
+
+@pytest.fixture
+def indexed_logs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An empty logs dir with the persistent index switched on."""
+    from gptme.logmanager import conv_index
+
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    monkeypatch.setattr(conversations_mod, "get_logs_dir", lambda: logs)
+    monkeypatch.setattr(conv_index, "_trusted_cache_base", str(tmp_path / "cache"))
+    monkeypatch.setenv("GPTME_CONVERSATIONS_INDEX", "1")
+    return logs
+
+
+def _index_bytes(tmp_path: Path) -> bytes:
+    files = (tmp_path / "cache" / "gptme").glob("conversations-index.sqlite*")
+    return b"".join(f.read_bytes() for f in files)
+
+
+_HELLO = {"role": "user", "content": "hello", "timestamp": "2026-01-01T00:00:00Z"}
+
+
+def test_conv_index_does_not_cache_a_just_changed_branches_dir(
+    indexed_logs: Path,
+) -> None:
+    """A branch added in the same mtime tick as the listing is still counted."""
+    import os
+
+    conv_dir = _make_conversation(indexed_logs, "conv", [_HELLO])
+    _settle(conv_dir)
+    branches = conv_dir / "branches"
+    branches.mkdir(exist_ok=True)
+    (branches / "a.jsonl").write_text("")
+    st = branches.stat()
+    assert list_conversations(10, detail=True)[0].branches == 2
+
+    (branches / "b.jsonl").write_text("")
+    os.utime(branches, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert list_conversations(10, detail=True)[0].branches == 3
+
+
+@pytest.mark.parametrize("detail", [False, True])
+def test_conv_index_does_not_pin_agent_fields(
+    indexed_logs: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, detail: bool
+) -> None:
+    """A failed read of the agent's config heals on the next listing."""
+    agent_dir = tmp_path / "agent"
+    agent_dir.mkdir()
+    (agent_dir / "gptme.toml").write_text('[agent]\nname = "Ada"\n')
+    _settle(agent_dir)
+    conv_dir = _make_conversation(indexed_logs, "conv", [_HELLO])
+    (conv_dir / "config.toml").write_text(f'[chat]\nagent = "{agent_dir.as_posix()}"\n')
+    _settle(conv_dir)
+
+    with monkeypatch.context() as m:
+        m.setattr(conversations_mod, "get_project_config", lambda *a, **kw: None)
+        assert list_conversations(10, detail=detail)[0].agent_name is None
+    assert list_conversations(10, detail=detail)[0].agent_name == "Ada"
+
+
+@pytest.mark.parametrize("through_gptme", [True, False])
+def test_conv_index_forgets_deleted_conversations(
+    indexed_logs: Path, tmp_path: Path, through_gptme: bool
+) -> None:
+    """A deleted conversation's last message does not stay in the index."""
+    import shutil
+
+    secret = {**_HELLO, "content": "my secret plan"}
+    conv_dir = _make_conversation(indexed_logs, "gone", [secret])
+    _settle(conv_dir)
+    list_conversations(10)
+    assert b"my secret plan" in _index_bytes(tmp_path)
+
+    if through_gptme:
+        assert conversations_mod.delete_conversation("gone")
+    else:
+        shutil.rmtree(conv_dir)
+        # The next listing that writes to the index cleans up.
+        _settle(_make_conversation(indexed_logs, "kept", [_HELLO]))
+        assert [c.id for c in list_conversations(10)] == ["kept"]
+    assert b"my secret plan" not in _index_bytes(tmp_path)
+
+
+def test_scan_orders_same_time_conversations_by_id(indexed_logs: Path) -> None:
+    """The server's cursors rely on (modified, id), newest and highest first."""
+    import os
+
+    for name in ("b", "c", "a"):
+        conv_dir = _make_conversation(indexed_logs, name, [_HELLO])
+        os.utime(conv_dir / "conversation.jsonl", (1_700_000_000, 1_700_000_000))
+    assert [c.id for c in list_conversations(10)] == ["c", "b", "a"]
 
 
 def test_parallel_search_keeps_matches_found_before_batch_deadline(

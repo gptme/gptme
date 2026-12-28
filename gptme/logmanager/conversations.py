@@ -63,14 +63,14 @@ def _format_duration(seconds: float) -> str:
 def _scan_conversation_files(
     *, include_test: bool = True, logs_dir: Path | None = None
 ) -> list[tuple[Path, os.stat_result]]:
-    """Scan conversation directories with ``os.scandir`` (newest first).
+    """Scan conversation directories with ``os.scandir`` (newest first, then by id).
 
     Avoids ``Path.glob("*/conversation.jsonl")``'s extra stats, skips test/eval
     directory names before statting, and returns each ``stat_result`` so
     metadata building does not stat the file again.
     """
     logsdir = get_logs_dir() if logs_dir is None else logs_dir
-    entries: list[tuple[float, str, os.stat_result]] = []
+    entries: list[tuple[float, str, str, os.stat_result]] = []
     try:
         with os.scandir(logsdir) as it:
             for de in it:
@@ -84,16 +84,17 @@ def _scan_conversation_files(
                 except OSError:
                     continue
                 if stat.S_ISREG(st.st_mode):
-                    entries.append((st.st_mtime, conv_path, st))
+                    entries.append((st.st_mtime, de.name, conv_path, st))
     except OSError:
         return []
-    entries.sort(key=lambda item: item[0], reverse=True)
-    return [(Path(conv_path), st) for _, conv_path, st in entries]
+    entries.sort(key=lambda item: item[:2], reverse=True)
+    return [(Path(conv_path), st) for _, _, conv_path, st in entries]
 
 
 def _conversation_files() -> list[Path]:
     # NOTE: only returns the main conversation, not branches (to avoid duplicates)
-    # returns the conversation files sorted by modified time (newest first)
+    # returns the conversation files sorted by modified time (newest first),
+    # then by id, so that the order is the one the server's cursors rely on
     return [conv_fn for conv_fn, _ in _scan_conversation_files(include_test=True)]
 
 
@@ -194,6 +195,56 @@ def _strip_think_blocks(content: str) -> str:
     return "".join(parts)
 
 
+def _short_tool_calls(content: str) -> str:
+    """Replace native tool calls (``@name(call_id): {...}``) with a short form.
+
+    A preview reader cannot use ``← @save(call_3332767284901225715): {"path"...``;
+    ``save: fib.py`` (the tool name and its first string argument) says the
+    same thing. Text around the calls is kept.
+    """
+    if "@" not in content:
+        return content
+    from ..tools.base import _codeblock_char_ranges, find_json_end, toolcall_re
+
+    # The helper knows backtick fences only. Rewriting ~ as ` (and blanking the real
+    # backticks) keeps every offset and makes it find the tilde fences.
+    fences = sorted(
+        _codeblock_char_ranges(content)
+        + _codeblock_char_ranges(content.replace("`", " ").replace("~", "`"))
+    )
+    parts: list[str] = []
+    pos = 0
+    while match := toolcall_re.search(content, pos):
+        # A call inside a fenced block is an example, not a call: leave it alone.
+        block_end = next((e for s, e in fences if s <= match.start() < e), None)
+        if block_end is not None:
+            parts.append(content[pos:block_end])
+            pos = block_end
+            continue
+        parts.append(content[pos : match.start()])
+        json_start = match.start(3)
+        json_end = find_json_end(content, json_start)
+        args: Any = None
+        # Not just JSONDecodeError: deeply nested text raises RecursionError and a
+        # 4300+ digit number raises a plain ValueError; neither may fail the listing.
+        with suppress(ValueError, RecursionError):
+            args = json.loads(content[json_start:json_end])
+        short = match.group(1)
+        if isinstance(args, dict):
+            first = next(
+                (v for v in args.values() if isinstance(v, str) and v.strip()), None
+            )
+            if first:
+                short += ": " + first.strip().splitlines()[0]
+        parts.append(f" {short} ")
+        if json_end is None:  # unterminated call (interrupted reply): drop the rest
+            pos = len(content)
+            break
+        pos = json_end
+    parts.append(content[pos:])
+    return "".join(parts)
+
+
 def _parse_preview(last_msg_line: bytes) -> tuple[str | None, str | None]:
     """Parse a JSONL line into (role, preview) for display."""
     try:
@@ -202,7 +253,7 @@ def _parse_preview(last_msg_line: bytes) -> tuple[str | None, str | None]:
         if role in ("user", "assistant"):
             content = msg.get("content", "")
             if content:
-                content = _strip_think_blocks(content).strip()
+                content = _short_tool_calls(_strip_think_blocks(content)).strip()
             if content:
                 # Collapse whitespace first, then truncate to 100 chars
                 collapsed = " ".join(content.split())
@@ -591,6 +642,17 @@ def _fast_meta(
         return e.value
 
 
+def _agent_fields(agent_path: Path | None) -> dict[str, Any]:
+    """The ``ConversationMeta`` fields that come from the agent's own config."""
+    config = get_project_config(agent_path, quiet=True) if agent_path else None
+    agent = config.agent if config else None
+    return {
+        "agent_name": agent.name if agent else None,
+        "agent_avatar": agent.avatar if agent else None,
+        "agent_urls": agent.urls if agent else None,
+    }
+
+
 def _meta_from_file(
     conv_fn: Path, *, detail: bool = True, conv_stat: os.stat_result | None = None
 ) -> ConversationMeta:
@@ -694,25 +756,6 @@ def _meta_from_file(
         tags = user_meta.tags
         pinned_order = user_meta.pinned_order
 
-    agent_project_config = (
-        get_project_config(agent_path, quiet=True) if agent_path else None
-    )
-    agent_name = (
-        agent_project_config.agent.name
-        if agent_project_config and agent_project_config.agent
-        else None
-    )
-    agent_avatar = (
-        agent_project_config.agent.avatar
-        if agent_project_config and agent_project_config.agent
-        else None
-    )
-    agent_urls = (
-        agent_project_config.agent.urls
-        if agent_project_config and agent_project_config.agent
-        else None
-    )
-
     meta = ConversationMeta(
         id=conv_id,
         name=display_name,
@@ -722,10 +765,8 @@ def _meta_from_file(
         messages=len_msgs,
         branches=n_branches,
         workspace=workspace,
-        agent_name=agent_name,
         agent_path=str(agent_path) if agent_path else None,
-        agent_avatar=agent_avatar,
-        agent_urls=agent_urls,
+        **_agent_fields(agent_path),
         model=conv_model,
         total_cost=conv_cost,
         total_input_tokens=conv_input_tokens,
@@ -800,6 +841,27 @@ def get_conversation_meta_direct(
     if not conv_fn.exists():
         return None
     return _meta_from_file(conv_fn, detail=detail)
+
+
+def iter_visible_rows_reversed(conv_id: str) -> Generator[dict[str, Any], None, None]:
+    """Yield a conversation's visible log rows, newest first, from the log's end.
+
+    System rows are included, unlike in ``ConversationMeta.last_message_role``.
+    """
+    conv_dir = _conversation_dir(get_logs_dir(), conv_id)
+    if conv_dir is None:
+        return
+    path = Path(conv_dir) / "conversation.jsonl"
+    if not path.is_file():
+        return
+    with open(path, "rb") as f:
+        for line in _read_tail_lines(f, path.stat().st_size):
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and not row.get("hide"):
+                yield row
 
 
 def get_conversations(
@@ -1036,12 +1098,18 @@ def remove_conversation_dir(conv_dir: Path) -> None:
     """Remove a conversation directory; a symlinked one loses only the link.
 
     ``shutil.rmtree`` refuses symlinks, and the link target may be shared
-    storage that is not ours to delete.
+    storage that is not ours to delete. Older forks that link into the
+    conversation's workspace get their own copy first.
     """
+    # Listing conversations must not load gptme.message, which .fork needs.
+    from .fork import detach_linked_forks
+
+    detach_linked_forks(conv_dir)
     if conv_dir.is_symlink():
         conv_dir.unlink()
     else:
         shutil.rmtree(conv_dir)
+    conv_index.forget_conversation(conv_dir)
 
 
 def delete_conversation(conv_id: str) -> bool:

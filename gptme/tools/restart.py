@@ -19,7 +19,8 @@ from ..hooks.confirm import confirm
 from ..message import Message
 from ..server.token_file import get_token_file, read_token_file
 from ..util.install import get_extras_install_command
-from .base import ToolSpec
+from ..util.stdio import release_json_stdout
+from .base import ToolSpec, ToolUse
 
 logger = logging.getLogger(__name__)
 
@@ -462,6 +463,7 @@ def _do_restart(
     logger.info(f"Restarting with: {' '.join(restart_args)}")
 
     _cleanup_before_handover()
+    release_json_stdout()
 
     # Replace current process with new gptme instance
     # stdin/stdout/stderr are preserved, so terminal connection is maintained
@@ -568,6 +570,22 @@ def restart_hook(
             sys.exit(1)
 
 
+def examples(tool_format):
+    call = ToolUse("restart", [], "").to_output(tool_format)
+    return f"""
+> User: restart gptme to apply the config changes
+> Assistant: I'll restart gptme now.
+{call}
+> System: Restarting gptme...
+(gptme restarts and conversation continues)
+
+> User: can you restart?
+> Assistant: I'll restart the gptme process.
+{call}
+> System: Restarting gptme...
+"""
+
+
 tool = ToolSpec(
     name="restart",
     desc="Restart the gptme process",
@@ -587,22 +605,7 @@ This tool is disabled by default and must be explicitly enabled with `--tools re
 
 Use after modifying gptme configuration or tool files when a fresh process is needed to apply changes. Don't use as a workaround for unrelated errors — diagnose and fix the root cause instead.
 """,
-    examples="""
-> User: restart gptme to apply the config changes
-> Assistant: I'll restart gptme now.
-```restart
-
-```
-> System: Restarting gptme...
-(gptme restarts and conversation continues)
-
-> User: can you restart?
-> Assistant: I'll restart the gptme process.
-```restart
-
-```
-> System: Restarting gptme...
-""",
+    examples=examples,
     execute=execute_restart,
     block_types=["restart"],
     disabled_by_default=True,

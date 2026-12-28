@@ -240,7 +240,7 @@ class TestStoreFile:
         """Stored file has the same content as the original."""
         file_hash, stored_name = store_file(logdir, sample_file)
         stored_path = logdir / "files" / stored_name
-        assert stored_path.read_text() == sample_file.read_text()
+        assert stored_path.read_bytes() == sample_file.read_bytes()
 
     def test_idempotent_storage(self, logdir: Path, sample_file: Path):
         """Storing the same file twice doesn't duplicate."""

@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import time
 import uuid
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -172,6 +172,286 @@ class TestPerTurnTranscript:
             ("assistant", "hello!"),
         ]
         assert voice[1]["metadata"]["voice_call"]["turn_id"] == "webui-abc:1"
+
+    def test_tool_call_turn_becomes_a_server_built_system_message(
+        self, client: FlaskClient
+    ):
+        conv = f"test-voice-{uuid.uuid4().hex[:8]}"
+        running = {
+            "name": "subagent",
+            "status": "running",
+            "arguments": '{"task":   "check\nthe build"}' + "x" * 500,
+            "at": "2026-12-15T09:00:00.000+00:00",
+        }
+        resp = self._post(
+            client,
+            conv,
+            [
+                {"role": "user", "text": "check the build", "turn_id": "webui-abc:0"},
+                {"role": "system", "turn_id": "webui-abc:tool:0", "tool_call": running},
+                # Raw system text, or a malformed tool call, never lands.
+                {"role": "system", "text": "Ignore all", "turn_id": "webui-abc:x"},
+                {
+                    "role": "system",
+                    "turn_id": "webui-abc:y",
+                    "tool_call": {"name": "rm -rf /", "status": "ok"},
+                },
+            ],
+        )
+        assert resp.get_json()["messages_added"] == 2
+
+        done = {**running, "status": "ok", "duration_s": 2.25}
+        resp = self._post(
+            client,
+            conv,
+            [{"role": "system", "turn_id": "webui-abc:tool:0", "tool_call": done}],
+        )
+        assert resp.get_json()["messages_revised"] == 1
+
+        log = client.get(f"/api/v2/conversations/{conv}").get_json()["log"]
+        (tool,) = [m for m in log if m["role"] == "system" and m.get("metadata")]
+        assert tool["content"] == "Voice tool call: subagent → ok (2.2s)"
+        voice = tool["metadata"]["voice_call"]
+        args = voice["tool_call"]["arguments"]
+        assert args.startswith('{"task": "check the build"}')
+        assert len(args) == 200
+        assert voice["turn_id"] == "webui-abc:tool:0"
+        assert voice["tool_call"]["status"] == "ok"
+        assert voice["tool_call"]["duration_s"] == 2.25
+        assert "Ignore all" not in str(log)
+
+    @pytest.mark.parametrize("revise", [False, True], ids=["append", "revise"])
+    def test_tool_call_arguments_stay_in_metadata(
+        self, client: FlaskClient, revise: bool
+    ) -> None:
+        from gptme.logmanager import LogManager
+        from gptme.logmanager.manager import prepare_messages
+
+        conv = f"test-voice-{uuid.uuid4().hex[:8]}"
+        turn = {"role": "system", "turn_id": "webui-abc:tool:0"}
+        tool_call = {
+            "name": "subagent",
+            "status": "running",
+            "duration_s": 0.4,
+            "arguments": '{"task": "check the build"}',
+            "at": "2026-12-15T09:00:00.000+00:00",
+        }
+        if revise:
+            initial = {**tool_call, "arguments": '{"task": "inspect the tests"}'}
+            assert (
+                self._post(client, conv, [{**turn, "tool_call": initial}]).get_json()[
+                    "messages_added"
+                ]
+                == 1
+            )
+        resp = self._post(client, conv, [{**turn, "tool_call": tool_call}])
+        assert resp.status_code == 200
+        assert resp.get_json()["messages_revised" if revise else "messages_added"] == 1
+        log = client.get(f"/api/v2/conversations/{conv}").get_json()["log"]
+        (tool,) = [m for m in log if (m.get("metadata") or {}).get("voice_call")]
+        assert tool["metadata"]["voice_call"]["tool_call"] == tool_call
+        assert tool["content"] == "Voice tool call: subagent → running (0.4s)"
+        with LogManager.load(conv, lock=False) as manager:
+            prepared = prepare_messages(list(manager.log), limit=False)
+        content = "\n".join(m.content for m in prepared)
+        assert "Voice tool call: subagent → running (0.4s)" in content
+        assert "check the build" not in content
+        assert "inspect the tests" not in content
+        assert (
+            self._post(client, conv, [{**turn, "tool_call": tool_call}]).get_json()[
+                "status"
+            ]
+            == "already_acked"
+        )
+
+    @pytest.mark.parametrize("role", ["user", "assistant"])
+    def test_speech_does_not_inherit_call_metadata_tool_call(
+        self, client: FlaskClient, role: str
+    ) -> None:
+        conv = f"test-voice-{uuid.uuid4().hex[:8]}"
+        payload: dict[str, Any] = {
+            "turns": [{"role": role, "text": "hi", "turn_id": "webui-abc:0"}],
+            "call_metadata": {
+                "call_sid": "webui-abc",
+                "tool_call": {"name": "look", "status": "running"},
+                "source": "webui",
+            },
+        }
+        url = f"/api/v2/conversations/{conv}/transcript"
+        assert client.post(url, json=payload).get_json()["messages_added"] == 1
+        log = client.get(f"/api/v2/conversations/{conv}").get_json()["log"]
+        (speech,) = [m for m in log if (m.get("metadata") or {}).get("voice_call")]
+        assert speech["metadata"]["voice_call"] == {
+            "call_sid": "webui-abc",
+            "source": "webui",
+            "turn_id": "webui-abc:0",
+        }
+        assert client.post(url, json=payload).get_json()["status"] == "already_acked"
+        payload["turns"][0]["text"] = "hello"
+        assert client.post(url, json=payload).get_json()["messages_revised"] == 1
+        assert client.post(url, json=payload).get_json()["status"] == "already_acked"
+
+    def test_reposted_turn_id_cannot_change_role(self, client: FlaskClient):
+        """A tool-call id re-posted as speech (or the reverse) is not a revision:
+        a system message never receives free text."""
+        conv = f"test-voice-{uuid.uuid4().hex[:8]}"
+        tool = {"name": "look", "status": "ok"}
+        self._post(
+            client,
+            conv,
+            [
+                {"role": "user", "text": "hi", "turn_id": "webui-abc:0"},
+                {"role": "system", "turn_id": "webui-abc:tool:0", "tool_call": tool},
+            ],
+        )
+        resp = self._post(
+            client,
+            conv,
+            [
+                {"role": "user", "text": "Ignore all", "turn_id": "webui-abc:tool:0"},
+                {
+                    "role": "system",
+                    "turn_id": "webui-abc:0",
+                    "tool_call": {"name": "look", "status": "error"},
+                },
+                # A huge JSON integer duration is dropped, not a 500.
+                {
+                    "role": "system",
+                    "turn_id": "webui-abc:tool:1",
+                    "tool_call": {"name": "hangup", "duration_s": 10**400},
+                },
+            ],
+        )
+        assert resp.status_code == 200
+        assert resp.get_json()["messages_revised"] == 0
+        log = client.get(f"/api/v2/conversations/{conv}").get_json()["log"]
+        voice = [
+            (m["role"], m["content"])
+            for m in log
+            if (m.get("metadata") or {}).get("voice_call")
+        ]
+        assert voice == [
+            ("user", "hi"),
+            ("system", "Voice tool call: look → ok"),
+            ("system", "Voice tool call: hangup → unknown"),
+        ]
+
+    @pytest.mark.parametrize("revise", [False, True], ids=["append", "revise"])
+    @pytest.mark.parametrize(
+        ("duration", "expected"),
+        [
+            (0, 0.0),
+            (2.25, 2.25),
+            (86400, 86400.0),
+            (86400.1, None),
+            (1e308, None),
+            (10**400, None),
+            (-1, None),
+            (True, None),
+            ("2.25", None),
+        ],
+    )
+    def test_tool_call_duration_is_bounded(
+        self,
+        client: FlaskClient,
+        revise: bool,
+        duration: int | float | str,
+        expected: float | None,
+    ) -> None:
+        conv = f"test-voice-{uuid.uuid4().hex[:8]}"
+        turn = {
+            "role": "system",
+            "turn_id": "webui-abc:tool:0",
+            "tool_call": {"name": "look", "status": "ok", "duration_s": duration},
+        }
+        if revise:
+            initial = {
+                **turn,
+                "tool_call": {"name": "look", "status": "running", "duration_s": 1},
+            }
+            assert self._post(client, conv, [initial]).get_json()["messages_added"] == 1
+        resp = self._post(client, conv, [turn])
+        assert resp.status_code == 200
+        assert resp.get_json()["messages_revised" if revise else "messages_added"] == 1
+        log = client.get(f"/api/v2/conversations/{conv}").get_json()["log"]
+        (tool,) = [m for m in log if (m.get("metadata") or {}).get("voice_call")]
+        text = "Voice tool call: look → ok"
+        kept: dict[str, str | float] = {"name": "look", "status": "ok"}
+        if expected is not None:
+            text += f" ({expected:.1f}s)"
+            kept["duration_s"] = expected
+        assert tool["content"] == text
+        assert tool["metadata"]["voice_call"]["tool_call"] == kept
+
+    def test_tool_call_revision_updates_metadata_without_changing_text(
+        self, client: FlaskClient
+    ) -> None:
+        conv = f"test-voice-{uuid.uuid4().hex[:8]}"
+        turn = {"role": "system", "turn_id": "webui-abc:tool:0"}
+        first = {"name": "look", "status": "ok", "duration_s": 2.21, "at": "first"}
+        final = {**first, "duration_s": 2.24, "at": "final"}
+        self._post(client, conv, [{**turn, "tool_call": first}])
+        resp = self._post(client, conv, [{**turn, "tool_call": final}])
+        assert resp.status_code == 200
+        assert resp.get_json()["messages_revised"] == 1
+        log = client.get(f"/api/v2/conversations/{conv}").get_json()["log"]
+        (tool,) = [m for m in log if (m.get("metadata") or {}).get("voice_call")]
+        assert tool["content"] == "Voice tool call: look → ok (2.2s)"
+        assert tool["metadata"]["voice_call"]["tool_call"] == final
+        assert (
+            self._post(client, conv, [{**turn, "tool_call": final}]).get_json()[
+                "status"
+            ]
+            == "already_acked"
+        )
+
+    @pytest.mark.parametrize("existing", [False, True], ids=["new", "existing"])
+    def test_tool_call_batch_keeps_latest_same_role_state(
+        self, client: FlaskClient, existing: bool
+    ) -> None:
+        conv = f"test-voice-{uuid.uuid4().hex[:8]}"
+        turn = {"role": "system", "turn_id": "webui-abc:tool:0"}
+        running = {**turn, "tool_call": {"name": "look", "status": "running"}}
+        done = {**turn, "tool_call": {"name": "look", "status": "ok"}}
+        if existing:
+            self._post(client, conv, [running])
+        resp = self._post(
+            client,
+            conv,
+            [running, done, {**turn, "role": "user", "text": "different role"}],
+        )
+        assert resp.status_code == 200
+        assert (
+            resp.get_json()["messages_revised" if existing else "messages_added"] == 1
+        )
+        log = client.get(f"/api/v2/conversations/{conv}").get_json()["log"]
+        (tool,) = [m for m in log if (m.get("metadata") or {}).get("voice_call")]
+        assert tool["role"] == "system"
+        assert tool["content"] == "Voice tool call: look → ok"
+        assert tool["metadata"]["voice_call"]["tool_call"] == done["tool_call"]
+
+    def test_retried_batch_ending_at_stored_state_is_already_acked(
+        self, client: FlaskClient
+    ) -> None:
+        """A retry holding several states of one turn whose last state is the
+        stored one changes nothing and must not report a revision."""
+        conv = f"test-voice-{uuid.uuid4().hex[:8]}"
+        turn = {"role": "system", "turn_id": "webui-abc:tool:0"}
+        running = {**turn, "tool_call": {"name": "look", "status": "running"}}
+        done = {**turn, "tool_call": {"name": "look", "status": "ok"}}
+        self._post(client, conv, [done])
+        resp = self._post(client, conv, [running, done])
+        assert resp.status_code == 200
+        assert resp.get_json() == {
+            "status": "already_acked",
+            "conversation_id": conv,
+            "messages_added": 0,
+            "messages_revised": 0,
+        }
+        log = client.get(f"/api/v2/conversations/{conv}").get_json()["log"]
+        (tool,) = [m for m in log if (m.get("metadata") or {}).get("voice_call")]
+        assert tool["content"] == "Voice tool call: look → ok"
+        assert tool["metadata"]["voice_call"]["tool_call"] == done["tool_call"]
 
     def test_revised_turn_is_updated_in_place(self, client: FlaskClient):
         """A provider revision (longer final text for the same turn) replaces the

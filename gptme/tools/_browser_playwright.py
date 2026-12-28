@@ -3,8 +3,6 @@ import json
 import logging
 import os
 import re
-import shutil
-import subprocess
 import tempfile
 import time
 import urllib.parse
@@ -24,6 +22,7 @@ from playwright.sync_api import (
     TimeoutError as PlaywrightTimeoutError,
 )
 
+from ..util.install import get_extras_install_command
 from ..util.workspace import current_workspace
 from ._browser_format import format_snapshot as _format_snapshot
 from ._browser_thread import (
@@ -318,12 +317,8 @@ def _load_page(browser: Browser, url: str) -> tuple[str, bool]:
         page_errors.append(f"Navigation error: {e}")
         # Don't re-raise, just capture the error
     else:
-        # Best effort: pages that keep polling or streaming never reach network
-        # idle, and the loaded document is still worth reading.
         try:
-            page.wait_for_load_state("networkidle", timeout=NETWORK_IDLE_TIMEOUT_MS)
-        except PlaywrightTimeoutError:
-            pass
+            _wait_for_network_idle(page)
         except Exception as e:
             page_errors.append(f"Navigation error: {e}")
 
@@ -687,6 +682,29 @@ def _list_results_duckduckgo(page) -> str:
     return titleurl_to_list(hits)
 
 
+def _wait_for_network_idle(
+    page: Page, budget_ms: float = NETWORK_IDLE_TIMEOUT_MS
+) -> None:
+    """Give scripts a moment to fill a loaded page.
+
+    Best effort: pages that keep polling or streaming never reach network idle,
+    and the loaded document is still worth reading.
+    """
+    timeout = min(NETWORK_IDLE_TIMEOUT_MS, budget_ms)
+    if timeout <= 0:  # Playwright reads 0 as "no timeout"
+        return
+    try:
+        _validate_page_url(page.url)
+    except ValueError:
+        # A redirect landed outside the allowlist: don't let that page's scripts
+        # run on. The caller's own check rejects it.
+        return
+    try:
+        page.wait_for_load_state("networkidle", timeout=timeout)
+    except PlaywrightTimeoutError:
+        pass
+
+
 def _get_aria_snapshot(browser: Browser, url: str) -> str:
     """Load a page and return its ARIA accessibility snapshot."""
     managed = _create_page(
@@ -695,9 +713,8 @@ def _get_aria_snapshot(browser: Browser, url: str) -> str:
     )
     page = managed.page
     try:
-        page.goto(
-            url
-        )  # waits for "load" state by default; networkidle can hang on SPAs/analytics
+        page.goto(url)  # waits for the "load" state
+        _wait_for_network_idle(page)
         # A redirect can land outside the allowlist; reject the final URL.
         _validate_page_url(page.url)
         snapshot = page.locator("body").aria_snapshot()
@@ -835,6 +852,7 @@ def _goto_and_snapshot(url: str) -> str:
         # disables Playwright's deadline, so keep the remaining wait positive.
         remaining_ms = max(1, (deadline - _monotonic()) * 1000)
         page.wait_for_load_state("load", timeout=remaining_ms)
+        _wait_for_network_idle(page, budget_ms=(deadline - _monotonic()) * 1000)
         # A redirect may land outside the allowlist; reject the final URL.
         _validate_page_url(page.url)
     except PlaywrightTimeoutError as e:
@@ -1547,38 +1565,12 @@ def screenshot_url(url: str, path: Path | str | None = None) -> Path:
     return path
 
 
-def html_to_markdown(html):
-    # check that pandoc is installed
-    if not shutil.which("pandoc"):
-        raise Exception("Pandoc is not installed. Needed for browsing.")
-
-    p = subprocess.Popen(
-        [
-            "pandoc",
-            "-f",
-            "html-native_divs-native_spans",
-            "-t",
-            "markdown-inline_code_attributes-fenced_code_attributes",
-            "--lua-filter",
-            str(Path(__file__).with_name("_browser_markdown.lua")),
-        ],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
+def html_to_markdown(html: str) -> str:
     try:
-        stdout, stderr = p.communicate(input=html.encode(), timeout=30)
-    except subprocess.TimeoutExpired:
-        p.kill()
-        p.communicate()
-        raise Exception("Pandoc timed out while converting HTML to markdown") from None
-
-    if p.returncode != 0:
-        raise Exception(
-            f"Pandoc returned error code {p.returncode}: "
-            f"{stderr.decode('utf-8', errors='replace')}"
-        )
-
-    # Reader options and the AST filter remove presentation noise before writing;
-    # global text rewrites would also corrupt fenced, indented and inline code.
-    return stdout.decode("utf-8", errors="replace")
+        from ._browser_markdown import convert
+    except ImportError as e:
+        raise RuntimeError(
+            f"{e}. It belongs to gptme's browser extra. Install it with: "
+            + get_extras_install_command("browser")
+        ) from e
+    return convert(html)

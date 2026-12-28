@@ -24,6 +24,8 @@ def _connection_error(cause: Exception) -> openai.APIConnectionError:
         httpx.UnsupportedProtocol("Request URL is missing an 'http://' or 'https://'"),
         httpx.LocalProtocolError("Illegal header value b'Bearer sk-x\n'"),
         httpx.InvalidURL("Invalid port"),
+        httpx2.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED] self-signed"),
+        httpx2.ProxyError("407 Proxy Authentication Required"),
     ],
 )
 def test_deterministic_request_errors_are_not_transient(cause: Exception) -> None:
@@ -36,6 +38,7 @@ def test_deterministic_request_errors_are_not_transient(cause: Exception) -> Non
         httpx.ConnectError("refused"),
         httpx.ConnectTimeout("slow"),
         httpx.RemoteProtocolError("peer closed"),
+        httpx2.ProxyError("502 Bad Gateway"),
     ],
 )
 def test_real_network_failures_stay_transient(cause: Exception) -> None:

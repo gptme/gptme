@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import signal
+import sys
 import threading
 import time
 from pathlib import Path
@@ -68,8 +69,11 @@ from click_default_group import DefaultGroup
 from gptme.config import get_config, resolve_model_source, set_config_from_workspace
 
 from ..cli.completion import complete_model
+from ..cli.fatal_error import ReportLogsDirError
+from ..dirs import get_logs_dir
 from ..init import init, init_logging
 from ..telemetry import init_telemetry, shutdown_telemetry
+from ..util.ca_bundle import use_certifi_without_system_store
 from ..util.env_file import load_user_dotenv
 from ..util.install import get_extras_install_command
 from .constants import _pick_fallback_model
@@ -122,6 +126,8 @@ def _pid_alive(pid: int) -> bool:
     permission to signal the target. Returns False if the process is gone or
     if EPERM means the PID was recycled by a different user.
     """
+    if sys.platform == "win32":
+        return _pid_alive_windows(pid)
     try:
         os.kill(pid, 0)
         return True
@@ -131,6 +137,27 @@ def _pid_alive(pid: int) -> bool:
         # PID exists but we can't signal it — likely recycled to a different
         # user. Treat as dead so we don't keep watching a stale PID.
         return False
+
+
+def _pid_alive_windows(pid: int) -> bool:
+    # os.kill(pid, 0) is no existence check here: signal 0 is CTRL_C_EVENT, so
+    # it fails with WinError 87 or sends Ctrl+C to a console process group.
+    import ctypes
+
+    synchronize = 0x00100000
+    wait_timeout = 0x00000102
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined,unused-ignore]
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = kernel32.OpenProcess(synchronize, False, pid)
+    if not handle:
+        return False
+    try:
+        # A process handle is signalled once the process has exited.
+        return bool(kernel32.WaitForSingleObject(handle, 0) == wait_timeout)
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 def _start_parent_death_watcher(
@@ -173,7 +200,12 @@ def _start_parent_death_watcher(
                     pass
                 # Send SIGTERM to ourselves so Flask's signal handlers run and
                 # the `finally: shutdown_telemetry()` block fires.
-                os.kill(os.getpid(), signal.SIGTERM)
+                if sys.platform == "win32":
+                    # os.kill(pid, SIGTERM) is TerminateProcess on Windows: the
+                    # handler never runs and the `finally:` cleanup is skipped.
+                    signal.raise_signal(signal.SIGTERM)
+                else:
+                    os.kill(os.getpid(), signal.SIGTERM)
                 return
 
     thread = threading.Thread(target=_watcher, name="parent-death-watcher", daemon=True)
@@ -238,7 +270,7 @@ def main():
         exit(1)
 
 
-@main.command("serve")
+@main.command("serve", cls=ReportLogsDirError)
 @click.option("--debug", is_flag=True, help="Debug mode")
 @click.option("-v", "--verbose", is_flag=True, help="Verbose output")
 @click.option(
@@ -331,6 +363,19 @@ def main():
     ),
 )
 @click.option(
+    "--default-workspace",
+    default=None,
+    envvar="GPTME_SERVER_DEFAULT_WORKSPACE",
+    type=click.Path(exists=True, file_okay=False, resolve_path=True),
+    help=(
+        "Default workspace for new conversations that don't specify one, e.g. "
+        "an agent's repository on a deployment that serves that agent. Without "
+        "it, new conversations get an isolated per-conversation workspace "
+        "(@log). An explicit client workspace, including '@log', still wins. "
+        "Can also be set via the GPTME_SERVER_DEFAULT_WORKSPACE environment variable."
+    ),
+)
+@click.option(
     "--voice",
     is_flag=True,
     default=False,
@@ -353,6 +398,7 @@ def serve(
     exit_on_parent_death: bool,
     watch_pid: int | None,
     default_profile: str | None,
+    default_workspace: str | None,
     voice: bool,
 ):  # pragma: no cover
     """Starts a server and web UI for gptme."""
@@ -375,6 +421,15 @@ def serve(
     # variables that are already set.
     load_user_dotenv()
 
+    # Without a logs directory no conversation can be saved: refuse to start
+    # rather than fail every request. After .env, which may set its location.
+    get_logs_dir()
+
+    # After .env (a private CA set there must win) and logging (so the choice is
+    # logged), before init() builds any provider client: httpx2 reads
+    # SSL_CERT_FILE when it builds a TLS context (gptme/gptme#7198).
+    use_certifi_without_system_store()
+
     # A model pinned by the operator (--model, MODEL/GPTME_MODEL in the
     # environment, .env or config, [models].default) is a deliberate provider
     # choice: never silently substitute a different provider when it cannot
@@ -385,16 +440,27 @@ def serve(
     if resolution is not None:
         configured_model = resolution[0]
 
+    def init_server(model: str | None, require_llm: bool = True) -> None:
+        from ..tools import UnknownToolError  # fmt: skip
+
+        try:
+            init(
+                model,
+                interactive=False,
+                tool_allowlist=_parse_tools_allowlist(tools),
+                tool_format="markdown",
+                server=True,
+                require_llm=require_llm,
+            )
+        except UnknownToolError as e:
+            # --tools or TOOL_ALLOWLIST names a tool that isn't there, or the
+            # setting cannot be parsed.
+            raise click.ClickException(str(e)) from e
+
     # Try to initialize with provided/configured model
     # If init fails due to missing model/API keys, use fallback
     try:
-        init(
-            model,
-            interactive=False,
-            tool_allowlist=_parse_tools_allowlist(tools),
-            tool_format="markdown",
-            server=True,
-        )
+        init_server(model)
     except (ValueError, KeyError) as e:
         error_msg = str(e)
         is_config_error = (
@@ -421,14 +487,7 @@ def serve(
                 configured_model,
                 error_msg.split("\n", 1)[0],
             )
-            init(
-                configured_model,
-                interactive=False,
-                tool_allowlist=_parse_tools_allowlist(tools),
-                tool_format="markdown",
-                server=True,
-                require_llm=False,
-            )
+            init_server(configured_model, require_llm=False)
         else:
             # No model configured (first-run desktop/Tauri): pick a fallback
             # that matches an available provider so we don't try (and fail) to
@@ -441,14 +500,7 @@ def serve(
             # require_llm=False: if the fallback provider also has no API key
             # (e.g. first-run Tauri with no keys configured), start the server
             # in degraded mode so the user can configure a provider via the UI.
-            init(
-                fallback_model,
-                interactive=False,
-                tool_allowlist=_parse_tools_allowlist(tools),
-                tool_format="markdown",
-                server=True,
-                require_llm=False,
-            )
+            init_server(fallback_model, require_llm=False)
 
     # Initialize telemetry (server is API/WebUI driven, not CLI interactive)
     init_telemetry(
@@ -472,15 +524,19 @@ def serve(
         # IPv6 literals need square brackets in URLs (e.g. ::1 → [::1])
         if ":" in display_host:
             display_host = f"[{display_host}]"
-        click.echo(
-            f"Open the UI: http://{display_host}:{port}/#userToken={urlquote(token, safe='')}"
-        )
+        url = f"http://{display_host}:{port}/"
+        # A token from the environment goes only to a terminal: piped output
+        # ends up in log files (desktop app, service journal, container logs).
+        if shared_token or sys.stdout.isatty():
+            url += f"#userToken={urlquote(token, safe='')}"
+        click.echo(f"Open the UI: {url}")
 
     app = create_app(
         cors_origin=cors_origin,
         host=host,
         webui_dir=webui_dir,
         default_profile=default_profile,
+        default_workspace=default_workspace,
         tool_allowlist=_parse_tools_allowlist(tools),
         allowed_hosts=[h.strip() for h in allowed_hosts.split(",") if h.strip()]
         if allowed_hosts
@@ -546,6 +602,35 @@ def show_token():
         click.echo("=" * 60)
 
 
+@main.command("a2a-repair")
+@click.argument("task_id")
+@click.option(
+    "--grant-id",
+    default=None,
+    help="Require this owning grant ID before releasing the reservation.",
+)
+def repair_a2a_reservation(task_id: str, grant_id: str | None):
+    """Release a stuck A2A peer reservation after verifying the task stopped."""
+    from .a2a_reservations import PeerTaskStore
+
+    if not task_id.strip():
+        raise click.ClickException("task_id must not be empty")
+    store = PeerTaskStore(get_logs_dir())
+    try:
+        result = store.repair(task_id, grant_id=grant_id)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if result is None:
+        raise click.ClickException(f"No A2A reservation found for task {task_id}")
+    owner, was_active = result
+    if was_active:
+        click.echo(f"Released A2A reservation for task {task_id} (grant {owner})")
+    else:
+        click.echo(
+            f"A2A reservation for task {task_id} (grant {owner}) is already inactive"
+        )
+
+
 @main.command("openapi")
 @click.option("-o", "--output", default="openapi.json", help="Output file path")
 def generate_openapi(output: str):
@@ -558,7 +643,7 @@ def generate_openapi(output: str):
 
         spec = generate_openapi_spec()
 
-        with open(output, "w") as f:
+        with open(output, "w", encoding="utf-8") as f:
             json.dump(spec, f, indent=2)
 
         click.echo(f"OpenAPI specification generated: {output}")

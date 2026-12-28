@@ -4,6 +4,8 @@ import type { ChatOptions } from '@/components/ChatInput';
 export interface QueuedMessage {
   id?: string;
   text: string;
+  /** A retry must keep the original steer ID even if its acknowledgement arrives before flush. */
+  retrySteerId?: string;
   sending?: boolean;
   editDraft?: string;
   options: ChatOptions;

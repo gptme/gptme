@@ -148,6 +148,7 @@ def test_max_time_timeout_reports_duration(
         agent_id="slow",
         started_at=started,
         execution_mode="thread",
+        thread=None,
         process=None,
         logdir=tmp_path,
         parent_logdir=None,

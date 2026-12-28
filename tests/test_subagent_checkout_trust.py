@@ -64,6 +64,7 @@ def test_startup_modes_record_checkout_trust(
         child_ws,
         context_window=context_window,
         fork_messages=fork_messages if context_mode == "fork" else None,
+        parent_allow_hosts=None,
     )
 
     initial_msgs = chat.call_args.args[1]

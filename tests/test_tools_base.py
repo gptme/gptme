@@ -6,6 +6,7 @@ ToolSpec properties/methods, ToolUse formatting/parsing, get_path, load_from_fil
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Literal, Union
 
@@ -1012,6 +1013,93 @@ class TestToolUseFormatting:
         ]
         assert streamed == [actual_output]
 
+    def test_native_call_missing_required_argument_is_not_run(self, monkeypatch):
+        # The model sent save's arguments to shell; that used to answer "No output".
+        ran = []
+
+        def execute(code, args, kwargs) -> Message:
+            ran.append(kwargs)
+            return Message("system", "ran")
+
+        spec = ToolSpec(
+            name="test_tool",
+            desc="test",
+            execute=execute,
+            parameters=[Parameter(name="command", type="string", required=True)],
+        )
+        monkeypatch.setattr("gptme.tools.get_tool", lambda name: spec)
+        monkeypatch.setattr("gptme.hooks.trigger_hook", lambda hook_type, data: [])
+        recorded: list[dict] = []
+        monkeypatch.setattr(
+            "gptme.telemetry.record_tool_call",
+            lambda tool, **kw: recorded.append({"tool": tool, **kw}),
+        )
+        streamed: list[Message] = []
+        kwargs = {"path": "/tmp/x.md", "content": "hi"}
+        call = ToolUse("test_tool", None, None, kwargs=kwargs, call_id="call_1")
+        [result] = call.execute(on_result_message=streamed.append)
+
+        assert ran == []
+        assert "missing required argument(s) command" in result.content
+        assert "it got content, path" in result.content
+        assert result.call_id == "call_1"
+        assert result.metadata == {"tool": "test_tool", "tool_status": "failed"}
+        assert streamed == [result]
+        # Counted as a failed call, so wrong-argument calls show in failure rates.
+        assert [(r["tool"], r["success"], r["error_type"]) for r in recorded] == [
+            ("test_tool", False, "MissingArgument")
+        ]
+        # A required argument sent as JSON null is missing too (it would reach the
+        # tool as None and crash there).
+        null_kwargs = {"command": None, "x": "y"}  # as parsed from JSON null
+        call = ToolUse("test_tool", None, None, kwargs=null_kwargs, call_id="n")  # type: ignore[arg-type]
+        [null_result] = call.execute()
+        assert ran == []
+        assert "missing required argument(s) command (it got x)" in null_result.content
+        call = ToolUse("test_tool", None, None, kwargs={"command": "ls"}, call_id="c")
+        list(call.execute())
+        assert ran == [{"command": "ls"}]
+        # A schema that allows null (MCP: "type": ["string", "null"]) takes it as a value.
+        spec.parameters[0] = Parameter(
+            name="command",
+            type=["string", "null"],  # type: ignore[arg-type]
+            required=True,
+        )
+        ran.clear()
+        call = ToolUse("test_tool", None, None, kwargs={"command": None}, call_id="d")  # type: ignore[dict-item]
+        list(call.execute())
+        assert ran == [{"command": None}]
+        # So does an omitted type (anyOf schemas), which Parameter keeps as None.
+        spec.parameters[0] = Parameter(name="command", type=None, required=True)
+        ran.clear()
+        call = ToolUse("test_tool", None, None, kwargs={"command": None}, call_id="f")  # type: ignore[dict-item]
+        list(call.execute())
+        assert ran == [{"command": None}]
+        # Function-derived parameters (ToolSpec.from_function) carry Python type names.
+        for py_type in ("Union[str, None]", "any"):
+            spec.parameters[0] = Parameter(name="command", type=py_type, required=True)
+            ran.clear()
+            call = ToolUse(
+                "test_tool",
+                None,
+                None,
+                kwargs={"command": None},  # type: ignore[dict-item]
+                call_id="g",
+            )
+            list(call.execute())
+            assert ran == [{"command": None}], py_type
+        # An absent key is still missing.
+        ran.clear()
+        [absent] = ToolUse("test_tool", None, None, kwargs={}, call_id="e").execute()
+        assert ran == []
+        assert "missing required argument(s) command" in absent.content
+
+    def test_shell_call_with_empty_command_is_an_error(self):
+        from gptme.tools.shell import get_shell_command
+
+        with pytest.raises(ValueError, match="`command` is empty"):
+            get_shell_command(None, None, {"command": " "})
+
     @pytest.mark.parametrize("call_id", [None, "call-post-hook"])
     @pytest.mark.parametrize("result_kind", ["empty", "single", "generator"])
     def test_post_hook_error_does_not_mark_successful_tool_failed(
@@ -1349,6 +1437,22 @@ tool_b = ToolSpec(name="tool_b", desc="Second")
         names = {t.name for t in tools}
         assert "tool_a" in names
         assert "tool_b" in names
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("x = 1\ny = (\n", r"SyntaxError: .*line 2"),
+            (
+                "x = 1\nimport nosuchdep_xyz\n",
+                r"No module named 'nosuchdep_xyz' \(line 2\)",
+            ),
+        ],
+    )
+    def test_broken_file_names_file_and_line(self, tmp_path, text, expected):
+        tool_file = tmp_path / "broken.py"
+        tool_file.write_text(text)
+        with pytest.raises(ValueError, match=rf"broken\.py: .*{expected}"):
+            load_from_file(tool_file)
 
 
 # ── set/get tool_format ────────────────────────────────────────────
@@ -1722,3 +1826,41 @@ class TestToolExecutePreDeny:
 
         assert not target.exists(), "the shell command must not have run"
         assert any("test policy" in msg.content for msg in yielded)
+
+
+def test_xml_examples_show_no_markdown_tool_calls():
+    """A fenced call does not run in XML format, so no tool may teach one there."""
+    from gptme.tools import get_available_tools
+
+    tools = get_available_tools()
+    block_types = {block for tool in tools for block in tool.block_types}
+    wrong = {
+        tool.name: fences
+        for tool in tools
+        if (
+            fences := [
+                lang
+                for lang in re.findall(
+                    r"^(?:> )?```([\w-]+)(?:\s.*)?$",
+                    tool.get_examples("xml"),
+                    re.MULTILINE,
+                )
+                if lang in block_types
+            ]
+        )
+    }
+    assert wrong == {}
+
+
+@pytest.mark.parametrize("tool_format", ["markdown", "xml"])
+@pytest.mark.parametrize("name", ["complete", "progress", "restart", "vent", "watch"])
+def test_example_calls_parse_in_the_active_format(name, tool_format):
+    from gptme.tools import get_available_tools, tools_loaded_as
+
+    tool = next(t for t in get_available_tools() if t.name == name)
+    with tools_loaded_as([tool]):
+        prompt = tool.get_tool_prompt(True, tool_format)
+        calls = list(
+            ToolUse.iter_from_content(prompt, tool_format_override=tool_format)
+        )
+    assert name in {call.tool for call in calls}

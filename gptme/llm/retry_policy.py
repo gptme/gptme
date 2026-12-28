@@ -138,6 +138,13 @@ def _retry_after_seconds(error: Any) -> float | None:
     return delay if delay >= 0 else None
 
 
+def outlasts_retries(error: Any, retries_left: int) -> bool:
+    """True if the provider's Retry-After lies beyond all the retries left, so
+    none of them can succeed (a daily limit that resets in hours)."""
+    retry_after = _retry_after_seconds(error)
+    return retry_after is not None and retry_after > MAX_RETRY_DELAY * retries_left
+
+
 def retry_delay_for_error(
     error: Any, attempt: int, base_delay: float = DEFAULT_BASE_DELAY
 ) -> float:

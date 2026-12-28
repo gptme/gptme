@@ -8,6 +8,7 @@ subagent() function in api.py.
 """
 
 import contextlib
+import functools
 import logging
 import os
 import random
@@ -26,9 +27,17 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO, Literal
 
+from ...llm.request_cancel import (
+    RequestAborted,
+    bind_thread_request_cancel,
+    register_thread_request_cancel,
+    release_thread_request_cancel,
+)
 from ...llm.retry_abort import bind_thread_generation, release_thread
 from ...message import Message
 from ...prompt_queue import drain_steer_prompts
+from ...util.env_flag import env_flag
+from ...util.interrupt import stoppable_worker
 from ...util.workspace import current_workspace
 from .. import (
     clear_tools,
@@ -49,7 +58,6 @@ from .._allowlist import (
     matching_allowlist_tools,
     tool_matches_allowlist,
 )
-from .._url_safety import _get_allow_hosts
 from ..base import (
     ToolFormat,
     ToolSpec,
@@ -64,6 +72,7 @@ from .types import (
     ReturnType,
     _subagents,
     _subagents_lock,
+    ended_now,
     preserved_notice,
     set_subagent_result_if_absent,
     update_subagent_result_with_branch,
@@ -106,6 +115,57 @@ def _effective_child_tool_format(model: str | None) -> ToolFormat | None:
     dialect-specific examples out of the prompt instead of risking a mismatch.
     """
     return _declared_child_tool_format(model)
+
+
+def _capture_parent_allow_hosts() -> list[str] | None:
+    """Snapshot the parent session's host allowlist for a child thread.
+
+    Thread-mode subagents start with a fresh contextvars context, so
+    ``_get_allow_hosts()`` would otherwise default to None (unrestricted)
+    and ``--allow-hosts`` would not be enforced (#6730). Prefer the live
+    ContextVar (what URL checks enforce). Fall back to
+    ``chat_config.allow_hosts`` when the ContextVar is still at its default.
+    """
+    from ...config import get_config
+    from .._url_safety import _get_allow_hosts
+
+    hosts = _get_allow_hosts()
+    if hosts is not None:
+        return list(hosts)
+    chat = get_config().chat
+    if chat is not None and chat.allow_hosts is not None:
+        return list(chat.allow_hosts)
+    return None
+
+
+def _allow_hosts_cli_args(hosts: list[str] | None) -> list[str]:
+    """Return argv fragments for the child's ``--allow-hosts`` flag.
+
+    The CLI takes one comma-separated value (see ``gptme.cli.main`` and
+    ``parse_allow_hosts``), not repeated flags. ``None`` (unrestricted) omits
+    the flag. An empty list is a deliberate block-all allowlist and is
+    forwarded as ``--allow-hosts=`` so ``parse_allow_hosts('')`` yields ``[]``.
+    """
+    if hosts is None:
+        return []
+    return [f"--allow-hosts={','.join(hosts)}"]
+
+
+def _apply_parent_allow_hosts(parent_allow_hosts: list[str] | None) -> None:
+    """Install the captured host allowlist in this (child) context.
+
+    Both the ContextVar and ChatConfig must carry the value: ``chat()``
+    re-applies ``chat_config.allow_hosts`` at startup, which would otherwise
+    clobber a ContextVar-only copy when a ChatConfig is present.
+    """
+    from ...config import get_config
+    from .._url_safety import set_session_allow_hosts
+
+    hosts = list(parent_allow_hosts) if parent_allow_hosts is not None else None
+    config = get_config()
+    if config.chat is not None:
+        config.chat.allow_hosts = hosts
+    set_session_allow_hosts(hosts)
 
 
 def _capture_subprocess_tools(
@@ -466,7 +526,7 @@ def _load_agent_memory(profile_name: str | None) -> tuple[str | None, Path | Non
 
     if memory_file.exists():
         try:
-            content = memory_file.read_text().strip()
+            content = memory_file.read_text(encoding="utf-8").strip()
             if content:
                 return content, memory_dir
         except Exception as e:
@@ -627,6 +687,24 @@ def _record_checkout_trust(messages: list[Message], workspace: Path) -> list[Mes
     return messages
 
 
+def _in_subagent_thread(fn):
+    """Mark the thread running a thread-mode subagent (see confirm.subagent_thread).
+
+    While marked, the subagent's own chat(interactive=False, no_confirm=True)
+    does not overwrite the recorded confirmation mode of its parent session.
+    """
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        from ...hooks.confirm import subagent_thread  # fmt: skip
+
+        with subagent_thread():
+            return fn(*args, **kwargs)
+
+    return wrapper
+
+
+@_in_subagent_thread
 def _create_subagent_thread(
     prompt: str,
     logdir: Path,
@@ -649,7 +727,10 @@ def _create_subagent_thread(
     *,
     resume: bool = False,
     parent_tool_allowlist: list[str] | None = None,
+    parent_allow_hosts: list[str] | None,
     fork_tool_schema: ForkToolSchema | None = None,
+    require_confirmation: bool | None = None,
+    server_read_checks: bool | None = None,
 ) -> None:
     """Shared function for running subagent threads.
 
@@ -685,6 +766,11 @@ def _create_subagent_thread(
             before the thread starts. The child thread starts with an empty
             context, so without this it would load the full default toolset
             and a profile could re-grant tools the operator excluded.
+        parent_allow_hosts: The parent session's ``--allow-hosts`` list,
+            captured in the parent's context (``_capture_parent_allow_hosts()``)
+            before the thread starts. Required keyword-only; None means
+            unrestricted. Omitting it raises TypeError so a missed argument
+            cannot fail open.
         fork_tool_schema: The parent's tool format and native tools, for a fork
             that should reuse the parent's prompt cache. Ignored when a profile
             restricts the tools: enforcing the restriction comes first.
@@ -759,6 +845,10 @@ def _create_subagent_thread(
         if parent_tool_allowlist is not None
         else None,
     )
+    # Child threads start with a fresh ContextVar context (default None =
+    # unrestricted). Re-apply the parent's host allowlist so web tools cannot
+    # widen --allow-hosts. Callers must pass the list captured in the parent.
+    _apply_parent_allow_hosts(parent_allow_hosts)
     _ensure_subagent_signal_tools_loaded()
     # Child threads have their own ContextVar context, so this does not leak
     # into the parent; it guards calls the toolset filter below cannot see.
@@ -771,6 +861,27 @@ def _create_subagent_thread(
     from ...hooks import HookType, register_hook  # fmt: skip
 
     register_hook("subagent-control", HookType.STEP_PRE, _subagent_control_hook, 0)
+
+    # The parent session asks the user before running tools: this child cannot
+    # prompt, so calls no higher-priority hook approves are skipped instead of
+    # auto-confirmed (#6729). prepare_execution_environment() above registered
+    # this thread's default hooks (guardrails, shell allowlist).
+    from ...hooks.confirm import (  # fmt: skip
+        inherit_confirmation_mode,
+        register_subagent_fail_closed_confirm,
+        session_requires_confirmation,
+        session_uses_server_read_checks,
+    )
+
+    # Prefer the mode captured by the spawning session at spawn time; a child
+    # thread does not inherit the parent's ContextVars (#6729).
+    if require_confirmation is None:
+        require_confirmation = session_requires_confirmation()
+    if server_read_checks is None:
+        server_read_checks = session_uses_server_read_checks()
+    inherit_confirmation_mode(require_confirmation, server=server_read_checks)
+    if require_confirmation:
+        register_subagent_fail_closed_confirm(server_read_checks=server_read_checks)
 
     # Get tools, filtered by profile if applicable
     if tool_allowlist is not None:
@@ -819,7 +930,7 @@ def _create_subagent_thread(
                 "only agent identity and tools will be included",
                 context_include,
             )
-        include_examples = not bool(os.environ.get("GPTME_NO_EXAMPLES"))
+        include_examples = not env_flag("GPTME_NO_EXAMPLES")
         initial_msgs = list(
             prompt_gptme(False, None, agent_name=None, tools=available_tools)
         ) + list(
@@ -851,7 +962,7 @@ def _create_subagent_thread(
                 "context_mode='fork' but no parent messages were provided; "
                 "falling back to a fresh 'full' context"
             )
-            include_examples = not bool(os.environ.get("GPTME_NO_EXAMPLES"))
+            include_examples = not env_flag("GPTME_NO_EXAMPLES")
             initial_msgs = get_prompt(
                 available_tools,
                 interactive=False,
@@ -864,7 +975,7 @@ def _create_subagent_thread(
         # controls the context set explicitly via context_include instead.
         from ...prompts import prompt_gptme, prompt_tools
 
-        include_examples = not bool(os.environ.get("GPTME_NO_EXAMPLES"))
+        include_examples = not env_flag("GPTME_NO_EXAMPLES")
         initial_msgs = []
 
         # Type narrowing: context_include validated as not None by caller
@@ -887,7 +998,7 @@ def _create_subagent_thread(
             )
     else:  # "full" mode (default)
         # Full context (using profile-filtered tools)
-        include_examples = not bool(os.environ.get("GPTME_NO_EXAMPLES"))
+        include_examples = not env_flag("GPTME_NO_EXAMPLES")
         initial_msgs = get_prompt(
             available_tools,
             tool_format=tool_format,
@@ -1005,10 +1116,10 @@ def _create_subagent_thread(
             )
         )
 
-    # Store an absolute deadline so every Anthropic request and retry can
+    # Store an absolute deadline so every in-process provider request and retry can
     # recompute its shrinking budget. Clear it below to avoid thread-local leaks.
     if max_time is not None and started_at is not None:
-        from ...llm.llm_anthropic import set_subagent_request_deadline  # fmt: skip
+        from ...llm.subagent_deadline import set_subagent_request_deadline  # fmt: skip
 
         set_subagent_request_deadline(started_at + max_time)
 
@@ -1029,25 +1140,24 @@ def _create_subagent_thread(
     chat_context.run(shell._promoted_next_state.set, None)
 
     try:
-        chat_context.run(
-            chat,
-            prompt_msgs,
-            initial_msgs,
-            logdir=logdir,
-            workspace=workspace,
-            model=model,
-            stream=False,
-            no_confirm=True,
-            interactive=False,
-            show_hidden=False,
-            tool_format=tool_format,
-            output_format="quiet",
-        )
+        with stoppable_worker():
+            chat_context.run(
+                chat,
+                prompt_msgs,
+                initial_msgs,
+                logdir=logdir,
+                workspace=workspace,
+                model=model,
+                stream=False,
+                no_confirm=True,
+                interactive=False,
+                show_hidden=False,
+                tool_format=tool_format,
+                output_format="quiet",
+            )
     finally:
         # Clear the deadline so it does not leak to a later call on this thread.
         if max_time is not None and started_at is not None:
-            from ...llm.llm_anthropic import set_subagent_request_deadline  # fmt: skip
-
             set_subagent_request_deadline(None)
         # Signal immediately when chat() returns — before any caller cleanup.
         # This closes the window between "chat() last drain" and the caller
@@ -1167,8 +1277,10 @@ def _run_subagent_subprocess(
     resume: bool = False,
     writer_lease: BinaryIO | None = None,
     parent_tool_allowlist: list[str] | None = None,
+    parent_allow_hosts: list[str] | None,
     tools_arg: str | None = None,
-    parent_allow_hosts: list[str] | None = None,
+    require_confirmation: bool | None = None,
+    server_read_checks: bool | None = None,
 ) -> subprocess.Popen:
     """Run a subagent in a subprocess for output isolation.
 
@@ -1204,20 +1316,44 @@ def _run_subagent_subprocess(
         writer_lease: Pre-acquired writer lease (see ``acquire_writer_lease``).
             Ownership transfers here: it is handed to the child and closed in
             this process. When None, the lease is acquired here.
+        parent_allow_hosts: The parent session's ``--allow-hosts`` list,
+            captured in the parent's context before this worker thread starts.
+            Required keyword-only. Forwarded as ``--allow-hosts=<list>``.
+            None means unrestricted (flag omitted). Omitting it raises
+            TypeError so a missed argument cannot fail open.
 
     Returns:
         The subprocess.Popen object for monitoring
     """
+    from ...hooks.confirm import (  # fmt: skip
+        SUBAGENT_REQUIRE_CONFIRMATION_ENV,
+        session_requires_confirmation,
+    )
     from .hooks import _get_complete_instruction
 
+    # Children always run non-interactively (-n): their stdin is the prompt
+    # pipe, so they could never prompt. --no-confirm is only passed when the
+    # parent session does not require confirmation; otherwise the child is told
+    # through the environment to fail closed on calls that need confirmation,
+    # instead of auto-confirming them (#6729).
+    # Prefer the mode captured by the spawning session at spawn time; this may
+    # run in a launcher thread after waiting for a concurrency slot (#6729).
+    if require_confirmation is None:
+        require_confirmation = session_requires_confirmation()
+    if server_read_checks is None:
+        from ...hooks.confirm import session_uses_server_read_checks  # fmt: skip
+
+        server_read_checks = session_uses_server_read_checks()
     cmd = [
         sys.executable,
         "-m",
         "gptme",
         "-n",  # Non-interactive
-        "--no-confirm",
-        f"--name={logdir.name}",  # Just the folder name, not full path
     ]
+    if not require_confirmation:
+        cmd.append("--no-confirm")
+    cmd.append(f"--name={logdir.name}")  # Just the folder name, not full path
+    cmd.extend(_allow_hosts_cli_args(parent_allow_hosts))
 
     if resume:
         cmd.append("--resume")
@@ -1247,13 +1383,6 @@ def _run_subagent_subprocess(
             else _subprocess_tools_arg(profile_tools, parent_tool_allowlist),
         ]
     )
-
-    # Forward the parent's web host allowlist. The child is a fresh process, so
-    # a list given only on the parent's command line or in its chat config
-    # would not reach it. An empty list joins to "", which the CLI parses as
-    # "block every host"; None leaves the child unrestricted (or on its env).
-    if parent_allow_hosts is not None:
-        cmd.append(f"--allow-hosts={','.join(parent_allow_hosts)}")
 
     # Map context_window/context_mode/context_include to CLI flags.
     if context_window == 0:
@@ -1338,7 +1467,7 @@ def _run_subagent_subprocess(
     # This avoids ARG_MAX limits for large prompts and keeps argv clean.
     # gptme reads stdin when it's not a TTY and uses the content as the prompt.
     # Write UTF-8, not the locale codec: the child decodes stdin bytes as UTF-8
-    # (cli.main._read_stdin), and a legacy code page cannot encode most prompts.
+    # (cli.piped_input.read_stdin), and a legacy code page cannot encode most prompts.
     with tempfile.NamedTemporaryFile(
         mode="w",
         suffix=".txt",
@@ -1352,6 +1481,11 @@ def _run_subagent_subprocess(
     # Environment for the subprocess: convey agent identity and progress channel.
     env = os.environ.copy()
     env["GPTME_SUBAGENT_AGENT_ID"] = logdir.name.removeprefix("subagent-")
+    if require_confirmation:
+        env[SUBAGENT_REQUIRE_CONFIRMATION_ENV] = "server" if server_read_checks else "1"
+    else:
+        # Never inherit a stale marker from this process's own environment.
+        env.pop(SUBAGENT_REQUIRE_CONFIRMATION_ENV, None)
     # The child decides which of the parent-sent tool names it can run (#5379).
     # Consumed once by the child and not inherited by anything it launches.
     env["GPTME_SUBAGENT_TOOL_DEFERRAL"] = "1"
@@ -1377,8 +1511,8 @@ def _run_subagent_subprocess(
             pass_fds = (lock_fd.fileno(),)
 
         with (
-            open(tmpfile_path) as stdin_file,
-            open(stderr_path, "w") as stderr_file,
+            open(tmpfile_path, encoding="utf-8") as stdin_file,
+            open(stderr_path, "w", encoding="utf-8") as stderr_file,
         ):
             process = subprocess.Popen(
                 cmd,
@@ -1556,7 +1690,7 @@ def _drain_progress_file(
     if not progress_file.exists():
         return file_pos
     try:
-        with open(progress_file) as f:
+        with open(progress_file, encoding="utf-8") as f:
             f.seek(file_pos)
             while True:
                 raw_line = f.readline()
@@ -1701,7 +1835,12 @@ def _group_started_after(pgid: int, after_ticks: int | None) -> bool:
         if not entry.isdigit():
             continue
         try:
-            rest = Path(f"/proc/{entry}/stat").read_text().rsplit(")", 1)[1].split()
+            rest = (
+                Path(f"/proc/{entry}/stat")
+                .read_text(encoding="utf-8", errors="replace")
+                .rsplit(")", 1)[1]
+                .split()
+            )
             member_pgrp = int(rest[2])  # field 5
             member_start = int(rest[19])  # field 22
         except (OSError, IndexError, ValueError):
@@ -1725,7 +1864,7 @@ def _kill_recorded_shell_groups(
     if sys.platform == "win32":
         return
     try:
-        lines = pgid_file.read_text().splitlines()
+        lines = pgid_file.read_text(encoding="utf-8").splitlines()
     except OSError:
         return
     own_pgid = os.getpgid(0)
@@ -1787,6 +1926,16 @@ def _terminate_subprocess(
             process.wait(timeout=final_wait_timeout)
     if shell_pgid_file is not None:
         _kill_recorded_shell_groups(shell_pgid_file, after_ticks=cli_start)
+
+
+def _wait_while_alive(thread: threading.Thread) -> None:
+    """Wait for ``thread``, leaving a Ctrl+C free to interrupt the wait.
+
+    Not Thread.join(): before Python 3.13 an interrupt landing there marks the
+    *waited-for* thread as finished while it still runs, so a stop skips it.
+    """
+    while thread.is_alive():
+        time.sleep(0.05)
 
 
 def _reap_pipeline_subprocess(sa: "Subagent", process: subprocess.Popen) -> None:
@@ -2071,9 +2220,18 @@ def _run_planner(
     # Executors run in threads that start with an empty tool context; capture
     # the operator allowlist here so they cannot widen it (#3974, #5192).
     parent_tool_allowlist = get_session_allowlist()
-    # Same for the web host allowlist: subprocess executors are launched from
-    # fresh threads where it reads as None (unrestricted).
-    parent_allow_hosts = _get_allow_hosts()
+    # Same for the web host allowlist: child threads and subprocess launchers
+    # start with a fresh context where it reads as None (unrestricted).
+    parent_allow_hosts = _capture_parent_allow_hosts()
+    # Captured here, in the spawning session's context: executors are started
+    # by plain launcher threads that do not inherit ContextVars.
+    from ...hooks.confirm import (  # fmt: skip
+        session_requires_confirmation,
+        session_uses_server_read_checks,
+    )
+
+    require_confirmation = session_requires_confirmation()
+    server_read_checks = session_uses_server_read_checks()
     from gptme.cli.main import get_logdir
 
     from .types import (
@@ -2238,8 +2396,20 @@ def _run_planner(
                             )
                             _cleanup_isolation(_sa)
                             return
+                    # Same handshake as api._launch_subprocess: a Stop that catches
+                    # this run before its process exists waits for it to be ended.
+                    launch_ready = threading.Event()
+                    with _sa._cancel_lock:
+                        cancelled_early = _sa.cancel_event.is_set()
+                        if not cancelled_early:
+                            object.__setattr__(_sa, "_launch_ready", launch_ready)
+                    if cancelled_early:
+                        _cleanup_isolation(_sa)
+                        return
                     try:
                         process = _run_subagent_subprocess(
+                            require_confirmation=require_confirmation,
+                            server_read_checks=server_read_checks,
                             tools_arg=_tools_arg,
                             parent_tool_allowlist=parent_tool_allowlist,
                             parent_allow_hosts=parent_allow_hosts,
@@ -2253,16 +2423,22 @@ def _run_planner(
                             reasoning_effort=reasoning_effort,
                             context_window=_context_window,
                         )
-                    except Exception as e:
+                    except BaseException as e:
+                        # No handle will be published: release a waiting Stop.
+                        _sa._pipeline_reap_done.set()
+                        launch_ready.set()
+                        if not isinstance(e, Exception):
+                            raise
                         logger.error(
                             f"Executor {_sa.agent_id} subprocess failed: {e}",
                             exc_info=True,
                         )
                         from .hooks import notify_completion
-                        from .types import ReturnType, set_subagent_result_if_absent
 
                         if set_subagent_result_if_absent(
-                            _sa.agent_id, ReturnType("failure", str(e)), attempt=_sa
+                            _sa.agent_id,
+                            ended_now("failure", str(e), _sa.started_at),
+                            attempt=_sa,
                         ):
                             notify_completion(
                                 _sa.agent_id,
@@ -2273,7 +2449,9 @@ def _run_planner(
                             )
                         _cleanup_isolation(_sa)
                         return
-                    object.__setattr__(_sa, "process", process)
+                    from .api import _publish_process  # api imports this module
+
+                    _publish_process(_sa, process, launch_ready)
                     _monitor_subprocess(_sa)
                 finally:
                     release_thread()
@@ -2291,7 +2469,7 @@ def _run_planner(
                 logger.info(
                     f"Waiting for {executor_id} subprocess to complete (sequential mode)"
                 )
-                monitor_t.join()
+                _wait_while_alive(monitor_t)
                 logger.info(f"Executor {executor_id} subprocess completed")
         else:
             # Thread mode: original behavior for explore/implement roles
@@ -2310,6 +2488,9 @@ def _run_planner(
                 parent_logdir=parent_logdir,
                 parent_branch=parent_branch,
             )
+            # The registered run, filled in before the thread starts: a failure
+            # must be saved on this run, not on another one holding the same ID.
+            own_run: list[Subagent] = []
 
             def run_executor(
                 executor_agent_id=executor_id,
@@ -2319,10 +2500,12 @@ def _run_planner(
                 subtask_profile=resolved_profile,
                 cleanup_subagent=cleanup_sa,
                 subtask_context_window=executor_context_window,
+                own_run=own_run,
             ):
                 # Bind retry generation at thread birth so test-teardown
                 # interrupts abort backoffs even post-teardown (see retry_abort).
                 bind_thread_generation()
+                bind_thread_request_cancel()
                 _sem = get_slot_sem()
                 _sem.acquire()
                 try:
@@ -2333,22 +2516,48 @@ def _run_planner(
                                 f"executor {executor_agent_id}"
                             )
                             return
-                    _create_subagent_thread(
-                        parent_tool_allowlist=parent_tool_allowlist,
-                        prompt=prompt,
-                        logdir=log_dir,
-                        model=model,
-                        context_mode=context_mode,
-                        context_include=context_include,
-                        workspace=ws,
-                        target="planner",
-                        profile_name=subtask_profile,
-                        agent_id=executor_agent_id,
-                        redact_secrets=redact_secrets,
-                        context_window=subtask_context_window,
-                        reasoning_effort=reasoning_effort,
+                    try:
+                        _create_subagent_thread(
+                            require_confirmation=require_confirmation,
+                            server_read_checks=server_read_checks,
+                            parent_tool_allowlist=parent_tool_allowlist,
+                            parent_allow_hosts=parent_allow_hosts,
+                            prompt=prompt,
+                            logdir=log_dir,
+                            model=model,
+                            context_mode=context_mode,
+                            context_include=context_include,
+                            workspace=ws,
+                            target="planner",
+                            profile_name=subtask_profile,
+                            agent_id=executor_agent_id,
+                            redact_secrets=redact_secrets,
+                            context_window=subtask_context_window,
+                            reasoning_effort=reasoning_effort,
+                        )
+                    except RequestAborted:
+                        return
+                except Exception as e:
+                    # Without a saved result a restarted parent shows the time
+                    # since the start as the run's duration, still growing.
+                    logger.error(
+                        f"Executor {executor_agent_id} thread failed: {e}",
+                        exc_info=True,
                     )
+                    if set_subagent_result_if_absent(
+                        executor_agent_id,
+                        ended_now("failure", str(e), cleanup_subagent.started_at),
+                        attempt=own_run[0],
+                    ):
+                        notify_completion(
+                            executor_agent_id,
+                            "failure",
+                            f"Executor thread failed: {e}",
+                            parent_logdir=cleanup_subagent.parent_logdir,
+                            parent_branch=cleanup_subagent.parent_branch,
+                        )
                 finally:
+                    release_thread_request_cancel()
                     release_thread()
                     try:
                         _cleanup_isolation(cleanup_subagent)
@@ -2368,6 +2577,7 @@ def _run_planner(
                 logdir,
                 model,
                 parent_tool_allowlist=parent_tool_allowlist,
+                parent_allow_hosts=parent_allow_hosts,
                 context_mode=context_mode,
                 context_include=context_include,
                 profile=resolved_profile,
@@ -2382,6 +2592,8 @@ def _run_planner(
             )
             # Register subagent BEFORE starting thread to avoid race condition
             # (matches pattern in api.py — thread closure may look up _subagents)
+            own_run.append(sa)
+            register_thread_request_cancel(t)
             with _subagents_lock:
                 _subagents.append(sa)
             persist_subagent_meta(sa)
@@ -2390,7 +2602,7 @@ def _run_planner(
             # Sequential mode: wait for each task to complete before starting next
             if execution_mode == "sequential":
                 logger.info(f"Waiting for {executor_id} to complete (sequential mode)")
-                t.join()
+                _wait_while_alive(t)
                 logger.info(f"Executor {executor_id} completed")
 
     # Parallel mode: all executors (threads/subprocesses) already started
