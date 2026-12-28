@@ -3,6 +3,7 @@
 import json
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import anthropic
 import httpx2
@@ -20,7 +21,13 @@ from gptme.config import (
     set_config,
 )
 from gptme.credentials import set_stored_api_key
-from gptme.llm import PROVIDER_API_KEYS, llm_gptme, mark_llm_reply_origin
+from gptme.llm import (
+    PROVIDER_API_KEYS,
+    llm_anthropic,
+    llm_gptme,
+    llm_openai,
+    mark_llm_reply_origin,
+)
 from gptme.llm.credential_errors import _env_key_source
 from gptme.message import Message
 
@@ -310,6 +317,87 @@ def test_other_statuses_keep_the_provider_text(monkeypatch: pytest.MonkeyPatch) 
     error = _openai_401(status=400)
     text, _ = _message(monkeypatch, "openai/gpt-5", error)
     assert text == str(error)
+
+
+def _401_that_repeats(key: str) -> openai.APIStatusError:
+    body = {"message": f"Bad key Bearer {key}"}
+    return openai.APIStatusError(
+        f"Error code: 401 - {body['message']}",
+        response=httpx2.Response(
+            401, request=httpx2.Request("POST", "https://example.com/v1")
+        ),
+        body=body,
+    )
+
+
+@pytest.mark.parametrize("provider", ["openai", "local", "anthropic", "gptme"])
+def test_a_key_repeated_by_the_server_is_not_printed(
+    monkeypatch: pytest.MonkeyPatch, provider: str
+) -> None:
+    client = SimpleNamespace(api_key=SECRET)
+    if provider == "anthropic":
+        monkeypatch.setattr(llm_anthropic, "_anthropic", client)
+    elif provider == "gptme":
+        monkeypatch.setattr(llm_anthropic, "_anthropic_gptme", client)
+    else:
+        monkeypatch.setattr(llm_openai, "clients", {provider: client})
+    text, _ = _message(monkeypatch, f"{provider}/some-model", _401_that_repeats(SECRET))
+    assert SECRET not in text
+    assert "(401: Bad key Bearer [REDACTED])" in text
+
+
+@pytest.mark.parametrize("openai_key", ["abc", "abcdef"])
+@pytest.mark.parametrize("echoed_key", ["abc", "abcdef"])
+def test_overlapping_gptme_client_keys_are_redacted(
+    monkeypatch: pytest.MonkeyPatch, openai_key: str, echoed_key: str
+) -> None:
+    anthropic_key = "abcdef" if openai_key == "abc" else "abc"
+    monkeypatch.setattr(
+        llm_openai, "clients", {"gptme": SimpleNamespace(api_key=openai_key)}
+    )
+    monkeypatch.setattr(
+        llm_anthropic, "_anthropic_gptme", SimpleNamespace(api_key=anthropic_key)
+    )
+    text, _ = _message(monkeypatch, "gptme/some-model", _401_that_repeats(echoed_key))
+    assert "(401: Bad key Bearer [REDACTED])" in text
+
+
+@pytest.mark.parametrize(
+    ("key", "kept"),
+    [(SECRET, kept) for kept in [1, 2, 3, 4, 10, len(SECRET) - 1]]
+    + [("Z9ab", kept) for kept in [1, 2, 3]],
+)
+def test_a_key_cut_off_with_a_long_answer_is_not_printed(
+    monkeypatch: pytest.MonkeyPatch, key: str, kept: int
+) -> None:
+    client = SimpleNamespace(api_key=key)
+    monkeypatch.setattr(llm_openai, "clients", {"openai": client})
+    error = _401_that_repeats(key)
+    # the text is cut after 399 characters, here within the key
+    error.body = {"message": "x" * (398 - kept) + f" {key} and more"}
+    text, _ = _message(monkeypatch, "openai/some-model", error)
+    assert "x [REDACTED]…)" in text
+
+
+def test_a_stand_in_key_does_not_change_the_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = SimpleNamespace(api_key="ollama")
+    monkeypatch.setattr(llm_openai, "clients", {"local": client})
+    text, _ = _message(monkeypatch, "local/some-model", _401_that_repeats("ollama"))
+    assert "(401: Bad key Bearer ollama)" in text
+
+
+@pytest.mark.parametrize("key", ["Q", "Z9", "abc", "hunter2"])
+def test_a_short_secret_repeated_by_the_server_is_not_printed(
+    monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    # A local/compatible server can accept a secret of any length.
+    client = SimpleNamespace(api_key=key)
+    monkeypatch.setattr(llm_openai, "clients", {"local": client})
+    text, _ = _message(monkeypatch, "local/some-model", _401_that_repeats(key))
+    assert key not in text
+    assert "(401: Bad key Bearer [REDACTED])" in text
 
 
 def test_no_credit_reads_as_a_sentence() -> None:

@@ -7,7 +7,7 @@ a bare 401 with a serialized body, which names neither the key nor its source.
 import os
 import re
 import traceback
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from .recovery import (
     _reason_in_body,
@@ -17,6 +17,7 @@ from .recovery import (
 
 if TYPE_CHECKING:
     from ..config import Config
+    from .models import Provider
 
 # Set by ``tag_provider()`` where the model is known. The SDK class does not tell:
 # most providers are reached through the OpenAI SDK.
@@ -198,6 +199,40 @@ def _describe_serialized_body(error: BaseException) -> str | None:
     return f"Error code: {status} - {reason}" if reason else None
 
 
+# The local OpenAI-compatible client uses this when no key is set (llm_openai.py).
+_PUBLIC_PLACEHOLDERS = frozenset({"ollama"})
+
+
+def _without_sent_key(text: str, provider: str) -> str:
+    """*text* with the key of ``provider``'s client taken out.
+
+    From the client, because the SDK leaves the key out of ``error.request``.
+    """
+    from . import llm_anthropic, llm_openai
+
+    clients = (
+        llm_openai.clients.get(cast("Provider", provider)),
+        llm_anthropic.get_client() if provider == "anthropic" else None,
+        llm_anthropic._anthropic_gptme if provider == "gptme" else None,
+    )
+    keys = {
+        key
+        for client in clients
+        if isinstance(key := getattr(client, "api_key", None), str)
+        and key
+        and key not in _PUBLIC_PLACEHOLDERS
+    }
+    # Redact longer keys first so an overlapping shorter key cannot expose a suffix.
+    for key in sorted(keys, key=len, reverse=True):
+        text = text.replace(key, "[REDACTED]")
+        # ``_reason_in_body`` cuts a long text, which can leave the start of the key
+        for length in range(len(key) - 1, 0, -1):
+            if text.endswith(f"{key[:length]}…"):
+                text = text[: -length - 1] + "[REDACTED]…"
+                break
+    return text
+
+
 def describe_rejected_credentials(error: BaseException) -> str | None:
     """Explain a provider 401 (see ``tag_provider``), or None for other errors.
 
@@ -207,7 +242,10 @@ def describe_rejected_credentials(error: BaseException) -> str | None:
     if not provider or _status_code(error) != 401:
         return None
 
-    reason = _reason_in_body(getattr(error, "body", None)) or str(error)
+    # Some servers repeat the key they refused
+    reason = _without_sent_key(
+        _reason_in_body(getattr(error, "body", None)) or str(error), provider
+    )
     sign_in = _SIGN_IN_COMMANDS[provider] if _is_sign_in(provider, error) else None
     credential = "sign-in" if sign_in else "API key"
     # The web UI recognizes this wording: getApiErrorPresentation in utils/api.ts.
