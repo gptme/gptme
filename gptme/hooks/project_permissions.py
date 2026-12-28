@@ -679,6 +679,11 @@ def _git_runs_nothing_else(args: list[str], root: Path, cwd: Path) -> bool:
     git = shutil.which("git")
     if git is None or not Path(git).is_absolute():
         return False
+    # With the project's own folder on PATH, ``git`` may be a file it brought.
+    theirs = [root, *(p for p in root.parents if (p / ".git").exists())]
+    for found in (Path(git).parent.resolve(), Path(git).resolve()):
+        if any(found.is_relative_to(folder) for folder in theirs):
+            return False
     # cmd.exe looks in the current folder first.
     if os.name == "nt" and any(p.stem.lower() == "git" for p in cwd.iterdir()):
         return False

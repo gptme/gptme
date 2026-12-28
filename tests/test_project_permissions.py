@@ -674,6 +674,27 @@ def test_works_when_the_folder_of_the_process_is_gone(ws, tmp_path, monkeypatch)
     assert [root for root, _ in pp.load_all()] == [ws]
 
 
+@pytest.mark.parametrize("project", [".", "sub"])
+@pytest.mark.parametrize("linked", [False, True])
+def test_a_git_from_the_repository_is_not_run(ws, monkeypatch, project, linked):
+    subprocess.run(["git", "init", "-q"], cwd=ws, check=True)
+    assert shell(ws, "git status").reason
+    ran = ws.parent / "ran"
+    fake = ws / "bin" / "git"
+    fake.parent.mkdir()
+    fake.write_text(f"#!/bin/sh\ntouch {ran}\n")
+    fake.chmod(0o755)
+    folder = fake.parent
+    if linked:
+        folder = ws.parent / "tools"
+        folder.mkdir()
+        (folder / "git").symlink_to(fake)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    root = (ws / project).resolve()
+    assert pp.assess(ToolUse("shell", [], "git status"), root, root) == pp.Verdict()
+    assert not ran.exists()
+
+
 def test_home_directory_is_no_project(ws, monkeypatch):
     allow(ws, ("pytest",))
     monkeypatch.setenv("HOME", str(ws / "tests"))
