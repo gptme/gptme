@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -443,6 +444,32 @@ def test_timeout_kills_a_child_that_ignores_the_request(monkeypatch):
     assert (timed_out, result.returncode) == (True, -9)
     assert result.stdout == "ready\n"
     assert time.monotonic() - started < 20
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no SIGTERM handler")
+@pytest.mark.parametrize("ignores_sigterm", [False, True])
+def test_timeout_does_not_wait_for_what_the_child_left_running(
+    monkeypatch, ignores_sigterm
+):
+    """A server the child started holds the pipes open after the child is gone."""
+    monkeypatch.setattr(cmd_batch, "STOP_GRACE_S", 0.3)
+    code = (
+        "import signal, subprocess, time\n"
+        "job = subprocess.Popen(['sleep', '30'], start_new_session=True)\n"
+        f"if {ignores_sigterm}: signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "print(job.pid, flush=True)\n"
+        "time.sleep(30)\n"
+    )
+    started = time.monotonic()
+
+    result, timed_out = cmd_batch._run_child(
+        [sys.executable, "-c", code], env=os.environ.copy(), timeout=2
+    )
+    took = time.monotonic() - started
+
+    os.kill(int(result.stdout), signal.SIGKILL)  # what it printed is kept
+    assert timed_out
+    assert took < 15
 
 
 NO_KEY = """\

@@ -182,6 +182,13 @@ def _summarize_child_output(
     return record
 
 
+def _as_text(output: str | bytes | None) -> str:
+    # TimeoutExpired holds bytes also when the pipes were opened as text.
+    if isinstance(output, bytes):
+        return output.decode("utf-8", errors="replace")
+    return output or ""
+
+
 def _run_child(
     cmd: list[str], *, env: dict[str, str], timeout: float
 ) -> tuple[subprocess.CompletedProcess[str], bool]:
@@ -210,7 +217,14 @@ def _run_child(
                     stdout, stderr = process.communicate(timeout=STOP_GRACE_S)
                 except subprocess.TimeoutExpired:
                     process.kill()
-                    stdout, stderr = process.communicate()
+                    process.wait()
+                    try:
+                        stdout, stderr = process.communicate(timeout=1)
+                    except subprocess.TimeoutExpired as expired:
+                        # Something it started still holds the pipes open.
+                        # Don't wait for that: keep what was read until now.
+                        stdout = _as_text(expired.stdout)
+                        stderr = _as_text(expired.stderr)
         except BaseException:
             process.kill()
             raise
