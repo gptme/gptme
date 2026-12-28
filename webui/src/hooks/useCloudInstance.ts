@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { IApiClient } from '@/utils/api';
 import { streamTokenUrl } from '@/utils/cloudSession';
@@ -23,8 +23,16 @@ export function useCloudInstance(client: IApiClient, trouble: string | null) {
   const [state, setState] = useState<CloudInstanceState | null>(null);
   const isInstance = streamTokenUrl(client) !== null;
 
-  // What was said about one server doesn't hold for the next.
-  useEffect(() => setState(null), [client]);
+  // What was said about one server doesn't hold for the next. A wake request
+  // may still be in flight when the app changes servers (or unmounts).
+  const clientGeneration = useRef(0);
+  useEffect(() => {
+    const generation = clientGeneration.current;
+    setState(null);
+    return () => {
+      clientGeneration.current = generation + 1;
+    };
+  }, [client]);
 
   useEffect(() => {
     if (!isInstance || !trouble) {
@@ -72,11 +80,13 @@ export function useCloudInstance(client: IApiClient, trouble: string | null) {
   }, [client, queryClient, state]);
 
   const wake = useCallback(async () => {
+    const generation = clientGeneration.current;
     setState('waking');
     const status = await client
       .getCloudInstanceStatus({ wake: true })
       // No answer in time: the request may have arrived, so keep looking.
       .catch((err: Error) => (err.name === 'AbortError' ? 'creating' : null));
+    if (clientGeneration.current !== generation) return;
     // Somebody it was only shared with may not wake it. This answer can come after
     // the instance was already reached: then there is nothing left to fail.
     if (status === null || isAsleep(status) || status === 'error')

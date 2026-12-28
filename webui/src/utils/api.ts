@@ -1636,10 +1636,22 @@ export class ApiClient {
 
   /** Remember it if a refused probe means that the gptme.ai sign-in has ended. */
   private async noteSignInEnded(response: Response): Promise<boolean> {
-    const body =
-      response.status === 401 && hasAppPass(this)
-        ? await parseErrorJson(response).catch(() => null)
-        : null;
+    let body: unknown = null;
+    if (response.status === 401 && hasAppPass(this)) {
+      // fetchWithTimeout ends at the headers. A gateway can leave its error
+      // body unfinished; don't let that stop connection retries indefinitely.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        body = await Promise.race([
+          parseErrorJson(response).catch(() => null),
+          new Promise<null>((resolve) => {
+            timer = setTimeout(() => resolve(null), 3000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
     const ended = isSignInEnded(this, response.status, body);
     if (ended) this.signInEnded$.set(true);
     return ended;

@@ -118,6 +118,40 @@ describe('an instance that gptme.ai has put to sleep', () => {
     expect(screen.getByText('nothing to say')).toBeInTheDocument();
   });
 
+  it.each(['sleeping', 'error', 'network failure'])(
+    'ignores an old wake request returning %s after changing servers',
+    async (answer) => {
+      let finish!: () => void;
+      let refuse!: (reason: Error) => void;
+      answersWake = answer;
+      wakeAnswer = new Promise((resolve, reject) => {
+        finish = resolve;
+        refuse = reject;
+      });
+      const first = newClient();
+      const { rerender } = render(<View client={first} trouble="unreachable" />, { wrapper });
+      await pass(0);
+      fireEvent.click(screen.getByRole('button', { name: 'Wake it up' }));
+
+      status = 'sleeping';
+      answersWake = 'creating';
+      wakeAnswer = undefined;
+      const second = newClient('gptme_pat_def');
+      rerender(<View client={second} trouble="unreachable" />);
+      await pass(0);
+      fireEvent.click(screen.getByRole('button', { name: 'Wake it up' }));
+      await pass(0);
+      if (answer === 'network failure') refuse(new TypeError('Failed to fetch'));
+      else finish();
+      await pass(0);
+      expect(screen.getByRole('status')).toHaveTextContent('waking up');
+      status = 'ready';
+      await pass(3_000);
+      expect(second.isConnected$.get()).toBe(true);
+      expect(screen.getByText('nothing to say')).toBeInTheDocument();
+    }
+  );
+
   it('leaves the entry of the server alone while it only looks', async () => {
     const client = newClient();
     await show(client);

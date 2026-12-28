@@ -128,6 +128,27 @@ describe('the pass of the app for gptme.ai', () => {
     expect(result).toBe(false);
   });
 
+  it.each(['root', 'user', 'legacy conversations'])(
+    'settles a refused %s probe even if its JSON body never finishes',
+    async (route) => {
+      fetchMock = jest.fn(async (url: string) => {
+        if (route !== 'root' && url.endsWith('/api/v2'))
+          return { ok: true, status: 200, json: async () => ({}) };
+        if (route === 'legacy conversations' && url.endsWith('/user'))
+          return { ok: false, status: 404 };
+        return { ok: false, status: 401, json: () => new Promise(() => {}) };
+      });
+      global.fetch = fetchMock;
+      const client = newClient(sse(3600));
+      let result: boolean | undefined;
+      void client.checkConnection().then((ok) => (result = ok));
+      await jest.advanceTimersByTimeAsync(5_000);
+      expect(result).toBe(false);
+      expect(client.lastConnectionResult$.get()).toMatchObject({ ok: false, status: 401 });
+      expect(client.signInEnded$.get()).toBe(false); // no evidence of revocation
+    }
+  );
+
   it('never puts the pass itself into an address', async () => {
     answer(500, {});
     await subscribe(newClient(null));
