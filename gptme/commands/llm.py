@@ -392,14 +392,23 @@ def cmd_tools(ctx: CommandContext):
         # tool, so a non-interactive resume must not drop its watch.
         if new_tool.name == "watch" or "watch" in required:
             chat_config.implicit_watch = False
-        chat_config.save()
-        # Auto-naming and other later saves use the session's live ChatConfig.
-        # Update it too, or its persistence hint would resurrect the selector.
         live_chat = get_config().chat
-        if live_chat is not None and live_chat._logdir == ctx.manager.logdir:
-            live_chat.tools = persisted_tools.copy()
-            live_chat._relative_tool_spec = None
-            live_chat.implicit_watch = chat_config.implicit_watch
+        live_here = live_chat is not None and live_chat._logdir == ctx.manager.logdir
+        if live_here and live_chat is not None and live_chat._tools_for_this_run:
+            # The environment limits this run only (resume under
+            # GPTME_TOOL_ALLOWLIST): the loaded set is its expansion, not the
+            # conversation's selection. Load for this run; leave the saved
+            # tools and the live save hints alone.
+            print("Loaded for this run only: the environment limits its tools.")
+        else:
+            chat_config.save()
+            # Auto-naming and other later saves use the session's live
+            # ChatConfig. Update it too, or its persistence hint would
+            # resurrect the selector.
+            if live_here and live_chat is not None:
+                live_chat.tools = persisted_tools.copy()
+                live_chat._relative_tool_spec = None
+                live_chat.implicit_watch = chat_config.implicit_watch
         model = get_default_model()
         if model is None:
             raise ValueError("No model configured")

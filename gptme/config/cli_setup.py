@@ -651,6 +651,7 @@ def setup_config_from_cli(
         # keep that selector as the hint while ``tools`` stays this run's.
         saved_selector = relative_tool_selector(existing_chat_config.tools)
         config.chat._relative_tool_spec = saved_selector
+        config.chat._tools_for_this_run = True
         if saved_selector is None:
             # Plain defaults or a concrete list have no relative spec to write
             # back, so remember the saved value itself. Otherwise the first save

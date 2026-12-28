@@ -323,6 +323,10 @@ class ChatConfig:
     _saved_tools_baseline: tuple[str, ...] = field(
         default=(), repr=False, compare=False
     )
+    # True for a resumed conversation whose tools this run's environment limited.
+    # Runtime tool changes (``/tools load``) then apply to this run only: the
+    # saved selection is not rewritten from this run's expansion.
+    _tools_for_this_run: bool = field(default=False, repr=False, compare=False)
 
     # The ``tools`` list as read from disk. An entry from it that cannot run on
     # this machine is skipped at tool init; a newly requested one is an error.
@@ -568,6 +572,7 @@ class ChatConfig:
             "_relative_tools",
             "_saved_tools_to_persist",
             "_saved_tools_baseline",
+            "_tools_for_this_run",
             "_saved_tools",
             "_load_failure",
             "agent",

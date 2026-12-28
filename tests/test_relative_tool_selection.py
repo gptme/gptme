@@ -1076,6 +1076,59 @@ def test_live_save_after_env_limited_resume_keeps_the_saved_selector(tmp_path):
     assert ChatConfig.from_logdir(logdir).tools == ["-browser"]
 
 
+@pytest.mark.parametrize("saved", ["-browser", None])
+def test_tools_load_in_an_env_limited_resume_does_not_widen_the_saved_tools(
+    tmp_path, saved
+):
+    """The environment limits one run: ``/tools load`` must not save its expansion."""
+    first = _setup(tmp_path, saved, True)
+    assert first.chat
+    logdir = tmp_path / "logs"
+    before = (logdir / "config.toml").read_text()
+
+    clear_tools()
+    resumed = setup_config_from_cli(
+        workspace=tmp_path / "workspace",
+        logdir=logdir,
+        model=None,
+        tool_allowlist="+read",
+        tool_format=None,
+        stream=True,
+        interactive=True,
+        agent_path=None,
+        tools_for_this_run=True,
+    )
+    assert resumed.chat
+    assert get_config().chat is resumed.chat
+
+    manager = MagicMock()
+    manager.log = MagicMock()
+    manager.log.messages = [Message("user", "hello")]
+    manager.logdir = logdir
+    ctx = CommandContext(
+        args=["load", "python"], full_args="load python", manager=manager
+    )
+    with (
+        patch("gptme.llm.models.get_default_model", return_value=MagicMock(full="m")),
+        patch("gptme.commands.llm._replacement_prompt", return_value=[]),
+        patch("gptme.tools.load_tool") as load_tool,
+        patch("gptme.tools.get_tools") as get_tools_mock,
+    ):
+        load_tool.return_value = ToolSpec(name="python", desc="python")
+        get_tools_mock.return_value = [
+            ToolSpec(name="shell", desc="shell"),
+            ToolSpec(name="read", desc="read"),
+            ToolSpec(name="browser", desc="browser"),
+            ToolSpec(name="python", desc="python"),
+        ]
+        list(cmd_tools(ctx) or [])
+
+    assert (logdir / "config.toml").read_text() == before
+    # A later save of the live config (auto-naming) still writes the saved value.
+    resumed.chat.save()
+    assert (logdir / "config.toml").read_text() == before
+
+
 @pytest.mark.parametrize("value", [",", ",,", " , "])
 def test_tui_separator_only_selection_disables_tools(tmp_path, monkeypatch, value):
     pytest.importorskip("textual")
