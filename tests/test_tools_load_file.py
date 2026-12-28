@@ -221,3 +221,51 @@ def test_a_read_only_session_does_not_run_the_file(chat, tmp_path, capsys):
     chat.load("./side.py")
     assert "read-only session" in capsys.readouterr().out
     assert not (tmp_path / "ran").exists()
+
+
+def test_a_tool_can_use_the_companion_it_requires_while_initializing(
+    chat, tmp_path, capsys
+):
+    """As at startup: a dependent's init() sees the companion as loaded."""
+    path = _write_tool(tmp_path / "pair.py", "dep")
+    with path.open("a", encoding="utf-8") as f:
+        f.write(
+            "from gptme.tools import get_tool\n"
+            "def init():\n    assert get_tool('dep') is not None\n    return user\n"
+            "user = ToolSpec(name='user', desc='x', init=init, requires_tools=['dep'])\n"
+        )
+    chat.start(["read"])
+    chat.load("./pair.py")
+    assert "Error" not in capsys.readouterr().out
+    assert {"dep", "user", "read"} == {t.name for t in get_tools()}
+
+
+def test_a_failed_init_leaves_no_companion_visible(chat, tmp_path, capsys):
+    path = _write_tool(tmp_path / "pair.py", "dep")
+    with path.open("a", encoding="utf-8") as f:
+        f.write(
+            "def init():\n    raise KeyError('broken init')\n"
+            "user = ToolSpec(name='user', desc='x', init=init, requires_tools=['dep'])\n"
+        )
+    chat.start(["read"])
+    chat.load("./pair.py")
+    assert "broken init" in capsys.readouterr().out
+    assert {t.name for t in get_tools()} == {"read"}
+
+
+@pytest.mark.parametrize("ending", ["import sys\nsys.exit(2)\n", "exit()\n"])
+def test_a_file_that_exits_does_not_end_the_chat(chat, tmp_path, capsys, ending):
+    """A script-style file (argparse, sys.exit) must not take the session with it."""
+    (tmp_path / "exits.py").write_text(
+        "from gptme.commands.base import register_command\n"
+        "def handler(*args, **kwargs):\n    yield from ()\n"
+        "register_command('exit_command', handler)\n" + ending,
+        encoding="utf-8",
+    )
+    chat.start(["read"])
+    before = dict(_command_registry)
+    chat.load("./exits.py")
+    assert "Could not load tool file" in capsys.readouterr().out
+    assert _command_registry == before
+    assert {t.name for t in get_tools()} == {"read"}
+    assert chat.saved() == ["read"]

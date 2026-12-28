@@ -1649,7 +1649,7 @@ def load_tools_from_file(path: Path) -> list[ToolSpec]:
             own = {spec.name for spec in specs}
             others = [t for t in get_available_tools() if t.name not in own]
             return _load_with_companions(specs, [*specs, *others], allowlist=None)
-        except Exception as err:
+        except (Exception, SystemExit) as err:  # a file may call sys.exit()
             # Both module execution and init() can register hooks and commands.
             _restore_hook_registry(hooks)
             _restore_command_registry(commands)
@@ -1690,15 +1690,26 @@ def _load_with_companions(
     # Companions initialize before the tools that require them. In a cycle there
     # is no such order: take the last one, as _add_required_tools appends them.
     pending = [spec for spec in reversed(to_load) if not has_tool(spec.name)]
-    while pending:
-        waiting = {spec.name for spec in pending}
-        index = next(
-            (i for i, s in enumerate(pending) if waiting.isdisjoint(s.requires_tools)),
-            0,
-        )
-        spec = pending.pop(index)
-        initialized.append(_init_single_tool(spec))
-        names[id(spec)] = initialized[-1].name
+    loaded = _get_loaded_tools()
+    published = len(loaded)
+    try:
+        while pending:
+            waiting = {spec.name for spec in pending}
+            index = next(
+                (
+                    i
+                    for i, s in enumerate(pending)
+                    if waiting.isdisjoint(s.requires_tools)
+                ),
+                0,
+            )
+            spec = pending.pop(index)
+            initialized.append(_init_single_tool(spec))
+            names[id(spec)] = initialized[-1].name
+            # Visible to the tools initialized after it, as at startup.
+            loaded.append(initialized[-1])
+    finally:
+        del loaded[published:]
 
     if _read_only_session_var.get():
         initialized = restrict_tools_for_read_only(initialized)
