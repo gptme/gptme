@@ -414,12 +414,6 @@ def _gptme_rpc(fn_name, *args, **kwargs):
 
 _gptme_orig_hook = get_ipython().displayhook
 
-def _gptme_messages_in(value):
-    _values = value if type(value) is list else [value]
-    if all(type(_m).__name__ == 'Message' and 'gptme' in getattr(type(_m), '__module__', '') for _m in _values):
-        return list(_values)
-    return []
-
 class _GptmeDisplayHookWrapper:
     '''Thin proxy around ZMQShellDisplayHook that intercepts Message results.
 
@@ -429,8 +423,16 @@ class _GptmeDisplayHookWrapper:
     '''
     def __call__(self, value):
         if value is not None:
-            _msgs = _gptme_messages_in(value)
-            if _msgs:
+            _t = type(value)
+            _tn = _t.__name__
+            _mod = getattr(_t, '__module__', '')
+            _msgs = None
+            if _tn == 'Message' and 'gptme' in _mod:
+                _msgs = [value]
+            elif _tn == 'list' and value:
+                if all(type(_m).__name__ == 'Message' and 'gptme' in getattr(type(_m), '__module__', '') for _m in value):
+                    _msgs = list(value)
+            if _msgs is not None:
                 try:
                     _gptme_rpc('_gptme_deliver_messages', _msgs)
                     return
@@ -462,23 +464,6 @@ _gptme_hook_wrapper = _GptmeDisplayHookWrapper()
 _gptme_ip.displayhook = _gptme_hook_wrapper
 _gptme_ip.display_trap.hook = _gptme_hook_wrapper
 _gptme_sys.displayhook = _gptme_hook_wrapper
-
-# IPython only shows the last line of a cell. Deliver the Messages of the calls
-# before it too, as _ShowMessages in python.py does for the in-process shell.
-def _gptme_show(value):
-    if _gptme_messages_in(value):
-        _gptme_hook_wrapper(value)
-
-import ast as _gptme_ast
-class _GptmeShowMessages(_gptme_ast.NodeTransformer):
-    def visit_Module(self, node):
-        for line in node.body[:-1]:
-            if isinstance(line, _gptme_ast.Expr) and isinstance(line.value, _gptme_ast.Call):
-                show = _gptme_ast.copy_location(_gptme_ast.Name('_gptme_show', _gptme_ast.Load()), line)
-                line.value = _gptme_ast.copy_location(_gptme_ast.Call(show, [line.value], []), line)
-        return node
-
-_gptme_ip.ast_transformers.append(_GptmeShowMessages())
 """
 
 _STUB_TEMPLATE = (
