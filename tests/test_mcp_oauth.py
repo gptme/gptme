@@ -330,20 +330,26 @@ def test_connect_enables_oauth_when_no_authorization_header_is_set(
     assert client._oauth_provider is None
 
 
-@pytest.mark.parametrize("headers", [{}, {"X-Api-Key": "wrong-secret"}])
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "headers",
+    [{}, {"X-Api-Key": "wrong-secret"}, {"X-Tenant": "acme"}, {"User-Agent": "demo"}],
+)
+@pytest.mark.parametrize("challenge", [401, 403])
 @pytest.mark.parametrize("register_ok", [True, False])
 def test_oauth_flow_runs_discovery_and_reports_headless_clearly(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     register_ok: bool,
     headers: dict[str, str],
+    challenge: int,
 ):
-    """Drive a real 401 through the provider: discovery, registration, no hang.
+    """Drive real auth challenges through discovery, registration, and headless login.
 
     With ``register_ok=False`` dynamic client registration itself returns 401:
     the message must name that stage, not blame a cached token (#5152).
-    With a key in another header than Authorization, OAuth still runs, but the
-    message must first say that the server refused that header.
+    Configured headers may be credentials or ordinary metadata: name them without
+    claiming the server refused them or that their values are wrong.
     """
     import http.server
 
@@ -421,10 +427,10 @@ def test_oauth_flow_runs_discovery_and_reports_headless_clearly(
                     },
                 )
             else:
-                self.send_response(401)
+                self.send_response(challenge)
                 self.send_header(
                     "WWW-Authenticate",
-                    'Bearer realm="mcp", resource_metadata='
+                    'Bearer realm="mcp", error="insufficient_scope", resource_metadata='
                     f'"{self.issuer}/.well-known/oauth-protected-resource"',
                 )
                 self.send_header("Content-Length", "0")
@@ -453,10 +459,15 @@ def test_oauth_flow_runs_discovery_and_reports_headless_clearly(
             assert "dynamic client registration failed" in message
             assert "cached token" not in message
         assert "cancelled while connecting" not in message
-        assert ("refused the request" in message) == bool(headers)
+        assert "refused the request" not in message
+        assert ("The request included the configured" in message) == bool(headers)
         if headers:
-            assert message.index("X-Api-Key") < message.index("OAuth")
-            assert "wrong-secret" not in message
+            for name, value in headers.items():
+                assert message.index(name) < message.index("OAuth")
+                assert value not in message
+            assert "If one supplies an API key" in message
+            assert "OAuth sign-in may still be required" in message
+            assert "(401)" not in message and "(403)" not in message
         # The listener is bound to a port; a failed handshake must release it
         # instead of holding it for the lifetime of the process.
         assert client._oauth_provider is None
@@ -465,6 +476,38 @@ def test_oauth_flow_runs_discovery_and_reports_headless_clearly(
         httpd.shutdown()
         httpd.server_close()
         thread.join(timeout=2)
+
+
+@pytest.mark.parametrize("headers", [{"X-Tenant": "acme"}, {"X-Token": "wrong-secret"}])
+def test_connect_oauth_exception_does_not_blame_configured_headers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, headers: dict[str, str]
+):
+    """The direct exception path must give the same neutral advice as cancellation."""
+    from gptme.config.models import MCPServerConfig
+
+    monkeypatch.setattr("gptme.mcp.oauth.get_config_dir", lambda: tmp_path)
+    server = MCPServerConfig(name="oauth-demo", url=URL, headers=headers)
+    client = _client_with_server(server, monkeypatch)
+
+    async def fail_setup(url, headers, use_sse=False, auth=None):
+        raise OAuthLoginUnavailable("cannot open a browser")
+
+    monkeypatch.setattr(client, "_setup_http_connection", fail_setup)
+    try:
+        with pytest.raises(RuntimeError) as excinfo:
+            client.connect("oauth-demo")
+        message = str(excinfo.value)
+        assert "cannot open a browser" in message
+        assert "refused the request" not in message
+        assert "The request included the configured" in message
+        assert "If one supplies an API key" in message
+        assert "OAuth sign-in may still be required" in message
+        for name, value in headers.items():
+            assert name in message
+            assert value not in message
+        assert client._oauth_provider is None
+    finally:
+        client.close()
 
 
 def test_initialize_budget_allows_a_browser_round_trip():

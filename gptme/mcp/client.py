@@ -466,19 +466,18 @@ _HTTP_OAUTH_METADATA_NOTE = (
 
 
 def _refused_headers_note(error: Exception, headers: dict[str, str] | None) -> str:
-    """Say that the configured headers were not enough, before the OAuth error.
+    """Name configured headers without assuming they are rejected credentials.
 
-    OAuth starts when the server turns down a request that carried these headers,
-    so a wrong ``X-Api-Key`` is a likelier cause than whatever OAuth then failed
-    on. A token-file error comes before any request, so it says nothing about the
+    A server can require OAuth alongside headers used for metadata or an API key.
+    A token-file error comes before any request, so it says nothing about the
     headers. Names only: the values may be secrets.
     """
     if not headers or isinstance(error, OSError):
         return ""
     return (
-        f"The server refused the request with the configured {', '.join(headers)} "
-        "header. If that is your key, check its value and permissions. gptme then "
-        "tried to sign in with OAuth, which failed too: "
+        f"The request included the configured {', '.join(headers)} headers. "
+        "If one supplies an API key, check its value and permissions; "
+        "OAuth sign-in may still be required. OAuth sign-in failed: "
     )
 
 
