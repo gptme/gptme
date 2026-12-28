@@ -517,7 +517,7 @@ def read_docx(path: Path) -> list[DocxParagraph | DocxTable]:
     def read(r: _ZipReader) -> list[DocxParagraph | DocxTable]:
         blocks = []
         cells = chars = 0
-        for block in _docx_blocks(r):
+        for block, _ in _docx_blocks(r):
             if isinstance(block, list):
                 cells += sum(map(len, block))
                 chars += sum(len(text) for row in block for text in row)
@@ -533,16 +533,16 @@ def read_docx(path: Path) -> list[DocxParagraph | DocxTable]:
 def _docx(r: _ZipReader) -> DocumentText:
     out = _Out()
     paragraphs = tables = 0
-    for block in _docx_blocks(r):
+    for block, in_body in _docx_blocks(r):
         if isinstance(block, list):
-            tables += 1
+            tables += in_body
             for i, row in enumerate(block):
                 out.add_row(row)
                 if i == 0:
                     out.add_row(["---"] * len(row))
             out.add("")
         elif block.text.strip():
-            paragraphs += 1
+            paragraphs += in_body
             prefix = "#" * block.heading + " " if block.heading else ""
             if block.is_list and not prefix:
                 prefix = "- "
@@ -582,8 +582,11 @@ def _docx_main_part(r: _ZipReader) -> str:
     return "word/document.xml"
 
 
-def _docx_blocks(r: _ZipReader) -> Iterator[DocxParagraph | DocxTable]:
-    """Page headers, the body, foot- and endnotes, then page footers."""
+def _docx_blocks(r: _ZipReader) -> Iterator[tuple[DocxParagraph | DocxTable, bool]]:
+    """Page headers, the body, foot- and endnotes, then page footers.
+
+    With each block, whether it belongs to the body.
+    """
     main = _docx_main_part(r)
     root = r.xml(main)
     body = next((c for c in root if _local(c.tag) == "body"), root)
@@ -600,11 +603,11 @@ def _docx_blocks(r: _ZipReader) -> Iterator[DocxParagraph | DocxTable]:
         *_docx_notes(r, body, rels, "endnote", "e"),
     ]
     headers, footers = _docx_headers_footers(r, body, rels, styles)
-    yield from headers
-    yield from _docx_content(body, styles)
+    yield from ((block, False) for block in headers)
+    yield from ((block, True) for block in _docx_content(body, styles))
     for mark, note in notes:
-        yield from _docx_note_blocks(mark, note, styles)
-    yield from footers
+        yield from ((block, False) for block in _docx_note_blocks(mark, note, styles))
+    yield from ((block, False) for block in footers)
 
 
 def _docx_content(

@@ -556,7 +556,9 @@ def test_docx_header_footer_and_notes(tmp_path):
         + note("footnote", 9, "Dropped"),
         endnotes=note("endnote", 2, "Valid for 30 days."),
     )
-    assert document_to_text(path).text == (
+    doc = document_to_text(path)
+    assert doc.summary == "2 paragraphs, 1 table"  # those of the text itself
+    assert doc.text == (
         "[Page header]\n\nTea AB\n\nTotal 625 SEK[^1]\n\n"
         "| Tea[^2] |\n| --- |\n\n[^e1]\n\n"
         "[^1]: Excluding VAT of 125 SEK.\n\n[^2]: Green\n\n[^e1]: Valid for 30 days.\n\n"
