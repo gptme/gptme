@@ -458,6 +458,33 @@ def test_a_json_text_body_with_an_escaped_whitespace_key_is_not_printed(
     assert "sk-a" not in text
 
 
+@pytest.mark.parametrize("sdk", [openai.OpenAI, anthropic.Anthropic])
+@pytest.mark.parametrize("key", ["sk-a'b", "sk-a'b\\c", "sk-a'b  c\td"])
+def test_a_key_quoted_inside_the_sdk_message_is_not_printed(
+    monkeypatch: pytest.MonkeyPatch, sdk: type, key: str
+) -> None:
+    # No recognized reason field: the formatter must use the SDK's own text.
+    # The double quote elsewhere in the message makes repr escape the apostrophe
+    # in the key, even though repr(key) on its own does not escape it.
+    body = {"unrecognized": f'Bad key {key}; see "help".'}
+    transport = httpx2.MockTransport(lambda request: httpx2.Response(401, json=body))
+    with (
+        sdk(api_key=key, http_client=httpx2.Client(transport=transport)) as client,
+        pytest.raises(
+            (openai.AuthenticationError, anthropic.AuthenticationError)
+        ) as exc,
+    ):
+        client.post("/test", cast_to=dict)
+    provider = "openai" if sdk is openai.OpenAI else "anthropic"
+    _install_client(monkeypatch, provider, key)
+    text, error = _message(monkeypatch, f"{provider}/some-model", exc.value)
+    assert "sk-a" not in text
+    assert "sk-a" not in describe_provider_failure(error)
+    if sdk is anthropic.Anthropic:
+        assert "[REDACTED]" in text
+    # OpenAI 3 omits unknown body fields from its error text altogether.
+
+
 def _swap_while_in_flight(
     monkeypatch: pytest.MonkeyPatch, provider: str, sent: str, later: str
 ) -> None:
