@@ -1496,7 +1496,11 @@ export class ApiClient {
     throw lastError || new Error('Request failed after multiple retries');
   }
 
-  private async fetchJson<T>(url: string, options: RequestInit = {}): Promise<T> {
+  private async fetchJson<T>(
+    url: string,
+    options: RequestInit = {},
+    preserveHttpError = false
+  ): Promise<T> {
     const headers: HeadersInit = {
       ...options.headers,
       'Content-Type': 'application/json',
@@ -1519,7 +1523,12 @@ export class ApiClient {
       // An expired JWT needs only the refusal status, not a possibly stalled body.
       const errorData = isSignInEnded(this, response.status, null)
         ? null
-        : await parseErrorJson(response);
+        : await parseErrorJson(response).catch((err) => {
+            // Operator polling must retain a refusal even if its body is aborted.
+            // Other callers keep their existing cancellation/error behaviour.
+            if (preserveHttpError) return null;
+            throw err;
+          });
       if (isSignInEnded(this, response.status, errorData)) {
         this.signInEnded$.set(true);
         throw new ApiClientError(CLOUD_SIGN_IN_ENDED, 401); // not the gateway's "invalid or expired token"
@@ -1558,7 +1567,8 @@ export class ApiClient {
     try {
       const { status, sseToken } = await this.fetchJson<{ status?: string; sseToken?: string }>(
         url,
-        { signal: abort.signal, ...(wake && { headers: { 'x-wake-request': '1' } }) }
+        { signal: abort.signal, ...(wake && { headers: { 'x-wake-request': '1' } }) },
+        true
       );
       // A sleeping instance gets a token too, but there is nothing to open a stream to.
       if (renew && sseToken && status === 'ready') {

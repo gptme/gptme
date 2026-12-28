@@ -235,6 +235,67 @@ describe('an instance that gptme.ai has put to sleep', () => {
     }
   );
 
+  it.each([400, 401, 403, 404])(
+    'retains a refused HTTP %s lookup when its error body stalls',
+    async (httpStatus) => {
+      const fetch = jest.fn(async (_url, init: RequestInit) => ({
+        ok: false,
+        status: httpStatus,
+        json: () =>
+          new Promise((_, reject) => {
+            init.signal!.addEventListener('abort', () =>
+              reject(new DOMException('aborted', 'AbortError'))
+            );
+          }),
+      }));
+      global.fetch = fetch as unknown as typeof global.fetch;
+      await show(newClient());
+      await pass(30_000);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(screen.getByText('nothing to say')).toBeInTheDocument();
+    }
+  );
+
+  it.each([false, true])(
+    'preserves refused status with a stalled body for wake=%s',
+    async (wake) => {
+      global.fetch = jest.fn(async (_url, init: RequestInit) => ({
+        ok: false,
+        status: 403,
+        json: () =>
+          new Promise((_, reject) => {
+            init.signal!.addEventListener('abort', () =>
+              reject(new DOMException('aborted', 'AbortError'))
+            );
+          }),
+      })) as unknown as typeof global.fetch;
+      const result = newClient()
+        .getCloudInstanceStatus({ wake })
+        .catch((err) => err);
+      await pass(0);
+      await pass(wake ? 15_000 : 4_000);
+      expect(await result).toMatchObject({ status: 403 });
+    }
+  );
+
+  it.each([403, 404])('stops waking polls immediately on HTTP %s', async (httpStatus) => {
+    await show(newClient());
+    fireEvent.click(screen.getByRole('button', { name: 'Wake it up' }));
+    await pass(0);
+    expect(screen.getByRole('status')).toHaveTextContent('waking up');
+    const fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: httpStatus,
+      json: async () => ({ error: 'insufficient_scope' }),
+    });
+    global.fetch = fetch;
+    await pass(3_000);
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+    await pass(30_000);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(wakes).toBe(1);
+  });
+
   it('does not retry the lookup once its sign-in has ended', async () => {
     const fetch = jest.fn().mockResolvedValue({
       ok: false,

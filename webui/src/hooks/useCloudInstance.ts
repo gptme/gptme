@@ -9,6 +9,13 @@ const GIVE_UP_MS = 180_000;
 export type CloudInstanceState = 'asleep' | 'waking' | 'failed';
 
 const isAsleep = (status: string | null) => status === 'sleeping' || status === 'terminated';
+const isPermanentRefusal = (err: unknown) =>
+  err instanceof ApiClientError &&
+  err.status !== undefined &&
+  err.status >= 400 &&
+  err.status < 500 &&
+  err.status !== 408 &&
+  err.status !== 429;
 
 /**
  * Why the app can't reach its gptme.ai instance, if the reason is that it sleeps:
@@ -53,15 +60,7 @@ export function useCloudInstance(client: IApiClient, trouble: string | null) {
         },
         (err) => {
           // A permanent refusal needs changed credentials or an instance, not polling.
-          if (
-            err instanceof ApiClientError &&
-            err.status !== undefined &&
-            err.status >= 400 &&
-            err.status < 500 &&
-            err.status !== 408 &&
-            err.status !== 429
-          )
-            return;
+          if (isPermanentRefusal(err)) return;
           // The operator may have been unreachable when the app started. Keep
           // looking without waking it, even when `trouble` stays unchanged.
           if (current && !client.signInEnded$.get()) timer = window.setTimeout(look, POLL_MS);
@@ -81,7 +80,9 @@ export function useCloudInstance(client: IApiClient, trouble: string | null) {
     let timer: number;
     const deadline = Date.now() + GIVE_UP_MS;
     const look = async () => {
-      const status = await client.getCloudInstanceStatus().catch(() => null);
+      const status = await client
+        .getCloudInstanceStatus()
+        .catch((err) => (isPermanentRefusal(err) ? 'error' : null));
       if (!current) return;
       if (status === 'ready' && (await client.checkConnection())) {
         if (!current) return;
