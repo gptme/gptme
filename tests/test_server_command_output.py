@@ -71,12 +71,15 @@ def test_undo_takes_back_a_turn_not_the_output(client, conversation):
     assert not any(c.startswith("Output of `/tools`") for c in contents)
 
 
-@pytest.mark.parametrize("count", [1, 2, 3, 4])
+@pytest.mark.parametrize("count", [0, 1, 2, 3, 4, 20])
 @pytest.mark.parametrize("trailing_note", [False, True])
 def test_undo_counts_real_messages_past_interior_output(
     client, conversation, count, trailing_note
 ):
+    before = client.get(conversation).get_json()["log"]
+    prompt = [m for m in before if m["role"] == "system"]
     _send(client, conversation, "/tokens")
+    _send(client, conversation, "/tools")
     for role, content in [("user", "second question"), ("assistant", "second answer")]:
         response = client.post(conversation, json={"role": role, "content": content})
         assert response.status_code == 200
@@ -87,6 +90,7 @@ def test_undo_counts_real_messages_past_interior_output(
     )
     assert response.status_code == 200
     log = client.get(conversation).get_json()["log"]
+    assert log[: len(prompt)] == prompt
     remaining = [m["content"] for m in log if m["role"] in {"user", "assistant"}]
     assert (
         remaining

@@ -6,7 +6,7 @@ import shutil
 import sys
 import textwrap
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -355,6 +355,9 @@ class MessageMetadata(TypedDict, total=False):
     # Idle child/watch notice. Transparent to crash-recovery so a progress or
     # notification-only completion does not start an unrequested model turn.
     idle_notification: bool
+    # The note /backtrack leaves in the conversation. It can follow the system
+    # prompt directly, but is not part of it: /undo can take it back.
+    backtrack_summary: bool
     # Executor-generated return-to-input signal, distinct from tool output text.
     interrupt_marker: bool
     # Failed pre-commit or autocommit output consumes edits for both hooks,
@@ -1379,6 +1382,23 @@ def _transparent_system_notice(msg: Message) -> bool:
         or meta.get("idle_notification") is True
         or (msg.ui_only and msg.content.startswith("<!-- gptme:session-end "))
     )
+
+
+def conversation_start(msgs: Sequence[Message]) -> int:
+    """The index after the system prompt, the earliest point to go back to.
+
+    Without those messages the model has neither its instructions nor its tools.
+    """
+    for i, msg in enumerate(msgs):
+        meta = msg.metadata or {}
+        if (
+            msg.role != "system"
+            or meta.get("command_output")
+            or meta.get("backtrack_summary")
+            or meta.get("idle_notification")
+        ):
+            return i
+    return len(msgs)
 
 
 def turn_messages(msgs: Iterable[Message]) -> list[Message]:

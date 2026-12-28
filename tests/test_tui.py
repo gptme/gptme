@@ -2244,6 +2244,7 @@ def test_complete_input_tui_commands():
         "/display outputs",
         "/display hidden",
         "/display highlight",
+        "/display grouping",
     ]
     assert complete_input("/display thinking o") == [
         "/display thinking on",
