@@ -1782,6 +1782,13 @@ def _resource_to_codeblock(
             content = _check_content_size(content, url)
             # Label at the fetch boundary: prose/path fallback can reach URLs too.
             result += _mark_external_content(url, md_codeblock(url, content))
+        else:
+            # The warnings above reach only the terminal. Without a note here the
+            # model can answer as if it had read the page.
+            result += (
+                f"[Not included: {url} could not be read. Its content is unknown; "
+                "don't answer as if you had read it.]"
+            )
 
     return result
 
