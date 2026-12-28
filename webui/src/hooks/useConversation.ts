@@ -513,8 +513,12 @@ export function useConversation(conversationId: string, serverId?: string) {
               }
               clearUnconfirmedStepFailure(conversationId);
             },
-            onGenerationRetry: (info) =>
-              stopRequestedRef.current || setGenerationRetry(conversationId, info),
+            onGenerationRetry: (info) => {
+              if (stopRequestedRef.current) return;
+              // The reply is written again from the start.
+              streamingMessage()?.content.set('');
+              setGenerationRetry(conversationId, info);
+            },
             onToken: (token) => {
               setGenerationRetry(conversationId, null);
               const lastMessage$ = streamingMessage();
