@@ -990,11 +990,13 @@ def _forward_worker_logs() -> Generator[LogForwarding | None, None, None]:
     # A Manager queue is a picklable proxy, so it can be passed through
     # ProcessPoolExecutor.submit() (a plain multiprocessing.Queue cannot).
     manager = multiprocessing.Manager()
-    listener = logging.handlers.QueueListener(
-        manager.Queue(-1), *root.handlers, respect_handler_level=True
-    )
-    listener.start()
+    listener = None
     try:
+        starting = logging.handlers.QueueListener(
+            manager.Queue(-1), *root.handlers, respect_handler_level=True
+        )
+        starting.start()
+        listener = starting
         logger_levels = {
             name: lg.level
             for name, lg in logging.root.manager.loggerDict.items()
@@ -1005,35 +1007,34 @@ def _forward_worker_logs() -> Generator[LogForwarding | None, None, None]:
         _stop_log_forwarding(listener, manager)
 
 
-def _stop_log_forwarding(listener: QueueListener, manager: SyncManager) -> None:
-    """Stop the listener and its manager without raising.
+def _stop_log_forwarding(listener: QueueListener | None, manager: SyncManager) -> None:
+    """Stop the listener, if it was started, and its manager without raising.
 
     The finished results are not written yet at this point, so neither a second
     Ctrl-C nor a dead manager may replace ``EvalInterrupted`` and discard them
-    (gptme/gptme#5902). Ctrl-C only reaches the main thread, so the work runs in
-    another one and the main thread keeps waiting for it.
+    (gptme/gptme#5902). Ctrl-C is therefore ignored until both have stopped.
+    Catching it around ``Thread.join()`` is not enough: on Python 3.11 and 3.12
+    the interrupted join marks a running thread as finished (bpo-45274).
     """
+    import signal
     import threading
 
-    def stop() -> None:
-        try:
+    # Only the main thread can set signal handlers, or gets a Ctrl-C.
+    in_main = threading.current_thread() is threading.main_thread()
+    previous = signal.signal(signal.SIGINT, signal.SIG_IGN) if in_main else None
+    try:
+        if listener is not None:
             # Drains records already queued before the sentinel, then joins.
             listener.stop()
-        except (EOFError, OSError) as e:
-            logger.warning("Lost the last eval worker logs: %r", e)
-        finally:
-            manager.shutdown()
-
-    thread = threading.Thread(target=stop, name="stop-log-forwarding")
-    try:
-        thread.start()
-    except KeyboardInterrupt:
-        pass  # raised while waiting for the thread to report that it started
-    while thread.is_alive():
+    except (EOFError, OSError) as e:
+        logger.warning("Lost the last eval worker logs: %r", e)
+    finally:
         try:
-            thread.join()
-        except KeyboardInterrupt:
-            continue
+            manager.shutdown()
+        finally:
+            if in_main:
+                # None: the handler was not installed from Python.
+                signal.signal(signal.SIGINT, previous or signal.SIG_DFL)
 
 
 def _read_case_results(cases_file: Path) -> Generator[CaseResult, None, None]:
