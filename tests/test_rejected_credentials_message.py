@@ -346,6 +346,22 @@ def test_a_key_repeated_by_the_server_is_not_printed(
     assert "(401: Bad key Bearer [REDACTED])" in text
 
 
+@pytest.mark.parametrize("openai_key", ["abc", "abcdef"])
+@pytest.mark.parametrize("echoed_key", ["abc", "abcdef"])
+def test_overlapping_gptme_client_keys_are_redacted(
+    monkeypatch: pytest.MonkeyPatch, openai_key: str, echoed_key: str
+) -> None:
+    anthropic_key = "abcdef" if openai_key == "abc" else "abc"
+    monkeypatch.setattr(
+        llm_openai, "clients", {"gptme": SimpleNamespace(api_key=openai_key)}
+    )
+    monkeypatch.setattr(
+        llm_anthropic, "_anthropic_gptme", SimpleNamespace(api_key=anthropic_key)
+    )
+    text, _ = _message(monkeypatch, "gptme/some-model", _401_that_repeats(echoed_key))
+    assert "(401: Bad key Bearer [REDACTED])" in text
+
+
 @pytest.mark.parametrize(
     ("key", "kept"),
     [(SECRET, kept) for kept in [1, 2, 3, 4, 10, len(SECRET) - 1]]

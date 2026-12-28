@@ -210,15 +210,20 @@ def _without_sent_key(text: str, provider: str) -> str:
     """
     from . import llm_anthropic, llm_openai
 
-    for client in (
+    clients = (
         llm_openai.clients.get(cast("Provider", provider)),
         llm_anthropic.get_client() if provider == "anthropic" else None,
         llm_anthropic._anthropic_gptme if provider == "gptme" else None,
-    ):
-        key = getattr(client, "api_key", None)
-        # Only known public stand-ins are exempt, not short secrets.
-        if not isinstance(key, str) or not key or key in _PUBLIC_PLACEHOLDERS:
-            continue
+    )
+    keys = {
+        key
+        for client in clients
+        if isinstance(key := getattr(client, "api_key", None), str)
+        and key
+        and key not in _PUBLIC_PLACEHOLDERS
+    }
+    # Redact longer keys first so an overlapping shorter key cannot expose a suffix.
+    for key in sorted(keys, key=len, reverse=True):
         text = text.replace(key, "[REDACTED]")
         # ``_reason_in_body`` cuts a long text, which can leave the start of the key
         for length in range(len(key) - 1, 0, -1):
