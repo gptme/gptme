@@ -10,7 +10,6 @@ Contains the core type definitions used across the subagent package:
 import json
 import logging
 import queue
-import re
 import subprocess
 import sys
 import threading
@@ -478,18 +477,15 @@ class SubagentBudget:
 
 
 def clarification_result_from_content(content: str) -> ReturnType | None:
-    """Return a clarification result if content contains a clarify block."""
-    if "```clarify" not in content:
-        return None
+    """Return a clarification result if content calls ``clarify`` in any format."""
+    from ..yield_checkpoint import find_signal_payload
 
-    match = re.search(r"```clarify\s*\n(.*?)\n```", content, re.DOTALL)
-    if not match:
+    question = find_signal_payload(content, "clarify", "question")
+    if question is None:
         return None
-
-    question = match.group(1).strip()
     return ReturnType(
         "clarification_needed",
-        question or "Subagent needs clarification (no question provided)",
+        str(question).strip() or "Subagent needs clarification (no question provided)",
     )
 
 
@@ -1102,7 +1098,7 @@ class Subagent:
             if "Task complete" in message.content:
                 task_completed = True
 
-        # Check for clarify code block — subagent is asking the parent for more info.
+        # Check for a clarify call — subagent is asking the parent for more info.
         # Must be checked before the complete block so a "clarify" isn't misread as failure.
         clarification_result = clarification_result_from_content(terminal_msg.content)
         if clarification_result:
@@ -1128,7 +1124,7 @@ class Subagent:
         )
         # Skip XML groups quoted in fences, but preserve fences inside real
         # completion answers. Yield recognition shares the same boundary rule.
-        from ..yield_checkpoint import iter_xml_signal_calls
+        from ..yield_checkpoint import find_signal_payload, iter_xml_signal_calls
 
         xml_tools = list(iter_xml_signal_calls(terminal_msg.content))
         complete_tool = next(
@@ -1221,26 +1217,22 @@ class Subagent:
                 duration_s=duration_s,
             )
 
-        # Fallback: Check for complete code block directly
-        if "```complete" in terminal_msg.content:
-            # Extract content between ```complete and ```
-            match = re.search(
-                r"```complete\s*\n(.*?)\n```", terminal_msg.content, re.DOTALL
+        # Fallback: the parent may not have ``complete`` loaded, and ToolUse only
+        # finds the markdown blocks of loaded tools.
+        content = find_signal_payload(terminal_msg.content, "complete", "result")
+        if content is not None:
+            result = (
+                self._normalize_json_result(content.strip())
+                if content.strip()
+                else "Task completed (no summary provided)"
             )
-            if match:
-                content = match.group(1).strip()
-                if content:
-                    result = content
-                    result = self._normalize_json_result(result)
-                else:
-                    result = "Task completed (no summary provided)"
-                return ReturnType(
-                    "success",
-                    result + f"\n\nFull log: {self.logdir}",
-                    **usage,
-                    tool_uses=n_tool_uses,
-                    duration_s=duration_s,
-                )
+            return ReturnType(
+                "success",
+                f"{result}\n\nFull log: {self.logdir}",
+                **usage,
+                tool_uses=n_tool_uses,
+                duration_s=duration_s,
+            )
 
         # Check if session ended with system completion message
         if task_completed:

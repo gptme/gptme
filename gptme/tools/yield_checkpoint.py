@@ -86,17 +86,26 @@ def iter_xml_signal_calls(content: str) -> Generator[ToolUse, None, None]:
 
 
 def find_yield_block(content: str) -> str | None:
-    """Return the last yield payload across child formats, even with yield unloaded.
+    """Return the last yield payload.
 
-    Use the shared parsers so fenced examples are not mistaken for calls. Parse
-    markdown blocks directly because ToolUse filters those by loaded tools.
     Multiple yields overwrite the checkpoint in execution order: compare against
     the last call, not the first one.
+    """
+    return find_signal_payload(content, "yield", "checkpoint")
+
+
+def find_signal_payload(content: str, tool: str, parameter: str) -> str | None:
+    """Return the payload of the last ``tool`` call across child formats.
+
+    ``parameter`` names the argument that carries it in a native call. Works
+    with the tool unloaded. Use the shared parsers so fenced examples are not
+    mistaken for calls. Parse markdown blocks directly because ToolUse filters
+    those by loaded tools.
     """
     calls: list[tuple[int, str]] = [
         (block.start or 0, block.content)
         for block in Codeblock.iter_from_markdown(content)
-        if block.lang.split() == ["yield"]
+        if block.lang.split() == [tool]
     ]
     formats: tuple[ToolFormat, ...] = ("xml", "tool")
     for fmt in formats:
@@ -106,10 +115,10 @@ def find_yield_block(content: str) -> str | None:
             else ToolUse.iter_from_content(content, tool_format_override=fmt)
         )
         for call in parsed:
-            if call.tool != "yield" or (fmt == "tool" and call.kwargs is None):
+            if call.tool != tool or (fmt == "tool" and call.kwargs is None):
                 continue
             payload = (
-                call.kwargs.get("checkpoint", "")
+                call.kwargs.get(parameter, "")
                 if call.kwargs is not None
                 else call.content
             )

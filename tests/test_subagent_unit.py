@@ -2699,6 +2699,51 @@ class TestClarifyBlock:
         assert result.status == "clarification_needed"
         assert result.result is not None
 
+    @pytest.mark.parametrize("tool_format", ["markdown", "xml", "tool"])
+    @pytest.mark.parametrize(
+        "question",
+        [
+            "JSON or CSV?",
+            "Which one?\n\n```python\ndef a(x): ...\n```\n\nor\n\n"
+            "```python\ndef a(x, y): ...\n```\n\nBoth are called.",
+        ],
+    )
+    def test_whole_question_arrives_in_every_tool_format(
+        self, tmp_path, tool_format, question
+    ):
+        call = {
+            "markdown": f"```clarify\n{question}\n```",
+            "xml": f"<tool-use>\n<clarify>\n{question}\n</clarify>\n</tool-use>",
+            "tool": f"@clarify(call_1): {json.dumps({'question': question})}",
+        }[tool_format]
+        sa = self._make_subagent(tmp_path, call)
+        result = sa._read_log()
+        assert result.status == "clarification_needed"
+        assert result.result == question
+
+    def test_clarify_is_offered_as_a_native_tool_with_a_question(self):
+        from gptme.tools.clarify import tool
+
+        assert tool.is_native
+        assert [(p.name, p.required) for p in tool.parameters] == [("question", True)]
+
+    def test_question_is_still_read_after_the_tool_answered(self, tmp_path):
+        from gptme.tools.clarify import execute_clarify
+
+        sa = self._make_subagent(tmp_path, '@clarify(call_1): {"question": "Which?"}')
+        answer = execute_clarify(None, None, {"question": "Which?"})
+        with (sa.logdir / "conversation.jsonl").open("a") as f:
+            f.write(json.dumps(answer.replace(call_id="call_1").to_dict()) + "\n")
+        result = sa._read_log()
+        assert (result.status, result.result) == ("clarification_needed", "Which?")
+
+    def test_report_that_quotes_a_clarify_block_is_not_a_question(self, tmp_path):
+        report = "Ask like this:\n```clarify\nYour question\n```\nThe docs are done."
+        sa = self._make_subagent(tmp_path, f"````complete\n{report}\n````")
+        result = sa._read_log()
+        assert result.status == "success"
+        assert report in (result.result or "")
+
     def test_complete_block_still_returns_success(self, tmp_path):
         # Clarify detection must not interfere with normal complete blocks
         sa = self._make_subagent(tmp_path, "```complete\ntask done\n```")
