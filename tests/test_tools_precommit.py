@@ -18,6 +18,7 @@ import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -1285,9 +1286,71 @@ class TestRunRunner:
             _run_runner(cmd, timeout=30)
         self._assert_stops(int(pid_file.read_text(encoding="utf-8")))
 
+    @pytest.mark.parametrize(
+        "already_exited",
+        [
+            False,
+            pytest.param(
+                True,
+                marks=pytest.mark.skipif(
+                    sys.platform != "linux", reason="needs procfs"
+                ),
+            ),
+        ],
+    )
+    def test_reaped_runner_pid_is_not_signalled_or_followed(
+        self, runner, monkeypatch, already_exited
+    ):
+        """A PID reused after wait/poll must not become a cleanup target."""
+        from gptme.tools import precommit
+
+        cmd, pid_file = runner
+        communicate = subprocess.Popen.communicate
+        kill = os.kill
+        descendants = precommit.list_descendants
+        runners: list[subprocess.Popen[str]] = []
+        reused_signals: list[int] = []
+        reused_roots: list[set[int]] = []
+
+        def end_early(process, *args, **kwargs):
+            if runners:
+                return communicate(process, *args, **kwargs)
+            runners.append(process)
+            self._wait_for_hook(pid_file)
+            if already_exited:
+                process.terminate()
+                process.wait(timeout=5)
+            raise subprocess.TimeoutExpired(cmd, 1)
+
+        def signal_pid(pid, sig):
+            process = runners[0]
+            if pid == process.pid and process.returncode is not None:
+                # Simulate another process reusing the now-free PID. Do not
+                # actually signal it; successful kill(0) keeps it in the set.
+                reused_signals.append(sig)
+                return
+            return kill(pid, sig)
+
+        def find(roots):
+            process = runners[0]
+            if process.returncode is not None and process.pid in roots:
+                reused_roots.append(roots.copy())
+            return descendants(roots)
+
+        monkeypatch.setattr(subprocess.Popen, "communicate", end_early)
+        monkeypatch.setattr(precommit, "os", SimpleNamespace(kill=signal_pid))
+        monkeypatch.setattr(precommit, "list_descendants", find)
+        with pytest.raises(subprocess.TimeoutExpired):
+            _run_runner(cmd, timeout=30)
+        assert runners[0].returncode is not None
+        self._assert_stops(self._wait_for_hook(pid_file))
+        assert reused_signals == [], "signalled the reaped runner's reused PID"
+        assert reused_roots == [], "followed the reaped runner's reused PID"
+
     def test_second_interrupt_still_stops_the_hooks(self, runner, monkeypatch):
         """Ctrl-C pressed again while the hooks get their grace period."""
         cmd, pid_file = runner
+        original_sleep = time.sleep
 
         def interrupted(_seconds):
             raise KeyboardInterrupt
@@ -1300,12 +1363,16 @@ class TestRunRunner:
                 return communicate(process, *args, **kwargs)
             runners.append(process)
             self._wait_for_hook(pid_file)
-            monkeypatch.setattr("gptme.tools.precommit.time.sleep", interrupted)
+            monkeypatch.setattr(
+                "gptme.tools.precommit.time",
+                SimpleNamespace(sleep=interrupted, monotonic=time.monotonic),
+            )
             raise KeyboardInterrupt
 
         monkeypatch.setattr(subprocess.Popen, "communicate", end_early)
         with pytest.raises(KeyboardInterrupt):
             _run_runner(cmd, timeout=30)
+        assert time.sleep is original_sleep, "must not affect other threads"
         monkeypatch.undo()
         self._assert_stops(int(pid_file.read_text(encoding="utf-8")))
         assert runners[0].returncode is not None, "the runner is a zombie"

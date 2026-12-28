@@ -79,6 +79,11 @@ def _stop_runner(process: subprocess.Popen[str]) -> None:
         return
 
     def find(roots: set[int]) -> set[int]:
+        # Once reaped, the runner's PID can belong to an unrelated process.
+        if process.poll() is not None:
+            roots = roots - {process.pid}
+        if not roots:
+            return set()
         try:
             return list_descendants(roots)
         except (OSError, subprocess.SubprocessError, ValueError):
@@ -90,7 +95,14 @@ def _stop_runner(process: subprocess.Popen[str]) -> None:
         found = set()
         for pid in pids:
             try:
-                os.kill(pid, sig)
+                if pid == process.pid:
+                    # Popen checks/reaps its child before signalling, unlike
+                    # os.kill on a PID retained from before the runner exited.
+                    process.send_signal(sig)
+                    if process.returncode is not None:
+                        continue
+                else:
+                    os.kill(pid, sig)
                 found.add(pid)
             except (ProcessLookupError, PermissionError):
                 pass
