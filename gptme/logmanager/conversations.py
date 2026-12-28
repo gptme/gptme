@@ -430,20 +430,23 @@ def _full_scan(
                         conv_output_tokens += out_tok
                         conv_cache_read_tokens += cache_read
 
-                        # Accumulate per-model nested usage dictionary
-                        target_model = msg_model or conv_model or "unknown"
-                        if target_model not in models_usage:
-                            models_usage[target_model] = {
-                                "cost": 0.0,
-                                "input_tokens": 0,
-                                "output_tokens": 0,
-                                "cache_read_tokens": 0,
-                            }
-                        mu = models_usage[target_model]
-                        mu["cost"] += cost
-                        mu["input_tokens"] += in_tok
-                        mu["output_tokens"] += out_tok
-                        mu["cache_read_tokens"] += cache_read
+                        # Accumulate per-model nested usage dictionary. Rows can
+                        # carry other metadata, such as the first system
+                        # message's: those are no use of an unknown model.
+                        if msg_model or cost or in_tok or out_tok:
+                            target_model = msg_model or conv_model or "unknown"
+                            if target_model not in models_usage:
+                                models_usage[target_model] = {
+                                    "cost": 0.0,
+                                    "input_tokens": 0,
+                                    "output_tokens": 0,
+                                    "cache_read_tokens": 0,
+                                }
+                            mu = models_usage[target_model]
+                            mu["cost"] += cost
+                            mu["input_tokens"] += in_tok
+                            mu["output_tokens"] += out_tok
+                            mu["cache_read_tokens"] += cache_read
                 except TypeError:
                     # Wrong-typed numbers in an otherwise valid row: skip its
                     # accounting rather than failing the scan.
