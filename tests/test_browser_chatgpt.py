@@ -16,6 +16,8 @@ from gptme.llm.models.resolution import _default_model_var
 from gptme.tools import browser
 from gptme.tools._url_safety import set_session_allow_hosts
 
+real_get_auth = subscription.get_auth
+
 SEARCHED = {"type": "web_search_call", "status": "completed"}
 
 
@@ -53,7 +55,7 @@ def _lynx_without_keys(monkeypatch):
     auth = subscription.SubscriptionAuth(
         access_token="t", refresh_token=None, account_id="a", expires_at=0
     )
-    monkeypatch.setattr(subscription, "get_auth", lambda: auth)
+    monkeypatch.setattr(subscription, "get_auth", lambda timeout=30: auth)
     token = _default_model_var.set(None)
     yield
     _default_model_var.reset(token)
@@ -92,6 +94,13 @@ def test_cited_pages_missing_from_the_text_are_listed(post):
     assert browser.search("query") == (
         "See https://a.example/deep.\n\nSources:\n- Front: https://a.example/"
     )
+
+
+def test_an_answer_may_end_with_the_done_marker_alone(post):
+    set_default_model("openai-subscription/gpt-6-astra")
+    post.return_value = stream(SEARCHED, message("Found."), end=None)
+    post.return_value.iter_lines.return_value.append(b"data: [DONE]")
+    assert browser.search("query") == "Found."
 
 
 def test_what_the_model_says_before_searching_is_left_out(post):
@@ -225,6 +234,28 @@ def test_the_timeouts_shrink_to_the_time_the_subagent_has_left(post, monkeypatch
     post.return_value = stream(SEARCHED, message("Found."))
     assert browser.search("query") == "Found."
     assert post.call_args.kwargs["timeout"] == (5.0, 5.0)
+
+
+def test_renewing_the_login_stays_within_the_time_left(post, monkeypatch):
+    """Both tokens may be old, and each request may wait twice."""
+    old = subscription.SubscriptionAuth(
+        access_token="t", refresh_token="r", account_id="a", expires_at=0
+    )
+    waits = []
+
+    def silent(url, timeout, **kwargs):
+        waits.append(timeout)
+        raise requests.ReadTimeout("silent")
+
+    monkeypatch.setattr(subscription, "get_auth", real_get_auth)
+    monkeypatch.setattr(subscription, "_auth", old)
+    monkeypatch.setattr(subscription, "_load_tokens", lambda: old)
+    monkeypatch.setattr(requests, "post", silent)
+    monkeypatch.setattr(subscription, "_subagent_time_left", lambda: 4.0)
+    set_default_model("openai-subscription/gpt-6-astra")
+    assert browser.search("query") == "google result"
+    assert waits == [1.0, 1.0]
+    post.assert_not_called()
 
 
 @pytest.mark.parametrize("model", [None, "openai/gpt-6-luna", "local/llama3.2:3b"])

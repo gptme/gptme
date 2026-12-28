@@ -78,7 +78,9 @@ def _ask(query: str, model: str) -> list[dict[str, Any]]:
             raise TimeoutError("the search took too long")
         return left
 
-    auth = subscription.get_auth()
+    # Renewing the login can take two requests, each with a wait to connect and
+    # one to read: a quarter of the time for each wait.
+    auth = subscription.get_auth(timeout=min(10, time_left() / 4))
     left = time_left()
     items: list[dict[str, Any]] = []
     with (
@@ -106,7 +108,7 @@ def _ask(query: str, model: str) -> list[dict[str, Any]]:
             kind = event.get("type")
             if kind == "response.output_item.done":
                 items.append(event["item"])
-            elif kind in ("response.completed", "response.done"):
+            elif event.get("done") or kind in ("response.completed", "response.done"):
                 return items
             elif kind == "response.incomplete":
                 raise RuntimeError("the answer was cut off")
