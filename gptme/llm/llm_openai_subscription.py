@@ -133,13 +133,22 @@ TEXT_TOOL_FORMAT_NOTE = (
 )
 
 
-def _text_tool_format_note(tools: list[Any] | None) -> str:
-    """The note for a request that carries tools only as text, else ``""``."""
+def _text_tool_format_note(tools: list[Any] | None, instructions: str | None) -> str:
+    """The note for a request that carries tools only as text, else ``""``.
+
+    The note says the tools are described in the prompt, so it is only sent when
+    ``instructions`` holds the tools overview: not for a title or summary request
+    built from its own short prompt while the session has tools loaded.
+    """
     if tools:
         return ""
     from ..tools import get_tool_format, get_tools  # fmt: skip
 
-    if get_tool_format() == "tool" or not get_tools():
+    tool_format = get_tool_format()
+    if tool_format == "tool" or not get_tools():
+        return ""
+    overview = "<tools>" if tool_format == "xml" else "# Tools Overview"
+    if not instructions or overview not in instructions:
         return ""
     return TEXT_TOOL_FORMAT_NOTE
 
@@ -1081,7 +1090,7 @@ def stream(
         messages, get_model(f"openai-subscription/{base_model}")
     )
 
-    if note := _text_tool_format_note(tools):
+    if note := _text_tool_format_note(tools, instructions):
         instructions = f"{instructions}\n\n{note}" if instructions else note
 
     reasoning_scope = f"{auth.account_id}:{base_model}"

@@ -1400,41 +1400,62 @@ def test_stream_clamps_joined_system_instructions_to_codex_char_cap():
 
 
 @pytest.mark.parametrize(
-    ("tool_format", "api_tools", "expect_note"),
+    ("tool_format", "api_tools", "overview", "expect_note"),
     [
-        ("xml", None, True),
-        ("markdown", None, True),
-        ("tool", None, False),
-        ("markdown", [object()], False),
+        ("xml", None, "<tools>\n</tools>", True),
+        ("markdown", None, "# Tools Overview\n\n*End of Tools List.*", True),
+        ("tool", None, "# Tools Overview", False),
+        ("markdown", [object()], "# Tools Overview", False),
+        # A title or summary request has its own prompt, with no tools in it.
+        ("markdown", None, "", False),
+        ("xml", None, "", False),
     ],
-    ids=["xml", "markdown", "native-format", "api-tools-sent"],
+    ids=[
+        "xml",
+        "markdown",
+        "native-format",
+        "api-tools-sent",
+        "markdown-no-overview",
+        "xml-no-overview",
+    ],
 )
 def test_text_tool_format_tells_the_model_its_tools_are_in_the_prompt(
-    tool_format: str, api_tools: list | None, expect_note: bool
+    tool_format: str,
+    api_tools: list | None,
+    overview: str,
+    expect_note: bool,
 ):
     """No API tool list made gpt-5.6-sol answer "tool unavailable" or guess output."""
-    from gptme.tools import init_tools, set_tool_format
+    from gptme.tools import clear_tools, get_tool_format, init_tools, set_tool_format
 
+    previous_format = get_tool_format()
     init_tools(["shell"])
     set_tool_format(tool_format)  # type: ignore[arg-type]
-    response = _FakeSSEStreamResponse([{"type": "response.done"}])
-    messages = [
-        Message(role="system", content="You are gptme."),
-        Message(role="user", content="hello"),
-    ]
+    try:
+        response = _FakeSSEStreamResponse([{"type": "response.done"}])
+        messages = [
+            Message(role="system", content=f"You are gptme.\n\n{overview}".strip()),
+            Message(role="user", content="hello"),
+        ]
 
-    with (
-        patch("gptme.llm.llm_openai_subscription.get_auth", return_value=_make_auth()),
-        patch(
-            "gptme.llm.llm_openai_subscription._http_session.post",
-            return_value=response,
-        ) as mock_post,
-        patch(
-            "gptme.llm.llm_openai_subscription._tool_spec_to_responses_tool",
-            return_value={"type": "function", "name": "shell"},
-        ),
-    ):
-        list(llm_openai_subscription.stream(messages, "gpt-5.6-sol", api_tools))
+        with (
+            patch(
+                "gptme.llm.llm_openai_subscription.get_auth", return_value=_make_auth()
+            ),
+            patch(
+                "gptme.llm.llm_openai_subscription._http_session.post",
+                return_value=response,
+            ) as mock_post,
+            patch(
+                "gptme.llm.llm_openai_subscription._tool_spec_to_responses_tool",
+                return_value={"type": "function", "name": "shell"},
+            ),
+        ):
+            list(llm_openai_subscription.stream(messages, "gpt-5.6-sol", api_tools))
+    finally:
+        # The format lives in a context variable that outlasts the test.
+        set_tool_format(previous_format)
+        clear_tools()
 
     instructions = mock_post.call_args.kwargs["json"]["instructions"]
     assert instructions.startswith("You are gptme.")
