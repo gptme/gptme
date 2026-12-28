@@ -35,12 +35,15 @@ def _chat_model() -> str | None:
 
 
 def has_chatgpt_search() -> bool:
-    """Whether this conversation runs on a ChatGPT login.
+    """Whether this conversation runs on a ChatGPT login and may search any site.
 
     A stored login is not enough: somebody who chats with a local model should
     not have their searches sent to OpenAI because they once signed in there.
     """
-    return _chat_model() is not None
+    from ._url_safety import _get_allow_hosts
+
+    # OpenAI's search reads any site and does not know the list of --allow-hosts.
+    return _chat_model() is not None and _get_allow_hosts() is None
 
 
 def _request(query: str, model: str) -> dict[str, Any]:

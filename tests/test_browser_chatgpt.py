@@ -206,5 +206,9 @@ def test_an_answer_that_never_ends_is_given_up(post, monkeypatch):
 def test_no_search_past_the_host_allowlist(post):
     set_default_model("openai-subscription/gpt-6-astra")
     set_session_allow_hosts(["chatgpt.com"])
+    assert "chatgpt" not in browser._available_search_engines()
+    assert "chatgpt" not in browser._tool_instructions()
     assert browser.search("query", "chatgpt").startswith("Error:")
+    assert browser._search_with_engine("query", "chatgpt").startswith("Error:")
+    assert browser.search("query") == "google result"
     post.assert_not_called()
