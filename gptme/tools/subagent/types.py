@@ -478,22 +478,28 @@ class SubagentBudget:
 
 def clarification_result_from_content(content: str) -> ReturnType | None:
     """Return a clarification result if content calls ``clarify`` in any format."""
-    from ..yield_checkpoint import find_signal_payload, iter_xml_signal_calls
+    from ...codeblock import Codeblock
+    from ..yield_checkpoint import find_signal_payloads, iter_xml_signal_calls
 
-    question = find_signal_payload(content, "clarify", "question")
-    if question is None:
+    questions = find_signal_payloads(content, "clarify", "question")
+    if not questions:
         return None
     # A finished report can quote a clarify block. ``complete`` ends the child's
     # session before ``clarify`` does (see the hook priorities), so it wins here.
-    # Within markdown the fences already tell a quoted block from a call.
+    # A markdown ``complete`` only counts next to a markdown ``clarify``: inside a
+    # native or XML question it is quoted text.
+    blocks = {block.lang.strip() for block in Codeblock.iter_from_markdown(content)}
     native = ToolUse.iter_from_content(content, tool_format_override="tool")
-    if any(c.tool == "complete" and c.kwargs is not None for c in native) or any(
-        c.tool == "complete" for c in iter_xml_signal_calls(content)
+    if (
+        {"clarify", "complete"} <= blocks
+        or any(c.tool == "complete" and c.kwargs is not None for c in native)
+        or any(c.tool == "complete" for c in iter_xml_signal_calls(content))
     ):
         return None
     return ReturnType(
         "clarification_needed",
-        str(question).strip() or "Subagent needs clarification (no question provided)",
+        str(questions[0]).strip()
+        or "Subagent needs clarification (no question provided)",
     )
 
 
@@ -1132,7 +1138,7 @@ class Subagent:
         )
         # Skip XML groups quoted in fences, but preserve fences inside real
         # completion answers. Yield recognition shares the same boundary rule.
-        from ..yield_checkpoint import find_signal_payload, iter_xml_signal_calls
+        from ..yield_checkpoint import find_signal_payloads, iter_xml_signal_calls
 
         xml_tools = list(iter_xml_signal_calls(terminal_msg.content))
         complete_tool = next(
@@ -1226,12 +1232,13 @@ class Subagent:
             )
 
         # Fallback: the parent may not have ``complete`` loaded, and ToolUse only
-        # finds the markdown blocks of loaded tools.
-        content = find_signal_payload(terminal_msg.content, "complete", "result")
-        if content is not None:
+        # finds the markdown blocks of loaded tools. Take the first call, as above.
+        reports = find_signal_payloads(terminal_msg.content, "complete", "result")
+        if reports:
+            report = reports[0].strip()
             result = (
-                self._normalize_json_result(content.strip())
-                if content.strip()
+                self._normalize_json_result(report)
+                if report
                 else "Task completed (no summary provided)"
             )
             return ReturnType(

@@ -91,11 +91,12 @@ def find_yield_block(content: str) -> str | None:
     Multiple yields overwrite the checkpoint in execution order: compare against
     the last call, not the first one.
     """
-    return find_signal_payload(content, "yield", "checkpoint")
+    payloads = find_signal_payloads(content, "yield", "checkpoint")
+    return payloads[-1] if payloads else None
 
 
-def find_signal_payload(content: str, tool: str, parameter: str) -> str | None:
-    """Return the payload of the last ``tool`` call across child formats.
+def find_signal_payloads(content: str, tool: str, parameter: str) -> list[str]:
+    """Return the payloads of all ``tool`` calls across child formats, in order.
 
     ``parameter`` names the argument that carries it in a native call. Works
     with the tool unloaded. Use the shared parsers so fenced examples are not
@@ -123,7 +124,7 @@ def find_signal_payload(content: str, tool: str, parameter: str) -> str | None:
                 else call.content
             )
             calls.append((call.start or 0, payload or ""))
-    return sorted(calls, key=lambda item: item[0])[-1][1] if calls else None
+    return [payload for _, payload in sorted(calls, key=lambda item: item[0])]
 
 
 def is_commit_receipt(message: Message) -> bool:

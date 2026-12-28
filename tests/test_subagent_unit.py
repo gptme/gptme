@@ -2752,6 +2752,38 @@ class TestClarifyBlock:
         assert result.status == "success"
         assert report in (result.result or "")
 
+    @pytest.mark.parametrize("complete_loaded", [True, False])
+    def test_complete_wins_over_clarify_and_the_first_report_counts(
+        self, tmp_path, monkeypatch, complete_loaded
+    ):
+        # The child ends as finished on such a message, whatever the parent loaded.
+        import gptme.tools as tools_module
+        from gptme.tools.complete import tool as complete_tool
+
+        monkeypatch.setattr(
+            tools_module,
+            "get_tool_for_langtag",
+            lambda lang: (
+                complete_tool if complete_loaded and lang == "complete" else None
+            ),
+        )
+        sa = self._make_subagent(
+            tmp_path,
+            "```complete\nfirst\n```\n\n```complete\nsecond\n```\n\n"
+            "```clarify\nWhich?\n```",
+        )
+        result = sa._read_log()
+        assert result.status == "success"
+        assert str(result.result).startswith("first\n")
+
+    def test_question_that_quotes_a_complete_block_is_still_a_question(self, tmp_path):
+        question = "Finish like this?\n```complete\nDone\n```\nOr with a list?"
+        sa = self._make_subagent(
+            tmp_path, f"<tool-use>\n<clarify>\n{question}\n</clarify>\n</tool-use>"
+        )
+        result = sa._read_log()
+        assert (result.status, result.result) == ("clarification_needed", question)
+
     def test_complete_block_still_returns_success(self, tmp_path):
         # Clarify detection must not interfere with normal complete blocks
         sa = self._make_subagent(tmp_path, "```complete\ntask done\n```")
