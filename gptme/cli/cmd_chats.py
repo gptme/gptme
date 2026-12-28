@@ -235,6 +235,27 @@ def chats_search(
         search_external_chats(query, max_results=limit)
 
 
+# read_chat() arguments and the `chats read` flags that set them. "max_results=1"
+# comes before its bare name so the whole phrase is replaced.
+_READ_FLAGS = {
+    "max_results=1": "--limit 1",
+    "max_results": "--limit",
+    "full=True": "--full",
+    "start_message": "--start",
+    "context_messages": "--context",
+    "content_offset": "--content-offset",
+    "max_chars": "--max-chars",
+    "incl_system": "--system",
+}
+
+
+def _spell_read_flags(message: str) -> str:
+    """Rewrite a read_chat() argument error in terms of the CLI's own flags."""
+    for arg, flag in _READ_FLAGS.items():
+        message = message.replace(arg, flag)
+    return message
+
+
 @chats.command("read")
 @click.argument("id")
 @click.option(
@@ -329,7 +350,7 @@ def chats_read(
             continuation=continuation,
         )
     except ValueError as e:
-        raise click.UsageError(str(e)) from e
+        raise click.UsageError(_spell_read_flags(str(e))) from e
     except TimeoutError as e:  # a hung harness adapter
         raise click.ClickException(str(e)) from e
 

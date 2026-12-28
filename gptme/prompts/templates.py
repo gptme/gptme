@@ -9,7 +9,7 @@ from ..config import ProjectConfig, get_config, get_project_config
 from ..dirs import get_project_git_dir
 from ..llm.models import get_model
 from ..message import Message
-from ..tools import FUNCTION_CALL_TOOL, ToolFormat, ToolSpec, tools_loaded_as
+from ..tools import FUNCTION_CALL_TOOL, ToolFormat, ToolSpec, ToolUse, tools_loaded_as
 from ..util import clock, path_with_tilde
 from ..util.workspace import current_workspace, workspace_scope
 from . import _xml_section
@@ -518,6 +518,64 @@ def prompt_project(
         )
 
 
+# Exchanges that show the call syntax when examples are left out:
+# (request, tool, args, content).
+_CALL_FORMAT_SAMPLES: list[tuple[str, str, list[str], str]] = [
+    ("read the readme", "read", [], "README.md"),
+    (
+        "write a hello world script to hello.py",
+        "save",
+        ["hello.py"],
+        'print("Hello world")',
+    ),
+    ("list the files", "shell", [], "ls"),
+    ("add 1 and 1", "ipython", [], "1 + 1"),
+]
+
+
+def _call_format_note(tools: list[ToolSpec], tool_format: ToolFormat) -> str:
+    """Show basic tool calls as text, for prompts that leave out the examples.
+
+    Without a call to copy, a model trained on native tool calls answers with
+    its own call markup, which gptme does not run in a text format. Some hosts
+    even remove that markup, so the reply is empty. The calls are written as
+    answers to a user: listing them without the exchange worked less often.
+    """
+    names = {tool.name for tool in tools}
+    calls = "\n".join(
+        f"> User: {request}\n> Assistant:\n"
+        + ToolUse(name, args, content).to_output(tool_format)
+        for request, name, args, content in _CALL_FORMAT_SAMPLES
+        if name in names
+    )
+    if not calls:
+        # None of the sampled tools: the loaded tool's own example is the only
+        # source of its real arguments and body (a bare block would not run).
+        calls = next(
+            (
+                example
+                for tool in tools
+                if tool.block_types
+                and (example := tool.get_examples(tool_format).strip())
+            ),
+            "",
+        )
+        if not calls:
+            return ""
+    if tool_format == "xml":
+        return (
+            "\n<call-format>\nCall tools by writing them in your reply, "
+            f"exactly like this:\n\n{calls}\n\n"
+            "No other call syntax works.\n</call-format>"
+        )
+    return (
+        "\n\n## How to call a tool\n\n"
+        "Write the call in your reply as a code block whose language tag is the "
+        f"tool name, exactly like this:\n\n{calls}\n\n"
+        "No other call syntax works."
+    )
+
+
 def prompt_tools(
     tools: list[ToolSpec],
     tool_format: ToolFormat = "markdown",
@@ -531,7 +589,8 @@ def prompt_tools(
     (e.g. `@shell: {}`) are redundant and bloat every step's input prefix.
 
     For text-based formats (markdown/xml), examples are kept because they serve
-    as syntax documentation in the system prompt.
+    as syntax documentation in the system prompt. With ``examples=False`` those
+    formats still get a few sample calls, since nothing else shows the syntax.
     """
     if examples and tool_format == "tool":
         logger.debug("Skipping tool examples for native tool-calling format")
@@ -555,6 +614,8 @@ def prompt_tools(
     # (`@shell: {}`). Render against the tools being described instead.
     with tools_loaded_as(tools):
         docs = "".join(tool.get_tool_prompt(examples, tool_format) for tool in tools)
+        if not examples and tool_format != "tool":
+            docs += _call_format_note(tools, tool_format)
     if tool_format == "xml":
         prompt = f"<tools>{docs}\n</tools>"
     else:

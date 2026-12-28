@@ -309,6 +309,8 @@ def setup_config_from_cli(
     # True when tool_allowlist came from the environment: it limits this run,
     # but a resumed conversation keeps its saved tools.
     tools_for_this_run: bool = False,
+    # True when a plain text answer ends a non-interactive run.
+    stop_on_answer: bool = False,
 ) -> Config:
     """
     Initialize and return a complete config from CLI arguments and workspace.
@@ -684,7 +686,10 @@ def setup_config_from_cli(
     if not interactive and not tool_preset_selected and config.chat.tools is not None:
         # Copy rather than mutate saved lists; preserve hint/glob filters.
         tools = list(config.chat.tools)
-        if not excludes_complete(allowlist_spec):
+        # Without tools, the answer is all there is to wait for. As the only tool,
+        # `complete` can get called instead of answering.
+        answer_only = stop_on_answer and not tools
+        if not answer_only and not excludes_complete(allowlist_spec):
             tools = _add_noninteractive_complete(tools)
         # Only remove a default we actually recorded adding. Saved lists with
         # no provenance predate this feature and remain explicit boundaries.

@@ -203,6 +203,8 @@ def _classify_fatal_error(e: BaseException) -> tuple[str, int]:
         etype in ("NotFoundError", "ServiceUnavailableError")
         or _has_http_status_code(e, emsg, (404, 503))
         or "model_unavailable" in emsg_lower
+        # OpenAI's error code; the ChatGPT backend sends it with a 400
+        or "model_not_found" in emsg_lower
     ):
         return "model_unavailable", EXIT_MODEL_UNAVAIL
 

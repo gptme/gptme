@@ -454,6 +454,10 @@ def _split_tool_calls(text: str) -> list[tuple[bool, str]]:
     return segments or [(False, text)]
 
 
+# Tools that run ``command``. The others run ``code``, and a call can carry both.
+_COMMAND_TOOLS = ("shell", "tmux", "gh", "mcp", "todo")
+
+
 def _tool_call_renderable(call_text: str) -> tuple[str, str, str]:
     """Parse a tool-format line into (title, code, lang) for a Collapsible."""
     import json  # local import — json not used elsewhere in this module
@@ -470,7 +474,8 @@ def _tool_call_renderable(call_text: str) -> tuple[str, str, str]:
         args = None
     if not isinstance(args, dict):
         return _tool_renderable(tool_name, None, json_body)
-    if text := args.get("code") or args.get("command"):
+    keys = ("command", "code") if tool_name in _COMMAND_TOOLS else ("code", "command")
+    if text := args.get(keys[0]) or args.get(keys[1]):
         return _tool_renderable(tool_name, None, str(text))
     if tool_name == "patch_many":
         return _patch_many_renderable(args.get("patches"))
@@ -691,18 +696,30 @@ def _streaming_tool_stub(tool_body: str) -> str:
     """One-line stub for a streaming (open/incomplete) markdown tool call."""
     first_line = tool_body.lstrip("\n").split("\n")[0].rstrip()
     if native := re.match(r"^@(\w+)\(", first_line):
-        # native call: show its main argument (command/code/path), if any yet
-        arg = _NATIVE_ARG_RE.search(first_line)
+        # native call: show its main argument, if any yet. For a tool we know, only
+        # the one that runs, even while just the other has arrived.
+        tool_name = native.group(1)
+        keys: tuple[str, ...] = ("code", "command", "path", "file")
+        if tool_name in _COMMAND_TOOLS:
+            keys = ("command",)
+        elif tool_name in ("ipython", "py"):
+            keys = ("code",)
+        # the whole call, not its first line: the JSON can be spread over several
+        # patch_many has a path per patch: the first stays, as in the finished line
+        args: dict[str, str] = {}
+        for key, value in _NATIVE_ARG_RE.findall(tool_body):
+            args.setdefault(key, value)
+        raw = next((args[key] for key in keys if args.get(key)), "")
         summary = ""
-        if arg:
+        if raw:
             with contextlib.suppress(ValueError):
-                summary = json.loads(f'"{arg.group(1)}"')
-            summary = summary or arg.group(1)
+                summary = json.loads(f'"{raw}"')
+            summary = summary or raw
             summary = summary.strip().split("\n")[0]
         if summary:
             summary = summary if len(summary) <= 55 else summary[:54] + "…"
-            return f"▶ {native.group(1)}: {summary}…"
-        return f"▶ {native.group(1)}…"
+            return f"▶ {tool_name}: {summary}…"
+        return f"▶ {tool_name}…"
     m = re.match(r"^`{3,}(\S+)(?:\s+(.+?))?[ \t]*$", first_line)
     if not m:
         return "▶ tool…"
@@ -791,7 +808,7 @@ def _split_streaming_xml_tool_calls(text: str) -> list[tuple[bool, str]]:
     return out
 
 
-_NATIVE_ARG_RE = re.compile(r'"(?:command|code|path|file)"\s*:\s*"((?:[^"\\]|\\.)*)')
+_NATIVE_ARG_RE = re.compile(r'"(command|code|path|file)"\s*:\s*"((?:[^"\\]|\\.)*)')
 
 
 def _xml_call_spans(
@@ -1504,7 +1521,8 @@ class _RunningTool:
     def from_tool_use(cls, tool_use: ToolUse) -> "_RunningTool":
         content = tool_use.content or ""
         if not content and tool_use.kwargs:
-            content = tool_use.kwargs.get("command") or " ".join(
+            runs = "command" if tool_use.tool in _COMMAND_TOOLS else "code"
+            content = tool_use.kwargs.get(runs) or " ".join(
                 str(v) for v in tool_use.kwargs.values()
             )
         if not content and tool_use.args:
@@ -4143,12 +4161,13 @@ class GptmeApp(App):
         self._named_logdir = self.manager.logdir
         self._write_title(push=True)
         # confirmation dialog for tool execution; takes precedence over the
-        # CLI hook (priority 0) registered by init()
+        # CLI hook (priority 0) registered by init(), but runs after the shell
+        # and watch allowlists (10), so read-only commands need no answer
         register_hook(
             name="tui_confirm",
             hook_type=HookType.TOOL_CONFIRM,
             func=self._tui_confirm_hook,
-            priority=100,
+            priority=5,
         )
         # same for agent questions (elicit): without this they fall back to
         # input()/getpass on a terminal Textual owns

@@ -19,7 +19,7 @@ import tomlkit
 from dateutil.parser import isoparse
 from rich.markup import escape as escape_markup
 from rich.syntax import Syntax
-from rich.text import Text
+from rich.text import Span, Text
 from tomlkit._utils import escape_string
 from tomlkit.items import Item
 from typing_extensions import NotRequired, Required, Self
@@ -940,6 +940,41 @@ def _escape_markup_exact(text: str) -> str:
     return escape_markup(text + "\n")[:-1]
 
 
+def _code_markup(code: str, label: str) -> str:
+    """``code`` as Rich markup with syntax colours, every character kept."""
+    lang, _, path = label.strip().partition(" ")
+    if lang in ("save", "append") and path:
+        lang = Syntax.guess_lexer(path.strip())
+    # The terminal's own colours, which stay readable on a light background.
+    # tab_size=0: expanding tabs would shift every later colour.
+    text = Syntax("", lang, theme="ansi_dark", tab_size=0).highlight(code)
+    if text.plain != code + "\n":  # e.g. "\r\n" was changed: colours would be off
+        return _escape_markup_exact(code)
+    # Neighbouring pieces with the same style are joined: a literal "[red]" must
+    # not be split, or its parts would be escaped as if they were no tag.
+    pieces: list[tuple[str, list[str]]] = []
+    end = 0
+    for span in [*text.spans, Span(len(code), len(code), "")]:
+        style = "" if str(span.style) == "none" else str(span.style)
+        for piece, piece_style in (
+            (code[end : span.start], ""),
+            (code[span.start : span.end], style),
+        ):
+            if piece and pieces and pieces[-1][0] == piece_style:
+                pieces[-1][1].append(piece)
+            elif piece:
+                pieces.append((piece_style, [piece]))
+        end = span.end
+
+    markup = []
+    for style, parts in pieces:
+        escaped = _escape_markup_exact("".join(parts))
+        # A tag follows every piece, and backslashes before a tag would escape it.
+        escaped += "\\" * (len(escaped) - len(escaped.rstrip("\\")))
+        markup.append(f"[{style or 'default'}]{escaped}[/]")
+    return "".join(markup)
+
+
 def format_msgs(
     msgs: list[Message],
     oneline: bool = False,
@@ -1093,13 +1128,8 @@ def format_msgs(
                         # Escape label and newline together: escaping the label
                         # alone doubles a trailing backslash, which then renders.
                         lang_line = _escape_markup_exact(lang + "\n")
-                        # Escape the rendered code, not the source: markup escapes
-                        # must not affect syntax highlighting or line wrapping.
-                        rendered = rich_to_str(
-                            Syntax(content.rstrip(), lang), force_terminal=False
-                        )
-                        block = f"[{fmt}]{lang_line}[/{fmt}]" + _escape_markup_exact(
-                            rendered
+                        block = f"[{fmt}]{lang_line}[/{fmt}]" + _code_markup(
+                            content.rstrip(), lang
                         )
                     output += f"```{block.rstrip()}\n```"
 

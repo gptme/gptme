@@ -200,7 +200,8 @@ def make_direct_call_tool(tool: ToolSpec) -> ToolSpec:
             yield Message("system", f"{e}\n\n{_usage(tool)}")
             return
 
-        confirm = get_confirmation()
+        # A native call can carry ``command`` too, which would be shown instead.
+        confirm = get_confirmation(preview=code)
         if confirm.action != ConfirmAction.CONFIRM:
             yield from decline_messages(confirm)
             return

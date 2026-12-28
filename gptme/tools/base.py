@@ -1120,6 +1120,14 @@ class ToolUse:
         from ..telemetry import record_tool_call, trace_function  # fmt: skip
         from . import get_tool  # fmt: skip
 
+        # A call built or parsed before its tool was loaded can still say ``py``.
+        # Hooks and the approval must see the tool that runs.
+        if (spec := get_tool(self.tool)) and spec.name != self.tool:
+            yield from dataclasses.replace(self, tool=spec.name).execute(
+                log, workspace, on_result_message, call_index
+            )
+            return
+
         def own(msg: Message) -> Message:
             """Mark a message as this call's output (not a hook's)."""
             if call_index is None:
@@ -1425,14 +1433,18 @@ class ToolUse:
 
         Tool-format calls (``@ipython(id): {...}``) carry their arguments in
         ``kwargs`` and have no ``content``: show what the tool will run
-        (``command`` before ``code``, as shell/tmux run ``command``), else
-        all arguments. Non-string values fall through to the full dump.
+        (``ipython`` runs ``code``, shell and tmux run ``command``, and a call can
+        carry both), else all arguments. Non-string values fall through to the
+        full dump.
         """
         if self.content:
             return self.content
         if not self.kwargs:
             return None
-        for key in ("command", "code", "content"):
+        keys = ("command", "code", "content")
+        if self.tool == "ipython":
+            keys = ("code", "command", "content")
+        for key in keys:
             value = self.kwargs.get(key)
             if isinstance(value, str) and value:
                 return value
@@ -1485,6 +1497,13 @@ class ToolUse:
             tool_format_override: Optional tool format override
             streaming: If True, requires blank line after code blocks for completion
         """
+        from . import get_tool  # fmt: skip
+
+        def tool_name_of(name: str) -> str:
+            """``py`` is ``ipython``: approval and guardrails go by the tool's name."""
+            tool = get_tool(name)
+            return tool.name if tool else name
+
         # Use override if provided, otherwise the current context's format
         active_format = tool_format_override or get_tool_format()
 
@@ -1507,7 +1526,9 @@ class ToolUse:
         # sort by position; tools with unknown position (None) go last
         tool_uses.sort(key=lambda x: x.start if x.start is not None else len(content))
         for call in tool_uses:
-            yield dataclasses.replace(call, _source_content=content)
+            yield dataclasses.replace(
+                call, tool=tool_name_of(call.tool), _source_content=content
+            )
 
         # don't continue unless tool format (or override allows it)
         if active_format != "tool":
@@ -1534,7 +1555,7 @@ class ToolUse:
                 continue
             from .native_names import canonical_tool_name
 
-            tool_name = canonical_tool_name(match.group(1))
+            tool_name = tool_name_of(canonical_tool_name(match.group(1)))
             call_id = match.group(2)
             json_start = match.start(3)
             json_end = find_json_end(content, json_start)

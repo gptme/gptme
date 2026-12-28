@@ -1412,6 +1412,15 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def examples(tool_format):
+    return f"""
+> User: Everything done, just complete
+> Assistant: Fixed the bug and added a regression test; all tests pass.
+{ToolUse("complete", [], "").to_output(tool_format)}
+> System: Task complete. Autonomous session finished.
+"""
+
+
 tool = ToolSpec(
     name="complete",
     desc="Signal that the autonomous session is finished",
@@ -1427,13 +1436,7 @@ Use only after all requested work is done and committed. Do not call it mid-task
 
 Call it in the same message as your final summary. By default, a final message without a tool call is answered with a confirmation prompt, so ending that way costs an extra round trip.
 """,
-    examples="""
-> User: Everything done, just complete
-> Assistant: Fixed the bug and added a regression test; all tests pass.
-```complete
-```
-> System: Task complete. Autonomous session finished.
-""",
+    examples=examples,
     execute=execute_complete,
     block_types=["complete"],
     parameters=[

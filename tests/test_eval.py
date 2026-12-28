@@ -21,6 +21,7 @@ from gptme.eval.agents import Agent, GPTMe
 from gptme.eval.cost import CostSummary
 from gptme.eval.main import main, resolve_eval_names, results_to_json
 from gptme.eval.run import (
+    LogForwarding,
     ProcessError,
     SyncedDict,
     _write_result_unless_success,
@@ -438,6 +439,11 @@ tests = [
 
     runner = CliRunner()
     saved_path = list(sys.path)
+    # The CLI starts a multiprocessing Manager for worker log forwarding; import
+    # its stdlib modules first so the cleanup below does not evict them (a later
+    # re-import creates duplicate classes that cannot be pickled).
+    import multiprocessing.managers  # noqa: F401
+
     modules_before = frozenset(sys.modules)
     try:
         with (
@@ -495,25 +501,18 @@ def test_eval_cli_user_context_flag_propagation():
         assert captured == [True]
 
 
-def test_eval_cli_restores_root_log_handlers():
-    """multiprocessing_logging wrappers must not outlive the eval run.
+def test_eval_cli_leaves_root_log_handlers_untouched():
+    """Forwarding worker logs must not swap or wrap the parent's root handlers.
 
-    Leaked ``MultiProcessingHandler`` wrappers on the root logger clear
+    The previous ``multiprocessing_logging`` wrappers replaced them and cleared
     ``exc_info`` on every later record, which broke unrelated caplog-based
     tests running in the same pytest worker.
     """
-    import multiprocessing_logging
-
     root = logging.getLogger()
-    seen_during_run: list[bool] = []
+    seen_during_run: list[tuple[list[logging.Handler], LogForwarding | None]] = []
 
     def fake_run_evals(evals, *args, **kwargs):
-        seen_during_run.append(
-            any(
-                isinstance(h, multiprocessing_logging.MultiProcessingHandler)
-                for h in root.handlers
-            )
-        )
+        seen_during_run.append((list(root.handlers), kwargs["log_forwarding"]))
         return {}
 
     handlers_before = list(root.handlers)
@@ -526,10 +525,10 @@ def test_eval_cli_restores_root_log_handlers():
     ):
         result = runner.invoke(main, ["hello", "--model", "anthropic"])
     assert result.exit_code == 0, result.output
-    assert seen_during_run == [True]
-    # handlers_before comparison already guarantees no new wrappers remain;
-    # a standalone MultiProcessingHandler check would false-fail if the ambient
-    # environment already had such a handler before the test.
+    assert len(seen_during_run) == 1
+    handlers_during, log_forwarding = seen_during_run[0]
+    assert handlers_during == handlers_before
+    assert log_forwarding is not None
     assert root.handlers == handlers_before
 
 

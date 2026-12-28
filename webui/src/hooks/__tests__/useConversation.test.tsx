@@ -531,6 +531,20 @@ describe('useConversation', () => {
     }
   );
 
+  it('starts the reply over when a cut-off one is asked again', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const reply = () => conversations$.get('chat-placeholder')!.data.log.get().at(-1);
+    act(() => eventHandlers!.onMessageStart!());
+    act(() => eventHandlers!.onToken!('Day 1: Al'));
+    act(() =>
+      eventHandlers!.onGenerationRetry!({ attempt: 1, maxAttempts: 11, delay: 1, reason: 'Lost' })
+    );
+    expect(reply()?.content).toBe('');
+    act(() => eventHandlers!.onToken!('Day 1: Belém'));
+    expect(reply()?.content).toBe('Day 1: Belém');
+  });
+
   it('ignores a retry notice that arrives after Stop', async () => {
     const { result } = renderHook(() => useConversation('chat-placeholder'));
     await waitFor(() => expect(eventHandlers).toBeDefined());

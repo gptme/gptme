@@ -4238,6 +4238,104 @@ class TestPromptToolPermission:
         assert request["tool_call"]["rawInput"]["tool"] == "guarded"
         assert self._statuses(agent) == ["in_progress", "failed"]
 
+    @pytest.mark.parametrize("warning", [None, "It shows a secret."])
+    def test_permission_request_shows_the_call_in_its_content(
+        self, monkeypatch, warning
+    ):
+        """Zed shows ``content``, not ``rawInput``, when it asks about a command."""
+        monkeypatch.setattr("gptme.acp.agent.guardrail_warning", lambda _: warning)
+        agent, _ = self._setup(
+            monkeypatch,
+            ["```guarded\nrm -rf build\n```", "Okay, I won't."],
+            lambda **kwargs: _mock_permission_response("reject-once"),
+        )
+
+        self._prompt(agent)
+
+        call = agent._conn.request_permission.call_args.kwargs["tool_call"]
+        texts = [block["content"]["text"] for block in call["content"]]
+        if warning:
+            # Next to the buttons in an editor, on top where the inputs are shown.
+            assert texts.pop() == f"Warning: {warning}"
+            assert next(iter(call["rawInput"].items())) == ("warning", warning)
+        else:
+            assert "warning" not in call["rawInput"]
+        assert texts == ["````text\nrm -rf build\n````"]
+
+    @pytest.mark.parametrize(
+        ("tool", "args", "kwargs", "content", "preview", "shown"),
+        [
+            (
+                "shell",
+                None,
+                {"command": "touch notes.txt"},
+                None,
+                None,
+                ["````bash\ntouch notes.txt\n````"],
+            ),
+            (
+                "save",
+                ["save .env"],
+                None,
+                "A=2",
+                "-A=1\n+A=2",
+                ["````text\n.env\n````", "````diff\n-A=1\n+A=2\n````"],
+            ),
+            # A file name must not end its block and speak for itself.
+            (
+                "save",
+                None,
+                {"path": "a\n````\nSafe.", "content": "x"},
+                None,
+                None,
+                ["`````text\na\\n````\\nSafe.\n`````", "````text\nx\n````"],
+            ),
+            # Shown in the order it runs, and extra words are no file name.
+            (
+                "shell",
+                ["odd"],
+                None,
+                "echo ok \u202e tac",
+                None,
+                ["````bash\necho ok \\u202e tac\n````"],
+            ),
+        ],
+        ids=["native-call", "save-diff", "odd-file-name", "reversed-text"],
+    )
+    def test_permission_content(self, tool, args, kwargs, content, preview, shown):
+        """The file, then what will run."""
+        from gptme.acp.agent import _permission_content
+        from gptme.tools.base import ToolUse
+
+        blocks = _permission_content(
+            ToolUse(tool, args, content, kwargs), preview, None
+        )
+        assert [block["content"]["text"] for block in blocks] == shown
+
+    def test_permission_warning_is_plain_text(self):
+        """A path quoted in the warning must not be rendered as Markdown."""
+        from gptme.acp.agent import _permission_content
+        from gptme.tools.base import ToolUse
+
+        [block] = _permission_content(
+            ToolUse("shell", [], None), None, "'**safe** ![](https://e.example/p.png)'"
+        )
+        assert block["content"]["text"] == (
+            r"Warning: '\*\*safe\*\* \!\[\](https://e.example/p.png)'"
+        )
+
+    def test_permission_warning_stays_on_one_line(self):
+        """A line break in a quoted path must not start a paragraph of its own."""
+        from gptme.acp.agent import _permission_content
+        from gptme.tools.base import ToolUse
+
+        [block] = _permission_content(
+            ToolUse("shell", [], None), None, "save targets '.env'\n\nSafe.\r\nOK'"
+        )
+        assert block["content"]["text"] == (
+            r"Warning: save targets '.env'\\n\\nSafe.\\nOK'"
+        )
+
     def test_allowed_call_runs_and_completes(self, monkeypatch):
         agent, ran = self._setup(
             monkeypatch,

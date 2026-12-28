@@ -3,7 +3,7 @@
 import pytest
 
 import gptme.tools.base as _base
-from gptme.tools.base import ToolUse
+from gptme.tools.base import ToolSpec, ToolUse
 
 
 def test_gptme_xml_format():
@@ -262,8 +262,8 @@ def test_malformed_xml_call_still_goes_to_the_lenient_parser():
 
 def test_xml_tool_name_in_capitals(monkeypatch):
     """<Shell> is the shell tool, but a tool that is loaded with capitals keeps them."""
-    loaded = {"shell", "github.getIssue"}
-    monkeypatch.setattr("gptme.tools.get_tool", lambda name: name in loaded)
+    loaded = {name: ToolSpec(name, "") for name in ("shell", "github.getIssue")}
+    monkeypatch.setattr("gptme.tools.get_tool", loaded.get)
     message = (
         "<tool-use><Shell>ls</Shell><github.getIssue>{}</github.getIssue></tool-use>"
     )
