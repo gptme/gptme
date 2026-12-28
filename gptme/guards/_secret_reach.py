@@ -196,11 +196,17 @@ _AG_CONTEXT = {"-A", "-B", "-C", "--after", "--before", "--context"}
 AG_NUMBER = re.compile(r"\s*[+-]?\d+", re.ASCII)
 
 
+# The other options whose number ag reads the same way. (It refuses a --width that
+# is too big.)
+_AG_COUNT = {"-m", "--max-count", "--depth", "--workers"}
+
+
 def ag_number_too_big(value: str) -> bool:
     """Whether the number that ``value`` starts with does not fit in a C long.
 
     ag gives such a word back too, and after it every later value of ``-A``, ``-B``
-    and ``-C``. Which word is the pattern is then not worth working out: ask.
+    and ``-C``, also when the number belongs to an option in ``_AG_COUNT``. Which
+    word is the pattern is then not worth working out: ask.
     """
     match = AG_NUMBER.match(value)
     if match is None:
@@ -290,7 +296,9 @@ def _parse_ag(
                 result.flags += "C"
         elif name in _AG_VALUE:
             if value is None and pending:
-                pending.pop()
+                value = pending.pop()[0]
+            if name in _AG_COUNT and value is not None:
+                result.unclear |= ag_number_too_big(value)
             result.lists_folders |= name in {"-g", "--filename-pattern"}
         elif name in {"-f", "--follow", "--nofollow", "--no-follow"}:
             result.dereference = name in {"-f", "--follow"}

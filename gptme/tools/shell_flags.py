@@ -167,7 +167,11 @@ _RG_LONG_VALUE = _fs(
 # -z/--search-zip (decompression), --print-long-lines is fine but
 # anything spawning a process is not.
 # after, before and context take a value only with `=`, never the next word.
-_AG_CONTEXT_OPTION = re.compile(r"-[^-ABCGgmp]*[ABC]|--(?:after|before|context)=")
+_AG_NUMBER_OPTION = re.compile(
+    r"-[^-ABCGgmp]*[ABCm]"
+    r"|--(?:after|before|context)="
+    r"|--(?:depth|max-count|workers)(?:=|$)"
+)
 _AG_LONG = _fs(
     """
     ackmate affinity after all-text all-types before break color color-line-number
@@ -609,7 +613,7 @@ def _check_segment(segment: list[str]) -> bool:
         permitted, consumes_next = _check_flag_token(token, spec)
         if not permitted:
             return False
-        if binary == "ag" and (match := _AG_CONTEXT_OPTION.match(token)):
+        if binary == "ag" and (match := _AG_NUMBER_OPTION.match(token)):
             following = segment[index] if consumes_next and index < len(segment) else ""
             if ag_number_too_big(token[match.end() :] or following):
                 return False
