@@ -740,10 +740,8 @@ def _new_ipython():
     shell.colors = "NoColor"
     shell.push(registered_functions)
     shell.gptme_messages = []
-    shell.push(
-        {_SHOW_NAME: lambda value: shell.gptme_messages.extend(_messages_in(value))},
-        interactive=False,
-    )
+    shell.gptme_show = lambda value: shell.gptme_messages.extend(_messages_in(value))
+    shell.push({_SHOW_NAME: shell.gptme_show}, interactive=False)
     shell.ast_transformers.append(_ShowMessages())
     return shell
 
@@ -1378,6 +1376,9 @@ def execute_python(
         ):
             # Execute the code (output will be displayed in real-time)
             _ipython.gptme_messages.clear()
+            # `%reset` or a `del` in an earlier cell drops the hook the
+            # transformer calls; without it every cell with two lines fails.
+            _ipython.push({_SHOW_NAME: _ipython.gptme_show}, interactive=False)
             result = _ipython.run_cell(code, silent=False, store_history=False)
         timed_out_fired = timed_out()
         captured_stdout = stdout_capture.get_captured()
@@ -1393,6 +1394,10 @@ def execute_python(
     # It catches the user's stop too. Pass that on, or the turn would go on with
     # the stopped cell as an ordinary error.
     stopped = result is not None and isinstance(result.error_in_exec, UserInterrupt)
+    if stopped or timed_out_fired:
+        # What the lines before it returned is already loaded; losing a picture
+        # would cost the model another step to ask for it again.
+        yield from (_strip_message_controls(m) for m in _ipython.gptme_messages)
     if stopped:
         if partial := strip_terminal_controls(
             _format_cell_output(captured_stdout, captured_stderr)

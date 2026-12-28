@@ -537,6 +537,22 @@ def test_messages_before_an_error_or_a_result(in_process, tmp_path, monkeypatch)
     assert only.content.strip() == "Executed code block."
 
 
+def test_messages_survive_a_reset_of_the_shell(in_process):
+    """`%reset` drops the hook the transformer calls; two lines must still run."""
+    list(execute_python("%reset -f", [], None))
+    msgs = list(execute_python(_TWO_PICTURES + 'look("a")\nlook("b")', [], None))
+    assert [m.content for m in msgs] == ["picture a", "picture b"]
+
+
+def test_messages_kept_when_the_cell_times_out(in_process, monkeypatch):
+    """A picture loaded before the timeout is not lost to the timeout message."""
+    monkeypatch.setenv("GPTME_IPYTHON_TIMEOUT", "0.5")
+    cell = _TWO_PICTURES + 'look("a")\nimport time\nwhile True:\n    time.sleep(0.01)'
+    first, second = execute_python(cell, [], None)
+    assert first.content == "picture a"
+    assert "timed out" in second.content
+
+
 @pytest.mark.slow
 def test_cap_output_large_stdout():
     """Test that huge stdout is truncated with head+tail shown."""
