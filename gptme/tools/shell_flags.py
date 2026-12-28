@@ -166,22 +166,24 @@ _RG_LONG_VALUE = _fs(
 # -D/--debug (prints every line of the file given to -p),
 # -z/--search-zip (decompression), --print-long-lines is fine but
 # anything spawning a process is not.
+# after, before and context take a value only with `=`, never the next word.
 _AG_LONG = _fs(
     """
-    ackmate affinity all-text all-types break color color-line-number
-    color-match color-path column count filename filename-only files-with-matches
-    files-without-matches follow group heading help hidden ignore-case invert-match
-    literal no-numbers no-recurse nobreak nocolor nofilename nofollow nogroup
-    noheading nonumbers nopager norecurse null numbers one-device only-matching
-    parallel passthrough passthru print-all-files print-long-lines print0
-    recurse search-binary search-files silent skip-vcs-ignores smart-case stats
-    stats-only unrestricted version vimgrep word-regexp case-sensitive
+    ackmate affinity after all-text all-types before break color color-line-number
+    color-match color-path column context count filename filename-only
+    files-with-matches files-without-matches follow group heading help hidden
+    ignore-case invert-match literal no-numbers no-recurse nobreak nocolor
+    nofilename nofollow nogroup noheading nonumbers nopager norecurse null numbers
+    one-device only-matching parallel passthrough passthru print-all-files
+    print-long-lines print0 recurse search-binary search-files silent
+    skip-vcs-ignores smart-case stats stats-only unrestricted version vimgrep
+    word-regexp case-sensitive
     """
 )
 _AG_LONG_VALUE = _fs(
     """
-    after before context depth file-search-regex ignore ignore-dir max-count
-    path-to-ignore workers width
+    depth file-search-regex ignore ignore-dir max-count path-to-ignore workers
+    width
     """
 )
 

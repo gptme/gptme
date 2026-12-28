@@ -148,6 +148,26 @@ def test_ag_option_after_a_context_option_is_checked(
     assert is_allowlisted(f"ag {context} -i TODO")
 
 
+@pytest.mark.parametrize("context", ["-C", "-uC", "--after", "--before", "--context"])
+@pytest.mark.parametrize("option", ["-D -p pr*", "-uD -p pr*", "-z"])
+def test_ag_option_after_any_context_option_asks(
+    project: Path, context: str, option: str
+) -> None:
+    # The word is in no file, so only the option itself can be the reason to ask.
+    assert not is_allowlisted(f"ag {context} {option} nowhere")
+
+
+@pytest.mark.parametrize("context", ["--after", "--before", "--context"])
+def test_ag_long_context_option_takes_only_an_attached_value(
+    project: Path, context: str
+) -> None:
+    assert not is_allowlisted(f"ag -C {context} -D -p pr* nowhere")
+    assert is_allowlisted(f"ag {context} TODO")
+    assert is_allowlisted(f"ag {context}=2 TODO")
+    assert is_allowlisted(f"ag {context} -i TODO")
+    assert is_allowlisted(f"ag TODO {context}")
+
+
 def test_ag_file_name_search_of_home_asks(project: Path) -> None:
     """After ``-g NAME`` the first operand is a path already, not the pattern."""
     assert not is_allowlisted(f"ag -g . {Path.home()}")

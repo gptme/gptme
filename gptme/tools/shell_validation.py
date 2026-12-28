@@ -323,12 +323,8 @@ def _split_search_args(name: str, args: list[str]) -> tuple[list[str], set[int]]
                             break
             _permitted, consumes_next = _check_flag_token(token, spec)
             if name == "ag" and consumes_next:
-                # ag's long context options accept only an attached value;
-                # short -A/-B/-C give a nonnumeric next word back as the regex.
-                if token.startswith("--"):
-                    if option in ("--after", "--before", "--context"):
-                        consumes_next = False
-                else:
+                # -A/-B/-C give a nonnumeric next word back as the regex.
+                if not token.startswith("--"):
                     value_flag = next(
                         (char for char in token[1:] if char in spec.short_value), ""
                     )
