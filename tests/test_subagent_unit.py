@@ -2799,6 +2799,11 @@ class TestClarifyBlock:
         result = self._make_subagent(tmp_path, call)._read_log()
         assert (result.status, result.result) == ("clarification_needed", question)
 
+    def test_complete_wins_over_a_question_that_is_part_of_its_syntax(self, tmp_path):
+        done = "<tool-use>\n<complete>\nDone\n</complete>\n</tool-use>"
+        sa = self._make_subagent(tmp_path, f"{done}\n\n```clarify\nuse\n```")
+        assert sa._read_log().status == "success"
+
     def test_complete_block_still_returns_success(self, tmp_path):
         # Clarify detection must not interfere with normal complete blocks
         sa = self._make_subagent(tmp_path, "```complete\ntask done\n```")

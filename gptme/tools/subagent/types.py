@@ -487,7 +487,9 @@ def clarification_result_from_content(content: str) -> ReturnType | None:
     # priorities), so it wins, unless it is only quoted in the question. A native
     # call holds the question as JSON.
     rest = content
-    for question in filter(None, map(str, questions)):
+    for question in map(str, questions):
+        if not find_signal_payloads(question, "complete", "result"):
+            continue
         for text in (
             question,
             json.dumps(question)[1:-1],
