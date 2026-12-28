@@ -644,6 +644,7 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#loading-custom-tools">Loading Custom Tools</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#loading-from-a-file-tools">Loading from a File (<code class="docutils literal notranslate"><span class="pre">--tools</span></code>)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#loading-from-a-module-tool-modules">Loading from a Module (<code class="docutils literal notranslate"><span class="pre">TOOL_MODULES</span></code>)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#packages-your-tool-needs">Packages Your Tool Needs</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#community-tools">Community Tools</a></li>
@@ -921,13 +922,28 @@ in your <a class="reference internal" href="config.html"><span class="doc">proje
 </pre></div>
 </div>
 <p>Don’t remove the <code class="docutils literal notranslate"><span class="pre">gptme.tools</span></code> package unless you know exactly what you are doing.</p>
-<p>Ensure your module is in the Python path by either installing it
-(e.g. with <code class="docutils literal notranslate"><span class="pre">pip</span> <span class="pre">install</span> <span class="pre">.</span></code> or <code class="docutils literal notranslate"><span class="pre">pipx</span> <span class="pre">runpip</span> <span class="pre">gptme</span> <span class="pre">install</span> <span class="pre">.</span></code>, depending on installation method)
+<p>Ensure your module is in the Python path by either installing it next to gptme (see <a class="reference internal" href="#packages-your-tool-needs">Packages Your Tool Needs</a>)
 or by temporarily modifying the <cite>PYTHONPATH</cite> environment variable. For example:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">PYTHONPATH</span><span class="o">=</span><span class="nv">$PYTHONPATH</span>:/path/to/your/module
 </pre></div>
 </div>
 <p>This lets Python locate your module during development and testing without requiring installation.</p>
+</section>
+<section id="packages-your-tool-needs">
+<h3>Packages Your Tool Needs<a class="headerlink" href="#packages-your-tool-needs" title="Link to this heading">#</a></h3>
+<p>Installed with the one-line installer, uv or pipx, gptme has a Python environment of its own, without the packages you installed elsewhere. If your tool imports one that is missing, gptme prints the command that adds it. How it looks depends on how you installed gptme, here for <code class="docutils literal notranslate"><span class="pre">pandas</span></code>:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># The one-line installer, or uv. This replaces the whole installation,</span>
+<span class="c1"># so repeat what you had, such as [browser] and earlier --with packages</span>
+uv<span class="w"> </span>tool<span class="w"> </span>install<span class="w"> </span>--with<span class="w"> </span>pandas<span class="w"> </span><span class="s2">"gptme[browser]"</span>
+
+<span class="c1"># pipx</span>
+pipx<span class="w"> </span>inject<span class="w"> </span>gptme<span class="w"> </span>pandas
+
+<span class="c1"># pip, in the environment gptme is installed in</span>
+pip<span class="w"> </span>install<span class="w"> </span>pandas
+</pre></div>
+</div>
+<p>To install your own package instead, give its folder: <code class="docutils literal notranslate"><span class="pre">--with</span> <span class="pre">./mypackage</span></code>, <code class="docutils literal notranslate"><span class="pre">pipx</span> <span class="pre">inject</span> <span class="pre">gptme</span> <span class="pre">./mypackage</span></code> or <code class="docutils literal notranslate"><span class="pre">pip</span> <span class="pre">install</span> <span class="pre">./mypackage</span></code>.</p>
 </section>
 </section>
 <section id="community-tools">
@@ -1016,6 +1032,7 @@ This makes it easier to:</p>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#loading-custom-tools">Loading Custom Tools</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#loading-from-a-file-tools">Loading from a File (<code class="docutils literal notranslate"><span class="pre">--tools</span></code>)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#loading-from-a-module-tool-modules">Loading from a Module (<code class="docutils literal notranslate"><span class="pre">TOOL_MODULES</span></code>)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#packages-your-tool-needs">Packages Your Tool Needs</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#community-tools">Community Tools</a></li>
