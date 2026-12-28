@@ -146,6 +146,10 @@ _subagent_results_lock = threading.Lock()
 _completion_queue: queue.Queue[tuple[Path | None, str, Status, str, str | None]] = (
     queue.Queue()
 )
+# Guards ``Subagent.result_delivered`` together with the run's queued notice, so
+# a result is either announced or read by the parent, never both. Taken before
+# ``_completion_queue.mutex``.
+_delivery_lock = threading.Lock()
 _progress_queue: queue.Queue[
     tuple[Path | None, str, str] | tuple[Path | None, str, str, str]
 ] = queue.Queue()
@@ -613,6 +617,13 @@ class Subagent:
     shadowed_outcome: ReturnType | None = field(
         default=None, init=False, compare=False, repr=False
     )
+    # The parent already has this run's result, from subagent_wait() and friends,
+    # so its completion notice would only repeat it. Guarded by _delivery_lock,
+    # like the notice waiting in ``_completion_queue`` (None if never queued).
+    result_delivered: bool = field(default=False, init=False, compare=False, repr=False)
+    queued_notice: tuple | None = field(
+        default=None, init=False, compare=False, repr=False
+    )
     # In-memory request used by exact pipeline cancellation and by the fallback
     # when the public cancel API cannot write the thread's control file.
     cancel_event: threading.Event = field(
@@ -963,6 +974,19 @@ class Subagent:
             )
         return result
 
+    def _accepted_answer(
+        self, terminal_msg: "Message", trailing: "list[Message]"
+    ) -> str | None:
+        """Return the final plain-text answer, or None if none was accepted."""
+        if terminal_msg.role != "assistant" or not any(
+            (msg.metadata or {}).get("session_stop_outcome") == "completed"
+            for msg in trailing
+        ):
+            return None
+        from ...context.compress import remove_reasoning
+
+        return remove_reasoning(terminal_msg.content, drop_unclosed=True).strip()
+
     def _yield_result(
         self, terminal_msg: "Message", trailing: "list[Message]"
     ) -> ReturnType | None:
@@ -1262,6 +1286,18 @@ class Subagent:
             return ReturnType(
                 yield_result.status,
                 yield_result.result,
+                **usage,
+                tool_uses=n_tool_uses,
+                duration_s=duration_s,
+            )
+
+        # A plain-text answer that the chat loop accepted as final
+        # (``stop_on_answer``). Without its receipt the run just broke off.
+        answer = self._accepted_answer(terminal_msg, log[terminal_index + 1 :])
+        if answer:
+            return ReturnType(
+                "success",
+                f"{answer}\n\nFull log: {self.logdir}",
                 **usage,
                 tool_uses=n_tool_uses,
                 duration_s=duration_s,

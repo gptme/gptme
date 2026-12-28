@@ -1984,7 +1984,7 @@ class TestInitEdgeCases:
     @patch("gptme.init.init_model")
     @patch("gptme.init.set_tool_format")
     @patch("gptme.init.load_user_dotenv")
-    def test_init_double_call_logs_warning(
+    def test_init_double_call_is_not_a_warning(
         self,
         mock_dotenv,
         mock_set_fmt,
@@ -1994,12 +1994,14 @@ class TestInitEdgeCases:
         mock_init_commands,
         caplog,
     ):
-        """Second init() call should log a warning."""
+        """Every in-process subagent calls init() again, so that is no problem."""
         from gptme.init import init
 
         init(model="m", interactive=False, tool_allowlist=None, tool_format="markdown")
 
-        with caplog.at_level(logging.WARNING, logger="gptme.init"):
+        with caplog.at_level(logging.DEBUG, logger="gptme.init"):
             init(model="m", interactive=False, tool_allowlist=None, tool_format="xml")
 
-        assert "init() called twice" in caplog.text
+        (record,) = [r for r in caplog.records if "init() called twice" in r.message]
+        assert record.levelno == logging.DEBUG
+        mock_set_fmt.assert_called_with("xml")

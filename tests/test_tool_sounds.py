@@ -167,8 +167,11 @@ def test_dispatch_and_result_are_each_signalled_once(
             "subagent_cancel('worker')",  # already finished
         ):
             list(ToolUse("subagent", [], code).execute())
-        assert played == ["dispatch"]
-        assert list(hooks._subagent_completion_hook(parent))
+        (run,) = api._subagents
+        assert run.thread is not None
+        run.thread.join(timeout=5)
+        # The wait delivered the result, so no notice repeats it. It still makes
+        # the one sound the notice would have made.
         assert not list(hooks._subagent_completion_hook(parent))
         assert played == ["dispatch", "success"]
 

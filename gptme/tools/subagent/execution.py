@@ -1154,6 +1154,8 @@ def _create_subagent_thread(
                 show_hidden=False,
                 tool_format=tool_format,
                 output_format="quiet",
+                # A schema needs the structured ``complete`` block.
+                stop_on_answer=output_schema is None,
             )
     finally:
         # Clear the deadline so it does not leak to a later call on this thread.
@@ -1275,6 +1277,7 @@ def _run_subagent_subprocess(
     context_window: int | None = None,
     *,
     resume: bool = False,
+    stop_on_answer: bool = True,
     writer_lease: BinaryIO | None = None,
     parent_tool_allowlist: list[str] | None = None,
     parent_allow_hosts: list[str] | None,
@@ -1429,6 +1432,9 @@ def _run_subagent_subprocess(
 
     if output_schema:
         cmd.extend(["--output-schema", output_schema])
+    # A schema needs the structured ``complete`` block, not a text answer.
+    if stop_on_answer and not output_schema and not output_schema_dict:
+        cmd.append("--stop-on-answer")
 
     # The initial run snapshots memory and completion instructions into its log.
     # Do not duplicate them on every continuation.
@@ -2157,6 +2163,7 @@ def _monitor_subprocess(
             summary,
             parent_logdir=subagent.parent_logdir,
             parent_branch=subagent.parent_branch,
+            run=subagent,
         )
     except Exception as e:
         logger.warning(f"Failed to notify subagent completion: {e}")
@@ -2446,6 +2453,7 @@ def _run_planner(
                                 f"Executor subprocess failed: {e}",
                                 parent_logdir=_sa.parent_logdir,
                                 parent_branch=_sa.parent_branch,
+                                run=_sa,
                             )
                         _cleanup_isolation(_sa)
                         return
@@ -2555,6 +2563,7 @@ def _run_planner(
                             f"Executor thread failed: {e}",
                             parent_logdir=cleanup_subagent.parent_logdir,
                             parent_branch=cleanup_subagent.parent_branch,
+                            run=own_run[0],
                         )
                 finally:
                     release_thread_request_cancel()

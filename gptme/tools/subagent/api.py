@@ -60,7 +60,7 @@ from .._url_safety import (
 from . import execution as _exec
 from .concurrency import get_slot_sem
 from .control import append_control_op, discard_control_ops
-from .hooks import notify_completion
+from .hooks import mark_result_delivered, notify_completion
 from .persistence import (
     load_subagent_by_id,
     persist_subagent_meta,
@@ -1218,6 +1218,7 @@ def _spawn_subagent(
                         _exec._summarize_result(result, max_chars=2000),
                         parent_logdir=parent_logdir,
                         parent_branch=parent_branch,
+                        run=own_run,
                     )
                 except Exception as e:
                     logger.error(f"ACP subagent {agent_id} failed: {e}", exc_info=True)
@@ -1233,6 +1234,7 @@ def _spawn_subagent(
                         f"ACP error: {e}",
                         parent_logdir=parent_logdir,
                         parent_branch=parent_branch,
+                        run=own_run,
                     )
                 finally:
                     # ACP always caches a result above before reaching this
@@ -1390,6 +1392,7 @@ def _spawn_subagent(
                         f"Subprocess failed: {e}",
                         parent_logdir=sa.parent_logdir,
                         parent_branch=sa.parent_branch,
+                        run=sa,
                     )
                 _exec._cleanup_isolation(sa)
             finally:
@@ -1559,6 +1562,7 @@ def _spawn_subagent(
                             f"Execution failed: {e}{notice}",
                             parent_logdir=parent_logdir,
                             parent_branch=parent_branch,
+                            run=sa,
                         )
                     except Exception as notify_err:
                         logger.warning(f"Failed to notify subagent error: {notify_err}")
@@ -1606,6 +1610,7 @@ def _spawn_subagent(
                             summary,
                             parent_logdir=sa.parent_logdir,
                             parent_branch=sa.parent_branch,
+                            run=sa,
                         )
                     except Exception as e:
                         logger.warning(f"Failed to notify subagent completion: {e}")
@@ -1766,6 +1771,7 @@ def _timeout_subagent(
         f"Timed out after {max_time}s",
         parent_logdir=sa.parent_logdir,
         parent_branch=sa.parent_branch,
+        run=sa,
     )
     if sa.execution_mode == "thread":
         stop_subagents_of(sa, "Its parent sub-agent timed out")
@@ -2520,6 +2526,7 @@ def subagent_continue(
                             reasoning_effort=sa.reasoning_effort,
                             context_window=sa.context_window,
                             resume=True,
+                            stop_on_answer=sa.output_schema is None,
                             writer_lease=writer_lease,
                         )
                     except BaseException:
@@ -2594,6 +2601,7 @@ def subagent_continue(
                     _exec._summarize_result(result, max_chars=2000),
                     parent_logdir=sa.parent_logdir,
                     parent_branch=sa.parent_branch,
+                    run=_continued_ref[0] if _continued_ref else None,
                 )
         finally:
             if writer_lease is not None:
@@ -3048,7 +3056,10 @@ def subagent_status(agent_id: str) -> dict:
     sa = _find_subagent(agent_id)
     if sa is None:
         raise ValueError(f"Subagent with ID {agent_id} not found.")
-    return asdict(sa.status())
+    status = sa.status()
+    if status.status != "running":
+        mark_result_delivered(sa)
+    return asdict(status)
 
 
 def _join(thread: threading.Thread, timeout: float) -> None:
@@ -3094,7 +3105,7 @@ def subagent_wait(
     Returns:
         Status dict with 'status' and 'result' keys
     """
-    return _wait_subagent(agent_id, timeout, max_result_chars)
+    return _wait_subagent(agent_id, timeout, max_result_chars, _deliver=True)
 
 
 @_without_inprocess_cwd_pin
@@ -3104,7 +3115,10 @@ def _wait_subagent(
     max_result_chars: int = 2000,
     *,
     _attempt: Subagent | None = None,
+    _deliver: bool = False,
 ) -> dict:
+    # ``_deliver``: the result goes straight to the parent. Batch workers leave it
+    # off, since nobody may read what they return; the batch marks it instead.
     # Public waits resolve the newest attempt. The pipeline can supply its
     # original handle instead, including when an ID is reused mid-wait.
     sa = _attempt if _attempt is not None else _find_subagent(agent_id, newest=True)
@@ -3154,6 +3168,8 @@ def _wait_subagent(
             )
         if status is None:
             status = sa.status(_exact=True) if exact else sa.status()
+    if _deliver and status.status != "running":
+        mark_result_delivered(sa)
     result_dict = asdict(status)
 
     # Apply output_schema parsing before truncation — the parsed object may be
