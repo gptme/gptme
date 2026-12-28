@@ -1285,6 +1285,24 @@ class TestRunRunner:
             _run_runner(cmd, timeout=30)
         self._assert_stops(int(pid_file.read_text(encoding="utf-8")))
 
+    def test_second_interrupt_still_stops_the_hooks(self, runner, monkeypatch):
+        """Ctrl-C pressed again while the hooks get their grace period."""
+        cmd, pid_file = runner
+
+        def interrupted(_seconds):
+            raise KeyboardInterrupt
+
+        def end_early(*_args, **_kwargs):
+            self._wait_for_hook(pid_file)
+            monkeypatch.setattr("gptme.tools.precommit.time.sleep", interrupted)
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(subprocess.Popen, "communicate", end_early)
+        with pytest.raises(KeyboardInterrupt):
+            _run_runner(cmd, timeout=30)
+        monkeypatch.undo()
+        self._assert_stops(int(pid_file.read_text(encoding="utf-8")))
+
     def test_real_timeout_stops_the_hooks(self, runner):
         cmd, pid_file = runner
         with pytest.raises(subprocess.TimeoutExpired):

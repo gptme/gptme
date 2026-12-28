@@ -75,18 +75,26 @@ def _stop_runner(process: subprocess.Popen[str]) -> None:
     if sys.platform == "win32":
         kill_process_tree(process)
         return
+
+    def signal_group(sig: int) -> bool:
+        try:
+            os.killpg(process.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            return False  # everything has exited
+        return True
+
     # The runner leads its own process group, and hooks stay in it. Ask first,
     # so that a formatter can finish the file it is writing.
+    running = signal_group(signal.SIGTERM)
+    deadline = time.monotonic() + _STOP_GRACE_SECONDS
     try:
-        os.killpg(process.pid, signal.SIGTERM)
-        deadline = time.monotonic() + _STOP_GRACE_SECONDS
-        while time.monotonic() < deadline:
-            process.poll()  # reap the runner, or it keeps the group alive
-            os.killpg(process.pid, 0)
+        while running and time.monotonic() < deadline:
             time.sleep(0.05)
-        os.killpg(process.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        pass  # everything has exited
+            process.poll()  # reap the runner, or it keeps the group alive
+            running = signal_group(0)
+    finally:  # also on a second Ctrl-C
+        if running:
+            signal_group(signal.SIGKILL)
 
 
 def _run_runner(
