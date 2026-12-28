@@ -36,6 +36,8 @@ from .types import (
 
 if TYPE_CHECKING:
     from collections.abc import Generator
+    from logging.handlers import QueueListener
+    from multiprocessing.managers import SyncManager
 
     from ..tools import ToolFormat
 
@@ -987,21 +989,51 @@ def _forward_worker_logs() -> Generator[LogForwarding | None, None, None]:
 
     # A Manager queue is a picklable proxy, so it can be passed through
     # ProcessPoolExecutor.submit() (a plain multiprocessing.Queue cannot).
-    with multiprocessing.Manager() as manager:
-        listener = logging.handlers.QueueListener(
-            manager.Queue(-1), *root.handlers, respect_handler_level=True
-        )
-        listener.start()
+    manager = multiprocessing.Manager()
+    listener = logging.handlers.QueueListener(
+        manager.Queue(-1), *root.handlers, respect_handler_level=True
+    )
+    listener.start()
+    try:
+        logger_levels = {
+            name: lg.level
+            for name, lg in logging.root.manager.loggerDict.items()
+            if isinstance(lg, logging.Logger) and lg.level != logging.NOTSET
+        }
+        yield LogForwarding(listener.queue, root.getEffectiveLevel(), logger_levels)
+    finally:
+        _stop_log_forwarding(listener, manager)
+
+
+def _stop_log_forwarding(listener: QueueListener, manager: SyncManager) -> None:
+    """Stop the listener and its manager without raising.
+
+    The finished results are not written yet at this point, so neither a second
+    Ctrl-C nor a dead manager may replace ``EvalInterrupted`` and discard them
+    (gptme/gptme#5902). Ctrl-C only reaches the main thread, so the work runs in
+    another one and the main thread keeps waiting for it.
+    """
+    import threading
+
+    def stop() -> None:
         try:
-            logger_levels = {
-                name: lg.level
-                for name, lg in logging.root.manager.loggerDict.items()
-                if isinstance(lg, logging.Logger) and lg.level != logging.NOTSET
-            }
-            yield LogForwarding(listener.queue, root.getEffectiveLevel(), logger_levels)
-        finally:
             # Drains records already queued before the sentinel, then joins.
             listener.stop()
+        except (EOFError, OSError) as e:
+            logger.warning("Lost the last eval worker logs: %r", e)
+        finally:
+            manager.shutdown()
+
+    thread = threading.Thread(target=stop, name="stop-log-forwarding")
+    try:
+        thread.start()
+    except KeyboardInterrupt:
+        pass  # raised while waiting for the thread to report that it started
+    while thread.is_alive():
+        try:
+            thread.join()
+        except KeyboardInterrupt:
+            continue
 
 
 def _read_case_results(cases_file: Path) -> Generator[CaseResult, None, None]:
