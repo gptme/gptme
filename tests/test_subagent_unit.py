@@ -2906,6 +2906,31 @@ class TestClarifyBlock:
             assert result.status == "success"
             assert str(result.result).startswith("first\n")
 
+    def test_nested_same_width_fences_do_not_turn_a_question_into_completion(
+        self, tmp_path
+    ):
+        question = (
+            "Which?\n```python\nx = 1\n```\nUse this?\n```complete\nDone\n```\nOr not?"
+        )
+        content = f"```clarify\n{question}\n```"
+        result = self._make_subagent(tmp_path, content)._read_log()
+        assert (result.status, result.result) == ("clarification_needed", question)
+
+    @pytest.mark.parametrize("signal", ["clarify", "complete"])
+    def test_reasoning_does_not_shift_mixed_format_signal_order(self, tmp_path, signal):
+        parameter = "question" if signal == "clarify" else "result"
+        content = (
+            "<think>\na\nb\nc\n</think>\n"
+            f"@{signal}(call_x): {json.dumps({parameter: 'first'})}\n"
+            f"```{signal}\nsecond\n```"
+        )
+        result = self._make_subagent(tmp_path, content)._read_log()
+        if signal == "clarify":
+            assert (result.status, result.result) == ("clarification_needed", "first")
+        else:
+            assert result.status == "success"
+            assert str(result.result).startswith("first\n")
+
     def test_native_completion_does_not_consume_markdown_work_as_prose(
         self, tmp_path, monkeypatch
     ):
@@ -5850,22 +5875,13 @@ class TestOutputSchema:
         assert result.result.startswith("hello world")
 
     def test_read_log_with_schema_empty_complete_tool_no_json_warning(
-        self, tmp_path, caplog, monkeypatch
+        self, tmp_path, caplog
     ):
         import logging
 
-        monkeypatch.setattr(
-            subagent_types.ToolUse,
-            "iter_from_content",
-            staticmethod(
-                lambda content, **kwargs: iter(
-                    [subagent_types.ToolUse("complete", [], "")]
-                )
-            ),
-        )
         sa = self._make_subagent(
             tmp_path,
-            "ignored when complete tool is parsed",
+            '@complete(call_empty): {"result": ""}',
             output_schema=_SampleSchema,
         )
         with caplog.at_level(logging.WARNING, logger="gptme.tools.subagent.types"):

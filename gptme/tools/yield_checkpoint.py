@@ -36,7 +36,6 @@ from .base import (
     ToolFormat,
     ToolSpec,
     ToolUse,
-    _codeblock_char_ranges,
     find_json_end,
 )
 from .complete import SessionCompleteException
@@ -49,6 +48,18 @@ _COMMITTED_PREFIX = "Checkpoint committed:"
 _NOT_COMMITTED_PREFIX = "Checkpoint NOT committed:"
 
 
+def _markdown_blocks_with_ranges(
+    content: str,
+) -> Generator[tuple[Codeblock, int, int], None, None]:
+    """Use the payload parser's own boundaries in original source coordinates."""
+    breaks = list(re.finditer(r"\r\n?|\n", content))
+    line_starts = [0, *(match.end() for match in breaks)]
+    line_ends = [*(match.start() for match in breaks), len(content)]
+    for block in Codeblock.iter_from_markdown(content, preserve_positions=True):
+        if block.start is not None and block.end is not None:
+            yield block, line_starts[block.start], line_ends[block.end]
+
+
 def iter_xml_signal_calls(content: str) -> Generator[ToolUse, None, None]:
     """Parse unfenced XML call groups without modifying their payloads.
 
@@ -56,7 +67,7 @@ def iter_xml_signal_calls(content: str) -> Generator[ToolUse, None, None]:
     offsets confusing an actual call with an identical preceding example.
     Fences inside a real call are answer content, not quoted call groups.
     """
-    fences = _codeblock_char_ranges(content)
+    fences = [(start, end) for _, start, end in _markdown_blocks_with_ranges(content)]
     group_start: int | None = None
     wrapper: str | None = None
     for tag in re.finditer(r"<(/?)(tool-use|function_calls)>", content):
@@ -110,12 +121,10 @@ def find_signal_payloads(content: str, tool: str, parameter: str) -> list[str]:
     mistaken for calls. Parse markdown blocks directly because ToolUse filters
     those by loaded tools.
     """
-    line_starts = [0]
-    for line in content.splitlines(keepends=True):
-        line_starts.append(line_starts[-1] + len(line))
+    blocks = list(_markdown_blocks_with_ranges(content))
     calls: list[tuple[int, str]] = [
-        (line_starts[block.start or 0], block.content)
-        for block in Codeblock.iter_from_markdown(content)
+        (start, block.content)
+        for block, start, _ in blocks
         if block.lang.split() == [tool]
     ]
     formats: tuple[ToolFormat, ...] = ("xml", "tool")
@@ -127,6 +136,10 @@ def find_signal_payloads(content: str, tool: str, parameter: str) -> list[str]:
         )
         for call in parsed:
             if call.tool != tool or (fmt == "tool" and call.kwargs is None):
+                continue
+            if fmt == "tool" and any(
+                start <= (call.start or 0) < end for _, start, end in blocks
+            ):
                 continue
             payload = (
                 call.kwargs.get(parameter, "")
@@ -143,11 +156,10 @@ def find_signal_payloads(content: str, tool: str, parameter: str) -> list[str]:
 
 def _signal_call_ranges(content: str, tool: str) -> list[tuple[int, int]]:
     """Locate signal calls in each format, including cross-format quoted calls."""
-    fences = _codeblock_char_ranges(content)
+    blocks = list(_markdown_blocks_with_ranges(content))
+    fences = [(start, end) for _, start, end in blocks]
     ranges = [
-        (start, end)
-        for start, end in fences
-        if Codeblock.from_markdown(content[start:end]).lang.split() == [tool]
+        (start, end) for block, start, end in blocks if block.lang.split() == [tool]
     ]
     for call in ToolUse.iter_from_content(content, tool_format_override="tool"):
         if call.tool == tool and call.kwargs is not None:

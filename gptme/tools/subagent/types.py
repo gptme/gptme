@@ -24,7 +24,7 @@ if sys.version_info >= (3, 11):
 else:
     from typing_extensions import NotRequired
 
-from ...codeblock import Codeblock
+
 from ..base import ToolFormat, ToolUse
 
 if TYPE_CHECKING:
@@ -1120,30 +1120,36 @@ class Subagent:
             )
 
         # Ignore quoted calls in questions when reading the finished report too.
-        from ..yield_checkpoint import iter_xml_signal_calls, without_signal_calls
+        from ..yield_checkpoint import (
+            _markdown_blocks_with_ranges,
+            iter_xml_signal_calls,
+            without_signal_calls,
+        )
 
         completion_content = without_signal_calls(terminal_msg.content, "clarify")
         # Parse markdown independently of the parent's loaded tools, just as
         # clarification detection does. Every format participates in source order.
-        line_starts = [0]
-        for line in completion_content.splitlines(keepends=True):
-            line_starts.append(line_starts[-1] + len(line))
+        blocks = list(_markdown_blocks_with_ranges(completion_content))
         tool_uses = [
-            ToolUse("complete", [], block.content, start=line_starts[block.start or 0])
-            for block in Codeblock.iter_from_markdown(completion_content)
+            ToolUse("complete", [], block.content, start=start)
+            for block, start, _ in blocks
             if block.lang.split() == ["complete"]
         ]
         # A child's native tool format need not match the parent's current format.
-        # This parser also returns loaded markdown tools (with line offsets).
-        # Keep them as prose-recovery boundaries, using character offsets too.
         native_tools = [
-            replace(call, start=line_starts[call.start or 0])
-            if call.kwargs is None
-            else call
+            call
             for call in ToolUse.iter_from_content(
                 completion_content, tool_format_override="tool"
             )
+            if call.kwargs is not None
+            and not any(start <= (call.start or 0) < end for _, start, end in blocks)
         ]
+        # Loaded markdown tools remain prose-recovery boundaries too.
+        native_tools.extend(
+            replace(call, start=start)
+            for block, start, _ in blocks
+            if (call := ToolUse._from_codeblock(block)) is not None
+        )
         # Skip XML groups quoted in fences, but preserve fences inside real
         # completion answers. Yield recognition shares the same boundary rule.
         xml_tools = list(iter_xml_signal_calls(completion_content))
