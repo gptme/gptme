@@ -121,7 +121,10 @@ def _toolspec_to_mcp_tool(tool: ToolSpec) -> types.Tool:
 
 def _collect_tool_output(gen: Generator[Any, None, None]) -> str:
     """Collect text output from a tool execute() generator."""
-    return "\n".join(msg.content for msg in gen if msg.content)
+    from ..tools._results import tool_result_message
+
+    messages = (tool_result_message(result) for result in gen)
+    return "\n".join(msg.content for msg in messages if msg.content)
 
 
 class _InterruptibleCall:
@@ -278,6 +281,7 @@ class GptmeMCPServer:
                 from ..hooks import ConfirmAction, get_confirmation
                 from ..hooks.confirm import preconfirmed
                 from ..hooks.registry import set_registry
+                from ..tools._results import tool_result_message
                 from ..tools.base import ToolUse, using_current_tool_use
                 from ..tools.shell import _shell_var as _shell_ctxvar
 
@@ -320,12 +324,14 @@ class GptmeMCPServer:
                     # re-dispatch TOOL_CONFIRM (hooks must fire once per MCP op).
                     with preconfirmed(tool_use):
                         result = tool.execute(None, None, kwargs)  # type: ignore[misc]
-                        if hasattr(result, "__iter__"):
+                        if result is None:
+                            output = ""
+                        elif hasattr(result, "__iter__") and not isinstance(
+                            result, str
+                        ):
                             output = _collect_tool_output(result)  # type: ignore[arg-type]
                         else:
-                            output = (
-                                str(result.content) if result and result.content else ""
-                            )
+                            output = tool_result_message(result).content
 
                 if name in AGENT_TOOLS:
                     return output

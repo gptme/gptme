@@ -63,7 +63,7 @@ The ``ToolSpec`` class requires these parameters:
 - **desc**: A description of what the tool does.
 - **instructions**: Instructions on how to use the tool.
 - **examples**: Example usage of the tool.
-- **execute**: A function that defines the tool's behavior when executed.
+- **execute**: A function that defines the tool's behavior when executed. See :ref:`what it returns <custom-tool-result>`.
 - **block_types**: The block types to detects.
 - **parameters**: A list of parameters that the tool accepts.
 
@@ -118,6 +118,17 @@ Here's a minimal example of a custom tool:
             ),
         ],
     )
+
+.. _custom-tool-result:
+
+What ``execute`` returns
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Return or ``yield`` what the assistant should read: plain text, or a ``Message`` when you need more, such as attached files. Turn numbers, lists and other values into text first.
+
+``print()`` only shows up in your terminal. The assistant doesn't see it, and is told that the tool returned nothing.
+
+If something goes wrong, raise an exception that says what: ``raise ValueError("No price for 'lemon'. Known: carrot, chocolate")``. The assistant gets that text and can try again.
 
 Command Registration
 --------------------

@@ -54,6 +54,7 @@ from ..util.workspace import (
     resolve_in_workspace as resolve_in_workspace,
 )
 from ._required_args import missing_required, missing_required_error
+from ._results import describe_error, no_result_message, tool_result_message
 from ._xml_calls import iter_xml_blocks
 
 if TYPE_CHECKING:
@@ -219,7 +220,7 @@ class ExecuteFuncGen(Protocol):
         code: str | None,
         args: list[str] | None,
         kwargs: dict[str, str] | None,
-    ) -> Generator[Message, None, None]: ...
+    ) -> Generator[Message | str, None, None]: ...
 
 
 class ExecuteFuncMsg(Protocol):
@@ -228,7 +229,7 @@ class ExecuteFuncMsg(Protocol):
         code: str | None,
         args: list[str] | None,
         kwargs: dict[str, str] | None,
-    ) -> Message: ...
+    ) -> Message | str | None: ...
 
 
 ExecuteFunc: TypeAlias = ExecuteFuncGen | ExecuteFuncMsg
@@ -665,6 +666,7 @@ class ToolSpec:
         functions: Functions registered in the IPython REPL.
         init: An optional function that is called when the tool is first loaded.
         execute: An optional function that is called when the tool executes a block.
+            It returns or yields its result, as text or as a Message.
         block_types: A list of block types that the tool will execute.
         available: Whether the tool is available for use.
         available_hint: Optional guidance shown when the tool is explicitly
@@ -1229,8 +1231,8 @@ class ToolUse:
                         )
                         single_result = (
                             None
-                            if generator_result is not None
-                            else cast(Message | None, ex)
+                            if generator_result is not None or ex is None
+                            else tool_result_message(ex)
                         )
                         if generator_result is not None:
                             if self.call_id:
@@ -1302,6 +1304,12 @@ class ToolUse:
                                 )
                             else:
                                 yield own(single_result)
+                        if not result_msgs:
+                            nothing = no_result_message(self.tool, self.call_id)
+                            result_msgs = [nothing]
+                            if on_result_message:
+                                on_result_message(nothing)
+                            yield own(nothing)
                     finally:
                         _current_tool_use.reset(token)
 
@@ -1362,7 +1370,7 @@ class ToolUse:
                     failed = not execution_completed
                     error_msg = Message(
                         "system",
-                        f"Error executing tool '{self.tool}': {e}",
+                        f"Error executing tool '{self.tool}': {describe_error(e)}",
                         call_id=self.call_id if not result_msgs else None,
                         metadata=(
                             {"tool": self.tool, "tool_status": "failed"}
@@ -1392,7 +1400,7 @@ class ToolUse:
         from ..logmanager import LogManager, _current_log_var
 
         def preserve_generator_owner(
-            generator: Generator[Message, None, None], owner: LogManager | None
+            generator: Generator[Message | str, None, None], owner: LogManager | None
         ) -> Generator[Message, None, None]:
             # Preserve only conversation ownership: tools intentionally update
             # other context state (shell sessions, enabled tools, etc.).
@@ -1401,7 +1409,7 @@ class ToolUse:
                     with LogManager.preserve_current():
                         _current_log_var.set(owner)
                         try:
-                            msg = next(generator)
+                            msg = tool_result_message(next(generator))
                         except StopIteration:
                             return
                         finally:
