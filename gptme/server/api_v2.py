@@ -228,6 +228,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Commands that ask when given no argument, and take the answer as one.
+_COMMANDS_TAKING_THE_ANSWER = {"/fork", "/impersonate", "/rename", "/replay"}
+
 # Raster image extensions allowed for user avatars.
 # SVG excluded: can embed <script> tags (XSS via crafted SVG).
 _ALLOWED_AVATAR_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".ico"}
@@ -3647,15 +3650,30 @@ def api_conversation_post(conversation_id: str):
                 pass
             text = f"Command error: {e}"
             if isinstance(e, EOFError) and str(e) in {"", "EOF when reading a line"}:
-                text = (
-                    f"`/{_cmd_name}` asks a question, which can't be answered here. "
-                    f"Put the answer after the command (`/{_cmd_name} <answer>`), "
-                    "or use it in the terminal."
-                )
+                line = msg.content.strip()
+                text = f"`{line}` asks a question, which can't be answered here. "
+                if line in _COMMANDS_TAKING_THE_ANSWER:
+                    text += f"Put the answer after the command: `{line} <answer>`."
+                else:
+                    text += "Use it in the terminal."
             # As in the terminal, the model gets neither the failure to answer nor
             # the command's own line.
             if log.log.messages[-1:] == [msg]:
                 log.undo(1, quiet=True)
+            # An open page has shown the line already: without this, it counts every
+            # later message one too high. Most commands remove it before they run.
+            if len(log.log.messages) < _len_after_cmd_append:
+                log_dict = log.to_dict(branches=True)
+                SessionManager.add_event(
+                    conversation_id,
+                    {
+                        "type": "conversation_edited",
+                        "index": len(log.log.messages),
+                        "truncated": True,
+                        "log": log_dict.get("log", []),
+                        "branches": log_dict.get("branches", {}),
+                    },
+                )
             error_msg = as_command_output(Message("system", text))
             log.append(error_msg)
             responses.append(error_msg)

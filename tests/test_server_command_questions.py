@@ -15,7 +15,9 @@ pytest.importorskip(
 from click.testing import CliRunner
 
 from gptme.commands.base import command, unregister_command
+from gptme.server import auth
 from gptme.server import cli as server_cli
+from gptme.server.api_v2 import SessionManager
 
 
 @pytest.fixture
@@ -44,6 +46,39 @@ def test_a_command_that_asks_says_what_to_do(client, conversation, monkeypatch, 
     assert before == "hi"  # the command's own line is gone
     assert f"{line} <answer>" in note
     assert "EOF" not in note
+
+
+def test_a_command_with_several_questions_gets_no_answer_hint(
+    client, conversation, monkeypatch
+):
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    line = "/account setup"
+    client.post(conversation, json={"role": "user", "content": line})
+    note = _log(client, conversation)[-1]
+    assert note.startswith(f"`{line}` asks a question")
+    assert note.endswith("Use it in the terminal.")
+
+
+@pytest.mark.parametrize("line", ["/rename", "/impersonate"])
+def test_an_open_page_learns_that_the_line_is_gone(
+    client, conversation, monkeypatch, line
+):
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    before = _log(client, conversation)
+    events: list[dict] = []
+    monkeypatch.setattr(
+        SessionManager, "add_event", lambda _id, event, *a, **k: events.append(event)
+    )
+    client.post(conversation, json={"role": "user", "content": line})
+    # What a page shows after these events, as the web UI applies them.
+    shown = before
+    for event in events:
+        if event["type"] == "message_added":
+            shown.append(event["message"]["content"])
+        elif event["type"] == "conversation_edited":
+            shown = [m["content"] for m in event["branches"]["main"]]
+    assert shown == _log(client, conversation)
+    assert line not in shown
 
 
 def test_another_failure_keeps_its_reason(client, conversation):
@@ -83,9 +118,16 @@ def test_serve_leaves_nothing_to_read_unless_debugging(monkeypatch, debug):
         "set_config_from_workspace",
         "write_token_file",
         "remove_token_file",
+        "get_logs_dir",
+        "use_certifi_without_system_store",
+        "resolve_model_source",
     ):
         monkeypatch.setattr(server_cli, name, nothing)
     monkeypatch.setattr("gptme.server.app.create_app", lambda **k: _App())
+    monkeypatch.setattr(auth, "_auth_enabled", False)
+    monkeypatch.setattr(auth, "_server_token", None)
+    monkeypatch.delenv("GPTME_DISABLE_AUTH", raising=False)
+    monkeypatch.delenv("GPTME_SERVER_VOICE", raising=False)
     monkeypatch.setenv("GPTME_SERVER_TOKEN", "scratch")
     args = ["--port", "0", "--tools", "none", *(["--debug"] if debug else [])]
     result = CliRunner().invoke(server_cli.serve, args, input="typed in the terminal\n")
