@@ -16,8 +16,6 @@ from gptme.llm.models.resolution import _default_model_var
 from gptme.tools import browser
 from gptme.tools._url_safety import set_session_allow_hosts
 
-real_get_auth = subscription.get_auth
-
 SEARCHED = {"type": "web_search_call", "status": "completed"}
 
 
@@ -53,9 +51,12 @@ def _lynx_without_keys(monkeypatch):
         browser, "search_lynx", lambda query, engine: f"{engine} result", raising=False
     )
     auth = subscription.SubscriptionAuth(
-        access_token="t", refresh_token=None, account_id="a", expires_at=0
+        access_token="t",
+        refresh_token=None,
+        account_id="a",
+        expires_at=time.time() + 3600,
     )
-    monkeypatch.setattr(subscription, "get_auth", lambda timeout=30: auth)
+    monkeypatch.setattr(subscription, "_auth", auth)
     token = _default_model_var.set(None)
     yield
     _default_model_var.reset(token)
@@ -236,25 +237,34 @@ def test_the_timeouts_shrink_to_the_time_the_subagent_has_left(post, monkeypatch
     assert post.call_args.kwargs["timeout"] == (5.0, 5.0)
 
 
-def test_renewing_the_login_stays_within_the_time_left(post, monkeypatch):
-    """Both tokens may be old, and each request may wait twice."""
+@pytest.mark.parametrize(
+    ("seconds_left", "waits"),
+    [
+        pytest.param(None, [(10, 30), (10, 30)], id="no-subagent"),
+        pytest.param(100.0, [(10, 30), (10, 30)], id="enough-time"),
+        pytest.param(60.0, [], id="too-little-time"),
+    ],
+)
+def test_the_login_is_renewed_with_enough_time_or_not_at_all(
+    post, monkeypatch, seconds_left, waits
+):
+    """A renewal that is cut short can cost the user the login."""
     old = subscription.SubscriptionAuth(
         access_token="t", refresh_token="r", account_id="a", expires_at=0
     )
-    waits = []
+    asked: list[tuple[float, float]] = []
 
     def silent(url, timeout, **kwargs):
-        waits.append(timeout)
+        asked.append(timeout)
         raise requests.ReadTimeout("silent")
 
-    monkeypatch.setattr(subscription, "get_auth", real_get_auth)
     monkeypatch.setattr(subscription, "_auth", old)
     monkeypatch.setattr(subscription, "_load_tokens", lambda: old)
     monkeypatch.setattr(requests, "post", silent)
-    monkeypatch.setattr(subscription, "_subagent_time_left", lambda: 4.0)
+    monkeypatch.setattr(subscription, "_subagent_time_left", lambda: seconds_left)
     set_default_model("openai-subscription/gpt-6-astra")
     assert browser.search("query") == "google result"
-    assert waits == [1.0, 1.0]
+    assert asked == waits
     post.assert_not_called()
 
 

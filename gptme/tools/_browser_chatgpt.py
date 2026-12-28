@@ -22,6 +22,8 @@ _INSTRUCTIONS = (
 # three retries) would keep search() from ever asking the next engine.
 _SILENCE_TIMEOUT = 45
 _TOTAL_TIMEOUT = 120
+# To connect and to read, when the login has to be renewed first.
+_RENEWAL_TIMEOUT = (10, 30)
 
 
 def _chat_model() -> str | None:
@@ -78,9 +80,12 @@ def _ask(query: str, model: str) -> list[dict[str, Any]]:
             raise TimeoutError("the search took too long")
         return left
 
-    # Renewing the login can take two requests, each with a wait to connect and
-    # one to read: a quarter of the time for each wait.
-    auth = subscription.get_auth(timeout=min(10, time_left() / 4))
+    # Cutting a renewal short can lose the new refresh token when the old one is
+    # already used up, and with it the login. So give it its time (it can take
+    # two requests) or leave it to the chat.
+    if time_left() < 2 * sum(_RENEWAL_TIMEOUT) and subscription.needs_renewal():
+        raise TimeoutError("not enough time left to renew the ChatGPT login")
+    auth = subscription.get_auth(timeout=_RENEWAL_TIMEOUT)
     left = time_left()
     items: list[dict[str, Any]] = []
     with (

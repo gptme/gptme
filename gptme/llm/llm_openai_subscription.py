@@ -760,6 +760,12 @@ def _refresh_access_token(
     return auth
 
 
+def needs_renewal() -> bool:
+    """Whether get_auth() would have to ask OpenAI for a new access token."""
+    auth = _auth or _load_tokens()
+    return auth is not None and time.time() >= auth.expires_at - 300
+
+
 def get_auth(timeout: float | tuple[float, float] = 30) -> SubscriptionAuth:
     """Get current auth, refreshing or prompting login if needed."""
     global _auth
