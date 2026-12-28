@@ -748,8 +748,10 @@ def _docx_headers_footers(
                 continue
             seen.add(f"{where}:{text}")
             chars += len(text)
-            if chars > MAX_CHARS:
-                raise DocumentError("The page headers and footers are too large.")
+            if chars > MAX_CHARS // 10:  # they must not crowd out the text
+                note = "[... more page headers and footers not shown]"
+                found["footer"].append(DocxParagraph([(note, False, False)]))
+                return found["header"], found["footer"]
             if _docx_only_page_number(root, text):
                 continue
             label = DocxParagraph([(f"[Page {where}]", False, False)])
@@ -1257,21 +1259,37 @@ def _odf_headers_footers(
     """The page headers and footers of a text document, each text once."""
     if not r.has("styles.xml"):
         return [], []
+    shared = r.xml("styles.xml")
     masters = {
+        _attr(el, "name"): el for el in shared.iter() if _local(el.tag) == "master-page"
+    }
+    # The file also holds page styles that no page has. The style of a paragraph,
+    # or the one it builds on, can name the page style to go on with; the pages
+    # start with "Standard" unless the first paragraph does.
+    styles = {
         _attr(el, "name"): el
-        for el in r.xml("styles.xml").iter()
-        if _local(el.tag) == "master-page"
+        for part in (shared, root)
+        for el in part.iter()
+        if _local(el.tag) == "style"
     }
-    # The file also holds page styles that no page has. A paragraph style can
-    # name the one to go on with; the pages start with "Standard" unless the
-    # first paragraph does.
-    by_style = {
-        _attr(el, "name"): _attr(el, "master-page-name")
+
+    def page_style(name: str | None) -> str | None:
+        for _ in range(20):  # a damaged file can go round in circles
+            style = styles.get(name)
+            if style is None:
+                return None
+            if page := _attr(style, "master-page-name"):
+                return page
+            name = _attr(style, "parent-style-name")
+        return None
+
+    names = dict.fromkeys(
+        _attr(el, "style-name")
         for el in root.iter()
-        if _local(el.tag) == "style" and _attr(el, "master-page-name")
-    }
-    used = list(by_style.values())
-    if _odf_first_style(root) not in by_style:
+        if _local(el.tag) in ("p", "h", "table")
+    )
+    used = [page_style(name) for name in names]
+    if page_style(_odf_first_style(root)) is None:
         used.insert(
             0, "Standard" if "Standard" in masters else next(iter(masters), None)
         )

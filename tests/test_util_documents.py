@@ -609,7 +609,7 @@ def test_docx_mail_merge_with_the_same_letterhead_in_every_letter(
     tmp_path, monkeypatch
 ):
     """Word gives each letter its own copy, which is not a large document."""
-    monkeypatch.setattr(documents, "MAX_CHARS", 1000)
+    monkeypatch.setattr(documents, "MAX_CHARS", 5000)
     names = [f"header{i}" for i in range(1, 9)]
     path = _word_with_parts(
         tmp_path / "a.docx",
@@ -640,16 +640,19 @@ def test_docx_only_a_bare_page_number_is_left_out(tmp_path, text, shown):
     assert (text in document_to_text(path).text) is shown
 
 
-def test_docx_huge_footers_are_refused(tmp_path, monkeypatch):
-    monkeypatch.setattr(documents, "MAX_CHARS", 1000)
-    names = [f"footer{i}" for i in range(1, 5)]
+def test_docx_huge_headers_leave_room_for_the_text(tmp_path, monkeypatch):
+    """A mail merge can have another address in the header of every letter."""
+    monkeypatch.setattr(documents, "MAX_CHARS", 5000)
+    names = [f"header{i}" for i in range(1, 9)]
     path = _word_with_parts(
         tmp_path / "a.docx",
-        "".join(f"<w:p><w:pPr>{_section(n)}</w:pPr></w:p>" for n in names),
-        **{n: _p(n + "x" * 400) for n in names},
+        "".join(f"<w:p><w:pPr>{_section(n)}</w:pPr></w:p>" for n in names)
+        + _p("The text"),
+        **{n: _p(n + "x" * 200) for n in names},
     )
-    with pytest.raises(DocumentError, match="headers and footers are too large"):
-        document_to_text(path)
+    text = document_to_text(path).text
+    assert text.count("[Page header]") == 2
+    assert text.endswith("The text\n\n[... more page headers and footers not shown]\n")
 
 
 def test_entity_declarations_refused_in_utf16(tmp_path):
@@ -716,7 +719,7 @@ def test_odt_spaces_breaks_and_deleted_text(tmp_path):
     assert document_to_text(path).text == "a  b\tc\nd\n"
 
 
-@pytest.mark.parametrize("starts_with_letter", [True, False])
+@pytest.mark.parametrize("starts_with_letter", ["", "own style", "shared style"])
 def test_odt_header_footer_and_notes(tmp_path, starts_with_letter):
     def note(kind, number, text):
         return (
@@ -726,8 +729,12 @@ def test_odt_header_footer_and_notes(tmp_path, starts_with_letter):
 
     s = 'xmlns:s="urn:oasis:names:tc:opendocument:xmlns:style:1.0"'
     styles = '<s:style s:name="P1" s:master-page-name="Last"/>'
-    if starts_with_letter:  # then no page has the style "Standard"
+    shared = ""
+    if starts_with_letter == "own style":  # then no page has the style "Standard"
         styles += '<s:style s:name="P0" s:master-page-name="Letter"/>'
+    elif starts_with_letter:
+        styles += '<s:style s:name="P0" s:parent-style-name="Sender"/>'
+        shared = '<s:style s:name="Sender" s:master-page-name="Letter"/>'
     body = (
         f"<x:p x:style-name='P0'>Total 625{note('footnote', 1, 'Excluding VAT.')} SEK</x:p>"
         f'<x:p x:style-name="P1">End{note("endnote", "i", "Valid 30 days.")}</x:p>'
@@ -746,7 +753,7 @@ def test_odt_header_footer_and_notes(tmp_path, starts_with_letter):
         tmp_path / "offer.odt",
         {
             "content.xml": f"<o:c {OD} {s}><o:automatic-styles>{styles}</o:automatic-styles><o:body><o:text>{body}</o:text></o:body></o:c>",
-            "styles.xml": f"<o:s {OD} {s}>{masters}</o:s>",
+            "styles.xml": f"<o:s {OD} {s}>{shared}{masters}</o:s>",
         },
     )
     doc = document_to_text(path)
