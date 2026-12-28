@@ -875,9 +875,14 @@ def _is_pdf_url(url: str) -> bool:
         # Manual redirect following: every hop is allowlist-checked
         # before the request is made.
         response = _request_allowlisted("HEAD", url, timeout=10)
+        if not response.ok and browser == "playwright":
+            # Many servers refuse HEAD (403, 405, 429, 503) but serve GET. The
+            # page load finds out (PdfResponse). A GET here could use up a link
+            # that works only once.
+            return False
         if not response.ok:
-            # Many servers refuse HEAD (403, 405, 429, 503) but serve GET.
-            # Read only the headers of the GET answer, not the body.
+            # lynx would return a PDF's raw bytes, so ask with GET.
+            # Read only the headers of the answer, not the body.
             response = _request_allowlisted("GET", url, timeout=10, stream=True)
             try:
                 content_type = response.headers.get("Content-Type", "").lower()
@@ -895,13 +900,16 @@ def _is_pdf_url(url: str) -> bool:
 DEFAULT_PDF_MAX_PAGES = 10
 
 
-def _read_pdf_url(url: str, max_pages: int | None = None) -> str:
+def _read_pdf_url(
+    url: str, max_pages: int | None = None, data: bytes | None = None
+) -> str:
     """Read PDF content from URL using pypdf.
 
     Args:
         url: URL of the PDF to read
         max_pages: Maximum number of pages to read (default: 10).
                    Set to 0 to read all pages.
+        data: The PDF itself, if the browser already has it.
     """
     _validate_url_scheme(url)
 
@@ -918,15 +926,17 @@ def _read_pdf_url(url: str, max_pages: int | None = None) -> str:
         max_pages = DEFAULT_PDF_MAX_PAGES
 
     try:
-        # Download PDF content
-        logger.info(f"Downloading PDF from: {url}")
-        # Manual redirect following: every hop is allowlist-checked
-        # before the request is made.
-        response = _request_allowlisted("GET", url, timeout=30)
-        response.raise_for_status()
+        if data is None:
+            # Download PDF content
+            logger.info(f"Downloading PDF from: {url}")
+            # Manual redirect following: every hop is allowlist-checked
+            # before the request is made.
+            response = _request_allowlisted("GET", url, timeout=30)
+            response.raise_for_status()
+            data = response.content
 
         # Read PDF
-        pdf_file = BytesIO(response.content)
+        pdf_file = BytesIO(data)
         reader = pypdf.PdfReader(pdf_file)
         total_pages = len(reader.pages)
 
@@ -1019,9 +1029,9 @@ def read_url(url: str, max_pages: int | None = None) -> str:
     # Otherwise use normal browser reading (max_pages ignored)
     try:
         return _read_url_with_browser(url)
-    except PdfResponse:
+    except PdfResponse as pdf:
         # The HEAD check missed it, but the page load saw a PDF.
-        return _read_pdf_url(url, max_pages)
+        return _read_pdf_url(url, max_pages, pdf.data)
 
 
 def _is_github_repo_url(url: str) -> bool:

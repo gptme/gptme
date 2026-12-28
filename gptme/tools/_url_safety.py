@@ -18,7 +18,12 @@ class PdfResponse(Exception):
 
     Raised by a browser backend that found out only after loading that the URL
     is a PDF (the HEAD check was refused), so the caller can read it as one.
+    ``data`` is the file as the browser got it, or None if it couldn't be kept.
     """
+
+    def __init__(self, url: str, data: bytes | None = None) -> None:
+        super().__init__(url)
+        self.data = data
 
 
 # Session-level host allowlist. None means unrestricted (default).

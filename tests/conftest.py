@@ -1398,8 +1398,18 @@ def _serve_local_resource(
     content_type: str,
     head_status: int = 200,
     extra_headers: dict[str, str] | None = None,
+    browsers_only: bool = False,
+    works_once: bool = False,
+    stall_browsers: bool = False,
 ):
-    """Serve one fixed resource; HEAD answers ``head_status`` (with no body)."""
+    """Serve one fixed resource; HEAD answers ``head_status`` (with no body).
+
+    ``browsers_only``: python-requests gets a 403. ``works_once``: the first GET
+    gets it, later ones a 410. ``stall_browsers``: a browser gets half the
+    body and then nothing more; python-requests gets all of it.
+    """
+    gets: list[str] = []
+    closing = threading.Event()
 
     class _Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -1415,20 +1425,35 @@ def _serve_local_resource(
             self.end_headers()
 
         def do_GET(self):
+            agent = self.headers.get("User-Agent", "")
+            if browsers_only and "python-requests" in agent:
+                self.send_error(403)
+                return
+            if works_once and self.path == "/file":
+                gets.append(agent)
+                if len(gets) > 1:
+                    self.send_error(410)
+                    return
             self.send_response(200)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             for name, value in (extra_headers or {}).items():
                 self.send_header(name, value)
             self.end_headers()
+            if stall_browsers and "python-requests" not in agent:
+                self.wfile.write(body[: len(body) // 2])
+                self.wfile.flush()
+                closing.wait(30)
+                return
             self.wfile.write(body)
 
-    server = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
         yield f"http://127.0.0.1:{server.server_address[1]}/file"
     finally:
+        closing.set()
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
@@ -1446,6 +1471,36 @@ def local_pdf_head_refused_url():
     """Like ``local_pdf_url``, but the server answers HEAD with 403."""
     with _serve_local_resource(
         make_text_pdf(12), "application/pdf", head_status=403
+    ) as url:
+        yield url
+
+
+@pytest.fixture()
+def local_browsers_only_pdf_url():
+    """A PDF the server gives only to a browser; HEAD gets a 405."""
+    with _serve_local_resource(
+        make_text_pdf(3), "application/pdf", head_status=405, browsers_only=True
+    ) as url:
+        yield url
+
+
+@pytest.fixture()
+def local_slow_pdf_url():
+    """A PDF that never finishes in a browser; HEAD gets a 405."""
+    with _serve_local_resource(
+        make_text_pdf(3), "application/pdf", head_status=405, stall_browsers=True
+    ) as url:
+        yield url
+
+
+@pytest.fixture()
+def local_one_time_page_url():
+    """A web page behind a link that works once; HEAD gets a 405."""
+    with _serve_local_resource(
+        b"<html><body><h1>Address confirmed</h1></body></html>",
+        "text/html",
+        head_status=405,
+        works_once=True,
     ) as url:
         yield url
 

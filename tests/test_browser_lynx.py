@@ -288,7 +288,8 @@ def test_read_url(local_text_page, local_links_page):
     content = read_url(local_text_page)
     assert "Example Domain" in content
     content = read_url(local_links_page)
-    assert "Erik Bjäreholt" in content
+    # Not the "ä": how lynx prints it depends on the locale.
+    assert "Projects:" in content
     assert "https://activitywatch.net/" in content
 
 

@@ -311,6 +311,61 @@ def test_read_url_pdf_found_by_page_load(local_pdf_head_refused_url, monkeypatch
 
 
 @pytest.mark.slow
+def test_read_url_pdf_only_browsers_may_read(local_browsers_only_pdf_url):
+    """The PDF is fetched with the browser's cookies and user agent."""
+    content = read_url(local_browsers_only_pdf_url)
+
+    assert "--- Page 3 ---" in content
+
+
+@pytest.mark.slow
+def test_read_url_slow_pdf_does_not_block_the_browser(
+    local_slow_pdf_url, local_text_page, monkeypatch
+):
+    """A PDF that stalls in the browser is fetched outside it instead."""
+    from gptme.tools import _browser_playwright
+
+    monkeypatch.setattr(_browser_playwright, "_PDF_WAIT", 0.5)
+    assert "--- Page 3 ---" in read_url(local_slow_pdf_url)
+    assert "Example Domain" in read_url(local_text_page)
+
+
+@pytest.mark.slow
+def test_read_url_does_not_use_up_a_one_time_link(local_one_time_page_url):
+    assert "Address confirmed" in read_url(local_one_time_page_url)
+
+
+@pytest.mark.slow
+def test_read_url_pdf_from_an_allowed_host(local_browsers_only_pdf_url):
+    from gptme.tools._url_safety import _allow_hosts_var
+
+    token = _allow_hosts_var.set(["127.0.0.1"])
+    try:
+        assert "--- Page 3 ---" in read_url(local_browsers_only_pdf_url)
+    finally:
+        _allow_hosts_var.reset(token)
+
+
+@pytest.mark.slow
+def test_read_url_pdf_redirected_to_a_blocked_host(local_pdf_url, monkeypatch):
+    """A download doesn't change page.url, so its own address must be checked."""
+    from gptme.tools import _browser_playwright
+
+    checked = []
+
+    def validate(url):
+        checked.append(url)
+        if url.endswith("/file"):
+            raise ValueError("host not allowed")
+
+    monkeypatch.setattr("gptme.tools.browser._is_pdf_url", lambda url: False)
+    monkeypatch.setattr(_browser_playwright, "_validate_page_url", validate)
+    with pytest.raises(ValueError, match="host not allowed"):
+        read_url(local_pdf_url)
+    assert local_pdf_url in checked
+
+
+@pytest.mark.slow
 def test_read_url_download_is_not_empty(local_download_head_refused_url):
     """A URL that starts a download gives a message, not an empty string."""
     content = read_url(local_download_head_refused_url)

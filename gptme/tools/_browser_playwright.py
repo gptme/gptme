@@ -17,6 +17,7 @@ from playwright.sync_api import (
     BrowserContext,
     ElementHandle,
     Page,
+    Response,
 )
 from playwright.sync_api import (
     TimeoutError as PlaywrightTimeoutError,
@@ -271,6 +272,28 @@ def _execute_with_retry(
     raise last_error
 
 
+# Seconds to wait for a PDF inside the browser. Must stay well under the browser
+# thread's TIMEOUT; a slower file is fetched outside the browser instead.
+_PDF_WAIT = 8
+
+
+def _pdf_bytes(page: Page, url: str) -> bytes | None:
+    """Fetch a PDF with the page's cookies and user agent; None if that fails.
+
+    The page load itself can't be used: depending on the browser it ends in a
+    download or in a PDF viewer, and the viewer doesn't hand out the file.
+    """
+    try:
+        # No redirects: only this address was checked against the allowlist.
+        answer = page.context.request.get(
+            url, max_redirects=0, timeout=_PDF_WAIT * 1000
+        )
+        return answer.body() if answer.ok else None
+    except Exception as e:
+        logger.debug("Could not fetch the PDF from the browser: %s", e)
+        return None
+
+
 def _load_page(browser: Browser, url: str) -> tuple[str, bool]:
     """Load a page and return its content plus whether it is Markdown.
 
@@ -313,6 +336,16 @@ def _load_page(browser: Browser, url: str) -> tuple[str, bool]:
     page.on("console", on_console)
     page.on("pageerror", on_page_error)
 
+    # page.goto() raises for a download, so note the answer as it comes in.
+    documents: list[Response] = []
+
+    def on_response(response):
+        request = response.request
+        if request.is_navigation_request() and request.frame == page.main_frame:
+            documents.append(response)
+
+    page.on("response", on_response)
+
     # Navigate to the page
     nav_response = None
     try:
@@ -329,6 +362,13 @@ def _load_page(browser: Browser, url: str) -> tuple[str, bool]:
     content_type = nav_response.headers.get("content-type", "") if nav_response else ""
     is_markdown = content_type.partition(";")[0].strip().lower() == "text/markdown"
 
+    document = nav_response or (documents[-1] if documents else None)
+    pdf_url = None
+    if document is not None and document.ok:
+        document_type = document.headers.get("content-type", "")
+        if document_type.partition(";")[0].strip().lower() == "application/pdf":
+            pdf_url = document.url
+
     try:
         # A server redirect, meta-refresh, or JS navigation can land on a host
         # outside the allowlist; re-check the live document URL (page.url, not
@@ -340,7 +380,8 @@ def _load_page(browser: Browser, url: str) -> tuple[str, bool]:
         # below still closes the managed page.
         owner = _conversation_key()
         try:
-            _validate_page_url(page.url)
+            # A PDF can end in a download, which leaves page.url at about:blank.
+            _validate_page_url(pdf_url or page.url)
         except ValueError:
             # Keep nothing from a blocked landing page: its console output and
             # page errors can both carry internal host names or token-bearing
@@ -357,8 +398,8 @@ def _load_page(browser: Browser, url: str) -> tuple[str, bool]:
         while len(_last_logs) > _MAX_LOG_ENTRIES:
             _last_logs.pop(next(iter(_last_logs)))
 
-        if content_type.partition(";")[0].strip().lower() == "application/pdf":
-            raise PdfResponse(url)
+        if pdf_url:
+            raise PdfResponse(url, _pdf_bytes(page, pdf_url))
 
         # Server returned markdown directly — preserve source whitespace and skip HTML extraction
         if is_markdown:
