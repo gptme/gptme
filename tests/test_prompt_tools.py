@@ -458,6 +458,8 @@ def test_text_format_without_examples_shows_runnable_calls(tool_format, allowlis
     """Without examples nothing else shows the syntax, so models use their own."""
     clear_tools()
     tools = init_tools(allowlist=allowlist)
+    if len(tools) != len(allowlist):
+        pytest.skip(f"{allowlist} needs optional dependencies that are not installed")
     prompt = next(prompt_tools(tools, tool_format, examples=False)).content
 
     assert "### Examples" not in prompt
