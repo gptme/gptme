@@ -330,14 +330,20 @@ def test_connect_enables_oauth_when_no_authorization_header_is_set(
     assert client._oauth_provider is None
 
 
+@pytest.mark.parametrize("headers", [{}, {"X-Api-Key": "wrong-secret"}])
 @pytest.mark.parametrize("register_ok", [True, False])
 def test_oauth_flow_runs_discovery_and_reports_headless_clearly(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, register_ok: bool
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    register_ok: bool,
+    headers: dict[str, str],
 ):
     """Drive a real 401 through the provider: discovery, registration, no hang.
 
     With ``register_ok=False`` dynamic client registration itself returns 401:
     the message must name that stage, not blame a cached token (#5152).
+    With a key in another header than Authorization, OAuth still runs, but the
+    message must first say that the server refused that header.
     """
     import http.server
 
@@ -433,7 +439,7 @@ def test_oauth_flow_runs_discovery_and_reports_headless_clearly(
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
 
-    server = MCPServerConfig(name="oauth-demo", url=f"{issuer}/mcp")
+    server = MCPServerConfig(name="oauth-demo", url=f"{issuer}/mcp", headers=headers)
     client = _client_with_server(server, monkeypatch)
     try:
         with pytest.raises(RuntimeError) as excinfo:
@@ -447,6 +453,10 @@ def test_oauth_flow_runs_discovery_and_reports_headless_clearly(
             assert "dynamic client registration failed" in message
             assert "cached token" not in message
         assert "cancelled while connecting" not in message
+        assert ("refused the request" in message) == bool(headers)
+        if headers:
+            assert message.index("X-Api-Key") < message.index("OAuth")
+            assert "wrong-secret" not in message
         # The listener is bound to a port; a failed handshake must release it
         # instead of holding it for the lifetime of the process.
         assert client._oauth_provider is None

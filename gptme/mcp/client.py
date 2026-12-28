@@ -465,6 +465,22 @@ _HTTP_OAUTH_METADATA_NOTE = (
 )
 
 
+def _refused_headers_note(headers: dict[str, str] | None) -> str:
+    """Say that the configured headers were refused before OAuth was tried.
+
+    OAuth only starts after the server answered 401 to a request that carried
+    these headers, so a wrong ``X-Api-Key`` is a likelier cause than whatever
+    OAuth then failed on. Names only: the values may be secrets.
+    """
+    if not headers:
+        return ""
+    return (
+        f"The server refused the request with the configured {', '.join(headers)} "
+        "header (401). If that is your key, check its value. gptme then tried to "
+        "sign in with OAuth, which failed too: "
+    )
+
+
 def _describe_oauth_error(error: Exception) -> str:
     """Name the OAuth stage that failed instead of blaming a cached token."""
     if isinstance(error, OAuthRegistrationError):
@@ -1258,7 +1274,9 @@ class MCPClient:
                 else None
             )
             if oauth_error is not None:
-                raise RuntimeError(_describe_oauth_error(oauth_error)) from None
+                raise RuntimeError(
+                    _refused_headers_note(headers) + _describe_oauth_error(oauth_error)
+                ) from None
             tls_message = await asyncio.to_thread(_diagnose_https_tls_failure, url)
             if tls_message:
                 raise RuntimeError(tls_message) from None
@@ -1344,7 +1362,8 @@ class MCPClient:
                     ),
                 ):
                     raise RuntimeError(
-                        f"{server_name}: MCP OAuth failed: {e}"
+                        f"{server_name}: {_refused_headers_note(server.headers)}"
+                        f"MCP OAuth failed: {e}"
                     ) from None
                 raise
         else:
