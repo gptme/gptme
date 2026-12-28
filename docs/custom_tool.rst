@@ -259,8 +259,7 @@ in your :doc:`project configuration file <config>`:
 
 Don't remove the ``gptme.tools`` package unless you know exactly what you are doing.
 
-Ensure your module is in the Python path by either installing it
-(e.g. with ``pip install .`` or ``pipx runpip gptme install .``, depending on installation method)
+Ensure your module is in the Python path by either installing it next to gptme (see `Packages Your Tool Needs`_)
 or by temporarily modifying the `PYTHONPATH` environment variable. For example:
 
 .. code-block:: bash
@@ -268,6 +267,25 @@ or by temporarily modifying the `PYTHONPATH` environment variable. For example:
     export PYTHONPATH=$PYTHONPATH:/path/to/your/module
 
 This lets Python locate your module during development and testing without requiring installation.
+
+Packages Your Tool Needs
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+gptme has a Python environment of its own, without the packages you installed elsewhere. If your tool imports one that is missing, gptme prints the command that adds it. How it looks depends on how you installed gptme, here for ``pandas``:
+
+.. code-block:: bash
+
+    # The one-line installer, or uv. This replaces the whole installation,
+    # so repeat what you had, such as [browser] and earlier --with packages
+    uv tool install --with pandas "gptme[browser]"
+
+    # pipx
+    pipx inject gptme pandas
+
+    # pip, in the environment gptme is installed in
+    pip install pandas
+
+To install your own package instead, give its folder: ``--with ./mypackage``, ``pipx inject gptme ./mypackage`` or ``pip install ./mypackage``.
 
 Community Tools
 ---------------

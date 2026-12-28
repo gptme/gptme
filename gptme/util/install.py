@@ -105,12 +105,15 @@ def _is_folder(requirement: dict[str, Any], folder: Path) -> bool:
 
 
 def _uv_install_command(
-    extras: tuple[str, ...] = (), upgrade: bool = False, plugin: Path | None = None
+    extras: tuple[str, ...] = (),
+    upgrade: bool = False,
+    plugin: Path | None = None,
+    package: str | None = None,
 ) -> str:
     """`uv tool install` replaces everything, so repeat what is there already.
 
     With ``upgrade``, a pinned version of gptme is the one thing left out.
-    ``plugin`` is a folder to install next to gptme.
+    ``plugin`` is a folder to install next to gptme, ``package`` a name on PyPI.
     """
     gptme: dict[str, Any] = {"name": "gptme"}
     plugin_extras: set[str] = set()
@@ -126,6 +129,8 @@ def _uv_install_command(
     if plugin:
         folder = {"editable": plugin, "extras": plugin_extras}
         command += f" --with-editable {_quote(_uv_requirement(folder))}"
+    if package:
+        command += f" --with {_quote(package)}"
     if "editable" in gptme:
         command += " --editable"
     gptme = {**gptme, "extras": {*extras, *gptme.get("extras", [])}}
@@ -179,6 +184,45 @@ def get_plugin_install_command(plugin: Path) -> str:
     if env == "pipx":
         return f"pipx inject --force --editable gptme {folder}"
     return f"{_pip_install_command(env)} -e {folder}"
+
+
+def get_package_install_command(package: str) -> str:
+    """The command that adds a package from PyPI to this installation of gptme."""
+    name = _quote(package)
+    env = detect_install_environment()
+    if env == "uvx":
+        if _runs_from_uv_cache():
+            command = f'uvx --with {name} --from "{_uvx_package()}" gptme'
+            return f"{_START_NOTE}\n{command}"
+        try:
+            return _uv_install_command(package=package)
+        except (TypeError, ValueError, AttributeError):  # a receipt we can't read
+            return f'uv tool install --with {name} "gptme"'
+    if env == "pipx":
+        return f"pipx inject gptme {name}"
+    return f"{_pip_install_command(env)} {name}"
+
+
+def missing_module_help(error: Exception, folder: Path) -> str:
+    """What to do when a file in ``folder`` imports a module that gptme doesn't have.
+
+    Starts with a new line, or is empty if the error is a different one.
+    """
+    if not isinstance(error, ModuleNotFoundError) or not error.name:
+        return ""
+    module = error.name.partition(".")[0]
+    if module in sys.modules or importlib.util.find_spec(module):
+        return ""  # the package is there, a part of it isn't
+    if (folder / f"{module}.py").exists() or (folder / module).is_dir():
+        return (
+            f"\n{module} is next to that file, but gptme doesn't look there. "
+            f"Set PYTHONPATH to {_quote(str(folder))} before you start gptme."
+        )
+    return (
+        "\ngptme has a Python of its own, without the packages you installed elsewhere. "
+        f"To add {module} (check its name on PyPI, it can differ):\n"
+        f"{get_package_install_command(module)}"
+    )
 
 
 def _is_pinned(requirement: dict[str, Any]) -> bool:

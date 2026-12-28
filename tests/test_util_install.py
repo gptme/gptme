@@ -11,8 +11,10 @@ from gptme.util.install import (
     get_browser_install_command,
     get_browser_setup_commands,
     get_extras_install_command,
+    get_package_install_command,
     get_plugin_install_command,
     get_upgrade_command,
+    missing_module_help,
 )
 
 
@@ -340,3 +342,49 @@ def test_the_old_names_still_work_for_plugins(installed_with):
     assert plugins.detect_install_environment() == "pipx"
     assert plugins.get_install_instructions(plugin) == command
     assert plugins.get_install_instructions(plugin, "venv") == command
+
+
+@pytest.mark.parametrize(
+    ("method", "command"),
+    [
+        ("pipx", 'pipx inject gptme "pandas"'),
+        ("uv", 'uv tool install --with "pandas" "gptme[browser]"'),
+    ],
+)
+def test_a_package_goes_next_to_gptme(installed_with, method, command):
+    installed_with(method, extras='"browser"')
+    assert get_package_install_command("pandas") == command
+
+
+def test_a_package_with_uvx_comes_with_the_start_command(run_with_uvx, monkeypatch):
+    monkeypatch.setattr("gptme.info.get_complete_extras", lambda: ["browser"])
+    note, start = get_package_install_command("pandas").split("\n")
+    assert note.startswith("#")
+    assert start == 'uvx --with "pandas" --from "gptme[browser]" gptme'
+
+
+def test_a_missing_module_says_how_to_add_it(installed_with, tmp_path):
+    installed_with("pipx")
+    error = ModuleNotFoundError("No module named 'nosuch'", name="nosuch.part")
+    text = missing_module_help(error, tmp_path / "tools")
+    assert text.endswith('\npipx inject gptme "nosuch"')
+
+    # Its own second file is not on PyPI.
+    (tmp_path / "nosuch.py").touch()
+    text = missing_module_help(error, tmp_path)
+    assert "PYTHONPATH" in text
+    assert str(tmp_path) in text
+    assert "pipx" not in text
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ModuleNotFoundError("No module named 'gptme.nosuch'", name="gptme.nosuch"),
+        ModuleNotFoundError("raised by hand"),
+        ImportError("cannot import name 'x' from 'json'", name="json"),
+        ValueError("something else"),
+    ],
+)
+def test_other_errors_get_no_install_command(tmp_path, error):
+    assert missing_module_help(error, tmp_path) == ""
