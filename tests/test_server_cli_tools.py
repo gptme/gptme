@@ -71,7 +71,9 @@ def test_minus_removes_from_the_defaults(defaults):
 def test_tool_file_is_kept_as_typed(defaults):
     # Clients and saved conversations name the file as the operator typed it.
     assert _parse_tools_allowlist("read,./mine.py") == ["read", "./mine.py"]
-    assert _parse_tools_allowlist("+./mine.py")[-1] == "./mine.py"
+    names = _parse_tools_allowlist("+./mine.py")
+    assert names is not None
+    assert names[-1] == "./mine.py"
 
 
 @pytest.mark.parametrize("value", ["+", "-", "+,"])
