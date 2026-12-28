@@ -52,12 +52,9 @@ def _markdown_blocks_with_ranges(
     content: str,
 ) -> Generator[tuple[Codeblock, int, int], None, None]:
     """Use the payload parser's own boundaries in original source coordinates."""
-    breaks = list(re.finditer(r"\r\n?|\n", content))
-    line_starts = [0, *(match.end() for match in breaks)]
-    line_ends = [*(match.start() for match in breaks), len(content)]
     for block in Codeblock.iter_from_markdown(content, preserve_positions=True):
-        if block.start is not None and block.end is not None:
-            yield block, line_starts[block.start], line_ends[block.end]
+        if block.source_start is not None and block.source_end is not None:
+            yield block, block.source_start, block.source_end
 
 
 def iter_xml_signal_calls(content: str) -> Generator[ToolUse, None, None]:
@@ -202,8 +199,9 @@ def without_signal_calls(content: str, tool: str) -> str:
             continue
         covered_until = end
         if signal == tool:
-            # Spaces preserve offsets and cannot join fragments into a new call.
-            content = content[:start] + " " * (end - start) + content[end:]
+            # Keep source offsets, but end the mask at a line boundary: a
+            # recovered opener can immediately follow its predecessor's closer.
+            content = content[:start] + " " * (end - start - 1) + "\n" + content[end:]
     return content
 
 

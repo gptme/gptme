@@ -2931,6 +2931,35 @@ class TestClarifyBlock:
             assert result.status == "success"
             assert str(result.result).startswith("first\n")
 
+    @pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+    @pytest.mark.parametrize("signal", ["clarify", "complete"])
+    @pytest.mark.parametrize("reasoning", ["<think>x</think>", "<think>\nx\n</think>"])
+    def test_signal_fence_adjoining_reasoning_closer(
+        self, tmp_path, newline, signal, reasoning
+    ):
+        content = (reasoning + f"```{signal}\nDone\n```").replace("\n", newline)
+        result = self._make_subagent(tmp_path, content)._read_log()
+        if signal == "clarify":
+            assert (result.status, result.result) == ("clarification_needed", "Done")
+        else:
+            assert result.status == "success"
+            assert str(result.result).startswith("Done\n")
+
+    @pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+    @pytest.mark.parametrize("first", ["clarify", "complete"])
+    def test_joined_signal_fences_preserve_completion_precedence(
+        self, tmp_path, newline, first
+    ):
+        second = "complete" if first == "clarify" else "clarify"
+        first_payload = "Which?" if first == "clarify" else "Done"
+        second_payload = "Done" if second == "complete" else "Which?"
+        content = f"```{first}\n{first_payload}\n``````{second}\n{second_payload}\n```"
+        result = self._make_subagent(
+            tmp_path, content.replace("\n", newline)
+        )._read_log()
+        assert result.status == "success"
+        assert str(result.result).startswith("Done\n")
+
     def test_native_completion_does_not_consume_markdown_work_as_prose(
         self, tmp_path, monkeypatch
     ):
